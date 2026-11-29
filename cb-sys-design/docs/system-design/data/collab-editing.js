@@ -1,6 +1,6 @@
 SD.register({
   slug: 'collab-editing',
-  domain: 2,
+  domain: 5,
   title: 'Collaborative Editing',
   examples: 'Google Docs, Figma',
   tagline: 'Let many people edit one document at once, see each other\'s cursors live, and <b>always end up with the same text</b>, even after someone edits offline on a plane.',

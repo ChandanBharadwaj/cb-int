@@ -7,10 +7,10 @@
   },
   domains: [
     { id: 1, name: 'Core Infrastructure', icon: '⚙', blurb: 'The building blocks every large system leans on.' },
-    { id: 2, name: 'Real-Time & Geospatial', icon: '◎', blurb: 'Moving things, live connections, millisecond decisions.' },
+    { id: 2, name: 'Real-Time & Geospatial', icon: '◎', blurb: 'Moving things, live locations and millisecond decisions.' },
     { id: 3, name: 'Commerce & Financial', icon: '₹', blurb: 'Contention, money and correctness under spikes.' },
     { id: 4, name: 'Media & Heavy Data', icon: '▶', blurb: 'Petabytes of video, files and event streams.' },
-    { id: 5, name: 'Social & Communication', icon: '✉', blurb: 'Feeds, notifications and search-as-you-type.' },
+    { id: 5, name: 'Social & Communication', icon: '✉', blurb: 'Feeds, chat, notifications, counters, calendars and shared editing.' },
     { id: 6, name: 'Web Infrastructure', icon: '⌁', blurb: 'IDs, URLs, jobs, crawlers, edges and gateways.' },
     { id: 7, name: 'Search, Analytics & Observability', icon: '⌕', blurb: 'Indexing, streaming aggregation and telemetry.' },
     { id: 8, name: 'AI & ML Infrastructure', icon: '✦', blurb: 'Serving models, retrieval, agents and recommendations.' },
@@ -25,9 +25,9 @@
 
     { slug: 'ride-sharing', domain: 2, title: 'Ride-Sharing Location & Dispatch', one: 'Finds the right nearby driver for a rider in about a second, while millions of drivers keep moving.', examples: 'Uber, Lyft', tags: ['H3', 'S2', 'matching'] },
     { slug: 'proximity-service', domain: 2, title: 'Proximity Service', one: 'Finds the shops, restaurants or places nearest to you out of millions, in a split second.', examples: 'Yelp, Tinder, Google Maps', tags: ['geohash', 'quadtree'] },
-    { slug: 'chat', domain: 2, title: 'Real-Time Chat & Messaging', one: 'Delivers messages instantly and in order to every device, and catches you up after you were offline.', examples: 'WhatsApp, Discord, Slack', tags: ['websocket', 'scylla'] },
+    { slug: 'chat', domain: 5, title: 'Real-Time Chat & Messaging', one: 'Delivers messages instantly and in order to every device, and catches you up after you were offline.', examples: 'WhatsApp, Discord, Slack', tags: ['websocket', 'scylla'] },
     { slug: 'leaderboard', domain: 2, title: 'Live Leaderboard', one: 'Ranks millions of players by score and tells anyone their exact position the moment scores change.', examples: 'Gaming, Peloton', tags: ['sorted set', 'skip list'] },
-    { slug: 'collab-editing', domain: 2, title: 'Collaborative Editing', one: 'Lets many people edit the same document at once and always end up with the same text.', examples: 'Google Docs, Figma', tags: ['OT', 'CRDT'], added: true },
+    { slug: 'collab-editing', domain: 5, title: 'Collaborative Editing', one: 'Lets many people edit the same document at once and always end up with the same text.', examples: 'Google Docs, Figma', tags: ['OT', 'CRDT'], added: true },
     { slug: 'multiplayer-game', domain: 2, title: 'Multiplayer Game Backend', one: 'Lets players in different places share one fair, cheat-proof game world that feels instant despite lag.', examples: 'Valorant, Agones', tags: ['tick rate', 'netcode'], added: true },
     { slug: 'train-tracking', domain: 2, title: 'Live Train Tracking (Offline)', one: 'Shows where your train is and when it will arrive, even with no internet or GPS on board.', examples: 'Where Is My Train (Google)', tags: ['cell towers', 'offline-first'], added: true },
 
@@ -42,7 +42,7 @@
     { slug: 'catalog-cart', domain: 3, title: 'Product Catalog & Cart', one: 'Shows millions of products with the right price and stock, and keeps every shopper\'s cart safe across devices and sign-in.', examples: 'Amazon, Flipkart, Shopify', tags: ['catalog', 'cart merge'], added: true },
 
     { slug: 'video-streaming', domain: 4, title: 'Video Streaming & Encoding', one: 'Plays videos smoothly for millions of viewers on any connection, without freezing or overloading servers.', examples: 'Netflix, YouTube', tags: ['ABR', 'CDN', 'DAG'] },
-    { slug: 'top-k', domain: 4, title: 'Top-K / Heavy Hitters', one: 'Finds the most popular or fastest-rising things, like trending hashtags, in a never-ending flood of events.', examples: 'Twitter Trends', tags: ['count-min', 'sketch'] },
+    { slug: 'top-k', domain: 7, title: 'Top-K / Heavy Hitters', one: 'Finds the most popular or fastest-rising things, like trending hashtags, in a never-ending flood of events.', examples: 'Twitter Trends', tags: ['count-min', 'sketch'] },
     { slug: 'file-sync', domain: 4, title: 'Cloud Storage & File Sync', one: 'Keeps your files the same on all your devices, sending only the changed parts and never losing an edit.', examples: 'Dropbox, Google Drive', tags: ['chunking', 'dedup'] },
     { slug: 'live-streaming', domain: 4, title: 'Live Event Streaming', one: 'Streams one live event to millions of people at once, without crashing when everyone tunes in together.', examples: 'Hotstar, JioCinema, YouTube Live', tags: ['LL-HLS', 'pre-scaling'], added: true },
     { slug: 'image-hosting', domain: 4, title: 'Image Hosting & Thumbnails', one: 'Takes photo uploads and serves each one at the right size for every screen, fast, without storing a thousand copies.', examples: 'Instagram, Pinterest, Imgix', tags: ['resize', 'CDN'], added: true },
@@ -86,8 +86,8 @@
     { slug: 'metrics-tsdb', domain: 7, title: 'Metrics & Time-Series Database', one: 'Stores billions of timestamped numbers cheaply and answers dashboard and alert queries fast.', examples: 'Prometheus, Gorilla, InfluxDB, M3, VictoriaMetrics', tags: ['compression', 'downsampling', 'cardinality'], added: true },
     { slug: 'pastebin', domain: 6, title: 'Pastebin', one: 'Store a block of text, hand back a short link, and serve it fast until it expires.', examples: 'Pastebin, GitHub Gist', tags: ['object storage', 'expiry', 'short keys'], added: true },
     { slug: 'hotel-booking', domain: 3, title: 'Hotel Booking', one: 'Search rooms by date, hold one while the guest pays, and never sell the same night twice.', examples: 'Booking.com, Airbnb, Expedia', tags: ['inventory by date', 'overbooking', 'holds'], added: true },
-    { slug: 'calendar', domain: 5, title: 'Calendar & Meeting Scheduling', one: 'Shared calendars with recurring events, time zones, free/busy lookups and invitations.', examples: 'Google Calendar, Outlook, Calendly', tags: ['recurrence', 'time zones', 'free/busy'], added: true, status: 'planned' },
+    { slug: 'calendar', domain: 5, title: 'Calendar & Meeting Scheduling', one: 'Shared calendars with recurring events, time zones, free/busy lookups and invitations.', examples: 'Google Calendar, Outlook, Calendly', tags: ['recurrence', 'time zones', 'free/busy'], added: true },
     { slug: 'kafka-internals', domain: 1, title: 'Kafka Internals', one: 'How a Kafka-style log works inside: partitions, replicas, consumer groups, rebalancing and what exactly-once really means.', examples: 'Apache Kafka, Redpanda, LinkedIn, Confluent', tags: ['partitions', 'consumer groups', 'exactly-once'], added: true },
-    { slug: 'replication-models', domain: 9, title: 'Replication Models: Single-Leader, Multi-Leader, Leaderless', one: 'Three ways to keep copies of data in sync, and what each does when a node or the network fails.', examples: 'Postgres, MySQL, Cassandra, DynamoDB, CouchDB', tags: ['single-leader', 'quorum', 'conflicts'], added: true, status: 'planned' }
+    { slug: 'replication-models', domain: 9, title: 'Replication Models: Single-Leader, Multi-Leader, Leaderless', one: 'Three ways to keep copies of data in sync, and what each does when a node or the network fails.', examples: 'Postgres, MySQL, Cassandra, DynamoDB, CouchDB', tags: ['single-leader', 'quorum', 'conflicts'], added: true }
   ]
 };

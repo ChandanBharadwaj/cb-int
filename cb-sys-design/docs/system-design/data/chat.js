@@ -1,6 +1,6 @@
 SD.register({
   slug: 'chat',
-  domain: 2,
+  domain: 5,
   title: 'Real-Time Chat & Messaging',
   examples: 'WhatsApp, Discord, Slack',
   tagline: 'Keep <b>millions of sockets</b> open, deliver every message <b>once, in order</b>, to every device of every member, and catch up anyone who was offline.',

@@ -1,6 +1,6 @@
 SD.register({
   slug: 'top-k',
-  domain: 4,
+  domain: 7,
   title: 'Top-K / Heavy Hitters',
   examples: 'Twitter Trends',
   tagline: 'Find the most frequent (or fastest-rising) items in a stream of <b>millions of events per second</b>, using memory that does <b>not grow with the number of distinct items</b>.',
