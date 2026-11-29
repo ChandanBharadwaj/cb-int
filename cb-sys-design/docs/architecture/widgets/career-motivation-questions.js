@@ -4,7 +4,7 @@
 SD.widget('career-motivation-questions', function (root, ctx) {
   const { el, svg } = ctx;
   const SCHED = { even: [25, 25, 25, 25], back: [5, 15, 40, 40], front: [40, 30, 20, 10] };
-  const SCHED_L = { even: '25/25/25/25', back: '5/15/40/40', front: '40/30/20/10' };
+  const SCHED_L = { even: 'Even', back: 'Back', front: 'Front' };
   const COLORS = { base: 'var(--accent)', bonus: 'var(--ok)', equity: 'var(--warn)', sign: 'var(--err)', ben: 'var(--text-3)' };
   const LBL = { base: 'Base', bonus: 'Bonus', equity: 'Equity', sign: 'Sign-on', ben: 'Benefits' };
   const offers = [
@@ -15,7 +15,7 @@ SD.widget('career-motivation-questions', function (root, ctx) {
   const glob = { raise: 3, growth: 0 };
   const FIELDS = [
     ['base', 'Base salary / yr (k)'], ['bonus', 'Bonus target (% of base)'], ['equity', 'Equity grant, 4-yr total (k)'],
-    ['sched', 'Vesting % per year'], ['sign', 'Sign-on, year 1 (k)'], ['ben', 'Benefits value / yr (k)']
+    ['sched', 'Vesting: even 25/yr · back 5/15/40/40 · front 40/30/20/10'], ['sign', 'Sign-on, year 1 (k)'], ['ben', 'Benefits value / yr (k)']
   ];
   const inputStyle = { width: '100%', boxSizing: 'border-box', font: '14px var(--mono)', padding: '6px 4px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', minWidth: '0' };
 
@@ -78,7 +78,7 @@ SD.widget('career-motivation-questions', function (root, ctx) {
   selR.addEventListener('change', () => { rival = +selR.value; render(); });
   pick.append(el('label', { style: { fontSize: '13px', display: 'flex', gap: '6px', alignItems: 'center' } }, el('span', { text: 'I want to join' }), selT),
     el('label', { style: { fontSize: '13px', display: 'flex', gap: '6px', alignItems: 'center' } }, el('span', { text: 'Alternative' }), selR));
-  const script = el('div', { class: 'w-log', 'aria-live': 'polite', style: { fontSize: '14px', lineHeight: '1.55', whiteSpace: 'normal', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--surface-2)' } });
+  const script = el('div', { 'aria-live': 'polite', style: { fontSize: '14px', lineHeight: '1.55', whiteSpace: 'normal', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border)', background: 'var(--surface-2)' } });
   const advice = el('div', { style: { fontSize: '13px', marginTop: '6px', color: 'var(--text-3)' } });
   root.append(el('div', { style: { fontSize: '15px', fontWeight: '700', marginTop: '14px' }, text: 'Negotiation-script helper' }), sBar, pick, script, advice);
 
