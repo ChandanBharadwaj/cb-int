@@ -168,7 +168,7 @@ SD.register({
       { id: 'am', label: 'Alertmanager', sub: 'group · route · silence', kind: 'external', wide: [90, 220], tall: [70, 630], tip: 'Groups related alerts, removes duplicates from replicated rulers, applies silences and sends pages.' }
     ],
     edges: [
-      { from: 'scr', to: 'tgt', label: 'scrape' },
+      { from: 'scr', to: 'tgt' },
       { from: 'scr', to: 'dist' },
       { from: 'dist', to: 'ing' },
       { from: 'ing', to: 'wal' },
