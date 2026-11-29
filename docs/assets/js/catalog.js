@@ -42,6 +42,8 @@ window.IA_CATALOG = {
           { n: '21', slug: 'heap-pages-toast', title: 'Heap pages, tuples & TOAST', depth: 'X', status: 'done' },
           { n: '22', slug: 'btree-internals', title: 'B-tree internals & covering indexes', depth: 'X', status: 'done' },
           { n: '23', slug: 'index-types', title: 'GIN, GiST, BRIN, partial, expression', depth: 'D', status: 'done' },
+          { n: '23a', slug: 'jsonb-full-text-search', title: 'JSONB & full-text search', depth: 'D', status: 'done' },
+          { n: '23b', slug: 'pgvector-similarity-search', title: 'pgvector & similarity search', depth: 'D', status: 'done' },
           { n: '24', slug: 'index-not-used', title: 'Why isn’t my index used?', depth: 'X', status: 'done' }]},
         { id: 'M6', name: 'Planning & performance', topics: [
           { n: '25', slug: 'explain', title: 'Reading EXPLAIN ANALYZE', depth: 'X', status: 'done' },
@@ -55,7 +57,9 @@ window.IA_CATALOG = {
           { n: '32', slug: 'deadlocks-optimistic', title: 'Deadlocks & optimistic locking', depth: 'X', status: 'done' }]},
         { id: 'M8', name: 'Production & design', topics: [
           { n: '33', slug: 'schema-design', title: 'Schema design, tenancy & IDs', depth: 'D', status: 'done' },
-          { n: '34', slug: 'postgres-in-production', title: 'Postgres in production', depth: 'X', status: 'done' }]},
+          { n: '34', slug: 'postgres-in-production', title: 'Postgres in production', depth: 'X', status: 'done' },
+          { n: '34a', slug: 'connection-pooling', title: 'Connection pooling: HikariCP & PgBouncer', depth: 'D', status: 'done' },
+          { n: '34b', slug: 'replication-failover', title: 'Replication & failover', depth: 'X', status: 'done' }]},
         { id: 'M9', name: 'Architect’s choice: picking the DB', topics: [
           { n: '35', slug: 'db-decision-navigator', title: 'Decision navigator', depth: 'X', status: 'done' },
           { n: '36', slug: 'relational-compared', title: 'Postgres vs MySQL vs Oracle vs SQL Server', depth: 'D', status: 'done' },
