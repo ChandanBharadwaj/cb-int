@@ -16,15 +16,23 @@
 - **Site:** 571 pages crawled with no broken links; old `sql-atlas/` URLs redirect to `atlas/`.
 
 ## Status board
+Current counts (topic files, including the timed drills), refreshed 2026-11-29. The table that follows the agent log records the original six-track wave.
+
 | Track | Topics | todo | written | done |
 |---|---|---|---|---|
-| Java & JVM (`java`) | 28 | 0 | 0 | 28 |
-| Spring & Spring Boot (`spring`) | 27 | 0 | 0 | 27 |
-| Kubernetes (`kubernetes`) | 25 | 0 | 0 | 25 |
-| Python (`python`) | 22 | 0 | 0 | 22 |
-| Node.js (`nodejs`) | 21 | 0 | 0 | 21 |
-| Azure (`azure`) | 26 | 0 | 0 | 26 |
-| **Total** | **149** | **0** | **0** | **149** |
+| SQL & Postgres (`sql`) | 50 | 0 | 0 | 50 |
+| Java & JVM (`java`) | 37 | 0 | 0 | 37 |
+| Spring & Spring Boot (`spring`) | 35 | 0 | 0 | 35 |
+| Kubernetes (`kubernetes`) | 32 | 0 | 0 | 32 |
+| Python (`python`) | 36 | 0 | 0 | 36 |
+| Node.js (`nodejs`) | 30 | 0 | 0 | 30 |
+| Azure (`azure`) | 33 | 0 | 0 | 33 |
+| Spark & PySpark (`spark`) | 20 | 0 | 0 | 20 |
+| TypeScript (`typescript`) | 15 | 0 | 0 | 15 |
+| Vue.js (`vue`) | 18 | 0 | 0 | 18 |
+| Modern frontend (`frontend`) | 18 | 0 | 0 | 18 |
+| Databricks (`databricks`) | 17 | 0 | 0 | 17 |
+| **Total** | **341** | **0** | **0** | **341** |
 
 ## Agent log
 | Wave | Agent | Track | Slugs | Status | Report |
