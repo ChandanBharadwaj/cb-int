@@ -268,7 +268,8 @@ window.IA_CATALOG = {
           { n: '18', slug: 'performance', title: 'Profiling & performance', sub: 'cProfile & py-spy; vectorize with NumPy; C extensions & Cython; common slow patterns', depth: 'D', status: 'done' },
           { n: '19', slug: 'fastapi', title: 'FastAPI services', sub: 'routing & dependency injection; Pydantic models; async endpoints; production serving (uvicorn/gunicorn)', depth: 'D', status: 'done' },
           { n: '20', slug: 'errors-logging', title: 'Exceptions & logging', sub: 'exception hierarchy & chaining; ExceptionGroup; logging config; structured logs', depth: 'D', status: 'done' },
-          { n: '21', slug: 'python-for-java-devs', title: 'Python for Java developers', sub: 'idiom mapping; duck typing vs interfaces; where Java habits hurt', depth: 'F', status: 'done' }]},
+          { n: '21', slug: 'python-for-java-devs', title: 'Python for Java developers', sub: 'idiom mapping; duck typing vs interfaces; where Java habits hurt', depth: 'F', status: 'done' },
+          { n: '22', slug: 'python-versions', title: 'Python 3.9 → 3.15 tour', sub: 'what interviewers ask per version: match, exception groups & TaskGroup, PEP 695/701, free-threading & JIT status, deferred annotations, t-strings, UTF-8 default, lazy imports, frozendict; migration gotchas', depth: 'F', status: 'done' }]},
         { id: 'M4', name: 'Drill', topics: [
           { n: '★', slug: 'tricky-python', title: 'Tricky Python (timed)', sub: '50 mixed puzzles', depth: 'X', status: 'done' }]}
       ]
