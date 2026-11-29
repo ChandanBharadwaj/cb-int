@@ -386,10 +386,8 @@
 
       (spec.groups || []).forEach((g) => {
         const r = this.mode === 'tall' ? g.tall : g.wide; if (!r) return;
-        // isometric floor plate: a slab with visible thickness
         this.gGroups.append(svg('g', { class: 'group' },
-          svg('rect', { class: 'slab', x: r[0], y: r[1] + 7, width: r[2], height: r[3], rx: 14 }),
-          svg('rect', { class: 'plate', x: r[0], y: r[1], width: r[2], height: r[3], rx: 14 }),
+          svg('rect', { x: r[0], y: r[1], width: r[2], height: r[3], rx: 14 }),
           svg('text', { x: r[0] + 12, y: r[1] + 16, text: g.label })));
       });
 
@@ -415,62 +413,42 @@
     }
     drawNode(n) {
       const p = this.pos(n); const d = this.dims(n);
+      const x = p[0] - d.w / 2; const y = p[1] - d.h / 2;
       const kind = n.kind || 'service';
       const color = `var(--k-${kind})`;
-      const g = svg('g', { class: 'node k-' + kind, 'data-id': n.id, tabindex: 0, role: 'button', 'aria-label': n.label + (n.tip ? ': ' + n.tip : '') });
-      g.style.setProperty('--c', color);
+      const g = svg('g', { class: 'node', 'data-id': n.id, tabindex: 0, role: 'button', 'aria-label': n.label + (n.tip ? ': ' + n.tip : '') });
       g.style.setProperty('--glow', color);
-      // block height (the "z" of the isometric box) depends on what the thing is
-      const H = { client: 20, edge: 14, service: 14, queue: 9, cache: 10, compute: 16, external: 6, ml: 22, team: 12, person: 16, policy: 8 }[kind] || 12;
-      const cx = p[0]; const cy = p[1] - H / 2;
-      const hw = d.w / 2; const hh = Math.max(14, d.h / 2 - H / 2 + 2);
-      const lift = svg('g', { class: 'lift' });
-      const bob = svg('g', { class: 'bob' });
-      bob.style.animationDelay = (-((cx * 7 + p[1] * 3) % 40) / 10) + 's';
-      const pt = (x, y) => `${x.toFixed(1)},${y.toFixed(1)}`;
       let box;
-      // soft ground shadow
-      g.append(svg('ellipse', { class: 'shade', cx: cx + 6, cy: p[1] + H / 2 + hh * 0.55, rx: hw * 0.95, ry: hh * 0.5 }));
+      const fill = `color-mix(in srgb, ${color} 10%, var(--surface))`;
       if (kind === 'store') {
-        // isometric cylinder
-        const ry = Math.min(11, hh * 0.45); const bh = d.h - 6; const top = p[1] - bh / 2;
-        const rx = hw * 0.92;
-        bob.append(svg('path', { class: 'face side', d: `M${cx - rx},${top + ry} v${bh - ry} a${rx},${ry} 0 0 0 ${2 * rx},0 v${-(bh - ry)} z` }));
-        bob.append(svg('path', { class: 'face side2', d: `M${cx},${top + ry + ry} v0 M${cx + rx * 0.35},${top + ry + ry * 0.93} v${bh - ry} a${rx * 0.65},${ry * 0.93} 0 0 0 ${rx * 0.65},-${ry * 0.2} v${-(bh - ry)} z` }));
-        box = svg('ellipse', { class: 'box face top', cx, cy: top + ry, rx, ry });
-        bob.append(box);
-        [0.38, 0.72].forEach((k) => bob.append(svg('path', { class: 'ring', d: `M${cx - rx},${top + ry + (bh - ry) * k} a${rx},${ry} 0 0 0 ${2 * rx},0` })));
+        const e = 7;
+        box = svg('path', {
+          class: 'box',
+          d: `M${x},${y + e} a${d.w / 2},${e} 0 0 1 ${d.w},0 v${d.h - 2 * e} a${d.w / 2},${e} 0 0 1 ${-d.w},0 z`
+        });
+        g.append(box, svg('path', { d: `M${x},${y + e} a${d.w / 2},${e} 0 0 0 ${d.w},0`, fill: 'none', stroke: color, 'stroke-width': 1.2, opacity: .8 }));
       } else {
-        const T = [cx, cy - hh]; const R = [cx + hw, cy]; const B = [cx, cy + hh]; const L = [cx - hw, cy];
-        bob.append(svg('polygon', { class: 'face left', points: [L, B, [B[0], B[1] + H], [L[0], L[1] + H]].map((q) => pt(q[0], q[1])).join(' ') }));
-        bob.append(svg('polygon', { class: 'face right', points: [B, R, [R[0], R[1] + H], [B[0], B[1] + H]].map((q) => pt(q[0], q[1])).join(' ') }));
-        box = svg('polygon', { class: 'box face top', points: [T, R, B, L].map((q) => pt(q[0], q[1])).join(' ') });
+        box = svg('rect', { class: 'box', x, y, width: d.w, height: d.h, rx: kind === 'client' ? 16 : 10 });
         if (kind === 'external') box.setAttribute('stroke-dasharray', '5 4');
-        bob.append(box);
+        g.append(box);
         if (kind === 'queue') {
-          // conveyor slats on the top face
-          for (let i = -2; i <= 2; i++) bob.append(svg('line', { class: 'slat', x1: cx + i * 9 - 5, y1: cy - hh * 0.55 + Math.abs(i) * 0, x2: cx + i * 9 + 5, y2: cy + hh * 0.55 }));
+          for (let i = 0; i < 3; i++) g.append(svg('line', { x1: x + d.w - 10 - i * 6, x2: x + d.w - 10 - i * 6, y1: y + 9, y2: y + d.h - 9, stroke: color, 'stroke-width': 2, opacity: .45 - i * .1 }));
         }
-        if (kind === 'cache') bob.append(svg('text', { x: cx + hw - 20, y: cy + 4, 'text-anchor': 'middle', class: 'kicon', text: '⚡' }));
-        if (kind === 'client' || kind === 'ml' || kind === 'compute') {
-          // little "screen"/chip detail on the right face
-          bob.append(svg('polygon', { class: 'inset', points: [[B[0] + 10, B[1] - 6 + H * 0.15], [R[0] - 12, R[1] + 4 + H * 0.15], [R[0] - 12, R[1] + H - 3], [B[0] + 10, B[1] + H - 6]].map((q) => pt(q[0], q[1])).join(' ') }));
-        }
+        if (kind === 'cache') g.append(svg('text', { x: x + d.w - 13, y: y + 15, 'text-anchor': 'middle', class: 'kicon', fill: color, text: '⚡' }));
       }
+      box.style.stroke = color; box.style.fill = fill;
       const hasSub = !!n.sub;
-      const ty = (kind === 'store' ? p[1] : cy) + (hasSub ? -2 : 4.5);
-      const t1 = svg('text', { x: cx, y: ty, 'text-anchor': 'middle', class: 'ttl', text: n.label });
-      bob.append(t1);
+      const ty = hasSub ? p[1] - 2 : p[1] + 4.5;
+      const t1 = svg('text', { x: p[0], y: ty, 'text-anchor': 'middle', class: 'ttl', text: n.label });
+      g.append(t1);
       let t2 = null;
-      if (hasSub) { t2 = svg('text', { x: cx, y: ty + 15, 'text-anchor': 'middle', class: 'sub', text: n.sub }); bob.append(t2); }
-      lift.append(bob);
-      g.append(lift);
+      if (hasSub) { t2 = svg('text', { x: p[0], y: p[1] + 13, 'text-anchor': 'middle', class: 'sub', text: n.sub }); g.append(t2); }
       g.addEventListener('mouseenter', () => this.showTip(n, g));
       g.addEventListener('mouseleave', () => this.hideTip());
       g.addEventListener('focus', () => this.showTip(n, g));
       g.addEventListener('blur', () => this.hideTip());
       g.addEventListener('click', (ev) => { ev.stopPropagation(); this.showTip(n, g); });
-      this.nodeEls[n.id] = { g, t1, t2, box, w: d.w * 0.62 };
+      this.nodeEls[n.id] = { g, t1, t2, box, w: d.w };
       // shrink text that overflows after it is in the DOM
       requestAnimationFrame(() => this.fitText(n.id));
       return g;
@@ -601,13 +579,7 @@
       const color = tone === 'err' ? 'var(--err)' : tone === 'warn' ? 'var(--warn)' : tone === 'ok' ? 'var(--ok)' : opts.color || 'var(--accent)';
       const len = route.p.getTotalLength();
       const r = opts.r || 6;
-      const q = r * 1.5;
-      const dot = svg('g', { class: 'packet', opacity: opts.opacity || 1 });
-      dot.append(
-        svg('ellipse', { class: 'pshadow', cx: 0, cy: q * 1.5, rx: q * 0.95, ry: q * 0.38 }),
-        svg('polygon', { points: `0,${-q} ${q * .87},${-q / 2} 0,0 ${-q * .87},${-q / 2}`, fill: color, class: 'ptop' }),
-        svg('polygon', { points: `${-q * .87},${-q / 2} 0,0 0,${q} ${-q * .87},${q / 2}`, fill: color, class: 'pleft' }),
-        svg('polygon', { points: `${q * .87},${-q / 2} ${q * .87},${q / 2} 0,${q} 0,0`, fill: color, class: 'pright' }));
+      const dot = svg('circle', { r, class: 'packet', fill: color, opacity: opts.opacity || 1 });
       dot.style.color = color;
       this.gFx.append(dot);
       const dur = opts.dur || 650;
@@ -618,7 +590,7 @@
           const k = clamp((t - t0) / dur, 0, 1);
           const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
           const pt = route.p.getPointAtLength((route.rev ? 1 - e : e) * len);
-          dot.setAttribute('transform', `translate(${pt.x.toFixed(1)} ${(pt.y - 7 - Math.sin(k * Math.PI) * 5).toFixed(1)})`);
+          dot.setAttribute('cx', pt.x); dot.setAttribute('cy', pt.y);
           if (k < 1) requestAnimationFrame(step);
           else {
             dot.remove(); if (route.temp) setTimeout(() => route.temp.remove(), 250);
@@ -1477,31 +1449,16 @@
       const near = pts.map((q, j) => [j, Math.hypot(p[0] - q[0], p[1] - q[1])]).filter(([j]) => j !== i).sort((a, b) => a[1] - b[1]).slice(0, 2);
       near.forEach(([j]) => { if (i < j) links.push([i, j]); });
     });
-    const PAL = ['#6366f1', '#06b6d4', '#ec4899', '#f59e0b', '#10b981', '#8b5cf6', '#f43f5e'];
-    links.forEach(([i, j]) => net.append(svg('line', { x1: pts[i][0], y1: pts[i][1], x2: pts[j][0], y2: pts[j][1], stroke: 'var(--edge)', 'stroke-width': 1.2, 'stroke-dasharray': '2 5', opacity: .7 })));
-    // little isometric blocks instead of flat dots
-    pts.forEach((p, k) => {
-      const c = PAL[k % PAL.length]; const w = 16 + (k % 3) * 5; const h = w / 2; const z = 8 + (k % 4) * 4;
-      const g = svg('g', { transform: `translate(${p[0].toFixed(1)} ${p[1].toFixed(1)})`, class: 'iso-hero-block' });
-      g.style.setProperty('--c', c); g.style.animationDelay = (-(k * 0.37) % 4) + 's';
-      g.append(
-        svg('polygon', { points: `${-w},0 0,${h} 0,${h + z} ${-w},${z}`, fill: c, opacity: .78, style: 'filter:brightness(.85)' }),
-        svg('polygon', { points: `0,${h} ${w},0 ${w},${z} 0,${h + z}`, fill: c, opacity: .78, style: 'filter:brightness(.62)' }),
-        svg('polygon', { points: `0,${-h} ${w},0 0,${h} ${-w},0`, fill: c, opacity: .9, style: 'filter:brightness(1.12)' }));
-      net.append(g);
-    });
+    links.forEach(([i, j]) => net.append(svg('line', { x1: pts[i][0], y1: pts[i][1], x2: pts[j][0], y2: pts[j][1], stroke: 'var(--edge)', 'stroke-width': 1.2 })));
+    pts.forEach((p) => net.append(svg('circle', { cx: p[0], cy: p[1], r: 4, fill: 'var(--surface)', stroke: 'var(--accent)', 'stroke-width': 1.5 })));
     if (reduced) return;
-    const dots = links.map((_, k) => {
-      const c = svg('g', { class: 'iso-hero-pkt' });
-      const col = PAL[(k * 3) % PAL.length];
-      c.append(svg('polygon', { points: '0,-4 3.5,-2 0,0 -3.5,-2', fill: col, style: 'filter:brightness(1.2)' }), svg('polygon', { points: '-3.5,-2 0,0 0,4 -3.5,2', fill: col }), svg('polygon', { points: '3.5,-2 3.5,2 0,4 0,0', fill: col, style: 'filter:brightness(.7)' }));
-      net.append(c); return { c, t: Math.random(), v: 0.0002 + Math.random() * 0.0004 };
-    });
+    const dots = links.map(() => { const c = svg('circle', { r: 2.6, fill: 'var(--accent-2)' }); net.append(c); return { c, t: Math.random(), v: 0.0002 + Math.random() * 0.0004 }; });
     makeLoop(net, (dt) => {
       dots.forEach((d, k) => {
         d.t = (d.t + d.v * dt) % 1;
         const [i, j] = links[k];
-        d.c.setAttribute('transform', `translate(${(pts[i][0] + (pts[j][0] - pts[i][0]) * d.t).toFixed(1)} ${(pts[i][1] + (pts[j][1] - pts[i][1]) * d.t - 6).toFixed(1)})`);
+        d.c.setAttribute('cx', pts[i][0] + (pts[j][0] - pts[i][0]) * d.t);
+        d.c.setAttribute('cy', pts[i][1] + (pts[j][1] - pts[i][1]) * d.t);
       });
     });
   }
