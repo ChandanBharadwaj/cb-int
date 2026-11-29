@@ -454,6 +454,47 @@ service:
       processors: [memory_limiter, tail_sampling, batch]
       exporters: [otlp/traces]`,
       note: 'Run a first tier with the <code>loadbalancing</code> exporter (routing key = traceID) in front of this one, so every span of a trace reaches the same sampler.'
+    },
+    {
+      title: 'Spring Boot: Micrometer timer, bounded tags and a cardinality guard', lang: 'java',
+      code: `// spring-boot-starter-actuator + micrometer-registry-otlp (or -prometheus)
+@Configuration
+class MetricsGuards {
+  @Bean   // at most 200 distinct uri values; series beyond that are dropped, not stored
+  MeterFilter uriCardinalityGuard() {
+    return MeterFilter.maximumAllowableTags("http.server.requests", "uri", 200, MeterFilter.deny());
+  }
+}
+
+@Service
+class CheckoutService {
+  private static final Logger log = LoggerFactory.getLogger(CheckoutService.class);
+  private final MeterRegistry registry;
+  private final PaymentClient payments;
+  private final Timer paymentTimer;
+
+  CheckoutService(MeterRegistry registry, PaymentClient payments) {
+    this.registry = registry;
+    this.payments = payments;
+    this.paymentTimer = Timer.builder("checkout.payment")
+        .description("Time spent calling the payment provider")
+        .publishPercentileHistogram()       // buckets, so p99 aggregates across pods
+        .register(registry);
+  }
+
+  Receipt pay(Order order) {
+    return paymentTimer.record(() -> {
+      Receipt r = payments.charge(order);
+      // bounded tag values only: never orderId or userId as a tag
+      registry.counter("checkout.orders", "method", order.method(), "outcome", r.outcome())
+          .increment();
+      // Boot adds traceId and spanId to every log line when tracing is on
+      log.info("order paid orderId={} outcome={}", order.id(), r.outcome());
+      return r;
+    });
+  }
+}`,
+      note: 'Tags are for bounded values; put ids in logs and span attributes. The <code>MeterFilter</code> is a safety net so one bad <code>uri</code> tag cannot create millions of series.'
     }
   ],
 

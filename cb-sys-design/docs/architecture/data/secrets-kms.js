@@ -501,6 +501,53 @@ vault write auth/kubernetes/role/orders-app \\
 vault read database/creds/orders-rw
 vault lease revoke -prefix database/creds/orders-rw`,
       note: '<code>rotate-root</code> means the bootstrap password in step 1 stops working immediately. Running Vault inside the same cluster lets <code>auth/kubernetes/config</code> use the pod\'s own service account to call TokenReview.'
+    },
+    {
+      title: 'Spring Boot: envelope encryption with AWS KMS and AES-GCM', lang: 'java',
+      code: `// Envelope encryption with AWS SDK for Java 2.x (software.amazon.awssdk:kms).
+// The KMS key never leaves KMS; we store only the wrapped data key next to the data.
+@Service
+class FieldEncryptor {
+  record Sealed(byte[] wrappedKey, byte[] iv, byte[] ciphertext) {}
+  private final KmsClient kms;          // credentials from the pod's IAM role
+  private final String keyArn;
+  private final SecureRandom random = new SecureRandom();
+
+  FieldEncryptor(KmsClient kms, Environment env) {
+    this.kms = kms;
+    this.keyArn = env.getRequiredProperty("app.kms.key-arn");
+  }
+
+  Sealed encrypt(byte[] plaintext, String tenant) throws GeneralSecurityException {
+    var dk = kms.generateDataKey(r -> r.keyId(keyArn).keySpec(DataKeySpec.AES_256)
+        .encryptionContext(Map.of("tenant", tenant)));    // bound to the key, logged in CloudTrail
+    byte[] key = dk.plaintext().asByteArray();
+    byte[] iv = new byte[12];             // fresh 96-bit nonce per message
+    random.nextBytes(iv);
+    try {
+      return new Sealed(dk.ciphertextBlob().asByteArray(), iv,
+          aesGcm(Cipher.ENCRYPT_MODE, key, iv, tenant).doFinal(plaintext));
+    } finally {
+      Arrays.fill(key, (byte) 0);                        // drop the plaintext key at once
+    }
+  }
+
+  byte[] decrypt(Sealed s, String tenant) throws GeneralSecurityException {
+    byte[] key = kms.decrypt(r -> r.ciphertextBlob(SdkBytes.fromByteArray(s.wrappedKey()))
+        .encryptionContext(Map.of("tenant", tenant))).plaintext().asByteArray();
+    try {
+      return aesGcm(Cipher.DECRYPT_MODE, key, s.iv(), tenant).doFinal(s.ciphertext());
+    } finally { Arrays.fill(key, (byte) 0); }
+  }
+
+  private static Cipher aesGcm(int mode, byte[] key, byte[] iv, String aad) throws GeneralSecurityException {
+    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+    c.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv));
+    c.updateAAD(aad.getBytes(StandardCharsets.UTF_8));   // ciphertext only opens for this tenant
+    return c;
+  }
+}`,
+      note: 'One KMS call per encrypt is fine for low volume; for hot paths cache data keys for a short time (the AWS Encryption SDK does this). The encryption context must match on decrypt, which stops one tenant\'s ciphertext being opened as another\'s.'
     }
   ],
 

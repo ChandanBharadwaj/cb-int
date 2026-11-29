@@ -502,6 +502,45 @@ EXPOSE 8080
 # exec form: the JVM is PID 1 and receives SIGTERM directly
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "org.springframework.boot.loader.launch.JarLauncher"]`,
       note: 'The <code>tools</code> jar mode with <code>--launcher</code> is Spring Boot 3.3+; older versions use <code>-Djarmode=layertools ... extract</code>. Alternative with no Dockerfile at all: <code>./mvnw spring-boot:build-image</code> (Cloud Native Buildpacks), which also produces a layered, non-root image. No config and no secrets are copied into the image.'
+    },
+    {
+      title: 'Spring Boot: typed config, backing service and warm-up before readiness', lang: 'java',
+      code: `// III Config: env vars (PAYMENTS_BASE_URL, PAYMENTS_TIMEOUT, PAYMENTS_API_KEY) bind
+// to a typed, validated record. A missing or bad value stops startup, not a request.
+@Validated
+@ConfigurationProperties("payments")
+record PaymentsProperties(@NotNull URI baseUrl,
+                          @DefaultValue("2s") Duration timeout,
+                          @NotBlank String apiKey) {}
+
+@SpringBootApplication
+@ConfigurationPropertiesScan
+public class OrdersApplication {
+  public static void main(String[] args) { SpringApplication.run(OrdersApplication.class, args); }
+
+  @Bean   // IV Backing services: the payment API is an attached resource, swapped by config
+  RestClient paymentsClient(RestClient.Builder builder, PaymentsProperties p) {
+    var timeouts = new SimpleClientHttpRequestFactory();
+    timeouts.setConnectTimeout(p.timeout());
+    timeouts.setReadTimeout(p.timeout());
+    return builder.baseUrl(p.baseUrl().toString())
+        .defaultHeader("Authorization", "Bearer " + p.apiKey())
+        .requestFactory(timeouts)
+        .build();
+  }
+}
+
+// IX Disposability: Boot reports readiness ACCEPTING_TRAFFIC only after all runners
+// finish, so the pod gets no traffic until its cache is warm.
+@Component
+class CatalogWarmup implements ApplicationRunner {
+  private final CatalogCache cache;
+  CatalogWarmup(CatalogCache cache) { this.cache = cache; }
+
+  @Override
+  public void run(ApplicationArguments args) { cache.preload(); }
+}`,
+      note: 'Relaxed binding maps <code>PAYMENTS_BASE_URL</code> to <code>payments.base-url</code>, so the same jar runs in every environment. Keep the warm-up short and bounded, or the startup probe will kill the pod.'
     }
   ],
 

@@ -506,6 +506,36 @@ def charge(order_id: str, amount_cents: int) -> None:
             log.error("charge failed", extra={"fields": {"order_id": order_id}})
             raise`,
       note: 'Needs <code>opentelemetry-sdk</code> and <code>opentelemetry-exporter-otlp-proto-http</code>. In production you would usually let <code>opentelemetry-instrument</code> (auto-instrumentation) add HTTP and DB spans and the logging integration inject ids.'
+    },
+    {
+      title: 'Spring Boot: one Observation gives a metric, a span and correlated logs', lang: 'java',
+      code: `// One Observation feeds all three pillars: a timer metric (payment.charge),
+// a span (charge card), and log lines that carry traceId / spanId.
+// deps: spring-boot-starter-actuator, micrometer-tracing-bridge-otel, an OTLP exporter
+@Service
+class PaymentService {
+  private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
+  private final ObservationRegistry observations;
+  private final PaymentGateway gateway;
+
+  PaymentService(ObservationRegistry observations, PaymentGateway gateway) {
+    this.observations = observations;
+    this.gateway = gateway;
+  }
+
+  Receipt charge(Order order) {
+    return Observation.createNotStarted("payment.charge", observations)
+        .contextualName("charge " + order.method())          // span name
+        .lowCardinalityKeyValue("method", order.method())    // metric tag + span attribute
+        .highCardinalityKeyValue("order.id", order.id())     // span attribute only
+        .observe(() -> {
+          // inside observe() the span is current, so MDC holds its traceId and spanId
+          log.info("charging order {} amount {}", order.id(), order.amount());
+          return gateway.charge(order);                    // an exception marks the span as error
+        });
+  }
+}`,
+      note: 'Low-cardinality key values become metric tags and span attributes; high-cardinality ones go to the span only. <code>@Observed</code> on a method does the same once the <code>ObservedAspect</code> is enabled.'
     }
   ],
 

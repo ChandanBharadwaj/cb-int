@@ -519,6 +519,48 @@ COMMIT;
 
 -- keep scanning the graph when filters remove candidates (pgvector 0.8+)
 SET hnsw.iterative_scan = relaxed_order;`
+    },
+    {
+      title: 'Spring Boot: Spring AI RAG advisor with a tenant filter and a tool', lang: 'java',
+      code: `// Spring AI 2.x: spring-ai-starter-model-openai, spring-ai-starter-vector-store-pgvector,
+// spring-ai-vector-store-advisor (1.x: spring-ai-advisors-vector-store)
+@Service
+class SupportAgent {
+  private final ChatClient chat;
+
+  SupportAgent(ChatClient.Builder builder, VectorStore store, TicketTools tools) {
+    this.chat = builder
+        .defaultSystem("Answer only from the given context and cite doc ids. "
+            + "If the context does not contain the answer, say you do not know.")
+        .defaultAdvisors(QuestionAnswerAdvisor.builder(store)   // retrieve, add context
+            .searchRequest(SearchRequest.builder().topK(6).similarityThreshold(0.5).build())
+            .build())
+        .defaultTools(tools)              // Spring AI runs the tool-calling loop
+        .build();
+  }
+
+  // tenantId comes from the authenticated principal, never from the prompt
+  String ask(String tenantId, String question) {
+    return chat.prompt()
+        .user(question)
+        .advisors(a -> a.param(QuestionAnswerAdvisor.FILTER_EXPRESSION,
+            "tenant == '" + tenantId + "'"))     // ACL filter runs inside the vector search
+        .call()
+        .content();
+  }
+}
+
+@Component
+class TicketTools {
+  private final TicketRepository tickets;
+  TicketTools(TicketRepository tickets) { this.tickets = tickets; }
+
+  @Tool(description = "Get the status of a support ticket by id")
+  String ticketStatus(@ToolParam(description = "Ticket id, e.g. T-1234") String id) {
+    return tickets.status(id);            // read-only tool: safe for the model to call
+  }
+}`,
+      note: 'The advisor runs the similarity search and adds the chunks to the prompt; <code>@Tool</code> methods are offered to the model and Spring AI runs the tool-calling loop. Build the tenant filter from the security context only, so a prompt cannot widen it.'
     }
   ],
 

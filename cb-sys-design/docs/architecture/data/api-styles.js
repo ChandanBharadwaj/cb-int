@@ -172,7 +172,7 @@
         { id: 'bff', label: 'GraphQL BFF', sub: 'one query per screen', kind: 'edge', wide: [330, 140], tall: [105, 105], tip: 'Spring for GraphQL or a federation gateway. Resolvers call services over gRPC, batched with DataLoader.' },
         { id: 'cdn', label: 'CDN', sub: 'caches GET + ETag', kind: 'edge', wide: [290, 400], tall: [350, 105], tip: 'Caches public REST GET responses by URL, using Cache-Control and ETag.' },
         { id: 'gw', label: 'API gateway', sub: 'REST · auth · limits', kind: 'edge', wide: [490, 400], tall: [350, 215], tip: 'Public REST. Can transcode REST/JSON to gRPC using google.api.http options.' },
-        { id: 'cat', label: 'Catalog svc', sub: 'gRPC · protobuf', kind: 'service', wide: [700, 60], tall: [70, 325], tip: 'Owns products. Exposes a gRPC service from a .proto contract.' },
+        { id: 'cat', label: 'Catalog svc', sub: 'products · sellers', kind: 'service', wide: [700, 60], tall: [70, 325], tip: 'Owns products and sellers. Exposes a gRPC service from a .proto contract.' },
         { id: 'rev', label: 'Reviews svc', sub: 'gRPC · protobuf', kind: 'service', wide: [700, 200], tall: [210, 325], tip: 'Owns reviews. Server-streaming RPC for live updates.' },
         { id: 'ord', label: 'Orders svc', sub: 'gRPC · protobuf', kind: 'service', wide: [700, 340], tall: [350, 325], tip: 'Owns orders. Public order APIs reach it through the gateway.' },
         { id: 'odb', label: 'Postgres', sub: 'orders DB', kind: 'store', wide: [900, 340], tall: [350, 435], tip: 'The style of API does not change the data model underneath.' }
@@ -196,7 +196,7 @@
         id: 'screen', title: 'Product page via GraphQL BFF', tone: 'ok',
         steps: [
           { text: 'The mobile app sends <b>one</b> query: <code>product(id) { title price seller { name } reviews(first: 3) { stars } }</code>.', flow: ['mob>bff'], badges: { mob: '1 request' } },
-          { text: 'The BFF resolves each field. Product, reviews and seller are fetched <b>in parallel over gRPC</b>, each with a deadline passed down from the client\'s timeout.', flow: [['bff>cat', 'bff>rev', 'bff>ord']], badges: { bff: 'deadline 300 ms' } },
+          { text: 'The BFF resolves each field. Product with its seller (Catalog) and reviews are fetched <b>in parallel over gRPC</b>, each with a deadline passed down from the client\'s timeout.', flow: [['bff>cat', 'bff>rev']], badges: { bff: 'deadline 300 ms' } },
           { text: 'Responses are small protobuf messages. The BFF builds JSON with <b>only the requested fields</b>.', flow: [['cat>bff', 'rev>bff']], ok: ['bff'] },
           { text: 'One round trip from the phone. The cost moved to the server side, on fast links inside the data centre.', flow: ['bff>mob'], ok: ['mob'], badges: { mob: ['1 trip · 1.2 KB', 'ok'] }, tone: 'ok' }
         ]
@@ -205,7 +205,7 @@
         id: 'rest', title: 'Same page via plain REST', tone: 'warn',
         steps: [
           { text: 'Without a BFF the app calls the services itself. First <code>GET /products/42</code>: it needs the <code>sellerId</code> before it can ask for the seller.', flow: ['mob>bff', 'bff>cat'], labels: { bff: { label: 'Gateway', sub: 'pass-through REST' } }, badges: { mob: 'wave 1' } },
-          { text: 'Then a second wave: <code>GET /sellers/7</code> and <code>GET /products/42/reviews</code>. Each wave costs a full mobile round trip.', flow: [['bff>rev', 'bff>ord']], labels: { bff: { label: 'Gateway', sub: 'pass-through REST' } }, warn: ['mob'], badges: { mob: ['wave 2', 'warn'] }, tone: 'warn' },
+          { text: 'Then a second wave: <code>GET /sellers/7</code> and <code>GET /products/42/reviews</code>. Each wave costs a full mobile round trip.', flow: [['bff>cat', 'bff>rev']], labels: { bff: { label: 'Gateway', sub: 'pass-through REST' } }, warn: ['mob'], badges: { mob: ['wave 2', 'warn'] }, tone: 'warn' },
           { text: 'Each response is the whole resource: descriptions, image lists, timestamps. The screen uses a small part: <b>over-fetching</b>.', nodes: ['mob'], warn: ['mob'], badges: { mob: ['4 calls · 9 KB', 'warn'] } },
           { text: 'REST can fix this too: sparse fieldsets (<code>?fields=</code>), compound documents (<code>?include=seller</code>), or a REST BFF endpoint per screen. Each is a contract you must maintain.', nodes: ['bff'], ok: ['bff'], tone: 'ok' }
         ]
@@ -232,8 +232,8 @@
         id: 'nplus1', title: 'GraphQL query storm: N+1 and cost', tone: 'err',
         steps: [
           { text: 'A new screen queries 50 products, each with its seller and top reviews. The schema allows it.', flow: ['web>bff'], badges: { bff: '50 products' } },
-          { text: 'Naive resolvers call the seller service <b>once per product</b>: 1 + 50 + 50 back-end calls for one query. That is the <b>N+1 problem</b>.', flow: [['bff>cat', 'bff>rev', 'bff>ord'], ['bff>rev', 'bff>ord'], ['bff>rev', 'bff>ord']], err: ['bff', 'rev'], badges: { bff: ['101 calls', 'err'], rev: ['overloaded', 'err'] }, tone: 'err' },
-          { text: 'Fix 1: <b>batching</b>. A DataLoader (Spring <code>@BatchMapping</code>) collects keys per request and sends one <code>BatchGetSellers(ids)</code> call.', flow: [['bff>cat', 'bff>rev', 'bff>ord']], ok: ['bff'], badges: { bff: ['3 calls', 'ok'] } },
+          { text: 'Naive resolvers fetch the seller and the reviews <b>once per product</b>: 1 + 50 + 50 back-end calls for one query. That is the <b>N+1 problem</b>.', flow: [['bff>cat', 'bff>rev'], ['bff>cat', 'bff>rev'], ['bff>cat', 'bff>rev']], err: ['bff', 'cat', 'rev'], badges: { bff: ['101 calls', 'err'], rev: ['overloaded', 'err'] }, tone: 'err' },
+          { text: 'Fix 1: <b>batching</b>. A DataLoader (Spring <code>@BatchMapping</code>) collects keys per request and sends one <code>BatchGetSellers(ids)</code> call.', flow: [['bff>cat', 'bff>rev']], ok: ['bff'], badges: { bff: ['3 calls', 'ok'] } },
           { text: 'Fix 2: <b>limits</b>. Maximum depth and cost per query, persisted queries only in production, and per-client rate limits.', nodes: ['bff'], ok: ['bff', 'rev'], tone: 'ok' }
         ]
       }

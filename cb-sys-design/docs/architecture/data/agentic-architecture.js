@@ -543,7 +543,7 @@ RETURNING steps;
 -- Before every tool call: record the intent. On resume the insert conflicts,
 -- so the worker reads the stored result instead of executing the tool again.
 INSERT INTO agent_step (run_id, seq, tool, args, idempotency_key, decision)
-VALUES ($1, $2, $3, $4, $1::text || ':' || $2::text, $5)
+VALUES ($1, $2, $3, $4, $1::uuid::text || ':' || $2::int::text, $5)
 ON CONFLICT (idempotency_key) DO NOTHING
 RETURNING seq;`,
         note: 'The single <code>UPDATE … WHERE</code> is a compare-and-set, so two workers cannot both take the last step of a budget. If the insert returns no row and <code>result</code> is still NULL, the earlier attempt may or may not have reached the tool: call it again with the <b>same idempotency key</b> and let the tool deduplicate.'

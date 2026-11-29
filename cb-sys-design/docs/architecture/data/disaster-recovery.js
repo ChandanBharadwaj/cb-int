@@ -501,6 +501,49 @@ if __name__ == "__main__":
     print(json.dumps(report))               # ship to the dr_drill table / metrics
     raise SystemExit(0 if report["pass"] else 1)`,
       note: 'Run it on an isolated host on a schedule (e.g. weekly). <code>newest_row_age_s</code> approximates the RPO of the backup chain at test time. Alert if the job fails, is missing, or the measured RTO trends towards the target.'
+    },
+    {
+      title: 'Spring Boot: read-only switch for a failover', lang: 'java',
+      code: `// Degraded mode during a regional failover: serve reads from the promoted replica,
+// reject writes with 503 until the new primary is verified.
+// Expose it: management.endpoints.web.exposure.include=health,drmode (admin-only)
+@Component
+@Endpoint(id = "drmode")                 // GET / POST /actuator/drmode {"readOnly": true}
+class DrModeEndpoint {
+  private final AtomicBoolean readOnly = new AtomicBoolean(false);
+
+  @ReadOperation
+  Map<String, Object> mode() { return Map.of("readOnly", readOnly.get()); }
+
+  @WriteOperation
+  Map<String, Object> set(boolean readOnly) {
+    this.readOnly.set(readOnly);
+    return mode();
+  }
+
+  boolean isReadOnly() { return readOnly.get(); }
+}
+
+@Component
+class ReadOnlyFilter extends OncePerRequestFilter {
+  private final DrModeEndpoint dr;
+  ReadOnlyFilter(DrModeEndpoint dr) { this.dr = dr; }
+
+  @Override
+  protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
+      throws ServletException, IOException {
+    boolean write = !HttpMethod.GET.matches(req.getMethod()) && !HttpMethod.HEAD.matches(req.getMethod());
+    if (dr.isReadOnly() && write && !req.getRequestURI().startsWith("/actuator")) {
+      res.setStatus(HttpStatus.SERVICE_UNAVAILABLE.value());
+      res.setHeader(HttpHeaders.RETRY_AFTER, "120");
+      res.setContentType("text/plain");
+      res.getWriter().write("Read-only during failover, please retry later");
+      return;
+    }
+    chain.doFilter(req, res);
+  }
+}`,
+      note: 'Flip the switch from the runbook (or the failover script) before promoting the standby, and back after verification. Also set the read replica connection read-only so a missed path fails loudly.'
     }
   ],
 

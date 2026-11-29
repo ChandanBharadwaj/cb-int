@@ -498,6 +498,37 @@ if __name__ == "__main__":
     a = ap.parse_args(); DIR.mkdir(parents=True, exist_ok=True)
     print(new(a.title, a.supersedes)) if a.cmd == "new" else index()`,
       note: 'Same idea as adr-tools (<code>adr init docs/adr</code>, <code>adr new -s 42 Use managed queue</code>, <code>adr generate toc</code>) in plain Python 3.11. Run <code>index</code> in CI so the decision log is never edited by hand.'
+    },
+    {
+      title: 'ArchUnit: an ADR enforced as a test', lang: 'java',
+      code: `// ArchUnit 1.x (archunit-junit5, test scope): decisions in ADRs become failing builds.
+@AnalyzeClasses(packages = "com.acme.orders", importOptions = ImportOption.DoNotIncludeTests.class)
+class ArchitectureDecisionsTest {
+
+  @ArchTest   // ADR-0012: controllers go through services, never straight to repositories
+  static final ArchRule layering = layeredArchitecture().consideringAllDependencies()
+      .layer("Web").definedBy("..web..")
+      .layer("Service").definedBy("..service..")
+      .layer("Persistence").definedBy("..persistence..")
+      .whereLayer("Web").mayNotBeAccessedByAnyLayer()
+      .whereLayer("Service").mayOnlyBeAccessedByLayers("Web")
+      .whereLayer("Persistence").mayOnlyBeAccessedByLayers("Service")
+      .because("ADR-0012 (docs/adr/0012-layered-modules.md)");
+
+  @ArchTest   // ADR-0015: the domain model has no web or JPA types
+  static final ArchRule domainIsFrameworkFree = noClasses()
+      .that().resideInAPackage("..domain..")
+      .should().dependOnClassesThat()
+      .resideInAnyPackage("org.springframework.web..", "jakarta.persistence..")
+      .because("ADR-0015 (docs/adr/0015-framework-free-domain.md)");
+
+  @ArchTest   // ADR-0019 supersedes ADR-0007: RestClient replaces RestTemplate
+  static final ArchRule noRestTemplate = noClasses()
+      .should().dependOnClassesThat()
+      .haveFullyQualifiedName("org.springframework.web.client.RestTemplate")
+      .because("ADR-0019 (docs/adr/0019-restclient.md)");
+}`,
+      note: 'Each rule names its ADR in <code>because()</code>, so the build failure points the developer at the reasoning. When an ADR is superseded, the test changes in the same pull request.'
     }
   ],
 

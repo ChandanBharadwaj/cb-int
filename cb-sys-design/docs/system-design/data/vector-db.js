@@ -469,6 +469,38 @@ for ef in (16, 32, 64, 128, 256):
     recall = np.mean([len(set(a) & set(b)) / 10 for a, b in zip(ids, gt)])
     print(f"efSearch={ef:4d}  recall@10={recall:.3f}")`,
       note: 'On this synthetic clustered data, recall@10 rose from about 0.86 at ef 16 to 0.98 at ef 64 and 0.995 at ef 128 in our run (CPU, under a minute). Pure random Gaussian vectors are a worst case with far lower recall. Run it on a sample of <b>your real embeddings and queries</b>, then pick the smallest ef that meets your recall target.'
+    },
+    {
+      title: 'Spring Boot: Spring AI VectorStore ingest and filtered search', lang: 'java',
+      code: `// spring-ai-starter-vector-store-pgvector + an embedding-model starter
+// spring.ai.vectorstore.pgvector: index-type HNSW, distance-type COSINE_DISTANCE
+@Service
+class DocIndex {
+  private final VectorStore store;
+  DocIndex(VectorStore store) { this.store = store; }
+
+  void reindex(String docId, String tenant, List<String> chunks) {
+    var f = new FilterExpressionBuilder();
+    store.delete(f.eq("doc_id", docId).build());   // drop old chunks of this doc
+    List<Document> docs = new ArrayList<>();
+    for (int i = 0; i < chunks.size(); i++) {
+      docs.add(new Document(chunks.get(i),
+          Map.of("doc_id", docId, "tenant", tenant, "chunk", i)));
+    }
+    store.add(docs);                               // embeds in batches, then inserts
+  }
+
+  List<Document> search(String tenant, String query) {
+    var f = new FilterExpressionBuilder();
+    return store.similaritySearch(SearchRequest.builder()
+        .query(query)
+        .topK(10)
+        .similarityThreshold(0.6)                  // drop weak matches
+        .filterExpression(f.eq("tenant", tenant).build())  // metadata filter in the same query
+        .build());
+  }
+}`,
+      note: 'The same code works against pgvector, Qdrant, Milvus or Elasticsearch by swapping the starter. Delete-then-add keeps re-indexing idempotent when a document shrinks to fewer chunks.'
     }
   ],
 

@@ -505,6 +505,39 @@ def report(path: str, sev: str = "1") -> None:
 if __name__ == "__main__":
     report("incidents.csv")   # columns: id,sev,started_at,detected_at,...`,
       note: 'Show the median and p90 next to the mean: with skewed durations the mean alone hides what a typical incident looks like. Use the phases to decide where to invest (alerts, paging, rollback), not as a team target.'
+    },
+    {
+      title: 'Spring Boot: Alertmanager webhook that writes the incident timeline', lang: 'java',
+      code: `// alertmanager.yml receiver: webhook_configs: [{ url: http://incident-bot/alertmanager }]
+// Builds the incident timeline from alert state changes, so MTTD and
+// time-to-mitigate come from real timestamps, not from memory at the postmortem.
+@RestController
+class AlertTimelineController {
+  record Alert(String status, Map<String, String> labels, Map<String, String> annotations,
+               Instant startsAt, Instant endsAt, String fingerprint) {}
+  record Notification(String status, String groupKey, List<Alert> alerts) {}
+
+  private final JdbcClient db;
+  AlertTimelineController(JdbcClient db) { this.db = db; }
+
+  @PostMapping("/alertmanager")
+  ResponseEntity<Void> receive(@RequestBody Notification n) {
+    for (Alert a : n.alerts()) {
+      boolean firing = "firing".equals(a.status());
+      db.sql("""
+          INSERT INTO incident_event (fingerprint, kind, severity, summary, at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (fingerprint, kind, at) DO NOTHING
+          """)                                      // repeat notifications are no-ops
+        .params(a.fingerprint(), firing ? "alert_fired" : "alert_resolved",
+                a.labels().get("severity"), a.annotations().get("summary"),
+                Timestamp.from(firing ? a.startsAt() : a.endsAt()))
+        .update();
+    }
+    return ResponseEntity.noContent().build();        // answer fast: Alertmanager retries on 5xx
+  }
+}`,
+      note: 'Alertmanager re-sends a firing alert every <code>repeat_interval</code>, so the insert must be idempotent. Ack and mitigation events from the pager and the incident channel go into the same table for the phase timings.'
     }
   ],
 

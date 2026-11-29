@@ -523,6 +523,46 @@ management:
 # Build clients from the auto-configured RestClient.Builder / WebClient.Builder,
 # so Micrometer copies trace context from the inbound request to outbound calls.`,
       note: 'Requires <code>micrometer-tracing-<wbr>bridge-otel</code> (or <code>-brave</code>) on the classpath. A <code>new RestTemplate()</code> created by hand is <b>not</b> instrumented and breaks the trace at that hop. The app timeout sits just above the mesh timeout so the mesh decides first.'
+    },
+    {
+      title: 'Spring Boot: what the app still does inside the mesh', lang: 'java',
+      code: `// With a sidecar, the app calls plain http://payments: the mesh adds mTLS,
+// retries and timeouts. No keystore, no retry loop. The app's one job is to
+// forward context headers so Envoy and the tracer can join the hops.
+@Configuration
+class PaymentsClientConfig {
+  private static final List<String> FORWARD = List.of("x-request-id");  // Envoy's correlation id
+
+  @Bean   // Boot's builder is instrumented: Micrometer adds traceparent itself
+  RestClient paymentsClient(RestClient.Builder builder) {
+    return builder
+        .baseUrl("http://payments.payments.svc.cluster.local:8080")    // mesh upgrades to mTLS
+        .requestInterceptor((request, body, execution) -> {
+          if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
+            HttpServletRequest inbound = attrs.getRequest();
+            for (String name : FORWARD) {
+              String value = inbound.getHeader(name);
+              if (value != null && request.getHeaders().getFirst(name) == null) {
+                request.getHeaders().set(name, value);
+              }
+            }
+          }
+          return execution.execute(request, body);
+        })
+        .build();
+  }
+}
+
+@Service
+class PaymentsGateway {
+  private final RestClient payments;
+  PaymentsGateway(RestClient paymentsClient) { this.payments = paymentsClient; }
+
+  ChargeResult charge(ChargeRequest req) {      // one attempt: the mesh owns retries
+    return payments.post().uri("/charges").body(req).retrieve().body(ChargeResult.class);
+  }
+}`,
+      note: 'Istio needs the app to copy <code>x-request-id</code> and the trace headers from inbound to outbound calls; Micrometer handles <code>traceparent</code>, the interceptor handles the rest. Request attributes are thread-bound, so copy them yourself before going async.'
     }
   ],
 

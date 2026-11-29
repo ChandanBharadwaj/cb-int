@@ -516,6 +516,36 @@ p90 = quantiles(lt, n=10)[-1] if len(lt) >= 2 else lt[0]
 print(f"changes: {len(lt)}  median lead time: {p50:.1f} h  p90: {p90:.1f} h")
 print("deployment frequency:", len(deploys), "per period")`,
       note: 'DORA measures from <b>commit</b> to running in production, per change, and reports the median. Count every commit a deploy ships, not just the head. Compare teams on and off the golden path, never individuals.'
+    },
+    {
+      title: 'Spring Boot: golden-path starter as an auto-configuration', lang: 'java',
+      code: `// acme-platform-starter: a golden-path service gets these defaults from one dependency.
+// Listed in META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports
+@AutoConfiguration
+@EnableConfigurationProperties(PlatformProperties.class)
+public class PlatformAutoConfiguration {
+
+  @Bean   // every metric carries owner + tier: dashboards, alerts and cost reports group by team
+  @ConditionalOnMissingBean(name = "platformMetricTags")
+  MeterRegistryCustomizer<MeterRegistry> platformMetricTags(PlatformProperties p) {
+    return registry -> registry.config().commonTags("team", p.team(), "tier", p.tier());
+  }
+
+  @Bean   // every RestClient built from Boot's builder identifies the calling service
+  @ConditionalOnMissingBean(name = "platformRestClientDefaults")
+  RestClientCustomizer platformRestClientDefaults(PlatformProperties p) {
+    return builder -> builder.defaultHeader("X-Caller-Team", p.team());
+  }
+}
+
+// platform.team is written by the scaffolder from the catalog owner. A service
+// without an owner fails at startup instead of becoming an orphan in production.
+@Validated
+@ConfigurationProperties("platform")
+public record PlatformProperties(
+    @NotBlank String team,
+    @DefaultValue("standard") @Pattern(regexp = "critical|standard|batch") String tier) {}`,
+      note: 'Teams get the defaults by adding one dependency and can override any bean by defining their own. In Boot 4 <code>MeterRegistryCustomizer</code> and <code>RestClientCustomizer</code> moved to new packages, so the starter is versioned per Boot line.'
     }
   ],
 

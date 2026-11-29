@@ -479,6 +479,40 @@ class BlockManager:
         self.free.extend(self.tables.pop(seq))
         del self.lens[seq]`,
       note: 'Real engines add ref counts and prefix hashes per block, so identical prefixes share physical blocks with copy-on-write.'
+    },
+    {
+      title: 'Spring Boot: Spring AI streaming proxy to vLLM', lang: 'java',
+      code: `// Spring AI 2.x (Boot 4) + spring-ai-starter-model-openai, with spring.ai.openai.base-url
+// pointed at vLLM's OpenAI-compatible server and the model set to vLLM's model name.
+@RestController
+class ChatProxy {
+  private final ChatClient chat;
+  private final Semaphore slots = new Semaphore(256);    // in-flight streams per pod
+
+  ChatProxy(ChatClient.Builder builder) {
+    this.chat = builder
+        .defaultSystem("You are a concise support assistant.")  // byte-identical: prefix-cache hits
+        .build();
+  }
+
+  record Ask(String question, Integer maxTokens) {}
+
+  @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+  Flux<String> chat(@RequestBody Ask ask) {
+    if (!slots.tryAcquire()) {                             // shed load instead of queueing forever
+      throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "busy, retry later");
+    }
+    int maxTokens = ask.maxTokens() == null ? 512 : Math.min(ask.maxTokens(), 2048);
+    return chat.prompt()
+        .user(ask.question())
+        .options(ChatOptions.builder().maxTokens(maxTokens))   // 1.x: add .build()
+        .stream()
+        .content()                                         // Flux of token deltas, sent as SSE
+        .timeout(Duration.ofSeconds(60))
+        .doFinally(signal -> slots.release());             // complete, error or client cancel
+  }
+}`,
+      note: 'Returning a <code>Flux</code> from Spring MVC streams Server-Sent Events; when the client disconnects the subscription is cancelled, the upstream HTTP call closes and vLLM frees the KV blocks. The semaphore sheds load with 429 instead of queueing.'
     }
   ],
 
