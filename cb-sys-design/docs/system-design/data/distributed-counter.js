@@ -322,7 +322,7 @@ SD.register({
       { title: 'HyperLogLog', url: 'https://redis.io/docs/latest/develop/data-types/probabilistic/hyperloglogs/', pub: 'Redis documentation' },
       { title: 'Keeping YouTube Views Authentic', url: 'https://blog.youtube/news-and-events/keeping-youtube-views-authentic', pub: 'YouTube Official Blog, 2014' },
       { title: 'Counting is Hard: Probabilistic Algorithms for View Counting at Reddit', url: 'https://www.infoq.com/presentations/algorithms-counting-reddit', pub: 'InfoQ (talk by Krishnan Chandra, Reddit)' },
-      { title: 'Netflix Introduces Distributed Counter Abstraction', url: 'https://www.infoq.com/news/2024/12/netflix-distributed-counter', pub: 'InfoQ, December 2024 (summary of the Netflix TechBlog post)' },
+      { title: 'Netflix\'s Distributed Counter Abstraction', url: 'https://netflixtechblog.com/netflixs-distributed-counter-abstraction-8d0c45eb66b2', pub: 'Netflix TechBlog, November 2024' },
       { title: 'Scalable Eventually Consistent Counters over Unreliable Networks', url: 'https://arxiv.org/pdf/1307.3207', pub: 'Almeida & Baquero, arXiv, 2013' },
       { title: 'How engagement metrics are counted', url: 'https://support.google.com/youtube/answer/2991785', pub: 'YouTube Help' }
     ]

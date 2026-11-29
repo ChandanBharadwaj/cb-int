@@ -378,11 +378,12 @@
         { title: 'Pattern: API Gateway / Backends for Frontends', url: 'https://microservices.io/patterns/apigateway', pub: 'Chris Richardson, microservices.io' },
         { title: 'Pattern: API Composition', url: 'https://microservices.io/patterns/data/api-composition.html', pub: 'Chris Richardson, microservices.io' },
         { title: 'Overambitious API gateways', url: 'https://www.thoughtworks.com/en-us/radar/platforms/overambitious-api-gateways', pub: 'Thoughtworks Technology Radar, Hold, 2015–2018' },
-        { title: 'InfoQ news report on Netflix\'s GraphQL federation', url: 'https://www.infoq.com/news/2020/12/netflix-graphql-federation', pub: 'InfoQ, December 2020' },
+        { title: 'Netflix Implements GraphQL Federation at Scale', url: 'https://www.infoq.com/news/2020/12/netflix-graphql-federation', pub: 'InfoQ, December 2020' },
         { title: 'Introduction to Entities', url: 'https://www.apollographql.com/docs/federation/entities/', pub: 'Apollo Federation documentation' },
-        { title: 'InfoQ article on the federated GraphQL platform at Netflix', url: 'https://www.infoq.com/articles/federated-GraphQL-platform-Netflix', pub: 'InfoQ, 2023' },
-        { title: 'InfoQ news report on the Backend for Frontend pattern', url: 'https://www.infoq.com/news/2015/12/bff-backend-frontend-pattern', pub: 'InfoQ, December 2015' },
-        { title: 'InfoQ news report on SoundCloud\'s BFFs', url: 'https://www.infoq.com/news/2021/09/soundcloud-bff', pub: 'InfoQ, September 2021' }
+        { title: 'Evolving the Federated GraphQL Platform at Netflix', url: 'https://www.infoq.com/articles/federated-GraphQL-platform-Netflix', pub: 'Kavitha Srinivasan, InfoQ, August 2023' },
+        { title: 'A Pattern for API Backends Serving Frontends', url: 'https://www.infoq.com/news/2015/12/bff-backend-frontend-pattern', pub: 'InfoQ, December 2015' },
+        { title: 'The "Backends for Frontends" Pattern at SoundCloud', url: 'https://www.infoq.com/news/2021/09/soundcloud-bff', pub: 'InfoQ, September 2021' },
+        { title: 'How Netflix Scales its API with GraphQL Federation (Part 1)', url: 'https://netflixtechblog.com/how-netflix-scales-its-api-with-graphql-federation-part-1-ae3557c187e2', pub: 'Netflix Technology Blog, 2020 (the primary account behind the InfoQ report)' }
       ]
     },
 

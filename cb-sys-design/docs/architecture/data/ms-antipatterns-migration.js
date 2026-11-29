@@ -370,7 +370,7 @@
       ],
       sources: [
         { title: 'Goodbye Microservices: From 100s of problem children to 1 superstar', url: 'https://www.twilio.com/en-us/blog/developers/best-practices/goodbye-microservices', pub: 'Alexandra Noonan, Segment (now on the Twilio blog), July 2018' },
-        { title: 'InfoQ report on Prime Video\'s audio/video monitoring service moving to a single process', url: 'https://www.infoq.com/news/2023/05/prime-ec2-ecs-saves-costs', pub: 'InfoQ, May 2023 (reporting the Prime Video Tech blog)' },
+        { title: 'Prime Video Switched from Serverless to EC2 and ECS to Save Costs', url: 'https://www.infoq.com/news/2023/05/prime-ec2-ecs-saves-costs', pub: 'InfoQ, May 2023 (reporting the Prime Video Tech blog)' },
         { title: 'Introducing Domain-Oriented Microservice Architecture', url: 'https://www.uber.com/blog/microservice-architecture/', pub: 'Uber Engineering, 2020' },
         { title: 'Monolith First', url: 'https://www.martinfowler.com/bliki/MonolithFirst.html', pub: 'Martin Fowler, 2015' },
         { title: 'Microservice Prerequisites', url: 'https://martinfowler.com/bliki/MicroservicePrerequisites.html', pub: 'Martin Fowler, 2014' },

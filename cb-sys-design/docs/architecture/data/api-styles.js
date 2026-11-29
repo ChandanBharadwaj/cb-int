@@ -337,9 +337,9 @@
         { title: 'The GitHub GraphQL API', url: 'https://github.blog/engineering/the-github-graphql-api/', pub: 'GitHub Blog, Sep 2016' },
         { title: 'API design guide', url: 'https://docs.cloud.google.com/apis/design', pub: 'Google Cloud documentation' },
         { title: 'gRPC-Web is Generally Available', url: 'https://grpc.io/blog/gRPC-web-ga/', pub: 'grpc.io blog, 2018' },
-        { title: 'Netflix Implements GraphQL Federation at Scale', url: 'https://www.infoq.com/news/2020/12/netflix-graphql-federation', pub: 'InfoQ, Dec 2020' },
+        { title: 'How Netflix Scales its API with GraphQL Federation (Part 1)', url: 'https://netflixtechblog.com/how-netflix-scales-its-api-with-graphql-federation-part-1-ae3557c187e2', pub: 'Netflix TechBlog, Nov 2020' },
         { title: 'Serving over HTTP', url: 'https://graphql.org/learn/serving-over-http', pub: 'graphql.org' },
-        { title: 'GitHub GraphQL API (InfoQ coverage)', url: 'https://www.infoq.com/news/2016/10/graphQL-GitHub', pub: 'InfoQ, Oct 2016' },
+        { title: 'GitHub Adopts New GraphQL API', url: 'https://www.infoq.com/news/2016/10/graphQL-GitHub', pub: 'InfoQ, Oct 2016' },
         { title: 'AIP-121: Resource-oriented design', url: 'https://google.aip.dev/121', pub: 'Google API Improvement Proposals' }
       ]
     },

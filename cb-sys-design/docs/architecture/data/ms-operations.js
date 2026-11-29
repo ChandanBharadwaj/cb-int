@@ -355,7 +355,7 @@
         { title: 'A Conversation with Werner Vogels', url: 'https://queue.acm.org/detail.cfm?id=1142065', pub: 'ACM Queue, 2006' },
         { title: 'Parallel Change', url: 'https://www.martinfowler.com/bliki/ParallelChange.html', pub: 'martinfowler.com bliki' },
         { title: 'APIs as infrastructure: future-proofing Stripe with versioning', url: 'https://stripe.com/blog/api-versioning', pub: 'Stripe blog, 2017' },
-        { title: 'InfoQ report on "Full Cycle Developers at Netflix"', url: 'https://www.infoq.com/news/2018/06/netflix-full-cycle-developers/', pub: 'InfoQ, June 2018 (reporting the Netflix Tech Blog)' },
+        { title: 'Full Cycle Developers at Netflix: from Mindsets to Self-Service Tooling', url: 'https://www.infoq.com/news/2018/06/netflix-full-cycle-developers/', pub: 'InfoQ, June 2018 (reporting the Netflix Tech Blog)' },
         { title: 'What the Heck is Backstage Anyway?', url: 'https://engineering.atspotify.com/2020/3/what-the-heck-is-backstage-anyway', pub: 'Spotify Engineering, March 2020' },
         { title: 'How We Use Golden Paths to Solve Fragmentation in Our Software Ecosystem', url: 'https://engineering.atspotify.com/2020/8/how-we-use-golden-paths-to-solve-fragmentation-in-our-software-ecosystem', pub: 'Spotify Engineering, August 2020' },
         { title: 'How we deploy to production over 100 times a day', url: 'https://monzo.com/blog/2022/05/16/how-we-deploy-to-production-over-100-times-a-day', pub: 'Monzo, May 2022' },
@@ -366,7 +366,8 @@
         { title: 'Protocol Buffers Language Guide (proto3): updating a message type', url: 'https://protobuf.dev/programming-guides/proto3/', pub: 'protobuf.dev' },
         { title: 'CNCF announces Envoy graduation', url: 'https://www.cncf.io/announcements/2018/11/28/cncf-announces-envoy-graduation/', pub: 'CNCF, November 2018' },
         { title: 'Argo Rollouts at scale: Bringing Automated Rollbacks to 2,100+ services at Monzo', url: 'https://monzo.com/blog/2022/11/02/argo-rollouts-at-scale', pub: 'Monzo, November 2022' },
-        { title: 'Kubernetes v1.28: Introducing native sidecar containers', url: 'https://kubernetes.io/blog/2023/08/25/native-sidecar-containers', pub: 'Kubernetes blog, August 2023' }
+        { title: 'Kubernetes v1.28: Introducing native sidecar containers', url: 'https://kubernetes.io/blog/2023/08/25/native-sidecar-containers', pub: 'Kubernetes blog, August 2023' },
+        { title: 'Full Cycle Developers at Netflix — Operate What You Build', url: 'https://netflixtechblog.com/full-cycle-developers-at-netflix-a08c31f83249', pub: 'Netflix Technology Blog, 2018 (the primary post InfoQ reports on)' }
       ]
     },
 

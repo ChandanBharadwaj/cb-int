@@ -333,14 +333,14 @@ SD.register({
     ],
     sources: [
       { title: 'Kafka documentation: Design', url: 'https://kafka.apache.org/44/design/design/', pub: 'Apache Kafka docs' },
-      { title: 'Kafka Improvement Proposals (index with release versions)', url: 'https://cwiki.apache.org/confluence/display/KAFKA/Kafka+Improvement+Proposals', pub: 'Apache Kafka wiki' },
+      { title: 'Kafka Improvement Proposals', url: 'https://cwiki.apache.org/confluence/display/KAFKA/Kafka+Improvement+Proposals', pub: 'Apache Kafka wiki' },
       { title: 'Apache Kafka 4.0.0 Release Announcement', url: 'https://kafka.apache.org/blog/2025/03/18/apache-kafka-4.0.0-release-announcement/', pub: 'Apache Kafka, 2025' },
       { title: 'KIP-848: The Next Generation of the Consumer Rebalance Protocol', url: 'https://cwiki.apache.org/confluence/x/HhD1D', pub: 'Apache Kafka wiki' },
       { title: 'KIP-966: Eligible Leader Replicas', url: 'https://cwiki.apache.org/confluence/spaces/KAFKA/pages/263426970/KIP-966+Eligible+Leader+Replicas', pub: 'Apache Kafka wiki' },
-      { title: 'Upgrading to Kafka 4.1 (notable changes)', url: 'https://kafka.apache.org/41/getting-started/upgrade/', pub: 'Apache Kafka docs' },
+      { title: 'Upgrading', url: 'https://kafka.apache.org/41/getting-started/upgrade/', pub: 'Apache Kafka 4.1 documentation' },
       { title: 'Apache Kafka 4.2.0 Release Announcement', url: 'https://kafka.apache.org/blog/2026/02/17/apache-kafka-4.2.0-release-announcement/', pub: 'Apache Kafka, 2026' },
-      { title: 'Topic configs (min.insync.replicas, cleanup.policy)', url: 'https://kafka.apache.org/41/configuration/topic-configs/', pub: 'Apache Kafka docs' },
-      { title: 'Kafka Consumer (rebalance protocols)', url: 'https://docs.confluent.io/platform/current/clients/consumer.html', pub: 'Confluent documentation' }
+      { title: 'Topic Configs', url: 'https://kafka.apache.org/41/configuration/topic-configs/', pub: 'Apache Kafka 4.1 documentation' },
+      { title: 'Kafka Consumer for Confluent Platform', url: 'https://docs.confluent.io/platform/current/clients/consumer.html', pub: 'Confluent documentation' }
     ]
   },
 
@@ -446,6 +446,7 @@ class PricingListener {
     {
       title: 'Python: the transaction loop spelled out (confluent-kafka)', lang: 'python',
       code: `from confluent_kafka import Consumer, Producer, KafkaException
+from pricing import price                  # your own pure function: bytes -> bytes
 
 consumer = Consumer({
     "bootstrap.servers": "broker-1:9092",

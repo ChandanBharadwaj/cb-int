@@ -329,11 +329,11 @@ SD.register({
       'Start before the database is on fire. Every published migration took months.'
     ],
     sources: [
-      { title: 'Vitess history', url: 'https://vitess.io/docs/overview/history/', pub: 'vitess.io documentation' },
+      { title: 'History', url: 'https://vitess.io/docs/overview/history/', pub: 'Vitess documentation' },
       { title: 'Sharding & IDs at Instagram', url: 'https://instagram-engineering.com/1cf5a71e5a5c', pub: 'Instagram Engineering, 2012' },
       { title: 'Herding elephants: lessons learned from sharding Postgres at Notion', url: 'https://www.notion.com/blog/sharding-postgres-at-notion', pub: 'Notion, 2021' },
       { title: 'The Great Re-shard: adding Postgres capacity (again) with zero downtime', url: 'https://www.notion.com/blog/the-great-re-shard', pub: 'Notion, 2023' },
-      { title: 'How Figma\'s databases team lived to tell the scale (link and quotes)', url: 'https://simonwillison.net/2024/Mar/14/how-figmas-databases-team-lived-to-tell-the-scale', pub: 'Simon Willison, quoting the Figma blog, 2024' },
+      { title: 'How Figma\'s Databases Team Lived to Tell the Scale', url: 'https://www.figma.com/blog/how-figmas-databases-team-lived-to-tell-the-scale/', pub: 'Figma blog, March 2024' },
       { title: 'Scaling PostgreSQL to power 800 million ChatGPT users', url: 'https://openai.com/index/scaling-postgresql/', pub: 'OpenAI, 2026' },
       { title: 'About Pool Sizing', url: 'https://github.com/brettwooldridge/HikariCP/wiki/About-Pool-Sizing', pub: 'HikariCP wiki' }
     ]
@@ -412,6 +412,9 @@ class DataSourceConfig {
 
 @Service
 class OrderQueries {
+  private final OrderRepository repo;
+  OrderQueries(OrderRepository repo) { this.repo = repo; }
+
   @Transactional(readOnly = true)          // goes to the replica
   public List<Order> recent(long tenantId) { return repo.findRecent(tenantId); }
 }`,
@@ -442,9 +445,9 @@ SELECT * FROM orders
  WHERE tenant_id = 42
    AND created_at >= '2026-11-10' AND created_at < '2026-11-17';
 
--- Retention is a metadata change, not a billion-row DELETE
-ALTER TABLE orders DETACH PARTITION orders_2025_11 CONCURRENTLY;
-DROP TABLE orders_2025_11;
+-- Retention, once a month ages out: a metadata change, not a billion-row DELETE
+ALTER TABLE orders DETACH PARTITION orders_2026_11 CONCURRENTLY;
+DROP TABLE orders_2026_11;
 
 -- Later, with the Citus extension: shard the same table by tenant
 SELECT create_distributed_table('orders', 'tenant_id');`,

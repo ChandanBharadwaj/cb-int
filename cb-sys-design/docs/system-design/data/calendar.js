@@ -316,7 +316,7 @@ SD.register({
       { title: 'Recurring events', url: 'https://developers.google.com/calendar/recurringevents', pub: 'Google Calendar API docs' },
       { title: 'Freebusy: query', url: 'https://developers.google.com/workspace/calendar/v3/reference/freebusy/query', pub: 'Google Calendar API reference' },
       { title: 'user: findMeetingTimes', url: 'https://learn.microsoft.com/graph/api/user-findmeetingtimes', pub: 'Microsoft Graph docs' },
-      { title: 'Work better across time zones with Google Calendar', url: 'https://cloud.googleblog.com/2010/08/work-better-across-time-zones-with.html', pub: 'Google Cloud blog, 2010' },
+      { title: 'Work better across time zones with Google Calendar', url: 'https://cloud.googleblog.com/2010/08/work-better-across-time-zones-with.html', pub: 'Google Enterprise Blog, August 2010' },
       { title: 'RFC 7529: Non-Gregorian Recurrence Rules in iCalendar', url: 'https://www.rfc-editor.org/rfc/rfc7529.html', pub: 'IETF, 2015' }
     ]
   },

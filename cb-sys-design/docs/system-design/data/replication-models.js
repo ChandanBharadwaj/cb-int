@@ -352,11 +352,11 @@ SD.register({
     sources: [
       { title: 'Dynamo: Amazon\'s Highly Available Key-value Store (SOSP 2007)', url: 'https://www.cs.princeton.edu/courses/archive/fall15/cos518/papers/dynamo.pdf', pub: 'DeCandia et al., 2007 (course mirror)' },
       { title: 'Conflict-free Replicated Data Types', url: 'https://hal.archives-ouvertes.fr/inria-00609399v1', pub: 'Shapiro et al., INRIA RR-7687 / SSS 2011' },
-      { title: 'PostgreSQL: Replication settings (synchronous_standby_names)', url: 'https://www.postgresql.org/docs/17/runtime-config-replication.html', pub: 'PostgreSQL documentation' },
+      { title: '19.6. Replication', url: 'https://www.postgresql.org/docs/17/runtime-config-replication.html', pub: 'PostgreSQL 17 documentation' },
       { title: 'October 21 post-incident analysis', url: 'https://github.blog/2018-10-30-oct21-post-incident-analysis/', pub: 'GitHub Blog, 2018' },
       { title: 'Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service', url: 'https://www.usenix.org/conference/atc22/presentation/elhemali', pub: 'USENIX ATC 2022' },
       { title: 'How DynamoDB global tables work', url: 'https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/V2globaltables_HowItWorks.html', pub: 'AWS documentation' },
-      { title: 'Hints (Cassandra 4.0 operating guide)', url: 'https://cassandra.apache.org/doc/4.0/cassandra/operating/hints.html', pub: 'Apache Cassandra documentation' }
+      { title: 'Hints', url: 'https://cassandra.apache.org/doc/4.0/cassandra/operating/hints.html', pub: 'Apache Cassandra 4.0 documentation' }
     ]
   },
 

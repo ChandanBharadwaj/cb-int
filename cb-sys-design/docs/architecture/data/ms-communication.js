@@ -357,7 +357,7 @@
         { title: 'Correlation Identifier', url: 'https://www.enterpriseintegrationpatterns.com/CorrelationIdentifier.html', pub: 'Gregor Hohpe & Bobby Woolf, Enterprise Integration Patterns' },
         { title: 'Microservices: a definition of this new architectural term', url: 'https://www.martinfowler.com/articles/microservices.html', pub: 'James Lewis & Martin Fowler, 2014' },
         { title: 'Exponential Backoff And Jitter', url: 'https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/', pub: 'Marc Brooker, AWS Architecture Blog, 2015' },
-        { title: 'Netflix Conductor: a microservices orchestrator (news report)', url: 'https://www.infoq.com/news/2016/12/netflix-conductor', pub: 'InfoQ, December 2016' },
+        { title: 'Netflix Conductor: A microservices orchestrator', url: 'https://netflixtechblog.com/netflix-conductor-a-microservices-orchestrator-2e8d4771bf40', pub: 'Netflix Technology Blog, December 2016' },
         { title: 'Addressing Cascading Failures (SRE book, chapter 22)', url: 'https://sre.google/sre-book/addressing-cascading-failures/', pub: 'Google, Site Reliability Engineering, 2016' },
         { title: 'Designing robust and predictable APIs with idempotency', url: 'https://stripe.com/blog/idempotency', pub: 'Brandur Leach, Stripe, 2017' },
         { title: 'Timeouts, retries, and backoff with jitter', url: 'https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter', pub: 'Marc Brooker, Amazon Builders\' Library' },

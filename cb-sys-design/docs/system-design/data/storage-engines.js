@@ -365,7 +365,7 @@ SD.register({
   code: [
     {
       title: 'Spring Boot 3: an embedded RocksDB (LSM) with levelled compaction', lang: 'java',
-      code: `// build.gradle: implementation 'org.rocksdb:rocksdbjni:9.7.3'
+      code: `// build.gradle: implementation 'org.rocksdb:rocksdbjni:11.8.1'
 @Configuration
 public class RocksConfig {
   static { RocksDB.loadLibrary(); }

@@ -9,7 +9,7 @@ SD.register({
     idea: 'Put a <b>balancer</b> between clients and a pool of servers. It picks a healthy server for each connection or request, using an algorithm such as <b>least connections</b> or <b>power of two choices</b>, and watches server health continuously.',
     insight: 'Big systems use <b>two tiers</b>: a simple, very fast <b>layer-4</b> tier that only forwards packets (made highly available with anycast, ECMP and consistent hashing), in front of a smart <b>layer-7</b> tier that terminates TLS and routes by URL.',
     numbers: [
-      { v: '65,537', l: 'default Maglev lookup-table size (Google, NSDI 2016)' },
+      { v: '65,537', l: 'a common Maglev lookup-table size, the prime above 2¹⁶ (implementations)' },
       { v: '2', l: 'random candidates compared by "power of two choices"' },
       { v: '5', l: 'consecutive 5xx before Envoy ejects a host (default)' }
     ]
@@ -473,7 +473,7 @@ management:
       probes:
         enabled: true                 # /actuator/health/readiness and /liveness
 ---
-# deployment.yaml (container section)
+# deployment.yaml: container fields, then one pod-spec field
 readinessProbe:
   httpGet: { path: /actuator/health/readiness, port: 8080 }
   periodSeconds: 5
@@ -485,7 +485,7 @@ lifecycle:
   preStop:
     exec:
       command: ["sleep", "10"]        # let balancers remove the pod before SIGTERM
-terminationGracePeriodSeconds: 45     # preStop + drain deadline, with margin`,
+terminationGracePeriodSeconds: 45     # pod spec: preStop + drain deadline + margin`,
       note: 'The <code>preStop</code> sleep matters because removing a pod from the endpoint list and sending it SIGTERM happen in parallel. Without the pause, some proxies still send requests to a server that has stopped accepting.'
     }
   ],
