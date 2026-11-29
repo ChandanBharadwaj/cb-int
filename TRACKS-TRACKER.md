@@ -16,7 +16,7 @@
 - **Site:** 571 pages crawled with no broken links; old `sql-atlas/` URLs redirect to `atlas/`.
 
 ## Status board
-Current counts (topic files, including the timed drills), refreshed 2026-11-29. The table that follows the agent log records the original six-track wave.
+Current counts (topic files, including the timed drills), refreshed 2026-11-29. The original wave was 149 topics across the first six tracks; the agent log below records how they were written.
 
 | Track | Topics | todo | written | done |
 |---|---|---|---|---|
