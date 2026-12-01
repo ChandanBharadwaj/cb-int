@@ -21,7 +21,7 @@ Current counts (topic files, including the timed drills), refreshed 2026-11-29. 
 | Track | Topics | todo | written | done |
 |---|---|---|---|---|
 | SQL & Postgres (`sql`) | 50 | 0 | 0 | 50 |
-| Java & JVM (`java`) | 37 | 0 | 0 | 37 |
+| Java & JVM (`java`) | 40 | 0 | 0 | 40 |
 | Spring & Spring Boot (`spring`) | 35 | 0 | 0 | 35 |
 | Kubernetes (`kubernetes`) | 32 | 0 | 0 | 32 |
 | Python (`python`) | 36 | 0 | 0 | 36 |
@@ -32,7 +32,7 @@ Current counts (topic files, including the timed drills), refreshed 2026-11-29. 
 | Vue.js (`vue`) | 18 | 0 | 0 | 18 |
 | Modern frontend (`frontend`) | 18 | 0 | 0 | 18 |
 | Databricks (`databricks`) | 17 | 0 | 0 | 17 |
-| **Total** | **341** | **0** | **0** | **341** |
+| **Total** | **344** | **0** | **0** | **344** |
 
 ## Agent log
 | Wave | Agent | Track | Slugs | Status | Report |

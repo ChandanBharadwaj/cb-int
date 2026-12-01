@@ -204,6 +204,261 @@ void run() throws InterruptedException {
         handle(j);
     }
 }
-// shutdown: q.put(POISON) once per consumer`, note: 'If you catch InterruptedException and don’t rethrow, set the flag again (<code>Thread.currentThread().interrupt()</code>).' }
+// shutdown: q.put(POISON) once per consumer`, note: 'If you catch InterruptedException and don’t rethrow, set the flag again (<code>Thread.currentThread().interrupt()</code>).' },
+    { title: 'Word count · HashMap vs synchronized vs ConcurrentHashMap', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.*;
+
+public class Main {
+    static final String[] WORDS = "to be or not to be that is the question".split(" ");
+    static final int THREADS = 8, ROUNDS = 20_000;     // each thread counts the sentence 20k times
+
+    static void run(Consumer<String> count) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (int t = 0; t < THREADS; t++) {
+            Thread th = new Thread(() -> { for (int r = 0; r < ROUNDS; r++) for (String w : WORDS) count.accept(w); });
+            ts.add(th); th.start();
+        }
+        for (Thread th : ts) th.join();
+    }
+
+    public static void main(String[] args) throws Exception {
+        long expectedTo = 2L * THREADS * ROUNDS;        // "to" appears twice per sentence
+        System.out.println("expected count of 'to' = " + expectedTo);
+
+        // 1) ✗ plain HashMap shared by 8 writers: lost updates (or worse)
+        Map<String, Integer> plain = new HashMap<>();
+        run(w -> plain.merge(w, 1, Integer::sum));
+        System.out.println("1 HashMap            : " + (Objects.equals(plain.get("to"), (int) expectedTo) ? "correct (got lucky)" : "WRONG, lost updates"));
+
+        // 2) synchronizedMap: correct, every call takes the same lock
+        Map<String, Integer> synced = Collections.synchronizedMap(new HashMap<>());
+        run(w -> synced.merge(w, 1, Integer::sum));
+        System.out.println("2 synchronizedMap    : " + synced.get("to"));
+
+        // 3) ConcurrentHashMap.merge: atomic per key
+        ConcurrentHashMap<String, Integer> chm = new ConcurrentHashMap<>();
+        run(w -> chm.merge(w, 1, Integer::sum));
+        System.out.println("3 CHM.merge          : " + chm.get("to"));
+
+        // 4) compute: same result, the lambda decides (null = absent)
+        ConcurrentHashMap<String, Integer> computed = new ConcurrentHashMap<>();
+        run(w -> computed.compute(w, (k, v) -> v == null ? 1 : v + 1));
+        System.out.println("4 CHM.compute        : " + computed.get("to"));
+
+        // 5) computeIfAbsent + LongAdder: the lambda runs once per key, the add is lock-free
+        ConcurrentHashMap<String, LongAdder> adders = new ConcurrentHashMap<>();
+        run(w -> adders.computeIfAbsent(w, k -> new LongAdder()).increment());
+        System.out.println("5 CHM + LongAdder    : " + adders.get("to").sum());
+
+        // ✗ a classic bug even on a concurrent map: get-then-put is two steps
+        ConcurrentHashMap<String, Integer> racy = new ConcurrentHashMap<>();
+        run(w -> { Integer v = racy.get(w); racy.put(w, v == null ? 1 : v + 1); });
+        System.out.println("6 CHM get+put (racy) : " + (racy.get("to") == expectedTo ? "correct (got lucky)" : "WRONG, lost updates"));
+
+        // sorted view of the result
+        System.out.println("top words: " + new TreeMap<>(chm).entrySet().stream()
+            .sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+            .limit(3).toList());
+    }
+}
+// prints:
+// expected count of 'to' = 320000
+// 1 HashMap            : WRONG, lost updates          <- usually; it is a race (may even throw or hang)
+// 2 synchronizedMap    : 320000
+// 3 CHM.merge          : 320000
+// 4 CHM.compute        : 320000
+// 5 CHM + LongAdder    : 320000
+// 6 CHM get+put (racy) : WRONG, lost updates          <- usually; it is a race
+// top words: [be=320000, to=320000, is=160000]`,
+      note: '<b>Plain HashMap</b>: never share it between writers; counts get lost (and before Java 8 a resize could even loop forever). <b>synchronizedMap</b>: correct but one lock for everything. <b>ConcurrentHashMap.merge</b>: the idiom for counters. <b>compute</b>: when the new value needs custom logic. <b>computeIfAbsent + LongAdder</b>: very hot keys, many writers.' },
+    { title: 'CopyOnWriteArrayList · snapshot iteration', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.function.*;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        // 1) ArrayList: modifying while iterating fails fast (even in ONE thread)
+        List<String> plain = new ArrayList<>(List.of("a", "b", "c"));
+        try {
+            for (String s : plain) if (s.equals("a")) plain.add("d");
+        } catch (ConcurrentModificationException e) {
+            System.out.println("1 ArrayList            -> ConcurrentModificationException");
+        }
+
+        // 2) CopyOnWriteArrayList: the loop sees a snapshot; the add goes to a new copy
+        List<String> cow = new CopyOnWriteArrayList<>(List.of("a", "b", "c"));
+        List<String> seen = new ArrayList<>();
+        for (String s : cow) { seen.add(s); if (s.equals("a")) cow.add("d"); }
+        System.out.println("2 loop saw " + seen + ", list is now " + cow);
+
+        // 3) iterator.remove() is not supported (the snapshot is read-only)
+        try {
+            Iterator<String> it = cow.iterator(); it.next(); it.remove();
+        } catch (UnsupportedOperationException e) {
+            System.out.println("3 iterator.remove()    -> UnsupportedOperationException (use removeIf)");
+        }
+        cow.removeIf(s -> s.equals("d"));
+        System.out.println("3 after removeIf        " + cow);
+
+        // 4) the real use case: listeners that may unsubscribe while an event is being fired
+        List<Consumer<String>> listeners = new CopyOnWriteArrayList<>();
+        AtomicReference<Consumer<String>> once = new AtomicReference<>();
+        once.set(e -> { System.out.println("4 one-shot listener got " + e); listeners.remove(once.get()); });
+        listeners.add(once.get());
+        listeners.add(e -> System.out.println("4 audit listener got " + e));
+        for (String event : List.of("order-1", "order-2"))
+            for (Consumer<String> l : listeners) l.accept(event);
+
+        // 5) many threads appending: correct size, but each add copies the array
+        List<Integer> shared = new CopyOnWriteArrayList<>();
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        for (int t = 0; t < 4; t++) pool.submit(() -> { for (int i = 0; i < 1_000; i++) shared.add(i); });
+        pool.shutdown(); pool.awaitTermination(10, TimeUnit.SECONDS);
+        System.out.println("5 size after 4 x 1000 concurrent adds = " + shared.size());
+
+        // 6) addIfAbsent: a thread-safe "set-like" list for small sets
+        CopyOnWriteArrayList<String> tags = new CopyOnWriteArrayList<>();
+        System.out.println("6 addIfAbsent: " + tags.addIfAbsent("java") + " " + tags.addIfAbsent("java") + " -> " + tags);
+    }
+}
+// prints:
+// 1 ArrayList            -> ConcurrentModificationException
+// 2 loop saw [a, b, c], list is now [a, b, c, d]
+// 3 iterator.remove()    -> UnsupportedOperationException (use removeIf)
+// 3 after removeIf        [a, b, c]
+// 4 one-shot listener got order-1
+// 4 audit listener got order-1
+// 4 audit listener got order-2
+// 5 size after 4 x 1000 concurrent adds = 4000
+// 6 addIfAbsent: true false -> [java]`,
+      note: 'Fits lists that are read and iterated far more than changed: listeners, observers, routing tables, feature flags. Every write copies the whole array, so it is the wrong choice for large or write-heavy lists. Iterators see the snapshot from when they were created and never throw <code>ConcurrentModificationException</code>.' },
+    { title: 'BlockingQueue · five flavours', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    record Job(String name, int priority) {}
+
+    record Retry(String id, long readyAt) implements Delayed {
+        public long getDelay(TimeUnit unit) { return unit.convert(readyAt - System.nanoTime(), TimeUnit.NANOSECONDS); }
+        public int compareTo(Delayed o) { return Long.compare(getDelay(TimeUnit.NANOSECONDS), o.getDelay(TimeUnit.NANOSECONDS)); }
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1) ArrayBlockingQueue: fixed capacity; four ways to insert when full
+        BlockingQueue<String> abq = new ArrayBlockingQueue<>(2);
+        abq.put("a"); abq.put("b");
+        System.out.println("1 offer when full        = " + abq.offer("c"));                              // false, no wait
+        System.out.println("1 offer(50 ms) when full = " + abq.offer("c", 50, TimeUnit.MILLISECONDS));    // false after waiting
+        try { abq.add("c"); } catch (IllegalStateException e) { System.out.println("1 add when full          -> IllegalStateException"); }
+        // put("c") would block until a consumer takes something
+        System.out.println("1 take = " + abq.take() + ", poll = " + abq.poll() + ", poll on empty = " + abq.poll());
+
+        // 2) LinkedBlockingQueue with a capacity + a consumer thread
+        BlockingQueue<Integer> lbq = new LinkedBlockingQueue<>(100);
+        Thread consumer = new Thread(() -> {
+            int sum = 0;
+            try {
+                Integer v;
+                while ((v = lbq.poll(200, TimeUnit.MILLISECONDS)) != null) sum += v;   // stop when idle
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            System.out.println("2 consumer sum = " + sum);
+        });
+        consumer.start();
+        for (int i = 1; i <= 100; i++) lbq.put(i);
+        consumer.join();
+
+        // 3) PriorityBlockingQueue: take() returns the highest priority first
+        BlockingQueue<Job> pq = new PriorityBlockingQueue<>(11, Comparator.comparingInt(Job::priority).reversed());
+        pq.add(new Job("email", 1)); pq.add(new Job("payment", 9)); pq.add(new Job("report", 5));
+        List<String> order = new ArrayList<>();
+        while (!pq.isEmpty()) order.add(pq.take().name());
+        System.out.println("3 priority order = " + order);
+
+        // 4) DelayQueue: an element can be taken only after its delay expires
+        DelayQueue<Retry> dq = new DelayQueue<>();
+        long now = System.nanoTime();
+        dq.add(new Retry("late", now + TimeUnit.MILLISECONDS.toNanos(150)));
+        dq.add(new Retry("soon", now + TimeUnit.MILLISECONDS.toNanos(50)));
+        System.out.println("4 poll right away = " + dq.poll());
+        System.out.println("4 take -> " + dq.take().id() + ", then " + dq.take().id());
+
+        // 5) SynchronousQueue: put() waits until another thread take()s
+        SynchronousQueue<String> hand = new SynchronousQueue<>();
+        System.out.println("5 offer with nobody waiting = " + hand.offer("x"));
+        Thread taker = new Thread(() -> {
+            try { System.out.println("5 taker received " + hand.take()); } catch (InterruptedException e) { }
+        });
+        taker.start();
+        hand.put("baton");                                 // returns only after the hand-off
+        taker.join();
+        System.out.println("5 size is always " + hand.size());
+    }
+}
+// prints:
+// 1 offer when full        = false
+// 1 offer(50 ms) when full = false
+// 1 add when full          -> IllegalStateException
+// 1 take = a, poll = b, poll on empty = null
+// 2 consumer sum = 5050
+// 3 priority order = [payment, report, email]
+// 4 poll right away = null
+// 4 take -> soon, then late
+// 5 offer with nobody waiting = false
+// 5 taker received baton
+// 5 size is always 0`,
+      note: '<b>ArrayBlockingQueue</b>: bounded buffer between producers and consumers (back-pressure). <b>LinkedBlockingQueue</b>: optionally bounded; unbounded by default, so always pass a capacity. <b>PriorityBlockingQueue</b>: work by priority (unbounded). <b>DelayQueue</b>: items become available after a delay (retries, expiry). <b>SynchronousQueue</b>: no storage; a direct hand-off (what <code>newCachedThreadPool</code> uses).' },
+    { title: 'ConcurrentSkipListMap · a sorted concurrent map', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        // 1) many threads insert; the map stays sorted by key
+        ConcurrentSkipListMap<Integer, String> byTime = new ConcurrentSkipListMap<>();
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        for (int t = 0; t < 4; t++) {
+            int offset = t;
+            pool.submit(() -> { for (int i = offset; i < 1_000; i += 4) byTime.put(i, "event-" + i); });
+        }
+        pool.shutdown(); pool.awaitTermination(5, TimeUnit.SECONDS);
+        System.out.println("1 size = " + byTime.size() + ", first = " + byTime.firstKey() + ", last = " + byTime.lastKey());
+
+        // 2) navigation: floor / ceiling / range views
+        System.out.println("2 floorKey(5000)          = " + byTime.floorKey(5000));   // greatest key <= 5000
+        System.out.println("2 ceilingEntry(997)       = " + byTime.ceilingEntry(997));
+        System.out.println("2 subMap [10, 13)         = " + byTime.subMap(10, 13));
+        System.out.println("2 headMap(<3).keySet()    = " + byTime.headMap(3).keySet());
+
+        // 3) a leaderboard: highest score first (descending comparator)
+        ConcurrentSkipListMap<Integer, String> board = new ConcurrentSkipListMap<>(Comparator.reverseOrder());
+        board.put(870, "ana"); board.put(990, "bo"); board.put(640, "cy"); board.put(915, "di");
+        System.out.println("3 top 3 = " + board.headMap(640).values());      // keys "before" 640 in this order
+        System.out.println("3 leader = " + board.firstEntry());
+
+        // 4) pollFirstEntry: an atomic "take the earliest" (a simple job scheduler)
+        ConcurrentSkipListMap<Long, String> jobs = new ConcurrentSkipListMap<>(Map.of(30L, "c", 10L, "a", 20L, "b"));
+        StringBuilder ran = new StringBuilder();
+        Map.Entry<Long, String> e;
+        while ((e = jobs.pollFirstEntry()) != null) ran.append(e.getValue());
+        System.out.println("4 ran in time order = " + ran);
+
+        // 5) the iterator is weakly consistent: no ConcurrentModificationException
+        for (Integer k : byTime.keySet()) if (k % 2 == 0) byTime.remove(k);
+        System.out.println("5 removed evens while iterating, size = " + byTime.size());
+    }
+}
+// prints:
+// 1 size = 1000, first = 0, last = 999
+// 2 floorKey(5000)          = 999
+// 2 ceilingEntry(997)       = 997=event-997
+// 2 subMap [10, 13)         = {10=event-10, 11=event-11, 12=event-12}
+// 2 headMap(<3).keySet()    = [0, 1, 2]
+// 3 top 3 = [bo, di, ana]
+// 3 leader = 990=bo
+// 4 ran in time order = abc
+// 5 removed evens while iterating, size = 500`,
+      note: 'Fits when you need ordering <i>and</i> concurrency: leaderboards, time-indexed events, order books, “next scheduled job”. Operations are O(log n) (vs ~O(1) for <code>ConcurrentHashMap</code>), so only pay for it when you use the navigation methods. <code>ConcurrentSkipListSet</code> is the set version.' }
   ]
 });

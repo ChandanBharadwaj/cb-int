@@ -265,6 +265,273 @@ void shutdownAndAwait(ExecutorService pool) {
 // Java 19+: ExecutorService is AutoCloseable; close() = shutdown + wait (no timeout)
 try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
     ids.forEach(id -> ex.submit(() -> fetch(id)));
-}   // blocks here until every task is done` }
+}   // blocks here until every task is done` },
+    { title: 'Basics · five ways to start a thread', lang: 'java', code: `import java.util.concurrent.*;
+
+public class Main {
+    // 1) subclass Thread and override run()
+    static class Worker extends Thread {
+        Worker() { super("worker-extends"); }
+        @Override public void run() {
+            System.out.println("1 extends Thread  -> " + getName());
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Thread t1 = new Worker();
+        t1.start();                 // start(), never run(): run() would execute on main
+        t1.join();
+
+        // 2) pass a Runnable (anonymous class, the pre-Java-8 style)
+        Runnable task = new Runnable() {
+            @Override public void run() {
+                System.out.println("2 Runnable        -> " + Thread.currentThread().getName());
+            }
+        };
+        Thread t2 = new Thread(task, "worker-runnable");
+        t2.start();
+        t2.join();
+
+        // 3) the same Runnable as a lambda
+        Thread t3 = new Thread(() ->
+            System.out.println("3 lambda          -> " + Thread.currentThread().getName()), "worker-lambda");
+        t3.start();
+        t3.join();
+
+        // 4) Callable returns a value (and may throw); a Future carries it back
+        ExecutorService pool = Executors.newSingleThreadExecutor();
+        Callable<Integer> answer = () -> 6 * 7;
+        Future<Integer> future = pool.submit(answer);
+        System.out.println("4 Callable+Future -> " + future.get(1, TimeUnit.SECONDS));
+        pool.shutdown();
+
+        // 5) a virtual thread (Java 21+)
+        Thread vt = Thread.ofVirtual().name("worker-virtual").start(() ->
+            System.out.println("5 virtual         -> " + Thread.currentThread().getName()
+                + ", isVirtual=" + Thread.currentThread().isVirtual()));
+        vt.join();
+    }
+}
+// prints:
+// 1 extends Thread  -> worker-extends
+// 2 Runnable        -> worker-runnable
+// 3 lambda          -> worker-lambda
+// 4 Callable+Future -> 42
+// 5 virtual         -> worker-virtual, isVirtual=true`,
+      note: '<b>extends Thread</b>: almost never; it ties the task to the thread. <b>Runnable / lambda</b>: a one-off background job with no result. <b>Callable + Future</b>: you need a result or an exception back, so submit to an executor. <b>Virtual thread</b> (Java 21+): lots of blocking I/O tasks. Joins keep this output in order.' },
+    { title: 'Basics · join, sleep and interrupt', lang: 'java', code: `public class Main {
+    public static void main(String[] args) throws Exception {
+        // A) join() waits until the thread has finished
+        Thread slow = new Thread(() -> { pause(100); System.out.println("A slow task done"); });
+        slow.start();
+        slow.join();
+        System.out.println("A main continues after join");
+
+        // B) join(timeout) gives up waiting, the thread keeps running
+        Thread longer = new Thread(() -> pause(500));
+        longer.start();
+        longer.join(50);
+        System.out.println("B alive after join(50)? " + longer.isAlive());
+        longer.join();
+        System.out.println("B alive after join()?   " + longer.isAlive());
+
+        // C) interrupt wakes a sleeping thread with InterruptedException
+        Thread sleeper = new Thread(() -> {
+            try {
+                Thread.sleep(10_000);
+                System.out.println("C woke up normally");
+            } catch (InterruptedException e) {
+                // catching the exception CLEARS the flag ...
+                System.out.println("C interrupted; flag after catch = " + Thread.currentThread().isInterrupted());
+                Thread.currentThread().interrupt();      // ... so restore it for callers
+                System.out.println("C flag restored = " + Thread.currentThread().isInterrupted());
+            }
+        });
+        sleeper.start();
+        Thread.sleep(50);
+        sleeper.interrupt();
+        sleeper.join();
+
+        // D) a CPU loop never throws; it has to poll the flag
+        Thread spinner = new Thread(() -> {
+            long spins = 0;
+            while (!Thread.currentThread().isInterrupted()) spins++;
+            System.out.println("D spinner saw the interrupt and exits");
+        });
+        spinner.start();
+        Thread.sleep(50);
+        spinner.interrupt();
+        spinner.join();
+    }
+
+    static void pause(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+}
+// prints:
+// A slow task done
+// A main continues after join
+// B alive after join(50)? true
+// B alive after join()?   false
+// C interrupted; flag after catch = false
+// C flag restored = true
+// D spinner saw the interrupt and exits`,
+      note: '<b>join()</b> when the caller needs the result before continuing; <b>join(ms)</b> when it must not wait forever. <b>Interrupt</b> is the only polite way to stop a thread: blocking calls throw <code>InterruptedException</code>, CPU loops must check the flag themselves.' },
+    { title: 'Executors · fixed, cached, single, scheduled', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import static java.util.concurrent.TimeUnit.*;
+
+public class Main {
+    // submit n tasks that each sleep 50 ms and count how many distinct threads ran them
+    static int threadsUsed(ExecutorService pool, int n) throws Exception {
+        Set<String> names = ConcurrentHashMap.newKeySet();
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < n; i++)
+            futures.add(pool.submit(() -> { names.add(Thread.currentThread().getName()); pause(50); }));
+        for (Future<?> f : futures) f.get();
+        pool.shutdown();
+        return names.size();
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("fixed(2), 6 tasks  -> threads used: " + threadsUsed(Executors.newFixedThreadPool(2), 6));
+        System.out.println("cached,   6 tasks  -> threads used: " + threadsUsed(Executors.newCachedThreadPool(), 6));
+
+        // single thread: tasks run one by one, in submission order
+        ExecutorService single = Executors.newSingleThreadExecutor();
+        StringBuilder order = new StringBuilder();          // touched by one worker only
+        for (int i = 1; i <= 5; i++) { int n = i; single.submit(() -> order.append(n)); }
+        single.shutdown();
+        single.awaitTermination(1, SECONDS);                // also makes 'order' visible to main
+        System.out.println("single             -> order " + order);
+
+        // scheduled: a one-shot delay and a fixed-rate job
+        ScheduledExecutorService sched = Executors.newScheduledThreadPool(1);
+        long t0 = System.nanoTime();
+        ScheduledFuture<String> once = sched.schedule(() -> "ran once", 100, MILLISECONDS);
+        String r = once.get();
+        System.out.println("scheduled          -> " + r + ", waited >= 100 ms: " + ((System.nanoTime() - t0) / 1_000_000 >= 100));
+
+        AtomicInteger ticks = new AtomicInteger();
+        CountDownLatch three = new CountDownLatch(3);
+        ScheduledFuture<?> job = sched.scheduleAtFixedRate(() -> { ticks.incrementAndGet(); three.countDown(); }, 0, 20, MILLISECONDS);
+        three.await();
+        job.cancel(false);                                  // periodic tasks run until cancelled
+        System.out.println("fixed rate         -> ticked at least 3 times: " + (ticks.get() >= 3));
+        sched.shutdown();
+    }
+
+    static void pause(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+}
+// prints:
+// fixed(2), 6 tasks  -> threads used: 2
+// cached,   6 tasks  -> threads used: 6
+// single             -> order 12345
+// scheduled          -> ran once, waited >= 100 ms: true
+// fixed rate         -> ticked at least 3 times: true`,
+      note: '<b>Fixed</b>: a known, capped amount of parallel work (but its queue is unbounded). <b>Cached</b>: many short bursts; it grows without limit, so never for untrusted load. <b>Single</b>: tasks must run one at a time in order. <b>Scheduled</b>: delays and periodic jobs. In production prefer a hand-built <code>ThreadPoolExecutor</code> with a bounded queue.' },
+    { title: 'Executors · invokeAll and invokeAny', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+import static java.util.concurrent.TimeUnit.*;
+
+public class Main {
+    static Callable<String> task(String name, long ms) {
+        return () -> { Thread.sleep(ms); return name + "(" + ms + "ms)"; };
+    }
+    static Callable<String> failing(String name) {
+        return () -> { throw new IllegalStateException(name + " is down"); };
+    }
+
+    public static void main(String[] args) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        List<Callable<String>> calls = List.of(task("A", 300), task("B", 100), task("C", 200));
+
+        // 1) invokeAll: blocks until all are done; futures in the SAME order as the list
+        List<Future<String>> all = pool.invokeAll(calls);
+        List<String> results = new ArrayList<>();
+        for (Future<String> f : all) results.add(f.get());
+        System.out.println("invokeAll           -> " + results);
+
+        // 2) invokeAll with a deadline: unfinished tasks are cancelled
+        List<Future<String>> timed = pool.invokeAll(calls, 150, MILLISECONDS);
+        List<String> partial = new ArrayList<>();
+        for (Future<String> f : timed) partial.add(f.isCancelled() ? "cancelled" : f.get());
+        System.out.println("invokeAll(150ms)    -> " + partial);
+
+        // 3) invokeAny: the first SUCCESSFUL result; the others are cancelled
+        System.out.println("invokeAny           -> " + pool.invokeAny(calls));
+
+        // 4) invokeAny skips failures as long as one task succeeds
+        System.out.println("invokeAny w/ failure-> " + pool.invokeAny(List.of(failing("mirror-1"), task("mirror-2", 80))));
+
+        // 5) if every task fails you get ExecutionException
+        try {
+            pool.invokeAny(List.of(failing("x"), failing("y")));
+        } catch (ExecutionException e) {
+            System.out.println("invokeAny all fail  -> ExecutionException: " + e.getCause().getClass().getSimpleName());
+        }
+        pool.shutdown();
+    }
+}
+// prints:
+// invokeAll           -> [A(300ms), B(100ms), C(200ms)]
+// invokeAll(150ms)    -> [cancelled, B(100ms), cancelled]
+// invokeAny           -> B(100ms)
+// invokeAny w/ failure-> mirror-2(80ms)
+// invokeAny all fail  -> ExecutionException: IllegalStateException`,
+      note: '<b>invokeAll</b>: you need every result (fan-out, then gather); results come back in list order, not finish order. <b>invokeAll(timeout)</b>: a deadline for the whole batch; late tasks are cancelled. <b>invokeAny</b>: redundant calls (hedged requests, mirrors); first success wins, the rest are cancelled, failures are skipped.' },
+    { title: 'Executors · shutdown, awaitTermination, shutdownNow', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import static java.util.concurrent.TimeUnit.*;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+
+        pool.submit(() -> {                                   // occupies the only worker
+            try { Thread.sleep(10_000); }
+            catch (InterruptedException e) { interrupted.set(true); }
+        });
+        for (int i = 0; i < 3; i++) pool.submit(() -> System.out.println("never runs"));
+
+        pool.shutdown();                                      // 1) no new tasks; queued ones would still run
+        System.out.println("isShutdown            = " + pool.isShutdown());
+        try {
+            pool.submit(() -> {});
+        } catch (RejectedExecutionException e) {
+            System.out.println("submit after shutdown -> RejectedExecutionException");
+        }
+
+        boolean done = pool.awaitTermination(200, MILLISECONDS); // 2) grace period
+        System.out.println("terminated in 200 ms? = " + done);
+
+        List<Runnable> neverStarted = pool.shutdownNow();     // 3) interrupt workers, drain queue
+        System.out.println("queued, never started = " + neverStarted.size());
+
+        System.out.println("terminated now?       = " + pool.awaitTermination(1, SECONDS));
+        System.out.println("running task saw interrupt = " + interrupted.get());
+
+        // Java 19+: ExecutorService is AutoCloseable; close() waits for all tasks
+        AtomicInteger finished = new AtomicInteger();
+        try (ExecutorService ex = Executors.newFixedThreadPool(4)) {
+            for (int i = 0; i < 10; i++) ex.submit(finished::incrementAndGet);
+        }
+        System.out.println("after try-with-resources, finished = " + finished.get());
+    }
+}
+// prints:
+// isShutdown            = true
+// submit after shutdown -> RejectedExecutionException
+// terminated in 200 ms? = false
+// queued, never started = 3
+// terminated now?       = true
+// running task saw interrupt = true
+// after try-with-resources, finished = 10`,
+      note: 'Use this sequence on every hand-made pool (or <code>try (var ex = …)</code> on Java 19+, which is <code>shutdown()</code> + wait with no timeout). <b>shutdown</b> stops intake, <b>awaitTermination</b> gives running work a grace period, <b>shutdownNow</b> interrupts and hands back what never started.' }
   ]
 });

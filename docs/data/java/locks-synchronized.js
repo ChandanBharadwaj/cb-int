@@ -258,6 +258,376 @@ boolean tryTransfer(Account a, Account b, BigDecimal amt) throws InterruptedExce
         }
         return haversine(la, lo, tLat, tLon); // use only the validated copies
     }
-}`, note: 'Not reentrant, no Conditions. Never use optimistically read values (follow pointers, index arrays) before <code>validate</code> succeeds.' }
+}`, note: 'Not reentrant, no Conditions. Never use optimistically read values (follow pointers, index arrays) before <code>validate</code> succeeds.' },
+    { title: 'synchronized · method vs block vs static', lang: 'java', code: `import java.util.*;
+
+public class Main {
+    static final int THREADS = 4, PER_THREAD = 100_000;
+
+    static class MethodCounter {                      // lock = this
+        private int n;
+        synchronized void inc() { n++; }
+        synchronized int get()  { return n; }
+    }
+
+    static class BlockCounter {                       // lock = a private object
+        private final Object lock = new Object();
+        private int n;
+        void inc() {
+            // work that needs no lock could go here, outside the block
+            synchronized (lock) { n++; }
+        }
+        int get() { synchronized (lock) { return n; } }
+    }
+
+    static class StaticCounter {                      // lock = StaticCounter.class
+        private static int n;
+        static synchronized void inc() { n++; }
+        static synchronized int get()  { return n; }
+    }
+
+    static class MixedCounter {                       // ✗ two different locks, one field
+        private static int n;
+        static synchronized void incStatic() { n++; }   // locks MixedCounter.class
+        synchronized void incInstance()      { n++; }   // locks this
+    }
+
+    static void hammer(Runnable inc) throws InterruptedException {
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < THREADS; i++) {
+            Thread t = new Thread(() -> { for (int j = 0; j < PER_THREAD; j++) inc.run(); });
+            ts.add(t); t.start();
+        }
+        for (Thread t : ts) t.join();
+    }
+
+    public static void main(String[] args) throws Exception {
+        MethodCounter m = new MethodCounter();
+        hammer(m::inc);
+        System.out.println("synchronized method : " + m.get());
+
+        BlockCounter b = new BlockCounter();
+        hammer(b::inc);
+        System.out.println("synchronized block  : " + b.get());
+
+        hammer(StaticCounter::inc);
+        System.out.println("static synchronized : " + StaticCounter.get());
+
+        MixedCounter mixed = new MixedCounter();
+        Thread t1 = new Thread(() -> { for (int j = 0; j < 1_000_000; j++) MixedCounter.incStatic(); });
+        Thread t2 = new Thread(() -> { for (int j = 0; j < 1_000_000; j++) mixed.incInstance(); });
+        t1.start(); t2.start(); t1.join(); t2.join();
+        System.out.println("mixed locks lost updates? " + (MixedCounter.n < 2_000_000));
+    }
+}
+// prints:
+// synchronized method : 400000
+// synchronized block  : 400000
+// static synchronized : 400000
+// mixed locks lost updates? true      <- usually true on a multi-core machine; it is a race`,
+      note: '<b>synchronized method</b>: the whole method is one critical section, locked on <code>this</code>. <b>synchronized block</b> on a private lock: keep the critical section small and stop outsiders locking your object. <b>static synchronized</b>: locks the <code>Class</code> object, for static state. The last case shows why mixing the two protects nothing: they are different locks.' },
+    { title: 'ReentrantLock · lock, tryLock(timeout), lockInterruptibly', lang: 'java', code: `import java.util.concurrent.*;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        ReentrantLock lock = new ReentrantLock();
+
+        // 1) reentrant: the owner may lock again; it must unlock as many times
+        lock.lock();
+        try {
+            lock.lock();
+            try { System.out.println("1 hold count = " + lock.getHoldCount()); }
+            finally { lock.unlock(); }
+        } finally { lock.unlock(); }
+        System.out.println("1 locked after unlocks? " + lock.isLocked());
+
+        // let a background thread hold the lock for 500 ms
+        CountDownLatch held = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            lock.lock();
+            try { held.countDown(); Thread.sleep(500); }
+            catch (InterruptedException ignored) { }
+            finally { lock.unlock(); }
+        });
+        holder.start();
+        held.await();
+
+        // 2) tryLock(): no waiting at all
+        System.out.println("2 tryLock()          = " + lock.tryLock());
+
+        // 3) tryLock(timeout): wait a little, then give up
+        long t0 = System.nanoTime();
+        boolean got = lock.tryLock(100, TimeUnit.MILLISECONDS);
+        System.out.println("3 tryLock(100 ms)    = " + got + " after >= 100 ms: " + ((System.nanoTime() - t0) / 1_000_000 >= 100));
+
+        // 4) lockInterruptibly(): a waiter that can be cancelled
+        Thread waiter = new Thread(() -> {
+            try {
+                lock.lockInterruptibly();
+                try { System.out.println("4 waiter got the lock"); } finally { lock.unlock(); }
+            } catch (InterruptedException e) {
+                System.out.println("4 waiter interrupted while waiting -> gives up cleanly");
+            }
+        });
+        waiter.start();
+        Thread.sleep(50);
+        waiter.interrupt();
+        waiter.join();
+
+        // 5) once the holder is done, tryLock(timeout) succeeds
+        boolean later = lock.tryLock(2, TimeUnit.SECONDS);
+        try { System.out.println("5 tryLock(2 s)       = " + later); }
+        finally { if (later) lock.unlock(); }
+        holder.join();
+    }
+}
+// prints:
+// 1 hold count = 2
+// 1 locked after unlocks? false
+// 2 tryLock()          = false
+// 3 tryLock(100 ms)    = false after >= 100 ms: true
+// 4 waiter interrupted while waiting -> gives up cleanly
+// 5 tryLock(2 s)       = true`,
+      note: '<b>lock()</b> in try/finally: the plain replacement for <code>synchronized</code> (and on Java 21–23 it does not pin virtual threads). <b>tryLock(timeout)</b>: you would rather fail or retry than wait forever, e.g. to avoid deadlock. <b>lockInterruptibly()</b>: waiting must be cancellable (shutdown, <code>Future.cancel(true)</code>).' },
+    { title: 'ReadWriteLock · a read-mostly cache', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    static class Cache<K, V> {
+        private final Map<K, V> map = new HashMap<>();
+        private final ReadWriteLock rw = new ReentrantReadWriteLock();
+        final AtomicInteger readersInside = new AtomicInteger();
+        final AtomicInteger maxReaders = new AtomicInteger();
+
+        V get(K key) {
+            rw.readLock().lock();
+            try {
+                int now = readersInside.incrementAndGet();
+                maxReaders.accumulateAndGet(now, Math::max);
+                Thread.sleep(100);                        // a slow read, to make overlap visible
+                return map.get(key);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt(); return null;
+            } finally {
+                readersInside.decrementAndGet();
+                rw.readLock().unlock();
+            }
+        }
+
+        int put(K key, V value) {                         // returns readers seen inside
+            rw.writeLock().lock();
+            try { map.put(key, value); return readersInside.get(); }
+            finally { rw.writeLock().unlock(); }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Cache<String, String> cache = new Cache<>();
+        cache.put("currency", "EUR");
+
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        long t0 = System.nanoTime();
+        List<Future<String>> reads = new ArrayList<>();
+        for (int i = 0; i < 4; i++) reads.add(pool.submit(() -> cache.get("currency")));
+        for (Future<String> f : reads) f.get();
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+
+        System.out.println("4 reads of 100 ms took < 300 ms: " + (ms < 300));
+        System.out.println("readers overlapped (max > 1): " + (cache.maxReaders.get() > 1));
+
+        // writers are exclusive: no reader can be inside while put() runs
+        Future<String> r = pool.submit(() -> cache.get("currency"));
+        Thread.sleep(20);
+        int seen = cache.put("currency", "USD");          // waits for that reader to leave
+        System.out.println("reader returned " + r.get() + ", readers inside during write = " + seen);
+        System.out.println("now " + cache.get("currency"));
+        pool.shutdown();
+    }
+}
+// prints:
+// 4 reads of 100 ms took < 300 ms: true
+// readers overlapped (max > 1): true
+// reader returned EUR, readers inside during write = 0
+// now USD`,
+      note: 'Fits data read far more often than written, where reads take some time (config, reference data). Readers share the read lock; a writer waits for them and then has the map to itself. For simple key-value caches, <code>ConcurrentHashMap</code> is usually simpler and faster.' },
+    { title: 'StampedLock · optimistic read with fallback', lang: 'java', code: `import java.util.concurrent.*;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    static class Point {
+        private double x, y;
+        private final StampedLock sl = new StampedLock();
+        int fallbacks;                                   // for the demo
+
+        void move(double dx, double dy) {
+            long stamp = sl.writeLock();
+            try { x += dx; y += dy; } finally { sl.unlockWrite(stamp); }
+        }
+
+        double distance(Runnable betweenReadAndValidate) {
+            long stamp = sl.tryOptimisticRead();         // no lock, just a version number
+            double cx = x, cy = y;                       // copy into locals FIRST
+            betweenReadAndValidate.run();                // (demo hook: a writer may sneak in)
+            if (!sl.validate(stamp)) {                   // a write happened: our copy may be torn
+                fallbacks++;
+                stamp = sl.readLock();                   // fall back to a real read lock
+                try { cx = x; cy = y; } finally { sl.unlockRead(stamp); }
+            }
+            return Math.hypot(cx, cy);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        Point p = new Point();
+        p.move(3, 4);
+
+        // 1) no writer in between: the optimistic read is valid
+        System.out.println("1 distance = " + p.distance(() -> {}) + ", fallbacks = " + p.fallbacks);
+
+        // 2) a write between read and validate: validate() fails, we re-read under a read lock
+        double d = p.distance(() -> p.move(3, 4));
+        System.out.println("2 distance = " + d + ", fallbacks = " + p.fallbacks);
+
+        // 3) under real concurrency the answer is always consistent
+        Point q = new Point();
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        Future<?> writer = pool.submit(() -> { for (int i = 0; i < 100_000; i++) q.move(3, 4); });
+        boolean allMultiplesOf5 = true;
+        for (int i = 0; i < 100_000; i++) {
+            double dist = q.distance(() -> {});
+            if (Math.abs(dist / 5 - Math.round(dist / 5)) > 1e-9) allMultiplesOf5 = false;
+        }
+        writer.get();
+        System.out.println("3 every read was a consistent (x, y) pair: " + allMultiplesOf5);
+        pool.shutdown();
+    }
+}
+// prints:
+// 1 distance = 5.0, fallbacks = 0
+// 2 distance = 10.0, fallbacks = 1
+// 3 every read was a consistent (x, y) pair: true`,
+      note: 'Fits tiny, very hot read paths (coordinates, a price, a config snapshot) where readers vastly outnumber writers. The optimistic read takes no lock at all; you must copy the fields into locals, then <code>validate()</code>. Not reentrant, no <code>Condition</code>s, so keep it to small value holders.' },
+    { title: 'wait/notify vs Condition · a one-slot mailbox', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.locks.*;
+
+public class Main {
+    interface Mailbox { void put(int v) throws InterruptedException; int take() throws InterruptedException; }
+
+    // 1) intrinsic monitor: synchronized + wait/notifyAll
+    static class MonitorMailbox implements Mailbox {
+        private Integer slot;
+        public synchronized void put(int v) throws InterruptedException {
+            while (slot != null) wait();                 // while, never if: spurious wakeups
+            slot = v;
+            notifyAll();                                 // wake the taker
+        }
+        public synchronized int take() throws InterruptedException {
+            while (slot == null) wait();
+            int v = slot; slot = null;
+            notifyAll();                                 // wake the putter
+            return v;
+        }
+    }
+
+    // 2) explicit lock with two Conditions: each side wakes only the other side
+    static class ConditionMailbox implements Mailbox {
+        private final ReentrantLock lock = new ReentrantLock();
+        private final Condition empty = lock.newCondition();
+        private final Condition full  = lock.newCondition();
+        private Integer slot;
+        public void put(int v) throws InterruptedException {
+            lock.lock();
+            try {
+                while (slot != null) empty.await();
+                slot = v;
+                full.signal();
+            } finally { lock.unlock(); }
+        }
+        public int take() throws InterruptedException {
+            lock.lock();
+            try {
+                while (slot == null) full.await();
+                int v = slot; slot = null;
+                empty.signal();
+                return v;
+            } finally { lock.unlock(); }
+        }
+    }
+
+    static List<Integer> exchange(Mailbox box) throws InterruptedException {
+        List<Integer> got = new ArrayList<>();
+        Thread producer = new Thread(() -> {
+            try { for (int i = 1; i <= 5; i++) box.put(i); } catch (InterruptedException e) { }
+        });
+        Thread consumer = new Thread(() -> {
+            try { for (int i = 1; i <= 5; i++) got.add(box.take()); } catch (InterruptedException e) { }
+        });
+        producer.start(); consumer.start();
+        producer.join(); consumer.join();                // join makes 'got' visible to main
+        return got;
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("wait/notifyAll : " + exchange(new MonitorMailbox()));
+        System.out.println("Condition      : " + exchange(new ConditionMailbox()));
+    }
+}
+// prints:
+// wait/notifyAll : [1, 2, 3, 4, 5]
+// Condition      : [1, 2, 3, 4, 5]`,
+      note: 'Both do the same job: sleep until a condition on shared state becomes true. <b>wait/notifyAll</b>: built into every object, fine for one condition. <b>Lock + Condition</b>: several wait sets on one lock (“not full” and “not empty”), timed waits, and it works with <code>tryLock</code>. In both: wait in a <code>while</code> loop, signal while holding the lock.' },
+    { title: 'volatile · a stop flag (and two alternatives)', lang: 'java', code: `import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class Main {
+    static volatile boolean running = true;              // ✗ without volatile this may never stop
+
+    public static void main(String[] args) throws Exception {
+        // 1) volatile flag
+        Thread worker = new Thread(() -> {
+            long loops = 0;
+            while (running) loops++;
+            System.out.println("1 volatile worker stopped");
+        });
+        worker.start();
+        Thread.sleep(100);
+        running = false;                                 // the write is visible to the worker
+        worker.join(1000);
+        System.out.println("1 still alive? " + worker.isAlive());
+
+        // 2) AtomicBoolean: only the first stop() call does the cleanup
+        AtomicBoolean stopped = new AtomicBoolean(false);
+        Runnable stop = () -> {
+            if (stopped.compareAndSet(false, true)) System.out.println("2 cleanup ran once by " + Thread.currentThread().getName());
+        };
+        Thread a = new Thread(stop, "stopper"); a.start(); a.join();
+        stop.run();                                      // second call: no-op
+
+        // 3) a worker blocked in take() never re-checks a flag; interrupt wakes it
+        BlockingQueue<String> queue = new LinkedBlockingQueue<>();
+        Thread consumer = new Thread(() -> {
+            try {
+                while (!Thread.currentThread().isInterrupted()) queue.take();
+            } catch (InterruptedException e) {
+                System.out.println("3 blocked consumer woken by interrupt");
+            }
+        });
+        consumer.start();
+        Thread.sleep(100);
+        consumer.interrupt();
+        consumer.join(1000);
+        System.out.println("3 still alive? " + consumer.isAlive());
+    }
+}
+// prints:
+// 1 volatile worker stopped
+// 1 still alive? false
+// 2 cleanup ran once by stopper
+// 3 blocked consumer woken by interrupt
+// 3 still alive? false`,
+      note: '<b>volatile boolean</b>: one thread writes, others only read; the simplest stop signal. <b>AtomicBoolean</b>: when you also need compare-and-set (“stop only once”). <b>interrupt</b>: when the worker blocks in <code>sleep</code>/<code>take</code>/<code>wait</code>, because a flag alone won’t wake it. Without <code>volatile</code>, the JIT may hoist the read out of the loop and the worker can spin forever.' }
   ]
 });

@@ -190,6 +190,178 @@ Page load(long userId) throws InterruptedException, ExecutionException {
 
         return new Page(user.get(), orders.get());
     }                             // no subtask can outlive this block
-}`, note: 'Thread dumps in JSON format show the scope as the parent of both subtasks.' }
+}`, note: 'Thread dumps in JSON format show the scope as the parent of both subtasks.' },
+    { title: '10,000 sleeping tasks · platform pool vs virtual threads', lang: 'java', code: `import java.time.*;
+import java.util.concurrent.*;
+import java.util.stream.*;
+
+public class Main {
+    static final int TASKS = 10_000;
+
+    static long runAll(ExecutorService ex) {
+        long t0 = System.nanoTime();
+        try (ex) {                                           // close() waits for all tasks (Java 19+)
+            IntStream.range(0, TASKS).forEach(i -> ex.submit(() -> {
+                Thread.sleep(Duration.ofMillis(100));        // stands in for a blocking I/O call
+                return i;
+            }));
+        }
+        return (System.nanoTime() - t0) / 1_000_000;
+    }
+
+    public static void main(String[] args) {
+        long platform = runAll(Executors.newFixedThreadPool(200));
+        long virtual  = runAll(Executors.newVirtualThreadPerTaskExecutor());
+
+        System.out.println("platform pool of 200 : " + bucket(platform) + "  (10,000 / 200 = 50 waves x 100 ms)");
+        System.out.println("virtual per task     : " + bucket(virtual));
+        System.out.println("virtual at least 5x faster: " + (platform > 5 * virtual));
+    }
+
+    static String bucket(long ms) { return ms >= 1_000 ? "~" + Math.round(ms / 1000.0) + " s" : "< 1 s"; }
+}
+// prints (timings depend on the machine):
+// platform pool of 200 : ~5 s  (10,000 / 200 = 50 waves x 100 ms)
+// virtual per task     : < 1 s
+// virtual at least 5x faster: true`,
+      note: 'This is the case virtual threads were built for: many tasks that mostly <i>wait</i> (HTTP, JDBC, sleep). With a 200-thread pool, 10,000 × 100 ms tasks need 50 “waves” (~5 s). With one virtual thread per task they all wait at once (~0.1–0.5 s). For CPU-bound work there is no gain: you still only have as many cores as you have.' },
+    { title: 'Executors.newVirtualThreadPerTaskExecutor · fan-out and gather', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    record Quote(String supplier, int price) {}
+
+    static Quote fetch(String supplier, int price, long ms) throws InterruptedException {
+        Thread.sleep(ms);                                            // blocking is fine here
+        return new Quote(supplier, price);
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1) submit Callables and gather Futures
+        List<Future<Quote>> futures = new ArrayList<>();
+        try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            futures.add(ex.submit(() -> fetch("acme", 120, 300)));
+            futures.add(ex.submit(() -> fetch("globex", 95, 100)));
+            futures.add(ex.submit(() -> fetch("initech", 110, 200)));
+        }                                                            // waits here for all three
+        Quote best = futures.stream().map(Future::resultNow)         // Java 19+: no checked exception
+                            .min(Comparator.comparingInt(Quote::price)).orElseThrow();
+        System.out.println("1 best quote = " + best);
+
+        // 2) what kind of threads are these?
+        try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            Thread t = ex.submit(Thread::currentThread).get();
+            System.out.println("2 isVirtual = " + t.isVirtual() + ", isDaemon = " + t.isDaemon() + ", name = '" + t.getName() + "'");
+        }
+
+        // 3) invokeAll works as usual
+        try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Callable<Integer>> calls = List.of(() -> 1, () -> 2, () -> 3);
+            int sum = 0;
+            for (Future<Integer> f : ex.invokeAll(calls)) sum += f.get();
+            System.out.println("3 invokeAll sum = " + sum);
+        }
+
+        // 4) a failure stays inside its Future; check state() (Java 19+)
+        try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<Integer> bad = ex.submit(() -> { throw new IllegalStateException("supplier down"); });
+            while (!bad.isDone()) Thread.sleep(5);
+            System.out.println("4 state = " + bad.state() + ", cause = " + bad.exceptionNow().getMessage());
+        }
+    }
+}
+// prints:
+// 1 best quote = Quote[supplier=globex, price=95]
+// 2 isVirtual = true, isDaemon = true, name = ''
+// 3 invokeAll sum = 6
+// 4 state = FAILED, cause = supplier down`,
+      note: 'The default way to use virtual threads in application code: a familiar <code>ExecutorService</code>, but every <code>submit</code> gets a new virtual thread, so there is no pool to size. Use try-with-resources so the block cannot exit while tasks are still running. Virtual threads are always daemon threads.' },
+    { title: 'Thread.ofVirtual() · builders, names and factories', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        // 1) the one-liner
+        Thread a = Thread.startVirtualThread(() -> System.out.println("1 startVirtualThread, virtual = " + Thread.currentThread().isVirtual()));
+        a.join();
+
+        // 2) builder with a name, started immediately
+        Thread b = Thread.ofVirtual().name("importer").start(() -> System.out.println("2 hello from " + Thread.currentThread().getName()));
+        b.join();
+
+        // 3) numbered names + unstarted threads
+        Thread.Builder builder = Thread.ofVirtual().name("worker-", 0);   // worker-0, worker-1, ...
+        List<Thread> ts = new ArrayList<>();
+        for (int i = 0; i < 3; i++) ts.add(builder.unstarted(() -> { }));
+        System.out.println("3 state before start = " + ts.get(0).getState());
+        for (Thread t : ts) t.start();
+        for (Thread t : ts) t.join();
+        System.out.println("3 names = " + ts.stream().map(Thread::getName).toList());
+
+        // 4) a ThreadFactory for APIs that take one
+        ThreadFactory factory = Thread.ofVirtual().name("vt-", 1).factory();
+        try (ExecutorService ex = Executors.newThreadPerTaskExecutor(factory)) {
+            System.out.println("4 factory thread = " + ex.submit(() -> Thread.currentThread().getName()).get());
+        }
+
+        // 5) the platform builder for comparison
+        Thread p = Thread.ofPlatform().name("classic").daemon(false).start(() -> { });
+        p.join();
+        System.out.println("5 platform: virtual = " + p.isVirtual() + ", name = " + p.getName());
+    }
+}
+// prints:
+// 1 startVirtualThread, virtual = true
+// 2 hello from importer
+// 3 state before start = NEW
+// 3 names = [worker-0, worker-1, worker-2]
+// 4 factory thread = vt-1
+// 5 platform: virtual = false, name = classic`,
+      note: 'Use the builder when you manage threads yourself: naming (<code>name("worker-", 0)</code> numbers them), unstarted threads, or a <code>ThreadFactory</code> to plug into other APIs. <code>Thread.startVirtualThread(r)</code> is the one-liner. <code>Thread.ofPlatform()</code> is the same builder for classic threads.' },
+    { title: 'Limiting concurrency · Semaphore, not a pool', lang: 'java', code: `import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class Main {
+    static final Semaphore partnerApi = new Semaphore(5);        // partner allows 5 parallel calls
+    static final AtomicInteger inFlight = new AtomicInteger(), maxInFlight = new AtomicInteger();
+
+    static String callPartner(int id) throws InterruptedException {
+        partnerApi.acquire();                                     // waits (cheaply) when 5 are busy
+        try {
+            maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+            Thread.sleep(50);                                     // the remote call
+            return "ok-" + id;
+        } finally {
+            inFlight.decrementAndGet();
+            partnerApi.release();                                 // always in finally
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        // 1) 50 tasks, 50 virtual threads, at most 5 inside the guarded section
+        long t0 = System.nanoTime();
+        AtomicInteger ok = new AtomicInteger();
+        try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            for (int i = 0; i < 50; i++) { int id = i; ex.submit(() -> { callPartner(id); ok.incrementAndGet(); return null; }); }
+        }
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        System.out.println("1 completed = " + ok.get() + ", max in flight = " + maxInFlight.get());
+        System.out.println("1 ~10 waves x 50 ms = ~500 ms: " + (ms >= 450 && ms < 1_500));
+
+        // 2) tryAcquire with a timeout: shed load instead of queueing forever
+        Semaphore one = new Semaphore(1);
+        one.acquire();                                            // someone holds the only permit
+        try (ExecutorService ex = Executors.newVirtualThreadPerTaskExecutor()) {
+            Future<String> f = ex.submit(() -> one.tryAcquire(100, TimeUnit.MILLISECONDS) ? "got permit" : "busy, returned 503");
+            System.out.println("2 " + f.get());
+        }
+        one.release();
+    }
+}
+// prints:
+// 1 completed = 50, max in flight = 5
+// 1 ~10 waves x 50 ms = ~500 ms: true
+// 2 busy, returned 503`,
+      note: 'Virtual threads remove the thread limit, but your database pool, a partner API or a rate limit still has one. Guard the <i>resource</i> with a <code>Semaphore</code> sized to it, and keep one virtual thread per task. Pooling virtual threads to get a limit is an anti-pattern.' }
   ]
 });

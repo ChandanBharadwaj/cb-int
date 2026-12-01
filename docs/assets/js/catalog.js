@@ -96,8 +96,10 @@ window.IA_CATALOG = {
           { n: '5', slug: 'exceptions', title: 'Exceptions done right', sub: 'checked vs unchecked; try-with-resources & suppressed; finally pitfalls; exception translation', depth: 'D', status: 'done' },
           { n: '6', slug: 'strings-interning', title: 'Strings, interning & text', sub: 'string pool & intern(); compact strings; concatenation & StringBuilder; text blocks; Unicode pitfalls', depth: 'D', status: 'done' },
           { n: '7', slug: 'sealed-pattern-matching', title: 'Sealed types & pattern matching', sub: 'sealed interfaces; record patterns; switch patterns & exhaustiveness; guarded patterns', depth: 'D', status: 'done' },
+          { n: '7b', slug: 'oop-solid-patterns', title: 'SOLID & design patterns', sub: 'SRP/OCP/LSP/ISP/DIP with fixes; Singleton variants; Factory & Builder; Strategy, Observer, Decorator, Adapter, Template method', depth: 'D', status: 'done' },
           { n: '8', slug: 'lambdas-functional', title: 'Lambdas & functional interfaces', sub: 'invokedynamic; effectively final capture; method references; built-in functional interfaces', depth: 'D', status: 'done' },
           { n: '9', slug: 'streams-collectors', title: 'Streams & collectors', sub: 'laziness & short-circuit; stateful ops; groupingBy/toMap traps; parallel streams & the common pool', depth: 'D', status: 'done' },
+          { n: '9b', slug: 'stream-interview-ops', title: 'Stream operations asked in interviews', sub: 'second-highest salary; group & count; char frequency; first non-repeated char; duplicates; top-K; list → map', depth: 'D', status: 'done' },
           { n: '10', slug: 'optional', title: 'Optional', sub: 'intended use; orElse vs orElseGet; anti-patterns (fields, params); map/flatMap chains', depth: 'F', status: 'done' }]},
         { id: 'M1', name: 'Collections', topics: [
           { n: '11', slug: 'hashmap-internals', title: 'HashMap internals', sub: 'buckets & hashing; resize & load factor; treeification; iteration order; ConcurrentModificationException', depth: 'X', status: 'done' },
@@ -115,7 +117,8 @@ window.IA_CATALOG = {
           { n: '21', slug: 'locks-synchronized', title: 'Locks & synchronized', sub: 'monitors; ReentrantLock & Conditions; ReadWriteLock & StampedLock; fairness', depth: 'X', status: 'done' },
           { n: '22', slug: 'completablefuture', title: 'CompletableFuture', sub: 'thenApply vs thenCompose; async executors; exception handling; allOf/anyOf; timeouts', depth: 'D', status: 'done' },
           { n: '23', slug: 'virtual-threads', title: 'Virtual threads (Java 21)', sub: 'carrier threads & mounting; pinning (synchronized, native); structured concurrency; when not to use them', depth: 'X', status: 'done' },
-          { n: '24', slug: 'concurrency-bugs', title: 'Concurrency bugs', sub: 'race conditions; deadlock & livelock; thread dumps; lost updates; atomics & LongAdder', depth: 'X', status: 'done' }]},
+          { n: '24', slug: 'concurrency-bugs', title: 'Concurrency bugs', sub: 'race conditions; deadlock & livelock; thread dumps; lost updates; atomics & LongAdder', depth: 'X', status: 'done' },
+          { n: '24b', slug: 'concurrency-classics', title: 'Classic concurrency programs', sub: 'odd/even with two threads; producer-consumer; bounded blocking queue; ordered printing with N threads; latches, barriers & semaphores; deadlock & fixes; thread-safe counters; rate limiter', depth: 'D', status: 'done' }]},
         { id: 'M4', name: 'Modern Java & production', topics: [
           { n: '25', slug: 'java-versions', title: 'Java 8 → 25 tour', sub: 'LTS timeline; key features per version; migration traps (modules, removed APIs)', depth: 'F', status: 'done' },
           { n: '26', slug: 'profiling-jfr', title: 'Profiling & JFR', sub: 'JFR & JMC; async-profiler flame graphs; CPU vs alloc profiling; safepoint bias', depth: 'X', status: 'done' },

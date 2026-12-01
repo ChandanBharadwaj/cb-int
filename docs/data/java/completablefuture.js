@@ -231,6 +231,320 @@ List<CompletableFuture<Customer>> fs = ids.stream()
             try { return crm.get(id); } finally { limit.release(); }
         }, io))
         .toList();
-List<Customer> all = sequence(fs).join();`, note: 'If any input fails, <code>allOf</code> fails once every input is done. The <code>join()</code> calls inside <code>thenApply</code> never run.' }
+List<Customer> all = sequence(fs).join();`, note: 'If any input fails, <code>allOf</code> fails once every input is done. The <code>join()</code> calls inside <code>thenApply</code> never run.' },
+    { title: 'Basics · supplyAsync, thenApply, thenAccept, thenRun', lang: 'java', code: `import java.util.concurrent.*;
+
+public class Main {
+    public static void main(String[] args) {
+        // 1) the smallest chain
+        CompletableFuture<Integer> length =
+            CompletableFuture.supplyAsync(() -> "hello futures")   // runs on ForkJoinPool.commonPool
+                             .thenApply(String::length);           // T -> U
+        System.out.println("1 length = " + length.join());
+
+        // 2) a pipeline of transformations, ending in a consumer
+        CompletableFuture<Void> done =
+            CompletableFuture.supplyAsync(() -> " 42 ")
+                .thenApply(String::trim)
+                .thenApply(Integer::parseInt)
+                .thenApply(n -> n * 2)
+                .thenAccept(n -> System.out.println("2 doubled = " + n))   // T -> void
+                .thenRun(() -> System.out.println("2 pipeline finished")); // () -> void
+        done.join();
+
+        // 3) runAsync for side effects; join() returns null
+        CompletableFuture<Void> fireAndForget = CompletableFuture.runAsync(() -> System.out.println("3 runAsync body"));
+        System.out.println("3 runAsync result = " + fireAndForget.join());
+
+        // 4) an already-completed future (handy in tests and caches)
+        CompletableFuture<String> cached = CompletableFuture.completedFuture("from cache");
+        System.out.println("4 isDone immediately = " + cached.isDone() + ", value = " + cached.thenApply(String::toUpperCase).join());
+
+        // 5) complete a future by hand (bridging a callback API)
+        CompletableFuture<String> manual = new CompletableFuture<>();
+        new Thread(() -> manual.complete("pushed by a callback thread")).start();
+        System.out.println("5 " + manual.join());
+    }
+}
+// prints:
+// 1 length = 13
+// 2 doubled = 84
+// 2 pipeline finished
+// 3 runAsync body
+// 3 runAsync result = null
+// 4 isDone immediately = true, value = FROM CACHE
+// 5 pushed by a callback thread`,
+      note: '<b>supplyAsync</b> starts work that returns a value (<code>runAsync</code> if it returns nothing). <b>thenApply</b> transforms the value, <b>thenAccept</b> consumes it (end of a chain), <b>thenRun</b> just reacts to “done”. <code>join()</code> at the very end is only for this demo or a test; in a service you return the future.' },
+    { title: 'Chaining · thenCompose vs thenCombine', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+
+public class Main {
+    record User(int id, String name) {}
+    record Offer(double price, int stock) {}
+
+    static ExecutorService io = Executors.newFixedThreadPool(4);
+
+    static <T> CompletableFuture<T> slow(T value, long ms) {
+        return CompletableFuture.supplyAsync(() -> { sleep(ms); return value; }, io);
+    }
+    static CompletableFuture<User> findUser(int id)            { return slow(new User(id, "ana"), 100); }
+    static CompletableFuture<List<String>> ordersOf(User u)    { return slow(List.of("o-1", "o-2"), 100); }
+    static CompletableFuture<Double> price(String sku)         { return slow(9.99, 100); }
+    static CompletableFuture<Integer> stock(String sku)        { return slow(7, 100); }
+
+    public static void main(String[] args) {
+        // 1) thenApply with a future-returning function nests the futures
+        CompletableFuture<CompletableFuture<List<String>>> nested = findUser(1).thenApply(Main::ordersOf);
+        System.out.println("1 thenApply  -> " + nested.join().join() + "  (needed join twice)");
+
+        // 2) thenCompose flattens: dependent calls, one after the other (~200 ms)
+        long t0 = System.nanoTime();
+        List<String> orders = findUser(1).thenCompose(Main::ordersOf).join();
+        System.out.println("2 thenCompose-> " + orders + ", sequential ~200 ms: " + between(t0, 190, 400));
+
+        // 3) thenCombine: independent calls in parallel, then merge (~100 ms)
+        t0 = System.nanoTime();
+        Offer offer = price("sku-1").thenCombine(stock("sku-1"), Offer::new).join();
+        System.out.println("3 thenCombine-> " + offer + ", parallel ~100 ms: " + between(t0, 90, 190));
+
+        // 4) both together: user -> (orders AND a greeting in parallel)
+        CompletableFuture<String> page = findUser(1).thenCompose(u ->
+            ordersOf(u).thenCombine(slow("hi " + u.name(), 100), (os, hi) -> hi + ", you have " + os.size() + " orders"));
+        System.out.println("4 combined   -> " + page.join());
+        io.shutdown();
+    }
+
+    static boolean between(long t0, long lo, long hi) { long ms = (System.nanoTime() - t0) / 1_000_000; return ms >= lo && ms < hi; }
+    static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { throw new CompletionException(e); } }
+}
+// prints:
+// 1 thenApply  -> [o-1, o-2]  (needed join twice)
+// 2 thenCompose-> [o-1, o-2], sequential ~200 ms: true
+// 3 thenCombine-> Offer[price=9.99, stock=7], parallel ~100 ms: true
+// 4 combined   -> hi ana, you have 2 orders`,
+      note: '<b>thenCompose</b>: step 2 needs step 1’s result and itself returns a future (load user, then their orders). It runs sequentially and flattens the result. <b>thenCombine</b>: two independent calls run in parallel, then merge (price + stock). Picking compose for independent calls makes the latency add up.' },
+    { title: 'Fan-out · allOf and anyOf', lang: 'java', code: `import java.util.*;
+import java.util.concurrent.*;
+import java.util.stream.*;
+
+public class Main {
+    static ExecutorService io = Executors.newFixedThreadPool(8);
+
+    static CompletableFuture<String> call(String name, long ms) {
+        return CompletableFuture.supplyAsync(() -> { sleep(ms); return name; }, io);
+    }
+
+    public static void main(String[] args) {
+        // 1) allOf + join each: results in list order, total time ~ the slowest call
+        long t0 = System.nanoTime();
+        List<CompletableFuture<String>> calls = List.of(call("pricing", 300), call("stock", 100), call("reviews", 200));
+        List<String> all = CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new))
+            .thenApply(v -> calls.stream().map(CompletableFuture::join).toList())
+            .join();
+        long ms = (System.nanoTime() - t0) / 1_000_000;
+        System.out.println("1 allOf  -> " + all + ", ~300 ms not 600: " + (ms < 500));
+
+        // 2) a reusable helper: List<CF<T>> -> CF<List<T>>
+        CompletableFuture<List<Integer>> squares = sequence(
+            IntStream.rangeClosed(1, 5).mapToObj(i -> CompletableFuture.supplyAsync(() -> i * i, io)).toList());
+        System.out.println("2 sequence -> " + squares.join());
+
+        // 3) anyOf: the first to complete; the type is Object
+        Object fastest = CompletableFuture.anyOf(call("replica-eu", 300), call("replica-us", 50), call("replica-ap", 200)).join();
+        System.out.println("3 anyOf  -> " + fastest);
+
+        // 4) one failure fails allOf; collect per-call fallbacks instead
+        List<CompletableFuture<String>> risky = List.of(
+            call("ok-1", 50),
+            CompletableFuture.supplyAsync(() -> { throw new IllegalStateException("reviews down"); }, io),
+            call("ok-2", 50));
+        try {
+            CompletableFuture.allOf(risky.toArray(CompletableFuture[]::new)).join();
+        } catch (CompletionException e) {
+            System.out.println("4 allOf failed: " + e.getCause().getMessage());
+        }
+        List<String> tolerant = risky.stream()
+            .map(f -> f.exceptionally(ex -> "fallback"))
+            .map(CompletableFuture::join).toList();
+        System.out.println("4 with fallbacks -> " + tolerant);
+        io.shutdown();
+    }
+
+    static <T> CompletableFuture<List<T>> sequence(List<CompletableFuture<T>> fs) {
+        return CompletableFuture.allOf(fs.toArray(CompletableFuture[]::new))
+            .thenApply(v -> fs.stream().map(CompletableFuture::join).collect(Collectors.toList()));
+    }
+    static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { throw new CompletionException(e); } }
+}
+// prints:
+// 1 allOf  -> [pricing, stock, reviews], ~300 ms not 600: true
+// 2 sequence -> [1, 4, 9, 16, 25]
+// 3 anyOf  -> replica-us
+// 4 allOf failed: reviews down
+// 4 with fallbacks -> [ok-1, fallback, ok-2]`,
+      note: '<b>allOf</b>: call N services in parallel and need every answer; it returns <code>CompletableFuture&lt;Void&gt;</code>, so you read results with <code>join()</code> afterwards (they are done, so it doesn’t block). <b>anyOf</b>: the first one to finish wins (fastest replica); it returns <code>Object</code> and does not cancel the others. If any input fails, <code>allOf</code> fails too.' },
+    { title: 'Errors · exceptionally, handle, whenComplete', lang: 'java', code: `import java.util.concurrent.*;
+
+public class Main {
+    static CompletableFuture<Integer> parse(String s) {
+        return CompletableFuture.supplyAsync(() -> Integer.parseInt(s));
+    }
+
+    public static void main(String[] args) {
+        // 1) exceptionally: fallback only on failure
+        System.out.println("1 ok     -> " + parse("7").exceptionally(ex -> -1).join());
+        System.out.println("1 failed -> " + parse("x").exceptionally(ex -> -1).join());
+
+        // 2) what the handler receives: a CompletionException wrapping the cause
+        parse("x").exceptionally(ex -> {
+            System.out.println("2 got " + ex.getClass().getSimpleName() + " caused by " + ex.getCause().getClass().getSimpleName());
+            return 0;
+        }).join();
+
+        // 3) handle: one function for both outcomes
+        for (String in : new String[] {"8", "oops"}) {
+            String r = parse(in).handle((v, ex) -> ex == null ? "value " + v : "error, default 0").join();
+            System.out.println("3 handle(" + in + ") -> " + r);
+        }
+
+        // 4) whenComplete: observe, but the failure is still there afterwards
+        CompletableFuture<Integer> observed = parse("bad").whenComplete((v, ex) ->
+            System.out.println("4 whenComplete saw failure: " + (ex != null)));
+        try {
+            observed.join();
+        } catch (CompletionException e) {
+            System.out.println("4 join still throws: " + e.getCause().getClass().getSimpleName());
+        }
+
+        // 5) recovery position matters: later stages are skipped until a handler
+        String r = CompletableFuture.supplyAsync(() -> { if (true) throw new IllegalStateException("step 1"); return "a"; })
+            .thenApply(s -> s + "-step2")                 // skipped
+            .exceptionally(ex -> "recovered from " + ex.getCause().getMessage())
+            .thenApply(s -> s + " -> step3 runs")         // runs on the recovered value
+            .join();
+        System.out.println("5 " + r);
+
+        // 6) get() throws the checked ExecutionException instead of CompletionException
+        try {
+            parse("nope").get();
+        } catch (ExecutionException e) {
+            System.out.println("6 get() -> ExecutionException(" + e.getCause().getClass().getSimpleName() + ")");
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+}
+// prints:
+// 1 ok     -> 7
+// 1 failed -> -1
+// 2 got CompletionException caused by NumberFormatException
+// 3 handle(8) -> value 8
+// 3 handle(oops) -> error, default 0
+// 4 whenComplete saw failure: true
+// 4 join still throws: NumberFormatException
+// 5 recovered from step 1 -> step3 runs
+// 6 get() -> ExecutionException(NumberFormatException)`,
+      note: '<b>exceptionally</b>: recover from a failure with a fallback value; skipped on success. <b>handle</b>: always runs, sees value or error, returns a new value (map both outcomes). <b>whenComplete</b>: always runs for side effects (log, metrics) and passes the original outcome through unchanged. Inside the chain, errors usually arrive wrapped in <code>CompletionException</code>.' },
+    { title: 'Timeouts · orTimeout and completeOnTimeout (Java 9+)', lang: 'java', code: `import java.util.concurrent.*;
+
+public class Main {
+    static ExecutorService io = Executors.newFixedThreadPool(4);
+
+    static CompletableFuture<String> remote(String v, long ms) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { Thread.sleep(ms); } catch (InterruptedException e) { throw new CompletionException(e); }
+            return v;
+        }, io);
+    }
+
+    public static void main(String[] args) {
+        // 1) fast enough: the timeout is irrelevant
+        System.out.println("1 " + remote("fast answer", 50).orTimeout(500, TimeUnit.MILLISECONDS).join());
+
+        // 2) orTimeout: fails with TimeoutException
+        try {
+            remote("slow answer", 1_000).orTimeout(100, TimeUnit.MILLISECONDS).join();
+        } catch (CompletionException e) {
+            System.out.println("2 orTimeout -> " + e.getCause().getClass().getSimpleName());
+        }
+
+        // 3) orTimeout + exceptionally: fallback on timeout (or any other failure)
+        String price = remote("12.50", 1_000)
+            .orTimeout(100, TimeUnit.MILLISECONDS)
+            .exceptionally(ex -> ex instanceof TimeoutException ? "cached 12.00" : "n/a")
+            .join();
+        System.out.println("3 price -> " + price);
+
+        // 4) completeOnTimeout: a default value, no exception at all
+        String recs = remote("[personalised]", 1_000)
+            .completeOnTimeout("[bestsellers]", 100, TimeUnit.MILLISECONDS)
+            .join();
+        System.out.println("4 recommendations -> " + recs);
+
+        // 5) a timeout per call inside a fan-out keeps one slow service from stalling the page
+        CompletableFuture<String> a = remote("profile", 50).completeOnTimeout("profile?", 200, TimeUnit.MILLISECONDS);
+        CompletableFuture<String> b = remote("ads", 2_000).completeOnTimeout("no ads", 200, TimeUnit.MILLISECONDS);
+        long t0 = System.nanoTime();
+        String pageParts = a.thenCombine(b, (x, y) -> x + " + " + y).join();
+        System.out.println("5 page -> " + pageParts + ", under 1 s: " + ((System.nanoTime() - t0) / 1_000_000 < 1_000));
+        io.shutdownNow();                     // the slow tasks are still sleeping; interrupt them
+    }
+}
+// prints:
+// 1 fast answer
+// 2 orTimeout -> TimeoutException
+// 3 price -> cached 12.00
+// 4 recommendations -> [bestsellers]
+// 5 page -> profile + no ads, under 1 s: true`,
+      note: '<b>orTimeout</b>: past the deadline the call counts as failed (<code>TimeoutException</code>); pair it with <code>exceptionally</code> for a fallback. <b>completeOnTimeout</b>: past the deadline use a default value, no exception (optional enrichment like recommendations). Neither stops the slow task; cancel or time out the underlying client too.' },
+    { title: 'Executors · the common pool vs your own', lang: 'java', code: `import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
+
+public class Main {
+    static ThreadFactory named(String prefix) {
+        AtomicInteger n = new AtomicInteger();
+        return r -> { Thread t = new Thread(r, prefix + n.incrementAndGet()); t.setDaemon(true); return t; };
+    }
+    static String where() {
+        String n = Thread.currentThread().getName();
+        return n.startsWith("ForkJoinPool.commonPool") ? "commonPool" : n.replaceAll("\\\\d+$", "N");
+    }
+
+    public static void main(String[] args) {
+        ExecutorService io  = Executors.newFixedThreadPool(4, named("io-"));
+        ExecutorService cpu = Executors.newFixedThreadPool(2, named("cpu-"));
+
+        // 1) no executor -> common pool
+        System.out.println("1 supplyAsync()          runs on " + CompletableFuture.supplyAsync(Main::where).join());
+
+        // 2) your own executor
+        System.out.println("2 supplyAsync(io)        runs on " + CompletableFuture.supplyAsync(Main::where, io).join());
+
+        // 3) hop between pools: I/O on io-*, heavy CPU step on cpu-*
+        String hops = CompletableFuture.supplyAsync(() -> "fetched on " + where(), io)
+            .thenApplyAsync(s -> s + ", parsed on " + where(), cpu)
+            .join();
+        System.out.println("3 " + hops);
+
+        // 4) thenApplyAsync WITHOUT an executor goes back to the common pool
+        String back = CompletableFuture.supplyAsync(() -> 1, io)
+            .thenApplyAsync(x -> where())
+            .join();
+        System.out.println("4 thenApplyAsync()       runs on " + back);
+
+        // 5) a callback added after completion runs on the calling thread
+        CompletableFuture<String> done = CompletableFuture.completedFuture("x");
+        System.out.println("5 thenApply on done CF   runs on " + done.thenApply(s -> where()).join());
+
+        System.out.println("common pool parallelism  = cores - 1 (here " + ForkJoinPool.commonPool().getParallelism() + ")");
+        io.shutdown(); cpu.shutdown();
+    }
+}
+// prints:
+// 1 supplyAsync()          runs on commonPool
+// 2 supplyAsync(io)        runs on io-N
+// 3 fetched on io-N, parsed on cpu-N
+// 4 thenApplyAsync()       runs on commonPool
+// 5 thenApply on done CF   runs on main
+// common pool parallelism  = cores - 1 (here 3)     <- depends on the machine (minimum 1)`,
+      note: 'Without an executor argument, async stages run on <code>ForkJoinPool.commonPool()</code>, which is sized for CPU work (cores − 1) and shared by the whole JVM. Pass your own executor for blocking I/O, and name its threads so they show up in thread dumps. The non-<code>Async</code> callbacks run on whichever thread completed the previous stage.' }
   ]
 });
