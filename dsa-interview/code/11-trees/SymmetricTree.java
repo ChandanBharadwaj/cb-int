@@ -24,6 +24,8 @@ public class SymmetricTree {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         TreeNode sym = new TreeNode(1,
                 new TreeNode(2, new TreeNode(3), new TreeNode(4)),
                 new TreeNode(2, new TreeNode(4), new TreeNode(3)));

@@ -50,6 +50,8 @@ public class RedundantConnection {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(
                 findRedundantConnection(new int[][]{{1, 2}, {1, 3}, {2, 3}}),
                 new int[]{2, 3});

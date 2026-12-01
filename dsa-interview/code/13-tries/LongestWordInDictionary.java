@@ -40,6 +40,8 @@ public class LongestWordInDictionary {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert longestWord(new String[]{"w", "wo", "wor", "worl", "world"}).equals("world");
         assert longestWord(new String[]{"a", "banana", "app", "appl", "ap", "apply", "apple"})
                 .equals("apple");           // apple beats apply lexicographically

@@ -32,6 +32,8 @@ public class ContainsDuplicate {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert containsDuplicate(new int[]{1, 2, 3, 1});
         assert !containsDuplicate(new int[]{1, 2, 3, 4});
         assert containsDuplicateBrute(new int[]{1, 1, 1, 3, 3, 4, 3, 2, 4, 2});

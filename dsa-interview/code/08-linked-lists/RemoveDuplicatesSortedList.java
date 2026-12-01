@@ -33,6 +33,8 @@ public class RemoveDuplicatesSortedList {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert render(deleteDuplicates(build(1, 1, 2))).equals("1,2,");
         assert render(deleteDuplicates(build(1, 1, 2, 3, 3))).equals("1,2,3,");
         assert render(deleteDuplicates(build(1, 1, 1))).equals("1,");

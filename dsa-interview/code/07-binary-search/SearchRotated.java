@@ -29,6 +29,8 @@ public class SearchRotated {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert search(new int[]{4,5,6,7,0,1,2}, 0) == 4;
         assert search(new int[]{4,5,6,7,0,1,2}, 3) == -1;
         assert search(new int[]{1}, 1) == 0;

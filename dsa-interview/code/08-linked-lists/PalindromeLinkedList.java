@@ -41,6 +41,8 @@ public class PalindromeLinkedList {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert isPalindrome(build(1, 2, 2, 1));
         assert !isPalindrome(build(1, 2));
         assert isPalindrome(build(7));

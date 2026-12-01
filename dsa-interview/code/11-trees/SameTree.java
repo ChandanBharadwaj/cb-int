@@ -19,6 +19,8 @@ public class SameTree {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         TreeNode a = new TreeNode(1);
         a.left = new TreeNode(2); a.right = new TreeNode(3);
         TreeNode b = new TreeNode(1);

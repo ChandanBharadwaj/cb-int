@@ -19,6 +19,8 @@ public class CheckSubarraySum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert checkSubarraySum(new int[]{23, 2, 4, 6, 7}, 6);      // [2,4]
         assert checkSubarraySum(new int[]{23, 2, 6, 4, 7}, 6);      // whole array = 42
         assert !checkSubarraySum(new int[]{23, 2, 6, 4, 7}, 13);

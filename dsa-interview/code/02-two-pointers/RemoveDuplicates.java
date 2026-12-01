@@ -32,6 +32,8 @@ public class RemoveDuplicates {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[] a = {1, 1, 2};
         assert removeDuplicates(a) == 2;
         assert Arrays.equals(Arrays.copyOf(a, 2), new int[]{1, 2});

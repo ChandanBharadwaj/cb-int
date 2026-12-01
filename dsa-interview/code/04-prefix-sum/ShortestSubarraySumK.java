@@ -28,6 +28,8 @@ public class ShortestSubarraySumK {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert shortestSubarray(new int[]{1}, 1) == 1;
         assert shortestSubarray(new int[]{1, 2}, 4) == -1;
         assert shortestSubarray(new int[]{2, -1, 2}, 3) == 3;

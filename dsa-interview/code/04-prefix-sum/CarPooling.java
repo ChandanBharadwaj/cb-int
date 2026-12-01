@@ -21,6 +21,8 @@ public class CarPooling {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert !carPooling(new int[][]{{2, 1, 5}, {3, 3, 7}}, 4);   // 5 aboard on km 3..4
         assert carPooling(new int[][]{{2, 1, 5}, {3, 3, 7}}, 5);
         assert carPooling(new int[][]{{2, 1, 5}, {3, 5, 7}}, 3);    // back-to-back trips share seats

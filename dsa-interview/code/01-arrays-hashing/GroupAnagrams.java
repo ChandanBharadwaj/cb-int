@@ -32,6 +32,8 @@ public class GroupAnagrams {
     // Space O(n * L) to store every word plus its key.
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<List<String>> res =
             groupAnagrams(new String[]{"eat", "tea", "tan", "ate", "nat", "bat"});
         assert res.size() == 3;              // {eat,tea,ate} {tan,nat} {bat}

@@ -43,6 +43,8 @@ public class RotateList {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert render(rotateRight(build(1, 2, 3, 4, 5), 2)).equals("4,5,1,2,3,");
         assert render(rotateRight(build(0, 1, 2), 4)).equals("2,0,1,");
         assert render(rotateRight(build(1), 99)).equals("1,");

@@ -28,6 +28,8 @@ public class InterleavingString {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert isInterleave("aabcc", "dbbca", "aadbbcbcac");
         assert !isInterleave("aabcc", "dbbca", "aadbbbaccc");
         assert isInterleave("", "", "");

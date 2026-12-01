@@ -40,6 +40,8 @@ public class LongestIncreasingSubsequence {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert lengthOfLIS(new int[]{10, 9, 2, 5, 3, 7, 101, 18}) == 4;   // 2,3,7,101 (or 2,5,7,18)
         assert lengthOfLIS(new int[]{0, 1, 0, 3, 2, 3}) == 4;             // 0,1,2,3
         assert lengthOfLIS(new int[]{7, 7, 7, 7}) == 1;                   // strictly increasing!

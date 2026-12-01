@@ -31,6 +31,8 @@ public class HIndex {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert hIndex(new int[]{3, 0, 6, 1, 5}) == 3;
         assert hIndex(new int[]{1, 3, 1}) == 1;
         assert hIndex(new int[]{0}) == 0;

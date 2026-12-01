@@ -20,6 +20,8 @@ public class ReverseInteger {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert reverse(123) == 321;
         assert reverse(-123) == -321;
         assert reverse(120) == 21;

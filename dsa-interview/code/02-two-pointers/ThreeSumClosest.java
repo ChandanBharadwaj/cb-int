@@ -22,6 +22,8 @@ public class ThreeSumClosest {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert threeSumClosest(new int[]{-1, 2, 1, -4}, 1) == 2;   // -1+2+1
         assert threeSumClosest(new int[]{0, 0, 0}, 1) == 0;
         assert threeSumClosest(new int[]{1, 1, 1, 0}, -100) == 2;

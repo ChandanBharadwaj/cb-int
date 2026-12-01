@@ -23,6 +23,8 @@ public class LastStoneWeight {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert lastStoneWeight(new int[]{2, 7, 4, 1, 8, 1}) == 1;
         assert lastStoneWeight(new int[]{1}) == 1;
         assert lastStoneWeight(new int[]{3, 3}) == 0;

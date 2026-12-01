@@ -20,6 +20,8 @@ public class RomanToInteger {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert romanToInt("III") == 3;
         assert romanToInt("LVIII") == 58;
         assert romanToInt("MCMXCIV") == 1994;

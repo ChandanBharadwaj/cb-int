@@ -52,6 +52,8 @@ public class LinkedListCycle {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // 3 -> 2 -> 0 -> -4 -> (back to 2)
         ListNode a = new ListNode(3), b = new ListNode(2), c = new ListNode(0), d = new ListNode(-4);
         a.next = b; b.next = c; c.next = d; d.next = b;

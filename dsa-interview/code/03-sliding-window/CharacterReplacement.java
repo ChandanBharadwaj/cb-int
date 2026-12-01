@@ -19,6 +19,8 @@ public class CharacterReplacement {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert characterReplacement("ABAB", 2) == 4;
         assert characterReplacement("AABABBA", 1) == 4;
         assert characterReplacement("AAAA", 0) == 4;

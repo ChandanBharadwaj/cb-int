@@ -35,6 +35,8 @@ public class FastPower {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Math.abs(myPow(2.0, 10) - 1024.0) < 1e-9;
         assert Math.abs(myPow(2.0, -2) - 0.25) < 1e-9;
         assert Math.abs(myPow(2.0, 0) - 1.0) < 1e-9;

@@ -31,6 +31,8 @@ public class CombinationSum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // Classic example: [2,3,6,7], target 7 -> [[2,2,3],[7]]
         List<List<Integer>> r = combinationSum(new int[]{2, 3, 6, 7}, 7);
         assert r.size() == 2 : "expected 2 combinations, got " + r.size();

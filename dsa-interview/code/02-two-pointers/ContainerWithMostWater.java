@@ -26,6 +26,8 @@ public class ContainerWithMostWater {
     // Space O(1).
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxArea(new int[]{1, 8, 6, 2, 5, 4, 8, 3, 7}) == 49;  // walls 8 and 7, width 7
         assert maxArea(new int[]{1, 1}) == 1;
         assert maxArea(new int[]{4, 3, 2, 1, 4}) == 16;

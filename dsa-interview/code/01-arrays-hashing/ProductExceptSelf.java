@@ -36,6 +36,8 @@ public class ProductExceptSelf {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(productExceptSelf(new int[]{1, 2, 3, 4}), new int[]{24, 12, 8, 6});
         assert Arrays.equals(productExceptSelf(new int[]{-1, 1, 0, -3, 3}), new int[]{0, 0, 9, 0, 0});
         assert Arrays.equals(productExceptSelfTwoArrays(new int[]{1, 2, 3, 4}), new int[]{24, 12, 8, 6});

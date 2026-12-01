@@ -17,6 +17,8 @@ public class MinCostClimbingStairs {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert minCostClimbingStairs(new int[]{10, 15, 20}) == 15;
         assert minCostClimbingStairs(new int[]{1, 100, 1, 1, 1, 100, 1, 1, 100, 1}) == 6;
         System.out.println("MinCostClimbingStairs: OK");

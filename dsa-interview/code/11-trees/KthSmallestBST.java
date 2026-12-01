@@ -44,6 +44,8 @@ public class KthSmallestBST {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // BST [5,3,6,2,4,null,null,1]
         TreeNode r = new TreeNode(5);
         r.left = new TreeNode(3); r.right = new TreeNode(6);

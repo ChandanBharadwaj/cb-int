@@ -28,6 +28,8 @@ public class Subsets {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // 3 elements -> 2^3 = 8 subsets
         List<List<Integer>> r = subsets(new int[]{1, 2, 3});
         assert r.size() == 8 : "expected 8 subsets, got " + r.size();

@@ -24,6 +24,8 @@ public class BestTimeToBuySellStock {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxProfit(new int[]{7, 1, 5, 3, 6, 4}) == 5;
         assert maxProfit(new int[]{7, 6, 4, 3, 1}) == 0;
         assert maxProfitBrute(new int[]{2, 4, 1}) == 2;

@@ -34,6 +34,8 @@ public class MiddleOfList {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert middleNode(build(5)).val == 3;
         assert middleNode(build(6)).val == 4;          // second middle
         assert middleNodeTwoPass(build(6)).val == 4;

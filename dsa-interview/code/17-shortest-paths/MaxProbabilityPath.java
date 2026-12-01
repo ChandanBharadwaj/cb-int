@@ -38,6 +38,8 @@ public class MaxProbabilityPath {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxProbability(3, new int[][]{{0, 1}, {1, 2}, {0, 2}},
                 new double[]{0.5, 0.5, 0.2}, 0, 2) == 0.25;
         assert maxProbability(3, new int[][]{{0, 1}, {1, 2}, {0, 2}},

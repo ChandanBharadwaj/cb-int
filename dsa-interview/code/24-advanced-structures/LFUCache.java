@@ -56,6 +56,8 @@ public class LFUCache {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         LFUCache c = new LFUCache(2);
         c.put(1, 1); c.put(2, 2);
         assert c.get(1) == 1;             // key 1 now freq 2

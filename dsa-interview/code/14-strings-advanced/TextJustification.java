@@ -47,6 +47,8 @@ public class TextJustification {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert fullJustify(new String[]{"This", "is", "an", "example", "of", "text",
                 "justification."}, 16).equals(List.of(
                 "This    is    an",

@@ -44,6 +44,8 @@ public class MinimumWindowSubstring {
     // Space O(1): fixed 128-slot array.
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert minWindow("ADOBECODEBANC", "ABC").equals("BANC");
         assert minWindow("a", "a").equals("a");
         assert minWindow("a", "aa").equals("");     // not enough a's anywhere

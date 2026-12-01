@@ -48,6 +48,8 @@ public class Trie {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         Trie t = new Trie();
         t.insert("apple");
         assert t.search("apple");    // exact word -> true

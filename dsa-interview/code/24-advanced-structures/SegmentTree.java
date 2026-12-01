@@ -42,6 +42,8 @@ public class SegmentTree {
 
     // ---- test harness ----
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         SegmentTree st = new SegmentTree(new int[]{2, 5, 1, 4, 9, 3});
         assert st.query(0, 5) == 24;   // whole array
         assert st.query(1, 3) == 10;   // 5 + 1 + 4

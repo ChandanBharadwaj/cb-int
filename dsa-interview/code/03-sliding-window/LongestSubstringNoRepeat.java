@@ -31,6 +31,8 @@ public class LongestSubstringNoRepeat {
     // Space O(1): fixed 128-slot array regardless of input size.
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert lengthOfLongestSubstring("abcabcbb") == 3;   // "abc"
         assert lengthOfLongestSubstring("bbbbb") == 1;      // "b"
         assert lengthOfLongestSubstring("pwwkew") == 3;     // "wke"

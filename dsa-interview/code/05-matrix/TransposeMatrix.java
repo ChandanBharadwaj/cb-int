@@ -16,6 +16,8 @@ public class TransposeMatrix {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.deepEquals(
             transpose(new int[][]{{1, 2, 3}, {4, 5, 6}}),
             new int[][]{{1, 4}, {2, 5}, {3, 6}});

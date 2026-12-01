@@ -38,6 +38,8 @@ public class RandomizedSet {
 
     // ---- test harness ----
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         RandomizedSet s = new RandomizedSet();
         assert s.insert(1);            // {1}
         assert !s.remove(2);           // 2 was never inserted

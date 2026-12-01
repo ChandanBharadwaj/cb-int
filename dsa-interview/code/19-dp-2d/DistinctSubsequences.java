@@ -17,6 +17,8 @@ public class DistinctSubsequences {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert numDistinct("rabbbit", "rabbit") == 3;
         assert numDistinct("babgbag", "bag") == 5;
         assert numDistinct("abc", "abc") == 1;

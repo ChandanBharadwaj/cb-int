@@ -70,6 +70,8 @@ public class LRUCache {
 
     // ---- test harness ----
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         LRUCache c = new LRUCache(2);
         c.put(1, 1);
         c.put(2, 2);

@@ -42,6 +42,8 @@ public class CloneGraph {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // Build the classic square: 1-2, 2-3, 3-4, 4-1.
         Node n1 = new Node(1); Node n2 = new Node(2);
         Node n3 = new Node(3); Node n4 = new Node(4);

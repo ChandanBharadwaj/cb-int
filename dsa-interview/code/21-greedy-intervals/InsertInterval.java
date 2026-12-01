@@ -34,6 +34,8 @@ public class InsertInterval {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.deepEquals(
             insert(new int[][]{{1, 3}, {6, 9}}, new int[]{2, 5}),
             new int[][]{{1, 5}, {6, 9}});

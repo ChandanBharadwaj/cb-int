@@ -39,6 +39,8 @@ public class PartitionKSubsets {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert canPartitionKSubsets(new int[]{4, 3, 2, 3, 5, 2, 1}, 4);
         assert !canPartitionKSubsets(new int[]{1, 2, 3, 4}, 3);
         assert canPartitionKSubsets(new int[]{2, 2, 2, 2}, 2);

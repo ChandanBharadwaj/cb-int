@@ -33,6 +33,8 @@ public class HappyNumber {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert isHappy(19) && isHappySet(19);      // 19→82→68→100→1
         assert !isHappy(2) && !isHappySet(2);
         assert isHappy(1) && isHappy(7);

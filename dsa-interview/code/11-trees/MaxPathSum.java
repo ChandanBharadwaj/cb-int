@@ -29,6 +29,8 @@ public class MaxPathSum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxPathSum(new TreeNode(1, new TreeNode(2), new TreeNode(3))) == 6;
         TreeNode t = new TreeNode(-10,
                 new TreeNode(9),

@@ -30,6 +30,8 @@ public class ValidateBST {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // Valid:    2         Invalid:   5
         //          / \                  / \
         //         1   3                4   6

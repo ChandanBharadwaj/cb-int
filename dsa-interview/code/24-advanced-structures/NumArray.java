@@ -35,6 +35,8 @@ public class NumArray {
 
     // ---- test harness ----
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         NumArray a = new NumArray(new int[]{1, 3, 5});
         assert a.sumRange(0, 2) == 9;
         a.update(1, 2);                // array is now [1, 2, 5]

@@ -22,6 +22,8 @@ public class LargestNumber {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert largestNumber(new int[]{10, 2}).equals("210");
         assert largestNumber(new int[]{3, 30, 34, 5, 9}).equals("9534330");
         assert largestNumber(new int[]{0, 0}).equals("0");

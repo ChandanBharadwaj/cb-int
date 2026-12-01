@@ -23,6 +23,8 @@ public class DecodeWays {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert numDecodings("12") == 2;      // AB or L
         assert numDecodings("226") == 3;     // BZ, VF, BBF
         assert numDecodings("06") == 0;

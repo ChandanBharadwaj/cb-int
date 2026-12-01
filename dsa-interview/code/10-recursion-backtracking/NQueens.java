@@ -50,6 +50,8 @@ public class NQueens {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert solveNQueens(4).size() == 2;
         assert solveNQueens(1).equals(List.of(List.of("Q")));
         assert solveNQueens(3).isEmpty();        // no solution exists for n=3

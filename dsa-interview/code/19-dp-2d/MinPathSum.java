@@ -20,6 +20,8 @@ public class MinPathSum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert minPathSum(new int[][]{{1, 3, 1}, {1, 5, 1}, {4, 2, 1}}) == 7;   // 1->3->1->1->1
         assert minPathSum(new int[][]{{1, 2, 3}, {4, 5, 6}}) == 12;             // 1->2->3->6
         assert minPathSum(new int[][]{{5}}) == 5;

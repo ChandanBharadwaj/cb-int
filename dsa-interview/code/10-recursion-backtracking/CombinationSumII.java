@@ -29,6 +29,8 @@ public class CombinationSumII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<List<Integer>> r = combinationSum2(new int[]{10, 1, 2, 7, 6, 1, 5}, 8);
         assert r.size() == 4;    // [1,1,6] [1,2,5] [1,7] [2,6]
         assert r.contains(Arrays.asList(1, 1, 6)) && r.contains(Arrays.asList(1, 7));

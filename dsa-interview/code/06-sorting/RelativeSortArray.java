@@ -20,6 +20,8 @@ public class RelativeSortArray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(
                 relativeSortArray(new int[]{2, 3, 1, 3, 2, 4, 6, 7, 9, 2, 19},
                                   new int[]{2, 1, 4, 3, 9, 6}),

@@ -37,6 +37,8 @@ public class SwapNodesInPairs {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert render(swapPairs(build(1, 2, 3, 4))).equals("2,1,4,3,");
         assert render(swapPairs(build(1))).equals("1,");
         assert render(swapPairs(build(1, 2, 3))).equals("2,1,3,");

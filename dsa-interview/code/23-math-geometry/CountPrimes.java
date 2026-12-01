@@ -20,6 +20,8 @@ public class CountPrimes {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert countPrimes(10) == 4;       // 2, 3, 5, 7
         assert countPrimes(0) == 0;
         assert countPrimes(1) == 0;

@@ -22,6 +22,8 @@ public class RangeSum2D {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         RangeSum2D m = new RangeSum2D(new int[][]{
                 {3, 0, 1, 4, 2},
                 {5, 6, 3, 2, 1},

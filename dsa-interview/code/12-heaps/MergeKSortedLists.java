@@ -46,6 +46,8 @@ public class MergeKSortedLists {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // Classic: [[1,4,5],[1,3,4],[2,6]] -> [1,1,2,3,4,4,5,6]
         ListNode merged = mergeKLists(new ListNode[]{
                 fromArray(1, 4, 5), fromArray(1, 3, 4), fromArray(2, 6)});

@@ -21,6 +21,8 @@ public class CoinChange {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert coinChange(new int[]{1, 2, 5}, 11) == 3;  // 5+5+1
         assert coinChange(new int[]{2}, 3) == -1;        // odd amount, only even coins
         assert coinChange(new int[]{1, 3, 4}, 6) == 2;   // 3+3 — greedy (4+1+1 = 3 coins) is WRONG

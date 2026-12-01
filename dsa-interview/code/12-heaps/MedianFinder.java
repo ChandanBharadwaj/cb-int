@@ -31,6 +31,8 @@ public class MedianFinder {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         MedianFinder mf = new MedianFinder();
         mf.addNum(1);
         mf.addNum(2);

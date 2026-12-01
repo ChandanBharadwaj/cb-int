@@ -31,6 +31,8 @@ public class TwoSumII {
     // Space O(1): two ints — this is why the problem forbids the HashMap.
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(twoSum(new int[]{2, 7, 11, 15}, 9), new int[]{1, 2});
         assert Arrays.equals(twoSum(new int[]{1, 3, 4, 6, 8, 11}, 10), new int[]{3, 4});
         assert Arrays.equals(twoSum(new int[]{-1, 0}, -1), new int[]{1, 2});

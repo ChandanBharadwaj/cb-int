@@ -22,6 +22,8 @@ public class HandOfStraights {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert isNStraightHand(new int[]{1, 2, 3, 6, 2, 3, 4, 7, 8}, 3);
         assert !isNStraightHand(new int[]{1, 2, 3, 4, 5}, 4);   // 5 % 4 != 0
         assert isNStraightHand(new int[]{8, 10, 12}, 1);        // size 1: always

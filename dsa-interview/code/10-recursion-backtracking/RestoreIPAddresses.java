@@ -32,6 +32,8 @@ public class RestoreIPAddresses {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert restoreIpAddresses("25525511135")
                 .equals(Arrays.asList("255.255.11.135", "255.255.111.35"));
         assert restoreIpAddresses("0000").equals(List.of("0.0.0.0"));

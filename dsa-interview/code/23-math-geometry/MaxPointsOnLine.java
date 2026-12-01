@@ -33,6 +33,8 @@ public class MaxPointsOnLine {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxPoints(new int[][]{{1, 1}, {2, 2}, {3, 3}}) == 3;
         assert maxPoints(new int[][]{{1, 1}, {3, 2}, {5, 3}, {4, 1}, {2, 3}, {1, 4}}) == 4;
         assert maxPoints(new int[][]{{0, 0}}) == 1;

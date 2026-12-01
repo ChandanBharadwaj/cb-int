@@ -17,6 +17,8 @@ public class MinSizeSubarraySum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert minSubArrayLen(7, new int[]{2, 3, 1, 2, 4, 3}) == 2;   // [4,3]
         assert minSubArrayLen(4, new int[]{1, 4, 4}) == 1;
         assert minSubArrayLen(11, new int[]{1, 1, 1, 1, 1, 1, 1, 1}) == 0;

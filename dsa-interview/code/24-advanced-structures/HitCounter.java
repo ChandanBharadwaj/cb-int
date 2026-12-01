@@ -41,6 +41,8 @@ public class HitCounter {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         HitCounter hc = new HitCounter();
         hc.hit(1); hc.hit(2); hc.hit(3);
         assert hc.getHits(4) == 3;

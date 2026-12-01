@@ -30,6 +30,8 @@ public class KClosestPoints {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // Closest 1 of [[1,3],[-2,2]] -> [-2,2] (dist 8 < 10)
         int[][] r1 = kClosest(new int[][]{{1, 3}, {-2, 2}}, 1);
         assert r1.length == 1 && r1[0][0] == -2 && r1[0][1] == 2;

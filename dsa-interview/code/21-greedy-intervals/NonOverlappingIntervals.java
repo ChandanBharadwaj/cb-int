@@ -21,6 +21,8 @@ public class NonOverlappingIntervals {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert eraseOverlapIntervals(new int[][]{{1, 2}, {2, 3}, {3, 4}, {1, 3}}) == 1;
         assert eraseOverlapIntervals(new int[][]{{1, 2}, {1, 2}, {1, 2}}) == 2;
         assert eraseOverlapIntervals(new int[][]{{1, 2}, {2, 3}}) == 0; // touching is fine here

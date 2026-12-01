@@ -12,6 +12,8 @@ public class SingleNumber {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert singleNumber(new int[]{2, 2, 1}) == 1;
         assert singleNumber(new int[]{4, 1, 2, 1, 2}) == 4;
         assert singleNumber(new int[]{-3, 7, -3}) == 7;   // works for negatives: XOR is bit-blind

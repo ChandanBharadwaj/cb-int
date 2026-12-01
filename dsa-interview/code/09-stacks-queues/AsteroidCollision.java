@@ -27,6 +27,8 @@ public class AsteroidCollision {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(asteroidCollision(new int[]{5, 10, -5}), new int[]{5, 10});
         assert Arrays.equals(asteroidCollision(new int[]{8, -8}), new int[]{});
         assert Arrays.equals(asteroidCollision(new int[]{10, 2, -5}), new int[]{10});

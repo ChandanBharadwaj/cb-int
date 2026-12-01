@@ -11,6 +11,8 @@ public class RemoveElement {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[] a = {3, 2, 2, 3};
         assert removeElement(a, 3) == 2 && a[0] == 2 && a[1] == 2;
         int[] b = {0, 1, 2, 2, 3, 0, 4, 2};

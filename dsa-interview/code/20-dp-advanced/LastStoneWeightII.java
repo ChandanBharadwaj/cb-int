@@ -21,6 +21,8 @@ public class LastStoneWeightII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert lastStoneWeightII(new int[]{2, 7, 4, 1, 8, 1}) == 1;
         assert lastStoneWeightII(new int[]{31, 26, 33, 21, 40}) == 5;
         assert lastStoneWeightII(new int[]{1, 2}) == 1;

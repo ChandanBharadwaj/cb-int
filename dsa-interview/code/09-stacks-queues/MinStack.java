@@ -28,6 +28,8 @@ public class MinStack {
     public int getMin() { return minStack.peek(); }   // min of everything still in the stack
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         MinStack ms = new MinStack();
         ms.push(-2); ms.push(0); ms.push(-3);
         assert ms.getMin() == -3;

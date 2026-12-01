@@ -17,6 +17,8 @@ public class ContainsDuplicateII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert containsNearbyDuplicate(new int[]{1, 2, 3, 1}, 3);
         assert containsNearbyDuplicate(new int[]{1, 0, 1, 1}, 1);
         assert !containsNearbyDuplicate(new int[]{1, 2, 3, 1, 2, 3}, 2);

@@ -26,6 +26,8 @@ public class FloodFill {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[][] img = {{1, 1, 1}, {1, 1, 0}, {1, 0, 1}};
         floodFill(img, 1, 1, 2);
         assert Arrays.deepEquals(img, new int[][]{{2, 2, 2}, {2, 2, 0}, {2, 0, 1}});

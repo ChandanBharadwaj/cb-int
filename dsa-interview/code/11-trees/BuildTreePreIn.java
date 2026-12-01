@@ -36,6 +36,8 @@ public class BuildTreePreIn {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         TreeNode t = buildTree(new int[]{3, 9, 20, 15, 7}, new int[]{9, 3, 15, 20, 7});
         assert render(t).equals("3(9(#,#),20(15(#,#),7(#,#)))");
         TreeNode s = buildTree(new int[]{1, 2}, new int[]{2, 1});   // left chain

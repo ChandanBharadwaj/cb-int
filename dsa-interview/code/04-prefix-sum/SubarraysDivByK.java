@@ -18,6 +18,8 @@ public class SubarraysDivByK {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert subarraysDivByK(new int[]{4, 5, 0, -2, -3, 1}, 5) == 7;
         assert subarraysDivByK(new int[]{5}, 9) == 0;
         assert subarraysDivByK(new int[]{-1, 2, 9}, 2) == 2;

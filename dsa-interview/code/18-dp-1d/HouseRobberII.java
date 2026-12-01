@@ -28,6 +28,8 @@ public class HouseRobberII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert rob(new int[]{2, 3, 2}) == 3;
         assert rob(new int[]{1, 2, 3, 1}) == 4;
         assert rob(new int[]{5}) == 5;

@@ -10,7 +10,7 @@ public class IPO {
         int[][] projects = new int[n][2];
         for (int i = 0; i < n; i++)
             projects[i] = new int[]{capital[i], profits[i]};
-        Arrays.sort(projects, (a, b) -> a[0] - b[0]);   // by capital needed
+        Arrays.sort(projects, (a, b) -> Integer.compare(a[0], b[0]));   // by capital needed
 
         PriorityQueue<Integer> affordable =             // profits, max first
                 new PriorityQueue<>(Collections.reverseOrder());
@@ -25,6 +25,8 @@ public class IPO {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findMaximizedCapital(2, 0, new int[]{1, 2, 3}, new int[]{0, 1, 1}) == 4;
         assert findMaximizedCapital(3, 0, new int[]{1, 2, 3}, new int[]{0, 1, 2}) == 6;
         assert findMaximizedCapital(1, 2, new int[]{1, 2, 3}, new int[]{1, 1, 2}) == 5;

@@ -22,6 +22,8 @@ public class MergeSortedArray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[] a = {1, 2, 3, 0, 0, 0};
         merge(a, 3, new int[]{2, 5, 6}, 3);
         assert Arrays.equals(a, new int[]{1, 2, 2, 3, 5, 6});

@@ -37,6 +37,8 @@ public class MaximumGap {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maximumGap(new int[]{3, 6, 9, 1}) == 3;
         assert maximumGap(new int[]{10}) == 0;
         assert maximumGap(new int[]{1, 10000000}) == 9999999;

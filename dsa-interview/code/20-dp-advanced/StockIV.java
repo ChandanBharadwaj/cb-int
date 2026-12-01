@@ -34,6 +34,8 @@ public class StockIV {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxProfit(2, new int[]{3, 2, 6, 5, 0, 3}) == 7;
         assert maxProfit(2, new int[]{2, 4, 1}) == 2;
         assert maxProfit(1, new int[]{7, 6, 4, 3, 1}) == 0;

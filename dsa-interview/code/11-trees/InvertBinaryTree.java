@@ -23,6 +23,8 @@ public class InvertBinaryTree {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         TreeNode r = new TreeNode(4);
         r.left = new TreeNode(2); r.right = new TreeNode(7);
         r.left.left = new TreeNode(1); r.left.right = new TreeNode(3);

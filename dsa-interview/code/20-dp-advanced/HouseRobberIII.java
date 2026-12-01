@@ -26,6 +26,8 @@ public class HouseRobberIII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // Tree [3,2,3,null,3,null,1]: rob 3 + 3 + 1 = 7
         TreeNode a = new TreeNode(3);
         a.left = new TreeNode(2); a.right = new TreeNode(3);

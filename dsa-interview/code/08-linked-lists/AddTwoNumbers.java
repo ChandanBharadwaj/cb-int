@@ -42,6 +42,8 @@ public class AddTwoNumbers {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert equals(addTwoNumbers(build(2, 4, 3), build(5, 6, 4)), 7, 0, 8);  // 342+465=807
         assert equals(addTwoNumbers(build(9, 9), build(1)), 0, 0, 1);           // 99+1=100
         assert equals(addTwoNumbers(build(0), build(0)), 0);

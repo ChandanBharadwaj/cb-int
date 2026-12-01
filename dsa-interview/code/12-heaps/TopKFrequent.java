@@ -29,6 +29,8 @@ public class TopKFrequent {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[] r1 = topKFrequent(new int[]{1, 1, 1, 2, 2, 3}, 2);
         Set<Integer> s1 = new HashSet<>();
         for (int x : r1) s1.add(x);

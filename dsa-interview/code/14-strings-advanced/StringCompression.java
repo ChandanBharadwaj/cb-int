@@ -28,6 +28,8 @@ public class StringCompression {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         char[] a = {'a', 'a', 'b', 'b', 'c', 'c', 'c'};
         assert compress(a) == 6;
         assert Arrays.equals(Arrays.copyOf(a, 6), new char[]{'a', '2', 'b', '2', 'c', '3'});

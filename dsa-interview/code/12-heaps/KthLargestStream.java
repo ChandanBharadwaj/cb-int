@@ -21,6 +21,8 @@ public class KthLargestStream {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         KthLargestStream s = new KthLargestStream(3, new int[]{4, 5, 8, 2});
         assert s.add(3) == 4;
         assert s.add(5) == 5;

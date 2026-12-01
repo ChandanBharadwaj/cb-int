@@ -20,6 +20,8 @@ public class SpiralMatrixII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert java.util.Arrays.deepEquals(generateMatrix(3),
                 new int[][]{{1, 2, 3}, {8, 9, 4}, {7, 6, 5}});
         assert java.util.Arrays.deepEquals(generateMatrix(1), new int[][]{{1}});

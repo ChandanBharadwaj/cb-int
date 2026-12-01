@@ -31,6 +31,8 @@ public class FindDuplicate {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findDuplicate(new int[]{1, 3, 4, 2, 2}) == 2;
         assert findDuplicate(new int[]{3, 1, 3, 4, 2}) == 3;
         assert findDuplicate(new int[]{3, 3, 3, 3, 3}) == 3;

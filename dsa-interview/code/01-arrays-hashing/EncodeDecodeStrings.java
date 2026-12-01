@@ -25,6 +25,8 @@ public class EncodeDecodeStrings {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<String> in = Arrays.asList("hello", "wor#ld", "", "12#34");
         assert decode(encode(in)).equals(in);           // round-trip, tricky chars included
         assert decode(encode(Arrays.asList())).isEmpty();

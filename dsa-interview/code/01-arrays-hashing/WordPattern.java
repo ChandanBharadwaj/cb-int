@@ -22,6 +22,8 @@ public class WordPattern {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert wordPattern("abba", "dog cat cat dog");
         assert !wordPattern("abba", "dog cat cat fish");
         assert !wordPattern("aaaa", "dog cat cat dog");

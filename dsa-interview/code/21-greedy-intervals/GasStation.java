@@ -41,6 +41,8 @@ public class GasStation {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert canCompleteCircuit(new int[]{1, 2, 3, 4, 5}, new int[]{3, 4, 5, 1, 2}) == 3;
         assert canCompleteCircuit(new int[]{2, 3, 4}, new int[]{3, 4, 3}) == -1;
         assert canCompleteCircuitBrute(new int[]{1, 2, 3, 4, 5}, new int[]{3, 4, 5, 1, 2}) == 3;

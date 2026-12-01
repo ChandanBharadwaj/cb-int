@@ -22,6 +22,8 @@ public class CountAndSay {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert countAndSay(1).equals("1");
         assert countAndSay(2).equals("11");
         assert countAndSay(3).equals("21");

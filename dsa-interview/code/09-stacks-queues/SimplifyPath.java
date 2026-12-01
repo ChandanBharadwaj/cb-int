@@ -20,6 +20,8 @@ public class SimplifyPath {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert simplifyPath("/home/").equals("/home");
         assert simplifyPath("/../").equals("/");
         assert simplifyPath("/home//foo/").equals("/home/foo");

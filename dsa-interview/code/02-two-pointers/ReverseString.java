@@ -13,6 +13,8 @@ public class ReverseString {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         char[] a = {'h', 'e', 'l', 'l', 'o'};
         reverseString(a);
         assert new String(a).equals("olleh");

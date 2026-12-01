@@ -43,7 +43,7 @@ public class MinCostConnectPoints {
             }
 
         // Step 2: Kruskal — cheapest edges first…
-        edges.sort((a, b) -> a[0] - b[0]);
+        edges.sort((a, b) -> Integer.compare(a[0], b[0]));
         UnionFind uf = new UnionFind(n);
         int total = 0, used = 0;
         for (int[] e : edges) {
@@ -58,6 +58,8 @@ public class MinCostConnectPoints {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert minCostConnectPoints(new int[][]{{0,0},{2,2},{3,10},{5,2},{7,0}}) == 20;
         assert minCostConnectPoints(new int[][]{{3,12},{-2,5},{-4,1}}) == 18;
         assert minCostConnectPoints(new int[][]{{0,0}}) == 0;

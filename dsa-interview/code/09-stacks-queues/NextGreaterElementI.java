@@ -19,6 +19,8 @@ public class NextGreaterElementI {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(nextGreaterElement(new int[]{4, 1, 2}, new int[]{1, 3, 4, 2}),
                 new int[]{-1, 3, -1});
         assert Arrays.equals(nextGreaterElement(new int[]{2, 4}, new int[]{1, 2, 3, 4}),

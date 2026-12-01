@@ -55,6 +55,8 @@ public class AlienDictionary {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         String order = alienOrder(new String[]{"wrt", "wrf", "er", "ett", "rftt"});
         // must respect t<f, w<e, r<t, e<r
         assert order.indexOf('t') < order.indexOf('f');

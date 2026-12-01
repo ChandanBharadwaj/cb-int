@@ -20,6 +20,8 @@ public class HouseRobber {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert rob(new int[]{1, 2, 3, 1}) == 4;     // rob houses 0 and 2
         assert rob(new int[]{2, 7, 9, 3, 1}) == 12; // rob houses 0, 2, 4
         assert rob(new int[]{2, 1, 1, 2}) == 4;     // rob houses 0 and 3 (skip TWO in a row is fine)

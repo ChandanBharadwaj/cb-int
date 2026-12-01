@@ -17,6 +17,8 @@ public class SearchInsertPosition {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert searchInsert(new int[]{1, 3, 5, 6}, 5) == 2;
         assert searchInsert(new int[]{1, 3, 5, 6}, 2) == 1;
         assert searchInsert(new int[]{1, 3, 5, 6}, 7) == 4;

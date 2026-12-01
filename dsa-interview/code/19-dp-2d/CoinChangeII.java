@@ -17,6 +17,8 @@ public class CoinChangeII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert change(5, new int[]{1, 2, 5}) == 4;   // 5, 2+2+1, 2+1+1+1, 1x5
         assert change(3, new int[]{2}) == 0;
         assert change(10, new int[]{10}) == 1;

@@ -41,6 +41,8 @@ public class CourseSchedule {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert canFinish(2, new int[][]{{1, 0}});                    // take 0 then 1
         assert !canFinish(2, new int[][]{{1, 0}, {0, 1}});           // mutual dependency = cycle
         assert canFinish(4, new int[][]{{1, 0}, {2, 0}, {3, 1}, {3, 2}}); // diamond DAG is fine

@@ -25,6 +25,8 @@ public class MajorityElement {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert majorityElement(new int[]{3, 2, 3}) == 3;
         assert majorityElement(new int[]{2, 2, 1, 1, 1, 2, 2}) == 2;
         assert majorityByCounting(new int[]{2, 2, 1, 1, 1, 2, 2}) == 2;

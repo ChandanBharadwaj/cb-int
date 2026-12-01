@@ -68,6 +68,8 @@ public class AccountsMerge {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<List<String>> accounts = List.of(
             List.of("John", "j1@m.co", "j2@m.co"),
             List.of("John", "j3@m.co"),

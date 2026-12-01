@@ -15,6 +15,8 @@ public class ExcelColumnNumber {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert titleToNumber("A") == 1;
         assert titleToNumber("Z") == 26;
         assert titleToNumber("AA") == 27;

@@ -17,6 +17,8 @@ public class JumpGameII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert jump(new int[]{2, 3, 1, 1, 4}) == 2;   // 0 -> 1 -> 4
         assert jump(new int[]{2, 3, 0, 1, 4}) == 2;
         assert jump(new int[]{0}) == 0;

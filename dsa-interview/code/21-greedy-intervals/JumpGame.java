@@ -12,6 +12,8 @@ public class JumpGame {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert canJump(new int[]{2, 3, 1, 1, 4});         // 0->1->4
         assert !canJump(new int[]{3, 2, 1, 0, 4});        // everything funnels into the 0 at index 3
         assert canJump(new int[]{0});                     // already standing on the last index

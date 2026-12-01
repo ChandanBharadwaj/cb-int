@@ -34,6 +34,8 @@ public class MedianTwoSorted {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findMedianSortedArrays(new int[]{1, 3}, new int[]{2}) == 2.0;
         assert findMedianSortedArrays(new int[]{1, 2}, new int[]{3, 4}) == 2.5;
         assert findMedianSortedArrays(new int[]{}, new int[]{1}) == 1.0;

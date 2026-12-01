@@ -20,6 +20,8 @@ public class IntersectionTwoLists {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // Build: A = 4->1->8->4->5, B = 5->6->1->(8->4->5 shared)
         ListNode shared = new ListNode(8);
         shared.next = new ListNode(4);

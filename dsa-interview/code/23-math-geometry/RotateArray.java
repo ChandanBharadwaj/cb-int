@@ -30,6 +30,8 @@ public class RotateArray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[] a = {1, 2, 3, 4, 5, 6, 7};
         rotate(a, 3);
         assert Arrays.equals(a, new int[]{5, 6, 7, 1, 2, 3, 4});

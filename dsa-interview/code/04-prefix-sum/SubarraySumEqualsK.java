@@ -26,6 +26,8 @@ public class SubarraySumEqualsK {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert subarraySum(new int[]{1, 1, 1}, 2) == 2;      // [1,1] twice
         assert subarraySum(new int[]{1, 2, 3}, 3) == 2;      // [1,2] and [3]
         assert subarraySum(new int[]{1, -1, 0}, 0) == 3;     // negatives: a window would fail

@@ -27,6 +27,8 @@ public class LcaBST {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // BST [6,2,8,0,4,7,9] with 4's children 3 and 5
         TreeNode n6 = new TreeNode(6), n2 = new TreeNode(2), n8 = new TreeNode(8);
         TreeNode n0 = new TreeNode(0), n4 = new TreeNode(4), n7 = new TreeNode(7), n9 = new TreeNode(9);

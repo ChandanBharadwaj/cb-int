@@ -12,6 +12,8 @@ public class MaxConsecutiveOnes {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findMaxConsecutiveOnes(new int[]{1, 1, 0, 1, 1, 1}) == 3;
         assert findMaxConsecutiveOnes(new int[]{1, 0, 1, 1, 0, 1}) == 2;
         assert findMaxConsecutiveOnes(new int[]{0, 0}) == 0;

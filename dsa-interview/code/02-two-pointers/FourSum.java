@@ -34,6 +34,8 @@ public class FourSum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert fourSum(new int[]{1, 0, -1, 0, -2, 2}, 0).size() == 3;
         assert fourSum(new int[]{2, 2, 2, 2, 2}, 8).size() == 1;
         // overflow probe: would be wrong with int arithmetic

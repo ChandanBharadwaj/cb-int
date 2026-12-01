@@ -32,6 +32,8 @@ public class SingleNumberII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert singleNumber(new int[]{2, 2, 3, 2}) == 3;
         assert singleNumber(new int[]{0, 1, 0, 1, 0, 1, 99}) == 99;
         assert singleNumber(new int[]{-2, -2, -2, -7}) == -7;

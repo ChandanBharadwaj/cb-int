@@ -32,6 +32,8 @@ public class IsBipartite {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert isBipartite(new int[][]{{1, 3}, {0, 2}, {1, 3}, {0, 2}});      // 4-cycle
         assert !isBipartite(new int[][]{{1, 2, 3}, {0, 2}, {0, 1, 3}, {0, 2}}); // triangle
         assert isBipartite(new int[][]{{}, {}, {}});                          // no edges

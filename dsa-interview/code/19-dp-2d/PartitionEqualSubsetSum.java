@@ -21,6 +21,8 @@ public class PartitionEqualSubsetSum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert canPartition(new int[]{1, 5, 11, 5});        // {1,5,5} and {11}
         assert !canPartition(new int[]{1, 2, 3, 5});        // total 11 is odd
         assert canPartition(new int[]{2, 2, 2, 2});

@@ -31,6 +31,8 @@ public class DecodeString {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert decodeString("3[a]2[bc]").equals("aaabcbc");
         assert decodeString("3[a2[c]]").equals("accaccacc");
         assert decodeString("2[abc]3[cd]ef").equals("abcabccdcdcdef");

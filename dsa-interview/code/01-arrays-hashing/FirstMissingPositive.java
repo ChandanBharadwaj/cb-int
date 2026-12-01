@@ -37,6 +37,8 @@ public class FirstMissingPositive {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert firstMissingPositive(new int[]{1, 2, 0}) == 3;
         assert firstMissingPositive(new int[]{3, 4, -1, 1}) == 2;
         assert firstMissingPositive(new int[]{7, 8, 9, 11, 12}) == 1;

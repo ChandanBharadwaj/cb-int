@@ -14,6 +14,8 @@ public class MissingNumber {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert missingNumber(new int[]{3, 0, 1}) == 2;
         assert missingNumber(new int[]{0, 1}) == 2;
         assert missingNumber(new int[]{9, 6, 4, 2, 3, 5, 7, 0, 1}) == 8;

@@ -15,7 +15,7 @@ public class PathMinEffort {
         effort[0][0] = 0;
         // Same skeleton as Network Delay Time — only the relaxation changes:
         // a path's cost is the MAX step seen, not the SUM of steps.
-        PriorityQueue<int[]> pq = new PriorityQueue<>((a, b) -> a[0] - b[0]); // {effort, r, c}
+        PriorityQueue<int[]> pq = new PriorityQueue<>((a, b) -> Integer.compare(a[0], b[0])); // {effort, r, c}
         pq.offer(new int[]{0, 0, 0});
         int[][] dirs = {{1,0},{-1,0},{0,1},{0,-1}};
         while (!pq.isEmpty()) {
@@ -38,6 +38,8 @@ public class PathMinEffort {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert minimumEffortPath(new int[][]{{1,2,2},{3,8,2},{5,3,5}}) == 2;
         assert minimumEffortPath(new int[][]{{1,2,3},{3,8,4},{5,3,5}}) == 1;
         assert minimumEffortPath(new int[][]{

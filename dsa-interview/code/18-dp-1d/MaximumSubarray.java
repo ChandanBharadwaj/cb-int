@@ -29,6 +29,8 @@ public class MaximumSubarray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxSubArray(new int[]{-2, 1, -3, 4, -1, 2, 1, -5, 4}) == 6;  // [4,-1,2,1]
         assert maxSubArray(new int[]{1}) == 1;
         assert maxSubArray(new int[]{5, 4, -1, 7, 8}) == 23;

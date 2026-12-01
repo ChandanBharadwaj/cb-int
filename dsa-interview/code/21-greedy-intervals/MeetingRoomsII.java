@@ -43,6 +43,8 @@ public class MeetingRoomsII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[][] a = {{0, 30}, {5, 10}, {15, 20}};
         assert minMeetingRoomsHeap(a) == 2 && minMeetingRoomsSweep(a) == 2;
         int[][] b = {{7, 10}, {2, 4}};

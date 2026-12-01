@@ -39,6 +39,8 @@ public class MapSum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         MapSum m = new MapSum();
         m.insert("apple", 3);
         assert m.sum("ap") == 3;

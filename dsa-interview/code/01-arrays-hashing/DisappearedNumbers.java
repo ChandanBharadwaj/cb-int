@@ -19,6 +19,8 @@ public class DisappearedNumbers {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findDisappearedNumbers(new int[]{4, 3, 2, 7, 8, 2, 3, 1})
                 .equals(Arrays.asList(5, 6));
         assert findDisappearedNumbers(new int[]{1, 1}).equals(Arrays.asList(2));

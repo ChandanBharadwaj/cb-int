@@ -10,6 +10,8 @@ public class NumberComplement {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findComplement(5) == 2;      // 101 -> 010
         assert findComplement(1) == 0;
         assert findComplement(10) == 5;     // 1010 -> 0101

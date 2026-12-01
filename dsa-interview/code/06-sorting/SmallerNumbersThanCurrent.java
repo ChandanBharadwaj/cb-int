@@ -32,6 +32,8 @@ public class SmallerNumbersThanCurrent {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(smallerNumbersThanCurrent(new int[]{8, 1, 2, 2, 3}),
                              new int[]{4, 0, 1, 1, 3});
         assert Arrays.equals(smallerNumbersThanCurrent(new int[]{6, 5, 4, 8}),

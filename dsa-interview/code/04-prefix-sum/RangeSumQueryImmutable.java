@@ -19,6 +19,8 @@ public class RangeSumQueryImmutable {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         RangeSumQueryImmutable na = new RangeSumQueryImmutable(new int[]{-2, 0, 3, -5, 2, -1});
         assert na.sumRange(0, 2) == 1;    // -2 + 0 + 3
         assert na.sumRange(2, 5) == -1;   // 3 - 5 + 2 - 1

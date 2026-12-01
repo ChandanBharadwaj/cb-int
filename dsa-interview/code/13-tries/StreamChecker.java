@@ -42,6 +42,8 @@ public class StreamChecker {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         StreamChecker sc = new StreamChecker(new String[]{"cd", "f", "kl"});
         char[] q = "abcdefghijkl".toCharArray();
         boolean[] expect = {false, false, false, true,   // 'd' ends "cd"

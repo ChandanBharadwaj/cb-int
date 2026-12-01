@@ -53,6 +53,8 @@ public class GameOfLife {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[][] a = {{0,1,0},{0,0,1},{1,1,1},{0,0,0}};
         gameOfLife(a);
         assert Arrays.deepEquals(a, new int[][]{{0,0,0},{1,0,1},{0,1,1},{0,1,0}});

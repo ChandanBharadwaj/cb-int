@@ -16,6 +16,8 @@ public class SumTwoIntegers {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert getSum(1, 2) == 3;
         assert getSum(-2, 3) == 1;
         assert getSum(-5, -7) == -12;

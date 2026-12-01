@@ -30,6 +30,8 @@ public class CarFleet {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert carFleet(12, new int[]{10, 8, 0, 5, 3}, new int[]{2, 4, 1, 1, 3}) == 3;
         assert carFleet(10, new int[]{3}, new int[]{3}) == 1;
         assert carFleet(100, new int[]{0, 2, 4}, new int[]{4, 2, 1}) == 1;

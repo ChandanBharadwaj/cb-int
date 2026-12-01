@@ -37,6 +37,8 @@ public class SplitArrayLargestSum {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert splitArray(new int[]{7, 2, 5, 10, 8}, 2) == 18;   // [7,2,5] [10,8]
         assert splitArray(new int[]{1, 2, 3, 4, 5}, 2) == 9;     // [1,2,3] [4,5]
         assert splitArray(new int[]{1, 4, 4}, 3) == 4;

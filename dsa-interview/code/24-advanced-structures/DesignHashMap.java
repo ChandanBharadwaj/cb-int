@@ -46,6 +46,8 @@ public class DesignHashMap {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         DesignHashMap m = new DesignHashMap();
         m.put(1, 1);
         m.put(2, 2);

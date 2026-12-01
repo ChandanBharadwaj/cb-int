@@ -39,6 +39,8 @@ public class PartitionList {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert render(partition(build(1, 4, 3, 2, 5, 2), 3)).equals("1,2,2,4,3,5,");
         assert render(partition(build(2, 1), 2)).equals("1,2,");
         assert render(partition(build(1), 0)).equals("1,");

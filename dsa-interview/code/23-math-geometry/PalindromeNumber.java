@@ -15,6 +15,8 @@ public class PalindromeNumber {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert isPalindrome(121);
         assert !isPalindrome(-121);
         assert !isPalindrome(10);

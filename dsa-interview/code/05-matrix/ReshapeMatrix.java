@@ -13,6 +13,8 @@ public class ReshapeMatrix {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[][] a = {{1, 2}, {3, 4}};
         assert java.util.Arrays.deepEquals(matrixReshape(a, 1, 4),
                 new int[][]{{1, 2, 3, 4}});

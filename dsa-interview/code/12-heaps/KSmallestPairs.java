@@ -24,6 +24,8 @@ public class KSmallestPairs {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert kSmallestPairs(new int[]{1, 7, 11}, new int[]{2, 4, 6}, 3)
                 .equals(List.of(List.of(1, 2), List.of(1, 4), List.of(1, 6)));
         List<List<Integer>> r = kSmallestPairs(new int[]{1, 1, 2}, new int[]{1, 2, 3}, 2);

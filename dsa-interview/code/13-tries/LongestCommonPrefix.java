@@ -18,6 +18,8 @@ public class LongestCommonPrefix {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert longestCommonPrefix(new String[]{"flower", "flow", "flight"}).equals("fl");
         assert longestCommonPrefix(new String[]{"dog", "racecar", "car"}).equals("");
         assert longestCommonPrefix(new String[]{"solo"}).equals("solo");

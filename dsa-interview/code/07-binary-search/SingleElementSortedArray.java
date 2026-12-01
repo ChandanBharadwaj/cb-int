@@ -17,6 +17,8 @@ public class SingleElementSortedArray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert singleNonDuplicate(new int[]{1, 1, 2, 3, 3, 4, 4, 8, 8}) == 2;
         assert singleNonDuplicate(new int[]{3, 3, 7, 7, 10, 11, 11}) == 10;
         assert singleNonDuplicate(new int[]{5}) == 5;

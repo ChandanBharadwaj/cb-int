@@ -20,6 +20,8 @@ public class MyCalendar {
 
     // ---- test harness ----
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         MyCalendar cal = new MyCalendar();
         assert cal.book(10, 20);       // empty calendar, always fits
         assert !cal.book(15, 25);      // overlaps [10, 20)

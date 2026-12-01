@@ -36,6 +36,8 @@ public class FindAllAnagrams {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findAnagrams("cbaebabacd", "abc").equals(Arrays.asList(0, 6));
         assert findAnagrams("abab", "ab").equals(Arrays.asList(0, 1, 2));
         assert findAnagrams("a", "ab").isEmpty();

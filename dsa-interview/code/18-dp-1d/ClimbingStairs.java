@@ -39,6 +39,8 @@ public class ClimbingStairs {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert climbMemo(2) == 2 && climbTab(2) == 2 && climb(2) == 2;
         assert climbMemo(3) == 3 && climbTab(3) == 3 && climb(3) == 3;
         assert climbMemo(5) == 8 && climbTab(5) == 8 && climb(5) == 8;

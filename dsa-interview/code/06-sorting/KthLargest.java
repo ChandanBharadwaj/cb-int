@@ -34,6 +34,8 @@ public class KthLargest {
     private static void swap(int[] a, int i, int j) { int t = a[i]; a[i] = a[j]; a[j] = t; }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findKthLargest(new int[]{3, 2, 1, 5, 6, 4}, 2) == 5;
         assert findKthLargest(new int[]{3, 2, 3, 1, 2, 4, 5, 5, 6}, 4) == 4;
         assert findKthLargest(new int[]{1}, 1) == 1;

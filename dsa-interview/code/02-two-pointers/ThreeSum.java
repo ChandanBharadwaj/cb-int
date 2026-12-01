@@ -43,6 +43,8 @@ public class ThreeSum {
     // Space O(1) extra beyond the output (sort is in-place for primitives).
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<List<Integer>> r1 = threeSum(new int[]{-1, 0, 1, 2, -1, -4});
         assert r1.size() == 2;
         assert r1.contains(Arrays.asList(-1, -1, 2));

@@ -34,6 +34,8 @@ public class PermutationInString {
     // Space O(1): two fixed 26-slot arrays.
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert checkInclusion("ab", "eidbaooo");        // "ba" is a permutation of "ab"
         assert !checkInclusion("ab", "eidboaoo");       // 'b' and 'a' never adjacent
         assert checkInclusion("adc", "dcda");           // "cda"

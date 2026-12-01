@@ -39,6 +39,8 @@ public class MaximumXOR {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findMaximumXOR(new int[]{3, 10, 5, 25, 2, 8}) == 28;   // 5 ^ 25
         assert findMaximumXOR(new int[]{14, 70, 53, 83, 49, 91, 36, 80, 92, 51, 66, 70}) == 127;
         assert findMaximumXOR(new int[]{0}) == 0;

@@ -27,6 +27,8 @@ public class MaxAverageSubarray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Math.abs(findMaxAverage(new int[]{1, 12, -5, -6, 50, 3}, 4) - 12.75) < 1e-9;
         assert Math.abs(findMaxAverage(new int[]{5}, 1) - 5.0) < 1e-9;
         assert Math.abs(findMaxAverageBrute(new int[]{1, 12, -5, -6, 50, 3}, 4) - 12.75) < 1e-9;

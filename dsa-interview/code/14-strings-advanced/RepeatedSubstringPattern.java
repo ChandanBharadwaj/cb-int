@@ -26,6 +26,8 @@ public class RepeatedSubstringPattern {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert repeatedSubstringPattern("abab");
         assert !repeatedSubstringPattern("aba");
         assert repeatedSubstringPattern("abcabcabc");

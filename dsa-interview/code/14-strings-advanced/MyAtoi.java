@@ -24,6 +24,8 @@ public class MyAtoi {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert myAtoi("42") == 42;
         assert myAtoi("   -042") == -42;
         assert myAtoi("1337c0d3") == 1337;    // stop at the first non-digit

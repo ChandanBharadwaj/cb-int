@@ -45,6 +45,8 @@ public class LargestRectangle {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert largestRectangleArea(new int[]{2, 1, 5, 6, 2, 3}) == 10;
         assert largestRectangleArea(new int[]{2, 4}) == 4;
         assert largestRectangleArea(new int[]{5}) == 5;

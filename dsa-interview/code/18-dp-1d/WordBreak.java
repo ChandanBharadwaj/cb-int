@@ -28,6 +28,8 @@ public class WordBreak {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert wordBreak("leetcode", Arrays.asList("leet", "code"));
         assert wordBreak("applepenapple", Arrays.asList("apple", "pen"));
         assert !wordBreak("catsandog", Arrays.asList("cats", "dog", "sand", "and", "cat"));

@@ -26,6 +26,8 @@ public class MultiplyStrings {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert multiply("2", "3").equals("6");
         assert multiply("123", "456").equals("56088");
         assert multiply("0", "52").equals("0");

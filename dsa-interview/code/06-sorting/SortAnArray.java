@@ -71,6 +71,8 @@ public class SortAnArray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         Random r = new Random(42);
         for (int t = 0; t < 200; t++) {
             int n = r.nextInt(60);

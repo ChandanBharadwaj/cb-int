@@ -22,6 +22,8 @@ public class LongestCommonSubsequence {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert longestCommonSubsequence("abcde", "ace") == 3;      // "ace"
         assert longestCommonSubsequence("abc", "abc") == 3;
         assert longestCommonSubsequence("abc", "def") == 0;

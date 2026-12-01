@@ -38,6 +38,8 @@ public class StrStrRabinKarp {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert strStr("sadbutsad", "sad") == 0;
         assert strStr("leetcode", "leeto") == -1;
         assert strStr("hello", "ll") == 2;

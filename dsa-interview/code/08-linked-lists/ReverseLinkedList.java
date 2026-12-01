@@ -45,6 +45,8 @@ public class ReverseLinkedList {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert render(reverseList(build(1,2,3,4,5))).equals("5,4,3,2,1,");
         assert render(reverseList(build(1))).equals("1,");
         assert render(reverseList(null)).equals("");

@@ -53,6 +53,8 @@ public class SortList {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert equals(sortList(build(4, 2, 1, 3)), 1, 2, 3, 4);
         assert equals(sortList(build(-1, 5, 3, 4, 0)), -1, 0, 3, 4, 5);
         assert equals(sortList(build(1)), 1);

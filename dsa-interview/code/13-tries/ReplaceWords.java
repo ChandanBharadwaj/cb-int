@@ -47,6 +47,8 @@ public class ReplaceWords {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert replaceWords(List.of("cat", "bat", "rat"),
                 "the cattle was rattled by the battery")
                 .equals("the cat was rat by the bat");

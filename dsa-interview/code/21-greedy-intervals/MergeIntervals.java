@@ -24,6 +24,8 @@ public class MergeIntervals {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.deepEquals(
                 merge(new int[][]{{1, 3}, {2, 6}, {8, 10}, {15, 18}}),
                 new int[][]{{1, 6}, {8, 10}, {15, 18}});

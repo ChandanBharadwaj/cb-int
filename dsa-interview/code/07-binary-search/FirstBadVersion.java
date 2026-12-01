@@ -26,6 +26,8 @@ public class FirstBadVersion {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         firstBad = 4;
         assert firstBadVersion(5) == 4;
         firstBad = 1;

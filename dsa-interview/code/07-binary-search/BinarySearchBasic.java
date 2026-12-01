@@ -16,6 +16,8 @@ public class BinarySearchBasic {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert search(new int[]{-1, 0, 3, 5, 9, 12}, 9) == 4;
         assert search(new int[]{-1, 0, 3, 5, 9, 12}, 2) == -1;
         assert search(new int[]{5}, 5) == 0;

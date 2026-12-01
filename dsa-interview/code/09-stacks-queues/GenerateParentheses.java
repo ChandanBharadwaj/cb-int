@@ -34,6 +34,8 @@ public class GenerateParentheses {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert generateParenthesis(1).equals(List.of("()"));
         List<String> r3 = generateParenthesis(3);
         assert r3.size() == 5;                 // Catalan number C3

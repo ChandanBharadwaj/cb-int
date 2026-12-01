@@ -36,6 +36,8 @@ public class RandomPickWeight {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         RandomPickWeight p = new RandomPickWeight(new int[]{1, 3});
         int trials = 40_000;
         int[] counts = new int[2];

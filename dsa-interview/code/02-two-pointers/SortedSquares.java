@@ -22,6 +22,8 @@ public class SortedSquares {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert java.util.Arrays.equals(sortedSquares(new int[]{-4, -1, 0, 3, 10}),
                 new int[]{0, 1, 9, 16, 100});
         assert java.util.Arrays.equals(sortedSquares(new int[]{-7, -3, 2, 3, 11}),

@@ -25,6 +25,8 @@ public class SubsetsII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<List<Integer>> r = subsetsWithDup(new int[]{1, 2, 2});
         assert r.size() == 6;    // [], [1], [1,2], [1,2,2], [2], [2,2]
         assert r.contains(Arrays.asList(1, 2, 2)) && r.contains(Arrays.asList(2, 2));

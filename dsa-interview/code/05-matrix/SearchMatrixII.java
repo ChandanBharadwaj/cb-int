@@ -16,6 +16,8 @@ public class SearchMatrixII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[][] m = {
                 {1, 4, 7, 11, 15},
                 {2, 5, 8, 12, 19},

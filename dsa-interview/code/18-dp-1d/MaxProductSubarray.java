@@ -26,6 +26,8 @@ public class MaxProductSubarray {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxProduct(new int[]{2, 3, -2, 4}) == 6;
         assert maxProduct(new int[]{-2, 0, -1}) == 0;
         assert maxProduct(new int[]{-2, 3, -4}) == 24;

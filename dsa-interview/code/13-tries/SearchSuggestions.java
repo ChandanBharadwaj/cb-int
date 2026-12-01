@@ -54,6 +54,8 @@ public class SearchSuggestions {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         String[] products = {"mobile", "mouse", "moneypot", "monitor", "mousepad"};
         List<List<String>> expect = List.of(
             List.of("mobile", "moneypot", "monitor"),

@@ -19,6 +19,8 @@ public class IsomorphicStrings {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert isIsomorphic("egg", "add");
         assert !isIsomorphic("foo", "bar");
         assert isIsomorphic("paper", "title");

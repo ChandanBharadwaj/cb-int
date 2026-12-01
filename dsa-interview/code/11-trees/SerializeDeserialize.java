@@ -47,6 +47,8 @@ public class SerializeDeserialize {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         TreeNode r = new TreeNode(1);
         r.left = new TreeNode(2); r.right = new TreeNode(3);
         r.right.left = new TreeNode(4); r.right.right = new TreeNode(5);

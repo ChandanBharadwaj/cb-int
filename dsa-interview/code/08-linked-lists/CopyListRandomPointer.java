@@ -60,6 +60,8 @@ public class CopyListRandomPointer {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // 7 -> 13 -> 11 -> 10 -> 1 with randoms [null, 0, 4, 2, 0]
         Node[] n = new Node[5];
         int[] vals = {7, 13, 11, 10, 1};

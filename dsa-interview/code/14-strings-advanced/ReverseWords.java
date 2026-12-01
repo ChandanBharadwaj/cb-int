@@ -17,6 +17,8 @@ public class ReverseWords {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert reverseWords("the sky is blue").equals("blue is sky the");
         assert reverseWords("  hello world  ").equals("world hello");
         assert reverseWords("a good   example").equals("example good a");

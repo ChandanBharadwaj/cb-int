@@ -21,6 +21,8 @@ public class StockWithCooldown {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxProfit(new int[]{1, 2, 3, 0, 2}) == 3;   // buy 1, sell 2, cooldown, buy 0, sell 2
         assert maxProfit(new int[]{1}) == 0;
         assert maxProfit(new int[]{1, 2, 4}) == 3;         // one trade: buy 1, sell 4

@@ -23,6 +23,8 @@ public class LowestCommonAncestorBT {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         TreeNode p = new TreeNode(5), q = new TreeNode(1);
         TreeNode four = new TreeNode(4);
         p.left = new TreeNode(6);

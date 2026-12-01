@@ -33,6 +33,8 @@ public class NumberOfIslands {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         char[][] g1 = {
             {'1','1','1','1','0'},
             {'1','1','0','1','0'},

@@ -46,6 +46,8 @@ public class CourseScheduleII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[][] pre = {{1, 0}, {2, 0}, {3, 1}, {3, 2}};
         assert validOrder(findOrder(4, pre), 4, pre);
         assert Arrays.equals(findOrder(2, new int[][]{{1, 0}, {0, 1}}), new int[0]); // cycle

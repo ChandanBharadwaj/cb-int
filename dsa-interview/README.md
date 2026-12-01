@@ -28,12 +28,11 @@ server, no internet needed — everything (styles, scripts, SVG animations) is l
   standalone, compilable class with an asserting `main`. Verify all of them with:
 
   ```bash
-  for d in code/*/; do
-    out="/tmp/jc/$(basename "$d")" && mkdir -p "$out" && javac -d "$out" "$d"*.java &&
-    for c in $(ls "$out" | grep -v '\$' | sed 's/\.class//'); do
-      java -ea -cp "$out" "$c" 2>/dev/null | grep OK
-    done
-  done
+  ./tools/verify_java.sh     # prints passed/failed counts, exits 1 on any failure
   ```
+
+  Each `main` refuses to run without `-ea`, so a check can never pass silently.
+  `ListNode` / `TreeNode` are copied into each file on purpose, so every class
+  compiles and runs on its own.
 
 Built with plain HTML/CSS/JS (light & dark theme via `prefers-color-scheme`).

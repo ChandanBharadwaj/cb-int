@@ -30,6 +30,8 @@ public class Permutations {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         // 3 elements -> 3! = 6 permutations
         List<List<Integer>> r = permute(new int[]{1, 2, 3});
         assert r.size() == 6 : "expected 6 permutations, got " + r.size();

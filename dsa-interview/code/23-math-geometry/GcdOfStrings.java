@@ -19,6 +19,8 @@ public class GcdOfStrings {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert gcdOfStrings("ABCABC", "ABC").equals("ABC");
         assert gcdOfStrings("ABABAB", "ABAB").equals("AB");
         assert gcdOfStrings("LEET", "CODE").isEmpty();

@@ -34,6 +34,8 @@ public class PalindromePartitioning {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<List<String>> r = partition("aab");
         assert r.size() == 2;
         assert r.contains(List.of("a", "a", "b")) && r.contains(List.of("aa", "b"));

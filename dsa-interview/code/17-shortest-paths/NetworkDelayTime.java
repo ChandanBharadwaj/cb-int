@@ -20,7 +20,7 @@ public class NetworkDelayTime {
         int[] dist = new int[n + 1];
         Arrays.fill(dist, Integer.MAX_VALUE);
         dist[k] = 0;
-        PriorityQueue<int[]> pq = new PriorityQueue<>((a, b) -> a[0] - b[0]);  // {dist, node}
+        PriorityQueue<int[]> pq = new PriorityQueue<>((a, b) -> Integer.compare(a[0], b[0]));  // {dist, node}
         pq.offer(new int[]{0, k});
         while (!pq.isEmpty()) {
             int[] cur = pq.poll();
@@ -42,6 +42,8 @@ public class NetworkDelayTime {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert networkDelayTime(new int[][]{{2,1,1},{2,3,1},{3,4,1}}, 4, 2) == 2;
         assert networkDelayTime(new int[][]{{1,2,1}}, 2, 1) == 1;
         assert networkDelayTime(new int[][]{{1,2,1}}, 2, 2) == -1;  // node 1 unreachable

@@ -54,6 +54,8 @@ public class TaskScheduler {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         int[] t1 = {'A', 'A', 'A', 'B', 'B', 'B'};
         assert leastInterval(t1, 2) == 8 && leastIntervalFormula(t1, 2) == 8;
         assert leastInterval(t1, 0) == 6 && leastIntervalFormula(t1, 0) == 6;

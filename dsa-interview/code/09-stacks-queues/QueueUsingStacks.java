@@ -36,6 +36,8 @@ public class QueueUsingStacks {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         QueueUsingStacks q = new QueueUsingStacks();
         q.push(1); q.push(2);
         assert q.peek() == 1;         // FIFO front

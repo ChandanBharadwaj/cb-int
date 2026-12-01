@@ -37,6 +37,8 @@ public class WordLadder {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert ladderLength("hit", "cog",
                 Arrays.asList("hot", "dot", "dog", "lot", "log", "cog")) == 5;
         assert ladderLength("hit", "cog",

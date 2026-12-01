@@ -22,6 +22,8 @@ public class StoneGame {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert stoneGame(new int[]{5, 3, 4, 5});
         assert stoneGame(new int[]{3, 7, 2, 3});
         assert stoneGame(new int[]{7, 8, 8, 10});   // even count: Alice always wins

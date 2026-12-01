@@ -33,6 +33,8 @@ public class ShipCapacity {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert shipWithinDays(new int[]{1,2,3,4,5,6,7,8,9,10}, 5) == 15;
         assert shipWithinDays(new int[]{3,2,2,4,1,4}, 3) == 6;
         assert shipWithinDays(new int[]{1,2,3,1,1}, 4) == 3;

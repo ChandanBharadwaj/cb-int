@@ -27,6 +27,8 @@ public class UndergroundSystem {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         UndergroundSystem u = new UndergroundSystem();
         u.checkIn(45, "Leyton", 3);
         u.checkIn(32, "Paradise", 8);

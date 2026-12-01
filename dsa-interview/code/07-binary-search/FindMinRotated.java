@@ -22,6 +22,8 @@ public class FindMinRotated {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findMin(new int[]{3, 4, 5, 1, 2}) == 1;
         assert findMin(new int[]{4, 5, 6, 7, 0, 1, 2}) == 0;
         assert findMin(new int[]{11, 13, 15, 17}) == 11;   // rotation of 0

@@ -15,6 +15,8 @@ public class CountingBits {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert Arrays.equals(countBits(2), new int[]{0, 1, 1});
         assert Arrays.equals(countBits(5), new int[]{0, 1, 1, 2, 1, 2});
         assert countBits(255)[255] == 8;         // 255 = 11111111

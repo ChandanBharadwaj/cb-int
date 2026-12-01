@@ -26,6 +26,8 @@ public class ReconstructItinerary {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findItinerary(List.of(
                 List.of("MUC", "LHR"), List.of("JFK", "MUC"),
                 List.of("SFO", "SJC"), List.of("LHR", "SFO")))

@@ -27,6 +27,8 @@ public class BurstBalloons {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxCoins(new int[]{3, 1, 5, 8}) == 167;  // burst 1,5,3,8 -> 15+120+24+8
         assert maxCoins(new int[]{1, 5}) == 10;         // 1*1*5 + 1*5*1
         assert maxCoins(new int[]{7}) == 7;

@@ -16,6 +16,8 @@ public class FindPeakElement {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findPeakElement(new int[]{1, 2, 3, 1}) == 2;
         int p = findPeakElement(new int[]{1, 2, 1, 3, 5, 6, 4});
         assert p == 1 || p == 5;    // either peak is valid

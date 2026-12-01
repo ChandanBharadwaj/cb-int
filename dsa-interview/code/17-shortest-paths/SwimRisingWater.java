@@ -12,7 +12,7 @@ public class SwimRisingWater {
         boolean[][] settled = new boolean[n][n];
         // The "distance" of a path is the MAXIMUM elevation on it — the time
         // the water needs to cover every cell you cross. Minimize that max.
-        PriorityQueue<int[]> pq = new PriorityQueue<>((a, b) -> a[0] - b[0]); // {time, r, c}
+        PriorityQueue<int[]> pq = new PriorityQueue<>((a, b) -> Integer.compare(a[0], b[0])); // {time, r, c}
         pq.offer(new int[]{grid[0][0], 0, 0});         // you start swimming at t = grid[0][0]
         int[][] dirs = {{1,0},{-1,0},{0,1},{0,-1}};
         while (true) {
@@ -31,6 +31,8 @@ public class SwimRisingWater {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert swimInWater(new int[][]{{0, 2}, {1, 3}}) == 3;
         assert swimInWater(new int[][]{
             {0, 1, 2, 3, 4},

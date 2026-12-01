@@ -24,6 +24,8 @@ public class PartitionLabels {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert partitionLabels("ababcbacadefegdehijhklij").equals(List.of(9, 7, 8));
         assert partitionLabels("eccbbbbdec").equals(List.of(10));
         assert partitionLabels("a").equals(List.of(1));

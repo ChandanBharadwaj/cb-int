@@ -17,6 +17,8 @@ public class StackUsingQueues {
     public boolean empty() { return q.isEmpty(); }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         StackUsingQueues s = new StackUsingQueues();
         s.push(1);
         s.push(2);

@@ -30,6 +30,8 @@ public class BasicCalculatorII {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert calculate("3+2*2") == 7;
         assert calculate(" 3/2 ") == 1;
         assert calculate(" 3+5 / 2 ") == 5;

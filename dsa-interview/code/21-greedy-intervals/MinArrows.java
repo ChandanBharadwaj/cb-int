@@ -24,6 +24,8 @@ public class MinArrows {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert findMinArrowShots(new int[][]{{10, 16}, {2, 8}, {1, 6}, {7, 12}}) == 2;
         assert findMinArrowShots(new int[][]{{1, 2}, {3, 4}, {5, 6}, {7, 8}}) == 4;
         assert findMinArrowShots(new int[][]{{1, 2}, {2, 3}, {3, 4}, {4, 5}}) == 2;

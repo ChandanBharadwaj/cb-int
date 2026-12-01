@@ -27,6 +27,8 @@ public class Combinations {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         List<List<Integer>> r = combine(4, 2);
         assert r.size() == 6;                    // C(4,2)
         assert r.contains(Arrays.asList(1, 2)) && r.contains(Arrays.asList(3, 4));

@@ -23,6 +23,8 @@ public class Candy {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert candy(new int[]{1, 0, 2}) == 5;      // 2,1,2
         assert candy(new int[]{1, 2, 2}) == 4;      // 1,2,1 (equal needs no more)
         assert candy(new int[]{1, 3, 2, 2, 1}) == 7;

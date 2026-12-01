@@ -25,6 +25,8 @@ public class EditDistance {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert minDistance("horse", "ros") == 3;          // horse->rorse->rose->ros
         assert minDistance("intention", "execution") == 5;
         assert minDistance("", "abc") == 3;

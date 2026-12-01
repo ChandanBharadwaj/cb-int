@@ -29,6 +29,8 @@ public class LongestConsecutiveSequence {
     // Space O(n) for the set.
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert longestConsecutive(new int[]{100, 4, 200, 1, 3, 2}) == 4;   // 1,2,3,4
         assert longestConsecutive(new int[]{0, 3, 7, 2, 5, 8, 4, 6, 0, 1}) == 9;
         assert longestConsecutive(new int[]{}) == 0;

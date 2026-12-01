@@ -21,6 +21,8 @@ public class DeleteAndEarn {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert deleteAndEarn(new int[]{3, 4, 2}) == 6;          // take 4, then 2
         assert deleteAndEarn(new int[]{2, 2, 3, 3, 3, 4}) == 9; // all 3s
         assert deleteAndEarn(new int[]{5}) == 5;

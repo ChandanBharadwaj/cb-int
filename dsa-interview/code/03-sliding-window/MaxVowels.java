@@ -20,6 +20,8 @@ public class MaxVowels {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert maxVowels("abciiidef", 3) == 3;
         assert maxVowels("aeiou", 2) == 2;
         assert maxVowels("leetcode", 3) == 2;

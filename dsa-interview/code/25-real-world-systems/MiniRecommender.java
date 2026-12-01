@@ -56,6 +56,8 @@ public class MiniRecommender {
 
     // ---- test harness ----
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         MiniRecommender r = new MiniRecommender();
         String[][] watchLog = {
             {"alice", "Inception"}, {"alice", "Interstellar"}, {"alice", "Tenet"},

@@ -14,6 +14,8 @@ public class BitwiseAndRange {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert rangeBitwiseAnd(5, 7) == 4;        // 101 & 110 & 111 = 100
         assert rangeBitwiseAnd(0, 0) == 0;
         assert rangeBitwiseAnd(1, 2147483647) == 0;

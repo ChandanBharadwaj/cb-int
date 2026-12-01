@@ -31,6 +31,8 @@ public class ReorganizeString {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         String r = reorganizeString("aab");
         assert r.length() == 3 && noAdjacent(r);
         assert reorganizeString("aaab").isEmpty();        // majority can't fit

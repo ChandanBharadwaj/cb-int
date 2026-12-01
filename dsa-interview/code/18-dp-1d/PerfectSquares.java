@@ -13,6 +13,8 @@ public class PerfectSquares {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert numSquares(12) == 3;      // 4 + 4 + 4
         assert numSquares(13) == 2;      // 4 + 9
         assert numSquares(1) == 1;

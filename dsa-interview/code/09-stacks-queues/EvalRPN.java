@@ -27,6 +27,8 @@ public class EvalRPN {
     }
 
     public static void main(String[] args) {
+        boolean ea = false; assert ea = true;   // fail loudly if asserts are off
+        if (!ea) throw new AssertionError("run with java -ea");
         assert evalRPN(new String[]{"2","1","+","3","*"}) == 9;         // (2+1)*3
         assert evalRPN(new String[]{"4","13","5","/","+"}) == 6;        // 4 + 13/5
         assert evalRPN(new String[]{"10","6","9","3","+","-11","*","/","*","17","+","5","+"}) == 22;
