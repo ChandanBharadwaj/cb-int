@@ -218,6 +218,368 @@ long price = rule.apply(10_000);   // 10000 → 9000 → 8500`, note: 'Callers d
     protected abstract boolean validate(String line);   // subclasses fill in
     protected abstract void save(String line);
 }
-public record ImportResult(int total, int imported) {}`, note: 'Subclasses customise steps; the parent controls the order.' }
+public record ImportResult(int total, int imported) {}`, note: 'Subclasses customise steps; the parent controls the order.' },
+    { title: 'The four OOP pillars in one example', lang: 'java', code: `// Java 21: the four OOP pillars in one small payment example
+import java.util.List;
+
+public class Main {
+    // ABSTRACTION: callers see "a payment method that can pay", not how it works.
+    interface PaymentMethod {
+        String pay(long cents);
+    }
+
+    // INHERITANCE: shared state and code live once in a base class.
+    static abstract class Card implements PaymentMethod {
+        // ENCAPSULATION: the number is private; only a masked view leaves the object.
+        private final String number;
+        Card(String number) { this.number = number; }
+        protected String masked() { return "****" + number.substring(number.length() - 4); }
+        protected abstract long feeCents(long cents);       // subclasses fill in
+        public final String pay(long cents) {                // fixed algorithm
+            return getClass().getSimpleName() + " " + masked() + " charged " + (cents + feeCents(cents));
+        }
+    }
+    static class DebitCard extends Card {
+        DebitCard(String n) { super(n); }
+        protected long feeCents(long c) { return 0; }
+    }
+    static class CreditCard extends Card {
+        CreditCard(String n) { super(n); }
+        protected long feeCents(long c) { return c * 2 / 100; }   // 2 %
+    }
+    record Wallet(String email) implements PaymentMethod {
+        public String pay(long cents) { return "Wallet " + email + " charged " + cents; }
+    }
+
+    public static void main(String[] args) {
+        // POLYMORPHISM: one loop, one call, three behaviours chosen at run time.
+        List<PaymentMethod> methods = List.of(
+            new DebitCard("4111111111111111"), new CreditCard("5500000000000004"), new Wallet("a@x.io"));
+        for (PaymentMethod m : methods) System.out.println(m.pay(10_000));
+        // prints: DebitCard ****1111 charged 10000
+        // prints: CreditCard ****0004 charged 10200
+        // prints: Wallet a@x.io charged 10000
+    }
+}`, note: 'A compact answer to “explain OOP”: encapsulation (private number, masked view), abstraction (the interface), inheritance (shared Card code) and polymorphism (one loop, three behaviours).' },
+    { title: 'Overloading vs overriding', lang: 'java', code: `// Java 21: overloading (compile time) vs overriding (run time)
+public class Main {
+    static class Printer {
+        // OVERLOADS: same name, different parameter lists. The COMPILER picks one
+        // from the declared (static) types of the arguments.
+        String print(Object o)  { return "Object"; }
+        String print(String s)  { return "String"; }
+        String print(Integer i) { return "Integer"; }
+        String print(long l)    { return "long"; }
+
+        String who() { return "Printer"; }      // will be overridden
+    }
+    static class FancyPrinter extends Printer {
+        @Override String who() { return "FancyPrinter"; }     // OVERRIDE: same signature
+        @Override String print(Object o) { return "Fancy-Object"; }
+    }
+
+    public static void main(String[] args) {
+        Printer p = new FancyPrinter();
+        Object o = "hello";                       // declared Object, actually a String
+
+        System.out.println(p.print(o));           // overload chosen by DECLARED type (Object),
+        // prints: Fancy-Object
+        //                                           then override chosen by RUNTIME type (Fancy)
+        System.out.println(p.print("hello"));     // String overload; FancyPrinter doesn't override it
+        // prints: String
+        System.out.println(p.print(5));           // int: widening to long beats boxing to Integer
+        // prints: long
+        System.out.println(p.print((String) null));   // null needs a cast when two overloads fit
+        // prints: String
+        System.out.println(p.who());
+        // prints: FancyPrinter
+    }
+}`, note: 'Overload resolution happens at compile time from declared argument types (widening beats boxing beats varargs). Override selection happens at run time from the object. Mixing both on one call is a favourite interview trick.' },
+    { title: 'Static method hiding and covariant returns', lang: 'java', code: `// Java 21: static methods are HIDDEN, not overridden; covariant return types
+public class Main {
+    static class Parent {
+        static String kind() { return "static Parent"; }
+        String name() { return "instance Parent"; }
+        Parent copy() { return new Parent(); }
+    }
+    static class Child extends Parent {
+        static String kind() { return "static Child"; }   // hides Parent.kind(); no @Override allowed
+        @Override String name() { return "instance Child"; }
+        @Override Child copy() { return new Child(); }    // covariant return: Child is-a Parent
+        void childOnly() { System.out.println("childOnly()"); }
+    }
+
+    public static void main(String[] args) {
+        Parent p = new Child();
+        System.out.println(p.kind());            // static: bound to DECLARED type (IDE warns)
+        // prints: static Parent
+        System.out.println(Child.kind());        // always call statics via the class name
+        // prints: static Child
+        System.out.println(p.name());            // instance: dynamic dispatch
+        // prints: instance Child
+
+        Child c = new Child();
+        c.copy().childOnly();                    // no cast needed thanks to covariant return
+        // prints: childOnly()
+        Parent viaParent = p.copy();             // still a Child at run time
+        System.out.println(viaParent.getClass().getSimpleName());
+        // prints: Child
+    }
+}`, note: 'Static methods never dispatch: always call them via the class name. Covariant returns let a subclass narrow the return type (<code>clone()</code>, builders, fluent APIs) so callers avoid casts.' },
+    { title: 'Abstract class vs interface, side by side', lang: 'java', code: `// Java 21: abstract class vs interface - same problem, both tools
+import java.util.List;
+
+public class Main {
+    // INTERFACE: a capability; no instance state; many per class.
+    interface Exporter {
+        String export(List<String> rows);
+        default String contentType() { return "text/plain"; }
+    }
+
+    // ABSTRACT CLASS: shared state + constructor + protected helpers; one per class.
+    static abstract class AbstractExporter implements Exporter {
+        private int exported;                          // state: impossible in an interface
+        protected final String separator;
+        protected AbstractExporter(String separator) { this.separator = separator; }
+
+        @Override public final String export(List<String> rows) {   // template method
+            exported += rows.size();
+            return header() + String.join(separator, rows);
+        }
+        protected abstract String header();
+        int exported() { return exported; }
+    }
+
+    static class CsvExporter extends AbstractExporter {
+        CsvExporter() { super(","); }
+        protected String header() { return "id,"; }
+        @Override public String contentType() { return "text/csv"; }
+    }
+    static class PipeExporter extends AbstractExporter {
+        PipeExporter() { super("|"); }
+        protected String header() { return ""; }
+    }
+    // A record can't extend a class, but it can implement interfaces.
+    record JsonExporter() implements Exporter {
+        public String export(List<String> rows) { return "[\\"" + String.join("\\",\\"", rows) + "\\"]"; }
+        public String contentType() { return "application/json"; }
+    }
+
+    public static void main(String[] args) {
+        List<String> rows = List.of("a", "b");
+        for (Exporter e : List.of(new CsvExporter(), new PipeExporter(), new JsonExporter()))
+            System.out.println(e.contentType() + " -> " + e.export(rows));
+        // prints: text/csv -> id,a,b
+        // prints: text/plain -> a|b
+        // prints: application/json -> ["a","b"]
+        CsvExporter csv = new CsvExporter();
+        csv.export(rows); csv.export(List.of("c"));
+        System.out.println(csv.exported());
+        // prints: 3
+    }
+}`, note: 'Interface when unrelated types share a capability (records and enums can implement it too). Abstract class when subclasses share state, a constructor or protected helpers. Common combo: an interface for callers plus an abstract base class for implementers (<code>List</code> + <code>AbstractList</code>).' },
+    { title: 'Interface default, static, private methods and the diamond', lang: 'java', code: `// Java 21: interface default, static and private methods; diamond conflict resolution
+public class Main {
+    interface Named {
+        String name();
+        default String greet() { return "Hi " + clean(name()); }       // Java 8+
+        static Named of(String n) { return () -> n; }                  // Java 8+, called as Named.of
+        private String clean(String s) { return s.strip(); }           // Java 9+, helper for defaults
+    }
+    interface Polite {
+        default String greet() { return "Good day"; }
+    }
+
+    // Both interfaces supply greet(): the compiler REFUSES until the class decides.
+    record Guest(String name) implements Named, Polite {
+        @Override public String greet() {
+            return Named.super.greet() + " / " + Polite.super.greet();   // pick or combine
+        }
+    }
+
+    // Rule 1: a class method beats any interface default ("class wins").
+    static class Base { public String greet() { return "from Base"; } }
+    static class Staff extends Base implements Polite {}
+
+    // Rule 2: a more specific interface beats its parent.
+    interface VeryPolite extends Polite { default String greet() { return "Most honoured guest"; } }
+    static class Vip implements Polite, VeryPolite {}
+
+    public static void main(String[] args) {
+        System.out.println(Named.of("  Ann ").greet());
+        // prints: Hi Ann
+        System.out.println(new Guest("Bob").greet());
+        // prints: Hi Bob / Good day
+        System.out.println(new Staff().greet());
+        // prints: from Base
+        System.out.println(new Vip().greet());
+        // prints: Most honoured guest
+    }
+}`, note: 'Default methods let you evolve an interface without breaking implementers. On a conflict: a class method wins; a more specific interface wins; otherwise you must override and may pick one with <code>X.super.m()</code>.' },
+    { title: 'Dynamic dispatch: methods yes, fields and arguments no', lang: 'java', code: `// Java 21: dynamic dispatch - methods are virtual, fields and statics are not
+public class Main {
+    static class Shape {
+        String label = "shape";                         // field
+        String label() { return "shape"; }              // method
+        String describe() { return "I am a " + label(); }   // calls the virtual method
+    }
+    static class Circle extends Shape {
+        String label = "circle";                        // HIDES Shape.label (two fields now!)
+        @Override String label() { return "circle"; }
+    }
+
+    // Overload resolution uses static types even when the object is a Circle.
+    static String kind(Shape s)  { return "kind(Shape)"; }
+    static String kind(Circle c) { return "kind(Circle)"; }
+
+    public static void main(String[] args) {
+        Shape s = new Circle();
+        System.out.println(s.label);                // field: declared type Shape
+        // prints: shape
+        System.out.println(s.label());              // method: runtime type Circle
+        // prints: circle
+        System.out.println(((Circle) s).label);     // cast changes the declared type
+        // prints: circle
+        System.out.println(s.describe());           // inherited code still dispatches down
+        // prints: I am a circle
+        System.out.println(kind(s));                // single dispatch: args use static type
+        // prints: kind(Shape)
+
+        // Java 21 pattern matching is the usual fix when behaviour depends on the arg's real type:
+        String k = switch (s) {
+            case Circle c -> "pattern: Circle";
+            default -> "pattern: other";
+        };
+        System.out.println(k);
+        // prints: pattern: Circle
+    }
+}`, note: 'Java dispatches on the receiver only (single dispatch). Fields, statics and overload choice follow declared types. Java 21 pattern-matching <code>switch</code> covers cases where behaviour depends on an argument’s real type.' },
+    { title: 'Inheritance gone wrong: the InstrumentedHashSet bug', lang: 'java', code: `// Java 21: why "favour composition over inheritance" - the broken subclass (Effective Java item 18)
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.List;
+
+public class Main {
+    // Goal: count how many elements were ever added.
+    static class InstrumentedHashSet<E> extends HashSet<E> {
+        private int addCount = 0;
+
+        @Override public boolean add(E e) {
+            addCount++;
+            return super.add(e);
+        }
+        @Override public boolean addAll(Collection<? extends E> c) {
+            addCount += c.size();
+            return super.addAll(c);     // HashSet.addAll is inherited from AbstractCollection,
+        }                               // which calls add() for each element -> our add() again!
+        int getAddCount() { return addCount; }
+    }
+
+    public static void main(String[] args) {
+        InstrumentedHashSet<String> s = new InstrumentedHashSet<>();
+        s.addAll(List.of("a", "b", "c"));
+        System.out.println(s.getAddCount());   // expected 3
+        // prints: 6
+        // The subclass depends on an undocumented SELF-USE detail of its parent.
+        // "Fix" it by removing the addCount += line and a future JDK that stops calling add()
+        // from addAll() breaks it the other way. Inheritance breaks encapsulation.
+    }
+}`, note: 'Extending a concrete class you don’t control couples you to its self-use. Extend only classes designed for it (documented hooks, abstract bases) or your own code.' },
+    { title: 'Composition fix: forwarding wrapper', lang: 'java', code: `// Java 21: the composition fix - a forwarding wrapper ("decorator")
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+
+public class Main {
+    // Reusable forwarding class: implements the INTERFACE, holds a Set, delegates every call.
+    static class ForwardingSet<E> implements Set<E> {
+        private final Set<E> s;
+        ForwardingSet(Set<E> s) { this.s = s; }
+        public int size() { return s.size(); }
+        public boolean isEmpty() { return s.isEmpty(); }
+        public boolean contains(Object o) { return s.contains(o); }
+        public Iterator<E> iterator() { return s.iterator(); }
+        public Object[] toArray() { return s.toArray(); }
+        public <T> T[] toArray(T[] a) { return s.toArray(a); }
+        public boolean add(E e) { return s.add(e); }
+        public boolean remove(Object o) { return s.remove(o); }
+        public boolean containsAll(Collection<?> c) { return s.containsAll(c); }
+        public boolean addAll(Collection<? extends E> c) { return s.addAll(c); }
+        public boolean retainAll(Collection<?> c) { return s.retainAll(c); }
+        public boolean removeAll(Collection<?> c) { return s.removeAll(c); }
+        public void clear() { s.clear(); }
+        @Override public boolean equals(Object o) { return s.equals(o); }
+        @Override public int hashCode() { return s.hashCode(); }
+        @Override public String toString() { return s.toString(); }
+    }
+
+    static class InstrumentedSet<E> extends ForwardingSet<E> {
+        private int addCount = 0;
+        InstrumentedSet(Set<E> s) { super(s); }
+        @Override public boolean add(E e) { addCount++; return super.add(e); }
+        @Override public boolean addAll(Collection<? extends E> c) { addCount += c.size(); return super.addAll(c); }
+        int getAddCount() { return addCount; }
+    }
+
+    public static void main(String[] args) {
+        InstrumentedSet<String> s = new InstrumentedSet<>(new HashSet<>());
+        s.addAll(List.of("a", "b", "c"));        // inner HashSet calls ITS OWN add(), not ours
+        System.out.println(s.getAddCount());
+        // prints: 3
+
+        // Bonus: works with ANY Set implementation, chosen at run time.
+        InstrumentedSet<String> sorted = new InstrumentedSet<>(new TreeSet<>());
+        sorted.add("z"); sorted.add("a");
+        System.out.println(sorted + " " + sorted.getAddCount());
+        // prints: [a, z] 2
+    }
+}`, note: 'Wrap and delegate instead of extending. Works with any implementation and survives parent changes. Spring AOP proxies and <code>Collections.unmodifiableList</code> use the same idea.' },
+    { title: 'Constructor order across a hierarchy and super calls', lang: 'java', code: `// Java 21: construction order across a hierarchy, super calls, and the overridable-call trap
+public class Main {
+    static String log(String s) { System.out.println(s); return s; }
+
+    static class Base {
+        static { log("1. Base static init"); }
+        String baseField = log("3. Base field init");
+        Base() {
+            log("4. Base constructor body");
+            hook();                                   // DANGER: virtual call from a constructor
+        }
+        void hook() { log("Base.hook"); }
+        String hello() { return "hello from Base"; }
+    }
+
+    static class Derived extends Base {
+        static { log("2. Derived static init"); }
+        String name = log("6. Derived field init");   // not yet set when hook() runs!
+        Derived() {
+            super();                                  // implicit if omitted; always first
+            log("7. Derived constructor body");
+        }
+        @Override void hook() { log("5. Derived.hook sees name=" + name); }
+        @Override String hello() { return super.hello() + " + Derived"; }   // reuse parent
+    }
+
+    public static void main(String[] args) {
+        new Derived();
+        // prints: 1. Base static init
+        // prints: 2. Derived static init
+        // prints: 3. Base field init
+        // prints: 4. Base constructor body
+        // prints: 5. Derived.hook sees name=null
+        // prints: 6. Derived field init
+        // prints: 7. Derived constructor body
+        System.out.println(new Derived().hello().length() > 0 ? "second object: no static init again" : "");
+        // prints: 3. Base field init
+        // prints: 4. Base constructor body
+        // prints: 5. Derived.hook sees name=null
+        // prints: 6. Derived field init
+        // prints: 7. Derived constructor body
+        // prints: second object: no static init again
+    }
+}`, note: 'Static inits run once, parent first; then for each object: parent fields → parent constructor → child fields → child constructor. Never call overridable methods from a constructor: the child’s fields are still default values.' }
   ]
 });
