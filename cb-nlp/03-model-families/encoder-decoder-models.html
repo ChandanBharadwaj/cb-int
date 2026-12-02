@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Encoder-Decoder: T5, BART, NLLB — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="03-model-families/encoder-decoder-models">
+<main id="content">
+
+  <h1>Encoder-Decoder: T5, BART, NLLB</h1>
+
+  <p>
+    An <strong>encoder-decoder</strong> (sequence-to-sequence, seq2seq) model has two stacks: an encoder
+    that reads the whole input bidirectionally once, and a decoder that writes the output one token at a
+    time while looking back at the encoder's vectors. It is the natural shape for
+    <em>input → different output</em> tasks: translation, summarisation, rewriting, correction. Decoder-only
+    LLMs took over open-ended generation, but seq2seq models are still the cheaper, more controllable
+    choice for narrow, high-volume text-to-text transforms, and machine translation in particular. This
+    page maps the family, says where it still wins, and shows generation, fine-tuning and serving code.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Encoder-decoder inference pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Tokenize source</span>
+      <span class="st-lib">AutoTokenizer · src_lang / task prefix</span>
+      <span class="st-note">"translate English to German: …" → ids</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Encode once</span>
+      <span class="st-lib">model.get_encoder()</span>
+      <span class="st-note">bidirectional → memory (src_len × d)</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Cross-attend</span>
+      <span class="st-lib">decoder cross-attention</span>
+      <span class="st-note">each output step queries the memory</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Decode</span>
+      <span class="st-lib">model.generate() · beam search</span>
+      <span class="st-note">one token per step, KV cache</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Detokenize</span>
+      <span class="st-lib">tok.batch_decode</span>
+      <span class="st-note">ids → target text</span>
+    </div>
+  </div>
+
+  <p>
+    <strong>Cross-attention in two sentences.</strong> In each decoder block, after causal self-attention
+    over the tokens generated so far, a cross-attention layer takes its queries from the decoder and its
+    keys and values from the encoder output, so every output token can look at any input token. The
+    encoder runs once per request and its keys and values are cached, so the per-token cost of generation
+    is paid only by the decoder. The history is in
+    <a href="../../cb-ml-transformers/04-sequences-attention/seq2seq-and-the-bottleneck.html">Seq2Seq &amp; the Bottleneck</a>
+    and the T5 objective in <a href="../../cb-ml-transformers/06-model-families/t5-and-seq2seq-revived.html">T5 &amp; Seq2Seq Revived</a>.
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Snapshot, late 2026</div>
+    <p>
+      Model names, sizes, context lengths and licences on this page are a snapshot and change often.
+      Treat them as a starting list, and confirm the details on the model card before you commit to one.
+      The reasoning about which family fits which task changes far more slowly than the names do.
+    </p>
+  </div>
+
+  <h2>The family</h2>
+
+  <table class="libs">
+    <tr><th>Model</th><th>Year</th><th>Sizes (params)</th><th>Max input</th><th>Licence</th><th>What it is</th></tr>
+    <tr><td>T5</td><td>2019</td><td>small 60M, base 220M, large 770M, 3B, 11B</td><td>512 trained (relative positions)</td><td>Apache 2.0</td><td>"Everything is text-to-text", span-corruption pretraining. Base of most of this table.</td></tr>
+    <tr><td>FLAN-T5</td><td>2022</td><td>small 80M to XXL 11B</td><td>512 trained</td><td>Apache 2.0</td><td>T5 instruction-tuned on about 1.8k tasks; follows short instructions zero-shot. The usual starting checkpoint.</td></tr>
+    <tr><td>mT5</td><td>2020</td><td>300M to 13B</td><td>512 trained</td><td>Apache 2.0</td><td>Multilingual T5 (101 languages). Needs fine-tuning; not instruction-tuned.</td></tr>
+    <tr><td>ByT5</td><td>2021</td><td>300M to 12.9B</td><td>bytes (sequences ~4× longer)</td><td>Apache 2.0</td><td>Tokenizer-free, reads UTF-8 bytes. Robust to typos and noisy text; slower.</td></tr>
+    <tr><td>BART</td><td>2019</td><td>base 140M, large 400M</td><td>1,024</td><td>MIT</td><td>Denoising autoencoder (shuffle, mask, delete). <code>bart-large-cnn</code> is still a common news summariser.</td></tr>
+    <tr><td>mBART-50</td><td>2020</td><td>610M</td><td>1,024</td><td>MIT</td><td>Multilingual BART; many-to-many translation over 50 languages.</td></tr>
+    <tr><td>PEGASUS</td><td>2019/2020</td><td>568M</td><td>512 to 1,024</td><td>Apache 2.0</td><td>Gap-sentence pretraining designed for abstractive summarisation.</td></tr>
+    <tr><td>MarianMT / OPUS-MT</td><td>2020 onward</td><td>~75M per language pair (larger "big" variants exist)</td><td>512</td><td>Mostly Apache 2.0 or CC-BY 4.0; check each card</td><td>Helsinki-NLP's 1,000+ small bilingual models trained on OPUS. Fast on CPU.</td></tr>
+    <tr><td>NLLB-200</td><td>2022</td><td>600M (distilled), 1.3B, 3.3B, 54B MoE</td><td>512 (≈ sentence/paragraph)</td><td>CC-BY-NC 4.0 (non-commercial)</td><td>Meta's 200-language translator, strong on low-resource languages.</td></tr>
+    <tr><td>MADLAD-400 MT</td><td>2023</td><td>3B, 7.2B, 10.7B</td><td>T5-style</td><td>Apache 2.0</td><td>Google's T5-architecture translator covering 400+ languages; a commercial-friendly alternative to NLLB.</td></tr>
+    <tr><td>T5Gemma</td><td>Jul 2025</td><td>T5-sized (S/B/L/XL) and Gemma 2-based 2B-2B, 9B-9B</td><td>Gemma 2 class</td><td>Gemma Terms of Use</td><td>Decoder-only Gemma weights adapted into an encoder-decoder; pretrained and instruction-tuned variants.</td></tr>
+    <tr><td>T5Gemma 2</td><td>Dec 2025</td><td>270M-270M (~370M), 1B-1B (~1.7B), 4B-4B (~7B)</td><td>up to 128K</td><td>Gemma Terms of Use</td><td>Built from Gemma 3; tied embeddings, merged self/cross-attention, multimodal input. Pretrained checkpoints only, meant to be fine-tuned.</td></tr>
+  </table>
+
+  <div class="keypoint callout">
+    <div class="co-head">Licence first for translation</div>
+    <p>
+      NLLB-200 is the best-known open many-language translator, and it is <strong>non-commercial</strong>.
+      For a commercial product, look at OPUS-MT pairs, MADLAD-400 (Apache 2.0), a permissively licensed
+      decoder LLM, or a hosted translation API. Check the licence on the model card before the BLEU score.
+    </p>
+  </div>
+
+  <h2>Where seq2seq still wins, and where LLMs replaced it</h2>
+
+  <table class="libs">
+    <tr><th>Task</th><th>Seq2seq is the better default when…</th><th>A decoder-only LLM is the better default when…</th></tr>
+    <tr><td>Translation</td><td>High volume, known language pairs, sentence-level, cost or on-prem matters (OPUS-MT, MADLAD, NLLB for non-commercial)</td><td>Document-level context, terminology and tone instructions, mixed-language input, or post-editing; translation-tuned decoders such as TranslateGemma (Jan 2026, Gemma 3-based, 4B/12B/27B) sit here too</td></tr>
+    <tr><td>Narrow summarisation</td><td>Fixed format at high volume (headline, one-line ticket summary) after fine-tuning on your own pairs</td><td>Long inputs, varied instructions, multi-document, faithfulness under questioning</td></tr>
+    <tr><td>Grammar / spelling correction</td><td>Input and output nearly identical; a fine-tuned T5 or ByT5 is fast and conservative</td><td>Style and tone rewriting with instructions</td></tr>
+    <tr><td>Constrained transforms</td><td>Normalising addresses, product titles, query rewriting, data-to-text with a fixed schema</td><td>The transform is ill-defined or changes weekly</td></tr>
+    <tr><td>Open QA, chat, reasoning, tool use</td><td>Rarely</td><td>Always: this is where decoder-only won outright</td></tr>
+  </table>
+
+  <p>
+    Why decoders won the general case: one stack is simpler to scale, every token of pretraining text is a
+    training target, and instruction tuning plus scale made them good at everything at once. Why
+    seq2seq survives: the encoder reads the input once and bidirectionally, the decoder can be small, and a
+    fine-tuned 200M to 1B model does one job reliably at a fraction of a 7B decoder's cost.
+  </p>
+
+  <h3>Use it for / do not use it for</h3>
+
+  <table class="libs">
+    <tr><th>Use an encoder-decoder for</th><th>Do not use it for</th></tr>
+    <tr><td>Sentence-level machine translation at volume, on-prem or on CPU</td><td>Chat, open QA, agents and tool use</td></tr>
+    <tr><td>Fixed-format summaries and headlines after fine-tuning on your pairs</td><td>Long multi-document summarisation with changing instructions</td></tr>
+    <tr><td>Grammar and spelling correction, normalisation, query rewriting</td><td>Zero-shot tasks with no training pairs (FLAN-T5 helps a little; an instruct LLM much more)</td></tr>
+    <tr><td>Data-to-text with a stable schema</td><td>Classification or tagging (an encoder is cheaper and gives calibrated scores)</td></tr>
+    <tr><td>A small, cheap student for a narrow text-to-text task an LLM currently does</td><td>Commercial products with NLLB-200 (non-commercial licence)</td></tr>
+  </table>
+
+  <h2>Which Auto class</h2>
+
+  <table class="libs">
+    <tr><th>Model</th><th>Auto class</th><th>Tokenizer detail</th><th>How you pick the task or language</th></tr>
+    <tr><td>T5 / FLAN-T5 / mT5 / ByT5 / MADLAD</td><td><code>AutoModelForSeq2SeqLM</code></td><td>SentencePiece (ByT5: bytes)</td><td>Text prefix: <code>"summarize: "</code>, an instruction (FLAN), or <code>"&lt;2de&gt; "</code> (MADLAD)</td></tr>
+    <tr><td>BART / mBART-50</td><td><code>AutoModelForSeq2SeqLM</code></td><td>BPE; mBART uses <code>src_lang</code></td><td>mBART: <code>forced_bos_token_id</code> = target language code</td></tr>
+    <tr><td>MarianMT</td><td><code>AutoModelForSeq2SeqLM</code> (MarianMTModel)</td><td>Per-pair SentencePiece</td><td>The checkpoint is the pair (<code>opus-mt-en-de</code>); multi-target models use <code>&gt;&gt;fra&lt;&lt;</code> prefixes</td></tr>
+    <tr><td>NLLB-200</td><td><code>AutoModelForSeq2SeqLM</code> (M2M100 architecture)</td><td><code>src_lang="eng_Latn"</code></td><td><code>forced_bos_token_id</code> = e.g. <code>fra_Latn</code></td></tr>
+    <tr><td>T5Gemma / T5Gemma 2</td><td><code>AutoModelForSeq2SeqLM</code> for T5Gemma; T5Gemma 2 is multimodal, so check its card for the class and <code>AutoProcessor</code></td><td>Gemma tokenizer</td><td>Fine-tune for your task; the IT variants of T5Gemma accept instructions</td></tr>
+    <tr><td>Encoder only, from any of these</td><td><code>model.get_encoder()</code> or <code>T5EncoderModel</code></td><td>same</td><td>Use the encoder as an embedder or classifier backbone</td></tr>
+  </table>
+
+  <div class="build callout">
+    <div class="co-head">Version note: transformers v5</div>
+    <p>
+      transformers v5 removed the <code>summarization</code>, <code>translation</code> and
+      <code>text2text-generation</code> pipeline tasks. Older tutorials that call
+      <code>pipeline("translation_en_to_de")</code> fail on v5. Call <code>AutoModelForSeq2SeqLM</code> and
+      <code>generate()</code> directly, as every block on this page does; it works on v4 and v5.
+    </p>
+  </div>
+
+  <h2>Generation code</h2>
+
+  <h3>Translation with NLLB-200 (and the same code for MarianMT)</h3>
+
+<pre><code>import torch
+from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+
+name = "facebook/nllb-200-distilled-600M"        # CC-BY-NC 4.0: non-commercial use
+tok = AutoTokenizer.from_pretrained(name, src_lang="eng_Latn")
+model = AutoModelForSeq2SeqLM.from_pretrained(name, dtype=torch.float16).to("cuda").eval()
+
+src = ["Your refund has been processed and should arrive within 5 working days.",
+       "Please do not reply to this email."]
+
+# Tokenize source
+batch = tok(src, return_tensors="pt", padding=True, truncation=True, max_length=256).to("cuda")
+
+# Encode once, Cross-attend, Decode: force the first target token to the language code
+with torch.inference_mode():
+    out = model.generate(**batch,
+                         forced_bos_token_id=tok.convert_tokens_to_ids("fra_Latn"),
+                         num_beams=4, max_new_tokens=256)
+
+# Detokenize
+print(tok.batch_decode(out, skip_special_tokens=True))
+# ['Votre remboursement a été traité et devrait arriver dans un délai de 5 jours ouvrables.',
+#  'Veuillez ne pas répondre à cet e-mail.']
+
+# MarianMT: same two calls, the language pair is in the checkpoint name
+# tok = AutoTokenizer.from_pretrained("Helsinki-NLP/opus-mt-en-de")
+# model = AutoModelForSeq2SeqLM.from_pretrained("Helsinki-NLP/opus-mt-en-de")</code></pre>
+
+  <h3>Summarisation and instruction-style rewriting with FLAN-T5</h3>
+
+<pre><code>from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+
+name = "google/flan-t5-large"                    # 780M, Apache 2.0
+tok = AutoTokenizer.from_pretrained(name)
+model = AutoModelForSeq2SeqLM.from_pretrained(name).eval()
+
+ticket = ("Hi, I ordered a blue kettle on 2 May, order B-1182, but received a red one. "
+          "I'd like an exchange rather than a refund if possible. Thanks, Tom")
+
+prompt = "Summarize the customer's request in one sentence:\n" + ticket
+ids = tok(prompt, return_tensors="pt", truncation=True, max_length=512)
+
+out = model.generate(**ids,
+                     num_beams=4,                # beam search: conservative, good for short outputs
+                     max_new_tokens=48,
+                     no_repeat_ngram_size=3,     # stops "the the the" loops
+                     length_penalty=1.0,         # &gt; 1 favours longer beams, &lt; 1 shorter
+                     early_stopping=True)
+print(tok.decode(out[0], skip_special_tokens=True))
+# Tom received the wrong colour kettle for order B-1182 and wants an exchange.</code></pre>
+
+  <p>
+    Beam search is the default for seq2seq tasks with one right-ish answer (translation, correction).
+    Sampling (<code>do_sample=True</code>, <code>top_p</code>) is for variety, which you rarely want here.
+    Decoding options are covered in <a href="../06-text-to-text/text-to-sql-and-decoding-control.html">M6.5</a>.
+  </p>
+
+  <h2>Fine-tuning shape</h2>
+
+  <div class="flow-title">Training</div>
+  <div class="flow" role="list" aria-label="Seq2seq fine-tuning pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Pairs</span>
+      <span class="st-lib">datasets</span>
+      <span class="st-note">(source, target) rows, 1k to 100k</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Tokenize both sides</span>
+      <span class="st-lib">tok(text, text_target=…)</span>
+      <span class="st-note">input_ids + labels</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Collate</span>
+      <span class="st-lib">DataCollatorForSeq2Seq</span>
+      <span class="st-note">pad, labels padded with -100</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Train</span>
+      <span class="st-lib">Seq2SeqTrainer</span>
+      <span class="st-note">teacher forcing, cross-entropy on labels</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Evaluate by generating</span>
+      <span class="st-lib">predict_with_generate · sacrebleu / rouge</span>
+      <span class="st-note">metrics on generated text, not loss</span>
+    </div>
+  </div>
+
+  <p>
+    The decoder is trained with <em>teacher forcing</em>: it sees the gold target shifted right and
+    predicts each next token. You only pass <code>labels</code>; the model builds
+    <code>decoder_input_ids</code> from them. Padding positions in labels are set to -100 so the loss
+    ignores them.
+  </p>
+
+<pre><code>import numpy as np
+import evaluate
+from datasets import load_dataset
+from transformers import (AutoTokenizer, AutoModelForSeq2SeqLM, DataCollatorForSeq2Seq,
+                          Seq2SeqTrainer, Seq2SeqTrainingArguments)
+
+base = "google/flan-t5-base"
+tok = AutoTokenizer.from_pretrained(base)
+model = AutoModelForSeq2SeqLM.from_pretrained(base)
+ds = load_dataset("json", data_files={"train": "train.jsonl", "validation": "dev.jsonl"})
+
+# Tokenize both sides: text_target fills "labels"
+def prep(batch):
+    enc = tok(["Summarize: " + s for s in batch["source"]], truncation=True, max_length=512)
+    enc["labels"] = tok(text_target=batch["target"], truncation=True, max_length=64)["input_ids"]
+    return enc
+
+ds = ds.map(prep, batched=True, remove_columns=ds["train"].column_names)
+
+# Collate: dynamic padding, label padding = -100
+collator = DataCollatorForSeq2Seq(tok, model=model, label_pad_token_id=-100)
+
+rouge = evaluate.load("rouge")
+def metrics(eval_pred):
+    preds, labels = eval_pred
+    labels = np.where(labels != -100, labels, tok.pad_token_id)
+    p = tok.batch_decode(preds, skip_special_tokens=True)
+    r = tok.batch_decode(labels, skip_special_tokens=True)
+    return rouge.compute(predictions=p, references=r)
+
+# Train, Evaluate by generating
+args = Seq2SeqTrainingArguments(
+    "out/flan-t5-ticket-summary", learning_rate=3e-4, num_train_epochs=3,
+    per_device_train_batch_size=16, eval_strategy="epoch",
+    predict_with_generate=True, generation_max_length=64, generation_num_beams=4,
+    bf16=True)
+Seq2SeqTrainer(model=model, args=args, train_dataset=ds["train"],
+               eval_dataset=ds["validation"], data_collator=collator,
+               processing_class=tok, compute_metrics=metrics).train()</code></pre>
+
+  <p>
+    T5-family models are usually fine-tuned with a higher learning rate (1e-4 to 1e-3 with AdamW, or
+    Adafactor) than BERT-style encoders. LoRA via <code>peft</code> works on seq2seq models too
+    (<code>TaskType.SEQ_2_SEQ_LM</code>), which matters from the 3B size up
+    (<a href="../08-fine-tuning/lora-for-llms-on-text-tasks.html">M8.2</a>).
+  </p>
+
+  <h2>Serving cost compared</h2>
+
+  <p>
+    The cost of text-to-text is dominated by decoder steps. A seq2seq model pays for the encoder once and
+    then runs a decoder that is often much smaller than a general-purpose LLM.
+  </p>
+
+  <table class="libs">
+    <tr><th>Option</th><th>Params</th><th>Hardware</th><th>Rough latency, one 30-word sentence</th><th>Notes</th></tr>
+    <tr><td>OPUS-MT pair, CTranslate2 int8</td><td>~75M</td><td>2 to 4 CPU cores</td><td>tens of ms</td><td>Cheapest serious MT; one model per pair</td></tr>
+    <tr><td>NLLB-600M / MADLAD-3B</td><td>0.6B / 3B</td><td>CPU (slow) or one small GPU</td><td>100 ms to 1 s</td><td>Many languages in one model</td></tr>
+    <tr><td>Fine-tuned FLAN-T5-base summariser</td><td>250M</td><td>CPU or small GPU</td><td>tens to hundreds of ms</td><td>Narrow format, very stable</td></tr>
+    <tr><td>7B to 9B instruct decoder (self-hosted)</td><td>7B to 9B</td><td>one 24 GB+ GPU, vLLM</td><td>0.3 to 2 s</td><td>Flexible, instructions, longer context</td></tr>
+    <tr><td>Hosted LLM API</td><td>undisclosed</td><td>provider</td><td>0.5 to 3 s</td><td>No ops; per-token pricing; data leaves your network</td></tr>
+  </table>
+
+  <div class="realnum callout">
+    <div class="co-head">Illustrative, not benchmarks</div>
+    <p>
+      Latencies are orders of magnitude for single requests at moderate load; batching changes throughput
+      dramatically. The ratio is the point: a 75M Marian model can translate a sentence for roughly 1/100th
+      of the compute of a 7B decoder. Measure your own with your real length distribution.
+    </p>
+  </div>
+
+  <p>
+    For serving, <strong>CTranslate2</strong> (the engine behind OpenNMT and faster-whisper) runs Marian,
+    NLLB/M2M100, T5, MADLAD and BART with int8 quantisation on CPU or GPU and is the common production
+    choice for MT. <strong>optimum</strong> exports seq2seq models to ONNX as separate encoder and
+    decoder graphs (<code>ORTModelForSeq2SeqLM</code>).
+  </p>
+
+<pre><code>import ctranslate2
+import transformers
+
+# One-off conversion (shell):
+#   ct2-transformers-converter --model Helsinki-NLP/opus-mt-en-de \
+#       --output_dir opus-en-de-ct2 --quantization int8
+translator = ctranslate2.Translator("opus-en-de-ct2", device="cpu", inter_threads=2)
+tok = transformers.AutoTokenizer.from_pretrained("Helsinki-NLP/opus-mt-en-de")
+
+def translate(sentences: list[str]) -&gt; list[str]:
+    tokens = [tok.convert_ids_to_tokens(tok.encode(s)) for s in sentences]
+    results = translator.translate_batch(tokens, beam_size=4, max_batch_size=32)
+    return [tok.decode(tok.convert_tokens_to_ids(r.hypotheses[0]), skip_special_tokens=True)
+            for r in results]
+
+print(translate(["Your parcel is on its way."]))
+# ['Ihr Paket ist unterwegs.']</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>transformers</td><td><code>AutoModelForSeq2SeqLM</code>, <code>generate()</code>, <code>Seq2SeqTrainer</code>, <code>DataCollatorForSeq2Seq</code></td><td>fairseq (legacy), Marian C++ for training MT</td></tr>
+    <tr><td>datasets</td><td>Load source/target pairs and map tokenisation</td><td>pandas</td></tr>
+    <tr><td>evaluate (rouge), sacrebleu</td><td>Score generated text against references (<a href="../09-evaluation/generation-metrics.html">M9.4</a>)</td><td>unbabel-comet for MT quality</td></tr>
+    <tr><td>ctranslate2</td><td>Fast int8 inference for Marian, NLLB, T5, BART</td><td>optimum + ONNX Runtime</td></tr>
+    <tr><td>peft</td><td>LoRA for 3B+ seq2seq models</td><td>Full fine-tuning for small models</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>MT quality checks:</strong> track chrF and COMET on a fixed in-domain test set per language pair; BLEU alone misses fluency and meaning errors (<a href="../06-text-to-text/translation.html">M6.2</a>).</li>
+    <li><strong>Sentence-split long inputs</strong> for MT models trained on sentences; feeding a 600-token paragraph to NLLB causes dropped or repeated content.</li>
+    <li><strong>Hallucination looks different here:</strong> seq2seq models fail by omission, repetition or untranslated spans more than by invention. Check length ratio (output/input) and flag outliers.</li>
+    <li><strong>Glossaries and do-not-translate terms</strong> (product names, SKUs) are easiest with placeholder masking before translation and restoration after.</li>
+    <li><strong>Fine-tuned FLAN-T5 summarisers</strong> on a few thousand in-domain pairs are often preferred by reviewers over zero-shot LLM output for fixed-format summaries, at a small fraction of the cost; verify on your own data.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Ignoring the licence.</strong> NLLB-200 is CC-BY-NC; Gemma-derived models use the Gemma Terms of Use. Check before shipping.</p>
+    <p><strong>Forgetting the language code.</strong> Without <code>forced_bos_token_id</code>, NLLB and mBART may output the wrong language, silently.</p>
+    <p><strong>Not masking label padding.</strong> If padded label positions are not -100, the model learns to predict padding and loss looks good while outputs are truncated.</p>
+    <p><strong>Exceeding the trained length.</strong> T5 uses relative positions so it does not crash past 512 tokens, but quality degrades. Truncate or chunk deliberately.</p>
+    <p><strong>Evaluating with loss only.</strong> Seq2seq loss improves while generated output gets worse (repetition). Evaluate with <code>predict_with_generate</code>.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/t5-and-seq2seq-revived.html">T5 &amp; Seq2Seq Revived</a>: span corruption and the encoder-decoder bake-off.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/04-sequences-attention/seq2seq-and-the-bottleneck.html">Seq2Seq &amp; the Bottleneck</a>: teacher forcing, exposure bias and why attention was invented.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/encoder-vs-decoder-vs-both.html">Encoder vs Decoder vs Both</a>: cross-attention as the third wiring.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/11-llm-era/sampling-temperature-top-p.html">Sampling, temperature, top-p</a>: decoding choices shared with decoder LLMs.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Encoder-decoders read the input once and write a different output; that makes them the efficient
+    choice for narrow, high-volume transforms, and translation above all. Reach for a decoder-only LLM
+    when the task is open, instruction-driven or needs long context, and check the licence of any
+    translation model before its score.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Explain how an encoder-decoder generates output and what cross-attention does.</summary>
+      <div>
+        <p>The encoder reads the whole source bidirectionally once and produces one vector per source token. The decoder generates the target one token at a time; in each block it first applies causal self-attention over the tokens it has produced, then cross-attention, where queries come from the decoder and keys and values from the encoder output, so each step can look at any part of the input. Encoder outputs and the decoder's past keys and values are cached, so each new step costs one decoder pass. Training uses teacher forcing with the gold target shifted right.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When would you still choose a seq2seq model over a decoder-only LLM?</summary>
+      <div>
+        <p>When the task is a narrow input-to-output transform at high volume with a stable definition: sentence-level translation between known pairs, fixed-format summaries, grammar correction, normalisation of addresses or product titles. A fine-tuned model of a few hundred million parameters is much cheaper per request, runs on CPU or a small GPU, and is more consistent than a prompted LLM. I would choose an LLM when the task needs instructions that change, long or multi-document context, reasoning or document-level translation with style constraints.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What are the key pieces of a seq2seq fine-tuning setup in transformers?</summary>
+      <div>
+        <p>Tokenise the source as inputs and the target with <code>text_target</code> so it becomes <code>labels</code>; the model shifts labels right internally to build decoder inputs. Use <code>DataCollatorForSeq2Seq</code> for dynamic padding, with label padding set to -100 so the loss ignores it. Train with <code>Seq2SeqTrainer</code> and set <code>predict_with_generate=True</code> so evaluation generates text and computes ROUGE, BLEU or chrF rather than only loss. T5-family models usually like higher learning rates than BERT encoders, and LoRA is an option from the 3B size up.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>You need commercial machine translation for 40 languages, on-prem. What would you shortlist?</summary>
+      <div>
+        <p>NLLB-200 is out because of its non-commercial licence. I would shortlist MADLAD-400 (Apache 2.0, 400+ languages, 3B to 10.7B), OPUS-MT pair models for the highest-volume pairs where they exist, and a permissively licensed instruct LLM or translation-tuned decoder for document-level or style-sensitive content. I would build an in-domain test set per language with chrF and COMET plus a native-speaker review sample, and serve the seq2seq models with CTranslate2 int8 for cost.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why did decoder-only models win the general LLM race if encoder-decoders are efficient?</summary>
+      <div>
+        <p>A single decoder stack is simpler to scale and parallelise, every token of raw text is a training target in causal language modelling, and the same model handles prompts of any shape without deciding what is "input" and "output". Scaling plus instruction tuning made one decoder good at nearly every task, and the serving stack (KV caching, paged attention, speculative decoding) was optimised around it. Encoder-decoders remain efficient for well-defined transforms, and models like T5Gemma show the architecture is still being developed.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What failure modes do you monitor for a production translation or summarisation model?</summary>
+      <div>
+        <p>Omissions and truncation (check output-to-input length ratios), repetition loops, untranslated or wrong-language output (run language ID on outputs), mistranslated named entities and numbers (compare digits and placeholders between input and output), and drift in input length or domain. I keep a fixed regression set scored with chrF/COMET or ROUGE plus a sampled human review, and for summaries a faithfulness check that the facts in the summary appear in the source.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,425 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview: Fundamentals &amp; Model Families — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="12-interview/fundamentals-and-model-families">
+<main id="content">
+
+  <h1>Interview: Fundamentals &amp; Model Families</h1>
+
+  <p>
+    Fundamentals questions test whether you understand the parts you will be debugging at 2am:
+    what the tokenizer does to your text, why TF-IDF and BM25 are still in production, what an
+    embedding actually encodes, how attention and masking work, and which model family fits which
+    output. Interviewers are not looking for a recited definition. They want the mechanism, a number,
+    the trade-off, and the moment you would choose something else. This page covers M1 to M3 and the
+    basics of M8, with questions that are broader and more scenario-driven than the ones at the end of
+    each lesson.
+  </p>
+
+  <h2>How to structure an answer</h2>
+
+  <p>
+    Use the same six beats for almost any "explain X" question. Two sentences per beat is enough;
+    stop early if the interviewer signals they have what they need.
+  </p>
+
+  <div class="flow" role="list" aria-label="Answer structure for fundamentals questions">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Define</span>
+      <span class="st-lib">one sentence, no jargon</span>
+      <span class="st-note">what it is and what problem it solves</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Mechanism</span>
+      <span class="st-lib">formula or 5-line sketch</span>
+      <span class="st-note">how it works inside</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Where it sits</span>
+      <span class="st-lib">tokenizers · transformers · scikit-learn</span>
+      <span class="st-note">which stage of the pipeline, which library</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Numbers</span>
+      <span class="st-lib">sizes · lengths · learning rates</span>
+      <span class="st-note">one or two concrete values</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Trade-off</span>
+      <span class="st-lib">cost · quality · latency</span>
+      <span class="st-note">what it gives up, where it breaks</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">When I'd choose it</span>
+      <span class="st-lib">decision</span>
+      <span class="st-note">and what I would pick instead</span>
+    </div>
+  </div>
+
+  <div class="keypoint callout">
+    <div class="co-head">How senior answers sound</div>
+    <p>
+      A junior answer stops at "Define". A senior answer always reaches "When I'd choose it", names a
+      library, and gives a number with its unit (tokens, milliseconds, parameters, learning rate). If you
+      do not know a number, give the order of magnitude and say how you would measure it.
+    </p>
+  </div>
+
+  <div class="interview">
+    <h2>Text preprocessing and tokenization</h2>
+
+    <details>
+      <summary>[Basic] With transformer models, which preprocessing steps do you still do and which have you stopped doing?</summary>
+      <div>
+        <p>I have stopped lowercasing for cased models, removing stopwords, stemming and lemmatising, because the subword tokenizer and the pretrained model expect natural text and those steps destroy signal such as negation ("not good") and casing ("US" vs "us"). I still fix broken encodings with <code>ftfy</code>, apply Unicode normalisation (NFC by default, NFKC only if I know full-width and compatibility characters should collapse), strip HTML and boilerplate, and remove quoted email replies and signatures, which often dominate a ticket. I deduplicate before splitting so near-duplicates do not leak into the test set, and I run language ID if traffic is mixed. The rule that matters most is that inference runs exactly the same cleaning function as training; I ship it as one versioned module rather than two implementations. For classical TF-IDF models, lowercasing and some normalisation still help because they shrink the vocabulary.</p>
+        <p>Lesson: <a href="../01-text-foundations/cleaning-and-normalisation.html">M1.1 Cleaning &amp; Normalisation</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Basic] Compare BPE, WordPiece and Unigram tokenization. Why do we use subwords at all?</summary>
+      <div>
+        <p>Word-level vocabularies explode and still hit out-of-vocabulary words; character-level sequences are too long. Subwords give a fixed vocabulary of roughly 30k to 250k pieces where frequent words are one token and rare words decompose into known pieces, so nothing is out of vocabulary. BPE (GPT family, RoBERTa, ModernBERT) starts from characters or bytes and greedily merges the most frequent pair; byte-level BPE can encode any string. WordPiece (BERT) merges by a likelihood-based score and marks continuations with <code>##</code>. Unigram (T5, XLM-R via SentencePiece) starts from a large vocabulary and prunes pieces that least reduce corpus likelihood, and SentencePiece treats spaces as a symbol, which suits languages without whitespace. In practice the algorithm matters less than the training corpus: a tokenizer trained on English web text fragments medical codes or Turkish words regardless of algorithm.</p>
+        <p>Lesson: <a href="../01-text-foundations/tokenization-in-practice.html">M1.2 Tokenization in Practice</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Your classifier is noticeably worse on German product names and internal part numbers. How could the tokenizer be involved, and what are your options?</summary>
+      <div>
+        <p>I would first measure fertility, the average number of tokens per word, on a sample of the failing slice versus the overall data. If part numbers like "XK-4471-B" become eight fragments, the model sees noise, and long German compounds push sequences past the truncation limit so the end of the text is silently cut. Options, cheapest first: normalise the identifiers into a pattern token or move them to a separate exact-match feature; switch to a model whose tokenizer covers the language (a multilingual encoder such as XLM-R or mmBERT, or a German model); add new tokens with <code>tokenizer.add_tokens</code> and <code>model.resize_token_embeddings</code>, knowing those embeddings start random and need enough fine-tuning data to learn; or, if the domain is large and distinct, continue pretraining or train a tokenizer and encoder from scratch. I would confirm the fix by comparing slice-level F1, not the overall number.</p>
+        <p>Lesson: <a href="../01-text-foundations/tokenization-in-practice.html">M1.2 Tokenization in Practice</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] You are a Java/Spring engineer and the model runs in your JVM service via ONNX Runtime. How do you make tokenization identical to the Python training code?</summary>
+      <div>
+        <p>Load the exact same <code>tokenizer.json</code> artefact that was saved with the model, rather than reimplementing WordPiece in Java. DJL ships a binding to the Rust <code>tokenizers</code> library, so the JVM runs the same code path as Python. The traps are settings that live outside the vocabulary: special tokens, <code>max_length</code>, truncation side, padding, and whether <code>token_type_ids</code> is expected. I add a parity test to CI: a fixture file of 200 tricky strings (emoji, accents, very long text, empty string) with the token ids produced in Python, asserted byte for byte in a JUnit test.</p>
+<pre data-lang="java"><code>import ai.djl.huggingface.tokenizers.Encoding;
+import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import java.nio.file.Paths;
+
+HuggingFaceTokenizer tok = HuggingFaceTokenizer.builder()
+        .optTokenizerPath(Paths.get("model/tokenizer.json"))   // same file as Python
+        .optMaxLength(256)
+        .optTruncation(true)
+        .optPadding(false)
+        .build();
+
+Encoding enc = tok.encode(ticketText);
+long[] inputIds = enc.getIds();             // must equal Python's input_ids
+long[] attention = enc.getAttentionMask();
+</code></pre>
+        <p>If parity is hard to guarantee, the alternative is to keep tokenization and inference together in a small Python or Triton service and call it over HTTP, trading a network hop for one source of truth.</p>
+        <p>Lesson: <a href="../10-production/nlp-from-java-and-spring.html">M10.5 NLP from Java &amp; Spring Boot</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Documents are 3,000 tokens and your encoder has a 512-token limit. What are your options and how do you pick?</summary>
+      <div>
+        <p>First check where the signal is: for many tickets and emails the first 256 tokens plus the last 128 carry most of it, so head-plus-tail truncation is a strong cheap baseline. If the signal can be anywhere, use a sliding window with overlap (the fast tokenizer's <code>return_overflowing_tokens=True</code> and <code>stride</code>), score each chunk, and aggregate with max for "does any part mention X" labels or mean for overall tone. A long-context encoder such as ModernBERT handles 8,192 tokens natively, using alternating local and global attention to keep cost down, which avoids chunking logic but costs more compute per document than a 512-token pass. For extraction, chunk with overlap and merge spans by character offset; for search, chunk and index each piece. I would compare the three on the same gold set and check latency, because attention cost grows quadratically with length on the global layers.</p>
+        <p>Lesson: <a href="../01-text-foundations/tokenization-in-practice.html">M1.2 Tokenization in Practice</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Classical features and models</h2>
+
+    <details>
+      <summary>[Basic] Explain TF-IDF and the choices you make when building it for a classifier.</summary>
+      <div>
+        <p>TF-IDF represents a document as a sparse vector where each term's weight is its frequency in the document times the log inverse of how many documents contain it, so words common everywhere ("the", "hello") are down-weighted and distinctive words dominate. The choices that matter in <code>TfidfVectorizer</code> are n-gram range (1 to 2 captures "not working"), <code>sublinear_tf=True</code> so ten repeats do not count ten times, <code>min_df</code> to drop typos and very rare terms, and <code>max_features</code> to bound memory. Character n-grams (<code>analyzer="char_wb"</code>, 3 to 5) are robust to misspellings and morphology and often win on short noisy text. Vectors are L2-normalised by default, which makes cosine similarity a dot product. A typical vocabulary is 50k to 500k features and the whole pipeline trains in seconds to minutes on a laptop.</p>
+        <p>Lesson: <a href="../01-text-foundations/classical-features-tfidf-bm25.html">M1.3 Classical Features: BoW, TF-IDF, BM25</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] How does BM25 differ from TF-IDF cosine, and why is it still in every serious search stack?</summary>
+      <div>
+        <p>BM25 adds two corrections. Term frequency saturates through <code>k1</code> (typically 1.2 to 2.0): the fifth occurrence of a word adds much less than the first. Length normalisation through <code>b</code> (typically 0.75) stops long documents winning just because they contain more words; <code>b=0</code> turns it off. It stays in production because it is exact: product codes, error messages, names and rare jargon match literally, which dense embeddings often blur, and it needs no training, so it is robust out of domain. On the BEIR benchmark BM25 was a surprisingly hard baseline for many dense retrievers. In practice you get it from Elasticsearch or OpenSearch, the <code>bm25s</code> Python library for in-process indexes, or a Postgres extension (plain <code>ts_rank</code> is not BM25). Modern systems combine it with dense retrieval rather than replacing it.</p>
+        <p>Lesson: <a href="../01-text-foundations/classical-features-tfidf-bm25.html">M1.3 Classical Features: BoW, TF-IDF, BM25</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Naive Bayes vs logistic regression vs linear SVM for text: when does each win?</summary>
+      <div>
+        <p>Multinomial Naive Bayes is generative and assumes words are independent given the class; it trains in one pass and is often better with very little data (tens of examples per class), but its probabilities are badly overconfident because correlated words are double-counted. Logistic regression is discriminative, learns weights jointly, handles correlated features, and its probabilities are reasonably calibrated with regularisation tuned, so it is my default baseline. A linear SVM (<code>LinearSVC</code>) often edges logistic regression on accuracy with TF-IDF features but gives margins, not probabilities, so you need <code>CalibratedClassifierCV</code> if you want thresholds. <code>ComplementNB</code> is a useful variant for imbalanced classes, and NB-SVM style features (NB log-count ratios fed to a linear model) were a strong baseline for sentiment. fastText is the same linear idea with learned n-gram embeddings, trains in seconds on millions of examples and serves in microseconds.</p>
+        <p>Lesson: <a href="../01-text-foundations/classical-models.html">M1.4 Classical Models: LogReg, NB, SVM, fastText</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Code reading: this baseline reports 0.94 macro F1 offline and 0.81 in production. Find the bugs.</summary>
+      <div>
+<pre><code>import pandas as pd
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import f1_score
+
+df = pd.read_csv("tickets.csv")
+vec = TfidfVectorizer(ngram_range=(1, 2), min_df=2)
+X = vec.fit_transform(df["text"])                  # bug 1
+X_tr, X_te, y_tr, y_te = train_test_split(X, df["label"], test_size=0.2)   # bug 2
+clf = LogisticRegression(max_iter=1000).fit(X_tr, y_tr)
+print(f1_score(y_te, clf.predict(X_te), average="macro"))
+</code></pre>
+        <p>Bug 1: the vectorizer is fitted on all rows, so IDF weights and the vocabulary (including <code>min_df</code>) are learned from test documents; the fix is a <code>Pipeline</code> so fitting happens on the training fold only. Bug 2: a random split on support tickets leaks duplicates, templated auto-replies and the same customer's follow-ups across train and test, which is the main cause of an inflated score. Split by time (train on older months, test on the newest) or group by customer or thread with <code>GroupShuffleSplit</code>, and deduplicate first. Bug 3, less visible: there is no stratification, so rare classes may be missing from test and macro F1 becomes unstable. Finally, the production gap itself suggests drift, so I would also compare the label distribution of recent traffic with the training data.</p>
+        <p>Lesson: <a href="../04-classification/tfidf-linear-baseline.html">M4.2 The TF-IDF + Linear Baseline</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Embeddings</h2>
+
+    <details>
+      <summary>[Basic] What is the difference between static and contextual embeddings, and does anyone still use static ones?</summary>
+      <div>
+        <p>A static embedding (word2vec, GloVe, fastText) assigns one vector per word type, so "bank" has the same vector in "river bank" and "bank transfer". A contextual embedding (BERT and every transformer since) computes a vector per token occurrence from the whole sentence through attention, so the two "bank"s get different vectors. Contextual models are far better for meaning but cost a transformer forward pass per text. Static embeddings are not dead: fastText vectors are still used for language ID and tiny classifiers, and distilled static models such as Model2Vec take a sentence-transformer and produce per-token vectors that are averaged at inference, giving CPU throughput in the thousands of sentences per second with a quality drop that is acceptable for dedup or rough clustering. I would use them as a first-stage filter or on edge devices, not as the main retriever.</p>
+        <p>Lesson: <a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4 Embedding Models &amp; Choosing a Family</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Why can't you take raw BERT and average its token vectors to get good sentence embeddings? How are embedding models actually trained?</summary>
+      <div>
+        <p>A model pretrained with MLM was never asked to place similar sentences close together, and its raw vectors are anisotropic: they occupy a narrow cone, so almost every pair has high cosine similarity and the ranking is poor. Sentence embedding models (Sentence-BERT and its successors such as BGE, E5, GTE, Qwen3-Embedding) are fine-tuned with a contrastive objective: given a query and its positive passage, push their vectors together and push away the other passages in the batch. In <code>sentence-transformers</code> this is <code>MultipleNegativesRankingLoss</code>, and larger batches give more in-batch negatives, which is why training uses big batches or cached gradients. Mined hard negatives (passages that look relevant but are not) give most of the remaining quality. Modern models train in stages: weakly supervised pairs at scale (titles and bodies, question and answer) then curated labelled pairs, sometimes with LLM-generated data.</p>
+        <p>Lesson: <a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4 Embedding Models &amp; Choosing a Family</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Code reading: a colleague's embeddings change when they batch inputs together. Why?</summary>
+      <div>
+<pre><code>import torch
+from transformers import AutoModel, AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("BAAI/bge-small-en-v1.5")
+model = AutoModel.from_pretrained("BAAI/bge-small-en-v1.5").eval()
+
+def embed(texts):
+    batch = tok(texts, padding=True, truncation=True, return_tensors="pt")
+    with torch.no_grad():
+        hidden = model(**batch).last_hidden_state      # (B, T, H)
+    return hidden.mean(dim=1)                          # averages padding too
+
+def embed_fixed(texts):
+    batch = tok(texts, padding=True, truncation=True, return_tensors="pt")
+    with torch.no_grad():
+        hidden = model(**batch).last_hidden_state
+    mask = batch["attention_mask"].unsqueeze(-1).float()
+    pooled = (hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp(min=1e-9)
+    return torch.nn.functional.normalize(pooled, dim=-1)
+</code></pre>
+        <p><code>hidden.mean(dim=1)</code> averages over padding positions, so a short sentence batched with a long one gets a different vector than when embedded alone. The fix is masked mean pooling, shown in <code>embed_fixed</code>. There is a second issue: this particular model was trained with CLS pooling, so the model card's pooling (CLS, then normalise) should be used, and BGE also recommends a query instruction prefix for retrieval queries. This is why I prefer loading through <code>SentenceTransformer</code>, which reads the pooling and normalisation config saved with the model, over hand-rolled pooling.</p>
+        <p>Lesson: <a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4 Embedding Models &amp; Choosing a Family</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Cosine, dot product or L2? And what changes when you want to store 200 million vectors?</summary>
+      <div>
+        <p>If vectors are L2-normalised, cosine similarity, dot product and L2 distance give the same ranking, so I normalise at write time and use inner product, which is the fastest operation in FAISS, pgvector or a vector database. If a model was trained with unnormalised dot product, the norm carries information and you should follow the model card. At 200 million vectors of 768 float32 dimensions you need about 600 GB just for raw vectors, so I would use Matryoshka-trained models and truncate to 256 or 512 dimensions, quantise to int8 (4x smaller, small recall loss) or binary (32x smaller, followed by rescoring with full vectors), and an ANN index such as HNSW or IVF-PQ. Asymmetric models need the right prefixes ("query: " and "passage: " for E5) on each side. Finally, vectors from two models, or two versions of one model, live in different spaces, so a model upgrade means re-embedding the corpus, which must be planned as a backfill job.</p>
+        <p>Lesson: <a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1 Semantic Similarity &amp; Dedup</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Transformer encoder internals and pretraining one</h2>
+
+    <details>
+      <summary>[Basic] Write scaled dot-product attention and explain each line, including the scaling and the mask.</summary>
+      <div>
+<pre><code>import math
+import torch
+
+def attention(q, k, v, pad_mask):
+    # q, k, v: (batch, heads, seq, d_k); pad_mask: (batch, seq), 1 = real token
+    scores = q @ k.transpose(-2, -1) / math.sqrt(q.size(-1))      # (B, H, T, T)
+    scores = scores.masked_fill(pad_mask[:, None, None, :] == 0, float("-inf"))
+    weights = torch.softmax(scores, dim=-1)                       # rows sum to 1
+    return weights @ v                                            # (B, H, T, d_k)
+</code></pre>
+        <p>Each token's query is compared with every key to get a T by T score matrix; softmax turns each row into weights over positions; the output is the weighted sum of value vectors. Dividing by the square root of <code>d_k</code> keeps the variance of the dot products near 1, otherwise with 64-dimensional heads the scores grow large, softmax saturates to near one-hot and gradients vanish. The padding mask sets scores for pad positions to minus infinity so they get zero weight; an encoder has no causal mask, which is what makes it bidirectional. Multi-head attention runs this in parallel over, for example, 12 heads of 64 dimensions and concatenates, letting heads specialise. In production you call <code>torch.nn.functional.scaled_dot_product_attention</code>, which dispatches to FlashAttention-style kernels; the memory cost is quadratic in sequence length for the naive version.</p>
+        <p>Lesson: <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">M2.2 The Encoder in PyTorch</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Attention is permutation-invariant. How do transformers get word order, and why did the field move to RoPE?</summary>
+      <div>
+        <p>Without positional information, "dog bites man" and "man bites dog" produce the same set of vectors. The original Transformer added fixed sinusoidal vectors to token embeddings; BERT and RoBERTa learn an absolute position embedding per index, which hard-limits them to 512 positions. Relative schemes encode the distance between tokens instead: T5 adds a learned bias per distance bucket to the attention scores, and DeBERTa disentangles content and relative-position attention. RoPE (rotary position embedding) rotates query and key vectors by an angle proportional to position, so their dot product depends only on the relative offset; it adds no parameters, works with fast attention kernels, and context can be extended by adjusting the rotation base. That is why LLMs and modern encoders such as ModernBERT use it. ALiBi, a linear distance penalty on scores, is another relative option that extrapolates well to longer inputs.</p>
+        <p>Lesson: <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">M2.2 The Encoder in PyTorch</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Post-norm vs pre-norm: what is the difference and why do modern models use pre-norm?</summary>
+      <div>
+        <p>Post-norm (original Transformer, BERT) computes <code>x = LayerNorm(x + Sublayer(x))</code>; pre-norm computes <code>x = x + Sublayer(LayerNorm(x))</code> and adds one final LayerNorm at the end. In pre-norm the residual stream is a clean identity path from the output back to the embeddings, so gradients reach early layers without passing through a normalisation at every block. That makes deep models train stably with less dependence on careful learning-rate warmup, and tolerates higher learning rates. Post-norm can reach slightly better final quality when it does train well, but it is fragile at depth and prone to divergence early in training. Most models since GPT-2 use pre-norm, often with RMSNorm instead of LayerNorm because it is cheaper and works as well. If I were building an encoder from scratch I would use pre-norm, RMSNorm or LayerNorm without bias, and GeGLU or SwiGLU feed-forward layers, which is close to the ModernBERT recipe.</p>
+        <p>Lesson: <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">M2.2 The Encoder in PyTorch</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Explain masked language modelling in detail. Why the 80/10/10 rule, and what came after BERT's recipe?</summary>
+      <div>
+        <p>MLM picks a fraction of token positions, corrupts them, and trains the encoder to predict the original token at those positions only (labels elsewhere are -100 so the loss ignores them). BERT selected 15% of tokens and replaced 80% of those with <code>[MASK]</code>, 10% with a random token and kept 10% unchanged, so the model cannot learn that only <code>[MASK]</code> positions matter, since <code>[MASK]</code> never appears at fine-tuning time. RoBERTa showed that dynamic masking (new mask each epoch, which <code>DataCollatorForLanguageModeling</code> does), dropping next-sentence prediction, more data and bigger batches mattered more than the objective details. Whole-word masking masks all subwords of a word together so the task is not trivially solved from neighbours. Later work found higher masking rates help larger models; ModernBERT used 30%. ELECTRA replaced MLM with replaced-token detection, a discriminator that learns from every position, which is more sample-efficient and is what DeBERTa-v3 uses.</p>
+        <p>Lesson: <a href="../02-encoder-from-scratch/mlm-pretraining-loop.html">M2.3 The MLM Pretraining Loop</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Your company has 40 GB of legal text and asks you to pretrain "our own BERT". Walk through how you would do it, and when you would talk them out of it.</summary>
+      <div>
+        <p>I would first argue for continued pretraining (domain-adaptive MLM on an existing checkpoint such as ModernBERT or DeBERTa-v3) because it reuses general language knowledge and needs a fraction of the compute; from scratch only wins when the vocabulary is very different (chemistry, code, a low-resource language) or licensing requires full control. If we do go from scratch: clean and deduplicate the corpus (MinHash near-dup removal matters a lot), hold out a validation shard, train a 32k to 64k BPE or WordPiece tokenizer on it, and pack sequences to the full length to avoid wasting compute on padding. The model would be a base-size pre-norm encoder (about 110M to 150M parameters), trained with MLM at 15 to 30% masking, AdamW, peak learning rate around 5e-4 to 1e-3 with warmup then decay, bf16 and gradient clipping at 1.0. I would watch MLM loss, but judge progress by fine-tuning checkpoints on two or three real downstream tasks, since lower MLM loss does not always mean better task accuracy. The main risks are loss spikes from a too-high learning rate, a tokenizer that leaks formatting artefacts, and spending GPU weeks to match a public model that a few thousand labelled examples would have adapted.</p>
+        <p>Lesson: <a href="../02-encoder-from-scratch/mlm-pretraining-loop.html">M2.3 The MLM Pretraining Loop</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Model families: which is for what</h2>
+
+    <details>
+      <summary>[Basic] Encoder-only, encoder-decoder, decoder-only: which family do you reach for for each kind of task?</summary>
+      <div>
+        <p>Encoder-only models (BERT, DeBERTa, ModernBERT) read the whole input bidirectionally and output one vector per token, which fits classification, NER, embeddings and reranking: one forward pass, tens of milliseconds, 100M to 400M parameters. Encoder-decoder models (T5, BART, NLLB) encode the input once and generate output with cross-attention to it, which suits input-bounded text-to-text tasks such as translation, summarisation and rewriting when you can fine-tune. Decoder-only models (GPT-style LLMs and SLMs) generate left to right with a causal mask and are the default for open-ended generation, instruction following, reasoning and zero-shot tasks with no training data. Embedding models and cross-encoder rerankers are usually encoders fine-tuned for one job, although recent ones are built on small decoder backbones. My rule: closed output and labelled data, encoder; constrained rewrite with training data, encoder-decoder or small LLM; open output or no data, LLM.</p>
+        <p>Lesson: <a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4 Embedding Models &amp; Choosing a Family</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] BERT vs RoBERTa vs DeBERTa-v3 vs ModernBERT: what changed, and which would you fine-tune today?</summary>
+      <div>
+        <p>BERT (2018) introduced MLM plus next-sentence prediction with WordPiece and a 512-token limit. RoBERTa kept the architecture but trained longer on about ten times more data with dynamic masking, no NSP and byte-level BPE, and was clearly better. DeBERTa-v3 added disentangled attention (separate content and relative-position attention) and ELECTRA-style replaced-token detection; it has been the accuracy leader for short-text classification and NLU for years, but it is slower and lacks fast attention kernels. ModernBERT (December 2024) brought LLM-era engineering to encoders: RoPE, pre-norm, GeGLU, alternating local and global attention, unpadding, 8,192-token context and 2 trillion training tokens including code. For a new English project I would benchmark ModernBERT-base and DeBERTa-v3-base on my data, expect them to be close, and pick ModernBERT if documents are long or latency matters. For multilingual work I would compare XLM-R, mDeBERTa-v3 and newer multilingual ModernBERT-style encoders.</p>
+        <p>Lesson: <a href="../03-model-families/encoder-only-models.html">M3.1 Encoder-Only: BERT to ModernBERT</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] When would you still choose T5, BART or NLLB over a decoder-only LLM?</summary>
+      <div>
+        <p>When the task is narrow, input-bounded and has training data, a fine-tuned encoder-decoder of 250M to 1B parameters is cheaper and more predictable than an LLM: the encoder reads the input once, the decoder is small, and output length is short. Examples are headline or one-line summary generation from a fixed template, query rewriting, normalising addresses, and grammar correction. BART was pretrained as a denoising autoencoder and is strong at summarisation (<code>facebook/bart-large-cnn</code>); Flan-T5 is instruction-tuned and does reasonable zero-shot rewriting at small sizes. For translation, NLLB-200 and MarianMT (opus-mt) cover hundreds of language pairs on a single GPU, but check licences: the NLLB weights are released under a non-commercial licence, so commercial use needs another model such as MarianMT or MADLAD-400. I would choose an LLM instead when the task needs world knowledge, long context, instruction changes without retraining, or there is no labelled data.</p>
+        <p>Lesson: <a href="../03-model-families/encoder-decoder-models.html">M3.2 Encoder-Decoder: T5, BART, NLLB</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] How do you choose an embedding model, and where do rerankers fit?</summary>
+      <div>
+        <p>I shortlist three to five models from the MTEB leaderboard filtered by my languages, maximum input length, licence and size, but I treat the leaderboard as a shortlist only, because some models are trained on data close to its test sets and averages hide task differences. Then I build a small evaluation from my own data, 200 to 500 queries with judged relevant documents, and measure recall@k and nDCG@10 for each candidate. Practical constraints decide close calls: dimension (384 vs 1,024 vs 4,096 multiplies storage), Matryoshka support for truncation, whether it needs query prefixes, and throughput on my hardware. Typical candidates are <code>bge-m3</code> or <code>multilingual-e5-large</code> for multilingual, small models such as <code>bge-small</code> or EmbeddingGemma for CPU, and Qwen3-Embedding when quality matters more than cost. A reranker is a cross-encoder (for example <code>bge-reranker-v2-m3</code>) that scores each query-document pair jointly; it runs on the top 50 to 100 retrieved candidates and usually gives the largest single quality gain after hybrid retrieval.</p>
+        <p>Lesson: <a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4 Embedding Models &amp; Choosing a Family</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] LLM vs SLM: what counts as "small", when does a fine-tuned SLM beat a frontier LLM, and what do you give up?</summary>
+      <div>
+        <p>I use SLM for decoder models of roughly 0.5B to 10B parameters that run on one GPU, or on CPU when quantised, for example the Qwen3, Gemma 3, Phi-4-mini, Llama 3.2 and SmolLM families. A fine-tuned SLM often matches or beats a large hosted LLM on a narrow, well-specified task such as extracting 12 fields from invoices or classifying intents, because the task needs pattern consistency rather than world knowledge, and LoRA on a few thousand examples teaches the exact format. The benefits are cost (self-hosted per-token cost can be an order of magnitude lower at volume), latency, data residency and version stability. What you give up is breadth: SLMs degrade faster on inputs unlike the training data, follow complex multi-step instructions less reliably, and know less. So I design SLM deployments with a confidence or validation check and a fallback to a larger model for the hard tail, and I re-measure whenever the input distribution shifts.</p>
+        <p>Lesson: <a href="../03-model-families/decoder-only-llms-and-slms.html">M3.3 Decoder-Only: LLMs &amp; SLMs</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Fine-tuning basics</h2>
+
+    <details>
+      <summary>[Basic] Full fine-tuning vs LoRA vs QLoRA: what actually gets trained, and how do you choose?</summary>
+      <div>
+        <p>Full fine-tuning updates every weight, so you need memory for weights, gradients and AdamW's two moment buffers, roughly 16 bytes per parameter in mixed precision before activations. For a 150M-parameter encoder that is trivial, so encoders are usually fully fine-tuned. LoRA freezes the base model and learns a low-rank update <code>W + BA</code> for selected matrices (attention projections, often the MLP too), typically 0.1 to 1% of parameters, which cuts optimiser memory and produces small adapter files of tens of megabytes. QLoRA additionally stores the frozen base in 4-bit NF4 and trains adapters in bf16, which lets an 8B model fine-tune on a single 24 GB GPU. I choose full fine-tuning for encoders and small models, LoRA for LLMs and when I need many task variants on one base, and QLoRA when GPU memory is the binding constraint and a small quality and speed cost is acceptable.</p>
+<pre><code>from peft import LoraConfig, get_peft_model
+from transformers import AutoModelForCausalLM
+
+base = AutoModelForCausalLM.from_pretrained("Qwen/Qwen3-4B", torch_dtype="auto")
+cfg = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05,
+                 target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+                 task_type="CAUSAL_LM")
+model = get_peft_model(base, cfg)
+model.print_trainable_parameters()   # well under 1% of parameters are trainable
+</code></pre>
+        <p>Lesson: <a href="../08-fine-tuning/lora-for-llms-on-text-tasks.html">M8.2 LoRA &amp; QLoRA for Text Tasks</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] What learning rates do you start with, and how do you recognise a wrong one from the curves?</summary>
+      <div>
+        <p>For full fine-tuning of a base-size encoder I start at 2e-5 to 3e-5 (range 1e-5 to 5e-5), batch 16 to 32, 2 to 5 epochs, linear decay with about 6 to 10% warmup and weight decay 0.01. LoRA adapters need a higher rate, around 1e-4 to 2e-4, because the update is low-rank and starts at zero. Too high shows up as training loss spiking or going to NaN in the first few hundred steps, or a classifier collapsing to predict the majority class with a flat loss. Too low shows a slowly falling training loss and validation metric still rising when training ends. Large models and small datasets want lower rates; a tiny dataset of a few hundred examples with full fine-tuning is where I see instability most, and fixing the seed and running three seeds tells me whether a difference is real. I sweep three values on a log scale rather than guessing, since a sweep of three short runs is cheap for encoders.</p>
+        <p>Lesson: <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1 Full Fine-Tune with Trainer</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] After fine-tuning on your support tickets, the model got worse at general English and at an older task it used to do. What happened, and how do you prevent it?</summary>
+      <div>
+        <p>That is catastrophic forgetting: gradient updates for the new task overwrite weights that encoded earlier capabilities, especially with high learning rates, many epochs and narrow data. If the old capability matters, the mitigations are, roughly in order of effort: a lower learning rate and fewer epochs with early stopping; LoRA or freezing the lower layers so most weights cannot move; layer-wise learning-rate decay so early layers change less; and rehearsal, mixing 5 to 20% general or old-task data into the training set. For multiple tasks on one base, separate LoRA adapters per task avoid interference completely. I measure it explicitly by keeping a regression set for the old task or for general behaviour and running it in CI next to the new task's metrics, because forgetting does not appear in the new task's validation score. For a single-purpose classifier I usually do not care about general English, so I accept it.</p>
+        <p>Lesson: <a href="../08-fine-tuning/debugging-and-domain-adaptation.html">M8.4 Debugging Training &amp; Domain Adaptation</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] You have LoRA adapters for five customers on one base LLM. As the backend engineer, do you merge them or serve them as adapters?</summary>
+      <div>
+        <p>For one task and one adapter I would merge with <code>merge_and_unload()</code> and serve a plain model: no adapter overhead at inference and one artefact to version. For five customers on the same base I would keep adapters separate and use multi-LoRA serving, which vLLM supports with <code>--enable-lora</code> and a per-request adapter name, so one GPU holds the base weights once and swaps small adapters per request, batching different adapters together. That turns five deployments into one, with each adapter a few tens of megabytes in object storage. The operational costs are a cap on how many adapters stay resident (configured with <code>--max-loras</code>), some throughput loss relative to a merged model, and versioning, since each adapter is only valid for the exact base checkpoint it was trained on. In the registry I record base model id and revision, adapter version and the eval results together, and the gateway routes by tenant to the adapter name.</p>
+        <p>Lesson: <a href="../08-fine-tuning/lora-for-llms-on-text-tasks.html">M8.2 LoRA &amp; QLoRA for Text Tasks</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/interview-index.html">Interview index</a>: transformer internals questions at more mathematical depth (attention, normalisation, training dynamics).</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-problem-solving.html">Problem → solution</a>: scoping cases that turn a vague ask into a model family choice.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/architecture/topics/ai-architecture.html">AI system architecture</a>: where these models sit in a larger service architecture.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Every fundamentals answer should end in a decision. Explain the mechanism briefly, give one real
+    number, name the library, then say when you would use it and what you would use instead. That last
+    sentence is what separates someone who has read about NLP from someone who has shipped it.
+  </p>
+
+  <h2>Rapid-fire</h2>
+
+  <table class="libs">
+    <tr><th>#</th><th>Question</th><th>Answer</th></tr>
+    <tr><td>1</td><td>Why divide attention scores by √d<sub>k</sub>?</td><td>Keeps dot-product variance near 1 so softmax does not saturate.</td></tr>
+    <tr><td>2</td><td>BERT's maximum input length?</td><td>512 tokens, because of learned absolute position embeddings.</td></tr>
+    <tr><td>3</td><td>ModernBERT's context length?</td><td>8,192 tokens, with RoPE and alternating local/global attention.</td></tr>
+    <tr><td>4</td><td>MLM 80/10/10 means?</td><td>Of selected tokens: 80% [MASK], 10% random token, 10% unchanged.</td></tr>
+    <tr><td>5</td><td>What does b=0 do in BM25?</td><td>Turns off document length normalisation.</td></tr>
+    <tr><td>6</td><td>Typical BM25 k1 and b?</td><td>k1 around 1.2 to 2.0, b = 0.75.</td></tr>
+    <tr><td>7</td><td>Starting LR for encoder fine-tuning?</td><td>2e-5 (range 1e-5 to 5e-5) with about 6 to 10% warmup.</td></tr>
+    <tr><td>8</td><td>Starting LR for LoRA?</td><td>About 1e-4 to 2e-4.</td></tr>
+    <tr><td>9</td><td>What does QLoRA quantise?</td><td>The frozen base weights, to 4-bit NF4; adapters train in bf16.</td></tr>
+    <tr><td>10</td><td>What is tokenizer fertility?</td><td>Average tokens per word; high fertility means longer, costlier, often worse inputs.</td></tr>
+    <tr><td>11</td><td>Can you mix vectors from two embedding models?</td><td>No; different spaces. Re-embed the corpus on any model change.</td></tr>
+    <tr><td>12</td><td>Why is NB's probability output unreliable?</td><td>Independence assumption double-counts correlated words, so it is overconfident.</td></tr>
+    <tr><td>13</td><td>RoBERTa's key changes over BERT?</td><td>Dynamic masking, no NSP, about 10x data, bigger batches, byte-level BPE.</td></tr>
+    <tr><td>14</td><td>Pre-norm in one line?</td><td>x + f(norm(x)): an identity residual path that keeps deep training stable.</td></tr>
+    <tr><td>15</td><td>When is a static embedding enough?</td><td>Fast CPU dedup, rough clustering or a first-stage filter.</td></tr>
+  </table>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

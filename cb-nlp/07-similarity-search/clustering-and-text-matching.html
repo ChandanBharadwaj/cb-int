@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Clustering &amp; Text Matching — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="07-similarity-search/clustering-and-text-matching">
+<main id="content">
+
+  <h1>Clustering &amp; Text Matching</h1>
+
+  <p>
+    Two jobs built on the same vectors and scores. <strong>Clustering</strong> groups many texts with no
+    labels, so you can discover what customers are actually asking about, find themes in feedback, or
+    draft the label set for a classifier. <strong>Text matching</strong> (record linkage, entity
+    resolution) decides whether two short records refer to the same real thing: "ACME Holdings Ltd" and
+    "Acme Holdings Limited", two listings of one product, one company in two CRMs. Both start from
+    unlabelled data and end with groups; both need a human in the evaluation loop.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Clustering unlabelled text</div>
+  <div class="flow" role="list" aria-label="Text clustering pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Embed</span>
+      <span class="st-lib">sentence-transformers</span>
+      <span class="st-note">deduplicated texts → vectors</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Reduce</span>
+      <span class="st-lib">umap-learn · sklearn PCA</span>
+      <span class="st-note">384 dims → 5-15 dims</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Cluster</span>
+      <span class="st-lib">HDBSCAN · MiniBatchKMeans · Agglomerative</span>
+      <span class="st-note">vectors → cluster ids (−1 = noise)</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">silhouette · NMI / ARI · human review</span>
+      <span class="st-note">are the groups coherent and useful?</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Label</span>
+      <span class="st-lib">c-TF-IDF · LLM</span>
+      <span class="st-note">keywords → short cluster name</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Use</span>
+      <span class="st-lib">taxonomy · dashboards · M4 labels</span>
+      <span class="st-note">intents, themes, training data</span>
+    </div>
+  </div>
+
+  <p>Record linkage has its own flow, shown in the second half of the page. Both lean on <a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a> for encoding, thresholds and ANN candidate generation.</p>
+
+  <h2>Embed</h2>
+
+  <p>
+    Deduplicate first (exact and near-duplicates from M7.1), or a template message sent 20,000 times
+    becomes your largest "cluster". Use a symmetric setup: the same prompt on every text, and the
+    model's clustering prompt if it has one. Strip greetings, signatures and order numbers; they add
+    similarity that has nothing to do with intent.
+  </p>
+
+<pre><code>import re
+from sentence_transformers import SentenceTransformer
+
+def strip_noise(t: str) -&gt; str:
+    t = re.sub(r"(?i)^(hi|hello|dear)[^,\n]*[,\n]", "", t)          # greeting
+    t = re.sub(r"(?is)(thanks|regards|cheers)[\s\S]{0,80}$", "", t)   # sign-off
+    t = re.sub(r"\b[A-Z]-?\d{3,}\b", "&lt;ID&gt;", t)                     # order and ticket ids
+    return t.strip()
+
+texts = [strip_noise(t) for t in unique_messages]                    # after M7.1 dedup
+model = SentenceTransformer("google/embeddinggemma-300m")
+emb = model.encode(texts, prompt_name="Clustering", batch_size=128,
+                   normalize_embeddings=True, show_progress_bar=True)
+print(emb.shape)       # (48210, 768)</code></pre>
+
+  <h2>Reduce</h2>
+
+  <p>
+    Density-based algorithms such as HDBSCAN struggle in hundreds of dimensions: pairwise distances
+    concentrate (everything is about equally far from everything), so density estimates become noisy,
+    and run time grows. Reducing to 5 to 15 dimensions first usually gives cleaner, faster clusters.
+    <strong>UMAP</strong> keeps local neighbourhoods and is the standard choice before HDBSCAN (it is
+    what BERTopic does). <strong>PCA</strong> is linear, deterministic and fast, and is enough before
+    k-means. Reduce to 2 dimensions only for plotting, never for clustering, and never read distances
+    between far-apart UMAP islands as meaningful.
+  </p>
+
+<pre><code>import umap
+from sklearn.decomposition import PCA
+
+# Reduce: UMAP for density-based clustering (cosine on the original space)
+reducer = umap.UMAP(n_neighbors=15, n_components=10, min_dist=0.0,
+                    metric="cosine", random_state=42)
+x10 = reducer.fit_transform(emb)                 # (48210, 10)
+
+# Reduce: PCA for k-means; keep enough components for ~90% variance
+pca = PCA(n_components=0.90, svd_solver="full", random_state=42)
+x_pca = pca.fit_transform(emb)
+print(pca.n_components_)                         # e.g. 120
+
+# 2-D only for the scatter plot you show people
+x2 = umap.UMAP(n_neighbors=15, n_components=2, min_dist=0.1, metric="cosine",
+               random_state=42).fit_transform(emb)</code></pre>
+
+  <h2>Cluster</h2>
+
+  <table class="libs">
+    <tr><th>Algorithm</th><th>Needs k?</th><th>Noise label</th><th>Scale</th><th>Good for</th></tr>
+    <tr><td>k-means / <code>MiniBatchKMeans</code></td><td>Yes</td><td>No: every point assigned</td><td>Millions (mini-batch)</td><td>Partitioning everything into a fixed number of buckets; centroids for fast assignment</td></tr>
+    <tr><td>Agglomerative (average linkage, cosine)</td><td>No, if <code>distance_threshold</code> is set</td><td>No</td><td>Tens of thousands (pairwise distances in memory)</td><td>Hierarchies: intents within topics; a distance cut you can explain</td></tr>
+    <tr><td>HDBSCAN</td><td>No (<code>min_cluster_size</code> instead)</td><td>Yes (−1)</td><td>Hundreds of thousands after reduction</td><td>Discovery: uneven cluster sizes, lots of one-off messages</td></tr>
+  </table>
+
+<pre><code>from sklearn.cluster import HDBSCAN, MiniBatchKMeans, AgglomerativeClustering
+
+# Cluster: HDBSCAN on UMAP output; -1 means "did not fit any dense group"
+hdb = HDBSCAN(min_cluster_size=40, min_samples=10, cluster_selection_method="eom")
+labels_hdb = hdb.fit_predict(x10)
+print(f"{labels_hdb.max() + 1} clusters, noise={(labels_hdb == -1).mean():.0%}")
+# 63 clusters, noise=31%      illustrative; 20-40% noise is normal for support text
+
+# Cluster: k-means on PCA output; cheap, every point gets a cluster
+km = MiniBatchKMeans(n_clusters=60, batch_size=4096, n_init=5, random_state=42)
+labels_km = km.fit_predict(x_pca)
+
+# Cluster: agglomerative with a cosine distance cut on a sample (O(n^2) memory)
+sample = emb[:15_000]
+agg = AgglomerativeClustering(n_clusters=None, distance_threshold=0.35,
+                              metric="cosine", linkage="average")
+labels_agg = agg.fit_predict(sample)</code></pre>
+
+  <h3>Choosing k</h3>
+
+  <p>
+    For k-means, sweep k and look at two curves. <strong>Inertia</strong> (sum of squared distances to
+    centroids) always falls as k rises; the "elbow" where it flattens is a hint, often a vague one.
+    <strong>Silhouette</strong> compares each point's mean distance to its own cluster (a) with the
+    nearest other cluster (b): s = (b − a) / max(a, b), from −1 to 1, higher is better. On text,
+    silhouette values are typically low (0.05 to 0.2) because topics overlap. Treat both as a shortlist
+    generator, then pick between shortlisted k by reading clusters.
+  </p>
+
+<pre><code>from sklearn.metrics import silhouette_score
+
+results = []
+for k in (20, 30, 40, 60, 80, 120):
+    km = MiniBatchKMeans(n_clusters=k, batch_size=4096, n_init=3, random_state=0).fit(x_pca)
+    sil = silhouette_score(x_pca, km.labels_, metric="cosine", sample_size=10_000, random_state=0)
+    results.append((k, km.inertia_, sil))
+    print(f"k={k:&gt;3}  inertia={km.inertia_:,.0f}  silhouette={sil:.3f}")
+# k= 20  inertia=31,950  silhouette=0.061     illustrative
+# k= 60  inertia=27,410  silhouette=0.074
+# k=120  inertia=25,880  silhouette=0.069</code></pre>
+
+  <h2>Evaluate</h2>
+
+  <p>
+    Three kinds of evidence, in increasing order of value. <strong>Internal</strong> metrics
+    (silhouette, Davies-Bouldin) need no labels but only measure geometry. <strong>External</strong>
+    metrics need a labelled sample: <strong>purity</strong> (share of each cluster belonging to its
+    majority label), <strong>NMI</strong> (normalised mutual information between clusters and labels)
+    and <strong>ARI</strong> (adjusted Rand index: pair agreement corrected for chance, 0 = random).
+    <strong>Human inspection</strong> decides: show a reviewer 10 random members per cluster and ask
+    "is this one thing, and would we act on it?".
+  </p>
+
+<pre><code>import numpy as np
+import pandas as pd
+from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
+from sklearn.metrics.cluster import contingency_matrix
+
+def purity(y_true, y_pred) -&gt; float:
+    m = contingency_matrix(y_true, y_pred)
+    return m.max(axis=0).sum() / m.sum()
+
+# A few hundred items that agents already tagged with a queue
+gold = pd.read_parquet("tagged_sample.parquet")            # columns: idx, queue
+pred = labels_hdb[gold.idx]
+keep = pred != -1                                          # score clustered items; report noise separately
+print(f"purity={purity(gold.queue[keep], pred[keep]):.2f}  "
+      f"NMI={normalized_mutual_info_score(gold.queue[keep], pred[keep]):.2f}  "
+      f"ARI={adjusted_rand_score(gold.queue[keep], pred[keep]):.2f}")
+
+# Human inspection sheet: 10 random members per cluster
+rng = np.random.default_rng(0)
+sheet = [(c, texts[i]) for c in sorted(set(labels_hdb) - {-1})
+         for i in rng.choice(np.where(labels_hdb == c)[0], size=10, replace=False)]
+pd.DataFrame(sheet, columns=["cluster", "text"]).to_csv("review.csv", index=False)</code></pre>
+
+  <h2>Label</h2>
+
+  <p>
+    <strong>c-TF-IDF</strong> (class-based TF-IDF, from BERTopic) treats all text in a cluster as one
+    document and scores words by how frequent they are in that cluster relative to all clusters. It
+    gives keywords cheaply and reproducibly. An LLM then turns keywords plus a few representative
+    examples into a short, human-readable name and a one-line definition, which is exactly what a
+    label taxonomy needs. BERTopic packages embed → UMAP → HDBSCAN → c-TF-IDF → optional LLM naming in
+    one class; see <a href="../05-extraction/relations-linking-and-topics.html">M5.4</a>.
+  </p>
+
+  <div class="formula">
+    <div class="math">W<sub>t,c</sub> = tf<sub>t,c</sub> · log(1 + A / f<sub>t</sub>)</div>
+    <div class="plain"><b>In plain words:</b> a term's weight in cluster c is its (normalised) frequency in that cluster times a log factor that is large when the term is rare across all clusters. A is the average number of words per cluster and f<sub>t</sub> is the term's total frequency.</div>
+  </div>
+
+<pre><code>import numpy as np
+from sklearn.feature_extraction.text import CountVectorizer
+
+def ctfidf_keywords(texts: list[str], labels: np.ndarray, top_n: int = 8) -&gt; dict[int, list[str]]:
+    """Label: c-TF-IDF keywords per cluster (noise excluded)."""
+    clusters = sorted(set(labels) - {-1})
+    joined = [" ".join(t for t, l in zip(texts, labels) if l == c) for c in clusters]
+    cv = CountVectorizer(ngram_range=(1, 2), stop_words="english")
+    counts = cv.fit_transform(joined).toarray().astype(float)      # (n_clusters, vocab)
+    tf = counts / counts.sum(axis=1, keepdims=True)
+    avg_words = counts.sum() / len(clusters)
+    idf = np.log(1 + avg_words / counts.sum(axis=0))
+    w = tf * idf
+    vocab = cv.get_feature_names_out()
+    return {c: [vocab[j] for j in w[i].argsort()[::-1][:top_n]] for i, c in enumerate(clusters)}
+
+keywords = ctfidf_keywords(texts, labels_hdb)
+print(keywords[7])
+# ['refund', 'charged twice', 'double charge', 'duplicate payment', ...]   illustrative</code></pre>
+
+<pre><code>from openai import OpenAI
+from pydantic import BaseModel
+
+llm = OpenAI(base_url="http://llm-gateway:8000/v1", api_key="unused")
+
+class ClusterName(BaseModel):
+    name: str            # 2-5 words, e.g. "Duplicate charge refund"
+    definition: str      # one sentence an annotator could apply
+    actionable: bool     # is this a real intent or a mixed bag?
+
+def name_cluster(cid: int) -&gt; ClusterName:
+    """Label: LLM turns keywords + examples closest to the centroid into a taxonomy entry."""
+    idx = np.where(labels_hdb == cid)[0]
+    centre = emb[idx].mean(axis=0)
+    closest = idx[np.argsort(-(emb[idx] @ centre))[:8]]
+    prompt = (f"Keywords: {', '.join(keywords[cid])}\nExamples:\n- "
+              + "\n- ".join(texts[i][:200] for i in closest)
+              + "\nName this group of customer messages.")
+    resp = llm.chat.completions.create(
+        model="small-instruct", temperature=0,
+        messages=[{"role": "user", "content": prompt}],
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "cluster", "schema": ClusterName.model_json_schema()}})
+    return ClusterName.model_validate_json(resp.choices[0].message.content)</code></pre>
+
+  <h2>Use: intents, themes and a label taxonomy</h2>
+
+  <ul>
+    <li><strong>Discovering intents from support logs.</strong> Cluster the first customer message of each conversation from the last 3 to 6 months. Review clusters by size, merge ones that would get the same handling, split mixed ones by re-clustering their members, and look at the noise pool for rare but important intents (legal threats, safety issues).</li>
+    <li><strong>Grouping feedback themes.</strong> Cluster review or survey sentences (not whole reviews, which mix themes), name clusters, and track theme volume and sentiment over time (<a href="../11-pipelines/batch-sentiment-analytics.html">M11.6</a>).</li>
+    <li><strong>Building the label set for M4.</strong> Named clusters become a draft taxonomy with definitions; the closest-to-centroid examples become seed training data and annotation guideline examples. Then label properly, because clusters are not classes: <a href="../04-classification/framing-and-labelling.html">M4.1</a>.</li>
+  </ul>
+
+  <h2>Incremental and streaming clustering</h2>
+
+  <p>
+    Re-running HDBSCAN on every new message is wasteful and renumbers every cluster. The usual design
+    is batch discovery (weekly or monthly) plus online assignment: new items go to the nearest named
+    centroid if they are close enough, otherwise to an "unassigned" pool that the next batch run
+    clusters. To keep ids stable across runs, match new centroids to old ones with the Hungarian
+    algorithm. <code>MiniBatchKMeans.partial_fit</code> updates centroids from a stream, and the
+    standalone <code>hdbscan</code> package can assign new points with <code>approximate_predict</code>
+    when fitted with <code>prediction_data=True</code>.
+  </p>
+
+<pre><code>import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+def centroids(emb: np.ndarray, labels: np.ndarray) -&gt; tuple[np.ndarray, np.ndarray]:
+    ids = np.array(sorted(set(labels) - {-1}))
+    c = np.stack([emb[labels == i].mean(axis=0) for i in ids])
+    return ids, c / np.linalg.norm(c, axis=1, keepdims=True)
+
+def assign_online(vec: np.ndarray, ids: np.ndarray, cents: np.ndarray, tau: float = 0.6) -&gt; int:
+    """Online: nearest named cluster, or -1 (unassigned pool) when nothing is close enough."""
+    sims = cents @ vec
+    return int(ids[sims.argmax()]) if sims.max() &gt;= tau else -1
+
+def stable_ids(old_ids, old_c, new_ids, new_c, min_sim: float = 0.8) -&gt; dict[int, int]:
+    """Batch re-run: map new cluster ids to old ones so dashboards keep their history."""
+    rows, cols = linear_sum_assignment(-(new_c @ old_c.T))      # maximise total similarity
+    mapping = {int(new_ids[r]): int(old_ids[c]) for r, c in zip(rows, cols)
+               if new_c[r] @ old_c[c] &gt;= min_sim}
+    next_id = int(old_ids.max()) + 1
+    for n in new_ids:
+        if int(n) not in mapping:
+            mapping[int(n)] = next_id                            # genuinely new theme
+            next_id += 1
+    return mapping</code></pre>
+
+  <h2>Text matching and record linkage</h2>
+
+  <p>
+    Record linkage (also entity resolution) finds records that refer to the same real-world entity,
+    within one table (deduplication) or across tables (linking). Text fields are short and noisy:
+    names, titles, addresses. The pipeline mirrors M7.1's dedup, with features designed for short strings.
+  </p>
+
+  <div class="flow-title">Record linkage</div>
+  <div class="flow" role="list" aria-label="Record linkage pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Normalise</span>
+      <span class="st-lib">regex · unidecode · libpostal</span>
+      <span class="st-note">case, accents, "Ltd" vs "Limited"</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Block</span>
+      <span class="st-lib">SQL keys · pg_trgm · ANN</span>
+      <span class="st-note">n² pairs → candidate pairs</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Compare</span>
+      <span class="st-lib">rapidfuzz · embeddings</span>
+      <span class="st-note">pair → feature vector</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Classify pairs</span>
+      <span class="st-lib">scikit-learn · CrossEncoder · Splink</span>
+      <span class="st-note">features → match probability</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Cluster</span>
+      <span class="st-lib">scipy connected_components</span>
+      <span class="st-note">pairs → entities (watch chaining)</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">pairwise precision / recall</span>
+      <span class="st-note">on a labelled sample of pairs</span>
+    </div>
+  </div>
+
+  <h3>Fuzzy string measures</h3>
+
+  <table class="libs">
+    <tr><th>Measure</th><th>What it counts</th><th>Good for</th></tr>
+    <tr><td>Levenshtein (edit distance)</td><td>Minimum insertions, deletions, substitutions</td><td>Typos in codes and short names</td></tr>
+    <tr><td>Jaro-Winkler</td><td>Matching characters and transpositions, bonus for a shared prefix</td><td>Person names; short strings</td></tr>
+    <tr><td>Token sort / token set ratio</td><td>Similarity after sorting tokens / comparing token sets</td><td>Word order and extra words: "Holdings ACME Ltd"</td></tr>
+    <tr><td>Trigram similarity (pg_trgm)</td><td>Shared 3-character sequences over the union</td><td>Indexable fuzzy lookup in Postgres</td></tr>
+    <tr><td>Embedding cosine</td><td>Meaning, abbreviations seen in training</td><td>"Intl Business Machines" vs "IBM"; product titles</td></tr>
+  </table>
+
+<pre><code>import re
+from rapidfuzz import fuzz, process, utils
+from rapidfuzz.distance import JaroWinkler, Levenshtein
+from unidecode import unidecode
+
+SUFFIXES = r"\b(limited|ltd|inc|incorporated|llc|plc|gmbh|corp|corporation|co|company)\b\.?"
+
+def normalise_company(name: str) -&gt; str:
+    s = unidecode(name).lower().replace("&amp;", " and ")
+    s = re.sub(SUFFIXES, " ", s)
+    s = re.sub(r"[^a-z0-9 ]", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+a, b = "ACME Holdings Ltd.", "Acme Holdings Limited (UK)"
+na, nb = normalise_company(a), normalise_company(b)
+print(na, "|", nb)                                          # acme holdings | acme holdings uk
+print(Levenshtein.distance(na, nb))                         # 3
+print(round(JaroWinkler.normalized_similarity(na, nb), 3))  # 0.962
+print(fuzz.token_set_ratio(na, nb))                         # 100.0  (one token set contains the other)
+
+# Compare one query against many choices, vectorised and multi-threaded
+choices = ["acme holdings", "acme logistics", "acne holdings", "zenith holdings"]
+print(process.extract("acme holding", choices, scorer=fuzz.WRatio, limit=3,
+                      processor=utils.default_process))
+# [('acme holdings', 96.0, 0), ('acne holdings', 88.0, 2), ('acme logistics', 72.0, 1)]  illustrative</code></pre>
+
+  <h3>Block</h3>
+
+  <p>
+    Blocking keeps only pairs that share something cheap to compute: the same postcode, the same first
+    three letters of the normalised name, the same email domain, a shared trigram, or ANN neighbours in
+    embedding space. Use several blocking rules and take the union, because each one misses some true
+    matches. Measure <strong>pair completeness</strong> (share of known true matches that survive
+    blocking) on labelled data; matches lost here cannot be recovered later. In Postgres,
+    <code>pg_trgm</code> is the familiar tool: a GIN trigram index makes the <code>%</code> similarity
+    join practical, and <code>fuzzystrmatch</code> adds <code>levenshtein()</code> and Double Metaphone.
+  </p>
+
+<pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS fuzzystrmatch;
+
+ALTER TABLE company ADD COLUMN name_norm text;   -- filled by the normalise step
+CREATE INDEX company_name_trgm ON company USING gin (name_norm gin_trgm_ops);
+
+-- Block + Compare: candidate pairs in the same country with trigram similarity above the threshold
+SET pg_trgm.similarity_threshold = 0.5;
+SELECT a.id AS id_a, b.id AS id_b,
+       similarity(a.name_norm, b.name_norm)        AS trgm,
+       levenshtein(a.name_norm, b.name_norm)       AS lev,
+       dmetaphone(a.name_norm) = dmetaphone(b.name_norm) AS same_sound,
+       a.postcode = b.postcode                     AS same_postcode
+FROM company a
+JOIN company b
+  ON a.name_norm % b.name_norm                     -- uses the GIN index
+ AND a.id &lt; b.id
+ AND a.country = b.country;
+
+-- Lookup one incoming name: nearest by trigram distance (needs a GiST index for ORDER BY &lt;-&gt;)
+CREATE INDEX company_name_trgm_gist ON company USING gist (name_norm gist_trgm_ops);
+SELECT id, name, similarity(name_norm, 'acme holding') AS sim
+FROM company ORDER BY name_norm &lt;-&gt; 'acme holding' LIMIT 10;</code></pre>
+
+  <h3>Classify pairs</h3>
+
+  <p>
+    One fuzzy score with a threshold works for a demo. Production matchers combine several features
+    (fuzzy scores per field, embedding cosine, exact agreement on postcode or domain) in a small
+    classifier trained on a few hundred to a few thousand labelled pairs, which learns that a matching
+    postcode can outweigh a weak name score. For long, descriptive records such as product titles, a
+    cross-encoder fine-tuned on matched and unmatched pairs is usually the strongest scorer.
+    <strong>Splink</strong> implements the classic Fellegi-Sunter probabilistic model (estimating match
+    weights with expectation maximisation, often with no labels) on DuckDB or Spark;
+    <strong>dedupe</strong> learns a matcher by active learning.
+  </p>
+
+<pre><code>import numpy as np
+from rapidfuzz import fuzz
+from rapidfuzz.distance import JaroWinkler
+from sentence_transformers import SentenceTransformer
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.model_selection import cross_val_predict
+from sklearn.metrics import precision_recall_fscore_support
+
+enc = SentenceTransformer("BAAI/bge-small-en-v1.5")
+
+def pair_features(ra: dict, rb: dict, ea: np.ndarray, eb: np.ndarray) -&gt; list[float]:
+    """Compare: one feature vector per candidate pair."""
+    return [
+        fuzz.token_set_ratio(ra["name_norm"], rb["name_norm"]) / 100,
+        JaroWinkler.normalized_similarity(ra["name_norm"], rb["name_norm"]),
+        fuzz.partial_ratio(ra["address"], rb["address"]) / 100,
+        float(ea @ eb),                                         # embedding cosine of names
+        float(ra["postcode"] == rb["postcode"]),
+        float(ra["domain"] is not None and ra["domain"] == rb["domain"]),
+    ]
+
+# labelled: list of (record_a, record_b, is_match) drawn from the blocking output
+names = [p[0]["name_norm"] for p in labelled] + [p[1]["name_norm"] for p in labelled]
+E = enc.encode(names, normalize_embeddings=True)
+n = len(labelled)
+X = np.array([pair_features(a, b, E[i], E[n + i]) for i, (a, b, _) in enumerate(labelled)])
+y = np.array([m for _, _, m in labelled])
+
+clf = HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05)
+proba = cross_val_predict(clf, X, y, cv=5, method="predict_proba")[:, 1]
+p, r, f, _ = precision_recall_fscore_support(y, proba &gt;= 0.5, average="binary")
+print(f"pairwise precision={p:.3f} recall={r:.3f} F1={f:.3f}")
+clf.fit(X, y)</code></pre>
+
+  <h3>Cluster and evaluate</h3>
+
+  <p>
+    Accepted pairs become entities by <strong>connected components</strong> (transitive closure). The
+    risk is <strong>chaining</strong>: A~B and B~C merge A and C even if they are different companies,
+    and one bad link can fuse two large groups. Mitigations: a stricter threshold for edges used in
+    closure, a cap on component size with large components re-split by a stricter rule, or requiring
+    each member to match a fixed share of its cluster. Evaluate with <strong>pairwise precision and
+    recall</strong>: expand predicted and true entities into all within-entity pairs and compare the
+    sets. Report blocking pair completeness separately so you know which stage loses matches.
+  </p>
+
+<pre><code>from collections import defaultdict
+from itertools import combinations
+import numpy as np
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+
+def entities_from_pairs(n_records: int, pairs: list[tuple[int, int]]) -&gt; np.ndarray:
+    """Cluster: connected components over accepted match edges."""
+    i, j = zip(*pairs) if pairs else ((), ())
+    g = coo_matrix((np.ones(len(i)), (i, j)), shape=(n_records, n_records))
+    _, labels = connected_components(g, directed=False)
+    return labels
+
+def within_pairs(labels) -&gt; set[tuple[int, int]]:
+    groups = defaultdict(list)
+    for rec, ent in enumerate(labels):
+        groups[ent].append(rec)
+    return {pair for members in groups.values() for pair in combinations(members, 2)}
+
+def pairwise_prf(pred_labels, true_labels) -&gt; tuple[float, float, float]:
+    """Evaluate: precision and recall over within-entity record pairs."""
+    pred, true = within_pairs(pred_labels), within_pairs(true_labels)
+    tp = len(pred &amp; true)
+    p = tp / len(pred) if pred else 1.0
+    r = tp / len(true) if true else 1.0
+    return p, r, 2 * p * r / (p + r) if p + r else 0.0
+
+sizes = np.bincount(pred_entities := entities_from_pairs(len(records), accepted))
+print("largest entity:", sizes.max())          # a 500-record "company" means chaining</code></pre>
+
+  <h2>Semantic matching for recommendations</h2>
+
+  <p>
+    Job ↔ CV, query ↔ product and question ↔ expert are matching problems between two different kinds
+    of text. A <strong>two-tower</strong> model encodes each side with its own encoder (or one shared
+    encoder with different prompts) into the same space, so one side can be indexed with ANN and the
+    other encoded at request time. Off-the-shelf models capture topic ("Java developer" near "Spring
+    Boot engineer") but not your notion of a good match (seniority, location, salary), so fine-tune on
+    historical positive pairs (applied and hired, searched and bought) with in-batch negatives, then
+    apply hard business filters in SQL and rerank the top with a cross-encoder or a ranking model that
+    also sees structured features. The wider system, including candidate generation and ranking
+    stages, is in <a href="../../cb-sys-design/system-design/systems/recommendation.html">Recommendation System</a>.
+  </p>
+
+<pre><code>from datasets import Dataset
+from sentence_transformers import (SentenceTransformer, SentenceTransformerTrainer,
+                                   SentenceTransformerTrainingArguments)
+from sentence_transformers.losses import MultipleNegativesRankingLoss
+from sentence_transformers.training_args import BatchSamplers
+
+# Positive pairs from history: (CV summary, job ad the person was hired for)
+train = Dataset.from_dict({"anchor": cv_texts, "positive": job_texts})
+
+model = SentenceTransformer("BAAI/bge-base-en-v1.5")
+loss = MultipleNegativesRankingLoss(model)          # other jobs in the batch act as negatives
+
+args = SentenceTransformerTrainingArguments(
+    output_dir="models/cv-job-matcher",
+    num_train_epochs=1,
+    per_device_train_batch_size=64,                 # bigger batch = more negatives per step
+    learning_rate=2e-5,
+    warmup_ratio=0.1,
+    batch_sampler=BatchSamplers.NO_DUPLICATES,      # avoid the same job twice in a batch
+)
+SentenceTransformerTrainer(model=model, args=args, train_dataset=train, loss=loss).train()
+model.save_pretrained("models/cv-job-matcher/final")
+# Serve: embed all open jobs into pgvector; at request time embed the CV and ANN-search,
+# with WHERE location/seniority filters, then rerank the top 50.</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>umap-learn</td><td>Non-linear reduction before HDBSCAN; 2-D plots</td><td>PCA (sklearn), openTSNE for plots only</td></tr>
+    <tr><td>scikit-learn</td><td><code>HDBSCAN</code>, <code>MiniBatchKMeans</code>, <code>AgglomerativeClustering</code>, silhouette, NMI, ARI, pair classifier</td><td><code>hdbscan</code> package (adds <code>approximate_predict</code>), cuML on GPU</td></tr>
+    <tr><td>bertopic</td><td>Packaged embed → UMAP → HDBSCAN → c-TF-IDF → LLM naming</td><td>The hand-rolled pipeline on this page</td></tr>
+    <tr><td>rapidfuzz</td><td>Levenshtein, Jaro-Winkler, token set ratio; fast <code>process.extract</code>/<code>cdist</code></td><td>jellyfish, Postgres <code>fuzzystrmatch</code></td></tr>
+    <tr><td>Postgres pg_trgm / fuzzystrmatch</td><td>Indexed trigram blocking and lookup; <code>levenshtein()</code>, <code>dmetaphone()</code></td><td>Elasticsearch fuzzy queries</td></tr>
+    <tr><td>Splink</td><td>Probabilistic (Fellegi-Sunter) record linkage at scale on DuckDB or Spark</td><td>dedupe (active learning), recordlinkage, Zingg</td></tr>
+    <tr><td>scipy</td><td>Connected components; Hungarian matching of centroids</td><td>networkx</td></tr>
+    <tr><td>sentence-transformers</td><td>Embeddings for clustering and blocking; two-tower fine-tuning with MNR loss</td><td>Hosted embedding APIs; a custom PyTorch two-tower</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Clustering is an analysis job, not a service.</strong> Run discovery offline on a schedule, review results with domain experts, and publish named clusters with centroids. Online code only assigns.</li>
+    <li><strong>Sizes.</strong> UMAP + HDBSCAN on a few hundred thousand texts runs in minutes on a CPU machine; beyond a few million, cluster a sample and assign the rest to centroids, or use GPU implementations (cuML).</li>
+    <li><strong>Reproducibility.</strong> UMAP and k-means are stochastic. Fix <code>random_state</code>, store the reducer and centroids with the model version, and expect small differences across library versions.</li>
+    <li><strong>Matching at scale.</strong> Blocking dominates cost and recall. Track pairs per block (a block of 50,000 "ltd" records is n² again) and pair completeness on a labelled sample after every rule change.</li>
+    <li><strong>Matches need an audit trail.</strong> Store the score, features and model version for every merge, support unmerge, and route the uncertain band to human review rather than auto-merging.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Trusting silhouette over people.</strong> A higher silhouette can come from clusters that split by writing style or language rather than intent. Always read samples before choosing.</p>
+    <p><strong>Clustering boilerplate.</strong> Greetings, signatures, templates and ids dominate similarity. Clean and dedup before embedding, or the top clusters are "Hi team" and "Sent from my iPhone".</p>
+    <p><strong>Treating clusters as final classes.</strong> Clusters are a draft taxonomy. Without definitions and proper labelling (M4.1), a classifier trained on cluster ids learns the embedding model's biases.</p>
+    <p><strong>Transitive closure without limits.</strong> One weak edge can merge two big entities. Cap component sizes and use stricter edges for closure.</p>
+    <p><strong>Evaluating matchers on random pairs.</strong> Almost all random pairs are easy non-matches. Sample evaluation pairs from blocking output, stratified by score.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p1-classical-ml.html">Classical ML</a>: k-means and unsupervised learning fundamentals.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/contrastive-training-mnr.html">Contrastive Training (MNR)</a>: the loss behind two-tower fine-tuning.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/02-embeddings/embedding-properties-and-limits.html">Properties &amp; Limits of Embeddings</a>: why some distinctions never show up in clusters.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/sql/index-types.html">Index types</a>: GIN and GiST, including trigram indexes.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/sql/jsonb-full-text-search.html">JSONB &amp; full-text search</a>: pg_trgm alongside Postgres FTS.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/recommendation.html">Recommendation System</a>: two-tower retrieval and ranking at scale.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Clustering and matching both turn similarity into groups, and both fail quietly. Clean and
+    deduplicate before you cluster, reduce before density-based clustering, and let humans judge the
+    clusters. For matching, block with several cheap rules, score pairs with several features, close
+    transitively with care, and measure blocking recall and pairwise precision and recall separately.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>How would you discover the intents in a year of unlabelled support conversations?</summary>
+      <div>
+        <p>Take the first customer message per conversation, deduplicate and strip boilerplate such as greetings, signatures and ids, then embed with a sentence-embedding model using a symmetric or clustering prompt. Reduce with UMAP to around 10 dimensions and run HDBSCAN, which does not need k and leaves one-off messages as noise. Label clusters with c-TF-IDF keywords and an LLM-generated name and definition, then review samples with support leads to merge, split and discard. The result is a draft taxonomy plus seed examples, which then goes through proper labelling before training a classifier.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why reduce dimensionality before clustering embeddings, and why UMAP rather than PCA?</summary>
+      <div>
+        <p>In hundreds of dimensions, distances concentrate, so density-based methods like HDBSCAN struggle to tell dense regions from sparse ones, and the computation is slower. UMAP preserves local neighbourhood structure, which is exactly what density-based clustering relies on, so UMAP to 5 to 15 dimensions followed by HDBSCAN is the standard recipe. PCA is linear and deterministic and works well enough before k-means, which assumes roughly spherical clusters anyway. I would never cluster on a 2-D projection; that is only for visualisation.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you choose k for k-means and evaluate a clustering?</summary>
+      <div>
+        <p>Sweep k and look at inertia for an elbow and at silhouette score, computed with cosine on a sample. On text both are weak signals because topics overlap, so I use them to shortlist values and then read clusters. If some labelled data exists, purity, NMI and ARI measure agreement with known categories. The final judgement is human: sample members per cluster and ask whether each cluster is one coherent thing that someone would act on. Often HDBSCAN is a better fit because it does not force every point into a cluster.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Design an entity resolution system for company names across two CRMs.</summary>
+      <div>
+        <p>Normalise names (case, accents, legal suffixes, punctuation) and addresses. Block with several rules, such as same country plus shared trigrams via pg_trgm, same email domain, and embedding ANN neighbours, and measure pair completeness on labelled matches. For each candidate pair, compute features like token set ratio, Jaro-Winkler, embedding cosine and postcode agreement, and train a gradient-boosted classifier on labelled pairs, or use Splink for a probabilistic model when labels are scarce. Accept high-probability pairs, send the uncertain band to review, form entities with connected components and a size cap to limit chaining, and evaluate with pairwise precision and recall. Every merge is logged and reversible.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When would you use pg_trgm instead of embeddings for matching?</summary>
+      <div>
+        <p>pg_trgm is ideal for typos, spelling variants and character-level noise in short strings such as names and codes, and it runs inside Postgres with a GIN or GiST index, no model needed. Embeddings help when matches are semantic rather than spelled alike, such as abbreviations or synonyms, or for longer descriptive text like product titles. In practice I use both: trigrams and embeddings as two blocking rules whose union feeds a pairwise classifier that uses both scores as features. pg_trgm is also a good first baseline because it is cheap to try on existing data.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What is a two-tower model and how would you build job-to-CV matching with one?</summary>
+      <div>
+        <p>A two-tower model encodes each side, here CVs and job ads, into the same vector space with separate or shared encoders, so job vectors can be precomputed and searched with ANN while the CV is encoded at request time. I would start with a pretrained sentence-embedding model and fine-tune it with MultipleNegativesRankingLoss on historical positive pairs such as hires or successful applications, using in-batch negatives and mined hard negatives. At serving time, structured constraints like location, work rights and seniority go into SQL filters, and the top candidates are reranked by a model that also sees structured features. Offline recall@k on held-out hires and online A/B tests on applications or interviews decide whether it ships.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

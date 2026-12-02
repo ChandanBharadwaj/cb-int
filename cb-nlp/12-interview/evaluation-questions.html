@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Interview: Evaluation — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="12-interview/evaluation-questions">
+<main id="content">
+
+  <h1>Interview: Evaluation</h1>
+
+  <p>
+    Evaluation questions separate people who have trained models from people who have shipped them.
+    Interviewers probe four things: can you build a test set that predicts production behaviour, can
+    you pick a metric that matches the cost of mistakes, do you know what each standard metric misses,
+    and can you tell a real improvement from noise. Expect at least one numeric problem (compute F1 from
+    a confusion matrix, or kappa) and at least one diagnosis: "the metric went up but users are unhappy,
+    why?" For those, answer methodically: suspect the test set, then the metric, then the threshold, then
+    the serving path. This page covers M9 and the calibration parts of M4.6.
+  </p>
+
+  <h2>How to structure an answer</h2>
+
+  <p>
+    Start every evaluation answer from the decision the number will support, not from the metric's
+    name. The last two stages are what most candidates forget.
+  </p>
+
+  <div class="flow" role="list" aria-label="Answer structure for evaluation questions">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Decision</span>
+      <span class="st-lib">ship · threshold · compare</span>
+      <span class="st-note">what the number will be used for</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Unit and gold set</span>
+      <span class="st-lib">time split · dedup · two annotators</span>
+      <span class="st-note">what is scored, from which data</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Metric</span>
+      <span class="st-lib">scikit-learn · seqeval · sacrebleu · judge</span>
+      <span class="st-note">matched to the cost of errors</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Slices and errors</span>
+      <span class="st-lib">per class · per language · per length</span>
+      <span class="st-note">read 50 failures</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Significance</span>
+      <span class="st-lib">paired bootstrap · McNemar</span>
+      <span class="st-note">is the difference real?</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Online check</span>
+      <span class="st-lib">shadow · A/B · guardrails</span>
+      <span class="st-note">offline gains that do not transfer</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Monitor</span>
+      <span class="st-lib">drift · feedback · re-labelled samples</span>
+      <span class="st-note">the eval keeps running after launch</span>
+    </div>
+  </div>
+
+  <div class="keypoint callout">
+    <div class="co-head">The diagnosis checklist</div>
+    <p>
+      When a metric and user experience disagree, go through this order out loud: (1) does the test set
+      still look like production traffic, (2) does the metric weight errors the way users do, (3) did a
+      threshold or coverage change, (4) is serving doing something different from the offline run
+      (preprocessing, truncation, timeouts, fallbacks), (5) is the metric being gamed (length, verbosity).
+      Interviewers reward the structure as much as the right cause.
+    </p>
+  </div>
+
+  <div class="interview">
+    <h2>Eval design: splits, leakage and gold sets</h2>
+
+    <details>
+      <summary>[Basic] You are starting a new ticket classifier. How do you build the evaluation before building the model?</summary>
+      <div>
+        <p>I would sample a few hundred to a couple of thousand recent tickets from production traffic, stratified so rare but important classes have enough examples (at least 30 to 50 each), while recording the sampling weights so I can still report metrics at true prevalence. I write annotation guidelines with examples and edge cases, have two people label independently, measure agreement, and adjudicate disagreements; disagreements also refine the guidelines. Splits are by time (train on older data, test on the newest weeks) and grouped by customer or thread, after deduplication, so the test resembles what the model will see next month. I fix the metric and the slices before modelling: macro F1 plus recall on the escalation classes, broken down by language, channel and length. The gold set is versioned like code and never used for training or prompt tuning; a separate dev set absorbs all the iteration.</p>
+        <p>Lesson: <a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1 Eval Design &amp; Gold Sets</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] List the ways test data leaks into training in NLP projects, including ones specific to LLMs.</summary>
+      <div>
+        <p>Classic leaks: exact and near-duplicate texts across splits (templates, auto-replies, copy-pasted complaints), the same customer or thread on both sides of a random split, and future information in a random split of time-ordered data. Pipeline leaks: fitting a vectorizer, scaler, vocabulary or threshold on all data before splitting, and tuning hyperparameters or prompts on the test set until it becomes a dev set. Label leaks: features that encode the answer, such as the queue name in the email signature or an agent's closing note that was added after routing. LLM-specific leaks: public benchmarks that were in the pretraining data (contamination), few-shot examples in the prompt that are also in the test set, and LLM-generated synthetic data that paraphrases test items. I detect near-duplicates with MinHash or embedding similarity across splits and check that the score drops to something plausible when I switch from a random split to a time split.</p>
+        <p>Lesson: <a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1 Eval Design &amp; Gold Sets</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Numeric: two annotators agree on 90% of 100 items for a rare "complaint" label. Is that good? Compute Cohen's kappa.</summary>
+      <div>
+        <p>The table: both say yes on 5, both no on 85, annotator A yes and B no on 5, A no and B yes on 5. Observed agreement p<sub>o</sub> = (5 + 85) / 100 = 0.90. Each annotator says yes 10% of the time, so chance agreement p<sub>e</sub> = 0.1 × 0.1 + 0.9 × 0.9 = 0.82. Kappa = (p<sub>o</sub> − p<sub>e</sub>) / (1 − p<sub>e</sub>) = (0.90 − 0.82) / 0.18 ≈ 0.44, which is only moderate agreement. The 90% looks good because both annotators mostly say "no"; on the items either of them called a complaint, they agree on only 5 of 15. The practical conclusion is that the label definition is ambiguous, and no model will reliably beat the annotators, so I would fix the guidelines with the disagreeing examples before labelling more. In code this is <code>sklearn.metrics.cohen_kappa_score</code>; for more than two annotators or missing labels I would use Krippendorff's alpha.</p>
+        <p>Lesson: <a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1 Eval Design &amp; Gold Sets</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Numeric: how big does the test set need to be to trust a 90% accuracy, and to compare two models one point apart?</summary>
+      <div>
+        <p>For one model, accuracy is a binomial proportion, so the standard error is √(p(1−p)/n). At p = 0.9 and n = 500 that is about 0.0134, giving a 95% interval of roughly ±2.6 points; at n = 2,000 it is about ±1.3 points. Per-class numbers are much noisier: recall of 0.8 measured on a class with 50 examples has an interval of about ±11 points, which is why small classes need targeted sampling. Comparing two models is easier than the single-model interval suggests, because the test is paired: both models see the same items, and only items where they disagree carry information, so a paired bootstrap or McNemar's test can detect a one-point difference with fewer items than two independent intervals would imply. As a rule of thumb I want at least 1,000 to 2,000 items overall and 50 or more per class that drives a decision, and I report intervals next to every number.</p>
+        <p>Lesson: <a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1 Eval Design &amp; Gold Sets</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Diagnosis: the new routing model is +3 macro F1 offline, but support agents say routing got worse since launch. What happened?</summary>
+      <div>
+        <p>I would check five things in order. Test set freshness: if the gold set is six months old and new products or queues have appeared since, offline gains on old traffic say little; I would label 300 tickets from last week and re-score both models. Metric weighting: macro F1 can rise from gains on small classes while the high-volume "billing" class drops a point, and agents experience volume, so I compare per-class and volume-weighted results. Threshold and coverage: if the new model's probabilities are scaled differently, the same auto-route threshold now auto-routes more tickets, including more wrong ones, so "routing got worse" may be a coverage change; I would compare precision at the operating threshold, not F1 at argmax. Serving skew: the production path may truncate differently, skip signature stripping, or fall back to a default queue on timeouts, which I can check by replaying logged inputs through the offline pipeline. Finally, perception: agents notice errors on urgent tickets most, so I would measure cost-weighted errors on the classes they care about.</p>
+        <p>Lesson: <a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1 Eval Design &amp; Gold Sets</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Classification metrics</h2>
+
+    <details>
+      <summary>[Basic] Numeric: TP = 80, FP = 20, FN = 40, TN = 860. Compute accuracy, precision, recall, F1 and MCC, and say which you would report.</summary>
+      <div>
+        <p>Accuracy = (80 + 860) / 1,000 = 0.94. Precision = 80 / (80 + 20) = 0.80. Recall = 80 / (80 + 40) ≈ 0.667. F1 = 2PR / (P + R) = 2 × 0.8 × 0.667 / 1.467 ≈ 0.727, or equivalently 2TP / (2TP + FP + FN) = 160 / 220. MCC = (TP·TN − FP·FN) / √((TP+FP)(TP+FN)(TN+FP)(TN+FN)) = (68,800 − 800) / √(100 × 120 × 880 × 900) ≈ 0.70. Accuracy looks great only because 88% of items are negative; a model that always says "no" scores 0.88. I would report precision and recall separately with the F1, because the business usually cares asymmetrically about the two, and MCC as a single number that stays honest under imbalance.</p>
+        <p>Lesson: <a href="../09-evaluation/classification-metrics.html">M9.2 Classification Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Numeric: three classes with supports 100, 20 and 5. Per class (TP, FP, FN) are A (90, 16, 10), B (8, 4, 12), C (1, 6, 4). Compute macro and micro F1 and explain the gap.</summary>
+      <div>
+        <p>Per-class F1 = 2TP / (2TP + FP + FN): A = 180 / 206 ≈ 0.874, B = 16 / 32 = 0.50, C = 2 / 12 ≈ 0.167. Macro F1 is the unweighted mean, (0.874 + 0.50 + 0.167) / 3 ≈ 0.51. Micro F1 pools the counts: TP = 99, FP = 26, FN = 26, so micro F1 = 198 / 250 = 0.792, which in single-label multiclass equals accuracy (99 / 125). Support-weighted F1 is about 0.79. The gap says the model is good on the big class and poor on the small ones; micro F1 describes the experience of an average item, macro F1 the average class. I report both, and choose the headline by the decision: if rare classes are the reason the system exists (fraud, legal threats), macro or per-class recall leads.</p>
+<pre><code>from sklearn.metrics import f1_score, classification_report
+# y_true, y_pred as label arrays
+print(f1_score(y_true, y_pred, average="macro"))   # 0.51
+print(f1_score(y_true, y_pred, average="micro"))   # 0.79
+print(classification_report(y_true, y_pred, digits=3))
+</code></pre>
+        <p>Lesson: <a href="../09-evaluation/classification-metrics.html">M9.2 Classification Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] ROC-AUC is 0.97 but the model is useless in practice. How can that be? When do you use PR-AUC or MCC instead?</summary>
+      <div>
+        <p>ROC-AUC measures ranking quality across all thresholds using the false positive rate, FP / (FP + TN). With 0.1% positives, TN is enormous, so a model can have a tiny false positive rate and still produce 50 false alarms for every true positive at any useful recall; ROC-AUC barely notices. PR-AUC (average precision) uses precision, which directly reflects how many alerts are real, and its baseline equals the positive rate, so it is much more informative for rare classes. MCC summarises the full confusion matrix at one threshold and is low unless both classes are predicted well. So for rare-event detection I report PR-AUC to compare models and precision and recall at the chosen operating threshold to decide whether to ship; ROC-AUC is fine for balanced problems or when ranking across thresholds is what matters. None of these replaces a cost-weighted view at the threshold you will actually use.</p>
+        <p>Lesson: <a href="../09-evaluation/classification-metrics.html">M9.2 Classification Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] What does it mean for a classifier to be calibrated, how do you measure it, and why does a backend engineer care?</summary>
+      <div>
+        <p>A model is calibrated if, among items it scores 0.8, about 80% are actually positive. Fine-tuned transformers are usually overconfident, and class weighting or resampling shifts probabilities further. I measure it with a reliability diagram, expected calibration error (ECE, the weighted average gap between confidence and accuracy per bin) and the Brier score, on a held-out set. The standard fix is temperature scaling: learn one scalar that divides the logits, fitted on a validation set, which does not change the ranking or accuracy; isotonic regression or Platt scaling are alternatives for binary scores (<code>CalibratedClassifierCV</code> in scikit-learn). Backend systems care because they act on the number: auto-route above 0.9, escalate between 0.5 and 0.9, combine scores from several models, or compute expected cost. If the probabilities are miscalibrated, every one of those business rules is silently wrong, and recalibration is needed after every retrain.</p>
+        <p>Lesson: <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6 Imbalance, Thresholds &amp; Calibration</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Numeric: missing a fraud report costs £200, a false alarm costs £4 of analyst time. Where do you set the threshold?</summary>
+      <div>
+        <p>With calibrated probabilities, flag an item when the expected cost of not flagging exceeds the expected cost of flagging: p × 200 &gt; (1 − p) × 4, so p &gt; 4 / (4 + 200) ≈ 0.02. That is far below the default 0.5, which is the right intuition when misses are fifty times more expensive than false alarms. Two practical constraints then apply. Capacity: if a 0.02 threshold flags 3,000 items a day and the team can review 800, the real decision is to rank by probability and review the top 800, and to report recall at that capacity. Calibration: the formula only holds if probabilities are calibrated, so I either calibrate first or choose the threshold empirically by sweeping it on a validation set and minimising total cost (FP × 4 + FN × 200). I would revisit it whenever prevalence changes, because a shift in the base rate miscalibrates the model's probabilities, and the threshold computed from them stops being cost-optimal.</p>
+        <p>Lesson: <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6 Imbalance, Thresholds &amp; Calibration</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Extraction and ranking metrics</h2>
+
+    <details>
+      <summary>[Basic] Why is token-level accuracy misleading for NER, and what are strict and partial matching?</summary>
+      <div>
+        <p>Most tokens are <code>O</code> (outside any entity), so a model that tags nothing gets 90% or more token accuracy. Entity-level evaluation treats each entity as a unit: a prediction counts as correct only if both the span boundaries and the type match the gold entity exactly, which is the strict mode used by CoNLL and by <code>seqeval</code>. If gold is "Bank of England" (ORG) and the model predicts "England" (LOC), strict scoring counts one false positive and one false negative, which is harsh but honest. Partial schemes (the SemEval 2013 modes implemented in <code>nervaluate</code>) also report exact-boundary-any-type, correct-type-with-overlap and partial-overlap scores, which tell you whether the model's problem is boundaries or types. I report strict entity-level F1 per type as the headline and use the partial modes for diagnosis; for downstream uses like redaction, a partial overlap may still be acceptable, so the decision decides which mode matters.</p>
+        <p>Lesson: <a href="../09-evaluation/extraction-metrics.html">M9.3 Sequence-Labelling &amp; Extraction Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] How do you evaluate a document field-extraction system that returns JSON with 20 fields?</summary>
+      <div>
+        <p>I score per field, after normalisation: dates to ISO format, amounts to decimals, whitespace and case trimmed for strings, so formatting differences are not counted as errors. Each field outcome falls into one of five buckets: correct value, wrong value, correctly null, missed (gold has a value, prediction is null) and hallucinated (gold is null, prediction has a value); hallucinated values are usually the most harmful, so I report them separately. For free-text fields like addresses I add a fuzzy score (normalised edit distance) alongside exact match. Per-field precision and recall then roll up to a macro average over fields. The business metric is usually document-level: the share of documents where all required fields are correct, which is the straight-through-processing rate if those documents skip human review. I break all of this down by document template or supplier, because errors usually cluster in a few layouts.</p>
+        <p>Lesson: <a href="../09-evaluation/extraction-metrics.html">M9.3 Sequence-Labelling &amp; Extraction Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Numeric: four queries have their first relevant result at ranks 1, 3, not found, and 2. Compute MRR and recall@3, and explain when you would use nDCG@10 instead.</summary>
+      <div>
+        <p>MRR averages the reciprocal rank of the first relevant result: (1/1 + 1/3 + 0 + 1/2) / 4 = 1.833 / 4 ≈ 0.46. With one relevant document per query, recall@3 is the share of queries with a relevant result in the top 3: 3 of 4 = 0.75; recall@1 is 0.25. MRR fits tasks with one right answer that the user wants first (navigational search, FAQ matching), and recall@k fits retrieval stages feeding a reranker or an LLM, where the question is whether the right passage made it into the candidate set at all. nDCG@10 handles graded relevance and several relevant documents: each result's gain is discounted by log2(rank + 1) and normalised by the best possible ordering; for grades [3, 2, 0, 1] in the top four, DCG ≈ 4.69 against an ideal of about 4.76, so nDCG ≈ 0.99. I use <code>ranx</code> or <code>pytrec_eval</code> to compute these consistently with standard IR tooling.</p>
+        <p>Lesson: <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2 Hybrid Search &amp; Reranking</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Diagnosis: the new search ranker improves nDCG@10 by 4 points offline, but the A/B test shows lower add-to-cart. Why?</summary>
+      <div>
+        <p>First I would question the offline judgements: if relevance labels came from historical clicks, they carry position bias (users click what was shown on top) and reward rankers that imitate the old one, while new good results that were never shown look irrelevant. Second, relevance is not the business outcome: the new ranker may surface relevant but out-of-stock, expensive or low-margin items, or reduce diversity so the first page shows ten near-identical products. Third, latency: a heavier reranker that adds 150 ms at p95 measurably lowers engagement in e-commerce, regardless of quality. Fourth, query mix: offline queries may over-represent head queries while the online loss comes from tail queries, so I would slice the A/B result by query frequency and type. Finally, I would check the A/B itself for sample ratio mismatch and novelty effects before trusting either number. The fix is usually a combined objective and offline judgements from human raters or interleaving experiments, which are more sensitive than A/B tests for ranking.</p>
+        <p>Lesson: <a href="../09-evaluation/significance-online-and-tooling.html">M9.6 Significance, Online Tests &amp; Tooling</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Generation metrics</h2>
+
+    <details>
+      <summary>[Basic] What do BLEU, ROUGE and chrF actually measure, and what do they all miss?</summary>
+      <div>
+        <p>All three compare the output with one or more reference texts by surface overlap. BLEU is precision-oriented: the geometric mean of modified n-gram precisions for n = 1 to 4, times a brevity penalty, computed at corpus level; it was designed for translation and should be computed with <code>sacrebleu</code> so tokenisation is standardised and scores are comparable. ROUGE is recall-oriented and was designed for summarisation: ROUGE-1 and ROUGE-2 count unigram and bigram overlap, ROUGE-L uses the longest common subsequence. chrF computes an F-score over character n-grams, which is more robust for morphologically rich languages and correlates with human judgement better than BLEU for translation. What they all miss is meaning: a correct paraphrase scores low, a fluent sentence that copies reference words but reverses a fact ("approved" vs "not approved") scores high, and none of them checks faithfulness to the source. I use them for regression tracking on a fixed set, never as the only shipping criterion.</p>
+        <p>Lesson: <a href="../09-evaluation/generation-metrics.html">M9.4 Generation Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Numeric: a translation system outputs 10-token sentences where references are 20 tokens, and every output n-gram appears in the reference. What is BLEU, and what is the brevity penalty protecting against?</summary>
+      <div>
+        <p>Because BLEU uses precision, a system could output only the words it is sure of and get perfect n-gram precision. The brevity penalty counters that: with candidate length c and reference length r, BP = 1 if c &gt; r, otherwise exp(1 − r/c). Here all precisions are 1.0, so BLEU = BP = exp(1 − 20/10) = e<sup>−1</sup> ≈ 0.37, or 36.8 on the usual 0 to 100 scale. At 18 tokens the penalty would be exp(1 − 20/18) ≈ 0.89, so the penalty bites hard only when outputs are much shorter. There is no penalty for being too long; extra words are punished only through lower precision. In practice BP is computed on total corpus lengths, so a few very short outputs can be masked by long ones, which is one reason to also inspect the length ratio that <code>sacrebleu</code> reports.</p>
+        <p>Lesson: <a href="../09-evaluation/generation-metrics.html">M9.4 Generation Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] When do you trust BERTScore or COMET over n-gram metrics, and what do they still miss?</summary>
+      <div>
+        <p>BERTScore aligns each token in the output with its most similar token in the reference using contextual embeddings and reports precision, recall and F1 of those similarities, so paraphrases get credit that BLEU denies. COMET (for example <code>Unbabel/wmt22-comet-da</code>) is a model trained to predict human quality judgements of translations from source, hypothesis and reference, and is now the standard primary metric in MT research; reference-free quality-estimation variants score outputs with no reference at all, which helps for monitoring. They still miss things: BERTScore gives high scores to fluent outputs with a single critical factual error, because one wrong token barely moves an average; COMET is trained on news-like translation data and may be less reliable in specialised domains; both are slow compared with BLEU and their absolute values are hard to interpret, so I compare systems rather than reading thresholds. For summarisation faithfulness neither is enough, and I add NLI or judge-based checks against the source.</p>
+        <p>Lesson: <a href="../09-evaluation/generation-metrics.html">M9.4 Generation Metrics</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Diagnosis: after switching summarisation models, ROUGE-L went up 5 points, but the operations team says summaries got worse. Explain.</summary>
+      <div>
+        <p>The most common cause is length: ROUGE is recall-oriented, so longer summaries that include more of the reference's words score higher, while readers wanted three crisp lines; I would compare average output length and ROUGE at matched lengths. The second cause is extractiveness: a model that copies long stretches of the source overlaps well with references that also copy, but reads poorly and can stitch sentences into misleading combinations. Third, faithfulness: ROUGE does not penalise a hallucinated amount or a wrong name, which is exactly what operations staff notice; an NLI-based or LLM-judge faithfulness check on the same outputs would expose it. Fourth, the references themselves may be old or written for a different audience. I would run a small blind pairwise human evaluation of 100 items between old and new models with the ops team's rubric (correct, complete, concise, actionable), which is the ground truth ROUGE is supposed to approximate, and add a faithfulness metric to the release gate.</p>
+        <p>Lesson: <a href="../09-evaluation/generation-metrics.html">M9.4 Generation Metrics</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>LLM-as-judge, faithfulness and human evaluation</h2>
+
+    <details>
+      <summary>[Intermediate] Design an LLM-as-judge for support-reply quality. What goes into the prompt and the output?</summary>
+      <div>
+        <p>I would turn the quality definition into a rubric with separate, concrete criteria rather than one "rate 1 to 10" question: does the reply answer the customer's actual question, is every factual claim supported by the provided policy text, does it follow tone rules, does it give a next step. Each criterion gets a small scale (pass/fail or 1 to 3) with anchored descriptions and one example per level, because wide numeric scales are applied inconsistently. The judge receives the customer message, the policy context and the reply, writes a short justification before each score, and returns structured JSON with temperature 0. For comparing two systems, pairwise judging ("which reply is better on criterion X") is more sensitive than absolute scores. I keep the judge prompt and model version pinned and versioned like code, since changing either changes every historical comparison.</p>
+<pre data-lang="text"><code>You are grading a customer-support reply. Use only the POLICY text as ground truth.
+Criteria (answer each):
+1. answers_question: PASS if the reply addresses the customer's main request, else FAIL.
+2. grounded: PASS if every factual claim (amounts, dates, rules) appears in POLICY, else FAIL.
+3. next_step: PASS if the customer knows exactly what happens next, else FAIL.
+For each criterion write one sentence of evidence, then the verdict.
+Return JSON: {"answers_question": {...}, "grounded": {...}, "next_step": {...}}
+</code></pre>
+        <p>Lesson: <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5 LLM Judges, Faithfulness &amp; Human Eval</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] What biases do LLM judges have, and how do you mitigate each?</summary>
+      <div>
+        <p>Position bias: in pairwise comparisons judges favour the first (or sometimes second) answer, so I run every comparison in both orders and count a win only if it is consistent, treating disagreements as ties. Verbosity bias: longer, more detailed answers get higher scores even when they are worse for the user, so the rubric must reward concision explicitly and I track length alongside scores. Self-preference: a judge tends to prefer outputs from its own model family, so I use a judge from a different family than the systems being compared, or several judges. Leniency and scale compression: absolute scores cluster at the top, which pass/fail criteria and pairwise comparisons avoid. Sensitivity to formatting and to persuasive or authoritative phrasing in the answer is also documented. The overarching mitigation is validation: none of these fixes is trustworthy until the judge's verdicts have been compared with human labels on your own data.</p>
+        <p>Lesson: <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5 LLM Judges, Faithfulness &amp; Human Eval</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] How do you validate an LLM judge, and how do you run the human evaluation it is validated against?</summary>
+      <div>
+        <p>I collect 150 to 300 items covering good, bad and borderline outputs, have two trained raters label them with the same rubric blind to which system produced them, adjudicate disagreements, and measure human-human agreement first, since that is the ceiling for the judge. Then I run the judge and compute agreement with the adjudicated labels per criterion: Cohen's kappa for pass/fail, Spearman correlation for scales, and a confusion matrix to see whether the judge is too lenient or too strict. I accept the judge for a criterion when its agreement with humans is close to human-human agreement, and drop or rewrite criteria where it is not (faithfulness on subtle numeric claims is a common failure). Human eval itself needs guidelines with examples, randomised order, raters who understand the domain, and a calibration session before rating. After launch I re-validate on a fresh sample every time the judge model, prompt or the evaluated system changes substantially.</p>
+<pre><code>from sklearn.metrics import cohen_kappa_score, confusion_matrix
+
+human = [1, 0, 1, 1, 0, 1, 0, 1]      # adjudicated PASS=1 / FAIL=0 per item
+judge = [1, 0, 1, 1, 1, 1, 0, 1]
+print(round(cohen_kappa_score(human, judge), 2))   # 0.71 on this toy sample
+print(confusion_matrix(human, judge))              # off-diagonal: judge too lenient
+</code></pre>
+        <p>Lesson: <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5 LLM Judges, Faithfulness &amp; Human Eval</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] How do you measure hallucination in a RAG assistant or a summariser, as a number you can track?</summary>
+      <div>
+        <p>I define hallucination as a claim not supported by the provided sources (faithfulness), which is measurable, as opposed to factual errors against the world, which is not without a knowledge base. The pipeline: split each output into atomic claims (an LLM or sentence splitting), then for each claim check entailment against the cited passage or the whole source, using an NLI model (fast, cheap, weaker on numbers and long contexts) or an LLM judge asked "is this claim fully supported by this text, yes or no". The metrics are the share of supported claims per answer and the share of answers with at least one unsupported claim, which is what users experience. For RAG I separate retrieval failures from generation failures: if the needed fact was not retrieved, it is a retrieval problem; if it was retrieved and the answer contradicts it, it is generation. Frameworks such as Ragas and DeepEval implement variants of this, but I validate whichever checker I use against human labels, as for any judge. I also track the refusal rate, because a system can lower hallucination simply by refusing more.</p>
+        <p>Lesson: <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5 LLM Judges, Faithfulness &amp; Human Eval</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] Diagnosis: a new prompt wins 68% of pairwise judge comparisons, yet customer satisfaction on replies is flat. Why?</summary>
+      <div>
+        <p>My first suspect is verbosity: I would check whether the new replies are longer, because judges reward length and customers often do not; re-judging with length-matched pairs or a rubric that penalises padding usually shrinks the win rate. Second, position bias: if comparisons were run in one order only, part of the win may be an artefact. Third, the judge and the generator may share a model family, inflating the score through self-preference. Fourth, misaligned criteria: the judge may score politeness and completeness while customers care about whether the problem was solved in one contact, which is measured by reopen rate, not prose quality. Fifth, CSAT is noisy and lagging, so the test may be underpowered for the size of improvement that is real. I would validate the judge on 200 items against human raters who use the customer-centred rubric, and add an outcome metric (reopen within 7 days) to the online test.</p>
+        <p>Lesson: <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5 LLM Judges, Faithfulness &amp; Human Eval</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="interview">
+    <h2>Statistical significance and online evaluation</h2>
+
+    <details>
+      <summary>[Intermediate] Model B beats model A by 1.2 macro F1 on 1,500 test items. Is it real? Show how you would check.</summary>
+      <div>
+        <p>I use a paired bootstrap: resample the test items with replacement many times, compute the metric difference B minus A on each resample using the same items for both models, and read the 95% interval of the differences. If the interval excludes zero, the improvement is unlikely to be test-set noise; if it straddles zero, I report "no detectable difference" and decide on cost or latency instead. Pairing matters, because most items are scored the same way by both models and only the disagreements drive the variance. The bootstrap works for any metric, including macro F1, BLEU and nDCG, which have no simple closed-form test. I would also run three training seeds for each model, since seed variance for fine-tuned encoders can be as large as a one-point gain.</p>
+<pre><code>import numpy as np
+from sklearn.metrics import f1_score
+
+def paired_bootstrap(y, pred_a, pred_b, n_boot=10_000, seed=0):
+    rng = np.random.default_rng(seed)
+    y, pred_a, pred_b = map(np.asarray, (y, pred_a, pred_b))
+    n = len(y)
+    deltas = np.empty(n_boot)
+    for i in range(n_boot):
+        idx = rng.integers(0, n, n)
+        deltas[i] = (f1_score(y[idx], pred_b[idx], average="macro")
+                     - f1_score(y[idx], pred_a[idx], average="macro"))
+    lo, hi = np.percentile(deltas, [2.5, 97.5])
+    return deltas.mean(), (lo, hi)
+
+# mean, (lo, hi) = paired_bootstrap(y_test, preds_a, preds_b)
+# e.g. 0.012, (-0.003, 0.027)  -&gt; interval includes 0: not established
+</code></pre>
+        <p>Lesson: <a href="../09-evaluation/significance-online-and-tooling.html">M9.6 Significance, Online Tests &amp; Tooling</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Numeric: on 1,000 shared test items, model A is right and B wrong on 30, and A wrong and B right on 12. Use McNemar's test.</summary>
+      <div>
+        <p>McNemar's test uses only the discordant pairs, because items both models get right or both get wrong say nothing about which is better. With b = 30 and c = 12, the continuity-corrected statistic is (|b − c| − 1)² / (b + c) = 17² / 42 ≈ 6.88. Under the null hypothesis that both models err equally often it follows a chi-squared distribution with one degree of freedom, whose 5% critical value is 3.84, so p ≈ 0.009 and A is significantly better on accuracy. Note that the overall accuracies might differ by only 1.8 points (18 net items out of 1,000), yet the result is significant, because the paired design removes the noise from the 958 concordant items. When b + c is small (under about 25), I use the exact binomial version instead. In Python this is <code>statsmodels.stats.contingency_tables.mcnemar</code> with <code>exact=True</code> or <code>False</code>.</p>
+        <p>Lesson: <a href="../09-evaluation/significance-online-and-tooling.html">M9.6 Significance, Online Tests &amp; Tooling</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] You are a Java backend engineer used to unit tests. How do you turn model evaluation into CI gates, given outputs are not deterministic?</summary>
+      <div>
+        <p>I split checks into deterministic tests and statistical gates. Deterministic: schema and contract tests (the service always returns a valid label from the enum, valid JSON, within the latency budget on a fixed input), tokenizer parity, and a small set of "must pass" examples such as legal threats that must route to legal. Statistical: the candidate model runs on the versioned gold set and the gate compares it with the current production model, failing if macro F1 drops by more than a tolerance or any critical class's recall falls below its floor. For LLM components I pin temperature to 0 where possible, run judged criteria on a few hundred items, and gate on pass rates with a margin wider than the run-to-run noise I have measured. The heavy eval runs as a separate pipeline job, usually in Python, publishing a JSON report that the Java build or the deployment step reads.</p>
+<pre data-lang="java"><code>@Test
+void candidateModelPassesGoldSetGate() throws IOException {
+    EvalReport cand = EvalReport.read(Path.of("build/eval/candidate.json"));
+    EvalReport prod = EvalReport.read(Path.of("build/eval/production.json"));
+
+    assertThat(cand.macroF1()).isGreaterThanOrEqualTo(prod.macroF1() - 0.01);
+    assertThat(cand.recall("legal_threat")).isGreaterThanOrEqualTo(0.95);
+    assertThat(cand.p95LatencyMs()).isLessThanOrEqualTo(80.0);
+}
+</code></pre>
+        <p>Lesson: <a href="../10-production/versioning-ci-and-registry.html">M10.3 Versioning, CI &amp; Registry</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Intermediate] Design an A/B test for a new LLM-drafted reply feature in the support tool.</summary>
+      <div>
+        <p>The randomisation unit should be the agent or the ticket, chosen to avoid contamination: if agents see drafts on some tickets and not others, they may change their own writing, so randomising by agent (or by team) is cleaner, at the cost of fewer units and more variance. The primary metric must reflect the goal, for example handle time per ticket, with guardrails on quality: reopen rate within 7 days, CSAT, and escalation rate, plus cost per ticket and latency. I do a power calculation from historical variance of handle time to set the duration, usually at least two full weeks to cover weekly cycles and novelty effects, and I fix the analysis plan before starting. During the test I check sample ratio mismatch (the split is what I configured) and log whether drafts were used, edited or discarded, which is the most useful diagnostic. Before the A/B I would run the feature in shadow mode, generating drafts without showing them, to measure latency, cost and judged quality at production volume.</p>
+        <p>Lesson: <a href="../09-evaluation/significance-online-and-tooling.html">M9.6 Significance, Online Tests &amp; Tooling</a></p>
+      </div>
+    </details>
+
+    <details>
+      <summary>[Advanced] List the causes of the offline-online gap in NLP systems and what you do about each.</summary>
+      <div>
+        <p>Distribution shift: the gold set is older, cleaner or differently sampled than live traffic; fix by refreshing it from recent production samples every month or quarter. Training-serving skew: different preprocessing, truncation, tokenizer version or feature computation online; fix by sharing one preprocessing package and replaying logged production inputs through the offline pipeline to compare outputs. Proxy metric mismatch: offline F1 or nDCG is not what users value (speed, diversity, tone); fix by adding outcome metrics and guardrails to online tests and choosing offline metrics that predicted past online results. System effects: latency, timeouts and fallbacks change what users actually see, and thresholds tuned offline shift coverage online. Feedback loops: the model changes behaviour, for example agents stop correcting a confident router, so future labels inherit its errors; fix by keeping a randomly sampled, independently labelled audit stream. I keep a log of offline versus online deltas for each release, which over time tells me how much to trust each offline metric.</p>
+        <p>Lesson: <a href="../09-evaluation/significance-online-and-tooling.html">M9.6 Significance, Online Tests &amp; Tooling</a></p>
+      </div>
+    </details>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/interview-index.html">Interview index</a>: training and evaluation questions from the model side.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-problem-solving.html">Problem → solution</a>: how evaluation plans fit into scoping each case.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/architecture/topics/ai-architecture.html">AI system architecture</a>: where offline eval, online tests and monitoring sit in the architecture.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    A metric is only as good as the test set and the decision behind it. Build the gold set from recent
+    production traffic with two annotators, choose the metric from the cost of each error, report intervals,
+    and when offline and online disagree, suspect the test set and the serving path before the model.
+  </p>
+
+  <h2>Rapid-fire</h2>
+
+  <table class="libs">
+    <tr><th>#</th><th>Question</th><th>Answer</th></tr>
+    <tr><td>1</td><td>Micro F1 in single-label multiclass equals?</td><td>Accuracy.</td></tr>
+    <tr><td>2</td><td>Kappa formula?</td><td>(p<sub>o</sub> − p<sub>e</sub>) / (1 − p<sub>e</sub>): agreement beyond chance.</td></tr>
+    <tr><td>3</td><td>PR-AUC baseline for a random model?</td><td>The positive class rate.</td></tr>
+    <tr><td>4</td><td>Cost-optimal threshold with calibrated p?</td><td>Flag if p &gt; C<sub>FP</sub> / (C<sub>FP</sub> + C<sub>FN</sub>).</td></tr>
+    <tr><td>5</td><td>Standard calibration fix for a transformer?</td><td>Temperature scaling on a held-out set.</td></tr>
+    <tr><td>6</td><td>Library for strict entity-level F1?</td><td>seqeval; nervaluate for partial-match modes.</td></tr>
+    <tr><td>7</td><td>BLEU brevity penalty?</td><td>exp(1 − r/c) when c &lt; r, else 1.</td></tr>
+    <tr><td>8</td><td>Why use sacrebleu?</td><td>Standard tokenisation and a signature, so scores are comparable.</td></tr>
+    <tr><td>9</td><td>What does perplexity tell you?</td><td>How well a model fits text, not output quality; not comparable across tokenizers.</td></tr>
+    <tr><td>10</td><td>Which metric is trained on human MT judgements?</td><td>COMET.</td></tr>
+    <tr><td>11</td><td>Fix for judge position bias?</td><td>Judge both orders; count only consistent wins.</td></tr>
+    <tr><td>12</td><td>McNemar uses which items?</td><td>Only discordant pairs (one model right, the other wrong).</td></tr>
+    <tr><td>13</td><td>Significance for macro F1 or BLEU?</td><td>Paired bootstrap over test items.</td></tr>
+    <tr><td>14</td><td>First check in any A/B readout?</td><td>Sample ratio mismatch.</td></tr>
+    <tr><td>15</td><td>Most common cause of "metric up, users unhappy"?</td><td>A stale or unrepresentative test set.</td></tr>
+  </table>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

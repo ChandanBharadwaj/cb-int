@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NER &amp; GLiNER Pipelines — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="05-extraction/ner-and-gliner-pipelines">
+<main id="content">
+
+  <h1>NER &amp; GLiNER Pipelines</h1>
+
+  <p>
+    Named entity recognition (NER) finds typed spans in text: the order id, the date, the amount,
+    the company. A model is only one box in a production NER system. Around it sit rules for the
+    things a regex does perfectly, a merge step that settles disagreements, normalisers that turn
+    "3 March" into a date your Postgres column accepts, chunking for long documents, and thresholds
+    that decide what is stored and what goes to a human. This page builds that pipeline and compares
+    the five common detectors side by side. If a source is a PDF, assume its text has already been
+    extracted; everything here works on plain strings with character offsets.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Applied NER pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Raw text</span>
+      <span class="st-lib">str + doc id</span>
+      <span class="st-note">ticket, email, contract</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Chunk</span>
+      <span class="st-lib">sentence-aware windows</span>
+      <span class="st-note">long text → overlapping chunks with offsets</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Detect: rules</span>
+      <span class="st-lib">re · spaCy EntityRuler · pyahocorasick</span>
+      <span class="st-note">ids, codes, known names</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Detect: model</span>
+      <span class="st-lib">spaCy ner · transformers · gliner</span>
+      <span class="st-note">people, orgs, open-ended types</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Merge spans</span>
+      <span class="st-lib">offset dedup · overlap policy</span>
+      <span class="st-note">one span per character range</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Normalise</span>
+      <span class="st-lib">dateparser · price-parser</span>
+      <span class="st-note">"3 March" → 2026-03-03</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Threshold &amp; route</span>
+      <span class="st-lib">per-label thresholds</span>
+      <span class="st-note">store, or send to review</span>
+    </div>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Recap from the Missing Middle</div>
+    <p>
+      A token classifier puts a BIO tag (Begin, Inside, Outside) on every sub-word token and you
+      decode tags back into character spans with offset mappings
+      (<a href="../../cb-ml-transformers/10-ner/ner-as-token-classification.html">NER as token classification</a>).
+      GLiNER instead embeds the label names and the candidate spans with one encoder and scores
+      every span against every label, so the label set is an input, not a fixed head
+      (<a href="../../cb-ml-transformers/10-ner/gliner-architecture.html">GLiNER architecture</a>).
+      Label wording, annotation and fine-tuning strategy are covered in
+      <a href="../../cb-ml-transformers/10-ner/fine-tuning-ner-in-practice.html">Fine-tuning NER in practice</a>.
+      This page assumes those internals and builds the system around them.
+    </p>
+  </div>
+
+  <h2>Five detectors, side by side</h2>
+
+  <table class="libs">
+    <tr><th>Detector</th><th>Data needed</th><th>Speed (CPU)</th><th>Flexibility</th><th>Accuracy</th><th>Use when</th></tr>
+    <tr><td>Rules and gazetteers (regex, EntityRuler, Aho-Corasick)</td><td>None; a pattern or an alias list</td><td>Fastest: microseconds per document</td><td>Only what you wrote down</td><td>Near-perfect precision on rigid formats, zero recall outside the list</td><td>Order ids, emails, IBANs, your own product catalogue</td></tr>
+    <tr><td>spaCy statistical NER</td><td>None for the stock types; a few thousand annotated sentences to retrain</td><td>Fast for the small and medium pipelines</td><td>Fixed OntoNotes-style types (PERSON, ORG, DATE, MONEY...)</td><td>Solid on news-like text, weaker on tickets, chat and domain jargon</td><td>Generic people/places/orgs with no GPU and no labels</td></tr>
+    <tr><td>Fine-tuned token classifier (AutoModelForTokenClassification)</td><td>Hundreds to thousands of labelled documents</td><td>Tens of ms per 512 tokens; ONNX helps</td><td>Fixed label set; new type means relabel and retrain</td><td>Usually the highest on a frozen schema with good data</td><td>Stable schema, high volume, tight latency</td></tr>
+    <tr><td>GLiNER zero-shot</td><td>None; label names are the prompt</td><td>Similar to a base encoder</td><td>Any label string at inference time</td><td>Good first number, short of a trained model on your domain</td><td>New project, changing types, bootstrapping annotation</td></tr>
+    <tr><td>GLiNER fine-tuned</td><td>100 to 500 corrected documents</td><td>Same as zero-shot</td><td>Keeps open vocabulary if you mix general data in</td><td>Close to a fine-tuned token classifier</td><td>The usual production answer for span-shaped fields</td></tr>
+  </table>
+
+  <p>
+    An LLM with a JSON schema is the sixth option and is the subject of
+    <a href="structured-extraction-with-llms.html">M5.2</a>. It wins on derived and normalised
+    fields; the detectors above win on cost, determinism and guaranteed substrings.
+  </p>
+
+  <h2>Detect: rules and gazetteers</h2>
+
+  <p>
+    A rule is the right model when the format is rigid. A regex finds the candidates and a validator
+    (checksum, length, prefix) removes false positives. A gazetteer is a list of known names
+    (products, branches, customers) matched exactly. spaCy's <code>EntityRuler</code> gives you
+    token patterns and phrase lists inside a spaCy pipeline; for a list of a million aliases, an
+    Aho-Corasick automaton finds every match in one pass over the text, independent of list size.
+    <code>flashtext</code> popularised that idea in Python but is no longer maintained;
+    <code>pyahocorasick</code> is the maintained C implementation.
+  </p>
+
+<pre><code>import re
+import spacy
+
+ORDER_ID = re.compile(r"#?\b[A-Z]-\d{4,6}\b")
+
+# Detect: rules (spaCy EntityRuler) -- phrase and token patterns
+nlp = spacy.load("en_core_web_sm", exclude=["lemmatizer"])
+ruler = nlp.add_pipe("entity_ruler", before="ner",
+                     config={"phrase_matcher_attr": "LOWER", "overwrite_ents": True})
+ruler.add_patterns([
+    {"label": "PRODUCT", "pattern": "pixel 9 pro", "id": "sku-px9p"},
+    {"label": "PRODUCT", "pattern": [{"LOWER": "galaxy"}, {"LOWER": "s"}, {"LIKE_NUM": True}]},
+])
+
+def rule_spans(text: str) -&gt; list[dict]:
+    doc = nlp(text)
+    spans = [{"start": e.start_char, "end": e.end_char, "label": e.label_,
+              "text": e.text, "score": 1.0, "source": "ruler", "kb_id": e.ent_id_}
+             for e in doc.ents if e.label_ == "PRODUCT"]
+    # Regex on the raw string: offsets are exact, no tokenizer surprises
+    for m in ORDER_ID.finditer(text):
+        spans.append({"start": m.start(), "end": m.end(), "label": "ORDER_ID",
+                      "text": m.group(), "score": 1.0, "source": "regex", "kb_id": None})
+    return spans
+
+print(rule_spans("My Pixel 9 Pro from order #A-4471 arrived cracked."))
+# [{'start': 3, 'end': 14, 'label': 'PRODUCT', 'text': 'Pixel 9 Pro', ..., 'kb_id': 'sku-px9p'},
+#  {'start': 26, 'end': 33, 'label': 'ORDER_ID', 'text': '#A-4471', ...}]</code></pre>
+
+<pre><code>import ahocorasick  # pip install pyahocorasick
+
+# Detect: rules (gazetteer) -- 100k+ aliases matched in one pass
+aliases = {"acme corp": "org-001", "acme corporation": "org-001",
+           "globex": "org-002", "initech ltd": "org-003"}
+
+auto = ahocorasick.Automaton()
+for alias, org_id in aliases.items():
+    auto.add_word(alias, (org_id, alias))
+auto.make_automaton()          # build once at startup, reuse for every request
+
+def gazetteer_spans(text: str) -&gt; list[dict]:
+    low = text.lower()         # str.lower() keeps length for ASCII; check offsets for other scripts
+    out = []
+    for end_idx, (org_id, alias) in auto.iter(low):
+        start, end = end_idx - len(alias) + 1, end_idx + 1
+        # word-boundary check: "globex" must not match inside "globexample"
+        if (start == 0 or not low[start - 1].isalnum()) and (end == len(low) or not low[end].isalnum()):
+            out.append({"start": start, "end": end, "label": "ORG", "text": text[start:end],
+                        "score": 1.0, "source": "gazetteer", "kb_id": org_id})
+    return out
+
+print(gazetteer_spans("Invoice from ACME Corporation, cc Globex."))
+# ACME Corp and ACME Corporation both match; the merge step keeps the longer one</code></pre>
+
+  <h2>Detect: spaCy statistical NER</h2>
+
+  <p>
+    spaCy ships trained pipelines (<code>en_core_web_sm</code>, <code>_md</code>, <code>_lg</code>
+    on CPU, <code>en_core_web_trf</code> transformer-based) with a fixed OntoNotes label set. It is
+    the cheapest way to get PERSON, ORG, GPE, DATE and MONEY with no data. Two production details:
+    use <code>nlp.pipe</code> for batching, and exclude components you do not need. The default
+    <code>ner</code> component does not expose a per-entity confidence, so you cannot threshold it;
+    if you need scores, use a transformer or GLiNER detector instead.
+  </p>
+
+<pre><code>import spacy
+
+# Detect: model (spaCy) -- batch with nlp.pipe, keep only what NER needs
+nlp = spacy.load("en_core_web_md", exclude=["parser", "lemmatizer", "attribute_ruler"])
+
+KEEP = {"PERSON", "ORG", "GPE", "DATE", "MONEY"}
+
+def spacy_spans(texts: list[str]) -&gt; list[list[dict]]:
+    results = []
+    for doc in nlp.pipe(texts, batch_size=128, n_process=1):
+        results.append([
+            {"start": e.start_char, "end": e.end_char, "label": e.label_,
+             "text": e.text, "score": None, "source": "spacy"}
+            for e in doc.ents if e.label_ in KEEP
+        ])
+    return results
+
+print(spacy_spans(["Priya Sharma paid £49.99 to Acme Corp on 3 March."])[0])
+# [{'label': 'PERSON', 'text': 'Priya Sharma', ...}, {'label': 'MONEY', 'text': '49.99', ...},
+#  {'label': 'ORG', 'text': 'Acme Corp', ...}, {'label': 'DATE', 'text': '3 March', ...}]
+# Note MONEY often drops the currency symbol; normalise from the raw text, not the span.</code></pre>
+
+  <h2>Detect: fine-tuned token classifier</h2>
+
+  <p>
+    When the schema is stable and you have labelled data, fine-tune an encoder with a token
+    classification head. The one step that goes wrong most often is <strong>label alignment</strong>:
+    your gold labels are per word, but the tokenizer splits words into sub-words. With a fast tokenizer,
+    <code>word_ids()</code> tells you which word each token came from. Give the label to the first
+    sub-token of each word and <code>-100</code> (ignored by the loss) to special tokens and continuation
+    sub-tokens.
+  </p>
+
+<pre><code>from datasets import load_dataset
+from transformers import AutoTokenizer
+
+LABELS = ["O", "B-ORDER_ID", "I-ORDER_ID", "B-PRODUCT", "I-PRODUCT", "B-ORG", "I-ORG"]
+label2id = {l: i for i, l in enumerate(LABELS)}
+id2label = {i: l for l, i in label2id.items()}
+
+MODEL = "microsoft/deberta-v3-base"   # ModernBERT or XLM-RoBERTa for multilingual also work
+tok = AutoTokenizer.from_pretrained(MODEL)
+
+# Each row: {"tokens": ["My", "Pixel", "9", ...], "ner_tags": [0, 3, 4, ...]}
+ds = load_dataset("json", data_files={"train": "train.jsonl", "validation": "dev.jsonl"})
+
+def tokenize_and_align(batch):
+    enc = tok(batch["tokens"], is_split_into_words=True, truncation=True, max_length=512)
+    all_labels = []
+    for i, word_tags in enumerate(batch["ner_tags"]):
+        prev, labels = None, []
+        for wid in enc.word_ids(batch_index=i):
+            if wid is None:
+                labels.append(-100)            # [CLS], [SEP], padding
+            elif wid != prev:
+                labels.append(word_tags[wid])  # first sub-token carries the word's tag
+            else:
+                labels.append(-100)            # later sub-tokens are ignored by the loss
+            prev = wid
+        all_labels.append(labels)
+    enc["labels"] = all_labels
+    return enc
+
+tokenized = ds.map(tokenize_and_align, batched=True, remove_columns=ds["train"].column_names)</code></pre>
+
+<pre><code>import numpy as np
+import evaluate
+from transformers import (AutoModelForTokenClassification, DataCollatorForTokenClassification,
+                          Trainer, TrainingArguments)
+
+model = AutoModelForTokenClassification.from_pretrained(
+    MODEL, num_labels=len(LABELS), id2label=id2label, label2id=label2id)
+seqeval = evaluate.load("seqeval")     # entity-level P/R/F1, see M9.3
+
+def compute_metrics(p):
+    preds = np.argmax(p.predictions, axis=-1)
+    true_l, pred_l = [], []
+    for pr, lb in zip(preds, p.label_ids):
+        keep = lb != -100
+        true_l.append([id2label[x] for x in lb[keep]])
+        pred_l.append([id2label[x] for x in pr[keep]])
+    r = seqeval.compute(predictions=pred_l, references=true_l)
+    return {"precision": r["overall_precision"], "recall": r["overall_recall"], "f1": r["overall_f1"]}
+
+args = TrainingArguments(output_dir="ner-deberta", learning_rate=3e-5, num_train_epochs=5,
+                         per_device_train_batch_size=16, eval_strategy="epoch",
+                         save_strategy="epoch", load_best_model_at_end=True,
+                         metric_for_best_model="f1", bf16=True)
+trainer = Trainer(model=model, args=args, train_dataset=tokenized["train"],
+                  eval_dataset=tokenized["validation"], processing_class=tok,
+                  data_collator=DataCollatorForTokenClassification(tok),
+                  compute_metrics=compute_metrics)
+trainer.train()
+trainer.save_model("ner-deberta/best")</code></pre>
+
+  <p>
+    At inference the <code>pipeline</code> turns per-token predictions back into character spans.
+    <code>aggregation_strategy</code> decides how: <code>"none"</code> returns raw tokens;
+    <code>"simple"</code> groups adjacent tokens with the same entity type and averages scores, but can
+    split one word into two entities when sub-tokens disagree; <code>"first"</code>, <code>"average"</code>
+    and <code>"max"</code> first assign one label per <em>word</em> (from the first sub-token, the
+    averaged scores, or the highest-scoring sub-token) and then group words, which is what you usually
+    want for a model trained with first-sub-token labels.
+  </p>
+
+<pre><code>from transformers import pipeline
+
+# Detect: model (fine-tuned encoder) -- tokens back to character spans
+ner = pipeline("token-classification", model="ner-deberta/best",
+               aggregation_strategy="first", device=-1)    # -1 = CPU
+
+def encoder_spans(text: str) -&gt; list[dict]:
+    return [{"start": e["start"], "end": e["end"], "label": e["entity_group"],
+             "text": text[e["start"]:e["end"]], "score": float(e["score"]), "source": "encoder"}
+            for e in ner(text)]
+
+print(encoder_spans("My Pixel 9 Pro from order #A-4471 arrived cracked."))
+# [{'start': 3, 'end': 14, 'label': 'PRODUCT', 'text': 'Pixel 9 Pro', 'score': 0.98, ...},
+#  {'start': 26, 'end': 33, 'label': 'ORDER_ID', 'text': '#A-4471', 'score': 0.95, ...}]
+# Slice text[start:end] yourself; e["word"] is the detokenized string and can differ.</code></pre>
+
+  <h2>Detect: GLiNER zero-shot and fine-tuned</h2>
+
+  <p>
+    The <code>gliner</code> package (<code>pip install gliner</code>) loads GLiNER checkpoints such as
+    <code>urchade/gliner_medium-v2.1</code>, <code>gliner-community/gliner_small-v2.5</code> and the
+    multilingual <code>urchade/gliner_multi-v2.1</code>. You pass the labels as strings at call time.
+    Two habits matter in production: write descriptive label phrases ("invoice due date", not "date"),
+    and predict at a low global threshold, then apply a per-label threshold yourself, because labels
+    score on different scales. For many texts, <code>model.inference(texts, labels, batch_size=...)</code>
+    batches on the GPU or CPU.
+  </p>
+
+<pre><code>from gliner import GLiNER
+
+gl = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")   # Apache-2.0; max ~384 words per input
+
+LABEL_THRESHOLDS = {           # tuned on a dev set, per label (illustrative values)
+    "person": 0.5,
+    "company": 0.45,
+    "order id": 0.4,
+    "product model": 0.35,
+    "refund amount": 0.4,
+}
+
+def gliner_spans(texts: list[str]) -&gt; list[list[dict]]:
+    labels = list(LABEL_THRESHOLDS)
+    batches = gl.inference(texts, labels, threshold=min(LABEL_THRESHOLDS.values()),
+                           flat_ner=True, batch_size=16)
+    out = []
+    for preds in batches:
+        out.append([{"start": p["start"], "end": p["end"], "label": p["label"],
+                     "text": p["text"], "score": p["score"], "source": "gliner"}
+                    for p in preds if p["score"] &gt;= LABEL_THRESHOLDS[p["label"]]])
+    return out
+
+print(gliner_spans(["Refund the £49.99 for order A-4471 to Priya at Acme Corp."])[0])
+# [{'label': 'refund amount', 'text': '£49.99', 'score': 0.91, ...},
+#  {'label': 'order id', 'text': 'A-4471', 'score': 0.88, ...},
+#  {'label': 'person', 'text': 'Priya', 'score': 0.97, ...},
+#  {'label': 'company', 'text': 'Acme Corp', 'score': 0.83, ...}]</code></pre>
+
+  <p>
+    <strong>GLiNER2</strong> (Fastino, <code>pip install "gliner2[local]"</code>) is a successor that
+    handles entities, classification, relations and simple JSON extraction from one model, and accepts
+    a description per label. The current recommended loader is <code>AutoExtractor</code>, which also
+    loads the GLiNER2.5 checkpoints (<code>fastino/gliner2.5-base-v1</code>,
+    <code>fastino/gliner2.5-multi-v1</code>); the older <code>GLiNER2.from_pretrained</code> loads only
+    the v1 span checkpoints such as <code>fastino/gliner2-base-v1</code>. Check the model licence before shipping.
+  </p>
+
+<pre><code>from gliner2 import AutoExtractor
+
+ex = AutoExtractor.from_pretrained("fastino/gliner2.5-base-v1")
+
+text = "Refund the £49.99 for order A-4471 to Priya at Acme Corp."
+res = ex.extract_entities(
+    text,
+    {   # label -&gt; description; descriptions sharpen the label embedding
+        "order id": "Order reference such as A-4471 or #B-90210",
+        "refund amount": "Money the customer asks to be returned, with currency",
+        "company": "Name of a business or organisation",
+    },
+    include_confidence=True,
+    include_spans=True,
+)
+print(res["entities"]["order id"])
+# [{'text': 'A-4471', 'confidence': 0.94, 'start': 28, 'end': 34}]</code></pre>
+
+  <p>
+    Fine-tuning GLiNER uses word-tokenised examples with inclusive word-index spans. Mix in a slice of
+    general NER data so the model keeps its zero-shot ability, and keep a zero-shot eval on held-out
+    label types in your regression suite (the forgetting trap explained in the Missing Middle page).
+  </p>
+
+<pre><code># Each example: words plus [start_word, end_word_inclusive, label]
+train_data = [
+    {"tokenized_text": ["Refund", "order", "A-4471", "to", "Priya", "."],
+     "ner": [[2, 2, "order id"], [4, 4, "person"]]},
+    # ... 100-500 corrected documents, plus ~20% general NER examples to limit forgetting
+]
+eval_data = train_data[:1]   # use a held-out set of whole documents in practice
+
+gl = GLiNER.from_pretrained("gliner-community/gliner_small-v2.5")
+gl.train_model(train_dataset=train_data, eval_dataset=eval_data, output_dir="gliner-ft",
+               max_steps=2000, per_device_train_batch_size=8, learning_rate=1e-5, bf16=True)
+gl.save_pretrained("gliner-ft/final")</code></pre>
+
+  <h2>Merge spans</h2>
+
+  <p>
+    With several detectors you get duplicates ("Acme Corp" from the gazetteer and the model) and
+    conflicts ("Acme Corp" vs "ACME Corporation", or ORDER_ID vs PRODUCT on the same characters).
+    Settle them with an explicit, testable policy rather than whichever detector ran last. A common
+    order: validated rules beat models; among models, the longer span wins; ties go to the higher
+    score. Everything is keyed on character offsets, never on token indices, because each detector
+    tokenises differently.
+  </p>
+
+<pre><code>from dataclasses import dataclass
+
+SOURCE_PRIORITY = {"regex": 3, "gazetteer": 3, "ruler": 3, "encoder": 2, "gliner": 2, "spacy": 1}
+
+@dataclass(frozen=True)
+class Span:
+    start: int
+    end: int
+    label: str
+    score: float
+    source: str
+
+def resolve_overlaps(spans: list[Span]) -&gt; list[Span]:
+    # 1. exact duplicates: same range and label, keep the highest score
+    best: dict[tuple, Span] = {}
+    for s in spans:
+        k = (s.start, s.end, s.label)
+        if k not in best or s.score &gt; best[k].score:
+            best[k] = s
+    # 2. greedy selection by priority, then length, then score
+    ranked = sorted(best.values(),
+                    key=lambda s: (SOURCE_PRIORITY[s.source], s.end - s.start, s.score),
+                    reverse=True)
+    kept: list[Span] = []
+    for s in ranked:
+        if all(s.end &lt;= k.start or s.start &gt;= k.end for k in kept):
+            kept.append(s)
+    return sorted(kept, key=lambda s: s.start)
+
+def merge_adjacent(spans: list[Span], text: str) -&gt; list[Span]:
+    # Join "Acme" + "Corp" split by a model into one span when only whitespace separates them
+    out: list[Span] = []
+    for s in spans:
+        if out and out[-1].label == s.label and text[out[-1].end:s.start].strip() == "":
+            p = out.pop()
+            s = Span(p.start, s.end, s.label, min(p.score, s.score), p.source)
+        out.append(s)
+    return out</code></pre>
+
+  <h2>Normalise</h2>
+
+  <p>
+    A span is a string; your database wants a typed value. Dates need a reference point for relative
+    expressions ("yesterday", "next Friday") and a day/month order for "03/04". Money needs the amount
+    and the currency separated, with the decimal separator handled. Keep both the raw text and the
+    normalised value, plus the offsets, so a reviewer can see where every value came from.
+  </p>
+
+<pre><code>from datetime import datetime
+from decimal import Decimal
+import dateparser
+from price_parser import Price
+
+SYMBOL_TO_ISO = {"£": "GBP", "$": "USD", "€": "EUR", "₹": "INR", "Rs": "INR", "Rs.": "INR"}
+
+def normalise_date(raw: str, received_at: datetime, locale_order: str = "DMY"):
+    return dateparser.parse(raw, settings={
+        "RELATIVE_BASE": received_at,        # "yesterday" relative to the email, not to now
+        "PREFER_DATES_FROM": "past",         # a complaint refers to a past purchase
+        "DATE_ORDER": locale_order,          # 03/04 = 3 April for UK/India customers
+        "RETURN_AS_TIMEZONE_AWARE": False,
+    })
+
+def normalise_money(raw: str) -&gt; tuple[Decimal | None, str | None]:
+    p = Price.fromstring(raw)                # handles "1,299.00", "1.299,00 €", "£49.99"
+    return p.amount, SYMBOL_TO_ISO.get(p.currency or "", p.currency)
+
+print(normalise_date("3 March", datetime(2026, 3, 10)))   # 2026-03-03 00:00:00
+print(normalise_date("yesterday", datetime(2026, 3, 10))) # 2026-03-09 00:00:00
+print(normalise_money("£49.99"))                          # (Decimal('49.99'), 'GBP')
+print(normalise_money("Rs. 1,25,000"))                    # (Decimal('125000'), 'INR')</code></pre>
+
+  <h2>Chunk: long documents</h2>
+
+  <p>
+    Every encoder has a maximum input. GLiNER v2.x checkpoints work on roughly 384 words and truncate
+    the rest with only a warning; BERT-style token classifiers stop at 512 tokens. A contract is far
+    longer, so you split it into overlapping windows, run the detector on each, shift offsets back to
+    document coordinates, and merge. The overlap catches entities that straddle a cut; an edge guard
+    drops spans that touch a chunk boundary, because the neighbouring chunk sees them whole.
+  </p>
+
+  <div class="flow-title">Long-document NER</div>
+  <div class="flow" role="list" aria-label="Chunk and merge flow for long documents">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Document</span>
+      <span class="st-lib">str, 40k chars</span>
+      <span class="st-note">longer than the model input</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Window</span>
+      <span class="st-lib">sentence-aware cut</span>
+      <span class="st-note">1,500 chars, 200 overlap</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Detect per chunk</span>
+      <span class="st-lib">gliner.inference (batched)</span>
+      <span class="st-note">chunk-local offsets</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Shift &amp; edge guard</span>
+      <span class="st-lib">offset + chunk_start</span>
+      <span class="st-note">drop spans cut by a boundary</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Merge spans</span>
+      <span class="st-lib">resolve_overlaps()</span>
+      <span class="st-note">one span per range</span>
+    </div>
+  </div>
+
+<pre><code>def windows(text: str, size: int = 1500, overlap: int = 200):
+    """Yield (start, end) character windows, cutting at a sentence end where possible."""
+    start, n = 0, len(text)
+    while start &lt; n:
+        end = min(start + size, n)
+        if end &lt; n:
+            cut = max(text.rfind(". ", start + size - overlap, end),
+                      text.rfind("\n", start + size - overlap, end))
+            if cut != -1:
+                end = cut + 1
+        yield start, end
+        if end == n:
+            break
+        start = max(end - overlap, start + 1)
+
+def ner_long(text: str, edge: int = 5) -&gt; list[Span]:
+    wins = list(windows(text))
+    preds = gliner_spans([text[a:b] for a, b in wins])          # one batched call
+    spans: list[Span] = []
+    for (a, b), chunk_preds in zip(wins, preds):
+        for p in chunk_preds:
+            s, e = p["start"] + a, p["end"] + a                 # shift to document offsets
+            touches_left = a &gt; 0 and p["start"] &lt; edge
+            touches_right = b &lt; len(text) and (b - a) - p["end"] &lt; edge
+            if touches_left or touches_right:
+                continue                                       # the other window sees it whole
+            spans.append(Span(s, e, p["label"], p["score"], "gliner"))
+    return resolve_overlaps(spans)</code></pre>
+
+  <h2>Threshold &amp; route: the hybrid pipeline</h2>
+
+  <p>
+    Put it together: rules for rigid formats and your catalogue, a model for open types, one merge
+    policy, normalisation, and a routing decision. The confidence score is a dial between precision and
+    recall; the useful pattern is two thresholds per label: above <em>accept</em> the value is stored,
+    between <em>review</em> and <em>accept</em> it goes to a human queue, below <em>review</em> it is
+    dropped. A required field that is missing also routes to review (or to the LLM fallback in
+    <a href="structured-extraction-with-llms.html">M5.2</a>).
+  </p>
+
+<pre><code>from datetime import datetime
+
+ACCEPT = {"person": 0.7, "company": 0.6, "order id": 0.5, "refund amount": 0.6}   # illustrative
+REVIEW = {"person": 0.4, "company": 0.4, "order id": 0.3, "refund amount": 0.35}
+REQUIRED = {"order id", "refund amount"}
+
+def extract(text: str, received_at: datetime) -&gt; dict:
+    raw = [Span(d["start"], d["end"], d["label"], d["score"], d["source"])
+           for d in rule_spans(text) + gazetteer_spans(text)]
+    raw += ner_long(text)
+    spans = merge_adjacent(resolve_overlaps(raw), text)
+
+    fields, needs_review = {}, []
+    for s in spans:
+        label = {"ORDER_ID": "order id", "ORG": "company"}.get(s.label, s.label)
+        value = text[s.start:s.end]
+        if s.score &lt; REVIEW.get(label, 0.0):
+            continue
+        rec = {"raw": value, "start": s.start, "end": s.end, "score": s.score, "source": s.source}
+        if label == "refund amount":
+            rec["amount"], rec["currency"] = normalise_money(value)
+        if s.score &lt; ACCEPT.get(label, 0.0):
+            needs_review.append(label)
+        fields.setdefault(label, []).append(rec)
+
+    missing = REQUIRED - fields.keys()
+    return {"fields": fields, "route": "review" if (needs_review or missing) else "auto",
+            "missing": sorted(missing)}</code></pre>
+
+  <div class="keypoint callout">
+    <div class="co-head">Evaluate at the entity level</div>
+    <p>
+      Score the whole pipeline, not just the model, against gold spans with entity-level exact match
+      (<code>seqeval</code> in strict IOB2 mode, or <code>nervaluate</code> for partial-match
+      breakdowns), per label and micro/macro. Token accuracy is meaningless here because most tokens are
+      <code>O</code>. <a href="../09-evaluation/extraction-metrics.html">M9.3</a> covers the metrics and
+      the error buckets (boundary, type, miss).
+    </p>
+  </div>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>re</td><td>Rigid formats (order ids, codes) with exact offsets</td><td><code>regex</code> module for Unicode classes and fuzzy matching</td></tr>
+    <tr><td>spaCy (EntityRuler, ner)</td><td>Token/phrase patterns and stock statistical NER</td><td>Stanza, Flair</td></tr>
+    <tr><td>pyahocorasick</td><td>Gazetteer matching for large alias lists in one pass</td><td>flashtext (unmaintained), spaCy PhraseMatcher</td></tr>
+    <tr><td>transformers</td><td><code>AutoModelForTokenClassification</code>, <code>Trainer</code>, token-classification <code>pipeline</code></td><td>Flair, spaCy with <code>spacy-transformers</code></td></tr>
+    <tr><td>datasets, evaluate, seqeval</td><td>Load and map training data; entity-level metrics</td><td>nervaluate</td></tr>
+    <tr><td>gliner</td><td>Zero-shot and fine-tuned span extraction with labels at inference</td><td>gliner2 (Fastino), LLM extraction (M5.2)</td></tr>
+    <tr><td>dateparser</td><td>Absolute and relative dates in many languages</td><td>dateutil, duckling (service), Java's own date parsing downstream</td></tr>
+    <tr><td>price-parser</td><td>Split amount and currency, handle separators</td><td>babel.numbers, hand-written regex</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Latency budget (illustrative).</strong> Regex and Aho-Corasick: well under a millisecond per ticket. spaCy small/medium CPU pipelines: a few milliseconds per short text. GLiNER medium or a base token classifier on CPU: tens of milliseconds per few hundred words; ONNX export and int8 quantisation (<a href="../10-production/serving-encoders.html">M10.1</a>) or a small GPU change this by multiples. Long documents multiply by the number of windows.</li>
+    <li><strong>Batch everything.</strong> <code>nlp.pipe</code>, <code>gl.inference(..., batch_size=...)</code> and pipeline batching give large throughput gains over per-text calls, especially on GPU.</li>
+    <li><strong>Version the whole pipeline.</strong> Rule files, gazetteers, label phrases and thresholds change results as much as model weights do. Store them with the model in the registry and regression-test them together (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
+    <li><strong>Store provenance.</strong> Persist offsets, raw text, normalised value, score, detector and pipeline version for every field. It makes audits, reviewer UIs and later retraining possible.</li>
+    <li><strong>Feed the review queue back.</strong> Reviewer corrections are labelled data in exactly your distribution; they drive the GLiNER fine-tuning flywheel and threshold re-tuning (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Silent truncation.</strong> GLiNER and token classifiers drop text past their limit with at most a log warning. Recall on long documents collapses while short-document tests look fine. Always chunk, and test on your longest real inputs.</p>
+    <p><strong>Using <code>e["word"]</code> instead of offsets.</strong> The pipeline's <code>word</code> field is detokenized and can differ from the source (spaces, casing, <code>##</code> pieces). Slice <code>text[start:end]</code>.</p>
+    <p><strong>Label-misaligned training.</strong> Labelling every sub-token, or forgetting <code>-100</code> on special tokens, trains a model that looks fine on token accuracy and breaks entity F1. Check a decoded example before training.</p>
+    <p><strong>One global threshold.</strong> Different labels live on different score scales. A single threshold tuned on the frequent label quietly kills recall on the rare, valuable one.</p>
+    <p><strong>Rules without validators.</strong> A 12-digit regex for an id also matches phone numbers and invoice totals. Add checksums, context words or a prefix check, or rules will flood the merge step with false positives that outrank the model.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/ner-as-token-classification.html">NER as token classification</a>: BIO tags, offset mappings and why CRFs mostly disappeared.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/gliner-architecture.html">GLiNER architecture</a>: the span-by-label similarity grid behind the API used here.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/fine-tuning-ner-in-practice.html">Fine-tuning NER &amp; GLiNER in practice</a>: label wording, the annotation flywheel and zero-shot forgetting.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/gliner-vs-llm-extraction.html">GLiNER vs LLM extraction</a>: the per-field routing decision that leads into M5.2.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    The model is one detector among several. Production NER is rules for rigid formats, a model for
+    open types, a merge policy on character offsets, normalisation to typed values, chunking for long
+    text, and per-label thresholds that route uncertain fields to review.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>How do you align word-level BIO labels with sub-word tokens when fine-tuning a token classifier?</summary>
+      <div>
+        <p>Tokenise with <code>is_split_into_words=True</code> using a fast tokenizer, then walk <code>word_ids()</code> for each example. Special tokens get <code>-100</code> so the loss ignores them; the first sub-token of each word gets the word's tag; continuation sub-tokens get <code>-100</code> (or the I- version of the tag if you choose to label all sub-tokens, which you must then match at inference). At inference, use a word-level aggregation strategy such as <code>"first"</code> so predictions are read the same way they were trained. I always decode one aligned example back to words before training to catch off-by-one bugs.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When would you pick GLiNER over a fine-tuned token classifier, and when the reverse?</summary>
+      <div>
+        <p>GLiNER when the label set is new or changing, when there is no labelled data yet, or when I want to bootstrap annotation with model pre-labels; a new type is a label string, not a retraining project. A fine-tuned token classifier when the schema is frozen, I have hundreds to thousands of labelled documents, and I need the best accuracy at the lowest latency. A fine-tuned GLiNER sits in between and is often the production default: close to classifier accuracy while keeping an open vocabulary, provided I mix in general data to limit forgetting and keep a zero-shot regression test.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your NER model misses entities in long contracts but is fine on short emails. What is happening and how do you fix it?</summary>
+      <div>
+        <p>Almost certainly truncation: GLiNER checkpoints handle roughly 384 words and BERT-style models 512 tokens, and the rest is dropped with only a warning. The fix is sliding windows with overlap, cut at sentence boundaries, a batched call over the windows, shifting chunk offsets back to document offsets, dropping spans that touch an internal chunk edge, and merging duplicates by character range. I would add the longest real documents to the eval set and report recall by document length so it cannot regress silently.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Rules and a model both produce spans and they overlap. How do you resolve them?</summary>
+      <div>
+        <p>With an explicit, deterministic policy keyed on character offsets. First collapse exact duplicates (same range and label) keeping the best score. Then rank by source priority (validated rules such as checksummed ids outrank models), then span length, then score, and greedily keep spans that do not overlap anything already kept. Optionally merge adjacent same-label spans separated only by whitespace. The policy is unit-tested with known conflicts, and its output, not each detector's, is what gets evaluated.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What does <code>aggregation_strategy</code> do in the Hugging Face token-classification pipeline?</summary>
+      <div>
+        <p>It controls how token-level predictions become entities. <code>"none"</code> returns every token with its own label. <code>"simple"</code> merges adjacent tokens with the same entity type and averages scores, but a word whose sub-tokens disagree can be split into two entities. <code>"first"</code>, <code>"average"</code> and <code>"max"</code> first assign one label per word (from the first sub-token, the averaged distribution, or the most confident sub-token) and then group words, which avoids split words. The word-level strategies need a tokenizer that knows word boundaries; for most fine-tuned models, <code>"first"</code> matches the training alignment.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you choose confidence thresholds for extracted entities?</summary>
+      <div>
+        <p>Per label, on a held-out dev set, from the cost of each error. I plot precision and recall against the threshold for each label and pick an accept threshold that meets the precision target, plus a lower review threshold so uncertain values go to a human rather than being dropped or stored. Required fields that are missing also route to review or to an LLM fallback. I re-tune when the model, the label wording or the input distribution changes, and monitor the review rate as an early drift signal.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

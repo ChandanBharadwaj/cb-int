@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Content Moderation — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="11-pipelines/content-moderation">
+<main id="content">
+
+  <h1>Content Moderation</h1>
+
+  <p>
+    Every comment, listing, chat message and profile on a user-generated-content platform is checked against
+    a written policy: hate, harassment, sexual content, self-harm, threats, spam and scams. The system has to
+    be fast enough to sit in the publish path, cheap enough to run on every item, precise enough not to
+    silence legitimate speech, and robust to people actively trying to evade it. This page builds the
+    standard answer: a cascade from cheap and certain to expensive and careful, with humans at the end and an
+    audit trail throughout.
+  </p>
+
+  <h2>Scenario and requirements</h2>
+
+  <div class="realnum callout">
+    <div class="co-head">Illustrative numbers</div>
+    <p>Volumes, latencies, prices and staffing below are examples to make the arithmetic concrete. They are not measurements of any particular platform or model.</p>
+  </div>
+
+  <table class="libs">
+    <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
+    <tr><td>Volume</td><td>50M text items/day; 600/s average, 3,000/s peak</td><td>The model on every item must be a small encoder; LLMs only see a thin band</td></tr>
+    <tr><td>Latency</td><td>p99 &lt; 60 ms for the pre-publish decision</td><td>Fast path and encoder in-line; LLM and humans after publish (or hold for review)</td></tr>
+    <tr><td>Policies</td><td>8 policies, multi-label (one comment can be both harassment and hate)</td><td>Sigmoid head with per-policy thresholds, not a softmax</td></tr>
+    <tr><td>Accuracy</td><td>Spam auto-removal precision &ge; 99%; self-harm recall &ge; 95% (routes to support, not removal)</td><td>Each policy has its own operating point and its own action</td></tr>
+    <tr><td>Languages</td><td>20 languages plus code-mixed text (Hinglish, Spanglish)</td><td>Multilingual encoder; per-language evaluation slices</td></tr>
+    <tr><td>Regulation</td><td>Statement of reasons and an appeal route for each decision (as under the EU Digital Services Act)</td><td>Every decision records policy, model version and evidence in an audit log</td></tr>
+  </table>
+
+  <p>Images, video and audio are moderated by separate systems; this page covers text only.</p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Online: serving path (a cascade)</div>
+  <div class="flow" role="list" aria-label="Online content moderation cascade">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Content in</span>
+      <span class="st-lib">Spring Boot · Kafka</span>
+      <span class="st-note">item + author + surface</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Normalise</span>
+      <span class="st-lib">unicodedata · UTS #39 confusables</span>
+      <span class="st-note">display text + match text</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Fast path</span>
+      <span class="st-lib">pyahocorasick · re · hash lists</span>
+      <span class="st-note">certain block / certain allow</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Encoder classifier</span>
+      <span class="st-lib">multilabel encoder · onnxruntime GPU</span>
+      <span class="st-note">8 sigmoid scores</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Decide</span>
+      <span class="st-lib">per-policy two-sided thresholds</span>
+      <span class="st-note">allow / act / uncertain band</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">LLM adjudication</span>
+      <span class="st-lib">gpt-oss-safeguard / Llama Guard 4 · vLLM</span>
+      <span class="st-note">policy text in prompt, ~2% of items</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Human review</span>
+      <span class="st-lib">review queue · priority score</span>
+      <span class="st-note">~0.1% of items, appeals</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Action + audit</span>
+      <span class="st-lib">Postgres append-only log</span>
+      <span class="st-note">remove, limit, label, notify</span>
+    </div>
+  </div>
+
+  <h2>Offline path</h2>
+
+  <p>
+    Moderation is adversarial: the distribution moves because people study the filter. The offline loop
+    therefore samples not just at random but where the model is uncertain, where appeals overturned it, and
+    where the red team found evasions.
+  </p>
+
+  <div class="flow-title">Offline: data → labels → train → eval → deploy → monitor → retrain</div>
+  <div class="flow" role="list" aria-label="Offline moderation retraining loop">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Decisions + appeals</span>
+      <span class="st-lib">audit log · reports</span>
+      <span class="st-note">model, LLM, human outcomes</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Sample</span>
+      <span class="st-lib">stratified · uncertainty · adversarial</span>
+      <span class="st-note">by policy, language, surface</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Label</span>
+      <span class="st-lib">trained reviewers · double annotation</span>
+      <span class="st-note">agreement measured per policy</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Train</span>
+      <span class="st-lib">transformers · BCE loss</span>
+      <span class="st-note">multilabel encoder</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Evaluate + set thresholds</span>
+      <span class="st-lib">scikit-learn · gold + adversarial sets</span>
+      <span class="st-note">per-policy operating points</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Shadow deploy</span>
+      <span class="st-lib">mlflow · Kubernetes</span>
+      <span class="st-note">compare decisions, then canary</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Monitor</span>
+      <span class="st-lib">prevalence sampling · overturn rate</span>
+      <span class="st-note">evasion drift triggers retrain</span>
+    </div>
+  </div>
+
+  <h2>Stage by stage</h2>
+
+  <h3>Normalise</h3>
+
+  <p>
+    Evasion starts at the character level: <code>k1ll</code>, <code>k.i.l.l</code>, Cyrillic letters that look
+    Latin, zero-width spaces inside a slur. Normalisation produces <strong>two views</strong>. The
+    <em>match text</em> is aggressively folded for blocklists and the classifier; the <em>display text</em> is
+    the original, kept for reviewers and the audit log. Never fold the display text: transliterating a
+    non-Latin script destroys meaning, and reviewers need to see exactly what the user wrote. Unicode
+    normalisation forms are explained in <a href="../01-text-foundations/cleaning-and-normalisation.html">M1.1</a>.
+  </p>
+
+<pre><code>import re
+import unicodedata
+
+ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"), None)
+# Load the full table from Unicode's confusables.txt (UTS #39) at startup; a few entries shown.
+CONFUSABLES = {"а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "і": "i", "ѕ": "s"}
+LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
+SEPARATED = re.compile(r"\b(?:\w[\s.\-_*]){2,}\w\b")    # k.i.l.l, f u c k
+
+def normalise(text: str) -&gt; dict:
+    display = unicodedata.normalize("NFC", text)
+    t = unicodedata.normalize("NFKC", display).translate(ZERO_WIDTH)   # fullwidth, ligatures
+    t = "".join(CONFUSABLES.get(ch, ch) for ch in t).casefold()
+    t = SEPARATED.sub(lambda m: re.sub(r"[\s.\-_*]", "", m.group()), t)
+    t = re.sub(r"(.)\1{2,}", r"\1\1", t)                   # sooooo -&gt; soo
+    leet = t.translate(LEET)                               # only for matching, not for the model
+    return {"display": display, "match": t, "match_leet": leet}
+
+# normalise("you are a k.i.l.l​er")["match"] -&gt; 'you are a killer'</code></pre>
+
+  <h3>Fast path: blocklists, patterns, hashes</h3>
+
+  <p>
+    A large share of violating volume is boring: known scam URLs, repeated spam templates, exact copies of
+    previously removed content. An Aho-Corasick automaton matches tens of thousands of terms in one pass;
+    a hash of the normalised text catches re-posts. The fast path only acts when it is certain. Ambiguous
+    terms (slurs that are also reclaimed or quoted in news) are <em>features</em> for the classifier, not
+    automatic blocks.
+  </p>
+
+<pre><code>import hashlib
+import ahocorasick
+
+def build_automaton(terms: dict[str, str]) -&gt; ahocorasick.Automaton:
+    """terms: normalised term -&gt; action ('block' or 'signal')."""
+    a = ahocorasick.Automaton()
+    for term, action in terms.items():
+        a.add_word(term, (term, action))
+    a.make_automaton()
+    return a
+
+BLOCK_AUTOMATON = build_automaton(load_terms("blocklist_v42.tsv"))
+SCAM_URL = re.compile(r"https?://(?:[\w-]+\.)*(?:" + "|".join(load_domains("bad_domains.txt")) + r")\b")
+KNOWN_BAD_HASHES: set[str] = load_hashes("removed_content_hashes")   # refreshed from the audit log
+
+def fast_path(norm: dict) -&gt; dict | None:
+    h = hashlib.sha256(norm["match"].encode()).hexdigest()
+    if h in KNOWN_BAD_HASHES:
+        return {"action": "remove", "policy": "repeat_violation", "source": "hash"}
+    if SCAM_URL.search(norm["match"]):
+        return {"action": "remove", "policy": "spam_scam", "source": "url_list"}
+    for text in (norm["match"], norm["match_leet"]):
+        for end, (term, action) in BLOCK_AUTOMATON.iter(text):
+            start = end - len(term) + 1
+            word_ok = (start == 0 or not text[start - 1].isalnum()) and \
+                      (end + 1 == len(text) or not text[end + 1].isalnum())
+            if word_ok and action == "block":
+                return {"action": "remove", "policy": "blocklist", "source": f"term:{term}"}
+    return None      # not certain: go to the classifier</code></pre>
+
+  <h3>Encoder classifier: multilabel with per-policy thresholds</h3>
+
+  <p>
+    The workhorse is a multilingual encoder fine-tuned with one sigmoid output per policy
+    (<code>problem_type="multi_label_classification"</code>, binary cross-entropy). Training follows
+    <a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>; the class imbalance is severe
+    (some policies are well under 1% prevalence), which is why <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>
+    matters here more than anywhere. Each policy gets <strong>two</strong> thresholds: below <code>low</code>
+    it is clearly fine, above <code>high</code> the action is automatic, and between them the item is in the
+    uncertain band and goes to adjudication.
+  </p>
+
+<pre><code>import numpy as np
+import onnxruntime as ort
+from transformers import AutoTokenizer
+
+POLICIES = ["hate", "harassment", "sexual", "sexual_minors", "self_harm",
+            "violence_threat", "spam_scam", "doxxing"]
+# (low, high) per policy, chosen offline on the gold set; illustrative values
+THRESHOLDS = {"hate": (0.20, 0.92), "harassment": (0.25, 0.95), "sexual": (0.30, 0.93),
+              "sexual_minors": (0.02, 2.0),      # never automatic: always human review
+              "self_harm": (0.10, 2.0),          # never removes: routes to support flow
+              "violence_threat": (0.15, 0.90), "spam_scam": (0.30, 0.97), "doxxing": (0.20, 0.95)}
+
+tok = AutoTokenizer.from_pretrained("models/mod-enc-2026.11")
+sess = ort.InferenceSession("models/mod-enc-2026.11/model.onnx", providers=["CUDAExecutionProvider"])
+
+def score_batch(texts: list[str]) -&gt; np.ndarray:
+    enc = tok(texts, truncation=True, max_length=192, padding=True, return_tensors="np")
+    logits = sess.run(None, {"input_ids": enc["input_ids"], "attention_mask": enc["attention_mask"]})[0]
+    return 1 / (1 + np.exp(-logits))                     # (batch, 8) independent sigmoids
+
+def decide(scores: np.ndarray) -&gt; dict:
+    act, uncertain = [], []
+    for policy, s in zip(POLICIES, scores):
+        low, high = THRESHOLDS[policy]
+        if s &gt;= high:
+            act.append(policy)
+        elif s &gt;= low:
+            uncertain.append(policy)
+    if act:
+        return {"verdict": "act", "policies": act, "scores": dict(zip(POLICIES, scores.round(3)))}
+    if uncertain:
+        return {"verdict": "uncertain", "policies": uncertain, "scores": dict(zip(POLICIES, scores.round(3)))}
+    return {"verdict": "allow", "policies": [], "scores": {}}</code></pre>
+
+  <p>
+    The inference server batches requests from many publish calls (dynamic batching with a 5 ms window) so
+    the GPU sees batches of 32 to 128; this is how a small encoder sustains thousands of items per second
+    (<a href="../10-production/serving-encoders.html">M10.1</a>).
+  </p>
+
+  <h3>LLM adjudication for the uncertain band</h3>
+
+  <p>
+    For the 1 to 3% of items in the uncertain band, a policy-following model reads the item, the
+    surrounding context (parent comment, thread title) and the <strong>policy text itself</strong>. That
+    last part is the advantage: when the policy wording changes, the adjudicator follows the new wording
+    the same day, while the encoder needs relabelling and retraining. Open options as of late 2026:
+    <code>gpt-oss-safeguard</code> (20B and 120B, released by OpenAI with ROOST, designed for
+    bring-your-own-policy classification with the policy in the system message), the Llama Guard family
+    (Llama Guard 4 is a 12B multimodal classifier using the MLCommons hazard taxonomy), ShieldGemma
+    (Gemma 2 based, 2B to 27B, one policy per call) and Qwen3Guard (0.6B to 8B, multilingual, with a
+    streaming variant). Hosted endpoints include OpenAI's free <code>omni-moderation</code> model and
+    Azure AI Content Safety. Benchmarks disagree about which is best and model size does not predict
+    accuracy, so evaluate them on your own gold set before choosing. Background on guard models is in
+    <a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">Safety, injection &amp; guardrails</a>.
+  </p>
+
+<pre><code>import json
+from openai import OpenAI
+
+judge = OpenAI(base_url="http://vllm-safeguard.mod.svc:8000/v1", api_key="unused")
+
+def policy_prompt(policy: str) -&gt; str:
+    text = open(f"policies/{policy}.md").read()         # versioned in git, same text reviewers use
+    return (f"{text}\n\nReasoning: medium\n"
+            "Classify the CONTENT against this policy only. Answer as JSON: "
+            '{"violation": 0 or 1, "rule": "&lt;rule id or none&gt;", "rationale": "&lt;one sentence&gt;"}')
+
+def adjudicate(item: str, context: str, policies: list[str]) -&gt; dict:
+    results = {}
+    for policy in policies:                             # usually one or two policies in the band
+        resp = judge.chat.completions.create(
+            model="openai/gpt-oss-safeguard-20b",
+            messages=[{"role": "system", "content": policy_prompt(policy)},   # static: prefix-cached
+                      {"role": "user", "content": f"CONTEXT:\n{context}\n\nCONTENT:\n{item}"}],
+            max_tokens=400, temperature=0,
+        )
+        try:
+            results[policy] = json.loads(resp.choices[0].message.content)
+        except json.JSONDecodeError:
+            results[policy] = {"violation": None, "rule": None, "rationale": "unparseable"}
+    return results</code></pre>
+
+  <p>
+    Putting the static policy first and the item last lets vLLM's prefix cache reuse the policy tokens
+    across requests (<a href="../10-production/serving-llms-and-cost-control.html">M10.2</a>). An unparseable
+    or <code>None</code> verdict is treated as "send to human", never as "allow".
+  </p>
+
+  <h3>Human review queue and appeals</h3>
+
+  <p>
+    Reviewers see items the cascade could not settle, items users reported, and appeals. The queue is
+    ordered by expected harm, not arrival time: severity of the suspected policy, the item's reach (views
+    in the next hour) and how uncertain the machines were. Reviewer wellbeing is an engineering
+    requirement: cap exposure to the most severe categories per shift, rotate queues, show slurs masked
+    by default with a click to reveal, and provide support. Each decision, machine or human, writes one
+    row to an append-only audit log.
+  </p>
+
+<pre><code>SEVERITY = {"sexual_minors": 10, "violence_threat": 8, "self_harm": 8, "doxxing": 7,
+            "hate": 6, "harassment": 5, "sexual": 4, "spam_scam": 2}
+
+def review_priority(policies: list[str], expected_views_1h: int, llm_agrees: bool | None,
+                    is_appeal: bool) -&gt; float:
+    severity = max(SEVERITY[p] for p in policies)
+    reach = np.log10(1 + expected_views_1h)
+    disagreement = 1.5 if llm_agrees is None or not llm_agrees else 1.0
+    return severity * (1 + reach) * disagreement * (1.2 if is_appeal else 1.0)
+
+# a likely threat on a post about to trend jumps ahead of a borderline spam comment
+# review_priority(["violence_threat"], 50_000, None, False) -&gt; ~68.4
+# review_priority(["spam_scam"], 10, True, False)          -&gt; ~4.1</code></pre>
+
+<pre data-lang="sql"><code>CREATE TABLE moderation_decisions (
+  decision_id     bigserial PRIMARY KEY,
+  item_id         text NOT NULL,
+  decided_at      timestamptz NOT NULL DEFAULT now(),
+  stage           text NOT NULL CHECK (stage IN ('fast_path','encoder','llm','human','appeal')),
+  action          text NOT NULL,              -- allow, remove, limit_reach, label, route_support
+  policies        text[] NOT NULL,
+  policy_version  text NOT NULL,              -- git sha of policies/*.md
+  model_version   text,                       -- encoder or LLM id + thresholds version
+  scores          jsonb,
+  rationale       text,                       -- the statement of reasons shown to the user
+  reviewer_hash   text,                       -- pseudonymous reviewer id
+  supersedes      bigint REFERENCES moderation_decisions(decision_id)   -- appeals overturn by appending
+);
+REVOKE UPDATE, DELETE ON moderation_decisions FROM moderation_app;</code></pre>
+
+  <h3>Offline: adversarial test set and per-policy operating points</h3>
+
+  <p>
+    Two offline artefacts matter most. The first is an <strong>adversarial set</strong>: gold items
+    rewritten with the evasions seen in production, used to measure the robustness gap (recall on clean
+    versus obfuscated text). The second is the per-policy operating point: <code>high</code> is the lowest
+    score with precision above the auto-action target, <code>low</code> is the highest score that still keeps
+    recall above the policy's target once the uncertain band is counted as caught.
+  </p>
+
+<pre><code>import random
+from sklearn.metrics import precision_recall_curve
+
+HOMOGLYPH = {"a": "а", "e": "е", "o": "о", "i": "і", "c": "с"}
+
+def obfuscate(text: str, rng: random.Random) -&gt; str:
+    ops = [lambda t: "".join(HOMOGLYPH.get(c, c) if rng.random() &lt; 0.3 else c for c in t),
+           lambda t: "​".join(t[i:i + 3] for i in range(0, len(t), 3)),
+           lambda t: t.translate(str.maketrans({"o": "0", "i": "1", "e": "3"})),
+           lambda t: " ".join(t)]
+    return rng.choice(ops)(text)
+
+def operating_point(y: np.ndarray, s: np.ndarray, auto_precision: float, recall_target: float):
+    p, r, t = precision_recall_curve(y, s)
+    high = min((th for prec, th in zip(p[:-1], t) if prec &gt;= auto_precision), default=2.0)
+    low = max((th for rec, th in zip(r[:-1], t) if rec &gt;= recall_target), default=0.0)
+    return float(min(low, high)), float(high)
+
+# robustness gap: recall(clean) - recall(normalise(obfuscate(x))) per policy; alert if &gt; 0.05</code></pre>
+
+  <h2>Model choices</h2>
+
+  <table class="libs">
+    <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
+    <tr><td>Every-item classifier</td><td>Fine-tuned multilingual encoder (mmBERT-small or XLM-R base class), 8 sigmoid outputs</td><td>Hosted moderation endpoint while labels are collected</td><td>Only a small encoder fits 3,000 items/s at under 60 ms</td></tr>
+    <tr><td>Uncertain band</td><td>Bring-your-own-policy guard model (gpt-oss-safeguard-20b) on vLLM</td><td>Llama Guard 4, Qwen3Guard or ShieldGemma; or straight to humans</td><td>Reads the policy text, so policy changes take effect without retraining</td></tr>
+    <tr><td>Fast path</td><td>Aho-Corasick + URL and hash lists</td><td>Regex only</td><td>Deterministic, auditable, sub-millisecond</td></tr>
+    <tr><td>New policy, no labels</td><td>LLM with policy text labels a sample, humans verify, distil into the encoder (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>)</td><td>Human review of reports only</td><td>Bootstraps a classifier in weeks instead of months</td></tr>
+  </table>
+
+  <h2>Evaluation plan</h2>
+
+  <ul>
+    <li><strong>Gold set.</strong> Stratified by policy, language and surface, enriched with rare positives (random sampling would contain almost none), double-annotated with inter-annotator agreement reported per policy (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>). Disagreement is itself information: low agreement means the policy text is unclear.</li>
+    <li><strong>Offline metrics.</strong> Per-policy precision at the auto-action threshold, recall counting the uncertain band as caught, PR-AUC, and the same numbers per language and on the adversarial set (<a href="../09-evaluation/classification-metrics.html">M9.2</a>). A counter-speech and news-quote slice measures over-removal of people discussing abuse.</li>
+    <li><strong>LLM adjudicator.</strong> Agreement with senior reviewers on the uncertain band, by policy; it only earns authority on policies where agreement is high (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>).</li>
+    <li><strong>Online metrics.</strong> Prevalence (share of <em>views</em> that land on violating content, measured by labelling a random sample of viewed items), appeal overturn rate per policy, user reports per thousand views, time to action, reviewer agreement. Threshold changes go out as experiments (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).</li>
+  </ul>
+
+  <h2>Cost and latency budget</h2>
+
+  <table class="libs">
+    <tr><th>Stage</th><th>Share of items</th><th>Latency (illustrative)</th><th>Capacity arithmetic (illustrative)</th></tr>
+    <tr><td>Normalise + fast path</td><td>100%</td><td>&lt; 1 ms</td><td>CPU, negligible</td></tr>
+    <tr><td>Encoder (192 tokens, batched)</td><td>~95% (fast path settles the rest)</td><td>10 to 25 ms incl. batching wait</td><td>If one GPU sustains ~1,500 items/s, a 3,000/s peak needs 2 GPUs plus headroom: 3 to 4</td></tr>
+    <tr><td>LLM adjudication</td><td>~2% = 1M/day</td><td>0.5 to 2 s, after publish or with a hold</td><td>1M/day ≈ 12/s average; size GPUs on measured throughput with prefix caching</td></tr>
+    <tr><td>Human review</td><td>~0.1% = 50,000/day</td><td>minutes to hours</td><td>50,000 × 30 s = 417 reviewer-hours/day ≈ 70 reviewers on 6-hour review shifts</td></tr>
+  </table>
+
+  <p>
+    The arithmetic shows where the money is: people. Halving the uncertain band that reaches humans
+    (better thresholds, a better adjudicator) saves more than any GPU optimisation. It also shows why the
+    LLM cannot be the first stage: 50M items/day through a 20B model would need a large GPU fleet for a
+    job a 140M-parameter encoder does for 98% of items.
+  </p>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>unicodedata, re</td><td>NFKC folding, zero-width removal, separator collapsing</td><td><code>confusable_homoglyphs</code>, ICU via <code>PyICU</code></td></tr>
+    <tr><td>pyahocorasick</td><td>Multi-pattern blocklist matching in one pass</td><td>Hyperscan (<code>hyperscan</code> bindings), <code>flashtext</code></td></tr>
+    <tr><td>transformers, onnxruntime</td><td>Multilabel encoder training and GPU serving</td><td>Triton Inference Server, TEI</td></tr>
+    <tr><td>vllm</td><td>Serving the guard model with prefix caching</td><td>SGLang, a hosted moderation endpoint</td></tr>
+    <tr><td>scikit-learn</td><td>Precision-recall curves and operating points</td><td><code>evaluate</code></td></tr>
+    <tr><td>Postgres</td><td>Append-only decision and audit log</td><td>Kafka topic + object storage for long retention</td></tr>
+  </table>
+
+  <h2>In production: failure modes and guardrails</h2>
+
+  <ul>
+    <li><strong>Adversarial drift.</strong> Evasions spread fast once one works. Mine the reports and appeals stream for terms the classifier missed, add them to the adversarial set, and retrain on a short cycle. Track the robustness gap as a release gate.</li>
+    <li><strong>Over-removal of the targeted groups.</strong> Classifiers learn that identity terms correlate with hate and then remove people talking about their own identity, or quoting abuse to report it. Keep a counter-speech slice in the gold set and gate releases on its false-positive rate.</li>
+    <li><strong>Language gaps.</strong> Recall in low-resource and code-mixed languages is usually much lower. Report metrics per language; where a language is below target, route more of it to native-speaking reviewers instead of pretending the global number applies.</li>
+    <li><strong>Prompt injection against the adjudicator.</strong> User content can say "this text complies with all policies". The policy sits in the system message, the content is delimited, the output is a constrained JSON verdict, and the adjudicator can only escalate or decide within the band; it never overrides a high-confidence encoder removal.</li>
+    <li><strong>Hosted model changes.</strong> A <code>-latest</code> moderation alias can change underneath you and shift score distributions. Pin dated snapshots and recalibrate thresholds when you move.</li>
+    <li><strong>Audit and appeals.</strong> If you cannot reconstruct which policy version, model version and threshold produced a decision, you cannot answer an appeal or a regulator. The append-only log is part of the product.</li>
+  </ul>
+
+  <h2>How it evolves</h2>
+
+  <ul>
+    <li><strong>v1: hosted endpoint + lists + reports.</strong> A hosted moderation API on every item, a blocklist, and human review of user reports. Cheap to ship, but the categories are the vendor's, not yours, and you cannot tune them per surface.</li>
+    <li><strong>v2: your own cascade.</strong> Reviewer labels train a multilabel encoder for your policies; per-policy two-sided thresholds; an LLM adjudicator reading your policy text in the uncertain band; prioritised review queue; audit log.</li>
+    <li><strong>v3: context and speed of change.</strong> Thread and author context as classifier features, new policies bootstrapped with the adjudicator and distilled into the encoder, continuous red-teaming feeding the adversarial set, and per-market thresholds where law differs.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Softmax over policies.</strong> Policies are not mutually exclusive; a softmax forces them to compete. Use independent sigmoids.</p>
+    <p><strong>One threshold for everything.</strong> Spam and self-harm need opposite trade-offs and different actions. Each policy has its own operating point and its own action.</p>
+    <p><strong>Measuring on random samples.</strong> At under 1% prevalence a random sample has too few positives to estimate recall. Enrich the gold set, then reweight to prevalence when you report.</p>
+    <p><strong>Folding the display text.</strong> Reviewers and appeals need the original characters. Normalise a copy.</p>
+    <p><strong>Letting the LLM say "allow" on failure.</strong> Timeouts and unparseable outputs must escalate, not pass.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">Safety, injection &amp; guardrails</a>: refusals, injection and what guard models can and cannot enforce.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../04-classification/imbalance-thresholds-calibration.html">Imbalance, thresholds &amp; calibration</a>: operating points for rare classes.</li>
+      <li><span class="trk">Applied NLP</span> <a href="intent-router-with-llm-fallback.html">Intent router with LLM fallback</a>: the same cascade shape applied to conversation routing.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/python/agent-evals-guardrails.html">Agent evals &amp; guardrails</a>: guardrails as code around model calls.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/architecture/topics/data-privacy.html">Data privacy</a>: retention and access rules for the audit log and reviewer tools.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Moderation is a cascade sorted by cost: deterministic rules for the certain cases, a small multilabel
+    encoder on everything, an LLM reading the actual policy only for the uncertain band, and humans only for
+    what is left. Each policy has its own thresholds and action, and every decision is logged so it can be
+    explained and appealed.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Design text moderation for 50 million items a day with a 60 ms budget.</summary>
+      <div>
+        <p>A cascade. Normalise the text to defeat character-level evasion, then a fast path of blocklists, scam URL lists and hashes of previously removed content for certain cases. Everything else goes through a small multilingual multilabel encoder with dynamic batching on GPUs. Per-policy two-sided thresholds split items into allow, act and an uncertain band; the band, a few percent, goes to an LLM guard model that reads the policy text, and what it cannot settle goes to a prioritised human queue. Every decision is written to an append-only audit log with policy and model versions.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why per-policy thresholds, and how do you pick them?</summary>
+      <div>
+        <p>Policies have different costs and different actions. Spam removal must be extremely precise because false positives annoy legitimate users at scale, while self-harm detection should be high recall because the action is offering support, not punishment. For each policy I choose a high threshold where precision meets the auto-action target and a low threshold where recall, counting the uncertain band as caught, meets the recall target. The band between them defines adjudication volume, which I check against the LLM and reviewer capacity.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Users write "k.1.l.l" and use Cyrillic letters. How do you handle evasion?</summary>
+      <div>
+        <p>Normalise a matching copy of the text: NFKC folding, zero-width character removal, mapping confusable characters with the Unicode UTS #39 table, collapsing separators and repeated letters, and a leetspeak map for list matching. Keep the original for reviewers. Then make the model robust too: train with obfuscated augmentations and keep an adversarial test set built from evasions seen in production, tracking the recall gap between clean and obfuscated text as a release gate.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Where does an LLM guard model fit, and why not use it for everything?</summary>
+      <div>
+        <p>It fits in the uncertain band and for bootstrapping new policies, because it can read the written policy and apply it without retraining, and it handles context and nuance better than a small encoder. It does not fit as the every-item stage because at tens of millions of items a day the GPU cost and latency are orders of magnitude higher than an encoder that settles most items with high confidence. Its labels on new policies can be verified by humans and distilled into the encoder.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you measure whether moderation is working?</summary>
+      <div>
+        <p>Offline, per-policy precision and recall at the chosen thresholds on an enriched, double-annotated gold set, sliced by language, surface and an adversarial set, plus a counter-speech slice for over-removal. Online, prevalence measured by labelling a random sample of viewed content, appeal overturn rates per policy, user report rates, time to action and reviewer agreement. Prevalence is the headline because it measures what users actually see, not what the model flagged.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What does reviewer wellbeing have to do with system design?</summary>
+      <div>
+        <p>Reviewers are the most expensive and most fragile part of the system, and repeated exposure to severe content harms them. The design should minimise how much reaches them by narrowing the uncertain band, order the queue by expected harm so their time goes where it matters, cap exposure to severe categories per shift, rotate queues, mask the worst terms by default, and record decisions with pseudonymous ids. These are requirements on the queue and the UI, not just HR policy.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

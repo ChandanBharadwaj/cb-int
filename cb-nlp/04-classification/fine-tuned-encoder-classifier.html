@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fine-Tuned Encoder Classifier — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="04-classification/fine-tuned-encoder-classifier">
+<main id="content">
+
+  <h1>Fine-Tuned Encoder Classifier</h1>
+
+  <p>
+    When you have a few hundred labelled examples per class or more, fine-tuning a whole
+    encoder (every weight, plus a new classification head) is usually the most accurate thing you
+    can serve at encoder cost: one forward pass, a few milliseconds, no per-call API bill. This
+    page covers the classification-specific decisions on the M4 ticket data: model and head
+    configuration for multiclass and multilabel, truncation for long texts, metrics, class
+    weights and focal loss, multilabel thresholds, hierarchical labels, and inference. The
+    general <code>Trainer</code> mechanics (arguments, checkpoints, mixed precision, debugging)
+    are taught in <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Fine-tuned encoder classifier pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Tokenise</span>
+      <span class="st-lib">AutoTokenizer · datasets.map</span>
+      <span class="st-note">truncate: head, head+tail or chunks</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Model + head</span>
+      <span class="st-lib">AutoModelForSequenceClassification</span>
+      <span class="st-note">num_labels, id2label, problem_type</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Loss</span>
+      <span class="st-lib">torch · custom compute_loss</span>
+      <span class="st-note">CE / BCE, class weights, focal</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Train</span>
+      <span class="st-lib">transformers · Trainer</span>
+      <span class="st-note">2 to 5 epochs, lr 2e-5 to 5e-5</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">compute_metrics · scikit-learn</span>
+      <span class="st-note">macro-F1 selects the checkpoint</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Thresholds</span>
+      <span class="st-lib">numpy on val logits</span>
+      <span class="st-note">per label, multilabel only</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Infer</span>
+      <span class="st-lib">pipeline · batched model calls</span>
+      <span class="st-note">label + probability</span>
+    </div>
+  </div>
+
+  <h2>Recap: new head, borrowed body</h2>
+
+  <p>
+    A pretrained encoder already maps text to contextual vectors. Fine-tuning attaches a small
+    randomly initialised linear layer (the head) to a pooled representation of the sequence and
+    trains everything end to end with a small learning rate, so the body adapts a little and the
+    head a lot. Why this transfers so well, and the freezing options in between, are covered in
+    <a href="../../cb-ml-transformers/08-fine-tuning/transfer-learning-and-heads.html">Transfer Learning &amp; Heads</a>;
+    the data-first recipe and hyperparameter priorities are in
+    <a href="../../cb-ml-transformers/08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a>.
+    Compared with SetFit (<a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>),
+    the whole network optimises the classification loss directly, which needs more data but has
+    a higher ceiling.
+  </p>
+
+  <h2>Model + head</h2>
+
+  <p>
+    Two encoder families dominate English classification fine-tunes in late 2026.
+    <strong>ModernBERT</strong> (<code>answerdotai/ModernBERT-base</code> and <code>-large</code>,
+    needs transformers 4.48 or later) has an 8,192-token context, rotary positions and efficient
+    attention, so it is fast and handles long tickets. <strong>DeBERTa-v3</strong>
+    (<code>microsoft/deberta-v3-base</code>) is older, limited to 512 tokens in practice and slower,
+    because its disentangled attention does not use the fused attention kernels, but it remains a
+    strong and well-understood baseline. For multilingual tickets use a multilingual encoder such
+    as <code>jhu-clsp/mmBERT-base</code> or XLM-RoBERTa. Model choice is discussed in
+    <a href="../03-model-families/encoder-only-models.html">M3.1</a>.
+  </p>
+
+  <p>
+    <code>AutoModelForSequenceClassification</code> adds the head. Pass the label maps so the
+    saved config, the pipeline output and the API all speak label names, not integers. For
+    multilabel, set <code>problem_type="multi_label_classification"</code>: the model then uses
+    <code>BCEWithLogitsLoss</code> and expects float multi-hot labels.
+  </p>
+
+<pre><code>import torch
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+from taxonomy import LABELS, label2id, id2label
+
+MODEL_ID = "answerdotai/ModernBERT-base"     # or "microsoft/deberta-v3-base"
+tok = AutoTokenizer.from_pretrained(MODEL_ID)
+
+# Multiclass: softmax + cross-entropy, integer labels
+model = AutoModelForSequenceClassification.from_pretrained(
+    MODEL_ID,
+    num_labels=len(LABELS),
+    id2label=id2label,
+    label2id=label2id,
+)
+
+# Multilabel: sigmoid + BCEWithLogitsLoss, float multi-hot labels
+ml_model = AutoModelForSequenceClassification.from_pretrained(
+    MODEL_ID,
+    num_labels=len(LABELS),
+    id2label=id2label,
+    label2id=label2id,
+    problem_type="multi_label_classification",
+)
+
+print(model.config.problem_type, ml_model.config.problem_type)
+# None multi_label_classification   (None is inferred as single_label from integer labels)
+print(sum(p.numel() for p in model.parameters()) / 1e6)
+# about 150 (million parameters)</code></pre>
+
+  <h2>Tokenise</h2>
+
+  <p>
+    Look at the token-length distribution before choosing <code>max_length</code>. Most tickets
+    are short; a few are pasted email threads. Padding every example to the maximum wastes
+    compute, so tokenise without padding and let <code>DataCollatorWithPadding</code> pad each
+    batch to its own longest member (dynamic padding).
+  </p>
+
+  <p>
+    For texts longer than you want to pay for, plain truncation keeps the start. Two better
+    options: <strong>head + tail</strong> keeps the first and last parts, which for emails holds
+    the subject, the request and the sign-off question while dropping the quoted thread in the
+    middle; <strong>chunk and aggregate</strong> splits the text into overlapping windows,
+    classifies each and combines the results (max for "does any part mention X", mean of
+    probabilities for overall topic). Head + tail is the usual training-time choice; chunking is
+    mostly an inference-time tool for long documents.
+  </p>
+
+<pre><code>import numpy as np
+import pandas as pd
+from datasets import Dataset, DatasetDict
+from transformers import DataCollatorWithPadding
+
+splits = {s: pd.read_parquet(f"{s}.parquet") for s in ["train", "val", "test"]}
+lengths = [len(x) for x in tok(splits["train"]["text"].tolist())["input_ids"]]
+print(np.percentile(lengths, [50, 95, 99, 100]))
+# [  42.  188.  611. 3120.]   (illustrative)
+
+MAX_LEN, HEAD = 512, 128
+
+def head_tail_encode(text: str) -&gt; dict:
+    ids = tok(text, add_special_tokens=False)["input_ids"]
+    budget = MAX_LEN - tok.num_special_tokens_to_add()
+    if len(ids) &gt; budget:
+        ids = ids[:HEAD] + ids[-(budget - HEAD):]      # keep start and end, drop the middle
+    ids = tok.build_inputs_with_special_tokens(ids)
+    return {"input_ids": ids, "attention_mask": [1] * len(ids)}
+
+def prepare(df: pd.DataFrame) -&gt; Dataset:
+    ds = Dataset.from_dict({"text": df["text"].tolist(),
+                            "labels": df["intent"].map(label2id).tolist()})
+    return ds.map(lambda ex: head_tail_encode(ex["text"]), remove_columns=["text"])
+
+ds = DatasetDict({s: prepare(df) for s, df in splits.items()})
+collator = DataCollatorWithPadding(tok, pad_to_multiple_of=8)</code></pre>
+
+  <h2>Evaluate</h2>
+
+  <p>
+    <code>compute_metrics</code> receives the model's logits and the gold labels for the whole
+    evaluation set and returns a dict; the Trainer logs it and, with
+    <code>metric_for_best_model</code>, uses it to keep the best checkpoint. Select on macro-F1,
+    not loss or accuracy, so rare intents count. Metric definitions are in
+    <a href="../09-evaluation/classification-metrics.html">M9.2</a>.
+  </p>
+
+<pre><code>from sklearn.metrics import f1_score, accuracy_score
+
+def compute_metrics(eval_pred):
+    logits, labels = eval_pred.predictions, eval_pred.label_ids
+    preds = logits.argmax(-1)
+    per_class = f1_score(labels, preds, average=None, labels=list(range(len(LABELS))), zero_division=0)
+    return {
+        "macro_f1": f1_score(labels, preds, average="macro"),
+        "accuracy": accuracy_score(labels, preds),
+        "f1_double_charge": per_class[label2id["double_charge"]],   # watch the rare one
+    }
+
+def compute_metrics_multilabel(eval_pred, threshold=0.5):
+    probs = 1 / (1 + np.exp(-eval_pred.predictions))               # sigmoid
+    preds = (probs &gt; threshold).astype(int)
+    labels = eval_pred.label_ids.astype(int)
+    return {"micro_f1": f1_score(labels, preds, average="micro", zero_division=0),
+            "macro_f1": f1_score(labels, preds, average="macro", zero_division=0)}</code></pre>
+
+  <h2>Loss</h2>
+
+  <p>
+    The default loss is unweighted cross-entropy, which under-serves rare classes. Two
+    classification-specific changes are common. <strong>Class weights</strong> multiply each
+    example's loss by a per-class weight (often inverse frequency, softened with a square root).
+    <strong>Focal loss</strong> multiplies by (1 − p<sub>t</sub>)<sup>γ</sup>, where
+    p<sub>t</sub> is the probability of the true class, so easy, already-correct examples
+    contribute little and training focuses on hard ones; γ = 2 is the usual starting point. Both
+    go in a <code>Trainer</code> subclass that overrides <code>compute_loss</code>. Keep the
+    <code>num_items_in_batch</code> argument in the signature: recent transformers versions
+    (including v5) pass it. Whether these help more than threshold moving is discussed in
+    <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>.
+  </p>
+
+<pre><code>import torch.nn.functional as F
+from transformers import Trainer
+
+counts = np.bincount(ds["train"]["labels"], minlength=len(LABELS))
+class_weights = torch.tensor(np.sqrt(counts.sum() / (len(LABELS) * counts)), dtype=torch.float)
+
+class ClassBalancedTrainer(Trainer):
+    def __init__(self, *args, class_weights=None, focal_gamma: float = 0.0, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.class_weights = class_weights
+        self.focal_gamma = focal_gamma
+
+    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        labels = inputs.pop("labels")
+        outputs = model(**inputs)
+        logits = outputs.logits.float()
+        w = self.class_weights.to(logits.device) if self.class_weights is not None else None
+        ce = F.cross_entropy(logits, labels, weight=w, reduction="none")       # per example
+        if self.focal_gamma &gt; 0:
+            p_t = torch.exp(-F.cross_entropy(logits, labels, reduction="none"))   # prob of true class
+            ce = (1 - p_t) ** self.focal_gamma * ce
+        loss = ce.sum() / (w[labels].sum() if w is not None else len(labels))
+        return (loss, outputs) if return_outputs else loss</code></pre>
+
+  <h2>Train</h2>
+
+  <p>
+    Typical starting points for base-size encoders on a few thousand short texts: learning rate
+    2e-5 to 5e-5 (sweep a few values; it is the hyperparameter that matters most), 3 to 5 epochs,
+    batch size 16 to 32, 6 to 10% of steps as warmup, weight decay 0.01, bf16 on recent GPUs.
+    Larger models want the lower end of the learning-rate range. Evaluate every epoch and keep
+    the best checkpoint by macro-F1. Run three seeds before believing a one-point difference.
+  </p>
+
+<pre><code>from transformers import TrainingArguments, EarlyStoppingCallback
+
+args = TrainingArguments(
+    output_dir="out/intent-modernbert",
+    learning_rate=5e-5,
+    num_train_epochs=4,
+    per_device_train_batch_size=32,
+    per_device_eval_batch_size=64,
+    warmup_steps=60,                    # about 6% of ~1,070 steps
+    weight_decay=0.01,
+    lr_scheduler_type="linear",
+    bf16=torch.cuda.is_available(),
+    eval_strategy="epoch",
+    save_strategy="epoch",
+    save_total_limit=2,
+    load_best_model_at_end=True,
+    metric_for_best_model="macro_f1",
+    greater_is_better=True,
+    logging_steps=50,
+    report_to="none",
+    seed=42,
+)
+
+trainer = ClassBalancedTrainer(
+    model=model, args=args,
+    train_dataset=ds["train"], eval_dataset=ds["val"],
+    processing_class=tok, data_collator=collator,
+    compute_metrics=compute_metrics,
+    class_weights=class_weights, focal_gamma=0.0,
+    callbacks=[EarlyStoppingCallback(early_stopping_patience=2)],
+)
+trainer.train()
+print(trainer.evaluate(ds["test"], metric_key_prefix="test"))
+# {'test_macro_f1': 0.912, 'test_accuracy': 0.927, 'test_f1_double_charge': 0.86, ...}   (illustrative)
+trainer.save_model("models/intent-modernbert-v1")       # weights + config with id2label
+tok.save_pretrained("models/intent-modernbert-v1")</code></pre>
+
+  <h2>Thresholds</h2>
+
+  <p>
+    A multilabel model outputs an independent probability per label, and 0.5 is rarely the best
+    cut-off for every label: rare labels often need a lower one to get any recall. Tune one
+    threshold per label on the validation set and ship the thresholds with the model. (For
+    multiclass, argmax is the decision; thresholds there are about abstaining, covered in
+    <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>.)
+  </p>
+
+<pre><code>import json
+
+def tune_thresholds(val_logits: np.ndarray, val_labels: np.ndarray, grid=np.linspace(0.05, 0.95, 19)):
+    probs = 1 / (1 + np.exp(-val_logits))
+    best = {}
+    for j, name in enumerate(LABELS):
+        scores = [f1_score(val_labels[:, j], probs[:, j] &gt;= t, zero_division=0) for t in grid]
+        best[name] = float(grid[int(np.argmax(scores))])
+    return best
+
+# ml_trainer is the same setup as above with ml_model, float multi-hot labels and the default loss
+val_out = ml_trainer.predict(ml_ds["val"])
+thresholds = tune_thresholds(val_out.predictions, val_out.label_ids.astype(int))
+print(thresholds)
+# {'refund_request': 0.45, 'double_charge': 0.3, 'item_damaged': 0.4, ...}   (illustrative)
+json.dump(thresholds, open("models/intent-ml-v1/thresholds.json", "w"), indent=2)</code></pre>
+
+  <h2>Hierarchical labels</h2>
+
+  <p>
+    Suppose intents roll up into departments (Billing: refund, double charge, payment failed;
+    Logistics: late, damaged, return label, address; Account; Sales; Other). There are four
+    common designs, in rough order of preference:
+  </p>
+
+  <table class="libs">
+    <tr><th>Design</th><th>How</th><th>Use when</th></tr>
+    <tr><td>Flat over leaves</td><td>Classify the leaf; derive the parent by lookup</td><td>Default. Leaves have enough data; parent accuracy comes free and is consistent</td></tr>
+    <tr><td>Multi-head, shared encoder</td><td>One encoder, one head per level, summed losses</td><td>Some leaves are sparse; parent prediction is needed as a fallback when the leaf is uncertain</td></tr>
+    <tr><td>Top-down cascade</td><td>Parent model, then a per-parent child model</td><td>Levels owned by different teams or changing at different rates; errors compound</td></tr>
+    <tr><td>Path as multilabel</td><td>Labels are all nodes on the path; BCE over every node</td><td>Deep or irregular trees; needs a consistency rule at inference</td></tr>
+  </table>
+
+<pre><code>import torch.nn as nn
+from transformers import AutoModel
+
+DEPT_OF = {"refund_request": "billing", "double_charge": "billing", "payment_failed": "billing",
+           "delivery_late": "logistics", "item_damaged": "logistics", "return_label": "logistics",
+           "change_address": "logistics", "cancel_order": "sales", "product_question": "sales",
+           "account_access": "account", "out_of_scope": "other"}
+DEPTS = sorted(set(DEPT_OF.values()))
+
+class TwoLevelClassifier(nn.Module):
+    """Shared encoder, a department head and an intent head. Loss = CE(dept) + CE(intent)."""
+    def __init__(self, model_id: str, n_dept: int, n_intent: int, dept_weight: float = 0.5):
+        super().__init__()
+        self.encoder = AutoModel.from_pretrained(model_id)
+        hidden = self.encoder.config.hidden_size
+        self.dept_head = nn.Linear(hidden, n_dept)
+        self.intent_head = nn.Linear(hidden, n_intent)
+        self.dept_weight = dept_weight
+
+    def forward(self, input_ids, attention_mask, dept_labels=None, intent_labels=None):
+        h = self.encoder(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
+        mask = attention_mask.unsqueeze(-1).to(h.dtype)
+        pooled = (h * mask).sum(1) / mask.sum(1)              # masked mean pooling
+        dept_logits, intent_logits = self.dept_head(pooled), self.intent_head(pooled)
+        loss = None
+        if intent_labels is not None:
+            loss = (F.cross_entropy(intent_logits, intent_labels)
+                    + self.dept_weight * F.cross_entropy(dept_logits, dept_labels))
+        return {"loss": loss, "dept_logits": dept_logits, "intent_logits": intent_logits}</code></pre>
+
+  <h2>Infer</h2>
+
+  <p>
+    The <code>pipeline</code> is the quickest way to serve: it reads <code>id2label</code> from
+    the config and applies softmax, or sigmoid for multilabel models. <code>top_k=None</code>
+    returns every label's score. For throughput, call the model directly: sort inputs by length
+    so each batch pads little, run under <code>torch.inference_mode()</code>, and keep the
+    tokenizer settings identical to training (including head + tail truncation if you used it).
+    Production serving with ONNX Runtime, quantisation and TEI is in
+    <a href="../10-production/serving-encoders.html">M10.1</a>.
+  </p>
+
+<pre><code>from transformers import pipeline
+
+clf = pipeline("text-classification", model="models/intent-modernbert-v1",
+               device=0 if torch.cuda.is_available() else -1)
+print(clf("I was charged twice for order A-4471", top_k=3, truncation=True, max_length=512))
+# [{'label': 'double_charge', 'score': 0.97}, {'label': 'refund_request', 'score': 0.02}, ...]
+
+# Batched raw calls, sorted by length
+infer_model = AutoModelForSequenceClassification.from_pretrained("models/intent-modernbert-v1").eval()
+if torch.cuda.is_available():
+    infer_model = infer_model.to("cuda", dtype=torch.bfloat16)
+
+@torch.inference_mode()
+def classify(texts: list[str], batch_size: int = 64) -&gt; list[tuple[str, float]]:
+    order = np.argsort([len(t) for t in texts])
+    out: list = [None] * len(texts)
+    for i in range(0, len(texts), batch_size):
+        idx = order[i:i + batch_size]
+        enc = tok([texts[j] for j in idx], padding=True, truncation=True,
+                  max_length=MAX_LEN, return_tensors="pt").to(infer_model.device)
+        probs = infer_model(**enc).logits.float().softmax(-1).cpu()
+        conf, pred = probs.max(-1)
+        for j, p, c in zip(idx, pred.tolist(), conf.tolist()):
+            out[j] = (infer_model.config.id2label[p], round(c, 4))
+    return out
+
+# Chunk and aggregate for very long inputs: overlapping windows, mean of probabilities
+@torch.inference_mode()
+def classify_long(text: str, window: int = 512, stride: int = 64) -&gt; str:
+    enc = tok(text, truncation=True, max_length=window, stride=stride,
+              return_overflowing_tokens=True, padding=True, return_tensors="pt")
+    enc.pop("overflow_to_sample_mapping", None)
+    probs = infer_model(**enc.to(infer_model.device)).logits.float().softmax(-1).mean(0)
+    return infer_model.config.id2label[int(probs.argmax())]</code></pre>
+
+  <h2>How much data to beat M4.2 and M4.3</h2>
+
+  <p>
+    The pattern on intent-style data is consistent, though the crossover points vary by task.
+    With under about 50 examples per class, SetFit or an LLM usually beats a full fine-tune, which
+    overfits or fails to move the randomly initialised head far enough. Between roughly 100 and
+    a few hundred per class, a fine-tuned encoder catches up with SetFit and clearly passes
+    TF-IDF on paraphrase-heavy classes. With a thousand or more per class it is typically the most
+    accurate option short of a large LLM, and much cheaper to run. On keyword-driven tasks the
+    gap over TF-IDF can be only a couple of points; whether that pays for a GPU service is a
+    product decision. Measure it with the same subsampling curve you used in M4.2 and M4.3.
+  </p>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>transformers</td><td><code>AutoModelForSequenceClassification</code>, <code>Trainer</code>, <code>TrainingArguments</code>, <code>DataCollatorWithPadding</code>, <code>pipeline</code></td><td>A plain PyTorch loop; <code>accelerate</code> for custom multi-GPU loops</td></tr>
+    <tr><td>tokenizers (via AutoTokenizer)</td><td>Fast tokenisation, overflow windows with stride</td><td>None in practice</td></tr>
+    <tr><td>datasets</td><td>Tokenise with <code>map</code>, feed the Trainer</td><td>A torch <code>Dataset</code></td></tr>
+    <tr><td>torch</td><td>Custom loss (class weights, focal), multi-head model</td><td>None</td></tr>
+    <tr><td>scikit-learn</td><td>F1 and accuracy inside <code>compute_metrics</code></td><td>evaluate</td></tr>
+    <tr><td>optimum / onnxruntime</td><td>Export and quantise for serving (M10.1)</td><td>TEI, which also serves sequence-classification models</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Training cost.</strong> A base-size encoder on about 10,000 short tickets trains in minutes to tens of minutes on one modern GPU; a large model takes a few times longer. Hyperparameter sweeps and seeds multiply this (illustrative).</li>
+    <li><strong>Serving.</strong> A base model on a GPU serves short tickets in single-digit milliseconds per batch-of-one and thousands per second in batches; ONNX with int8 quantisation on CPU is often 10 to 30 ms per short ticket (illustrative). Long inputs cost quadratically more in attention, so cap length.</li>
+    <li><strong>Artefacts.</strong> Ship weights, tokenizer, config (with <code>id2label</code>), thresholds file, taxonomy version and the eval report together, and register them as one version (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
+    <li><strong>Retraining.</strong> Retrain when the taxonomy changes or monitored metrics drop; adding a class means a new head and a retrain, unlike kNN (M4.3).</li>
+    <li><strong>Failure modes:</strong> overconfident probabilities (calibrate, M4.6), silent truncation of long inputs, tokenizer mismatch between training and serving, and catastrophic overfitting on tiny datasets (loss goes to zero while validation macro-F1 stalls).</li>
+  </ul>
+
+  <h3>How the M4 approaches compare</h3>
+
+  <p>
+    The same table ends every approach page in this module. It describes the running ticket
+    dataset (11 intents, about 12,000 labelled tickets, short English texts). All numbers are
+    illustrative orders of magnitude, not benchmark results; measure on your own data.
+  </p>
+
+  <table class="libs">
+    <tr><th>Approach</th><th>Labelled data needed</th><th>Train time</th><th>Latency per ticket</th><th>Cost per 1M tickets</th><th>Typical macro-F1 (illustrative)</th></tr>
+    <tr><td><a href="../04-classification/tfidf-linear-baseline.html">TF-IDF + linear (M4.2)</a></td><td>200 to 1,000 per class</td><td>Seconds to minutes, CPU</td><td>Under 1 ms, CPU</td><td>Cents of CPU</td><td>0.78 to 0.85</td></tr>
+    <tr><td><a href="../04-classification/embeddings-plus-head-and-setfit.html">Frozen embeddings + head or kNN (M4.3)</a></td><td>20 to 200 per class</td><td>Minutes (one embedding pass)</td><td>5 to 20 ms, CPU, small model</td><td>Under $1 self-hosted</td><td>0.82 to 0.88</td></tr>
+    <tr><td><a href="../04-classification/embeddings-plus-head-and-setfit.html">SetFit (M4.3)</a></td><td>8 to 64 per class</td><td>Minutes, one GPU</td><td>Same as embeddings + head</td><td>Under $1 self-hosted</td><td>0.83 to 0.88</td></tr>
+    <tr><td><a href="../04-classification/fine-tuned-encoder-classifier.html">Fine-tuned encoder (M4.4)</a></td><td>Hundreds per class, thousands total</td><td>10 to 60 min, one GPU</td><td>3 to 30 ms (GPU, or ONNX on CPU)</td><td>About $1 self-hosted</td><td>0.88 to 0.93</td></tr>
+    <tr><td><a href="../04-classification/zero-shot-nli-and-llm.html">NLI zero-shot (M4.5)</a></td><td>None (label names)</td><td>None</td><td>One pass per label: 100 ms or more for 11 labels on CPU</td><td>A few dollars self-hosted</td><td>0.50 to 0.70</td></tr>
+    <tr><td><a href="../04-classification/zero-shot-nli-and-llm.html">LLM zero/few-shot (M4.5)</a></td><td>0 to 5 per class, in the prompt</td><td>None</td><td>0.3 to 2 s via API</td><td>Tens to thousands of dollars, by model size and caching</td><td>0.80 to 0.90</td></tr>
+  </table>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Integer labels in a multilabel model.</strong> With <code>problem_type="multi_label_classification"</code> the labels must be float multi-hot vectors; integer class ids raise a shape or dtype error, or worse, a single-label model silently trains on the first label only.</p>
+    <p><strong>Forgetting id2label.</strong> Without it the pipeline returns <code>LABEL_7</code>, and an off-by-one in a separately stored mapping misroutes a whole class. Keep the mapping in the model config, generated from the taxonomy enum.</p>
+    <p><strong>Learning rate too high.</strong> 1e-4 and above often diverges or collapses to predicting the majority class on base models. If validation macro-F1 is flat at the majority-class level, lower the learning rate first.</p>
+    <p><strong>Selecting the checkpoint on the test set.</strong> Early stopping and threshold tuning use validation; the test set is evaluated once.</p>
+    <p><strong>Different truncation at train and serve time.</strong> Training with head + tail and serving with plain truncation shifts the input distribution for long tickets. Share one preprocessing function.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/08-fine-tuning/transfer-learning-and-heads.html">Transfer Learning &amp; Heads</a>: why a new head on a pretrained body works, and the freezing dial.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a>: hyperparameters ranked, data needs and reading training curves.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/08-fine-tuning/lora-and-peft.html">LoRA &amp; PEFT</a>: adapters, when you need many task variants of one encoder.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p3-fine-tuning.html">Fine-Tuning</a>: where full fine-tuning sits against prompting and RAG.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1 Full Fine-Tune with Trainer</a>: the Trainer mechanics this page skips.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    A fine-tuned encoder is a pretrained body plus a new linear head, trained end to end with a
+    small learning rate; the classification-specific work is in the configuration: label maps,
+    problem type, truncation, a loss that respects rare classes, per-label thresholds and
+    checkpoint selection on macro-F1. With hundreds of examples per class it is usually the most
+    accurate model you can serve at encoder cost.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>What does AutoModelForSequenceClassification add to a pretrained encoder, and what changes for multilabel?</summary>
+      <div>
+        <p>It adds a classification head on a pooled sequence representation, typically a dense layer and a linear projection to num_labels logits, initialised randomly. For single-label tasks the model computes cross-entropy over a softmax with integer labels. Setting problem_type to multi_label_classification switches the loss to BCEWithLogitsLoss, so each label gets an independent sigmoid and the labels must be float multi-hot vectors. id2label and label2id go into the config so predictions and the pipeline use label names.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you handle tickets longer than the model's context or your latency budget?</summary>
+      <div>
+        <p>First measure the length distribution; often only the top one or two percent are long. For training, head plus tail truncation keeps the start and the end, which for emails contains the request and drops quoted history in the middle. For long documents at inference, split into overlapping windows with a stride, classify each and aggregate by max for presence-type labels or mean probability for topic. A long-context encoder such as ModernBERT can take the full text but attention cost grows with length, so a cap still makes sense.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When would you use focal loss instead of class weights, and how do you implement either with the Trainer?</summary>
+      <div>
+        <p>Class weights rescale the loss by class frequency, which helps when rare classes are simply under-represented. Focal loss down-weights examples the model already gets right with high confidence, which helps when many easy examples dominate the gradient, regardless of class. Both are implemented by subclassing Trainer and overriding compute_loss: pop the labels, run the model, compute per-example cross-entropy with a weight tensor and optionally multiply by one minus p-true to the power gamma, then reduce. In practice I compare them against unweighted training plus threshold tuning, which is often as good.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why tune per-label thresholds for a multilabel classifier, and how?</summary>
+      <div>
+        <p>Each label's sigmoid output has its own score distribution, influenced by label frequency and difficulty, so a single 0.5 cut-off is too high for rare labels and sometimes too low for frequent ones. I take validation-set logits, apply the sigmoid, and for each label search a grid of thresholds for the one maximising F1, or the one meeting a required precision. Thresholds are saved with the model and applied at inference. They must be tuned on validation data, never on the test set, and re-tuned after retraining.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your labels form a two-level hierarchy. What architecture do you choose?</summary>
+      <div>
+        <p>My default is a flat classifier over leaves with the parent derived by lookup, because it uses all the data and guarantees consistent predictions. If some leaves are too sparse, I use one shared encoder with a head per level and a summed loss, which lets the parent head act as a fallback when the leaf is uncertain. A top-down cascade of separate models fits only when levels are owned or updated separately, since errors at the top propagate. I evaluate per level and check how often predicted leaf and parent disagree.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How much labelled data do you need before fine-tuning an encoder beats SetFit or a TF-IDF baseline?</summary>
+      <div>
+        <p>It depends on the task, so I measure it with a learning curve on subsamples. Typically, below roughly 50 examples per class SetFit or an LLM wins, because full fine-tuning overfits and the new head is under-trained. Around 100 to a few hundred per class the fine-tuned encoder catches up, and with a thousand or more it is usually the most accurate option at encoder serving cost. Against TF-IDF the gap is large for paraphrase-heavy classes and small for keyword-driven ones, which decides whether the GPU service is worth it.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

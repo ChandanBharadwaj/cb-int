@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NLP from Java &amp; Spring Boot — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="10-production/nlp-from-java-and-spring">
+<main id="content">
+
+  <h1>NLP from Java &amp; Spring Boot</h1>
+
+  <p>
+    Models are trained in Python, but the services that need them are often Spring Boot. There are
+    three ways to connect the two: call a model service over HTTP or gRPC, run an exported ONNX model
+    inside the JVM, or use Spring AI or LangChain4j for LLM calls, embeddings and pgvector search. This
+    page shows each with working Java, then the surrounding production work: Kafka enrichment pipelines,
+    storing embeddings in Postgres, Micrometer metrics, contract tests with Testcontainers, and keeping
+    preprocessing identical between Python training and Java serving.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Pattern 1: Spring calls a model service</div>
+  <div class="flow" role="list" aria-label="Calling a model service from Spring">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Controller / listener</span>
+      <span class="st-lib">Spring MVC · virtual threads</span>
+      <span class="st-note">text in, DTO out</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Resilience</span>
+      <span class="st-lib">Resilience4j</span>
+      <span class="st-note">bulkhead, circuit breaker, retry</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">HTTP client</span>
+      <span class="st-lib">RestClient · WebClient</span>
+      <span class="st-note">timeouts, pooled connections, batching</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Model service</span>
+      <span class="st-lib">TEI · vLLM · FastAPI</span>
+      <span class="st-note">/predict, /embed, /v1/chat/completions</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Map &amp; observe</span>
+      <span class="st-lib">Jackson · Micrometer</span>
+      <span class="st-note">records, timers, fallbacks</span>
+    </div>
+  </div>
+
+  <div class="flow-title">Pattern 2: the model runs inside the JVM</div>
+  <div class="flow" role="list" aria-label="In-process ONNX inference in Java">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Text</span>
+      <span class="st-lib">String</span>
+      <span class="st-note">same normalisation as training</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Tokenise</span>
+      <span class="st-lib">DJL HuggingFaceTokenizer</span>
+      <span class="st-note">tokenizer.json → ids, mask</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Tensors</span>
+      <span class="st-lib">OnnxTensor.createTensor</span>
+      <span class="st-note">long[][] → native tensors</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Run</span>
+      <span class="st-lib">OrtSession.run</span>
+      <span class="st-note">shared session → logits</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Softmax &amp; label</span>
+      <span class="st-lib">plain Java</span>
+      <span class="st-note">id2label from config.json</span>
+    </div>
+  </div>
+
+  <div class="flow-title">Pattern 3 in a pipeline: Kafka enrichment</div>
+  <div class="flow" role="list" aria-label="Kafka enrichment pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Text events</span>
+      <span class="st-lib">Kafka topic ticket-events</span>
+      <span class="st-note">keyed by ticket id</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Enrichment consumer</span>
+      <span class="st-lib">Spring Kafka batch listener</span>
+      <span class="st-note">dedupe, batch, bounded concurrency</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Model calls</span>
+      <span class="st-lib">TEI / ONNX / Spring AI</span>
+      <span class="st-note">classify, extract, embed</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Store</span>
+      <span class="st-lib">Postgres · pgvector</span>
+      <span class="st-note">idempotent upsert</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Dead letter</span>
+      <span class="st-lib">DeadLetterPublishingRecoverer</span>
+      <span class="st-note">poison or failed events</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Results topic</span>
+      <span class="st-lib">KafkaTemplate</span>
+      <span class="st-note">ticket-enriched for consumers</span>
+    </div>
+  </div>
+
+  <h2>Choosing a pattern</h2>
+
+  <table class="libs">
+    <tr><th></th><th>1. Model service over HTTP/gRPC</th><th>2. In-process ONNX / DJL</th><th>3. Spring AI / LangChain4j</th></tr>
+    <tr><td>Best for</td><td>Any model; GPUs; models shared by many services</td><td>Small encoders (classifiers, NER, embeddings) on CPU with tight latency</td><td>LLM calls, embeddings via APIs, RAG over pgvector</td></tr>
+    <tr><td>Added latency</td><td>A network hop (~1 ms in-cluster) plus serialisation</td><td>None beyond compute</td><td>Network hop to the LLM provider or gateway</td></tr>
+    <tr><td>Scaling</td><td>Model scales independently of the app (own HPA, GPU pool)</td><td>Model scales with the app; every replica holds the weights</td><td>Provider or gateway quotas</td></tr>
+    <tr><td>Ops</td><td>Another deployment, but standard (TEI, vLLM)</td><td>Native memory in the JVM, larger image, model updates need an app release</td><td>API keys, budgets, rate limits</td></tr>
+    <tr><td>Team</td><td>ML team owns the service; Java team owns the client</td><td>Java team owns inference; needs parity tests with Python</td><td>Java team end to end</td></tr>
+    <tr><td>Avoid when</td><td>Sub-millisecond budgets or no platform for another service</td><td>Large models, GPUs, frequent model updates by another team</td><td>The task is a fixed-label classification an encoder does cheaper</td></tr>
+  </table>
+
+  <h2>Pattern 1: call a model service</h2>
+
+  <p>
+    Treat the model service like any remote dependency: a dedicated client with connect and read
+    timeouts, a bulkhead so a slow model cannot consume every request thread, a circuit breaker with a
+    fallback, and retries only for idempotent calls. Inference calls (classify, embed) are idempotent;
+    side effects downstream are not.
+  </p>
+
+<pre data-lang="java"><code>// HTTP client: a RestClient per model service, with explicit timeouts
+@Configuration
+class ModelClientsConfig {
+
+    @Bean
+    RestClient teiClient(RestClient.Builder builder,
+                         @Value("${nlp.tei.base-url}") String baseUrl) {
+        HttpClient http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(500))
+                .executor(Executors.newVirtualThreadPerTaskExecutor())
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
+        factory.setReadTimeout(Duration.ofSeconds(2));          // embed/predict SLO + headroom
+        return builder.baseUrl(baseUrl).requestFactory(factory).build();
+    }
+}
+
+record EmbedRequest(List&lt;String&gt; inputs, boolean normalize, boolean truncate) {}
+record PredictRequest(List&lt;String&gt; inputs, boolean truncate) {}
+record LabelScore(String label, double score) {}
+
+@Service
+class TeiEmbeddingClient {
+    private final RestClient tei;
+    TeiEmbeddingClient(RestClient teiClient) { this.tei = teiClient; }
+
+    // Batching: one HTTP call for up to 64 texts (TEI's --max-client-batch-size)
+    @Bulkhead(name = "tei")
+    @CircuitBreaker(name = "tei")
+    @Retry(name = "tei")
+    public List&lt;float[]&gt; embed(List&lt;String&gt; texts) {
+        return tei.post().uri("/embed")
+                .body(new EmbedRequest(texts, true, true))
+                .retrieve()
+                .body(new ParameterizedTypeReference&lt;List&lt;float[]&gt;&gt;() {});
+    }
+
+    @Bulkhead(name = "tei")
+    @CircuitBreaker(name = "tei", fallbackMethod = "classifyFallback")
+    public List&lt;List&lt;LabelScore&gt;&gt; classify(List&lt;String&gt; texts) {
+        return tei.post().uri("/predict")
+                .body(new PredictRequest(texts, true))
+                .retrieve()
+                .body(new ParameterizedTypeReference&lt;List&lt;List&lt;LabelScore&gt;&gt;&gt;() {});
+    }
+
+    // Degrade, do not fail: route to the human queue when the model is down
+    List&lt;List&lt;LabelScore&gt;&gt; classifyFallback(List&lt;String&gt; texts, Throwable t) {
+        return texts.stream().map(x -&gt; List.of(new LabelScore("human_review", 0.0))).toList();
+    }
+}</code></pre>
+
+<pre data-lang="yaml"><code># application.yml
+spring:
+  threads:
+    virtual:
+      enabled: true              # Java 21+: Tomcat and @Async use virtual threads
+nlp:
+  tei:
+    base-url: http://tei-classify.nlp.svc:8080
+resilience4j:
+  bulkhead:
+    instances:
+      tei: { maxConcurrentCalls: 64, maxWaitDuration: 50ms }   # matches the model's capacity
+  circuitbreaker:
+    instances:
+      tei:
+        slidingWindowType: TIME_BASED
+        slidingWindowSize: 30
+        failureRateThreshold: 50
+        slowCallDurationThreshold: 1s
+        slowCallRateThreshold: 50
+        waitDurationInOpenState: 20s
+        permittedNumberOfCallsInHalfOpenState: 5
+  retry:
+    instances:
+      tei:
+        maxAttempts: 2
+        waitDuration: 100ms
+        enableExponentialBackoff: true
+        enableRandomizedWait: true
+        retryExceptions: [ org.springframework.web.client.ResourceAccessException ]</code></pre>
+
+  <div class="connect callout">
+    <div class="co-head">Virtual threads change the bulkhead, not the model</div>
+    <p>
+      With virtual threads, ten thousand requests can block on the model service cheaply, so the JVM no
+      longer limits concurrency for you: the model service becomes the bottleneck and its queue explodes.
+      The semaphore bulkhead (or Spring Framework 7's <code>@ConcurrencyLimit</code>) is now the thing that
+      caps in-flight calls to what the model can serve. Spring Framework 7 also has a built-in
+      <code>@Retryable</code>; Resilience4j is still the tool for circuit breakers. Use the Resilience4j
+      starter that matches your Spring Boot line.
+    </p>
+  </div>
+
+  <h3>Streaming LLM responses (SSE)</h3>
+
+  <p>
+    vLLM and gateways stream chat completions as server-sent events. <code>WebClient</code> reads the
+    stream as a <code>Flux</code>; an MVC or WebFlux endpoint can relay it to the browser. Set an idle
+    timeout between chunks, and make sure proxies and load balancers do not buffer
+    <code>text/event-stream</code>.
+  </p>
+
+<pre data-lang="java"><code>@RestController
+class SummaryStreamController {
+    private final WebClient llm;
+    private final ObjectMapper json;
+
+    SummaryStreamController(WebClient.Builder b, ObjectMapper json,
+                            @Value("${nlp.llm.base-url}") String baseUrl,
+                            @Value("${nlp.llm.api-key}") String key) {
+        this.llm = b.baseUrl(baseUrl).defaultHeader("Authorization", "Bearer " + key).build();
+        this.json = json;
+    }
+
+    @PostMapping(path = "/summaries/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    Flux&lt;String&gt; stream(@RequestBody String transcript) {
+        Map&lt;String, Object&gt; req = Map.of(
+                "model", "summary-small", "stream", true, "max_tokens", 300, "temperature", 0,
+                "messages", List.of(Map.of("role", "system", "content", "Summarise the call in 5 bullets."),
+                                    Map.of("role", "user", "content", transcript)));
+        return llm.post().uri("/v1/chat/completions").bodyValue(req)
+                .retrieve()
+                .bodyToFlux(new ParameterizedTypeReference&lt;ServerSentEvent&lt;String&gt;&gt;() {})
+                .timeout(Duration.ofSeconds(10))                 // idle timeout between chunks
+                .map(ServerSentEvent::data)
+                .takeWhile(d -&gt; d != null &amp;&amp; !"[DONE]".equals(d))
+                .mapNotNull(this::deltaText);
+    }
+
+    private String deltaText(String chunk) {
+        try {
+            JsonNode delta = json.readTree(chunk).path("choices").path(0).path("delta").path("content");
+            return delta.isMissingNode() || delta.isNull() ? null : delta.asText();
+        } catch (Exception e) { return null; }
+    }
+}</code></pre>
+
+  <h2>Pattern 2: run the model in the JVM</h2>
+
+  <p>
+    Export the encoder to ONNX in Python (<a href="serving-encoders.html">M10.1</a>), copy
+    <code>model.onnx</code>, <code>tokenizer.json</code> and <code>config.json</code> into the service, and
+    run it with <strong>ONNX Runtime for Java</strong>. Tokenise with <strong>DJL's HuggingFace tokenizers
+    binding</strong> (<code>ai.djl.huggingface:tokenizers</code>), which wraps the same Rust library that
+    produced <code>tokenizer.json</code>, so token ids match Python exactly. Never re-implement WordPiece or
+    BPE in Java.
+  </p>
+
+<pre data-lang="xml"><code>&lt;properties&gt;
+  &lt;!-- pin to current releases from Maven Central; record them in the release manifest --&gt;
+  &lt;onnxruntime.version&gt;1.2x.y&lt;/onnxruntime.version&gt;
+  &lt;djl.version&gt;0.3x.y&lt;/djl.version&gt;
+&lt;/properties&gt;
+&lt;dependencies&gt;
+  &lt;dependency&gt;
+    &lt;groupId&gt;com.microsoft.onnxruntime&lt;/groupId&gt;
+    &lt;artifactId&gt;onnxruntime&lt;/artifactId&gt;            &lt;!-- onnxruntime_gpu for CUDA --&gt;
+    &lt;version&gt;${onnxruntime.version}&lt;/version&gt;
+  &lt;/dependency&gt;
+  &lt;dependency&gt;
+    &lt;groupId&gt;ai.djl.huggingface&lt;/groupId&gt;
+    &lt;artifactId&gt;tokenizers&lt;/artifactId&gt;
+    &lt;version&gt;${djl.version}&lt;/version&gt;
+  &lt;/dependency&gt;
+&lt;/dependencies&gt;</code></pre>
+
+<pre data-lang="java"><code>// Tokenise -&gt; Tensors -&gt; Run -&gt; Softmax &amp; label, with one shared session
+import ai.djl.huggingface.tokenizers.Encoding;
+import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import ai.onnxruntime.*;
+
+public final class OnnxTextClassifier implements AutoCloseable {
+    public record Prediction(String label, float score) {}
+
+    private final OrtEnvironment env = OrtEnvironment.getEnvironment();
+    private final OrtSession session;                 // thread-safe for concurrent run()
+    private final HuggingFaceTokenizer tokenizer;     // same tokenizer.json as training
+    private final List&lt;String&gt; id2label;
+    private final boolean needsTokenTypes;
+
+    public OnnxTextClassifier(Path dir, List&lt;String&gt; id2label, int threads) throws Exception {
+        OrtSession.SessionOptions opts = new OrtSession.SessionOptions();
+        opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+        opts.setIntraOpNumThreads(threads);           // = cores you give inference, not all cores
+        this.session = env.createSession(dir.resolve("model.onnx").toString(), opts);
+        this.tokenizer = HuggingFaceTokenizer.builder()
+                .optTokenizerPath(dir.resolve("tokenizer.json"))
+                .optMaxLength(256)                    // the max_length used in training
+                .optTruncation(true)
+                .optPadding(true)                     // pad to the longest text in the batch
+                .build();
+        this.id2label = id2label;
+        this.needsTokenTypes = session.getInputNames().contains("token_type_ids");
+    }
+
+    public List&lt;Prediction&gt; classify(List&lt;String&gt; texts) throws OrtException {
+        Encoding[] enc = tokenizer.batchEncode(texts);
+        long[][] ids = new long[enc.length][], mask = new long[enc.length][], types = new long[enc.length][];
+        for (int i = 0; i &lt; enc.length; i++) {
+            ids[i] = enc[i].getIds();
+            mask[i] = enc[i].getAttentionMask();
+            types[i] = enc[i].getTypeIds();
+        }
+        try (OnnxTensor tIds = OnnxTensor.createTensor(env, ids);
+             OnnxTensor tMask = OnnxTensor.createTensor(env, mask);
+             OnnxTensor tTypes = OnnxTensor.createTensor(env, types)) {
+            Map&lt;String, OnnxTensor&gt; in = new HashMap&lt;&gt;();
+            in.put("input_ids", tIds);
+            in.put("attention_mask", tMask);
+            if (needsTokenTypes) in.put("token_type_ids", tTypes);
+            try (OrtSession.Result out = session.run(in)) {          // frees native output memory
+                float[][] logits = (float[][]) out.get(0).getValue();
+                List&lt;Prediction&gt; result = new ArrayList&lt;&gt;(logits.length);
+                for (float[] row : logits) result.add(softmaxArgmax(row));
+                return result;
+            }
+        }
+    }
+
+    private Prediction softmaxArgmax(float[] z) {
+        float max = Float.NEGATIVE_INFINITY;
+        for (float v : z) max = Math.max(max, v);
+        double sum = 0; int best = 0;
+        double[] p = new double[z.length];
+        for (int k = 0; k &lt; z.length; k++) { p[k] = Math.exp(z[k] - max); sum += p[k]; }
+        for (int k = 1; k &lt; z.length; k++) if (p[k] &gt; p[best]) best = k;
+        return new Prediction(id2label.get(best), (float) (p[best] / sum));
+    }
+
+    @Override public void close() throws OrtException {
+        session.close();
+        tokenizer.close();
+    }
+}</code></pre>
+
+<pre data-lang="java"><code>@Configuration
+class InProcessModelConfig {
+    // One instance per JVM; Spring calls close() on shutdown
+    @Bean(destroyMethod = "close")
+    OnnxTextClassifier ticketIntent(@Value("${nlp.model.dir}") Path dir, ObjectMapper json) throws Exception {
+        JsonNode id2label = json.readTree(dir.resolve("config.json").toFile()).path("id2label");
+        List&lt;String&gt; labels = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; id2label.size(); i++) labels.add(id2label.path(String.valueOf(i)).asText());
+        int threads = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);  // leave cores for the app
+        return new OnnxTextClassifier(dir, labels, threads);
+    }
+}
+// ticketIntent.classify(List.of("I was charged twice for order A-4471"))
+// -&gt; [Prediction[label=billing, score=0.97]]       (illustrative)</code></pre>
+
+  <h3>What to know before going in-process</h3>
+
+  <ul>
+    <li><strong>Session reuse and thread-safety.</strong> Creating an <code>OrtSession</code> loads and optimises the graph (hundreds of milliseconds to seconds); create one at start-up. ONNX Runtime allows concurrent <code>run()</code> calls on one session. Share the tokenizer as well; if your DJL version documents otherwise, keep one per thread.</li>
+    <li><strong>CPU-bound work and virtual threads.</strong> Inference is compute, not I/O. Virtual threads do not make it faster; cap concurrent inference calls (a semaphore sized to cores divided by intra-op threads) or the CPU thrashes and request latency rises for everything in the JVM.</li>
+    <li><strong>Native memory.</strong> Weights, ORT arenas and tensors live outside the Java heap, so <code>-Xmx</code> does not cover them. Leave room in the container limit (weights + activations at max batch × length, plus some), always close <code>OnnxTensor</code> and <code>Result</code> with try-with-resources, and watch RSS, not heap.</li>
+    <li><strong>Packaging.</strong> The ORT JAR bundles native libraries per platform; use a glibc-based image (Alpine/musl needs extra work), and the GPU artifact needs matching CUDA libraries.</li>
+    <li><strong>When it is right</strong>: a small encoder, CPU only, single-digit-millisecond budget, high call volume where a network hop matters, or a service that must run without another deployment. When the model is large, needs a GPU, or is updated weekly by another team, use pattern 1.</li>
+  </ul>
+
+  <p>
+    <strong>DJL</strong> (Deep Java Library) is the higher-level alternative: its <code>Criteria</code> API
+    loads a model with an engine (ONNX Runtime, PyTorch) and a <code>Translator</code> that does pre- and
+    post-processing, including ready-made HuggingFace translators.
+  </p>
+
+<pre data-lang="java"><code>Criteria&lt;String, Classifications&gt; criteria = Criteria.builder()
+        .setTypes(String.class, Classifications.class)
+        .optModelPath(Paths.get("models/ticket-intent"))        // model.onnx + tokenizer.json + config
+        .optEngine("OnnxRuntime")
+        .optTranslatorFactory(new TextClassificationTranslatorFactory())
+        .build();
+try (ZooModel&lt;String, Classifications&gt; model = criteria.loadModel();
+     Predictor&lt;String, Classifications&gt; predictor = model.newPredictor()) {   // Predictor: not thread-safe
+    System.out.println(predictor.predict("Parcel never arrived").best());
+}</code></pre>
+
+  <h2>Pattern 3: Spring AI and LangChain4j</h2>
+
+  <p>
+    <strong>Spring AI</strong> gives Spring-style abstractions over chat and embedding models and vector
+    stores. The current line is <strong>Spring AI 2.0</strong> (GA June 2026, patch releases since; 2.1 in
+    milestones), built on Spring Boot 4 and Spring Framework 7. Its main API is <code>ChatClient</code>;
+    <code>.entity(Class)</code> maps the reply to a record via a structured output converter;
+    <code>EmbeddingModel</code> embeds text; <code>VectorStore</code> (with <code>PgVectorStore</code> for
+    Postgres) stores and searches documents; <em>advisors</em> wrap calls with RAG, memory, logging, tool
+    loops and output validation; and every call emits Micrometer observations. Point the OpenAI starter's
+    base URL at vLLM or your gateway and the same code works with self-hosted models.
+  </p>
+
+<pre data-lang="xml"><code>&lt;dependencyManagement&gt;
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-ai-bom&lt;/artifactId&gt;
+      &lt;version&gt;2.0.1&lt;/version&gt;              &lt;!-- or the latest 2.0.x --&gt;
+      &lt;type&gt;pom&lt;/type&gt;&lt;scope&gt;import&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+&lt;/dependencyManagement&gt;
+&lt;dependencies&gt;
+  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-starter-model-openai&lt;/artifactId&gt;&lt;/dependency&gt;
+  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-starter-vector-store-pgvector&lt;/artifactId&gt;&lt;/dependency&gt;
+  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-advisors-vector-store&lt;/artifactId&gt;&lt;/dependency&gt;
+&lt;/dependencies&gt;</code></pre>
+
+<pre data-lang="yaml"><code>spring:
+  ai:
+    openai:
+      base-url: http://llm-gateway.llm.svc:4000      # LiteLLM / vLLM: OpenAI-compatible
+      api-key: ${LLM_GATEWAY_KEY}
+      chat:
+        model: triage-small                          # Spring AI 1.x used chat.options.model
+        temperature: 0
+      embedding:
+        model: bge-base-en                           # served by TEI behind the gateway
+    vectorstore:
+      pgvector:
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
+        dimensions: 768
+        initialize-schema: false                     # own the DDL with Flyway instead</code></pre>
+
+<pre data-lang="java"><code>// ChatClient + structured output + RAG advisor + EmbeddingModel + VectorStore
+enum Queue { BILLING, SHIPPING, TECHNICAL, ACCOUNT, UNSURE }
+record Triage(Queue queue, String orderId, String reason) {}
+
+@Service
+class TicketAi {
+    private final ChatClient chat;
+    private final VectorStore store;
+    private final EmbeddingModel embeddings;
+
+    TicketAi(ChatClient.Builder builder, VectorStore store, EmbeddingModel embeddings) {
+        this.store = store;
+        this.embeddings = embeddings;
+        this.chat = builder
+                .defaultSystem("You triage customer support tickets. Use UNSURE when unclear.")
+                .defaultAdvisors(new SimpleLoggerAdvisor())            // debug logging of requests
+                .build();
+    }
+
+    Triage triage(String ticket) {
+        return chat.prompt()
+                .user(u -&gt; u.text("Ticket:\n{ticket}").param("ticket", ticket))
+                .call()
+                .entity(Triage.class);         // JSON schema derived from the record, parsed back
+    }
+
+    String answerFromPolicies(String question, String tenant) {
+        var retrieval = QuestionAnswerAdvisor.builder(store)
+                .searchRequest(SearchRequest.builder().topK(4).similarityThreshold(0.75)
+                        .filterExpression("tenant == '" + tenant + "'")   // validate tenant upstream
+                        .build())
+                .build();
+        return chat.prompt().advisors(retrieval).user(question).call().content();
+    }
+
+    void index(String id, String text, String tenant) {
+        store.add(List.of(new Document(id, text, Map.of("tenant", tenant))));   // embeds via EmbeddingModel
+    }
+
+    float[] embed(String text) { return embeddings.embed(text); }
+}</code></pre>
+
+  <p>
+    Spring AI 2.0 also adds a <code>StructuredOutputValidationAdvisor</code> that retries when the reply fails
+    validation, and moved tool-call loops into a <code>ToolCallingAdvisor</code>. Observations are named
+    after the OpenTelemetry GenAI conventions (operation duration, token usage), so token counts per model
+    appear in Prometheus or any OTLP backend with no extra code. Prompt and completion content is not
+    logged by default; keep it that way unless the content is redacted.
+  </p>
+
+  <p>
+    <strong>LangChain4j</strong> is the main alternative: framework-agnostic (Spring Boot, Quarkus, plain
+    Java), with "AI Services", where you declare an interface and the library implements it.
+  </p>
+
+<pre data-lang="java"><code>interface TicketTriager {
+    @SystemMessage("You triage customer support tickets. Use UNSURE when unclear.")
+    Triage triage(@UserMessage String ticket);
+}
+
+ChatModel model = OpenAiChatModel.builder()
+        .baseUrl("http://llm-gateway.llm.svc:4000/v1")
+        .apiKey(System.getenv("LLM_GATEWAY_KEY"))
+        .modelName("triage-small")
+        .temperature(0.0)
+        .timeout(Duration.ofSeconds(20))
+        .build();
+TicketTriager triager = AiServices.create(TicketTriager.class, model);
+Triage t = triager.triage("I was charged twice for order A-4471");
+
+EmbeddingStore&lt;TextSegment&gt; pg = PgVectorEmbeddingStore.builder()
+        .host("postgres").port(5432).database("app").user("app").password(System.getenv("PG_PASSWORD"))
+        .table("kb_embeddings").dimension(768).build();</code></pre>
+
+  <table class="libs">
+    <tr><th></th><th>Spring AI</th><th>LangChain4j</th></tr>
+    <tr><td>Style</td><td>Spring Boot auto-configuration, properties, fluent <code>ChatClient</code>, advisors</td><td>Builders and declarative AI Services; Spring Boot and Quarkus integrations</td></tr>
+    <tr><td>Fits</td><td>Teams already standardised on Spring Boot 4</td><td>Mixed frameworks, or teams that want explicit wiring</td></tr>
+    <tr><td>Both have</td><td colspan="2">Chat, embeddings, structured output, tool calling, MCP, many vector stores including pgvector, observability hooks</td></tr>
+  </table>
+
+  <h2>Async pipelines with Kafka</h2>
+
+  <p>
+    For enrichment that does not need to be in the request path (classify every ticket, embed every
+    document), consume text events from Kafka, call the model in batches, store results idempotently and
+    publish to a results topic. Kafka gives you back-pressure for free: the consumer only pulls what it can
+    process.
+  </p>
+
+<pre data-lang="java"><code>record TicketEvent(String eventId, String ticketId, String tenant, String text) {}
+record TicketEnriched(String ticketId, String queue, double score, String modelVersion) {}
+
+@Component
+class TicketEnrichmentListener {
+    private static final String MODEL_VERSION = "ticket-intent@14";
+    private final TeiEmbeddingClient models;
+    private final JdbcTemplate jdbc;
+    private final KafkaTemplate&lt;String, TicketEnriched&gt; out;
+
+    TicketEnrichmentListener(TeiEmbeddingClient models, JdbcTemplate jdbc,
+                             KafkaTemplate&lt;String, TicketEnriched&gt; out) {
+        this.models = models; this.jdbc = jdbc; this.out = out;
+    }
+
+    @KafkaListener(id = "ticket-enrichment", topics = "ticket-events", batch = "true", concurrency = "3")
+    void onBatch(List&lt;TicketEvent&gt; events) {
+        // Idempotency: skip events already processed by this model version (redelivery after rebalance)
+        List&lt;TicketEvent&gt; todo = events.stream().filter(e -&gt; !alreadyDone(e.eventId())).toList();
+        if (todo.isEmpty()) return;
+
+        List&lt;List&lt;LabelScore&gt;&gt; preds = models.classify(todo.stream().map(TicketEvent::text).toList());
+        for (int i = 0; i &lt; todo.size(); i++) {
+            TicketEvent e = todo.get(i);
+            LabelScore top = preds.get(i).get(0);
+            int inserted = jdbc.update("""
+                    INSERT INTO ticket_enrichment (event_id, ticket_id, model_version, queue, score)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (event_id, model_version) DO NOTHING""",
+                    e.eventId(), e.ticketId(), MODEL_VERSION, top.label(), top.score());
+            if (inserted == 1) {
+                out.send("ticket-enriched", e.ticketId(),
+                         new TicketEnriched(e.ticketId(), top.label(), top.score(), MODEL_VERSION));
+            }
+        }
+    }
+
+    private boolean alreadyDone(String eventId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM ticket_enrichment WHERE event_id = ? AND model_version = ?)",
+                Boolean.class, eventId, MODEL_VERSION));
+    }
+}
+
+@Configuration
+class KafkaErrorHandlingConfig {
+    @Bean
+    DefaultErrorHandler errorHandler(KafkaTemplate&lt;Object, Object&gt; template) {
+        // 3 retries 2 s apart, then publish to ticket-events.DLT with the exception in headers
+        return new DefaultErrorHandler(new DeadLetterPublishingRecoverer(template), new FixedBackOff(2000L, 3));
+    }
+}</code></pre>
+
+  <ul>
+    <li><strong>Back-pressure.</strong> <code>max.poll.records</code> sets the batch size (match the model's batch limit, for example 64); keep batch processing time well below <code>max.poll.interval.ms</code> or the consumer is kicked out of the group and the batch is redelivered. When the circuit breaker opens, pause the container (<code>KafkaListenerEndpointRegistry.getListenerContainer("ticket-enrichment").pause()</code>) instead of burning retries.</li>
+    <li><strong>Idempotency.</strong> Kafka delivers at least once. A unique key on <code>(event_id, model_version)</code> plus <code>ON CONFLICT DO NOTHING</code> makes reprocessing safe, and including the model version lets you re-enrich everything after a model upgrade by replaying the topic.</li>
+    <li><strong>Ordering and partitions.</strong> Key by ticket id so updates to one ticket stay ordered; scale consumers up to the partition count.</li>
+  </ul>
+
+  <h2>Storing embeddings in Postgres with pgvector</h2>
+
+<pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE kb_chunk (
+  id            bigserial PRIMARY KEY,
+  tenant        text        NOT NULL,
+  doc_id        text        NOT NULL,
+  content       text        NOT NULL,
+  embedding     vector(768) NOT NULL,
+  model_version text        NOT NULL,                 -- re-embed when the embedding model changes
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX kb_chunk_hnsw ON kb_chunk USING hnsw (embedding vector_cosine_ops)
+  WITH (m = 16, ef_construction = 64);
+CREATE INDEX kb_chunk_tenant ON kb_chunk (tenant);</code></pre>
+
+<pre data-lang="java"><code>// JPA entity with Hibernate's vector module (org.hibernate.orm:hibernate-vector)
+@Entity
+@Table(name = "kb_chunk")
+class KbChunk {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY) Long id;
+    String tenant;
+    String docId;
+    String content;
+    String modelVersion;
+
+    @JdbcTypeCode(SqlTypes.VECTOR)
+    @Array(length = 768)
+    float[] embedding;
+}
+
+interface KbChunkRepository extends JpaRepository&lt;KbChunk, Long&gt; {
+    // native query: &lt;=&gt; is cosine distance; ORDER BY + LIMIT uses the HNSW index
+    @Query(value = """
+            SELECT * FROM kb_chunk
+            WHERE tenant = :tenant AND model_version = :modelVersion
+            ORDER BY embedding &lt;=&gt; cast(:q AS vector)
+            LIMIT :k""", nativeQuery = true)
+    List&lt;KbChunk&gt; nearest(@Param("tenant") String tenant, @Param("modelVersion") String modelVersion,
+                          @Param("q") String queryVector, @Param("k") int k);
+}
+// queryVector is the float[] rendered as "[0.012,-0.034,...]"; with JdbcTemplate you can bind
+// com.pgvector.PGvector directly (pgvector-java), which avoids the string round trip.</code></pre>
+
+  <p>
+    Filtered vector search needs care: with a selective <code>WHERE</code> clause, HNSW may return fewer
+    than <code>k</code> rows. pgvector 0.8 added iterative index scans
+    (<code>SET hnsw.iterative_scan = relaxed_order</code>) for this; very selective tenants can also get a
+    partial index or their own table. Indexing is covered in <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>.
+  </p>
+
+  <h2>Observability with Micrometer</h2>
+
+<pre data-lang="java"><code>@Component
+class ObservedClassifier {
+    private final OnnxTextClassifier model;
+    private final Timer latency;
+    private final MeterRegistry registry;
+
+    ObservedClassifier(OnnxTextClassifier model, MeterRegistry registry) {
+        this.model = model;
+        this.registry = registry;
+        this.latency = Timer.builder("nlp.inference")
+                .tag("model", "ticket-intent@14")
+                .publishPercentileHistogram()            // p95/p99 in Prometheus via histogram_quantile
+                .register(registry);
+    }
+
+    List&lt;OnnxTextClassifier.Prediction&gt; classify(List&lt;String&gt; texts) throws Exception {
+        List&lt;OnnxTextClassifier.Prediction&gt; preds = latency.recordCallable(() -&gt; model.classify(texts));
+        for (var p : preds) {
+            registry.counter("nlp.predictions", "model", "ticket-intent@14", "label", p.label()).increment();
+            DistributionSummary.builder("nlp.confidence").tag("model", "ticket-intent@14")
+                    .serviceLevelObjectives(0.5, 0.7, 0.9).register(registry).record(p.score());
+        }
+        return preds;
+    }
+}</code></pre>
+
+  <p>
+    Keep tags low-cardinality (model, label, outcome; never ticket id or tenant if there are thousands).
+    These are the same signals as the Python service in <a href="monitoring-drift-and-feedback.html">M10.4</a>,
+    so one Grafana dashboard covers both.
+  </p>
+
+  <h2>Testing: contracts, Testcontainers and parity</h2>
+
+  <p>
+    Three kinds of test protect the integration. <strong>Contract tests</strong> pin the request and
+    response shape of the model service (Spring Cloud Contract or Pact, or a WireMock stub generated from
+    the FastAPI OpenAPI document), so a field rename in Python fails a build instead of production.
+    <strong>Testcontainers</strong> integration tests run against real Postgres with pgvector and a real
+    (tiny) model server. <strong>Parity tests</strong> prove the Java path gives the same numbers as Python.
+  </p>
+
+<pre data-lang="java"><code>@SpringBootTest
+@Testcontainers
+class EnrichmentIntegrationTest {
+
+    @Container @ServiceConnection
+    static PostgreSQLContainer postgres = new PostgreSQLContainer(
+            DockerImageName.parse("pgvector/pgvector:pg17").asCompatibleSubstituteFor("postgres"));
+
+    @Container
+    static GenericContainer&lt;?&gt; tei = new GenericContainer&lt;&gt;(
+            DockerImageName.parse("ghcr.io/huggingface/text-embeddings-inference:cpu-1.9"))
+            .withCommand("--model-id", "BAAI/bge-small-en-v1.5")     // tiny model, CPU, pinned in CI cache
+            .withExposedPorts(80)
+            .waitingFor(Wait.forHttp("/health").forStatusCode(200))
+            .withStartupTimeout(Duration.ofMinutes(3));
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry r) {
+        r.add("nlp.tei.base-url", () -&gt; "http://" + tei.getHost() + ":" + tei.getMappedPort(80));
+    }
+
+    @Autowired TeiEmbeddingClient client;
+
+    @Test
+    void embedsAndSearchesSimilarTickets() {
+        List&lt;float[]&gt; v = client.embed(List.of("refund for duplicate charge", "parcel not delivered"));
+        assertThat(v).hasSize(2);
+        assertThat(v.get(0)).hasSize(384);
+    }
+}
+
+// Parity: Python writes parity.jsonl = {"text": ..., "logits": [...]} from the SAME exported files
+class ParityTest {
+    @Test
+    void javaMatchesPython() throws Exception {
+        var classifier = new OnnxTextClassifier(Path.of("src/test/resources/model"), LABELS, 1);
+        for (String line : Files.readAllLines(Path.of("src/test/resources/parity.jsonl"))) {
+            JsonNode row = new ObjectMapper().readTree(line);
+            var p = classifier.classify(List.of(row.get("text").asText())).get(0);
+            assertThat(p.label()).isEqualTo(row.get("label").asText());
+            assertThat((double) p.score()).isCloseTo(row.get("score").asDouble(), within(1e-4));
+        }
+    }
+}</code></pre>
+
+  <h2>Keeping preprocessing identical</h2>
+
+  <p>
+    The most common Java-serving bug is not in the model: it is a different string reaching the
+    tokenizer. Rules that prevent it:
+  </p>
+
+  <ul>
+    <li><strong>Export, never re-implement.</strong> Ship <code>tokenizer.json</code> (it contains the normaliser, pre-tokeniser, vocabulary and post-processor) and load it with the DJL binding. Do the same for label maps (<code>config.json</code>'s <code>id2label</code>) and thresholds.</li>
+    <li><strong>Same max length and truncation side</strong> as training, read from config rather than hard-coded.</li>
+    <li><strong>Custom cleaning</strong> (HTML stripping, PII masking, Unicode normalisation) must exist once: either in the model service (pattern 1), or as a spec with shared test vectors that both the Python and Java implementations must pass. Java's <code>Normalizer.normalize(s, Form.NFC)</code> equals Python's <code>unicodedata.normalize("NFC", s)</code>; regex flavours and <code>toLowerCase</code> locale rules differ, so test them.</li>
+    <li><strong>Parity test in CI</strong> on a few hundred real examples, including emoji, accents, very long inputs and empty strings.</li>
+  </ul>
+
+<pre><code># Python side of the parity test: produce reference outputs from the exported ONNX files
+import json
+import numpy as np
+import onnxruntime as ort
+from tokenizers import Tokenizer
+
+tok = Tokenizer.from_file("export/tokenizer.json")
+tok.enable_truncation(max_length=256)
+sess = ort.InferenceSession("export/model.onnx", providers=["CPUExecutionProvider"])
+id2label = json.load(open("export/config.json"))["id2label"]
+names = {i.name for i in sess.get_inputs()}
+
+with open("parity.jsonl", "w", encoding="utf-8") as f:
+    for text in json.load(open("parity_texts.json", encoding="utf-8")):   # include edge cases
+        e = tok.encode(text)
+        feed = {"input_ids": np.array([e.ids], np.int64),
+                "attention_mask": np.array([e.attention_mask], np.int64)}
+        if "token_type_ids" in names:
+            feed["token_type_ids"] = np.array([e.type_ids], np.int64)
+        z = sess.run(None, feed)[0][0]
+        p = np.exp(z - z.max()); p /= p.sum()
+        f.write(json.dumps({"text": text, "label": id2label[str(int(p.argmax()))],
+                            "score": float(p.max())}, ensure_ascii=False) + "\n")</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>Spring <code>RestClient</code> / <code>WebClient</code></td><td>Blocking and reactive HTTP clients to model services, SSE streaming</td><td>gRPC Java stubs; OpenFeign</td></tr>
+    <tr><td>Resilience4j</td><td>Bulkhead, circuit breaker, retry around model calls</td><td>Spring Framework 7 <code>@Retryable</code> / <code>@ConcurrencyLimit</code>; Spring Cloud Circuit Breaker</td></tr>
+    <tr><td>ONNX Runtime Java (<code>com.microsoft.onnxruntime</code>)</td><td>In-process inference of exported encoders</td><td>DJL with the OnnxRuntime engine; OpenVINO Java</td></tr>
+    <tr><td>DJL tokenizers (<code>ai.djl.huggingface:tokenizers</code>)</td><td>Loads <code>tokenizer.json</code>, identical ids to Python</td><td>None worth using: do not port tokenizers</td></tr>
+    <tr><td>Spring AI 2.0</td><td><code>ChatClient</code>, <code>.entity()</code>, <code>EmbeddingModel</code>, <code>PgVectorStore</code>, advisors, observations</td><td>LangChain4j; direct OpenAI Java SDK</td></tr>
+    <tr><td>Spring for Apache Kafka</td><td>Batch listeners, error handler, dead-letter topics</td><td>Kafka Streams; Spring Cloud Stream</td></tr>
+    <tr><td>pgvector + hibernate-vector / pgvector-java</td><td>Vector columns, HNSW index, nearest-neighbour SQL from JPA or JDBC</td><td>Spring AI <code>PgVectorStore</code>; Spring Data JPA vector search</td></tr>
+    <tr><td>Micrometer</td><td>Inference timers, prediction and confidence metrics</td><td>OpenTelemetry Java agent</td></tr>
+    <tr><td>Testcontainers</td><td>Real Postgres+pgvector and TEI in integration tests</td><td>WireMock stubs for fast contract tests</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Latency budget (illustrative).</strong> In-cluster HTTP to TEI adds about a millisecond plus JSON for small payloads; batching 32 texts per call amortises it. In-process ONNX removes the hop but competes with the app for CPU.</li>
+    <li><strong>Memory.</strong> An in-process base encoder adds hundreds of MB of native memory per replica; ten replicas means ten copies. A shared model service holds one copy per model replica instead.</li>
+    <li><strong>Release coupling.</strong> In-process models ship with the app: a model update is an app release with full regression testing. A model service can be canaried independently (<a href="versioning-ci-and-registry.html">M10.3</a>).</li>
+    <li><strong>LLM calls from Spring</strong> go through a gateway with per-service keys and budgets (<a href="serving-llms-and-cost-control.html">M10.2</a>); never put provider keys in every service.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Re-implementing the tokenizer in Java.</strong> Lower-casing, accent stripping and subword rules differ in edge cases; quality drops quietly. Load <code>tokenizer.json</code> with the DJL binding and run a parity test.</p>
+    <p><strong>A new <code>OrtSession</code> per request.</strong> Seconds of latency and native memory growth. Create it once as a singleton bean and close it on shutdown.</p>
+    <p><strong>Leaking native memory.</strong> Unclosed <code>OnnxTensor</code> and <code>Result</code> objects are invisible to heap dumps; the pod gets OOM-killed with a healthy heap. Use try-with-resources and monitor RSS.</p>
+    <p><strong>No bulkhead with virtual threads.</strong> Unlimited cheap threads flood the model service; latency rises for everyone and the breaker trips. Cap concurrency explicitly.</p>
+    <p><strong>Non-idempotent Kafka consumers.</strong> Redelivery after a rebalance double-publishes results or double-charges LLM tokens. Deduplicate on event id and model version.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/python/serving-agents.html">Serving agents in production</a>: SSE streaming, background jobs, idempotency and budgets on the Python side of the wire.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/azure/azure-openai.html">Azure OpenAI &amp; AI Foundry</a>: includes a Spring AI example against a managed provider.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM Gateway</a>: the component every Spring service should call instead of providers directly.</li>
+      <li><span class="trk">Applied NLP</span> <a href="serving-encoders.html">Serving Encoders</a>: exporting the ONNX file this page loads.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Default to calling a model service from Spring with timeouts, a bulkhead and a circuit breaker; move a
+    small encoder into the JVM with ONNX Runtime only when the network hop matters, and then load the
+    exported <code>tokenizer.json</code> and prove parity with Python in CI. Use Spring AI or LangChain4j
+    for LLMs and pgvector, through a gateway.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Your Spring Boot service needs text classification. How do you integrate a model trained in Python?</summary>
+      <div>
+        <p>I would first look at whether a model service already exists or can be deployed with TEI, and call it with a RestClient that has connect and read timeouts, a bulkhead sized to the model's capacity, a circuit breaker with a fallback such as routing to human review, and batched calls. If the model is a small encoder, latency budgets are tight and call volume is high, I would export it to ONNX and run it in-process with ONNX Runtime Java and the DJL tokenizers binding, with one shared session and native-memory headroom in the container. Either way, the Java side never re-implements preprocessing, and a parity test compares Java outputs with Python on real examples.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What are the risks of running an ONNX model inside the JVM, and how do you manage them?</summary>
+      <div>
+        <p>Native memory outside the heap: size the container for weights plus activations at max batch and length, close tensors and results, and monitor RSS. CPU contention with the application: cap intra-op threads and concurrent inference calls. Preprocessing skew: load the exported tokenizer.json and run parity tests. Release coupling: a model update becomes an app release, and every replica holds a copy of the weights. Platform issues: native libraries need a glibc image and matching CUDA for GPU. If those costs outweigh the saved network hop, a separate model service is the better choice.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do virtual threads change the way you call a model service?</summary>
+      <div>
+        <p>Blocking calls become cheap, so you can write straightforward RestClient code and keep thousands of requests waiting without a large platform thread pool. But the thread pool used to be an implicit concurrency limit; without it, every incoming request can hit the model service at once, overloading it and tripping breakers. So I add an explicit limit, a Resilience4j semaphore bulkhead or Spring Framework 7's concurrency limit, sized to what the model can serve, plus timeouts. For in-process CPU-bound inference, virtual threads give no speedup at all, and concurrency should be capped to the available cores.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Design a Kafka pipeline that classifies and embeds every new support ticket.</summary>
+      <div>
+        <p>Tickets are published to a topic keyed by ticket id. A Spring Kafka batch listener pulls batches sized to the model's batch limit, skips events already processed for the current model version, calls the classifier and embedding services in one batched request each, and upserts results into Postgres with a unique key on event id and model version, storing embeddings in a pgvector column with an HNSW index. It publishes an enriched event for downstream consumers, and failures go through a DefaultErrorHandler with backoff to a dead-letter topic. When the model service's breaker opens, the listener container pauses rather than retrying; a model upgrade is handled by replaying the topic with the new version.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Spring AI or LangChain4j: how would you choose, and what does Spring AI give you?</summary>
+      <div>
+        <p>If the service is Spring Boot 4, Spring AI fits naturally: auto-configured ChatClient and EmbeddingModel beans, structured output through entity(), VectorStore implementations such as PgVectorStore, advisors for RAG, memory, tool loops and output validation, and Micrometer observations following the GenAI conventions. LangChain4j suits mixed frameworks like Quarkus or teams that prefer explicit builders and declarative AI Services; both support pgvector, tools and MCP. In both cases I point the client at an OpenAI-compatible gateway so models can be swapped and budgets enforced centrally.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you make sure a Java service gives the same predictions as the Python model the data scientists evaluated?</summary>
+      <div>
+        <p>Use the same artefacts: the exported ONNX file, the tokenizer.json loaded via the DJL binding, and config.json for labels, max length and thresholds, all from one release manifest. Keep custom cleaning in one place or specify it with shared test vectors. Then add a parity test in CI: Python generates labels and scores for a few hundred real and edge-case texts from the same exported files, and the Java test asserts equal labels and scores within a small tolerance. Contract tests cover the service interface, and production monitoring compares prediction distributions with the Python offline evaluation.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

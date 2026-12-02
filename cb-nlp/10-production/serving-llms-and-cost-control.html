@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Serving LLMs &amp; Cost Control — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="10-production/serving-llms-and-cost-control">
+<main id="content">
+
+  <h1>Serving LLMs &amp; Cost Control</h1>
+
+  <p>
+    An LLM call is the most expensive, slowest and least predictable dependency most services have:
+    it bills per token, takes seconds, rate-limits you by tokens per minute and occasionally returns
+    garbage. This page covers whether to call an API or host the model yourself, how to serve open
+    models with vLLM, where latency comes from, the cost levers in the order they pay off, and the
+    reliability plumbing (timeouts, retries, throttling, fallbacks, a gateway) that keeps a text
+    feature up when a provider is not.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Cost cascade: cheapest answer first</div>
+  <div class="flow" role="list" aria-label="LLM cost cascade">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Request</span>
+      <span class="st-lib">pydantic</span>
+      <span class="st-note">text + tenant + feature tag</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Rules &amp; exact cache</span>
+      <span class="st-lib">regex · redis</span>
+      <span class="st-note">known patterns, repeated inputs</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Classifier</span>
+      <span class="st-lib">onnxruntime · TEI /predict</span>
+      <span class="st-note">answer if confidence ≥ τ</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Semantic cache</span>
+      <span class="st-lib">embeddings · pgvector</span>
+      <span class="st-note">near-duplicate question → stored answer</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Small LLM</span>
+      <span class="st-lib">vLLM · 7-8B model</span>
+      <span class="st-note">structured output, check validity</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Large LLM</span>
+      <span class="st-lib">frontier API</span>
+      <span class="st-note">only hard or low-confidence cases</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Account</span>
+      <span class="st-lib">usage → Postgres / OTel</span>
+      <span class="st-note">tokens and cost per tenant, feature</span>
+    </div>
+  </div>
+
+  <div class="flow-title">Request path through an LLM gateway</div>
+  <div class="flow" role="list" aria-label="Request path through an LLM gateway">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Client</span>
+      <span class="st-lib">openai SDK · asyncio</span>
+      <span class="st-note">model alias, timeout, idempotency key</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Auth &amp; budget</span>
+      <span class="st-lib">LiteLLM virtual key</span>
+      <span class="st-note">tenant, max budget, allowed models</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Rate limit</span>
+      <span class="st-lib">token bucket · TPM/RPM</span>
+      <span class="st-note">queue or 429 before the provider does</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Route</span>
+      <span class="st-lib">LiteLLM Router</span>
+      <span class="st-note">alias → deployment, load-balance</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Call provider</span>
+      <span class="st-lib">vLLM · hosted APIs</span>
+      <span class="st-note">retry with jitter, circuit breaker</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Fallback</span>
+      <span class="st-lib">router fallbacks</span>
+      <span class="st-note">other region / provider / model</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Log &amp; stream</span>
+      <span class="st-lib">callbacks · SSE</span>
+      <span class="st-note">tokens, cost, latency; stream to client</span>
+    </div>
+  </div>
+
+  <h2>API or self-hosting: the break-even arithmetic</h2>
+
+  <p>
+    A hosted API bills per token and scales to zero. A self-hosted model bills per GPU-hour whether or not
+    it is busy. So the comparison is not price per token but <em>price per token at the utilisation you
+    will actually achieve</em>, plus the engineers who run it. The numbers below are illustrative
+    placeholders: replace them with your provider's current price list and your own measured throughput.
+  </p>
+
+<pre><code># Break-even: hosted API vs a self-hosted open model (ALL numbers illustrative)
+api_price_per_m = {"input": 0.15, "output": 0.60}     # $ per 1M tokens, small hosted model
+gpu_price_per_hour = 2.50                              # one 80 GB GPU, on-demand
+measured_tok_per_s = 2_000                             # aggregate output tok/s under load (vLLM, 8B)
+ops_cost_per_month = 4_000                             # share of an engineer + monitoring
+
+def api_monthly(m_input_tokens, m_output_tokens):
+    return m_input_tokens * api_price_per_m["input"] + m_output_tokens * api_price_per_m["output"]
+
+def self_host_monthly(m_output_tokens, gpus_min=2):    # two replicas for availability
+    gpu_hours_needed = m_output_tokens * 1e6 / measured_tok_per_s / 3600
+    gpu_hours = max(gpu_hours_needed, gpus_min * 730)   # you pay for idle replicas too
+    return gpu_hours * gpu_price_per_hour + ops_cost_per_month
+
+for m_out in (50, 500, 5_000):                          # million output tokens / month
+    m_in = m_out * 4                                    # prompts are usually longer than answers
+    print(f"{m_out:&gt;6}M out: API ${api_monthly(m_in, m_out):&gt;9,.0f}   self-host ${self_host_monthly(m_out):&gt;9,.0f}")
+#     50M out: API $       60   self-host $    7,650
+#    500M out: API $      600   self-host $    7,650
+#   5000M out: API $    6,000   self-host $    7,650   -&gt; break-even is far out for small models</code></pre>
+
+  <p>
+    With these placeholders, self-hosting a small model rarely wins on cost alone. Teams self-host for
+    other reasons: data must not leave their network, a fine-tuned or LoRA-adapted model, predictable
+    latency without shared rate limits, or very high steady volume on a model the API prices highly.
+    The per-token economics behind this (prefill vs decode, why output tokens cost more) are in
+    <a href="../../cb-ml-transformers/07-compute-and-scale/inference-economics.html">Inference Economics</a>.
+  </p>
+
+  <h2>Self-hosting with vLLM</h2>
+
+  <p>
+    <strong>vLLM</strong> is the default open-source LLM server. Its two key ideas: <em>PagedAttention</em>
+    stores the KV cache (the per-token attention state) in fixed-size blocks like virtual-memory pages, so
+    memory is not wasted on padding; and <em>continuous batching</em> adds new requests to the running
+    batch at every decode step instead of waiting for the whole batch to finish. Together they give
+    several times the throughput of naive batching. It exposes an OpenAI-compatible API, so the same client
+    code talks to vLLM, a gateway, or a hosted provider.
+  </p>
+
+<pre data-lang="bash"><code># One GPU, an 8B instruct model, two LoRA adapters served from the same base weights
+vllm serve meta-llama/Llama-3.1-8B-Instruct \
+  --revision &lt;pinned-commit-sha&gt; \
+  --max-model-len 8192 \
+  --gpu-memory-utilization 0.90 \
+  --max-num-seqs 128 \
+  --enable-prefix-caching \
+  --enable-lora --max-loras 4 --max-lora-rank 16 \
+  --lora-modules ticket-triage=/adapters/ticket-triage-v3 summary-style=/adapters/summary-v2 \
+  --port 8000
+# Prometheus metrics at /metrics: vllm:num_requests_waiting, vllm:time_to_first_token_seconds, ...</code></pre>
+
+<pre><code># Structured outputs + LoRA adapter through the OpenAI-compatible API
+from openai import OpenAI
+from pydantic import BaseModel
+from typing import Literal
+
+class Triage(BaseModel):
+    queue: Literal["billing", "shipping", "technical", "account"]
+    urgency: Literal["low", "normal", "high"]
+    order_id: str | None
+
+client = OpenAI(base_url="http://vllm:8000/v1", api_key="unused", timeout=20.0, max_retries=0)
+
+resp = client.chat.completions.create(
+    model="ticket-triage",                       # the LoRA adapter name; base name for the plain model
+    messages=[{"role": "system", "content": "Triage the support ticket."},
+              {"role": "user", "content": "Charged twice for order A-4471, please refund."}],
+    temperature=0,
+    max_tokens=120,
+    extra_body={"structured_outputs": {"json": Triage.model_json_schema()}},   # vLLM &gt;= 0.12 field
+)
+triage = Triage.model_validate_json(resp.choices[0].message.content)
+print(triage, resp.usage.prompt_tokens, resp.usage.completion_tokens)
+# queue='billing' urgency='normal' order_id='A-4471' 58 21</code></pre>
+
+  <p>
+    Older vLLM versions used <code>guided_json</code>; it was removed in favour of
+    <code>structured_outputs</code>. The portable alternative is the OpenAI-style
+    <code>response_format={"type": "json_schema", ...}</code>, which vLLM also accepts. Constrained decoding
+    guarantees the JSON parses; it does not guarantee the values are right (see
+    <a href="../05-extraction/structured-extraction-with-llms.html">M5.2</a>).
+  </p>
+
+  <h3>Other servers and formats</h3>
+
+  <table class="libs">
+    <tr><th>Option</th><th>What it is</th><th>Use it for</th></tr>
+    <tr><td>vLLM</td><td>Paged KV cache, continuous batching, prefix caching, LoRA, structured outputs, OpenAI API</td><td>Default for GPU serving of open models</td></tr>
+    <tr><td>SGLang</td><td>Similar server with a radix-tree prefix cache, strong on shared-prefix and multi-turn traffic</td><td>Heavy prompt reuse (RAG templates, agents)</td></tr>
+    <tr><td>TGI (Text Generation Inference)</td><td>Hugging Face's server; in maintenance mode since late 2025</td><td>Existing deployments; choose vLLM or SGLang for new ones</td></tr>
+    <tr><td>llama.cpp (<code>llama-server</code>) / Ollama</td><td>C++ runtime for GGUF models on CPU, Apple Silicon or small GPUs; OpenAI-compatible endpoints</td><td>Dev laptops, edge, small models (1-8B) at low concurrency</td></tr>
+    <tr><td>TensorRT-LLM / Dynamo</td><td>NVIDIA's optimised engines and distributed serving</td><td>Maximum throughput on NVIDIA fleets with a platform team</td></tr>
+  </table>
+
+  <p>
+    Quantised weights let a bigger model fit a smaller GPU: <strong>AWQ</strong> and <strong>GPTQ</strong>
+    are 4-bit weight-only formats for GPU serving (vLLM loads both), <strong>FP8</strong> is near-lossless on
+    recent NVIDIA GPUs, and <strong>GGUF</strong> is llama.cpp's file format with many 2- to 8-bit variants.
+    Always re-run your task eval after quantising; see
+    <a href="../../cb-ml-transformers/11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack</a>.
+  </p>
+
+  <h2>Latency anatomy: TTFT and tokens per second</h2>
+
+  <p>
+    End-to-end latency ≈ <strong>TTFT</strong> (time to first token: queueing + prefill of the whole prompt)
+    + <strong>output tokens × TPOT</strong> (time per output token in decode). Prefill is compute-bound and
+    grows with prompt length; decode is memory-bandwidth-bound and grows with output length. A 300-token
+    answer at 40 tokens/s takes 7.5 s after the first token, so <em>output length dominates</em>. Streaming
+    does not make the answer faster, but users perceive TTFT, so stream anything a human reads.
+  </p>
+
+<pre><code># Measure TTFT, TPOT and total for a streamed call
+import time
+from openai import OpenAI
+
+client = OpenAI(base_url="http://llm-gateway:4000/v1", api_key="sk-tenant-key", timeout=30.0)
+
+t0 = time.perf_counter(); first = None; n = 0
+stream = client.chat.completions.create(
+    model="summary-small",
+    messages=[{"role": "user", "content": "Summarise this call transcript: ..."}],
+    max_tokens=300, stream=True, stream_options={"include_usage": True},
+)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        first = first or time.perf_counter()
+        n += 1                                         # chunks, roughly tokens
+    if chunk.usage:
+        usage = chunk.usage
+total = time.perf_counter() - t0
+print(f"TTFT {first - t0:.2f}s  TPOT {(total - (first - t0)) / max(n - 1, 1) * 1000:.0f}ms  total {total:.2f}s")
+# TTFT 0.31s  TPOT 24ms  total 6.12s      (illustrative)</code></pre>
+
+  <h2>Cost levers, in order of impact</h2>
+
+  <p>
+    Work down this list. The first levers remove LLM calls entirely; the later ones shave tokens off
+    calls you cannot avoid.
+  </p>
+
+  <table class="libs">
+    <tr><th>#</th><th>Lever</th><th>How</th><th>Risk</th></tr>
+    <tr><td>1</td><td>Do not call the LLM</td><td>Rules, an exact cache, or a classifier for the common cases (<a href="../11-pipelines/intent-router-with-llm-fallback.html">M11.7</a>)</td><td>Coverage gaps; measure the fallback rate</td></tr>
+    <tr><td>2</td><td>Cascade / route by difficulty</td><td>Small model first; escalate on low confidence, invalid output or a "hard" classifier score</td><td>Bad confidence signals escalate too little</td></tr>
+    <tr><td>3</td><td>Smaller or distilled model</td><td>Fine-tune or distil a small model on LLM outputs (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>)</td><td>Needs eval set and retraining pipeline</td></tr>
+    <tr><td>4</td><td>Shorter prompts</td><td>Trim instructions, fewer few-shot examples, retrieve fewer and shorter chunks</td><td>Quality drop; regression-test prompts</td></tr>
+    <tr><td>5</td><td>Prompt (prefix) caching</td><td>Put the static system prompt and examples first; providers bill cached input at a discount, vLLM/SGLang skip recomputing the prefix</td><td>Any change at the start of the prompt busts the cache</td></tr>
+    <tr><td>6</td><td>Semantic cache</td><td>Embed the request; reuse an answer above a similarity threshold</td><td>Wrong answers for "similar but different" questions; scope by tenant</td></tr>
+    <tr><td>7</td><td>Batch APIs for offline jobs</td><td>Submit JSONL jobs with a 24-hour window, typically about half price at major providers</td><td>Latency of hours; not for interactive paths</td></tr>
+    <tr><td>8</td><td><code>max_tokens</code> and <code>stop</code></td><td>Cap output; ask for terse formats; stop sequences</td><td>Truncated answers if set too low</td></tr>
+    <tr><td>9</td><td>Structured output</td><td>JSON schema / enums so outputs parse first time: fewer retries and repair calls</td><td>Schema too strict for the task</td></tr>
+  </table>
+
+<pre><code># Classifier + Small LLM + Large LLM: a confidence-based cascade
+import json
+from openai import AsyncOpenAI
+from pydantic import ValidationError
+
+llm = AsyncOpenAI(base_url="http://llm-gateway:4000/v1", api_key="sk-tenant-key", timeout=20.0)
+CLS_THRESHOLD = 0.90           # tuned on the gold set for precision &gt;= 0.97 (M4.6)
+
+async def triage(text: str) -&gt; dict:
+    label, score = await encoder_classify(text)            # M10.1 service, ~10 ms
+    if score &gt;= CLS_THRESHOLD:
+        return {"queue": label, "route": "classifier", "score": score}
+
+    for model in ("triage-small", "triage-large"):         # gateway aliases
+        resp = await llm.chat.completions.create(
+            model=model, temperature=0, max_tokens=80,
+            messages=[{"role": "system", "content": TRIAGE_PROMPT},   # static prefix: cacheable
+                      {"role": "user", "content": text}],
+            response_format={"type": "json_schema",
+                             "json_schema": {"name": "triage", "schema": Triage.model_json_schema()}},
+            extra_body={"metadata": {"feature": "ticket-triage", "tenant": current_tenant()}},
+        )
+        try:
+            out = Triage.model_validate_json(resp.choices[0].message.content)
+        except (ValidationError, json.JSONDecodeError):
+            continue                                       # invalid: escalate instead of retrying
+        if out.queue != "unsure":
+            return {"queue": out.queue, "route": model}
+    return {"queue": "human_review", "route": "fallback"}</code></pre>
+
+  <div class="realnum callout">
+    <div class="co-head">What a cascade does to the bill (illustrative)</div>
+    <p>
+      If the classifier answers 70% of traffic, the remaining 30% go to the small LLM and 5% escalate on to
+      the large LLM, and the large model costs 20× the small one per call, the blended cost is about
+      0.30 × 1 + 0.05 × 20 = 1.3 small-call units per request, against 20 units if everything went to the
+      large model: roughly 15× cheaper, before any prompt trimming. The catch is the eval work to prove the classifier's
+      confident answers are as good as the LLM's.
+    </p>
+  </div>
+
+<pre><code># Semantic cache: reuse answers for near-duplicate questions (scoped, versioned, thresholded)
+import numpy as np
+
+SIM_THRESHOLD = 0.95            # high; tune on labelled pairs of "same question" vs "different"
+
+async def answer_with_cache(question: str, tenant: str, prompt_version: str) -&gt; str:
+    q = await embed(question)                                  # TEI /embed, normalised
+    row = await db.fetchrow(
+        """SELECT answer, 1 - (embedding &lt;=&gt; $1) AS sim FROM llm_answer_cache
+           WHERE tenant = $2 AND prompt_version = $3 AND created_at &gt; now() - interval '7 days'
+           ORDER BY embedding &lt;=&gt; $1 LIMIT 1""",
+        np.asarray(q), tenant, prompt_version)
+    if row and row["sim"] &gt;= SIM_THRESHOLD:
+        return row["answer"]
+    answer = await call_llm(question)
+    await db.execute("INSERT INTO llm_answer_cache (tenant, prompt_version, question, embedding, answer)"
+                     " VALUES ($1, $2, $3, $4, $5)", tenant, prompt_version, question, np.asarray(q), answer)
+    return answer</code></pre>
+
+<pre data-lang="json"><code>{"custom_id": "ticket-000001", "method": "POST", "url": "/v1/chat/completions",
+ "body": {"model": "small-model", "max_tokens": 60, "temperature": 0,
+          "messages": [{"role": "system", "content": "Classify sentiment: positive|neutral|negative"},
+                       {"role": "user", "content": "Delivery was late but support was great."}]}}</code></pre>
+
+  <p>
+    The record above (wrapped here for reading; one line per request in the real file) is one request in a
+    batch-API JSONL file (OpenAI's format; other providers are similar).
+    Nightly sentiment over a day's reviews (<a href="../11-pipelines/batch-sentiment-analytics.html">M11.6</a>)
+    belongs here, not on the real-time API.
+  </p>
+
+  <h2>Reliability</h2>
+
+  <p>
+    Treat the LLM like any flaky, rate-limited remote dependency. The patterns are the ones you use for a
+    payment provider; the differences are that limits are counted in <em>tokens</em> per minute (TPM) as
+    well as requests per minute (RPM), and that a "success" can still be unusable output.
+  </p>
+
+  <ul>
+    <li><strong>Timeouts.</strong> Separate connect (≈1 s), first-byte (TTFT budget) and total timeouts. For streams, also an idle timeout between chunks. A missing timeout turns a provider brown-out into thread or connection-pool exhaustion.</li>
+    <li><strong>Retries.</strong> Only on 429, 5xx, 529 "overloaded" and timeouts; never on 400. Exponential backoff with full jitter, honour <code>Retry-After</code>, cap attempts and total time.</li>
+    <li><strong>Client-side throttling.</strong> A token bucket sized to your TPM quota keeps you under the limit instead of discovering it through 429s.</li>
+    <li><strong>Fallbacks.</strong> Another region or deployment of the same model first, then another provider or model whose prompt you have tested. Untested fallbacks fail exactly when you need them.</li>
+    <li><strong>Circuit breaker.</strong> After N failures in a window, stop calling for a cool-down and go straight to the fallback; this is Resilience4j's breaker (<a href="nlp-from-java-and-spring.html">M10.5</a>).</li>
+    <li><strong>Idempotency.</strong> LLM output is not deterministic, so retries can produce a different answer. Give each logical request an idempotency key, store the first accepted result, and make side effects (sending the email, updating the ticket) happen once.</li>
+  </ul>
+
+<pre><code># Rate limit + retries: async token bucket for TPM, tenacity for backoff with jitter
+import asyncio, time
+import openai
+from tenacity import (AsyncRetrying, retry_if_exception_type, stop_after_attempt,
+                      stop_after_delay, wait_random_exponential)
+
+class TokenBucket:
+    """Refills `rate` tokens per second up to `capacity`; acquire(n) waits until n are available."""
+    def __init__(self, tokens_per_minute: int):
+        self.capacity = tokens_per_minute
+        self.tokens = float(tokens_per_minute)
+        self.rate = tokens_per_minute / 60.0
+        self.updated = time.monotonic()
+        self.lock = asyncio.Lock()
+
+    async def acquire(self, n: int) -&gt; None:
+        async with self.lock:
+            while True:
+                now = time.monotonic()
+                self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.rate)
+                self.updated = now
+                if self.tokens &gt;= n:
+                    self.tokens -= n
+                    return
+                await asyncio.sleep((n - self.tokens) / self.rate)
+
+bucket = TokenBucket(tokens_per_minute=200_000)       # stay under the quota, leave headroom
+RETRYABLE = (openai.RateLimitError, openai.APITimeoutError, openai.APIConnectionError,
+             openai.InternalServerError)
+
+async def reliable_chat(client, est_tokens: int, **kwargs):
+    await bucket.acquire(est_tokens)                    # prompt tokens + max_tokens
+    async for attempt in AsyncRetrying(
+            retry=retry_if_exception_type(RETRYABLE),
+            wait=wait_random_exponential(multiplier=0.5, max=20),   # full jitter
+            stop=stop_after_attempt(4) | stop_after_delay(45), reraise=True):
+        with attempt:
+            return await client.chat.completions.create(**kwargs)</code></pre>
+
+  <h2>An LLM gateway</h2>
+
+  <p>
+    Once more than one service calls LLMs, put a gateway in the middle: one place for provider keys,
+    model aliases, per-tenant budgets and rate limits, fallbacks, caching and logging. Applications call
+    a stable alias (<code>triage-small</code>) and the platform team can swap the model behind it.
+    <strong>LiteLLM</strong> (open-source proxy) is the common self-hosted choice; Portkey, Kong AI Gateway,
+    Envoy AI Gateway and cloud API gateways (Azure API Management's AI policies) fill the same role.
+    The design trade-offs are in the
+    <a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM Gateway</a> system design.
+  </p>
+
+<pre data-lang="yaml"><code># litellm config.yaml
+model_list:
+  - model_name: triage-small                     # the alias applications use
+    litellm_params:
+      model: hosted_vllm/meta-llama/Llama-3.1-8B-Instruct
+      api_base: http://vllm.llm.svc:8000/v1
+      rpm: 3000
+  - model_name: triage-large
+    litellm_params:
+      model: azure/gpt-large-deployment           # your deployment name
+      api_base: os.environ/AZURE_API_BASE
+      api_key: os.environ/AZURE_API_KEY
+      tpm: 400000
+  - model_name: triage-large                      # second deployment of the same alias: load-balanced
+    litellm_params:
+      model: openai/large-model
+      api_key: os.environ/OPENAI_API_KEY
+
+router_settings:
+  routing_strategy: usage-based-routing-v2
+  num_retries: 2
+  timeout: 30
+  fallbacks: [ { triage-small: [ triage-large ] } ]
+  allowed_fails: 3                                # then cool the deployment down (circuit breaker)
+  cooldown_time: 60
+
+litellm_settings:
+  callbacks: [ otel ]                             # or langfuse; spend also lands in the Postgres DB
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL           # Postgres: keys, budgets, spend logs</code></pre>
+
+<pre data-lang="bash"><code># A virtual key per tenant/feature: budget, limits and allowed models enforced at the gateway
+curl -s http://llm-gateway:4000/key/generate -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H 'content-type: application/json' -d '{
+    "models": ["triage-small", "triage-large"],
+    "max_budget": 500, "budget_duration": "30d",
+    "tpm_limit": 100000, "rpm_limit": 600,
+    "metadata": {"tenant": "acme", "feature": "ticket-triage"}
+  }'</code></pre>
+
+  <p>
+    A gateway is a new hop and a new single point of failure: run it with several replicas, keep its
+    added latency in single-digit milliseconds, and watch it like any edge proxy. The inference side
+    (GPU scheduling, KV-cache-aware routing) is covered in the
+    <a href="../../cb-sys-design/system-design/systems/llm-inference.html">LLM Inference Engine</a> design.
+  </p>
+
+  <h2>Concurrency for batch jobs</h2>
+
+  <p>
+    For offline work that cannot use a batch API (it needs results within minutes), fan out with
+    <code>asyncio</code> and bound concurrency with a semaphore, exactly like sizing a thread pool to a
+    downstream connection limit. Combine the semaphore (in-flight requests) with the token bucket (TPM).
+  </p>
+
+<pre><code># Bounded fan-out over 50k texts: semaphore = max in-flight, bucket = TPM, results checkpointed
+import asyncio, json
+from openai import AsyncOpenAI
+
+client = AsyncOpenAI(base_url="http://llm-gateway:4000/v1", api_key="sk-batch-key", max_retries=0)
+sem = asyncio.Semaphore(32)
+
+async def one(item: dict, out) -&gt; None:
+    async with sem:
+        resp = await reliable_chat(client, est_tokens=len(item["text"]) // 3 + 60,
+                                   model="triage-small", temperature=0, max_tokens=60,
+                                   messages=[{"role": "system", "content": TRIAGE_PROMPT},
+                                             {"role": "user", "content": item["text"]}])
+        out.write(json.dumps({"id": item["id"], "out": resp.choices[0].message.content,
+                              "in_tok": resp.usage.prompt_tokens,
+                              "out_tok": resp.usage.completion_tokens}) + "\n")
+
+async def main(items: list[dict], done_ids: set[str]):
+    with open("results.jsonl", "a", encoding="utf-8") as out:      # append = resumable
+        todo = [it for it in items if it["id"] not in done_ids]     # skip already processed
+        results = await asyncio.gather(*(one(it, out) for it in todo), return_exceptions=True)
+    failed = [it["id"] for it, r in zip(todo, results) if isinstance(r, Exception)]
+    print(f"done {len(todo) - len(failed)}, failed {len(failed)} (re-run to retry)")</code></pre>
+
+  <h2>Token accounting per tenant and feature</h2>
+
+  <p>
+    You cannot control what you do not attribute. Record every call's prompt, cached and completion
+    tokens with tenant, feature, model and prompt version, then price them from a rate table (prices
+    change, so never hardcode cost at write time only).
+  </p>
+
+<pre data-lang="sql"><code>CREATE TABLE llm_usage (
+  id               bigserial PRIMARY KEY,
+  ts               timestamptz NOT NULL DEFAULT now(),
+  tenant           text NOT NULL,
+  feature          text NOT NULL,          -- ticket-triage, summary, rag-answer
+  model            text NOT NULL,          -- resolved deployment, not the alias
+  prompt_version   text NOT NULL,
+  input_tokens     int  NOT NULL,
+  cached_tokens    int  NOT NULL DEFAULT 0,
+  output_tokens    int  NOT NULL,
+  latency_ms       int  NOT NULL,
+  outcome          text NOT NULL           -- ok | invalid_output | fallback | error
+);
+
+-- Monthly cost per tenant and feature, priced from a versioned rate table
+SELECT u.tenant, u.feature,
+       sum((u.input_tokens - u.cached_tokens) * r.input_per_m
+           + u.cached_tokens * r.cached_input_per_m
+           + u.output_tokens * r.output_per_m) / 1e6 AS usd
+FROM llm_usage u
+JOIN model_rates r ON r.model = u.model AND u.ts &lt;@ r.valid_during
+WHERE u.ts &gt;= date_trunc('month', now())
+GROUP BY 1, 2 ORDER BY usd DESC;</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>vllm</td><td>Self-hosted LLM server: continuous batching, prefix caching, LoRA, structured outputs</td><td>SGLang, TensorRT-LLM, TGI (maintenance mode)</td></tr>
+    <tr><td>llama.cpp / ollama</td><td>GGUF models on CPU or laptop GPUs for dev and small deployments</td><td>vLLM on a small GPU</td></tr>
+    <tr><td>openai (Python SDK)</td><td>Provider-neutral client for any OpenAI-compatible endpoint</td><td>httpx directly; provider SDKs</td></tr>
+    <tr><td>litellm</td><td>Gateway: aliases, routing, fallbacks, virtual keys, budgets, spend logs</td><td>Portkey, Kong AI Gateway, Envoy AI Gateway, Azure APIM</td></tr>
+    <tr><td>tenacity</td><td>Retries with exponential backoff and jitter</td><td>The SDK's built-in <code>max_retries</code>; Resilience4j on the JVM</td></tr>
+    <tr><td>pydantic</td><td>JSON schema for structured outputs and validation of replies</td><td>instructor, outlines</td></tr>
+    <tr><td>pgvector / redis</td><td>Semantic and exact caches</td><td>GPTCache-style libraries, Redis vector search</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Watch the right latency.</strong> Track TTFT and TPOT separately (vLLM exports both); a TTFT spike means queueing or long prompts, a TPOT spike means the GPU batch is too full.</li>
+    <li><strong>Capacity is KV-cache memory.</strong> On a self-hosted server, concurrent sequences × context length must fit the KV cache. Long contexts cut concurrency; cap <code>--max-model-len</code> to what the feature needs.</li>
+    <li><strong>Quotas are shared.</strong> A provider TPM quota is per deployment or per organisation: one tenant's backfill can starve interactive traffic. Separate keys or deployments for batch and interactive, with gateway budgets.</li>
+    <li><strong>Prompt caching needs stable prefixes.</strong> Keep the system prompt and few-shot examples byte-identical and first; put per-request data last. A timestamp at the top of the prompt disables the cache.</li>
+    <li><strong>Version the whole call</strong>: model, prompt, decoding parameters and schema (<a href="versioning-ci-and-registry.html">M10.3</a>), and monitor cost per feature weekly (<a href="monitoring-drift-and-feedback.html">M10.4</a>).</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Retry storms.</strong> Every layer (SDK, your code, the gateway) retrying three times turns one failure into 27 calls during an outage. Retry in one layer only, with jitter and a total deadline.</p>
+    <p><strong>Self-hosting for cost at low volume.</strong> Two always-on GPUs for availability cost the same at 1% and at 90% utilisation. Do the arithmetic with real utilisation and ops time.</p>
+    <p><strong>A semantic cache without scope.</strong> Sharing cached answers across tenants leaks data, and a loose threshold returns the answer to a different question. Scope by tenant and prompt version and set the threshold from labelled pairs.</p>
+    <p><strong>Untested fallbacks.</strong> A prompt tuned for one model may produce invalid JSON on the fallback model. Run the golden set against every model in the fallback chain in CI.</p>
+    <p><strong>Unbounded output.</strong> No <code>max_tokens</code> on a summariser means one runaway generation can cost more than a thousand normal calls and hold a GPU slot for a minute.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/07-compute-and-scale/inference-economics.html">Inference Economics</a>: prefill vs decode, TTFT/TPOT and why continuous batching made serving profitable.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/llm-inference.html">LLM Inference Engine</a>: scheduling, KV-cache management and scaling a self-hosted fleet.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM Gateway</a>: routing, budgets, caching and failover as a system design.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/azure/azure-openai.html">Azure OpenAI &amp; AI Foundry</a>: deployments, TPM quotas, 429 handling and content filters on a managed provider.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    The cheapest LLM call is the one you do not make: rules, caches and a classifier first, a small model
+    next, the large model last, all behind a gateway that enforces timeouts, budgets and tested fallbacks.
+    Self-host only when data, customisation or sustained volume justify paying for GPUs that sit idle.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>How do you decide between a hosted LLM API and self-hosting an open model?</summary>
+      <div>
+        <p>I compare monthly cost at realistic utilisation, not list price per token: the API scales to zero, while self-hosting pays for at least two GPU replicas plus engineering time whether they are busy or not. Then the non-cost factors: data residency and privacy rules, the need for a fine-tuned or LoRA model, latency control and independence from shared rate limits, and the team's ability to operate GPUs. Small-model workloads at modest volume usually favour the API; high steady volume, strict data control or custom models favour self-hosting with vLLM. I would revisit the decision as volume grows, since the gateway lets me swap the backend behind an alias.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What are TTFT and TPOT, and how would you improve each?</summary>
+      <div>
+        <p>TTFT is the time until the first output token: queueing plus prefill, which scales with prompt length. TPOT is the time per subsequent token during decode, which is memory-bandwidth-bound and depends on model size and how many sequences share the batch. To cut TTFT: shorter prompts, prefix caching for shared system prompts, less queueing via more replicas or priority for interactive traffic. To cut TPOT: a smaller or quantised model, fewer concurrent sequences per GPU, speculative decoding. Total latency is dominated by output length, so capping max_tokens and asking for terse formats often helps most.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your LLM bill tripled last month. How do you investigate and reduce it?</summary>
+      <div>
+        <p>First attribute it: token usage by tenant, feature, model and prompt version from the usage log, split into input, cached and output tokens. Typical causes are a prompt change that grew the context or broke prefix caching, a batch job running on the interactive API, a retry loop, or traffic shifting to the large model in a cascade. Then apply levers in order: avoid calls with rules, caches or a classifier; route easy cases to a smaller model; shorten prompts and retrieved context; move offline work to a batch API; cap output length. Finally add budgets and alerts at the gateway so the next increase is caught in days, not at month end.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you handle rate limits and outages from an LLM provider?</summary>
+      <div>
+        <p>Client-side, I throttle with a token bucket sized to the TPM and RPM quota so we rarely hit 429s, and retry only retryable errors with exponential backoff, full jitter, Retry-After and a total deadline, in one layer only. A circuit breaker stops calling a failing deployment and routes to a fallback: another region or deployment first, then another provider or model that has passed the same golden-set tests. Interactive and batch traffic use separate quotas so a backfill cannot starve users. Side effects are keyed by an idempotency key so retries never act twice.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What does vLLM do that a simple Hugging Face generate() loop does not?</summary>
+      <div>
+        <p>It manages the KV cache in fixed-size blocks with PagedAttention, so memory is not reserved for each sequence's maximum length and many more sequences fit on the GPU. It uses continuous batching: new requests join the running batch at each decode step and finished ones leave, so the GPU stays full instead of waiting for the longest sequence. It adds prefix caching, multiple LoRA adapters on one base model, structured outputs, quantised formats, tensor parallelism and an OpenAI-compatible API with metrics. A plain generate() loop serves one static batch at a time and wastes most of the GPU.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Design a cascade that uses a classifier, a small LLM and a large LLM. How do you set the thresholds?</summary>
+      <div>
+        <p>The classifier answers when its calibrated confidence is above a threshold chosen on the gold set to hit a precision target, for example 97%, and everything else goes to the small LLM with a constrained output schema. The small model's answer is accepted if it is valid and not "unsure"; otherwise, or if a difficulty signal is high, it escalates to the large model, and beyond that to human review. I tune thresholds by plotting cost against accuracy on the gold set for each setting and pick the knee, then monitor the share of traffic at each level and the accuracy of each level on sampled, reviewed production data, because drift changes both.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

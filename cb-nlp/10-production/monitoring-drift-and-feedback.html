@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Monitoring, Drift &amp; Feedback Loops — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="10-production/monitoring-drift-and-feedback">
+<main id="content">
+
+  <h1>Monitoring, Drift &amp; Feedback Loops</h1>
+
+  <p>
+    A text model degrades without a single error in the logs: customers start writing about a new
+    product, a marketing campaign brings a new language, a policy change redefines what "urgent" means.
+    Uptime dashboards stay green while quality falls. This page covers what to watch at four levels, how
+    to detect drift in text and embeddings with code, how to monitor LLM features, and how to turn
+    production traffic into a feedback loop that relabels, retrains and redeploys.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Monitoring path</div>
+  <div class="flow" role="list" aria-label="Monitoring pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Log</span>
+      <span class="st-lib">structlog · presidio</span>
+      <span class="st-note">redacted input features, prediction, version</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Metrics</span>
+      <span class="st-lib">prometheus_client · OpenTelemetry</span>
+      <span class="st-note">latency, labels, confidence, tokens</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Drift checks</span>
+      <span class="st-lib">numpy · scipy · Evidently</span>
+      <span class="st-note">PSI, JS, embedding MMD vs reference</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Quality sampling</span>
+      <span class="st-lib">LLM judge · human review</span>
+      <span class="st-note">scored samples, proxy metrics</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Alert</span>
+      <span class="st-lib">Alertmanager · Grafana</span>
+      <span class="st-note">page on symptoms, ticket on drift</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Runbook</span>
+      <span class="st-lib">on-call</span>
+      <span class="st-note">triage, rollback, relabel</span>
+    </div>
+  </div>
+
+  <div class="flow-title">Feedback loop</div>
+  <div class="flow" role="list" aria-label="Feedback loop">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Log</span>
+      <span class="st-lib">Kafka · object storage</span>
+      <span class="st-note">every prediction with model version</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Sample</span>
+      <span class="st-lib">pandas</span>
+      <span class="st-note">random + low-confidence + disagreement</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Review queue</span>
+      <span class="st-lib">Argilla · Label Studio</span>
+      <span class="st-note">humans label, with guidelines</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Relabel</span>
+      <span class="st-lib">DVC snapshot</span>
+      <span class="st-note">new training rows, gold refresh</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Retrain</span>
+      <span class="st-lib">orchestrator · transformers</span>
+      <span class="st-note">scheduled or triggered</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">CI gate (M10.3)</span>
+      <span class="st-note">golden set + recent slice</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Redeploy</span>
+      <span class="st-lib">canary · alias flip</span>
+      <span class="st-note">monitor the new version</span>
+    </div>
+  </div>
+
+  <h2>What to monitor: four levels</h2>
+
+  <p>
+    System metrics tell you the service is up. Only the lower three levels tell you it is still
+    <em>right</em>. Outcome metrics are the truth but arrive late; data and model metrics are early
+    warnings that may or may not matter.
+  </p>
+
+  <table class="libs">
+    <tr><th>Level</th><th>Signals</th><th>Example alert or check</th><th>Latency of signal</th></tr>
+    <tr><td>System</td><td>p50/p95/p99 latency, error rate, throughput, queue depth, CPU/GPU utilisation and memory, tokens/s</td><td>p99 &gt; SLO for 10 min; 5xx &gt; 1%</td><td>Seconds</td></tr>
+    <tr><td>Data (inputs)</td><td>Input length in tokens, language mix, share of empty or truncated inputs, unknown-token rate and tokens per word, embedding distribution</td><td>Share of non-English inputs doubles; truncation rate &gt; 5%</td><td>Minutes to hours</td></tr>
+    <tr><td>Model (outputs)</td><td>Predicted label distribution, mean and distribution of confidence, abstention / fallback rate, entity counts per document</td><td>PSI of label distribution &gt; 0.2 week over week</td><td>Minutes to hours</td></tr>
+    <tr><td>Outcome</td><td>Human overrides (agent moves the ticket), thumbs up/down, escalations, resolution time, conversion</td><td>Override rate up 3 points over 7 days</td><td>Hours to weeks</td></tr>
+  </table>
+
+<pre><code># Log + Metrics: instrument the prediction path (prometheus_client), log a redacted event
+import time
+from prometheus_client import Counter, Histogram
+
+LATENCY = Histogram("nlp_request_seconds", "end-to-end latency", ["model"],
+                    buckets=(.005, .01, .025, .05, .1, .25, .5, 1, 2.5))
+INPUT_TOKENS = Histogram("nlp_input_tokens", "tokens per input", ["model"],
+                         buckets=(16, 32, 64, 128, 256, 512, 1024))
+PREDICTIONS = Counter("nlp_predictions_total", "predictions by label", ["model", "label"])
+CONFIDENCE = Histogram("nlp_confidence", "top-class probability", ["model"],
+                       buckets=(.3, .5, .6, .7, .8, .9, .95, .99))
+ABSTAIN = Counter("nlp_abstain_total", "below threshold, sent to fallback/human", ["model"])
+TRUNCATED = Counter("nlp_truncated_total", "inputs cut at max_length", ["model"])
+
+MODEL = "ticket-intent@14"                         # labels stay low-cardinality: no user ids, no text
+
+async def predict_and_record(req_id: str, text: str):
+    t0 = time.perf_counter()
+    enc = tokenizer.encode(text)
+    INPUT_TOKENS.labels(MODEL).observe(len(enc.ids))
+    if len(enc.ids) &gt;= MAX_LEN:
+        TRUNCATED.labels(MODEL).inc()
+    label, score = await classify(text)
+    PREDICTIONS.labels(MODEL, label).inc()
+    CONFIDENCE.labels(MODEL).observe(score)
+    if score &lt; ABSTAIN_BELOW:
+        ABSTAIN.labels(MODEL).inc()
+    LATENCY.labels(MODEL).observe(time.perf_counter() - t0)
+    log_prediction(req_id=req_id, model=MODEL, label=label, score=score,
+                   n_tokens=len(enc.ids), text=redact(text))      # redact BEFORE it leaves the process
+    return label, score</code></pre>
+
+  <h2>Drift types in text</h2>
+
+  <table class="libs">
+    <tr><th>Type</th><th>What changes</th><th>Text example</th><th>Detectable without labels?</th></tr>
+    <tr><td>Covariate (data) drift</td><td>P(x): the inputs</td><td>A new product launches; tickets mention "Pro Max" and new error codes. A new market adds Portuguese.</td><td>Yes: lengths, language, vocabulary, embeddings</td></tr>
+    <tr><td>Label (prior) drift</td><td>P(y): class frequencies</td><td>A billing outage makes "billing" 40% of tickets instead of 15%.</td><td>Partly: predicted label distribution moves</td></tr>
+    <tr><td>Concept drift</td><td>P(y | x): the meaning of the label</td><td>A new policy says "refund requests over £500 are urgent"; the same text now has a different correct label.</td><td>No: needs fresh labels or outcome signals</td></tr>
+  </table>
+
+  <div class="connect callout">
+    <div class="co-head">Why drift alerts are not pages</div>
+    <p>
+      Drift is a statistical change, not necessarily a quality drop: a seasonal shift in topics can be
+      harmless to a good model. Treat drift like a slow-query report in Postgres: a reason to look, open a
+      ticket and sample examples. Page on symptoms users feel (latency, errors, override rate), not on
+      a divergence score.
+    </p>
+  </div>
+
+  <h2>Drift checks</h2>
+
+  <h3>Categorical outputs: PSI, KL and JS divergence</h3>
+
+  <p>
+    For a categorical distribution (predicted labels, detected language, length buckets) compare this
+    window against a reference window, usually the validation data or a known-good production week.
+    <strong>PSI</strong> (population stability index) is the industry habit: below 0.1 little change,
+    0.1–0.25 moderate, above 0.25 large (rules of thumb, not laws). <strong>KL divergence</strong> is
+    asymmetric and infinite when a category is new; <strong>Jensen-Shannon</strong> is symmetric and
+    bounded, which makes it easier to threshold.
+  </p>
+
+<pre><code># Drift checks (categorical): PSI and Jensen-Shannon on predicted-label distributions
+import numpy as np
+import pandas as pd
+from scipy.spatial.distance import jensenshannon
+
+def distribution(labels: pd.Series, categories: list[str], eps: float = 1e-4) -&gt; np.ndarray:
+    p = labels.value_counts(normalize=True).reindex(categories, fill_value=0).to_numpy()
+    p = p + eps                                       # avoid log(0) for unseen categories
+    return p / p.sum()
+
+def psi(ref: np.ndarray, cur: np.ndarray) -&gt; float:
+    return float(np.sum((cur - ref) * np.log(cur / ref)))
+
+CATS = ["billing", "shipping", "technical", "account", "other"]
+ref = distribution(reference_df["pred_label"], CATS)     # e.g. validation set or a good week
+cur = distribution(last_24h_df["pred_label"], CATS)
+
+print(f"PSI={psi(ref, cur):.3f}  JS={jensenshannon(ref, cur, base=2):.3f}")
+# PSI=0.271  JS=0.118      (illustrative: billing share jumped from 0.15 to 0.38)
+print(pd.DataFrame({"ref": ref, "cur": cur}, index=CATS).round(3))   # always look at WHICH class moved</code></pre>
+
+  <h3>Inputs: length, language and vocabulary</h3>
+
+<pre><code># Drift checks (data): cheap text descriptors that catch most real incidents
+import numpy as np
+from lingua import Language, LanguageDetectorBuilder
+from transformers import AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("model/")           # the SERVING tokenizer
+lang = LanguageDetectorBuilder.from_all_languages().with_preloaded_language_models().build()
+
+def describe(texts: list[str]) -&gt; dict:
+    enc = tok(texts, add_special_tokens=False)["input_ids"]
+    n_tok = np.array([len(e) for e in enc])
+    n_words = np.array([max(len(t.split()), 1) for t in texts])
+    unk = tok.unk_token_id
+    langs = [lang.detect_language_of(t) for t in texts]
+    return {
+        "tokens_p50": float(np.median(n_tok)), "tokens_p95": float(np.percentile(n_tok, 95)),
+        "truncated_share": float((n_tok &gt; 254).mean()),
+        "fertility": float((n_tok / n_words).mean()),     # tokens per word: rises with new jargon/languages
+        "unk_rate": float(np.mean([e.count(unk) / max(len(e), 1) for e in enc])) if unk is not None else 0.0,
+        "non_english_share": float(np.mean([l != Language.ENGLISH for l in langs])),
+    }
+
+print(describe(reference_texts)); print(describe(today_texts))
+# {'tokens_p50': 41.0, ..., 'fertility': 1.31, 'non_english_share': 0.02}
+# {'tokens_p50': 44.0, ..., 'fertility': 1.58, 'non_english_share': 0.11}   &lt;- new market?</code></pre>
+
+  <p>
+    Subword tokenizers rarely emit an unknown token, so the unknown-token rate is mostly useful for
+    word-level models. <strong>Fertility</strong> (tokens per word) is the better subword signal: new
+    jargon, product codes or a new language break into more pieces.
+  </p>
+
+  <h3>Embeddings: centroid distance, MMD, domain classifier</h3>
+
+  <p>
+    Embed a sample of inputs with a fixed embedding model and compare the two clouds of vectors. Three
+    detectors, from cheapest to most sensitive: the cosine distance between the mean vectors;
+    <strong>MMD</strong> (maximum mean discrepancy), a kernel two-sample statistic; and a
+    <strong>domain classifier</strong>: train a model to tell reference from current, and if its ROC AUC
+    is well above 0.5 the distributions differ. The classifier also tells you <em>which</em> examples are
+    most "new", which is what a human wants to read.
+  </p>
+
+<pre><code># Drift checks (embeddings): centroid distance, MMD with an RBF kernel, domain-classifier AUC
+import numpy as np
+from sentence_transformers import SentenceTransformer
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_predict
+from sklearn.metrics import roc_auc_score
+
+emb = SentenceTransformer("BAAI/bge-small-en-v1.5")      # fixed, versioned monitoring embedder
+R = emb.encode(reference_texts[:2000], normalize_embeddings=True)
+C = emb.encode(today_texts[:2000], normalize_embeddings=True)
+
+def centroid_distance(a, b):
+    ma, mb = a.mean(0), b.mean(0)
+    return 1 - ma @ mb / (np.linalg.norm(ma) * np.linalg.norm(mb))
+
+def mmd_rbf(a, b, gamma=None):
+    x = np.vstack([a, b])
+    d2 = ((x[:, None, :] - x[None, :, :]) ** 2).sum(-1)          # fine for ~2k x 2k; subsample larger
+    gamma = gamma or 1.0 / np.median(d2[d2 &gt; 0])                  # median heuristic
+    k = np.exp(-gamma * d2)
+    n = len(a)
+    return k[:n, :n].mean() + k[n:, n:].mean() - 2 * k[:n, n:].mean()
+
+def domain_auc(a, b):
+    X, y = np.vstack([a, b]), np.r_[np.zeros(len(a)), np.ones(len(b))]
+    p = cross_val_predict(LogisticRegression(max_iter=1000), X, y, cv=5, method="predict_proba")[:, 1]
+    return roc_auc_score(y, p), p
+
+auc, p = domain_auc(R, C)
+print(f"centroid={centroid_distance(R, C):.4f}  MMD={mmd_rbf(R, C):.4f}  domainAUC={auc:.3f}")
+# centroid=0.0071  MMD=0.0123  domainAUC=0.71         (illustrative; AUC 0.5 = indistinguishable)
+newest = np.argsort(-p[len(R):])[:20]                    # the 20 most "unlike reference" texts
+for i in newest[:5]:
+    print(round(p[len(R) + i], 2), today_texts[i][:80])</code></pre>
+
+  <p>
+    Thresholds for MMD and centroid distance are not universal. Calibrate them by comparing pairs of
+    known-good weeks (the "no drift" baseline) or with a permutation test, and alert on a sustained excess,
+    not a single window. Evidently packages these checks with reports and dashboards:
+  </p>
+
+<pre><code># Evidently (0.7+ API): drift report over derived per-request features
+from evidently import Dataset, DataDefinition, Report
+from evidently.presets import DataDriftPreset
+
+definition = DataDefinition(numerical_columns=["n_tokens", "confidence"],
+                            categorical_columns=["pred_label", "language"])
+ref = Dataset.from_pandas(reference_df, data_definition=definition)
+cur = Dataset.from_pandas(last_24h_df, data_definition=definition)
+
+result = Report([DataDriftPreset()]).run(current_data=cur, reference_data=ref)
+result.save_html("reports/drift_2026-12-02.html")      # attach to the drift ticket</code></pre>
+
+  <h2>Monitoring LLM features</h2>
+
+  <p>
+    LLM features need everything above plus per-call traces. A trace records the prompt version, model,
+    retrieved documents, tool calls, token usage, latency and output for each step, so you can replay
+    one bad answer end to end. Tools: <strong>Langfuse</strong> and <strong>Arize Phoenix</strong>
+    (open-source tracing and evaluation), MLflow Tracing, and vendor APMs that accept OpenTelemetry. The
+    <strong>OpenTelemetry GenAI semantic conventions</strong> standardise attribute names such as
+    <code>gen_ai.request.model</code> and <code>gen_ai.usage.input_tokens</code>; they are still marked
+    "Development", so pin the version you emit.
+  </p>
+
+  <ul>
+    <li><strong>Token usage and cost</strong> per tenant and feature (<a href="serving-llms-and-cost-control.html">M10.2</a>).</li>
+    <li><strong>Judge-scored samples</strong>: score a small random share of production outputs with an LLM judge for faithfulness or rubric compliance (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>), and track the mean score daily.</li>
+    <li><strong>Hallucination and refusal rates</strong>: unsupported claims flagged by the judge or a grounding check; refusals detected by pattern or classifier. Both move when the provider updates a model.</li>
+    <li><strong>Invalid output rate</strong>: JSON that fails the schema, enum values outside the set, retries and fallbacks.</li>
+    <li><strong>Prompt-injection attempts and guardrail triggers</strong>: count inputs flagged by an injection classifier, PII filters or content filters. A sudden rise is an attack or a new client bug.</li>
+  </ul>
+
+<pre><code># OpenTelemetry span with GenAI attributes around an LLM call; plus judge-scored sampling
+import random
+from opentelemetry import trace
+
+tracer = trace.get_tracer("ticket-triage")
+
+async def traced_chat(client, model: str, prompt_version: str, messages: list[dict]):
+    with tracer.start_as_current_span(f"chat {model}") as span:
+        span.set_attribute("gen_ai.operation.name", "chat")
+        span.set_attribute("gen_ai.request.model", model)
+        span.set_attribute("app.prompt.version", prompt_version)      # your own namespace
+        resp = await client.chat.completions.create(model=model, messages=messages,
+                                                    temperature=0, max_tokens=120)
+        span.set_attribute("gen_ai.response.model", resp.model)
+        span.set_attribute("gen_ai.usage.input_tokens", resp.usage.prompt_tokens)
+        span.set_attribute("gen_ai.usage.output_tokens", resp.usage.completion_tokens)
+        span.set_attribute("gen_ai.response.finish_reasons", [resp.choices[0].finish_reason])
+        if random.random() &lt; 0.02:                                    # 2% go to the judge queue
+            await judge_queue.put({"trace_id": format(span.get_span_context().trace_id, "032x"),
+                                   "input": redact(messages[-1]["content"]),
+                                   "output": resp.choices[0].message.content})
+        return resp</code></pre>
+
+  <h2>Logging with privacy</h2>
+
+  <p>
+    Production text is full of names, emails, phone numbers and card fragments. Redact <em>before</em>
+    anything leaves the process (logs, traces, review queues), keep raw text only where a documented
+    purpose needs it, set retention per store (for example 30 days for raw review samples, 13 months for
+    aggregated metrics), and hash user identifiers. PII detection itself is covered in
+    <a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>.
+  </p>
+
+<pre><code># Redact with Presidio before logging or tracing
+from presidio_analyzer import AnalyzerEngine
+from presidio_anonymizer import AnonymizerEngine
+from presidio_anonymizer.entities import OperatorConfig
+
+analyzer, anonymizer = AnalyzerEngine(), AnonymizerEngine()
+ENTITIES = ["PERSON", "EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "IP_ADDRESS"]
+
+def redact(text: str) -&gt; str:
+    found = analyzer.analyze(text=text, entities=ENTITIES, language="en")
+    return anonymizer.anonymize(text=text, analyzer_results=found,
+                                operators={"DEFAULT": OperatorConfig("replace", {"new_value": "&lt;PII&gt;"})}).text
+
+print(redact("Hi, I'm Priya, card ending 8812, mail priya@example.com"))
+# Hi, I'm &lt;PII&gt;, card ending 8812, mail &lt;PII&gt;      (detectors miss things: add custom recognisers)</code></pre>
+
+  <h2>Delayed labels and proxy metrics</h2>
+
+  <p>
+    True labels arrive late or never: a ticket's correct queue is known when an agent resolves it days
+    later; whether a summary was good may never be recorded. Use <strong>proxy metrics</strong> that arrive
+    sooner and correlate with quality: human overrides and re-routes, "edit distance" between a drafted
+    and a sent reply, thumbs down, escalations, the share of abstentions. Join late labels back to the
+    logged prediction by request ID and model version, and compute real accuracy on a rolling window as
+    they arrive. Validate each proxy once against real labels so you know how far to trust it.
+  </p>
+
+  <h2>Sample, review and relabel</h2>
+
+  <p>
+    Random samples estimate overall quality without bias; targeted samples find errors faster. Mix them,
+    and keep the random slice separate so your quality estimate stays honest.
+  </p>
+
+<pre><code># Sample: build a daily review batch = random + low-confidence + disagreement
+import pandas as pd
+
+def review_batch(preds: pd.DataFrame, n_random=100, n_low_conf=100, n_disagree=100, seed=0) -&gt; pd.DataFrame:
+    """preds: one row per request with pred_label, confidence, shadow_label (challenger or LLM judge)."""
+    rnd = preds.sample(n=min(n_random, len(preds)), random_state=seed).assign(reason="random")
+    rest = preds.drop(rnd.index)
+    low = rest.nsmallest(n_low_conf, "confidence").assign(reason="low_confidence")
+    rest = rest.drop(low.index)
+    dis = rest[rest.pred_label != rest.shadow_label]
+    dis = dis.sample(n=min(n_disagree, len(dis)), random_state=seed).assign(reason="disagreement")
+    return pd.concat([rnd, low, dis])[["request_id", "text_redacted", "pred_label", "confidence",
+                                       "shadow_label", "model_version", "reason"]]
+
+batch = review_batch(yesterday_df)
+push_to_review_queue(batch)        # e.g. Argilla dataset or Label Studio project, with guidelines
+# Accuracy is estimated ONLY from reason == "random"; the other slices feed training data.</code></pre>
+
+  <p>
+    <strong>Active learning</strong> generalises the targeted slices: choose the unlabelled examples the
+    model would learn most from. Uncertainty sampling (lowest margin between the top two classes) is the
+    workhorse; add diversity (cluster embeddings and take a few from each cluster) so you do not label
+    fifty near-duplicates of the same confusing ticket.
+  </p>
+
+<pre><code># Active learning: margin uncertainty + diversity via k-means over embeddings
+import numpy as np
+from sklearn.cluster import KMeans
+
+def select_for_labelling(probs: np.ndarray, embeddings: np.ndarray, budget: int = 200, k: int = 20):
+    top2 = np.sort(probs, axis=1)[:, -2:]
+    margin = top2[:, 1] - top2[:, 0]                       # small margin = model is torn
+    pool = np.argsort(margin)[: budget * 5]                 # most uncertain 5x budget
+    clusters = KMeans(n_clusters=k, n_init="auto", random_state=0).fit_predict(embeddings[pool])
+    picked = []
+    for c in range(k):                                      # round-robin across clusters
+        members = pool[clusters == c]
+        picked.extend(members[np.argsort(margin[members])][: budget // k])
+    return np.array(picked[:budget])</code></pre>
+
+  <h2>Retrain: when to trigger</h2>
+
+  <table class="libs">
+    <tr><th>Trigger</th><th>How it works</th><th>Good for</th><th>Risk</th></tr>
+    <tr><td>Schedule</td><td>Retrain monthly or weekly on a sliding window of fresh labels</td><td>Steady, slow drift; predictable ops</td><td>Retrains when nothing changed; misses sudden shifts</td></tr>
+    <tr><td>Drift</td><td>Sustained data or prediction drift above a calibrated threshold opens a retrain job</td><td>New topics, new markets</td><td>Drift without quality loss wastes effort; drift alone cannot fix concept drift without new labels</td></tr>
+    <tr><td>Metric drop</td><td>Rolling accuracy on random review samples, or a proxy, crosses a floor</td><td>Directly tied to quality</td><td>Slow when labels are delayed</td></tr>
+    <tr><td>Event</td><td>Taxonomy change, new product, policy change</td><td>Concept drift you know about in advance</td><td>Needs a process link between product and ML teams</td></tr>
+  </table>
+
+  <p>
+    Whatever triggers it, the retrained model goes through the same CI gate and canary as any release
+    (<a href="versioning-ci-and-registry.html">M10.3</a>). Add a "recent" slice to the gold set so the
+    gate measures the new distribution too, without dropping the old slice.
+  </p>
+
+  <h2>Alert design</h2>
+
+<pre data-lang="yaml"><code># prometheus rules: page on user-facing symptoms, ticket on statistical drift
+groups:
+  - name: ticket-intent
+    rules:
+      - alert: NlpLatencySLOBurn
+        expr: histogram_quantile(0.99, sum by (le) (rate(nlp_request_seconds_bucket{model=~"ticket-intent.*"}[5m]))) &gt; 0.15
+        for: 10m
+        labels: { severity: page }
+      - alert: NlpAbstentionSpike                 # model suddenly unsure: often a data or upstream change
+        expr: sum(rate(nlp_abstain_total[30m])) / sum(rate(nlp_predictions_total[30m])) &gt; 0.25
+        for: 30m
+        labels: { severity: page }
+      - alert: NlpLabelDistributionDrift          # written by the hourly drift job as a gauge
+        expr: nlp_label_psi{window="24h"} &gt; 0.25
+        for: 6h
+        labels: { severity: ticket }
+      - alert: NlpOverrideRateUp                  # outcome signal from the ticketing system
+        expr: avg_over_time(nlp_human_override_ratio[1d]) &gt; 1.3 * avg_over_time(nlp_human_override_ratio[28d] offset 1d)
+        for: 1d
+        labels: { severity: ticket }</code></pre>
+
+  <ul>
+    <li>Page only on symptoms with a clear action: latency and errors, abstention or fallback spikes, invalid LLM outputs, an outcome metric collapsing.</li>
+    <li>Route drift to a ticket with the report attached (which classes moved, the 20 most "new" examples).</li>
+    <li>Every alert links to a dashboard and a runbook section; alerts without an action get deleted.</li>
+    <li>Segment by tenant, language and channel: a 30% drop for one tenant disappears in a global average.</li>
+  </ul>
+
+  <h2>Runbook: "model quality dropped"</h2>
+
+  <ol>
+    <li><strong>Confirm the signal.</strong> Is it a real quality drop (overrides, reviewed samples, judge score) or only drift? Check the time series, not one point.</li>
+    <li><strong>Check what changed.</strong> Deploys of the model, the service, upstream producers, the prompt alias or threshold config, and (for hosted LLMs) provider model updates. The release manifest and registry audit log answer this in minutes.</li>
+    <li><strong>Segment.</strong> Break the drop down by tenant, language, channel, input length and predicted class. Most incidents are one segment: a new client sending HTML, a new language, a template change.</li>
+    <li><strong>Read examples.</strong> Pull 50 recent low-confidence and overridden examples (redacted). Patterns are usually obvious to a human within ten minutes.</li>
+    <li><strong>Mitigate.</strong> Roll back the alias if a release caused it; otherwise raise the abstention threshold so more traffic goes to the fallback or humans, or route the affected segment to the LLM fallback.</li>
+    <li><strong>Fix forward.</strong> Fix the upstream bug, or label the new pattern (feedback loop), retrain, gate and canary.</li>
+    <li><strong>Follow up.</strong> Add the failing examples to the gold set or behavioural tests, and add the missing monitor so the next occurrence alerts earlier.</li>
+  </ol>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>prometheus_client + Grafana</td><td>Latency, label, confidence and abstention metrics; dashboards and alerts</td><td>OpenTelemetry metrics to any backend; Datadog</td></tr>
+    <tr><td>opentelemetry</td><td>Traces with GenAI semantic-convention attributes</td><td>Langfuse SDK, Phoenix / OpenInference instrumentation</td></tr>
+    <tr><td>scipy / numpy / scikit-learn</td><td>PSI, JS divergence, MMD, domain-classifier AUC, k-means</td><td>alibi-detect for packaged detectors</td></tr>
+    <tr><td>evidently</td><td>Drift reports and test suites over reference vs current data</td><td>whylogs (open-sourced after WhyLabs shut down its platform), NannyML</td></tr>
+    <tr><td>Langfuse / Arize Phoenix</td><td>LLM tracing, prompt versions, judge scores, datasets</td><td>MLflow Tracing, LangSmith</td></tr>
+    <tr><td>presidio</td><td>PII redaction before logging</td><td>GLiNER-based PII models (M5.3), cloud DLP APIs</td></tr>
+    <tr><td>lingua</td><td>Language identification for language-mix monitoring</td><td>fastText <code>lid.176</code>, langdetect</td></tr>
+    <tr><td>Argilla / Label Studio</td><td>Human review and relabelling queues</td><td>Prodigy, an internal admin UI</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Reference windows.</strong> Keep two: the training/validation data (did we leave the training distribution?) and a recent known-good production window (did something change this week?).</li>
+    <li><strong>Sample sizes.</strong> Drift statistics on 50 requests are noise. Use at least a few hundred per window and per segment, or widen the window for small tenants.</li>
+    <li><strong>Cost.</strong> Embedding 2k sampled inputs per hour with a small encoder is negligible; judging 2% of LLM outputs with a strong model can cost as much as the feature itself, so size the sample to the precision you need.</li>
+    <li><strong>Review throughput.</strong> A reviewer labels on the order of a few hundred short texts per day; size the daily batch to the team, or the queue becomes a backlog nobody trusts.</li>
+    <li><strong>Log the model version on every prediction.</strong> Without it, you cannot separate "the world changed" from "we deployed".</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Monitoring only the system level.</strong> Latency and error dashboards stay green through a complete quality collapse. At minimum add prediction distribution, confidence and an outcome proxy.</p>
+    <p><strong>Paging on drift.</strong> Divergence scores move with seasons and campaigns; paging on them trains on-call to ignore alerts. Ticket on drift, page on symptoms.</p>
+    <p><strong>Estimating accuracy from targeted samples.</strong> Low-confidence and disagreement samples are much harder than average; accuracy computed on them looks terrible. Use the random slice for estimates.</p>
+    <p><strong>Logging raw text everywhere.</strong> Traces and review tools become the biggest PII store in the company. Redact at source and set retention.</p>
+    <p><strong>Feedback loops that train on the model's own outputs.</strong> Using predictions or auto-accepted labels as training data reinforces errors. Train only on human-verified or outcome-confirmed labels.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-mlops-production.html">MLOps &amp; Production</a>: drift concepts, what to monitor and safe deployment across ML systems.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, Faithfulness &amp; Human Eval</a>: building the judges used for sampled production scoring.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../05-extraction/pii-detection-and-redaction.html">PII Detection &amp; Redaction</a>: the redaction step that must run before logging.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Monitor four levels, not one: system, inputs, outputs and outcomes, with the model version on every
+    logged prediction. Treat drift as a reason to look and quality drops as a reason to act, and close the
+    loop by sampling production traffic into human review so the next model learns from this month's
+    mistakes.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>How would you monitor a text classifier in production when true labels arrive weeks later?</summary>
+      <div>
+        <p>System metrics for availability, then label-free early warnings: input descriptors (length, language, fertility, embedding drift) and output descriptors (predicted label distribution, confidence, abstention rate) compared against reference windows. Then proxy outcome metrics that arrive quickly, such as human overrides, re-routes and escalations, validated once against real labels. A daily random sample goes to human review to estimate accuracy directly, and late labels are joined back by request ID and model version for a rolling true accuracy. Alerts page on symptoms and outcome proxies; drift opens tickets.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Explain covariate, label and concept drift with text examples. Which can you detect without labels?</summary>
+      <div>
+        <p>Covariate drift is a change in inputs, for example a new product name or a new language appearing; you can see it from input statistics and embeddings. Label or prior drift is a change in class frequencies, such as billing tickets tripling during an outage; you can partly see it in the predicted label distribution. Concept drift is a change in the correct label for the same input, such as a policy redefining urgency; inputs and predictions can look identical, so you need fresh labels or outcome signals to detect it. This is why human review samples are part of monitoring, not an optional extra.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you detect drift in embedding space, and how do you set thresholds?</summary>
+      <div>
+        <p>Embed a sample of reference and current inputs with a fixed, versioned embedding model. Cheap: cosine distance between the centroids. Better: a kernel two-sample statistic like MMD, or a domain classifier trained to separate the two samples, where cross-validated AUC near 0.5 means no detectable difference and the classifier's top-scored examples show what is new. Thresholds come from calibrating against pairs of known-good windows or a permutation test, and alerts require the excess to persist across several windows.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What extra monitoring does an LLM-based feature need compared with a classifier?</summary>
+      <div>
+        <p>Per-call traces with prompt version, model, retrieved context, tool calls, tokens, latency and output, so a bad answer can be replayed. Cost and token usage per tenant and feature. Quality signals that need a judge: a sampled share of outputs scored for faithfulness or rubric compliance, hallucination and refusal rates. Validity signals: schema failures, retries and fallbacks. Security signals: prompt-injection detections and guardrail triggers. And provider change detection, because a hosted model can change behaviour without any deploy on your side.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Design a feedback loop that improves a ticket classifier every month.</summary>
+      <div>
+        <p>Log every prediction with model version and redacted text. Each day sample a random slice for unbiased accuracy plus targeted slices: low confidence, disagreement with a challenger or LLM judge, and uncertainty-plus-diversity active learning picks. Reviewers label them in Argilla or Label Studio under versioned guidelines; labels go into a DVC snapshot, with a recent slice added to the gold set. A monthly or triggered pipeline retrains, the CI gate compares challenger and champion on old and recent slices, and a canary rolls it out. Train only on human-verified labels to avoid reinforcing the model's own errors.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>You get an alert that the human override rate doubled overnight. What do you do?</summary>
+      <div>
+        <p>Confirm it is real and sustained, then check what changed: model or prompt alias, thresholds, service deploys, upstream producers and, for hosted LLMs, provider updates. Segment the overrides by tenant, language, channel, length and class to find the affected slice, and read a sample of overridden examples. Mitigate fast by rolling back a bad release or by lowering automation, for example raising the abstention threshold or routing the slice to a fallback. Then fix forward with labelling and retraining, and add the examples to the gold set and a monitor for that segment.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

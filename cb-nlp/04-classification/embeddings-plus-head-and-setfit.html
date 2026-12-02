@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Embeddings + Head, and SetFit — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="04-classification/embeddings-plus-head-and-setfit">
+<main id="content">
+
+  <h1>Embeddings + Head, and SetFit</h1>
+
+  <p>
+    A pretrained sentence-embedding model already places "I was billed twice" and "duplicate
+    charge on my card" close together. Put a small classifier on top of those vectors and you get
+    a model that understands paraphrase from a few dozen examples per class, trains in minutes,
+    and runs on CPU. This page covers three variants on the M4 ticket data: a frozen encoder with
+    a logistic-regression or MLP head, a kNN classifier over a vector index (where adding a class
+    is just adding examples), and SetFit, which first fine-tunes the embedding model
+    contrastively on pairs and reaches good accuracy from 8 to 64 examples per class.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Frozen embeddings + head (or kNN)</div>
+  <div class="flow" role="list" aria-label="Frozen embedding classifier pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Encode</span>
+      <span class="st-lib">sentence-transformers · encode()</span>
+      <span class="st-note">ticket → 384-d unit vector</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Cache vectors</span>
+      <span class="st-lib">numpy · parquet</span>
+      <span class="st-note">embed once, train many heads</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Train head</span>
+      <span class="st-lib">LogisticRegression · MLPClassifier</span>
+      <span class="st-note">vector → 11 probabilities</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">kNN index</span>
+      <span class="st-lib">faiss · IndexFlatIP</span>
+      <span class="st-note">vote of nearest labelled tickets</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Predict</span>
+      <span class="st-lib">predict_proba · search()</span>
+      <span class="st-note">label + score + nearest examples</span>
+    </div>
+  </div>
+
+  <div class="flow-title">SetFit training</div>
+  <div class="flow" role="list" aria-label="SetFit few-shot training pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Sample few-shot</span>
+      <span class="st-lib">setfit · sample_dataset</span>
+      <span class="st-note">8 to 64 tickets per class</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Make pairs</span>
+      <span class="st-lib">setfit · sampling_strategy</span>
+      <span class="st-note">same class = positive, else negative</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Contrastive fine-tune</span>
+      <span class="st-lib">sentence-transformers · CosineSimilarityLoss</span>
+      <span class="st-note">pull classes apart in vector space</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Fit head</span>
+      <span class="st-lib">LogisticRegression (default)</span>
+      <span class="st-note">on the tuned embeddings</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Predict</span>
+      <span class="st-lib">SetFitModel.predict</span>
+      <span class="st-note">one encoder pass + linear head</span>
+    </div>
+  </div>
+
+  <h2>Recap: what a sentence embedding is</h2>
+
+  <p>
+    A sentence-embedding model (a bi-encoder) runs a transformer encoder over the text and pools
+    the token vectors, usually by masked mean pooling, into one fixed-size vector, trained so that
+    texts with similar meaning have high cosine similarity. How pooling works and why raw BERT
+    is a poor embedder is in
+    <a href="../../cb-ml-transformers/09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector</a>;
+    how the similarity is trained with in-batch negatives is in
+    <a href="../../cb-ml-transformers/09-sentence-embeddings/contrastive-training-mnr.html">Contrastive Training &amp; MNR Loss</a>.
+    Choosing a model is covered in <a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4</a>.
+    For classification the point is simple: the vector is a dense, meaning-aware feature set,
+    so a linear head on it needs far fewer examples than TF-IDF, which must see each phrasing.
+  </p>
+
+  <h2>Encode</h2>
+
+<pre><code>import numpy as np
+import pandas as pd
+from sentence_transformers import SentenceTransformer
+from taxonomy import LABELS, label2id
+
+MODEL_ID = "BAAI/bge-small-en-v1.5"        # 33M params, 384-d; swap for a larger or multilingual model
+encoder = SentenceTransformer(MODEL_ID, device="cpu")
+
+train = pd.read_parquet("train.parquet")
+val = pd.read_parquet("val.parquet")
+test = pd.read_parquet("test.parquet")
+
+def embed(texts: pd.Series) -&gt; np.ndarray:
+    return encoder.encode(texts.tolist(), batch_size=64, normalize_embeddings=True,
+                          convert_to_numpy=True, show_progress_bar=False)
+
+print(encoder.get_sentence_embedding_dimension(), encoder.max_seq_length)
+# 384 512</code></pre>
+
+  <h2>Cache vectors</h2>
+
+  <p>
+    Embedding is the expensive step; the head costs almost nothing. Cache the vectors keyed by
+    model id and text, then try as many heads, sample sizes and hyperparameters as you like
+    without re-encoding. In production the same cache avoids paying twice for repeated texts.
+  </p>
+
+<pre><code>import hashlib
+from pathlib import Path
+
+def cached_embed(df: pd.DataFrame, split: str) -&gt; np.ndarray:
+    key = hashlib.sha256((MODEL_ID + "".join(df["ticket_id"].astype(str))).encode()).hexdigest()[:16]
+    path = Path(f"cache/{split}-{MODEL_ID.replace('/', '_')}-{key}.npy")
+    if path.exists():
+        return np.load(path)
+    vecs = embed(df["text"]).astype(np.float32)
+    path.parent.mkdir(exist_ok=True)
+    np.save(path, vecs)
+    return vecs
+
+X_tr, X_va, X_te = cached_embed(train, "train"), cached_embed(val, "val"), cached_embed(test, "test")
+y_tr, y_va, y_te = (d["intent"].to_numpy() for d in (train, val, test))
+print(X_tr.shape)    # (8530, 384)</code></pre>
+
+  <h2>Train head</h2>
+
+  <p>
+    Logistic regression is the default head: fast, convex, gives probabilities, and hard to
+    overfit on 384 dense features. A small MLP sometimes adds a point when you have thousands of
+    examples. Because the vectors are cached, you can also measure the few-shot regime directly
+    by subsampling the training set.
+  </p>
+
+<pre><code>from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
+from sklearn.metrics import f1_score
+
+def fit_head(X, y, kind="logreg"):
+    if kind == "logreg":
+        head = LogisticRegression(C=10.0, max_iter=3000, class_weight="balanced")
+    else:
+        head = MLPClassifier(hidden_layer_sizes=(256,), alpha=1e-3, early_stopping=True,
+                             max_iter=300, random_state=0)
+    return head.fit(X, y)
+
+for kind in ["logreg", "mlp"]:
+    head = fit_head(X_tr, y_tr, kind)
+    print(kind, round(f1_score(y_te, head.predict(X_te), average="macro"), 3))
+
+# Few-shot curve: n examples per class
+rng = np.random.default_rng(0)
+for n in [8, 16, 32, 64, 200]:
+    idx = np.concatenate([rng.choice(np.flatnonzero(y_tr == c), min(n, (y_tr == c).sum()), replace=False)
+                          for c in LABELS])
+    head = fit_head(X_tr[idx], y_tr[idx])
+    print(n, round(f1_score(y_te, head.predict(X_te), average="macro"), 3))
+# logreg 0.856   mlp 0.861
+# 8 0.62   16 0.70   32 0.76   64 0.80   200 0.84      (illustrative)</code></pre>
+
+  <h2>kNN index</h2>
+
+  <p>
+    Instead of learning weights, a <strong>kNN classifier</strong> stores every labelled ticket's
+    vector and labels a new ticket by a similarity-weighted vote of its k nearest neighbours.
+    It is slightly less accurate than a trained head on a stable taxonomy, but it has three
+    production advantages. Adding a class, or fixing a mislabelled example, is an insert or a
+    delete in the index, with no retraining. Every prediction comes with the neighbours that
+    caused it, which agents and reviewers find easy to trust. And the same index serves
+    "similar past tickets" (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>).
+    For a few hundred thousand vectors an exact <code>IndexFlatIP</code> is fast enough; larger
+    indexes use HNSW or a vector database.
+  </p>
+
+<pre><code>import faiss
+from collections import defaultdict
+
+class KnnClassifier:
+    def __init__(self, dim: int, k: int = 10):
+        self.index = faiss.IndexIDMap(faiss.IndexFlatIP(dim))   # inner product = cosine on unit vectors
+        self.labels: dict[int, str] = {}
+        self.k, self._next = k, 0
+
+    def add(self, vecs: np.ndarray, labels) -&gt; None:
+        ids = np.arange(self._next, self._next + len(vecs), dtype=np.int64)
+        self.index.add_with_ids(vecs.astype(np.float32), ids)
+        self.labels.update(zip(ids.tolist(), labels))
+        self._next += len(vecs)
+
+    def predict(self, vecs: np.ndarray):
+        sims, ids = self.index.search(vecs.astype(np.float32), self.k)
+        out = []
+        for s_row, id_row in zip(sims, ids):
+            votes = defaultdict(float)
+            for s, i in zip(s_row, id_row):
+                if i != -1:
+                    votes[self.labels[int(i)]] += float(np.exp(s / 0.05))   # temperature-weighted vote
+            total = sum(votes.values())
+            label, score = max(votes.items(), key=lambda kv: kv[1])
+            out.append((label, score / total, id_row.tolist()))
+        return out
+
+knn = KnnClassifier(dim=X_tr.shape[1], k=10)
+knn.add(X_tr, y_tr)
+pred = [p[0] for p in knn.predict(X_te)]
+print(round(f1_score(y_te, pred, average="macro"), 3))      # 0.838 (illustrative)
+
+# A new intent, "gift_card_issue", goes live with 20 reviewed examples: no retraining
+new = pd.read_parquet("gift_card_examples.parquet")
+knn.add(embed(new["text"]), ["gift_card_issue"] * len(new))</code></pre>
+
+  <h2>SetFit</h2>
+
+  <p>
+    <strong>SetFit</strong> (Sentence Transformer Fine-tuning, from Hugging Face and Intel Labs)
+    keeps the cheap architecture above but fine-tunes the embedding body first. From a few labelled
+    examples it generates many sentence pairs: two tickets with the same intent are a positive
+    pair (target similarity 1), different intents a negative pair (target 0). Training the body
+    on these pairs with a contrastive loss pulls each class into a tight cluster and pushes
+    classes apart, so the logistic-regression head that follows has an easy job. Because pairs
+    grow quadratically with examples, 16 tickets per class already yield thousands of training
+    signals. No prompts, no large model, and training takes minutes.
+  </p>
+
+  <p>
+    The code below uses the SetFit 1.x API (<code>Trainer</code> and <code>TrainingArguments</code>
+    were introduced in 1.0; 1.1 moved the body training onto the Sentence Transformers trainer;
+    1.2 added compatibility with transformers v5 and newer Sentence Transformers). Older tutorials
+    using <code>SetFitTrainer</code> are from the 0.x API.
+  </p>
+
+<pre><code>from datasets import Dataset
+from setfit import SetFitModel, Trainer, TrainingArguments, sample_dataset
+from taxonomy import LABELS, label2id
+
+def to_ds(df: pd.DataFrame) -&gt; Dataset:
+    return Dataset.from_dict({"text": df["text"].tolist(),
+                              "label": df["intent"].map(label2id).tolist()})
+
+# Sample few-shot: simulate having only 16 labelled tickets per intent
+train_fs = sample_dataset(to_ds(train), label_column="label", num_samples=16, seed=42)
+val_ds, test_ds = to_ds(val.sample(500, random_state=0)), to_ds(test)
+print(len(train_fs))        # 176 = 16 x 11
+
+model = SetFitModel.from_pretrained("BAAI/bge-small-en-v1.5", labels=LABELS)   # predict() returns names
+
+args = TrainingArguments(
+    batch_size=32,                    # body (pairs) batch size; a tuple sets body and head separately
+    num_epochs=1,                     # epochs over the generated pairs
+    sampling_strategy="oversampling", # Make pairs: balance positive and negative pairs
+    body_learning_rate=2e-5,
+    head_learning_rate=1e-2,
+    eval_strategy="epoch",
+    save_strategy="epoch",
+    load_best_model_at_end=True,
+    seed=42,
+)
+
+# Contrastive fine-tune + Fit head both happen inside train()
+trainer = Trainer(model=model, args=args, train_dataset=train_fs, eval_dataset=val_ds,
+                  metric="f1", metric_kwargs={"average": "macro"})
+trainer.train()
+print(trainer.evaluate(test_ds))
+# {'f1': 0.83}   (illustrative, 16 examples per class)
+
+# Predict
+print(model.predict(["charged two times for one order", "can I change where it ships to?"]))
+# ['double_charge', 'change_address']
+probs = model.predict_proba(["charged two times for one order"])   # tensor, shape (1, 11)
+model.save_pretrained("setfit-intent-16shot")</code></pre>
+
+  <div class="keypoint callout">
+    <div class="co-head">When 8 to 64 examples per class is enough</div>
+    <p>
+      SetFit's few-shot results are strongest when classes are distinct in meaning (topics,
+      intents, sentiment) and the texts are short to medium, within the encoder's window. It
+      struggles when classes differ by fine detail the base embedding does not encode (policy
+      nuances, a product's internal codes), when the label set is large (hundreds of classes),
+      and on long documents. A practical rule: if 16 per class gets you close to target, collect
+      64 and stop; if 64 per class is still well short, the task needs either more data and a
+      fine-tuned encoder (<a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>)
+      or an LLM (<a href="../04-classification/zero-shot-nli-and-llm.html">M4.5</a>).
+    </p>
+  </div>
+
+  <h3>Multilabel with SetFit</h3>
+
+  <p>
+    For the multilabel variant, pass a <code>multi_target_strategy</code>. With
+    <code>"one-vs-rest"</code> SetFit fits one binary logistic-regression head per label on the
+    shared tuned body; <code>"multi-output"</code> and <code>"classifier-chain"</code> wrap the
+    corresponding scikit-learn strategies. Labels become multi-hot lists. Pair generation treats
+    two texts as a positive pair only when their label vectors match, so very sparse label
+    combinations give few positives; check per-label recall.
+  </p>
+
+<pre><code>from sklearn.preprocessing import MultiLabelBinarizer
+
+mlb = MultiLabelBinarizer(classes=LABELS)
+ml_train = Dataset.from_dict({"text": train["text"].tolist(),
+                              "label": mlb.fit_transform(train["intents"]).tolist()})   # multi-hot lists
+
+ml_model = SetFitModel.from_pretrained("BAAI/bge-small-en-v1.5",
+                                       multi_target_strategy="one-vs-rest")
+ml_trainer = Trainer(model=ml_model,
+                     args=TrainingArguments(batch_size=32, num_epochs=1, seed=42),
+                     train_dataset=ml_train.shuffle(seed=0).select(range(800)))
+ml_trainer.train()
+
+proba = ml_model.predict_proba(["parcel arrived smashed, refund me please"])   # (1, 11), independent per label
+print([LABELS[j] for j in np.flatnonzero(np.asarray(proba)[0] &gt; 0.5)])
+# ['refund_request', 'item_damaged']   per-label thresholds: see M4.6</code></pre>
+
+  <p>
+    SetFit also supports a differentiable PyTorch head
+    (<code>use_differentiable_head=True</code> with <code>head_params={"out_features": 11}</code>)
+    trained end to end with the body, which helps on larger datasets but needs more tuning. Once
+    you have several hundred examples per class, a standard fine-tuned encoder usually catches up
+    and passes SetFit.
+  </p>
+
+  <h2>Hosted embedding APIs as features</h2>
+
+  <p>
+    You can replace the local encoder with a hosted embedding API. The head and kNN code stay the
+    same; only <code>embed()</code> changes. Hosted models are often larger and better than what
+    you would run on CPU, and you do not operate a model server. The trade-offs: every ticket
+    leaves your network (check data-processing terms), latency includes a network round trip,
+    the vendor can deprecate the model, and when it does you must re-embed everything, because
+    vectors from different models are not comparable. Always store the model id next to each
+    cached vector.
+  </p>
+
+<pre><code>import os, hashlib, sqlite3
+from openai import OpenAI
+
+client = OpenAI(base_url=os.environ["EMBED_BASE_URL"], api_key=os.environ["EMBED_API_KEY"])
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "your-embedding-model")
+db = sqlite3.connect("embed_cache.sqlite")
+db.execute("CREATE TABLE IF NOT EXISTS emb (k TEXT PRIMARY KEY, v BLOB)")
+
+def api_embed(texts: list[str], batch: int = 256) -&gt; np.ndarray:
+    keys = [hashlib.sha256(f"{EMBED_MODEL}\x00{t}".encode()).hexdigest() for t in texts]
+    found = dict(db.execute(f"SELECT k, v FROM emb WHERE k IN ({','.join('?' * len(keys))})", keys))
+    todo = [(k, t) for k, t in zip(keys, texts) if k not in found]
+    for i in range(0, len(todo), batch):
+        chunk = todo[i:i + batch]
+        resp = client.embeddings.create(model=EMBED_MODEL, input=[t for _, t in chunk])
+        for (k, _), d in zip(chunk, resp.data):
+            v = np.asarray(d.embedding, dtype=np.float32)
+            found[k] = (v / np.linalg.norm(v)).tobytes()
+            db.execute("INSERT OR REPLACE INTO emb VALUES (?, ?)", (k, found[k]))
+    db.commit()
+    return np.stack([np.frombuffer(found[k], dtype=np.float32) for k in keys])
+
+X_tr_api = api_embed(train["text"].tolist())
+head_api = fit_head(X_tr_api, y_tr)          # same head code as before</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>sentence-transformers</td><td>Loads the embedding model, pools and normalises vectors; also the training backend for SetFit</td><td>Text Embeddings Inference (TEI) server, hosted embedding APIs, ONNX-exported encoder</td></tr>
+    <tr><td>setfit</td><td>Pair generation, contrastive body fine-tune, head fitting, multilabel strategies</td><td>Fine-tuned encoder (M4.4) when data is plentiful</td></tr>
+    <tr><td>scikit-learn</td><td><code>LogisticRegression</code> and <code>MLPClassifier</code> heads, metrics, <code>MultiLabelBinarizer</code></td><td>A one-layer PyTorch head</td></tr>
+    <tr><td>faiss</td><td>Exact inner-product index for kNN classification</td><td>hnswlib, pgvector in Postgres, Qdrant, any vector DB</td></tr>
+    <tr><td>datasets</td><td>The <code>Dataset</code> format SetFit's Trainer expects</td><td>None needed for the frozen-head path</td></tr>
+    <tr><td>openai (client)</td><td>OpenAI-compatible embeddings endpoint for hosted vectors</td><td>Vendor SDKs; a self-hosted TEI server exposes a compatible API</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Latency is the encoder's.</strong> A small model (around 30M parameters) on CPU encodes a short ticket in a few milliseconds, and batches of short tickets at hundreds to thousands per second on one GPU; the logistic head adds microseconds (illustrative orders). Export to ONNX and quantise for CPU serving (<a href="../10-production/serving-encoders.html">M10.1</a>).</li>
+    <li><strong>One encoder, many heads.</strong> Intent, urgency and language can share one embedding call with three tiny heads, which is much cheaper than three fine-tuned models. The same vector feeds dedup and similar-ticket search.</li>
+    <li><strong>Training cost.</strong> Frozen-head training is seconds once vectors are cached. SetFit with 16 to 64 examples per class takes minutes on one GPU and is feasible on CPU for small models.</li>
+    <li><strong>Re-embedding is a migration.</strong> Upgrading the embedding model invalidates the cache, every head and the kNN index. Version them together and re-embed in a batch job.</li>
+    <li><strong>kNN failure mode:</strong> one mislabelled example near a cluster boundary flips nearby predictions. The ability to inspect neighbours makes this easy to find; run cleanlab-style checks on the index periodically.</li>
+  </ul>
+
+  <h3>How the M4 approaches compare</h3>
+
+  <p>
+    The same table ends every approach page in this module. It describes the running ticket
+    dataset (11 intents, about 12,000 labelled tickets, short English texts). All numbers are
+    illustrative orders of magnitude, not benchmark results; measure on your own data.
+  </p>
+
+  <table class="libs">
+    <tr><th>Approach</th><th>Labelled data needed</th><th>Train time</th><th>Latency per ticket</th><th>Cost per 1M tickets</th><th>Typical macro-F1 (illustrative)</th></tr>
+    <tr><td><a href="../04-classification/tfidf-linear-baseline.html">TF-IDF + linear (M4.2)</a></td><td>200 to 1,000 per class</td><td>Seconds to minutes, CPU</td><td>Under 1 ms, CPU</td><td>Cents of CPU</td><td>0.78 to 0.85</td></tr>
+    <tr><td><a href="../04-classification/embeddings-plus-head-and-setfit.html">Frozen embeddings + head or kNN (M4.3)</a></td><td>20 to 200 per class</td><td>Minutes (one embedding pass)</td><td>5 to 20 ms, CPU, small model</td><td>Under $1 self-hosted</td><td>0.82 to 0.88</td></tr>
+    <tr><td><a href="../04-classification/embeddings-plus-head-and-setfit.html">SetFit (M4.3)</a></td><td>8 to 64 per class</td><td>Minutes, one GPU</td><td>Same as embeddings + head</td><td>Under $1 self-hosted</td><td>0.83 to 0.88</td></tr>
+    <tr><td><a href="../04-classification/fine-tuned-encoder-classifier.html">Fine-tuned encoder (M4.4)</a></td><td>Hundreds per class, thousands total</td><td>10 to 60 min, one GPU</td><td>3 to 30 ms (GPU, or ONNX on CPU)</td><td>About $1 self-hosted</td><td>0.88 to 0.93</td></tr>
+    <tr><td><a href="../04-classification/zero-shot-nli-and-llm.html">NLI zero-shot (M4.5)</a></td><td>None (label names)</td><td>None</td><td>One pass per label: 100 ms or more for 11 labels on CPU</td><td>A few dollars self-hosted</td><td>0.50 to 0.70</td></tr>
+    <tr><td><a href="../04-classification/zero-shot-nli-and-llm.html">LLM zero/few-shot (M4.5)</a></td><td>0 to 5 per class, in the prompt</td><td>None</td><td>0.3 to 2 s via API</td><td>Tens to thousands of dollars, by model size and caching</td><td>0.80 to 0.90</td></tr>
+  </table>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Forgetting the model's prompt or prefix.</strong> Some embedding models (the E5 family, several instruction-tuned ones) expect a prefix such as <code>"query: "</code> or an instruction. Encoding without it quietly lowers quality. Check the model card and use the model's configured prompts.</p>
+    <p><strong>Not normalising.</strong> Inner-product search and cosine-based voting assume unit vectors. Mixing normalised and raw vectors gives nonsense neighbours.</p>
+    <p><strong>Few-shot results from one random sample.</strong> With 16 examples per class, which 16 matters a lot. Report the mean and spread over several seeds before deciding.</p>
+    <p><strong>Truncation of long texts.</strong> Many embedding models stop at 256 or 512 tokens and silently drop the rest. For long emails, embed the first part plus the subject, or chunk and average (<a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>).</p>
+    <p><strong>Mixing embedding model versions.</strong> Vectors from two model versions in one index or one training set are not comparable. Store the model id with every vector.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector</a>: pooling and why raw BERT embeds badly.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/contrastive-training-mnr.html">Contrastive Training &amp; MNR Loss</a>: the training idea SetFit reuses on labelled pairs.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/embeddings-in-production.html">Embeddings in Production</a>: caching, index choice and re-embedding.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p2-vector-db-embeddings.html">Vector DBs &amp; Embeddings</a>: index types behind the kNN classifier.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4 Embedding Models</a>: which embedding model to start from.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    A pretrained embedding plus a linear head turns paraphrase understanding into a few-minute,
+    CPU-friendly classifier that needs tens of examples per class, not thousands. Use kNN when
+    the label set changes often, SetFit when you have 8 to 64 examples per class, and move to a
+    fully fine-tuned encoder when you have hundreds per class and need the last few points.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>How does SetFit get good accuracy from 16 examples per class?</summary>
+      <div>
+        <p>It turns a small labelled set into a large number of training pairs: same-label pairs are positives and different-label pairs are negatives, so the count grows roughly quadratically. It fine-tunes a pretrained sentence-embedding model on these pairs with a contrastive cosine-similarity loss, which tightens each class into a cluster and separates classes. A simple logistic-regression head is then fit on the tuned embeddings. Because the body already encodes meaning from large-scale pretraining, only a small adjustment is needed, and no prompts or large models are involved.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When would you choose a kNN classifier over a trained head on the same embeddings?</summary>
+      <div>
+        <p>When the label set changes frequently or must be editable by non-ML staff, because adding a class or fixing a label is an insert or delete in the index with no retraining. When explanations matter, since each prediction comes with the nearest labelled examples. And when the same index already serves similarity search. The costs are slightly lower accuracy on a stable taxonomy, sensitivity to mislabelled neighbours, and inference that scales with index size, which approximate indexes such as HNSW mitigate.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why is a frozen embedding plus logistic regression often better than TF-IDF on small data?</summary>
+      <div>
+        <p>TF-IDF only knows n-grams it has seen in training, so each paraphrase must appear in the labelled data. A sentence embedding maps different phrasings of the same meaning to nearby vectors using knowledge from pretraining, so the head generalises from a few examples. With 384 dense features instead of hundreds of thousands of sparse ones, the linear head also needs fewer examples to estimate. With large data the gap narrows, and lexical shortcuts can even favour TF-IDF on keyword-driven tasks.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What are the risks of using a hosted embedding API for classification features?</summary>
+      <div>
+        <p>Data leaves your network, which may conflict with privacy or contractual terms. Latency includes a network call and you depend on the vendor's availability and rate limits. The vendor may retire the model, and vectors from a new model are incompatible, so the cache, heads and indexes must all be rebuilt. Costs are usually small per token but grow with volume and with re-embedding. Mitigations are a cache keyed by model id and text hash, a self-hosted fallback, and treating model upgrades as planned migrations.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How would you do multilabel classification with SetFit, and what can go wrong?</summary>
+      <div>
+        <p>Set a multi_target_strategy, usually one-vs-rest, which fits an independent binary head per label on the shared fine-tuned body, and provide multi-hot label vectors. Predictions are per-label probabilities that need per-label thresholds tuned on validation data. Pair generation treats only identical label vectors as positives, so rare combinations produce few positive pairs and contrastive training may not help rare labels much. Check per-label recall, and consider more data or a fine-tuned encoder with BCE loss if rare labels lag.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>You need to serve intent, urgency and language detection on every ticket cheaply. How do you design it?</summary>
+      <div>
+        <p>Run one embedding model once per ticket and put three lightweight heads on the same vector, so the expensive encoder pass is shared. Cache vectors by text hash for repeats. Serve the encoder via ONNX Runtime or a TEI server, and the heads in-process. Keep the vector for dedup and similar-ticket search too. If one head needs more accuracy than the shared embedding supports, fine-tune a dedicated encoder for that task only.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>
