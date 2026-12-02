@@ -13,36 +13,36 @@
   // Debezium JSON/Avro envelope: after image + key + source block; before image only with REPLICA IDENTITY FULL. Estimate.
   const evtBytes = (v) => v.row * 1.3 + 300;
 
-  SD.register({
+  const D = {
     slug: 'cdc-pipelines',
     domain: 4,
     title: 'Change Data Capture & Change Data Feed',
     examples: 'Debezium, Delta CDF, outbox',
-    tagline: 'Read the database\'s own <b>commit log</b> and turn every committed insert, update and delete into an ordered event, so caches, search indexes, warehouses and other services stay in sync <b>without dual writes</b>.',
+    tagline: 'Read the list of changes the database already keeps (its <b>commit log</b>) and turn every saved insert, update and delete into an ordered event. Caches, search indexes, warehouses and other services then stay in step with the database <b>without the application writing to each of them</b>.',
     tldr: {
-      problem: 'The same data must live in Postgres, Redis, Elasticsearch, the lakehouse and other services. Writing to all of them from application code (a <b>dual write</b>) is not atomic: a crash or a race leaves them disagreeing, silently.',
-      idea: 'Let the database be the single writer. A connector such as <b>Debezium</b> reads the <b>write-ahead log</b> through a <b>replication slot</b>, snapshots existing rows, then streams each committed change in order to <b>Kafka</b>. Sinks apply them <b>idempotently</b>. For your own events, write them to an <b>outbox table</b> in the same transaction.',
-      insight: 'CDC gives <b>at-least-once, per-key ordered</b> delivery. Correctness comes from <b>idempotent, version-checked sinks</b>; safety comes from <b>watching the slot</b>, because a stalled consumer makes Postgres keep WAL until the disk is full.',
+      problem: 'Most systems keep the same data in several places: the main database (Postgres), a cache (Redis), a search index (Elasticsearch), an analytics store and other services. The simple way to keep them equal is to write to each one from application code. That is a <b>dual write</b>, and it is not atomic (not all-or-nothing): a crash or a race between two requests leaves the copies disagreeing, and nothing reports it.',
+      idea: '<b>Change data capture (CDC)</b> means: the application writes only to the database, and every change is then copied out of the log the database already keeps. Postgres records each change in its <b>write-ahead log (WAL)</b> before it touches the data files. A connector such as <b>Debezium</b> reads that log through a <b>replication slot</b> (a bookmark that Postgres keeps for the reader). It first copies the rows that already exist (a <b>snapshot</b>), then sends each committed change, in order, to <b>Kafka</b> (a durable, replayable message log). Each consumer, called a <b>sink</b>, applies the changes to its own store. A <b>change data feed (CDF)</b> is the same idea for Delta Lake tables. For events you design yourself, insert them into an <b>outbox table</b> in the same transaction as the business change.',
+      insight: 'CDC delivers each change <b>at least once</b> (never lost, sometimes repeated) and <b>in order per key</b> (all changes to one row arrive in sequence). So correctness depends on <b>idempotent</b> sinks: applying the same change twice gives the same result as applying it once, usually by checking a version number. Safety depends on <b>watching the slot</b>: when the connector stops reading, Postgres keeps WAL until the disk is full.',
       numbers: [
         { v: '2015', l: 'Kleppmann: "why dual writes are a bad idea" (Craft Conference talk)' },
-        { v: 'PG 13', l: 'adds max_slot_wal_keep_size to cap WAL a slot may hold (2020)' },
-        { v: '4', l: '_change_type values in Delta CDF: insert, update_preimage/postimage, delete' }
+        { v: 'PG 13', l: 'PostgreSQL (PG) version 13 adds max_slot_wal_keep_size, a limit on the WAL a slot may hold (2020)' },
+        { v: '4', l: 'values of _change_type in the Delta change data feed: insert, update_preimage (row before), update_postimage (row after), delete' }
       ]
     },
 
     intro: {
-      what: '<b>Change data capture (CDC)</b> watches a database and publishes every committed change (insert, update, delete) as an event, in commit order. Other systems subscribe and keep their own copy up to date. A <b>change data feed</b> is the same idea for lakehouse tables: Delta Lake records which rows changed in each table version so jobs can process only those.',
+      what: 'Most applications keep their data in one main database, for example Postgres. It is called the <b>system of record</b>: the copy everyone treats as the truth. One database is not good at everything, so teams copy the data into other stores: a <b>cache</b> such as Redis for fast reads, a <b>search index</b> such as Elasticsearch for text search, a warehouse or lakehouse for analytics. Every copy has to follow the main database, or users see different answers in different places.<br><br>The database already keeps a complete list of its changes. Before Postgres changes a data file, it appends the change to the <b>write-ahead log (WAL)</b>. The WAL is an append-only file: every insert, update and delete is in it, in the order the transactions were committed (saved for good). It exists so the database can recover after a crash and feed its replicas.<br><br><b>Change data capture (CDC)</b> reads that log and publishes it. A <b>connector</b> (the best-known one is Debezium) asks Postgres to translate the WAL into row-level changes such as "order 42: status went from NEW to PAID". This translation is called <b>logical decoding</b>. The connector sends each change as an event to <b>Kafka</b>, a message log that stores events on disk and lets many readers consume them at their own pace. Each reader that writes into another store is called a <b>sink</b>.<br><br>Three details make this safe. First, the <b>replication slot</b>: a bookmark inside Postgres that remembers how far the connector has read. A position in the WAL is called a <b>log sequence number (LSN)</b>. Postgres will not delete WAL after the bookmark, so nothing is lost if the connector is down for a while. Second, the <b>snapshot</b>: the log only holds recent changes, so the connector first copies the rows that already exist. Third, delivery is <b>at least once</b>: after a crash some events are sent again, so every sink must be <b>idempotent</b>, meaning a repeated event changes nothing.<br><br>Two relatives of CDC appear on this page. A <b>transactional outbox</b> is a table where your code inserts an event (for example <code>OrderPlaced</code>) in the same transaction as the business change, and CDC publishes it. A <b>change data feed (CDF)</b> is the same idea inside a lakehouse: a Delta Lake table records which rows changed in each table version, so later jobs process only those rows.<br><br>Why it matters: the application writes once, to one place. Every other copy is derived from the log, so the copies cannot quietly drift apart because one code path forgot an update.',
       analogy: {
         icon: '📒',
         title: 'Copying a ship\'s logbook instead of asking the crew',
         text: 'A ship keeps a logbook: every event is written down, in order, before anything else happens. To keep a second chart in sync you could ask each sailor to also tell you what they did (and some will forget), or you could copy new logbook lines every few minutes. CDC copies the logbook. One difference: the database keeps old log pages only while some reader still needs them, so a reader that stops reading makes the logbook pile up.'
       },
-      problem: 'A shop updates a product price in Postgres, then the code also writes the price to Redis and Elasticsearch. One day the search call times out after the database commit. Customers now see the old price in search and the new one at checkout, and nothing alerts. <b>How do you keep every copy of the data in step with the database without trusting every code path to update every copy?</b>',
+      problem: 'A shop changes the price of product 42 from <b>25</b> to <b>30</b>. The code saves the new price in Postgres, then writes it to Redis, then to Elasticsearch. One day the Postgres commit succeeds, the Redis write succeeds, and the call to Elasticsearch times out.<br><br><b>Result:</b> Postgres says 30, Redis says 30, search still says 25. Customers see 25 in search and are charged 30 at checkout. No error is logged that anyone looks at, and no alert fires. The copies stay different until someone edits the product again.<br><br>Retrying does not fully fix it: a second request can change the price to 28 while the retry is still on its way, and the late retry then overwrites the newer value in search. A nightly job that copies rows by their <code>updated_at</code> time is hours late and never sees deleted rows.<br><br>So the question is: <b>how do you keep every copy in step with the database without trusting every code path to update every copy?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Write to every store from the app',
-          text: 'The service saves the row, then updates the cache, then the search index. It is easy to write and it works in the demo, so most teams start here, or with a nightly job that copies changed rows by <code>updated_at</code>.',
+          text: 'The service saves the row in Postgres, then updates the cache, then the search index: three separate writes for one change. It is easy to write and it works in the demo, so most teams start here, or with a nightly job that copies changed rows by <code>updated_at</code>. <b>This works until</b> one of the three writes fails or two requests overlap: nothing ties the three writes together.',
           scene: {
             nodes: [
               { id: 'app', label: 'Product svc', sub: 'writes 3 times', kind: 'service', at: [210, 0] },
@@ -57,7 +57,7 @@
         {
           stage: 'breaks',
           title: 'Half the writes fail, silently',
-          text: 'The database commit succeeds, the search call times out, and a retry from another request overtakes it. The stores now <b>disagree</b>. A polling job would also miss <b>deletes</b> and any update that did not touch <code>updated_at</code>.',
+          text: 'The database commit succeeds, the search call times out, and a retry from another request overtakes it. Postgres and Redis say 30, search says 25. <b>This is the problem:</b> the three writes are not one atomic step, so the stores <b>disagree</b> and no error tells you. A polling job has its own gaps: it misses <b>deletes</b> and any update that did not touch <code>updated_at</code>.',
           scene: {
             nodes: [
               { id: 'app', label: 'Product svc', sub: 'crashed mid-way', kind: 'service', at: [210, 0] },
@@ -74,7 +74,7 @@
         {
           stage: 'fix',
           title: 'One writer, the log feeds the rest',
-          text: 'The service writes <b>only</b> to Postgres. A connector reads the database\'s commit log and publishes each change to Kafka. Cache and search consume the stream and apply each change <b>by key and version</b>, so a repeat is harmless.',
+          text: 'The service writes <b>only</b> to Postgres. A connector reads the commit log (the WAL) and publishes each change to Kafka. Cache and search consume the stream and apply each change <b>by key and version</b>, so a repeated event is harmless. <b>This is the fix because</b> there is one writer and one ordered list of changes, so every copy ends up with the same value. <b>Choose something simpler</b> (a nightly export) when you have one consumer that can be hours behind.',
           scene: {
             nodes: [
               { id: 'app', label: 'Product svc', sub: 'writes once', kind: 'service', at: [70, 0] },
@@ -102,69 +102,80 @@
         'You need a cross-service business transaction: CDC moves facts, it does not coordinate them (see <a href="event-driven-sagas.html">Sagas</a>)'
       ],
       glossary: [
-        { term: 'WAL (write-ahead log)', def: 'Postgres\'s append-only log of every change, written before data files; replicas and CDC read it.' },
-        { term: 'Logical decoding', def: 'Postgres turning WAL records into row-level changes (table, key, old and new values) via an output plug-in such as pgoutput.' },
-        { term: 'Replication slot', def: 'A server-side bookmark that remembers how far a consumer has confirmed, and stops Postgres deleting WAL the consumer has not read.' },
-        { term: 'Publication', def: 'The set of tables (and operations) whose changes pgoutput sends to a subscriber.' },
+        { term: 'CDC (change data capture)', def: 'Reading every committed change from a database and publishing it as an ordered stream of events, so other systems can copy it.' },
+        { term: 'Dual write', def: 'Application code writing the same change to two systems (for example the database and a search index). The two writes are not one atomic step, so one can fail without the other.' },
+        { term: 'WAL (write-ahead log)', def: 'The append-only log where Postgres records every change before it changes the data files. Replicas and CDC read it.' },
+        { term: 'LSN (log sequence number)', def: 'A position in the WAL. A higher LSN means a later change. CDC uses it to say "I have read up to here".' },
+        { term: 'Logical decoding', def: 'Postgres turning WAL records into row-level changes (table, key, old and new values). The built-in output plug-in that does this is called pgoutput.' },
+        { term: 'Replication slot', def: 'A bookmark inside Postgres that remembers how far a reader has confirmed. Postgres will not delete WAL that the reader has not confirmed yet.' },
+        { term: 'Publication', def: 'The list of tables (and operations) whose changes Postgres sends to a subscriber.' },
+        { term: 'Debezium / Kafka Connect', def: 'Kafka Connect is a framework that runs connectors, programs that copy data into or out of Kafka. Debezium is the open-source set of CDC connectors that run on it.' },
+        { term: 'Kafka topic, partition, offset', def: 'A topic is a named stream of events. It is split into partitions; events with the same key go to the same partition and stay in order. An offset is the position of an event in a partition.' },
+        { term: 'Sink', def: 'A consumer that reads change events and writes them into another store, such as a cache, a search index or a lakehouse table.' },
         { term: 'Snapshot', def: 'A consistent read of the rows that already exist, taken before streaming so the copy starts complete.' },
-        { term: 'Transactional outbox', def: 'A table you insert events into in the same transaction as the business change; CDC then publishes them.' },
-        { term: 'Idempotent sink', def: 'A consumer that gives the same result whether it applies an event once or several times, usually an upsert guarded by a version.' },
-        { term: 'Tombstone', def: 'A Kafka record with a key and a null value; it tells sinks and log compaction that the key was deleted.' }
+        { term: 'Transactional outbox', def: 'A table you insert events into in the same transaction as the business change. CDC then publishes them, so an event exists if and only if the change was committed.' },
+        { term: 'At-least-once delivery', def: 'Every event arrives, and some arrive more than once (after a crash or restart). The opposite promise, exactly once, is much harder to give.' },
+        { term: 'Idempotent sink', def: 'A sink that gives the same result whether it applies an event once or several times. The usual form is an upsert (insert, or update if the row exists) guarded by a version check.' },
+        { term: 'Tombstone', def: 'A Kafka record with a key and a null value. It tells sinks, and Kafka log compaction (which keeps only the latest record per key), that the key was deleted.' },
+        { term: 'SMT (single message transform)', def: 'A small step inside Kafka Connect that changes each event before it is written, for example the outbox router that picks the topic and key.' },
+        { term: 'Schema registry', def: 'A service that stores the shape (schema) of the events in each topic and rejects a new shape that old consumers could not read.' },
+        { term: 'CDF (change data feed)', def: 'A Delta Lake table feature that records which rows changed in each table version, so later jobs read only the changes.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Single writer</b>: the source database is the system of record; everything else is derived',
+        '<b>Single writer</b>: the source database is the system of record (the copy treated as the truth); everything else is derived from it',
         '<b>Capture from the log</b>: committed changes only, in commit order, including deletes',
         '<b>Snapshot, then stream</b>: start every new copy complete, then follow the log without gaps',
-        '<b>Order per key</b>: one key always lands on one partition, so its changes stay in sequence',
-        '<b>Idempotent apply</b>: sinks upsert by key with a version or LSN check; replays are harmless',
-        '<b>Contracts for events</b>: schemas in a registry with compatibility rules; outbox for public events'
+        '<b>Order per key</b>: one key always lands on one Kafka partition, so its changes stay in sequence',
+        '<b>Idempotent apply</b>: sinks upsert by key and check a version or LSN, so replays (events delivered again) are harmless',
+        '<b>Contracts for events</b>: schemas in a registry with compatibility rules; an outbox for events other teams read'
       ],
       nonFunctional: [
-        'End-to-end lag p99 under a few seconds in steady state (<em>typical target</em>)',
-        'Zero lost changes across connector restarts (at-least-once, offsets + slot)',
-        'Slot-retained WAL alerted well before <code>max_slot_wal_keep_size</code> or disk limit',
-        'Catch-up after a 1-hour outage in under 1 hour (consumer headroom ≥ 2× write rate, <em>rule of thumb</em>)',
-        'Snapshot/backfill adds bounded load on the source (chunked, no long locks)',
-        'Drift between source and each sink measured and reconciled (row counts, checksums)'
+        'End-to-end lag (time from commit to the change being visible in a sink) under a few seconds for 99% of changes, written <b>p99</b> (the 99th percentile), in steady state (<em>typical target</em>)',
+        'Zero lost changes across connector restarts (at-least-once: the connector stores its position and the slot keeps the WAL)',
+        'WAL held by the slot triggers an alert well before <code>max_slot_wal_keep_size</code> or the disk limit',
+        'Catch-up after a 1-hour outage in under 1 hour (the consumer can process at least 2× the write rate, <em>rule of thumb</em>)',
+        'Snapshot and backfill (copying existing rows) add bounded load on the source (in chunks, no long locks)',
+        'Drift (differences) between the source and each sink is measured and repaired (row counts, checksums)'
       ],
       outOfScope: [
-        '<b>Dual writes</b> from application code to DB and broker without an outbox',
+        '<b>Dual writes</b> from application code to the database (DB) and the message broker without an outbox',
         '<b>Polling <code>updated_at</code></b> as the only capture method when deletes matter',
-        '<b>Exposing raw table CDC</b> as a public API, so every column becomes a contract',
-        '<b>Abandoned replication slots</b> nobody monitors, until the primary\'s disk fills',
-        '<b>Append-only sinks</b> that assume exactly-once delivery'
+        '<b>Exposing raw table changes</b> as a public interface, so every column becomes a promise to other teams',
+        '<b>Abandoned replication slots</b> nobody monitors, until the disk of the primary (the main database server) fills',
+        '<b>Append-only sinks</b> that assume every event arrives exactly once'
       ]
     },
 
     calculator: {
+      intro: 'This models the two things that hurt when a CDC pipeline stops: <b>disk on the database</b> and <b>how stale the copies get</b>. Set how many rows change per second and how big a row is. Then set an <b>outage</b>: how long the connector (or a sink) is down. While the connector is down, the replication slot makes Postgres keep all new WAL, so the first two results show how much disk that takes and how long you have before the limit. After the outage the consumer must work through the backlog, so the next two results show how long that takes. Try this: lower the consumer speed until it is only a little above the write rate, and watch the catch-up time explode.',
       inputs: [
-        { id: 'rate', label: 'Captured row changes per second', min: 50, max: 200000, value: 3000, log: true, fmt: 'num' },
-        { id: 'row', label: 'Average row size', min: 100, max: 20000, value: 600, unit: 'B', log: true, fmt: 'bytes' },
-        { id: 'cons', label: 'Slowest consumer throughput (rows/s)', min: 100, max: 400000, value: 9000, log: true, fmt: 'num' },
-        { id: 'out', label: 'Connector or sink outage', min: 1, max: 1440, value: 60, unit: 'min', log: true },
-        { id: 'cap', label: 'max_slot_wal_keep_size (or free disk)', min: 5, max: 2000, value: 100, unit: 'GB', log: true },
-        { id: 'ret', label: 'Kafka retention', min: 1, max: 30, value: 7, unit: 'days' }
+        { id: 'rate', label: 'Row changes captured per second', help: 'How many inserts, updates and deletes per second happen on the captured tables. More changes mean more WAL and more events.', min: 50, max: 200000, value: 3000, log: true, fmt: 'num' },
+        { id: 'row', label: 'Average row size', help: 'Size of one row in bytes. Bigger rows make more WAL and bigger events.', min: 100, max: 20000, value: 600, unit: 'B', log: true, fmt: 'bytes' },
+        { id: 'cons', label: 'Speed of the slowest consumer (rows/s)', help: 'How many changes per second the slowest sink can apply. It must be higher than the write rate or the sink never catches up. Higher is better.', min: 100, max: 400000, value: 9000, log: true, fmt: 'num' },
+        { id: 'out', label: 'Length of the outage (connector or sink down)', help: 'How long the reader is stopped, for example over a night or a weekend.', min: 1, max: 1440, value: 60, unit: 'min', log: true },
+        { id: 'cap', label: 'WAL limit for a slot: max_slot_wal_keep_size (or free disk)', help: 'The most WAL Postgres will keep for a stopped reader. Past this limit the slot is dropped (or, with no limit, the disk fills).', min: 5, max: 2000, value: 100, unit: 'GB', log: true },
+        { id: 'ret', label: 'How long Kafka keeps events (retention)', help: 'Kafka deletes events older than this. A sink that is down longer than this loses events and must be reloaded.', min: 1, max: 30, value: 7, unit: 'days' }
       ],
       outputs: [
-        { label: 'WAL a stalled slot retains during the outage', fmt: 'raw', f: (v) => bytes(v.rate * walPerRow(v) * v.out * 60) },
-        { label: 'Longest connector outage before the cap is hit', fmt: 'raw', f: (v) => dur(v.cap * GB / (v.rate * walPerRow(v))) },
-        { label: 'Catch-up time after the outage ends', fmt: 'raw', f: (v) => dur(v.cons > v.rate ? (v.rate * v.out * 60) / (v.cons - v.rate) : Infinity) },
-        { label: 'Peak staleness (outage + catch-up)', fmt: 'raw', f: (v) => (v.cons > v.rate ? dur(v.out * 60 + (v.rate * v.out * 60) / (v.cons - v.rate)) : 'grows forever') },
-        { label: 'Kafka topic volume per day (×3 replicas)', fmt: 'raw', f: (v) => bytes(v.rate * 86400 * evtBytes(v)) + ' · ' + bytes(v.rate * 86400 * evtBytes(v) * 3) },
-        { label: 'Broker disk for retention (×3 replicas)', fmt: 'raw', f: (v) => bytes(v.rate * 86400 * evtBytes(v) * 3 * v.ret) }
+        { label: 'WAL the stopped slot holds during the outage', help: 'Disk space Postgres cannot free while the connector is down. Lower is better. It must stay below the limit above.', fmt: 'raw', f: (v) => bytes(v.rate * walPerRow(v) * v.out * 60) },
+        { label: 'Longest connector outage before the limit is hit', help: 'How much time you have to fix a stopped connector. Higher is better. Your alerts must fire well before this.', fmt: 'raw', f: (v) => dur(v.cap * GB / (v.rate * walPerRow(v))) },
+        { label: 'Catch-up time after the outage ends', help: 'Time to work through the backlog while new changes keep arriving. Lower is better. "never" means the consumer is slower than the writes.', fmt: 'raw', f: (v) => dur(v.cons > v.rate ? (v.rate * v.out * 60) / (v.cons - v.rate) : Infinity) },
+        { label: 'Worst staleness (outage + catch-up)', help: 'How far behind the database a copy gets at its worst. Lower is better.', fmt: 'raw', f: (v) => (v.cons > v.rate ? dur(v.out * 60 + (v.rate * v.out * 60) / (v.cons - v.rate)) : 'grows forever') },
+        { label: 'Kafka data per day (one copy · three copies)', help: 'Event bytes written to the topic each day. Kafka normally stores 3 copies (replicas) of every event, so the second number is the real disk use.', fmt: 'raw', f: (v) => bytes(v.rate * 86400 * evtBytes(v)) + ' · ' + bytes(v.rate * 86400 * evtBytes(v) * 3) },
+        { label: 'Kafka disk needed for the retention period (three copies)', help: 'Daily volume × 3 copies × days kept. This is the disk the Kafka servers (brokers) must have.', fmt: 'raw', f: (v) => bytes(v.rate * 86400 * evtBytes(v) * 3 * v.ret) }
       ],
-      note: 'A <b>connector</b> outage holds WAL in Postgres (the slot stops advancing); a <b>sink</b> outage behind Kafka only builds consumer lag in Kafka, which retention covers. WAL ≈ <em>2.5× row size</em> per change and event ≈ <em>1.3× row + 300 B</em> are <em>estimates</em> (index updates, full-page writes and the envelope vary a lot; measure with <code>pg_current_wal_lsn()</code> deltas). Catch-up uses <code>backlog ÷ (consumer − write rate)</code>: with only 1.2× headroom a 1-hour outage takes 5 hours to drain. A slot retains WAL for the <b>whole cluster</b>, not just the published tables, so a busy unrelated table makes this worse.'
+      note: '<b>How the numbers are worked out.</b> Each row change is assumed to write about <em>2.5× the row size</em> of WAL, and to become a Kafka event of about <em>1.3× the row size + 300 bytes</em>. Both are <em>estimates</em>: index updates, full-page writes and the event envelope vary a lot, so measure your own with the difference between two <code>pg_current_wal_lsn()</code> readings. Catch-up time is <code>backlog ÷ (consumer speed − write rate)</code>. <b>What to notice.</b> A stopped <b>connector</b> holds WAL in Postgres, because the slot stops moving. A stopped <b>sink</b> behind Kafka only builds a backlog in Kafka, which retention covers, so it is far less dangerous. A consumer that is only 1.2× faster than the writes needs 5 hours to clear a 1-hour outage. And a slot holds WAL for the <b>whole database cluster</b>, not just the captured tables, so a busy unrelated table makes the first number worse.'
     },
 
     api: [
-      { m: 'SQL', p: 'CREATE PUBLICATION + logical slot', d: '<code>wal_level = logical</code> (restart), a publication listing exactly the captured tables, one slot per connector, <code>REPLICA IDENTITY FULL</code> only where sinks need the old row. Owned by the platform team, reviewed like schema.' },
-      { m: 'YAML', p: 'Debezium connector (KafkaConnector CR)', d: 'Plug-in <code>pgoutput</code>, slot and publication names, table include list, snapshot mode, heartbeat, signal table for incremental snapshots, converters pointing at the schema registry, SMTs (outbox router or unwrap).' },
-      { m: 'EVENT', p: 'Change event envelope', d: '<code>before</code>, <code>after</code>, <code>op</code> (<code>c</code> create, <code>u</code> update, <code>d</code> delete, <code>r</code> snapshot read), <code>source</code> (LSN, txId, table), <code>ts_ms</code>. Key = primary key. A delete is followed by a <b>tombstone</b> (null value) for compaction.' },
-      { m: 'POLICY', p: 'Schema compatibility', d: 'Registry subject per topic with <b>BACKWARD</b> (or FULL) compatibility: add nullable columns freely; renames and type changes go through expand/contract. CI fails a migration that would break a registered consumer.' },
-      { m: 'SLO', p: 'Pipeline SLOs + alerts', d: 'Lag p99 &lt; 5 s; slot retained WAL &lt; 20% of cap; <code>wal_status</code> = reserved; consumer lag per group; reconciliation drift = 0 rows (<em>example thresholds</em>).' },
+      { m: 'SQL', p: 'CREATE PUBLICATION + logical slot', d: '<code>wal_level = logical</code> (needs a restart), a publication listing exactly the captured tables, one slot per connector, and <code>REPLICA IDENTITY FULL</code> (send the whole old row) only where sinks need the old values. Owned by the platform team and reviewed like a schema change.' },
+      { m: 'YAML', p: 'Debezium connector (KafkaConnector resource)', d: 'A Kubernetes custom resource that configures the connector: plug-in <code>pgoutput</code>, slot and publication names, the list of tables, snapshot mode, heartbeat, the signal table for incremental snapshots, converters pointing at the schema registry, and single message transforms (SMTs) such as the outbox router or "unwrap".' },
+      { m: 'EVENT', p: 'Change event envelope', d: 'Every event has the same fields: <code>before</code> (old row), <code>after</code> (new row), <code>op</code> (<code>c</code> create, <code>u</code> update, <code>d</code> delete, <code>r</code> snapshot read), <code>source</code> (LSN, transaction id, table) and <code>ts_ms</code> (time). The key is the primary key. A delete is followed by a <b>tombstone</b> (null value) so compaction can remove the key.' },
+      { m: 'POLICY', p: 'Schema compatibility', d: 'One registry entry per topic with the <b>BACKWARD</b> rule (new schemas must still be readable by consumers written for the old one) or the stricter FULL rule. Adding a nullable column is free; renames and type changes go through expand/contract (add the new, move readers, remove the old). The build pipeline, continuous integration (CI), fails a migration that would break a registered consumer.' },
+      { m: 'SLO', p: 'Pipeline targets and alerts', d: 'A service level objective (SLO) is a measurable target you promise to keep. Lag p99 &lt; 5 s; WAL held by the slot &lt; 20% of the limit; <code>wal_status</code> = reserved; consumer lag per consumer group; reconciliation drift = 0 rows (<em>example thresholds</em>).' },
       { m: 'SQL', p: 'Delta CDF read (readChangeFeed)', d: '<code>delta.enableChangeDataFeed = true</code> on the table, then read with option <code>readChangeFeed</code> = true and a <code>startingVersion</code>. Filter <code>_change_type</code>, merge only changed keys downstream, store the last <code>_commit_version</code> processed.' }
     ],
 
@@ -211,66 +222,90 @@
 
     scenarios: [
       {
-        id: 'snap', title: 'Snapshot, then stream', tone: 'info',
+        id: 'snap', title: 'Starting a new copy: existing rows first, then live changes', tone: 'info',
         steps: [
-          { text: 'A new connector starts. Debezium creates (or reuses) the <b>replication slot</b> first, which pins a WAL position, so nothing committed after that point can be lost.', flow: ['pg>wal', 'wal>dbz'], badges: { wal: 'slot @ LSN 0/1A0' } },
-          { text: 'It then reads the existing rows in a consistent snapshot and emits them with <code>op = r</code> (read). Sinks receive a complete starting copy.', flow: ['pg>wal', 'wal>dbz', 'dbz>kafka', ['kafka>cw', 'kafka>ix', 'kafka>delta']], badges: { dbz: 'op=r ×2.1M' } },
-          { text: 'The snapshot finishes and the connector switches to <b>streaming</b> from the slot position. Changes made during the snapshot arrive now, in commit order.', flow: ['app>pg', 'pg>wal', 'wal>dbz', 'dbz>kafka'], badges: { dbz: ['streaming', 'ok'] }, ok: ['dbz'] },
-          { text: 'Each event: key = <code>{id: 42}</code>, value = <code>before</code>, <code>after</code>, <code>op = u</code>, <code>source.lsn</code>. Kafka partitions by key, so all changes to order 42 stay in order.', flow: ['dbz>reg', 'dbz>kafka'], badges: { kafka: 'p3: id 42' } },
-          { text: 'Sinks upsert by key. Steady-state lag is usually seconds, mostly connector poll and batch settings.', flow: [['kafka>cw', 'kafka>ix'], ['cw>redis', 'ix>es']], ok: ['redis', 'es'], tone: 'ok' }
+          { text: 'A new connector starts. Debezium first creates (or reuses) the <b>replication slot</b>, the bookmark in the WAL. From this moment Postgres keeps every change after that position. <b>Doing this first is correct</b>: nothing committed during the next steps can be lost.', status: 'correct', flow: ['pg>wal', 'wal>dbz'], badges: { wal: 'slot @ LSN 0/1A0' } },
+          { text: 'The log only holds recent changes, so the connector now reads the rows that already exist, in one consistent <b>snapshot</b>. It sends each row as an event with <code>op = r</code> (read). Every sink receives a complete starting copy.', flow: ['pg>wal', 'wal>dbz', 'dbz>kafka', ['kafka>cw', 'kafka>ix', 'kafka>delta']], badges: { dbz: 'op=r ×2.1M' } },
+          { text: 'The snapshot finishes and the connector switches to <b>streaming</b> from the slot position. Changes made while the snapshot was running arrive now, in commit order. There is no gap between the snapshot and the stream.', status: 'correct', flow: ['app>pg', 'pg>wal', 'wal>dbz', 'dbz>kafka'], badges: { dbz: ['streaming', 'ok'] }, ok: ['dbz'] },
+          { text: 'What one event looks like: key = <code>{id: 42}</code>, value = <code>before</code> (old row), <code>after</code> (new row), <code>op = u</code> (update) and <code>source.lsn</code> (position in the WAL). Kafka sends all events with the same key to the same partition, so all changes to order 42 stay in order.', flow: ['dbz>reg', 'dbz>kafka'], badges: { kafka: 'p3: id 42' } },
+          { text: 'Each sink writes the row by its key: insert it, or update it if it is already there (an <b>upsert</b>). In normal running a copy is a few seconds behind the database; most of that delay comes from the batching settings of the connector.', status: 'correct', flow: [['kafka>cw', 'kafka>ix'], ['cw>redis', 'ix>es']], ok: ['redis', 'es'], tone: 'ok' },
+          { text: '<b>The result:</b> a complete copy that then follows every change. <b>Always snapshot first, then stream</b>, when the copy must hold all rows (a cache, a search index, a warehouse). Skip the snapshot only when you care about new events alone, for example an outbox table.', status: 'choose', nodes: ['dbz', 'wal'], badges: { dbz: ['snapshot → stream', 'info'] } }
         ]
       },
       {
-        id: 'outbox', title: 'Outbox: publish events atomically', tone: 'ok',
+        id: 'outbox', title: 'Outbox: save the order and its event together', tone: 'ok',
         steps: [
-          { text: 'Placing an order must also publish <code>OrderPlaced</code>. Writing to Kafka after the commit is a <b>dual write</b>: a crash between the two loses the event.', nodes: ['app'], warn: ['app'], badges: { app: ['DB + Kafka?', 'warn'] }, tone: 'warn' },
-          { text: 'Instead the service inserts the order <b>and</b> an outbox row in <b>one local transaction</b>. Both commit or neither does.', flow: [['app>pg', 'app>outbox']], badges: { outbox: 'OrderPlaced' } },
-          { text: 'Debezium captures the outbox insert from the WAL. The <b>outbox event router</b> SMT routes it to <code>outbox.event.order</code>, keyed by <code>aggregateid</code>, with the payload as the value.', flow: ['outbox>wal', 'wal>dbz', 'dbz>kafka'], badges: { dbz: 'EventRouter' } },
-          { text: 'Consumers get a <b>designed event</b> (a public contract), not the internal table shape. The outbox row can be deleted right away; the WAL already has it.', flow: ['kafka>ix'], ok: ['kafka'], tone: 'ok' }
+          { text: 'Placing an order must also announce it to other services with an <code>OrderPlaced</code> event. The obvious code commits to the database and then sends to Kafka. That is a <b>dual write</b>: if the service crashes between the two, the order exists and the event is lost. Billing never hears about the order.', status: 'problem', nodes: ['app'], warn: ['app'], badges: { app: ['DB + Kafka?', 'warn'] }, tone: 'warn' },
+          { text: 'The fix: the service inserts the order <b>and</b> a row in an <b>outbox table</b> in <b>one database transaction</b>. A transaction is all-or-nothing, so both rows are saved or neither is.', status: 'fix', flow: [['app>pg', 'app>outbox']], badges: { outbox: 'OrderPlaced' } },
+          { text: 'Debezium sees the new outbox row in the WAL. A small step inside the connector, the <b>outbox event router</b> (a single message transform, SMT), sends it to the topic <code>outbox.event.order</code>, uses <code>aggregateid</code> (the order id) as the key and the payload as the value.', flow: ['outbox>wal', 'wal>dbz', 'dbz>kafka'], badges: { dbz: 'EventRouter' } },
+          { text: 'Consumers receive an event you <b>designed</b>, with a stable shape, and not a copy of your internal table. You can rename a column without breaking them. The outbox row can be deleted right away, because the WAL already holds it.', status: 'correct', flow: ['kafka>ix'], ok: ['kafka'], tone: 'ok' },
+          { text: '<b>Choose the outbox</b> for events that other teams or services consume: you get "event if and only if the change was saved" plus a stable contract. <b>Choose raw table changes</b> for your own cache, search index or warehouse, where no code change is needed. <b>Never</b> publish to Kafka from code right after the commit and hope both succeed.', status: 'choose', nodes: ['outbox', 'kafka'], badges: { outbox: ['for public events', 'info'] } }
         ]
       },
       {
-        id: 'stall', title: 'Stalled slot fills the disk', tone: 'err',
+        id: 'stall', title: 'The connector stops and the database disk fills', tone: 'err',
         steps: [
-          { text: 'Friday night the Kafka Connect cluster loses its credentials. The connector stops, but its <b>slot stays</b>. Postgres keeps every WAL segment after the slot\'s <code>restart_lsn</code>.', nodes: ['dbz', 'wal'], err: ['dbz'], badges: { dbz: ['stopped', 'err'] }, tone: 'err' },
-          { text: 'The whole cluster writes ~40 MB/s of WAL, not just the captured tables. After 10 hours the slot holds <b>~1.4 TB</b> (<em>illustrative</em>).', flow: ['app>pg', 'pg>wal'], warn: ['wal'], badges: { wal: ['+1.4 TB held', 'err'] } },
-          { text: 'Without a cap the WAL volume fills and <b>the primary stops accepting writes</b>. A side pipeline has taken down the main database.', nodes: ['pg', 'wal'], err: ['pg', 'wal'], badges: { pg: ['disk full', 'err'] }, tone: 'err' },
-          { text: 'With <code>max_slot_wal_keep_size</code> (PG 13+) Postgres instead marks the slot <code>lost</code> and frees the WAL. The database survives; the connector must <b>re-snapshot</b>.', nodes: ['wal'], ok: ['pg'], warn: ['wal'], badges: { wal: ['slot lost', 'warn'] }, tone: 'warn' },
-          { text: 'Prevention: alert on retained WAL and <code>wal_status</code>, drop slots of retired connectors, and use heartbeats so idle captured DBs still confirm LSNs.', nodes: ['wal', 'dbz'], ok: ['dbz'], tone: 'ok' }
+          { text: 'Friday night the Kafka Connect cluster loses its credentials. The connector stops, but its <b>slot stays</b> in Postgres. The slot is a promise to keep WAL for the reader, so Postgres keeps every WAL file after the position the slot needs (<code>restart_lsn</code>).', status: 'problem', nodes: ['dbz', 'wal'], err: ['dbz'], badges: { dbz: ['stopped', 'err'] }, tone: 'err' },
+          { text: 'The whole database cluster writes about 40 MB of WAL per second, and the slot holds all of it, not just the WAL of the captured tables. After 10 hours the slot holds <b>about 1.4 TB</b> (<em>illustrative</em>).', status: 'problem', flow: ['app>pg', 'pg>wal'], warn: ['wal'], badges: { wal: ['+1.4 TB held', 'err'] } },
+          { text: 'With no limit set, the WAL disk fills and <b>the primary (the main database server) stops accepting writes</b>. <b>This is the wrong outcome:</b> a side pipeline has taken down the main database and every application that uses it.', status: 'wrong', nodes: ['pg', 'wal'], err: ['pg', 'wal'], badges: { pg: ['disk full', 'err'] }, tone: 'err' },
+          { text: 'With <code>max_slot_wal_keep_size</code> set (Postgres 13 and later), Postgres gives up on the slot when it holds more than the limit: it marks the slot <code>lost</code> and frees the WAL. The database survives. The price: the connector has lost its place and must <b>take a new snapshot</b> of the tables.', status: 'tradeoff', nodes: ['wal'], ok: ['pg'], warn: ['wal'], badges: { wal: ['slot lost', 'warn'] }, tone: 'warn' },
+          { text: 'Better is to never get that far. Alert on the amount of WAL a slot holds and on its <code>wal_status</code>. Drop the slots of connectors you have retired. Turn on <b>heartbeats</b> (small regular writes by the connector), so the slot keeps moving even when the captured tables are quiet.', status: 'fix', nodes: ['wal', 'dbz'], ok: ['dbz'], tone: 'ok' },
+          { text: '<b>Always set the limit and the alerts</b> when you use log-based capture: a copy that must be reloaded is a small problem, a primary with a full disk is an outage. Choose a limit well below the free disk space, and make the alert fire at a fraction of it (for example 20%), so people have hours to react.', status: 'choose', nodes: ['wal', 'pg'], badges: { wal: ['cap + alert', 'info'] } }
         ]
       },
       {
-        id: 'replay', title: 'Replay & duplicates at scale', tone: 'warn',
+        id: 'replay', title: 'A sink crashes and receives the same events again', tone: 'warn',
         steps: [
-          { text: 'At 20k changes/s the search indexer crashes after writing a batch but before committing its Kafka offsets. On restart it <b>replays</b> the last batch.', flow: ['kafka>ix'], warn: ['ix'], badges: { ix: ['replay 5k', 'warn'] }, tone: 'warn' },
-          { text: 'An <b>append</b> sink (insert a doc per event, increment a counter) now has duplicates. At-least-once delivery is the contract; exactly-once end to end is not.', nodes: ['ix', 'es'], err: ['es'], badges: { es: ['dupes', 'err'] }, tone: 'err' },
-          { text: 'An <b>idempotent</b> sink writes by key with the source version: a replayed v7 over a stored v7 is a no-op, and an old v6 is rejected.', flow: ['ix>es'], ok: ['es'], badges: { es: ['version ≥ 7', 'ok'] }, tone: 'ok' },
-          { text: 'Scale out by <b>partitions</b>, not by threads inside one partition: per-key order holds only within a partition. Re-partitioning changes key placement, so plan the count up front.', flow: [['kafka>cw', 'kafka>ix', 'kafka>delta']], hot: ['kafka'], badges: { kafka: '48 partitions' } },
-          { text: 'Backfill a new index without stopping the stream: insert an <code>execute-snapshot</code> signal. Debezium re-reads the table in chunks, interleaved with live changes (DBLog-style watermarks).', flow: ['pg>wal', 'wal>dbz', 'dbz>kafka', 'kafka>ix'], badges: { dbz: 'incremental snapshot' }, tone: 'ok' }
+          { text: 'At 20,000 changes per second the search indexer crashes. It had written a batch to the index but had not yet told Kafka "I am done up to here" (it had not committed its <b>offset</b>). On restart it starts from the last saved offset and receives the last batch <b>again</b>. This is a <b>replay</b>, and it is normal: delivery is at-least-once.', status: 'problem', flow: ['kafka>ix'], warn: ['ix'], badges: { ix: ['replay 5k', 'warn'] }, tone: 'warn' },
+          { text: 'An <b>append</b> sink does something new for every event: it inserts one more document, or adds 1 to a counter. After the replay it has duplicate documents and wrong totals. <b>This is wrong</b> for any copy of current state. Hoping every event arrives exactly once does not help, because the pipeline does not promise that.', status: 'wrong', nodes: ['ix', 'es'], err: ['es'], badges: { es: ['dupes', 'err'] }, tone: 'err' },
+          { text: 'An <b>idempotent</b> sink writes by key and carries the version of the row from the source. Version 7 arriving again over a stored version 7 changes nothing. An older version 6 arriving late is rejected. <b>This is the fix:</b> replays and late events become harmless.', status: 'fix', flow: ['ix>es'], ok: ['es'], badges: { es: ['version ≥ 7', 'ok'] }, tone: 'ok' },
+          { text: 'To go faster, add <b>partitions</b> and one consumer per partition. Do not add threads inside one partition: order per key holds only inside a partition, so parallel threads can apply two changes to one row in the wrong order. The cost: changing the partition count later moves keys to other partitions, so choose the count early.', status: 'tradeoff', flow: [['kafka>cw', 'kafka>ix', 'kafka>delta']], hot: ['kafka'], badges: { kafka: '48 partitions' } },
+          { text: 'To fill a new index without stopping the stream, insert an <code>execute-snapshot</code> row into the signal table. Debezium then re-reads the table in small chunks, mixed in with the live changes (the watermark method from the DBLog system at Netflix). No downtime and no long locks.', status: 'fix', flow: ['pg>wal', 'wal>dbz', 'dbz>kafka', 'kafka>ix'], badges: { dbz: 'incremental snapshot' }, tone: 'ok' },
+          { text: '<b>Choose upsert by key and version</b> for every copy of current state: caches, search indexes, tables, totals. <b>Choose append</b> only for a raw history log, and then remove duplicates by event id. Assume every event can arrive twice.', status: 'choose', nodes: ['ix', 'cw', 'es'], ok: ['es'], badges: { ix: ['upsert + version', 'ok'] } }
         ]
       },
       {
-        id: 'cdf', title: 'Delta CDF drives incremental jobs', tone: 'info',
+        id: 'cdf', title: 'In the lakehouse: process only the rows that changed', tone: 'info',
         steps: [
-          { text: 'A sink connector (or Spark job) MERGEs CDC events into a bronze/silver <b>Delta table</b> by key.', flow: ['kafka>delta'], badges: { delta: 'MERGE by id' } },
-          { text: 'The table has <code>delta.enableChangeDataFeed = true</code>. Each commit also records which rows changed, with <code>_change_type</code>, <code>_commit_version</code>, <code>_commit_timestamp</code>.', nodes: ['delta'], badges: { delta: 'v1842' } },
-          { text: 'The downstream job reads with <code>readChangeFeed</code> from its last processed version. It touches only changed keys, not the full table.', flow: ['delta>job'], badges: { job: 'v1840→1842' }, ok: ['job'] },
-          { text: 'It skips <code>update_preimage</code> rows (or uses them to subtract old values from aggregates) and processes inserts, postimages and deletes. CDF only covers changes made <b>after</b> it was enabled.', flow: ['delta>job'], tone: 'ok' }
+          { text: 'The change events also land in the analytics store. A sink connector (or a Spark job) applies them to a <b>Delta table</b> with <code>MERGE</code>, an SQL statement that inserts, updates or deletes rows by key. Teams often call the raw layer "bronze" and the cleaned layer "silver".', flow: ['kafka>delta'], badges: { delta: 'MERGE by id' } },
+          { text: 'The table has the <b>change data feed (CDF)</b> switched on: <code>delta.enableChangeDataFeed = true</code>. Every commit creates a new table version, and the table now also records which rows changed in it, with <code>_change_type</code>, <code>_commit_version</code> and <code>_commit_timestamp</code>.', nodes: ['delta'], badges: { delta: 'v1842' } },
+          { text: 'A later job reads with <code>readChangeFeed</code>, starting from the last version it processed. It touches only the rows that changed, not the whole table. <b>This is the benefit:</b> a job over a table of billions of rows handles a few thousand changed rows.', status: 'correct', flow: ['delta>job'], badges: { job: 'v1840→1842' }, ok: ['job'] },
+          { text: 'An update appears as two rows: <code>update_preimage</code> (the row before) and <code>update_postimage</code> (the row after). The job skips the "before" rows, or uses them to subtract old values from totals, and processes inserts, "after" rows and deletes. One limit: the feed only holds changes made <b>after</b> it was switched on.', status: 'tradeoff', flow: ['delta>job'], tone: 'ok' },
+          { text: '<b>Choose the change data feed</b> when later jobs can update their results by key from the changed rows. <b>Choose a full recompute</b> for small tables, or for logic that cannot be updated row by row. The feed costs some extra storage on every write.', status: 'choose', nodes: ['delta', 'job'], badges: { job: ['changed rows only', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'There are four decisions: <b>how to capture</b> changes, <b>what to publish</b>, <b>how sinks apply</b> events, and <b>how to protect the database</b>. Start from one rule: the application writes to the database only, and every other copy is fed from its log.', status: 'choose', nodes: ['app', 'pg'], ok: ['pg'], badges: { pg: ['the only writer', 'ok'] } },
+          { text: '<b>Capture.</b> Choose <b>log-based capture</b> (read the WAL) for caches, search indexes and services: it sees every change including deletes, within seconds, with almost no load on the database. Choose <b>polling by <code>updated_at</code></b> only for a rough analytics feed that can be minutes late and does not need deletes. Choose <b>triggers</b> when your database does not allow logical replication.', status: 'correct', flow: ['pg>wal', 'wal>dbz', 'dbz>kafka'], ok: ['wal', 'dbz'], badges: { wal: ['log-based', 'ok'] }, tone: 'ok' },
+          { text: '<b>What to publish.</b> Choose <b>raw table changes</b> for your own copies. Choose the <b>outbox</b> for events other teams read, so your table layout does not become their contract.', status: 'correct', flow: [['app>pg', 'app>outbox'], 'outbox>wal'], ok: ['outbox'], badges: { outbox: ['events for others', 'ok'], pg: ['tables for yourself', 'info'] }, tone: 'ok' },
+          { text: '<b>Sinks.</b> Choose <b>upsert by key with a version check</b> for every copy of current state. Kafka exactly-once transactions help only for steps that read from Kafka and write to Kafka; the final write to Redis or Elasticsearch is outside them, so the version check is still needed.', status: 'correct', flow: [['kafka>cw', 'kafka>ix'], ['cw>redis', 'ix>es']], ok: ['cw', 'ix', 'redis', 'es'], badges: { ix: ['idempotent', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> write to two systems from application code; run a slot with no WAL limit and no alert; use an append sink for a cache, an index or a total; or hand raw table changes to other teams as an interface. Each of these works in the demo and fails in production without an error.', status: 'wrong', nodes: ['app', 'wal', 'es'], err: ['wal'], badges: { wal: ['no slot without a cap', 'err'], app: ['no dual writes', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real pipeline decision. Meter values are <em>illustrative</em> for a Postgres OLTP database at a few thousand writes per second with three sinks.',
+      intro: 'You are designing the pipeline that copies changes from a Postgres database (a few thousand writes per second) to three sinks: a cache, a search index and a lakehouse table. Each row is one real decision. Pick one option per row, then read the diagram, the meters and the verdict. On every meter a <b>long green bar is good</b> and a short red bar is bad, also for the meters named "risk" and "load". The values are <em>illustrative</em>.',
+      meterHelp: {
+        'Freshness': 'How far behind the database the copies are. A longer bar means fresher data. Seconds is good, minutes is poor.',
+        'Source DB load': 'Extra work the pipeline puts on the main database (DB): extra writes, scans or long snapshot queries. A longer bar means less load, which is better.',
+        'Correctness risk': 'The chance that a copy ends up different from the database: missed changes, duplicates, missing old rows. A longer bar means lower risk, which is better.',
+        'Deletes captured': 'Whether a row deleted in the database is also removed from the copies. A longer bar is better.',
+        'Schema evolution': 'What happens when a column is added, renamed or dropped. Good means the mistake is caught before deployment; bad means consumers break in production.',
+        'Ops complexity': 'How many moving parts the team must run and monitor. A longer bar means simpler, which is better.',
+        'Disk risk on source': 'The chance that the pipeline fills the disk of the main database. A longer bar means lower risk, which is better.'
+      },
       controls: [
-        { id: 'cap', label: 'Capture method', type: 'seg', value: 'log', options: [
-          { v: 'query', l: 'Query (poll updated_at)' }, { v: 'trigger', l: 'Triggers → audit table' }, { v: 'log', l: 'Log-based (WAL)' }, { v: 'outbox', l: 'Log-based + outbox' }] },
-        { id: 'sink', label: 'Sink / delivery', type: 'seg', value: 'upsert', options: [
-          { v: 'append', l: 'Append (at-least-once)' }, { v: 'upsert', l: 'Upsert by key + version' }, { v: 'eos', l: 'Kafka EOS + upsert' }] },
-        { id: 'schema', label: 'Schema management', type: 'seg', value: 'reg', options: [
-          { v: 'none', l: 'Schemaless JSON' }, { v: 'reg', l: 'Registry, BACKWARD' }] },
-        { id: 'snap', label: 'Snapshot strategy', type: 'seg', value: 'incr', options: [
-          { v: 'none', l: 'No snapshot' }, { v: 'block', l: 'Blocking initial' }, { v: 'incr', l: 'Incremental (chunked)' }] }
+        { id: 'cap', label: 'How changes are captured', hint: 'How the pipeline finds out that a row changed. This decides what you can see (deletes, every intermediate change) and what it costs the database.', type: 'seg', value: 'log', options: [
+          { v: 'query', l: 'Polling (query updated_at)', hint: 'A job asks every few minutes for rows whose <code>updated_at</code> time is newer than last time. Simple and needs no special rights. It is minutes late, never sees deleted rows, and scans the table on every run.' }, { v: 'trigger', l: 'Triggers → audit table', hint: 'A database trigger copies every change into an audit table inside the same transaction, and a job publishes that table. Complete, and works where log reading is not allowed. It adds a second write to every transaction.' }, { v: 'log', l: 'Log-based (read the WAL)', hint: 'A connector reads the write-ahead log through a replication slot. Sees every change including deletes, within seconds, with almost no load. The cost: a stopped connector makes the slot hold WAL on the database disk.' }, { v: 'outbox', l: 'Log-based + outbox', hint: 'As log-based, and the service also inserts designed events into an outbox table in the same transaction. Other teams get a stable event and not your table layout. The cost: a little code in the service for each event.' }] },
+        { id: 'sink', label: 'How sinks apply events', hint: 'What a consumer does with each event. Events can arrive twice, so this decides whether a repeat does damage.', type: 'seg', value: 'upsert', options: [
+          { v: 'append', l: 'Append every event', hint: 'Insert a new record (or add to a counter) for each event. Simplest. Every repeated event becomes a duplicate, because delivery is at-least-once.' }, { v: 'upsert', l: 'Upsert by key + version', hint: 'Insert the row or update it by key, and ignore any event whose version is not newer than the stored one. Repeats and late events are harmless. Needs a version column or the LSN.' }, { v: 'eos', l: 'Kafka exactly-once + upsert', hint: 'Adds Kafka transactions, called exactly-once semantics (EOS), on top of the upsert. This removes duplicates in steps that go from Kafka to Kafka. It does not cover the final write to Redis or search, and it is more to run.' }] },
+        { id: 'schema', label: 'How event shapes are managed', hint: 'What stops a database migration (a dropped or renamed column) from breaking the consumers.', type: 'seg', value: 'reg', options: [
+          { v: 'none', l: 'Plain JSON, no schema', hint: 'Events are sent as they are, with no recorded shape. Nothing to run. A renamed or dropped column reaches consumers as nulls or parse errors in production.' }, { v: 'reg', l: 'Schema registry, BACKWARD rule', hint: 'A registry stores the shape of each topic and rejects a new shape that existing consumers could not read (the BACKWARD compatibility rule). Mistakes are caught before deployment. One more service to run.' }] },
+        { id: 'snap', label: 'How existing rows are copied', hint: 'The log only holds new changes. This decides how the rows that already exist get into a new copy.', type: 'seg', value: 'incr', options: [
+          { v: 'none', l: 'No snapshot', hint: 'Start from the current log position. Fast to start. Rows that existed before are missing from the copy until they happen to change.' }, { v: 'block', l: 'One big initial snapshot', hint: 'Read every table completely before streaming starts. Simple and consistent. On a large table it runs for hours, and the slot holds WAL the whole time.' }, { v: 'incr', l: 'Incremental (in chunks)', hint: 'Read the table in small chunks while live changes keep flowing. Can be paused, resumed and re-run for one table. Slightly more setup (a signal table).' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -304,13 +339,13 @@
         if (R === 'none') notes.push('Schemaless JSON lets a dropped or renamed column reach consumers as nulls or parse errors in production. A registry rejects the incompatible schema at deploy time.');
 
         let verdict;
-        if (C === 'query' && K === 'append') verdict = '❌ <b>Polling into an append sink</b> misses deletes and duplicates on every re-run. Only acceptable for a rough nightly export.';
-        else if (K === 'append' && C !== 'query') verdict = '⚠ <b>Good capture, fragile sink.</b> At-least-once delivery plus an append sink means duplicates after every restart. Upsert by key and version.';
-        else if (C === 'query') verdict = '👍 <b>Simple and safe for the source disk</b>, but minutes stale and blind to hard deletes. Fine for analytics, not for caches or search.';
-        else if (P === 'none') verdict = '⚠ <b>Incomplete copies:</b> sinks never see rows that did not change after start-up. Snapshot first, then stream.';
-        else if (logb && K !== 'append' && R === 'reg' && P === 'incr') verdict = C === 'outbox' ? '✅ <b>The textbook pipeline:</b> outbox for public events, log-based capture, idempotent sinks, registry, incremental backfills. Say this in the interview.' : '✅ <b>Solid internal CDC:</b> log-based, ordered per key, idempotent sinks, schemas checked, backfills without downtime. Add an outbox for events other teams consume.';
-        else if (C === 'trigger') verdict = '👍 <b>Works without logical replication</b> (e.g. a managed DB that forbids it), at the cost of extra write load on every transaction.';
-        else verdict = '👍 <b>Workable.</b> Look at the weakest meter: that is where your next incident will come from.';
+        if (C === 'query' && K === 'append') verdict = '❌ <b>Bad for anything but a rough nightly export.</b> Polling never sees deleted rows, and the append sink stores duplicates every time the job runs again. <b>To fix it:</b> switch capture to log-based and the sink to upsert by key + version.';
+        else if (K === 'append' && C !== 'query') verdict = '⚠ <b>Good capture, wrong sink for a cache, an index or a total.</b> Events can arrive twice after every restart, and an append sink turns each repeat into a duplicate. Acceptable only for a raw history log. <b>To fix it:</b> choose upsert by key + version.';
+        else if (C === 'query') verdict = '👍 <b>Good for analytics that can be minutes late.</b> Simple, and no risk to the database disk. <b>Bad for caches and search:</b> it is minutes stale and never sees deleted rows. <b>To fix that:</b> choose log-based capture.';
+        else if (P === 'none') verdict = '⚠ <b>Bad for any copy that must be complete.</b> The sinks never receive rows that existed before start-up and have not changed since. Fine only for an event stream where history does not matter. <b>To fix it:</b> choose the incremental snapshot.';
+        else if (logb && K !== 'append' && R === 'reg' && P === 'incr') verdict = C === 'outbox' ? '✅ <b>Good for both your own copies and events other teams consume.</b> This is the textbook pipeline: outbox for public events, log-based capture, sinks that ignore repeats, shapes checked by a registry, existing rows copied in chunks. Say this in the interview. The cost: the most parts to run, and the slot must be watched.' : '✅ <b>Good for your own caches, search indexes and warehouse.</b> Every change arrives in order per key, repeats are harmless, shapes are checked, and existing rows are copied without downtime. <b>To improve it</b> for events other teams consume, choose "Log-based + outbox".';
+        else if (C === 'trigger') verdict = '👍 <b>Good when the database does not allow log reading</b> (for example a managed database that forbids logical replication). Complete, including deletes. The cost: an extra write in every transaction. <b>If log reading is allowed,</b> choose log-based capture.';
+        else verdict = '👍 <b>Workable, with one weak spot.</b> Find the shortest bar above: that is where the next incident will come from. Read the notes below for the fix, which is usually the registry or the incremental snapshot.';
 
         const labels = {
           dbz: { query: { label: 'Poller job', sub: 'WHERE updated_at >' }, trigger: { label: 'Audit relay', sub: 'polls audit table' }, log: { label: 'Debezium', sub: 'Kafka Connect task' }, outbox: { label: 'Debezium', sub: 'outbox EventRouter' } }[C],
@@ -345,7 +380,7 @@
 
     widget: {
       title: 'CDC pipeline: WAL → slot → Kafka → cache + search',
-      caption: 'Rows change in Postgres; WAL entries flow through the <b>slot</b> and the connector into a <b>Kafka partition</b>, then to two sinks. <b>Stop the connector</b> to watch retained WAL grow in the slot. <b>Pause a sink</b> to see lag build in Kafka instead (the slot stays small). <b>Crash a sink</b> to replay from its last committed offset, and switch <b>idempotent</b> off to see duplicates.'
+      caption: 'A small running pipeline, top to bottom: the <b>orders table</b> in Postgres, the <b>WAL</b> (the change log) read through the <b>slot</b>, the <b>connector</b> (Debezium), one <b>Kafka partition</b>, and two <b>sinks</b> (a cache and a search index). Each cell shows a row id and its version, for example <code>3·5</code> is row 3 at version 5. Try this order. First press <b>Stop connector</b>: orange cells pile up in the WAL, which is the database disk filling. Start it again. Then <b>Pause cache</b>: the backlog builds in Kafka and the WAL stays small, which is the safe place for a backlog. Then <b>Crash search sink</b>: it receives its last events again, and nothing goes wrong because the sinks ignore repeats. Finally switch <b>Ignore repeats</b> off and crash it again: red cells show duplicate documents and wrong counts. The log line after each action says whether the result is right or a problem.'
     },
 
     realWorld: {
@@ -536,8 +571,9 @@ public class OrderReadModelSink {
     ],
 
     related: ['data-architecture', 'event-driven-sagas', 'zero-downtime-migrations', 'strangler-fig', 'sd:message-queue', 'sd:search-engine', 'sd:distributed-cache']
-  });
+  };
 
   /* knobs diagram = architecture as-is (outbox/registry hidden per choice) */
-  SD.data.knobs.diagram = SD.data.architecture;
+  D.knobs.diagram = D.architecture;
+  SD.register(D);
 })();

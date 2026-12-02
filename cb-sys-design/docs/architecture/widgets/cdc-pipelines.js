@@ -28,23 +28,23 @@ SD.widget('cdc-pipelines', function (root, ctx) {
     const bConn = el('button', { class: 'btn', text: '⏸ Stop connector' });
     const bP = st.sinks.map((s, i) => el('button', { class: 'btn', text: `⏸ Pause ${s.name.toLowerCase()}` }));
     const bCrash = el('button', { class: 'btn', text: '💥 Crash search sink' });
-    const bIdem = el('button', { class: 'btn primary', text: 'Idempotent: on' });
+    const bIdem = el('button', { class: 'btn primary', text: 'Ignore repeats: on' });
     const rate = el('input', { type: 'range', min: 1, max: 4, value: 1, 'aria-label': 'Writes per tick' });
     rate.addEventListener('input', () => { st.rate = +rate.value; });
     bConn.onclick = () => { st.conn = !st.conn; bConn.textContent = st.conn ? '⏸ Stop connector' : '▶ Start connector';
-      say(st.conn ? 'Connector resumed from the slot\'s confirmed LSN. Nothing was lost; it drains the retained WAL.' : '⏸ Connector stopped. The <b>slot</b> keeps every new WAL record: watch retained WAL grow on the database.'); };
+      say(st.conn ? '✅ Connector started again. It continues from the position saved in the slot, so <b>nothing was lost</b>, and it now works through the WAL that was held. This is right: the slot did its job.' : '⏸ Connector stopped. The <b>slot</b> makes Postgres keep every new WAL record (orange cells). <b>This is a problem if it lasts:</b> the held WAL sits on the database disk and grows until the connector returns. Start the connector again to drain it.'); };
     st.sinks.forEach((s, i) => { bP[i].onclick = () => { s.paused = !s.paused; bP[i].textContent = (s.paused ? '▶ Resume ' : '⏸ Pause ') + s.name.toLowerCase();
-      say(s.paused ? `${s.name} sink paused. Lag builds in <b>Kafka</b> (retention covers it); the slot keeps advancing because the connector still confirms.` : `${s.name} sink resumed from offset ${s.pos}; catching up.`); }; });
+      say(s.paused ? `⏸ ${s.name} sink paused. The backlog builds in <b>Kafka</b>, and the slot keeps moving because the connector still reads. <b>This is the safe place for a backlog:</b> Kafka keeps events for days, and the database disk is not affected. The ${s.name.toLowerCase()} is only out of date.` : `✅ ${s.name} sink resumed from offset ${s.pos} and is catching up. Nothing was lost.`); }; });
     bCrash.onclick = () => { const s = st.sinks[1]; const n = s.pos - s.committed; s.pos = s.committed;
-      say(`💥 Search sink crashed with ${n} uncommitted message(s). It restarts at committed offset ${s.committed} and <b>replays</b> them.`); };
-    bIdem.onclick = () => { st.idem = !st.idem; bIdem.textContent = 'Idempotent: ' + (st.idem ? 'on' : 'off'); bIdem.className = st.idem ? 'btn primary' : 'btn';
-      say(st.idem ? 'Sinks now <b>upsert by key and version</b>: replays are no-ops.' : 'Sinks now <b>append</b> (search adds a doc per event, cache increments an edit counter). Crash the search sink to see duplicates.'); };
+      say(`💥 Search sink crashed before saving its position for ${n} message(s). It restarts at saved offset ${s.committed} and receives them <b>again</b> (a replay). ` + (st.idem ? '<b>This is fine:</b> the sink ignores repeats, so the result stays correct. Watch "repeats ignored" go up.' : '<b>This is a problem:</b> the sink appends, so every repeated event becomes a duplicate (red cells). Fix: switch "Ignore repeats" on.')); };
+    bIdem.onclick = () => { st.idem = !st.idem; bIdem.textContent = 'Ignore repeats: ' + (st.idem ? 'on' : 'off'); bIdem.className = st.idem ? 'btn primary' : 'btn';
+      say(st.idem ? '✅ Sinks now <b>upsert by key and version</b> (idempotent): an event that arrives again changes nothing. This is the right setting for a cache or a search index. Counts that already went wrong stay wrong until the row changes again.' : '⚠ Sinks now <b>append</b>: search adds one document per event, and the cache adds 1 to an edit counter. Nothing looks wrong yet. Press <b>Crash search sink</b> to see why this is the wrong setting.'); };
     root.append(el('div', { class: 'w-controls' }, bConn, bP[0], bP[1], bCrash, bIdem, el('label', null, 'Write rate ', rate)));
 
     const stage = el('div', { class: 'w-stage' });
     const S_ = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'CDC pipeline simulation' });
     stage.append(S_); root.append(stage);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Cells read <b>id·version</b>. WAL: <b style="color:var(--warn)">■</b> retained by the slot (not yet confirmed). Kafka: ▲C / ▲S mark where each sink has read up to; red cells in sinks are wrong (duplicate or mis-counted).' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Cells read <b>id·version</b>. WAL: <b style="color:var(--warn)">■</b> orange = held by the slot because the connector has not confirmed it yet. Kafka: ▲C and ▲S mark how far the cache and the search sink have read. In the sinks, the cache shows the version and how many edits it counted (they should be equal), and search shows the number of documents per row (it should be 1). <b style="color:var(--err)">Red</b> text means the sink is wrong.' }));
     const stats = el('div', { class: 'w-stats' });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stats, log);
@@ -73,7 +73,7 @@ SD.widget('cdc-pipelines', function (root, ctx) {
       const held = st.lsn - st.slot;
       const wcw = (W - 12 - (NW - 1) * 4) / NW;
       const wal = st.wal.slice(-NW).map((e) => ({ t: `${e.key}·${e.ver}`, fill: e.lsn > st.slot ? soft('var(--warn)', 45) : 'var(--surface-2)', stroke: e.lsn > st.slot ? 'var(--warn)' : 'var(--border)' }));
-      strip(96, `WAL via slot · retained ${held} rec ≈ ${ctx.fmt.bytes(held * WAL_BYTES)}`, wal, wcw);
+      strip(96, `WAL (change log) read through the slot · held ${held} records ≈ ${ctx.fmt.bytes(held * WAL_BYTES)}`, wal, wcw);
       // 3) connector
       const cy = narrow ? 150 : 146;
       S_.append(R(6, cy, W - 12, 30, st.conn ? soft('var(--ok)', 25) : soft('var(--err)', 30), st.conn ? 'var(--ok)' : 'var(--err)'),
@@ -108,8 +108,8 @@ SD.widget('cdc-pipelines', function (root, ctx) {
       // stats
       const s0 = st.sinks[0], s1 = st.sinks[1];
       stats.innerHTML = '';
-      [['WAL held by slot', ctx.fmt.bytes(held * WAL_BYTES)], ['cache lag', st.kafka.length - s0.pos], ['search lag', st.kafka.length - s1.pos],
-        ['duplicates applied', s0.dups + s1.dups], ['stale/dup skipped', s0.skipped + s1.skipped]]
+      [['WAL held by slot', ctx.fmt.bytes(held * WAL_BYTES)], ['cache behind by', st.kafka.length - s0.pos], ['search behind by', st.kafka.length - s1.pos],
+        ['duplicates applied (bad)', s0.dups + s1.dups], ['repeats ignored (good)', s0.skipped + s1.skipped]]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     }
 
@@ -144,7 +144,7 @@ SD.widget('cdc-pipelines', function (root, ctx) {
         for (let n = 0; n < 4 && s.pos < st.kafka.length; n++) { apply(s, j, st.kafka[s.pos]); s.pos++; }
         if (s.pos - s.committed >= 6) s.committed = s.pos; // offsets committed every 6 messages
       });
-      if (st.lsn - st.slot === 12) say('⚠ Retained WAL rising. In production this is the whole cluster\'s WAL, and the cap is <code>max_slot_wal_keep_size</code>.');
+      if (st.lsn - st.slot === 12) say('⚠ The WAL held by the slot keeps rising. In production the slot holds the WAL of the whole database cluster, and the only limit is <code>max_slot_wal_keep_size</code>. With no limit the disk fills and the database stops. Start the connector.');
       draw();
     }
 
@@ -152,7 +152,7 @@ SD.widget('cdc-pipelines', function (root, ctx) {
     ctx.onVisible((v) => { visible = v; });
     loopH = ctx.loop((dt) => { acc += dt; if (acc >= 900) { acc = 0; if (my === gen && visible) step(); } });
     draw();
-    say('Rows change every tick. Try: ⏸ stop the connector (slot WAL grows), then pause the cache (Kafka lag grows instead). Turn idempotent off and 💥 crash the search sink.');
+    say('Rows change about once a second. Try: <b>Stop connector</b> (held WAL grows: a problem), start it, then <b>Pause cache</b> (the backlog builds in Kafka: safe). Then switch <b>Ignore repeats</b> off and press <b>Crash search sink</b> to see duplicates.');
   }
   build(ctx.narrow);
   ctx.onResize(build);
