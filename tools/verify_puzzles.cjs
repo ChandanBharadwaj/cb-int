@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* Runs every puzzle marked `run: true` and compares stdout with `expect`.
    Java → `java Main.java` (JDK 21), Python → `python3`, Node → `node` (CommonJS).
-   Usage: node tools/verify_puzzles.cjs [track ...]        (default: java python nodejs)
+   Usage: node tools/verify_puzzles.cjs [track ...]        (default: every track in RUNNERS)
    Writes a JSON report to stdout's last line and a readable summary above it. */
 const fs = require('fs');
 const os = require('os');
@@ -11,6 +11,7 @@ const { spawnSync } = require('child_process');
 const DOCS = path.resolve(__dirname, '..', 'docs');
 const RUNNERS = {
   java: { file: 'Main.java', cmd: (f) => ['java', [f]] },
+  kafka: { file: 'Main.java', cmd: (f) => ['java', [f]] },
   python: { file: 'main.py', cmd: (f) => ['python3', ['-I', f]] },
   nodejs: { file: 'main.js', cmd: (f) => ['node', [f]] },
   typescript: { file: 'main.ts', cmd: (f) => ['node', ['--experimental-strip-types', '--no-warnings', f]] },

@@ -7,7 +7,7 @@ One repo and one GitHub Pages site for every track. Each track keeps its origina
 | Track | Folder in this repo | URL | Formerly |
 |---|---|---|---|
 | Landing page | `home/` | `/cb-int/` | (new) |
-| Interview Atlas: SQL & Postgres, Java & JVM, Spring & Spring Boot, Kubernetes, Python, Node.js, Azure, Spark & PySpark, TypeScript, Vue.js, Modern frontend, Databricks | `docs/` (one folder per track) | `/cb-int/atlas/<track>/` (old `/cb-int/sql-atlas/…` links redirect) | cb-int |
+| Interview Atlas: SQL & Postgres (incl. NoSQL & scaling internals), Java & JVM, Spring & Spring Boot, Kafka & event streaming, Kubernetes, Python (incl. AI agents in practice), Node.js, Azure, Spark & PySpark, TypeScript, Vue.js, Modern frontend, Databricks | `docs/` (one folder per track) | `/cb-int/atlas/<track>/` (old `/cb-int/sql-atlas/…` links redirect) | cb-int |
 | Modern AI/ML & GenAI | `cb-ml/` | `/cb-int/cb-ml/` | cb-ml |
 | The Missing Middle (Transformers) | `cb-ml-transformers/` | `/cb-int/cb-ml-transformers/` | cb-ml-transformers |
 | Design Atlas: System Design (64 systems) and Software Architecture (69 topics) | `cb-sys-design/` (site in `cb-sys-design/docs/`) | `/cb-int/cb-sys-design/system-design/` and `/cb-int/cb-sys-design/architecture/` | cb-sys-design (`main` plus the unmerged Architecture and HLD-pages branches, merged here) |

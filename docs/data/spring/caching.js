@@ -21,7 +21,8 @@ IA.register({
       { t: 'Annotate a read', d: 'The cache name groups entries; the key comes from the arguments.', code: '@Cacheable("products")\npublic Product find(long id) { … }' },
       { t: 'Hit or miss', d: 'A hit returns the stored value without calling your method. A miss calls it and stores the result.' },
       { t: 'Keep it fresh', d: '<code>@CacheEvict</code> or <code>@CachePut</code> on writes, plus a TTL as a safety net.' },
-      { t: 'Measure', d: 'Hit ratio and size via Micrometer (<code>cache.gets</code>, <code>cache.puts</code>, <code>cache.evictions</code>); Caffeine needs <code>recordStats</code>.' }
+      { t: 'Measure', d: 'Hit ratio and size via Micrometer (<code>cache.gets</code>, <code>cache.puts</code>, <code>cache.evictions</code>); Caffeine needs <code>recordStats</code>.' },
+      { t: 'Go deeper', d: 'This page covers Spring’s abstraction. For design-level patterns (cache-aside vs write-through, invalidation races, stampede protection, L1 + L2) see <a href="../sql/caching-architecture.html">Caching patterns &amp; invalidation</a>.' }
     ],
     terms: [
       ['cache name', 'A named region (<code>"products"</code>) with its own settings in the provider.'],

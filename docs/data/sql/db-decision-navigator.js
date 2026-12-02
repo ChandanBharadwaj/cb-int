@@ -20,7 +20,8 @@ IA.register({
       { t: 'Describe the workload', d: 'Many small reads and writes from users (<b>OLTP</b>), or big scans and aggregates for reports (<b>OLAP</b>), or both?' },
       { t: 'Write down the hard numbers', d: 'Writes per second, total data size, how many regions must accept writes, and the latency budget. Vague words like “huge” do not count.' },
       { t: 'List the access patterns', d: 'Lookup by key, ad-hoc filters, full-text search, graph hops, “find similar” (vectors), time ranges. Each one may or may not need a special index or store.' },
-      { t: 'Look for a forcing requirement', d: 'Start with Postgres. Switch or add a store only when one requirement clearly breaks it. Record why, and what would make you undo it.' }
+      { t: 'Look for a forcing requirement', d: 'Start with Postgres. Switch or add a store only when one requirement clearly breaks it. Record why, and what would make you undo it.' },
+      { t: 'Go deeper', d: 'After you pick a store, read how it works inside: <a href="sharding-strategies.html">sharding</a>, <a href="wide-column-modeling.html">wide-column modeling</a>, <a href="redis-internals.html">Redis</a>, <a href="search-engines.html">search</a>, <a href="time-series-columnar.html">time-series</a> and <a href="caching-architecture.html">caching patterns</a>.' }
     ],
     widget: 'db-decision-navigator-intro',
     terms: [

@@ -21,7 +21,8 @@ IA.register({
       { t: 'Partitions are shared out', d: 'With 6 partitions and concurrency 3, each consumer thread owns 2 partitions. Order is guaranteed only within one partition.' },
       { t: 'Poll, process, commit', d: '<code>poll()</code> returns a batch. Your method runs once per record. The container then commits the next offset to read.' },
       { t: 'Failures retry, then go to a dead-letter topic', d: 'The error handler retries; when it gives up, a recoverer publishes the record to <code>orders.DLT</code> so the partition can move on.' },
-      { t: 'Expect duplicates', d: 'A crash between processing and committing means the records are delivered again. Make processing idempotent.' }
+      { t: 'Expect duplicates', d: 'A crash between processing and committing means the records are delivered again. Make processing idempotent.' },
+      { t: 'Go deeper', d: 'This page is the Spring client side. For the broker side (partitions, ISR, exactly-once, outbox/CDC), see the <a href="../kafka/">Kafka &amp; event streaming track</a>.' }
     ],
     terms: [
       ['offset', 'Position of a record in a partition. The committed offset is the <i>next</i> one to read.'],

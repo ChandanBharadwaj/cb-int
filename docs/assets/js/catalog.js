@@ -68,6 +68,16 @@ window.IA_CATALOG = {
           { n: '39', slug: 'oltp-vs-olap', title: 'OLTP vs OLAP & columnar', depth: 'D', status: 'done' },
           { n: '40', slug: 'scenario-lab', title: 'Real-time scenario lab', depth: 'X', status: 'done' },
           { n: '41', slug: 'polyglot-persistence', title: 'Polyglot persistence & migrations', depth: 'X', status: 'done' }]},
+        { id: 'M10', name: 'Scaling & NoSQL internals', topics: [
+          { n: '42', slug: 'lsm-vs-btree', title: 'LSM trees vs B-trees', depth: 'X', status: 'done' },
+          { n: '43', slug: 'sharding-strategies', title: 'Sharding & consistent hashing', depth: 'X', status: 'done' },
+          { n: '44', slug: 'wide-column-modeling', title: 'Cassandra & DynamoDB modeling', depth: 'X', status: 'done' },
+          { n: '45', slug: 'quorum-tunable-consistency', title: 'Quorums & tunable consistency', depth: 'X', status: 'done' },
+          { n: '46', slug: 'redis-internals', title: 'Redis internals & cluster', depth: 'X', status: 'done' },
+          { n: '47', slug: 'document-modeling-mongodb', title: 'Document modeling & MongoDB', depth: 'D', status: 'done' },
+          { n: '48', slug: 'search-engines', title: 'Search engines: Elasticsearch/OpenSearch', depth: 'D', status: 'done' },
+          { n: '49', slug: 'time-series-columnar', title: 'Time-series & columnar stores', depth: 'D', status: 'done' },
+          { n: '50', slug: 'caching-architecture', title: 'Caching patterns & invalidation', depth: 'X', status: 'done' }]},
         { id: 'M10', name: 'Drill', topics: [
           { n: '★', slug: 'tricky-50', title: 'Tricky 50 (timed)', depth: 'X', status: 'done' }]}
       ]
@@ -273,6 +283,12 @@ window.IA_CATALOG = {
           { n: '20', slug: 'errors-logging', title: 'Exceptions & logging', sub: 'exception hierarchy & chaining; ExceptionGroup; logging config; structured logs', depth: 'D', status: 'done' },
           { n: '21', slug: 'python-for-java-devs', title: 'Python for Java developers', sub: 'idiom mapping; duck typing vs interfaces; where Java habits hurt', depth: 'F', status: 'done' },
           { n: '22', slug: 'python-versions', title: 'Python 3.9 → 3.15 tour', sub: 'what interviewers ask per version: match, exception groups & TaskGroup, PEP 695/701, free-threading & JIT status, deferred annotations, t-strings, UTF-8 default, lazy imports, frozendict; migration gotchas', depth: 'F', status: 'done' }]},
+        { id: 'M5', name: 'AI agents in practice', topics: [
+          { n: '23', slug: 'agent-loop-tool-use', title: 'The agent loop & tool use', sub: 'tool schemas; the loop; stop conditions; parallel tool calls', depth: 'D', status: 'done' },
+          { n: '24', slug: 'agent-frameworks', title: 'Agent frameworks', sub: 'plain loop vs LangGraph vs Claude Agent SDK; when a framework helps', depth: 'D', status: 'done' },
+          { n: '25', slug: 'agent-memory-rag', title: 'Agent memory & RAG', sub: 'context window vs long-term memory; pgvector retrieval; summarization', depth: 'D', status: 'done' },
+          { n: '26', slug: 'agent-evals-guardrails', title: 'Evals & guardrails', sub: 'eval sets; LLM-as-judge; tracing; prompt injection; tool permissions', depth: 'X', status: 'done' },
+          { n: '27', slug: 'serving-agents', title: 'Serving agents in production', sub: 'FastAPI + SSE; background jobs; idempotent tools; cost & latency budgets', depth: 'X', status: 'done' }]},
         { id: 'M4', name: 'Drill', topics: [
           { n: '★', slug: 'tricky-python', title: 'Tricky Python (timed)', sub: '50 mixed puzzles', depth: 'X', status: 'done' }]}
       ]
@@ -486,6 +502,32 @@ window.IA_CATALOG = {
           { n: '15', slug: 'fe-caching-pwa', title: 'Caching, CDN & PWA', sub: 'HTTP caching; CDN; service workers; offline', depth: 'D', status: 'done' },
           { n: '16', slug: 'fe-testing', title: 'Frontend testing', sub: 'unit vs component vs e2e; Vitest; Playwright; visual tests', depth: 'D', status: 'done' },
           { n: '★', slug: 'tricky-frontend', title: 'Tricky frontend (timed)', sub: '40 mixed puzzles', depth: 'X', status: 'done' }]}
+      ]
+    },
+    {
+      id: 'kafka', name: 'Kafka & event streaming', icon: '⇶', status: 'live', lang: 'java',
+      blurb: 'The log, partitions and consumer groups through replication, KRaft, exactly-once, outbox/CDC, Kafka Streams and running Kafka in production.',
+      index: { hero: 'Kafka, <span class=\'grad\'>the log under everything.</span>', search: 'Search: ISR, rebalance, exactly-once…', desc: 'The log, partitions and consumer groups through replication, KRaft, exactly-once, outbox/CDC, Kafka Streams and running Kafka in production.' },
+      text: { gotchaSub: 'The traps that lose, duplicate or reorder your events.', codeTitle: 'In your stack', codeLabel: 'Java / Spring Boot', codeSub: 'Kafka client and Spring Boot configuration, plus CLI commands.', footer: 'Interview Atlas · Apache Kafka 3.9 / 4.x (KRaft) unless noted.', metaDesc: 'Animated visuals, gotchas, real-world incidents, puzzles and interview questions.' },
+      modules: [
+        { id: 'M0', name: 'Foundations', topics: [
+          { n: '1', slug: 'kafka-why-log', title: 'Why a log? Kafka vs a queue', sub: 'append-only log; retention; replay; pull model', depth: 'F', status: 'done' },
+          { n: '2', slug: 'topics-partitions-offsets', title: 'Topics, partitions & offsets', sub: 'partition count; keys; offsets & commits', depth: 'F', status: 'done' },
+          { n: '3', slug: 'producers', title: 'Producers', sub: 'acks; batching & linger; idempotent producer; key → partition', depth: 'D', status: 'done' },
+          { n: '4', slug: 'consumer-groups', title: 'Consumer groups & rebalancing', sub: 'assignors; cooperative sticky; static membership; lag', depth: 'X', status: 'done' }]},
+        { id: 'M1', name: 'Internals', topics: [
+          { n: '5', slug: 'replication-isr', title: 'Replication & ISR', sub: 'leader/follower; high watermark; min.insync.replicas; unclean election', depth: 'X', status: 'done' },
+          { n: '6', slug: 'storage-retention', title: 'Storage, retention & compaction', sub: 'segments & indexes; delete vs compact; tombstones; tiered storage', depth: 'X', status: 'done' },
+          { n: '7', slug: 'kraft', title: 'KRaft & the controller', sub: 'metadata quorum; ZooKeeper removal in 4.0; controller failover', depth: 'D', status: 'done' }]},
+        { id: 'M2', name: 'Guarantees', topics: [
+          { n: '8', slug: 'delivery-semantics', title: 'Delivery semantics & transactions', sub: 'at-most/at-least/exactly-once; transactions; read_committed', depth: 'X', status: 'done' },
+          { n: '9', slug: 'ordering-idempotency', title: 'Ordering & idempotent consumers', sub: 'per-partition ordering; retries reorder; dedup keys', depth: 'X', status: 'done' },
+          { n: '10', slug: 'outbox-cdc-debezium', title: 'Outbox, CDC & Debezium', sub: 'dual-write problem; outbox table; logical decoding', depth: 'X', status: 'done' }]},
+        { id: 'M3', name: 'Ecosystem & production', topics: [
+          { n: '11', slug: 'kafka-streams', title: 'Kafka Streams', sub: 'KStream vs KTable; state stores; windowing; repartition', depth: 'D', status: 'done' },
+          { n: '12', slug: 'schema-registry-evolution', title: 'Schema Registry & evolution', sub: 'Avro/Protobuf; compatibility modes; breaking changes', depth: 'D', status: 'done' },
+          { n: '13', slug: 'kafka-vs-others', title: 'Kafka vs RabbitMQ, SQS, Pulsar', sub: 'log vs broker queue; routing; ordering; cost', depth: 'D', status: 'done' },
+          { n: '14', slug: 'kafka-in-production', title: 'Kafka in production', sub: 'partition sizing; lag monitoring; retry/DLQ topics; incidents', depth: 'X', status: 'done' }]}
       ]
     },
     {
