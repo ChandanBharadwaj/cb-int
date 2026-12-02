@@ -1,7 +1,7 @@
 (function () {
   /* Shared 5-year cost model (monthly steps). Used by the calculator outputs. All $ amounts.
-     Estimates: infra ≈ $1 per user per month when you run it yourself, SaaS integration ≈ 4 engineer-months,
-     SaaS admin ≈ 0.25 FTE, OSS setup ≈ 30% of the custom build effort, OSS run ≈ 80% of the custom run team. */
+     Estimates: INFRA (infrastructure) ≈ $1 per user per month when you run it yourself, SaaS integration ≈ 4 engineer-months,
+     SaaS admin ≈ 0.25 of a full-time person, open-source setup ≈ 30% of the custom build effort, open-source run ≈ 80% of the custom run team. */
   function tco(v) {
     const cost = v.cost * 1000, g = v.growth / 100, INFRA = 1;
     const out = { build: [], saas: [], oss: [], users: [] };
@@ -26,29 +26,29 @@
     examples: 'Wardley maps, TCO, decision matrix',
     tagline: 'Spend your engineers on what makes customers choose you. For everything else, <b>buy, rent or adopt</b>, and keep a door open to leave.',
     tldr: {
-      problem: 'Every capability (login, feature flags, search, billing, pricing) can be built in-house, bought as a licensed product, rented as SaaS or adopted as open source. Teams usually decide by taste, then pay for years.',
-      idea: 'Sort capabilities into <b>core</b> (differentiating) and <b>context</b> (necessary but generic). Place each on a <b>Wardley map</b> by how evolved it is. Build what is core and novel; rent what is commodity. Check with a <b>5-year TCO</b> and a <b>weighted decision matrix</b>, then write an <b>ADR with an exit plan</b>.',
-      insight: 'The licence or subscription is rarely the biggest number. <b>Run cost</b> (on-call, upgrades, patching) and <b>opportunity cost</b> (what your engineers did not build) usually decide it, and the <b>exit cost</b> decides how bad a wrong choice is.',
+      problem: 'Every product needs many <b>capabilities</b>: things the system must be able to do, such as login, feature flags, search, billing or pricing. Each one can be built by your own engineers, bought as a licensed product, rented as an online service, or taken from an open-source project. Teams usually decide by taste, and then pay for that choice for years.',
+      idea: 'Sort capabilities into <b>core</b> (the reason customers choose you) and <b>context</b> (necessary, but the same for every company). Place each one on a <b>Wardley map</b>, a chart that shows how mature a kind of technology is, from brand new to a standard utility. Build what is core and new. Rent what is a utility. Then check the choice two ways: a <b>total cost of ownership (TCO)</b> over five years, which adds up every cost and not only the price, and a <b>weighted decision matrix</b>, a table that scores each option against the things you care about. Finally write an <b>architecture decision record (ADR)</b>, a short note of the decision, that includes an <b>exit plan</b>: how you would leave.',
+      insight: 'The licence or subscription is rarely the biggest number. The <b>run cost</b> (being on call, upgrades, security patches) and the <b>opportunity cost</b> (what your engineers did not build meanwhile) usually decide it. The <b>exit cost</b>, the cost of leaving, decides how bad a wrong choice is.',
       numbers: [
-        { v: '4 stages', l: 'Wardley evolution: genesis → custom → product → commodity' },
-        { v: '3 in 4 yrs', l: 'major OSS relicensings: Elastic 2021, HashiCorp 2023, Redis 2024' },
-        { v: '3–5 yrs', l: 'usual TCO horizon for the decision (rule of thumb)' }
+        { v: '4 stages', l: 'of maturity on a Wardley map: genesis (brand new) → custom-built → product → commodity (a utility)' },
+        { v: '3 in 4 yrs', l: 'major open-source software (OSS) projects changed their licence: Elastic 2021, HashiCorp 2023, Redis 2024' },
+        { v: '3–5 yrs', l: 'the usual period over which to add up the total cost of ownership (rule of thumb)' }
       ]
     },
 
     intro: {
-      what: 'Build vs buy is the decision about <b>who makes and runs</b> a piece of your system. You can <b>build</b> it yourself, <b>buy</b> a product and run it, <b>rent</b> it as a service someone else runs (SaaS or a managed cloud service), or <b>adopt open source</b> and run or support it yourself. The architect\'s job is to pick per capability, not once for the whole company.',
+      what: 'A product is made of many <b>capabilities</b>: things the system must be able to do. Login is a capability. So are search, billing, sending email, and switching a feature on for some users (feature flags). For each capability somebody must write the software and somebody must keep it running.<br><br>"Build vs buy" is the decision about <b>who does that</b>. There are four options:<br>• <b>Build</b>: your own engineers write it and run it.<br>• <b>Buy</b>: you pay a licence for a finished product and run it on your own machines.<br>• <b>Rent</b>: you pay a subscription and the supplier runs it for you. This is <b>software as a service (SaaS)</b>, or a managed cloud service.<br>• <b>Adopt open source</b>: you take free open-source software (OSS) and run it yourself, or pay someone to support it.<br><br>Two ideas help you choose. The first is <b>core vs context</b>. A capability is <b>core</b> if doing it better makes customers choose you. Everything else is <b>context</b>: you must do it well, but nobody picks you for it. A marketplace wins customers with better prices, not with a better login page.<br><br>The second idea is the <b>Wardley map</b>, named after Simon Wardley. It places each capability by how mature that kind of technology is, in four stages: <b>genesis</b> (brand new, nobody sells it), <b>custom-built</b> (a few companies make their own), <b>product</b> (several suppliers sell it) and <b>commodity</b> (a standard utility, like electricity). New things must be built, because there is nothing to buy. Utilities should be rented, because a supplier does them better and cheaper.<br><br>The main idea: <b>spend your own engineers only on what is core and new, and buy, rent or adopt the rest.</b> Check the choice with a <b>total cost of ownership (TCO)</b>: every cost over about five years, including the people who run it and the cost of leaving. And decide <b>per capability</b>, not once for the whole company.<br><br>Why it matters: engineers are the scarcest thing a company has. Every month spent building and running a login system is a month not spent on the product. A wrong choice is also slow to undo, so you plan the way out (the <b>exit plan</b>) on the day you choose.',
       analogy: {
         icon: '🍽️',
         title: 'A restaurant decides what to cook from scratch',
         text: 'A good restaurant makes its <b>signature dishes</b> in-house, because that is why people come. It buys bread from a bakery, rents the dishwasher on a service contract, and uses the city\'s water supply. Nobody chooses a restaurant because it generates its own electricity. The analogy breaks in one place: switching bakeries is easy, while switching software suppliers can take months.'
       },
-      problem: 'A team of eight spends a year building its own feature-flag service, login system and job scheduler. Each works, but each needs upgrades, security patches and an on-call rota. The product roadmap slips because half the team now <b>runs utilities</b>. The question this page answers is <b>"which capabilities deserve our scarce engineers, and what does each option really cost over five years?"</b>',
+      problem: 'A team of eight spends a year building its own feature-flag service, login system and job scheduler. Each one works. But each one now needs upgrades, security patches and somebody on call at night. The product plan slips, because half the team now <b>runs utilities</b>.<br><br>Follow the money for one of the three. Building it takes 4 engineers for 6 months. An engineer costs the company $180,000 a year, so the build costs <b>$360,000</b>. That is the number everyone saw. After launch it needs 1.5 people to run it, which is <b>$270,000 every year</b>. Over five years, for 1,000 users, the total is about <b>$1.6 million</b>, and roughly $1.2 million of that is the run team, not the build.<br><br>Renting the same thing at $10 per user per month, for 1,000 users with no growth, costs about <b>$0.9 million</b> over the same five years: about half. (The <b>Model it</b> section uses these exact numbers. It also shows the opposite case: with many users, the rented service becomes the expensive one.)<br><br>So "it is just a few weeks of work" looked at the smallest part of the cost. The question this page answers is: <b>which capabilities deserve our scarce engineers, and what does each option really cost over five years?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Build everything ourselves',
-          text: 'Engineers can build anything, and building feels cheaper than a subscription: <b>"it\'s just a few weeks of work"</b>. So the team builds flags, login and billing in-house, alongside the product.',
+          text: 'Engineers can build anything, and building feels cheaper than a subscription: <b>"it\'s just a few weeks of work"</b>. So the team builds feature flags, login and billing in-house, next to the product. <b>This works until the first version is finished</b>, because then each of those systems has to be kept running for as long as the company uses it.',
           scene: {
             nodes: [
               { id: 'need', label: 'New needs', sub: 'flags, login, bill', kind: 'client', at: [210, 0] },
@@ -64,7 +64,7 @@
         {
           stage: 'breaks',
           title: 'The build was the cheap part',
-          text: 'A year later each system needs upgrades, CVE patches and someone on call. The engineers who wrote them are the only ones who understand them. The <b>product</b>, the thing customers pay for, gets the time that is left over.',
+          text: 'A year later each system needs upgrades, security patches and someone on call. One has a publicly listed security flaw to fix, known as a CVE (Common Vulnerabilities and Exposures) entry. The engineers who wrote these systems are the only ones who understand them. The <b>product</b>, the thing customers pay for, gets whatever time is left over. <b>This is the problem: building was the cheap part. Running it never ends, and it uses up the engineers the product needs.</b>',
           scene: {
             nodes: [
               { id: 'need', label: 'Product work', sub: 'roadmap slips', kind: 'client', at: [210, 0] },
@@ -82,15 +82,15 @@
         {
           stage: 'fix',
           title: 'Build the core, rent the context',
-          text: 'Ask one question per capability: <b>"does this make customers choose us?"</b> Only the pricing engine passes, so the team builds it. Login is rented as a service, flags come from SaaS behind a small interface, and billing uses a product. Each choice has an <b>exit plan</b>.',
+          text: 'Ask one question per capability: <b>"does this make customers choose us?"</b> Only the pricing engine passes, so the team builds it. Login is rented as a service, feature flags come from a SaaS supplier behind a small interface of our own, and billing uses a bought product. Each choice has an <b>exit plan</b>. <b>This is the fix because the team\'s own hours now go to the one thing competitors cannot rent.</b> Choose to build something generic only when nothing suitable exists yet, or when your scale makes renting far more expensive than a run team.',
           scene: {
             nodes: [
               { id: 'need', label: 'Capability', sub: 'differentiates?', kind: 'policy', at: [210, 0] },
               { id: 'team', label: 'Our engineers', sub: 'core only', kind: 'team', at: [70, 110] },
-              { id: 'p', label: 'Pricing engine', sub: 'BUILD · core', kind: 'service', at: [70, 220] },
-              { id: 'a', label: 'Flags', sub: 'RENT · SaaS', kind: 'external', at: [210, 220] },
-              { id: 'b', label: 'Login', sub: 'RENT · managed', kind: 'external', at: [350, 220] },
-              { id: 'c', label: 'Billing', sub: 'BUY · product', kind: 'external', at: [350, 110] }
+              { id: 'p', label: 'Pricing engine', sub: 'build · core', kind: 'service', at: [70, 220] },
+              { id: 'a', label: 'Flags', sub: 'rent · SaaS', kind: 'external', at: [210, 220] },
+              { id: 'b', label: 'Login', sub: 'rent · managed', kind: 'external', at: [350, 220] },
+              { id: 'c', label: 'Billing', sub: 'buy · product', kind: 'external', at: [350, 110] }
             ],
             edges: [{ from: 'need', to: 'team' }, { from: 'team', to: 'p' }, { from: 'need', to: 'a' }, { from: 'need', to: 'b' }, { from: 'need', to: 'c' }],
             flow: ['need>team', 'team>p', ['need>a', 'need>b', 'need>c']],
@@ -99,7 +99,7 @@
           }
         }
       ],
-      usedBy: ['Netflix (runs on AWS, builds its own streaming and recommendation stack)', 'Airbnb (moved observability from a vendor to in-house)', '37signals (left the public cloud for owned hardware)', 'Thoughtworks clients (bounded-buy vendor selection)', 'Every startup choosing Stripe, Auth0 or Okta over building'],
+      usedBy: ['Netflix (runs on Amazon Web Services (AWS), builds its own streaming and recommendation stack)', 'Airbnb (moved observability from a vendor to in-house)', '37signals (left the public cloud for owned hardware)', 'Thoughtworks clients (bounded-buy vendor selection)', 'Every startup choosing Stripe, Auth0 or Okta over building'],
       whenToUse: [
         'A new capability is needed and there is a credible product, service or open-source project for it',
         'An existing in-house system costs more to run than it is worth (or a vendor bill is growing faster than revenue)',
@@ -111,13 +111,25 @@
         'The real question is cloud cost or vendor risk alone: see <a href="finops.html">FinOps</a> and <a href="risk-management.html">Risk Management</a>'
       ],
       glossary: [
+        { term: 'Capability', def: 'One thing the system must be able to do, such as login, search, billing or feature flags.' },
+        { term: 'Build / buy / rent / adopt', def: 'The four options. Build: write and run it yourself. Buy: license a product and run it yourself. Rent: pay a supplier to run it for you. Adopt: use open-source software and run it yourself.' },
+        { term: 'SaaS', def: 'Software as a service: software the supplier runs for you, paid by subscription, usually per user or per unit of use.' },
+        { term: 'OSS', def: 'Open-source software: software whose source code is published under a licence that lets anyone use, change and share it.' },
         { term: 'Core vs context', def: 'Geoffrey Moore\'s split: core is what differentiates you to customers; context is everything else you must still do well.' },
-        { term: 'Wardley map', def: 'A map of the components behind a user need, placed by visibility (y) and evolution (x: genesis, custom, product, commodity).' },
-        { term: 'TCO', def: 'Total cost of ownership: every cost over a fixed horizon, including people, run, integration and exit, not just the price.' },
+        { term: 'Wardley map', def: 'A map of the components behind a user need, placed by visibility to the user (up and down) and by maturity (left to right: genesis, custom-built, product, commodity).' },
+        { term: 'Commodity', def: 'A capability so standard that suppliers sell it as a utility, like electricity: email delivery, file storage, domain name lookup.' },
+        { term: 'TCO', def: 'Total cost of ownership: every cost over a fixed period, including people, running it, integration and exit, not just the price.' },
+        { term: 'Run cost', def: 'What it costs to keep a system working after it is built: being on call, upgrades, security patches and hosting.' },
+        { term: 'FTE', def: 'Full-time equivalent: one person working full time. "1.5 FTE" means the work of one and a half people.' },
         { term: 'Opportunity cost', def: 'The value of the work your engineers could have done instead of building and running this.' },
+        { term: 'Weighted decision matrix', def: 'A table that scores each option against a list of criteria. Each criterion has a weight that says how much it matters, and the weighted scores are added up.' },
+        { term: 'ADR', def: 'Architecture decision record: a short note of one decision, the options considered, and what follows from it.' },
         { term: 'Vendor lock-in', def: 'When leaving a supplier is so costly (data, APIs, skills, contracts) that you effectively cannot.' },
-        { term: 'Exit cost', def: 'What it would cost to migrate away: data export, re-integration, retraining and running two systems in parallel.' },
-        { term: 'Source-available licence', def: 'A licence (BSL, SSPL, RSAL) that publishes the code but restricts some uses, so it is not open source by the OSI definition.' },
+        { term: 'Exit cost / exit plan', def: 'The cost of moving away: data export, re-integration, retraining and running two systems in parallel. The exit plan is the written description of how you would do it.' },
+        { term: 'Port and adapter', def: 'Your own small interface (the port) that the rest of your code calls, with one piece of code behind it (the adapter) that talks to the supplier. Changing supplier means writing a new adapter, not rewriting your product.' },
+        { term: 'SDK', def: 'Software development kit: the code library a supplier gives you to call its service.' },
+        { term: 'Source-available licence', def: 'A licence that publishes the code but restricts some uses, so it is not open source by the definition of the Open Source Initiative (OSI). Examples: the Business Source License (BSL), the Server Side Public License (SSPL) and the Redis Source Available License (RSAL).' },
+        { term: 'CVE', def: 'Common Vulnerabilities and Exposures: the public list of known security flaws. "A CVE" means one listed flaw that you must patch.' },
         { term: 'Bus factor', def: 'How many key people could leave before a project (yours or an open-source one) stalls.' }
       ]
     },
@@ -126,18 +138,18 @@
       functional: [
         '<b>Build what differentiates</b>: only capabilities that make customers choose you get custom engineering',
         '<b>Decide per capability</b>, not per company or per platform',
-        '<b>Match the option to evolution</b>: genesis → build, custom → build or partner, product → buy/OSS, commodity → rent',
-        '<b>Compare full TCO</b> over the same horizon, including run, integration, opportunity and exit costs',
-        '<b>Isolate every supplier</b> behind your own interface (port + adapter, bounded buy)',
+        '<b>Match the option to maturity</b> (the Wardley stage): genesis → build, custom-built → build or partner, product → buy or adopt open source, commodity → rent',
+        '<b>Compare the full total cost of ownership (TCO)</b> over the same number of years, including run, integration, opportunity and exit costs',
+        '<b>Isolate every supplier</b> behind your own interface (a port and adapter), and let each bought product do one job only (a bounded buy)',
         '<b>Write it down</b>: an ADR with the matrix, assumptions, an exit plan and a review date'
       ],
       nonFunctional: [
         'Time to first value ≤ 1 quarter for context capabilities',
         '≥ 70% of engineering hours on core capabilities (team target, not a law)',
         'Exit plan tested: data export runs at least once a year',
-        'No single supplier sits inside more than one bounded context',
-        'Renewal price caps in contract (e.g. ≤ CPI + a few % per year)',
-        'Every OSS dependency has licence, CVE and maintainer health tracked'
+        'No single supplier sits inside more than one bounded context (one clearly separated area of the business, such as billing or identity)',
+        'Renewal price caps in the contract, for example no more than inflation, measured by the consumer price index (CPI), plus a few % per year',
+        'Every open-source dependency has its licence, its known security flaws (CVEs) and the health of its maintainers tracked'
       ],
       outOfScope: [
         '<b>Not-invented-here</b>: building a commodity because "ours will be better"',
@@ -149,20 +161,21 @@
     },
 
     calculator: {
+      intro: 'This adds up what one capability costs over <b>five years</b> in three ways: <b>build</b> it in-house, <b>rent</b> it as software as a service (SaaS), or run <b>open-source software</b> yourself. You enter two kinds of cost. People costs: how many engineers build it, for how long, and how many people keep it running afterwards. Usage costs: the SaaS price per user and how many users you have. Look at which option is cheapest, and at the point where building becomes cheaper than renting. One thing to try: set <b>User growth per year</b> to 0% and renting wins easily. Then raise <b>Users today</b> to 10,000 and renting becomes by far the most expensive. Rent grows with users. A build grows with people.',
       inputs: [
-        { id: 'team', label: 'Engineers to build it', min: 1, max: 20, value: 4 },
-        { id: 'cost', label: 'Loaded cost per engineer ($K / year)', min: 60, max: 400, step: 10, value: 180, unit: 'K' },
-        { id: 'months', label: 'Months to build v1', min: 1, max: 24, value: 6, unit: 'mo' },
-        { id: 'runFte', label: 'People to run & maintain it after launch', min: 0.25, max: 5, step: 0.25, value: 1.5, unit: 'FTE' },
-        { id: 'price', label: 'SaaS price per user per month ($)', min: 1, max: 100, value: 10, unit: '$' },
-        { id: 'users', label: 'Users today', min: 100, max: 200000, value: 1000, log: true },
-        { id: 'growth', label: 'User growth per year', min: 0, max: 150, step: 5, value: 40, unit: '%' }
+        { id: 'team', label: 'Engineers needed to build it', help: 'How many of your engineers work on the first version. More engineers means a higher build cost.', min: 1, max: 20, value: 4 },
+        { id: 'cost', label: 'Full yearly cost of one engineer ($ thousands)', help: 'Salary plus everything on top: taxes, benefits, equipment, office. This "loaded" cost is usually well above the salary.', min: 60, max: 400, step: 10, value: 180, unit: 'K' },
+        { id: 'months', label: 'Months to build the first version', help: 'Time until the in-house version can be used. During these months you pay the build team and get nothing yet.', min: 1, max: 24, value: 6, unit: 'mo' },
+        { id: 'runFte', label: 'People needed to run and maintain it after launch', help: 'People who stay on it for upgrades, security patches and on-call. 1.5 means one and a half full-time people (FTE means full-time equivalent). This cost never stops.', min: 0.25, max: 5, step: 0.25, value: 1.5, unit: 'FTE' },
+        { id: 'price', label: 'SaaS price per user per month ($)', help: 'What the supplier charges for each of your users, each month. The bill grows as your users grow.', min: 1, max: 100, value: 10, unit: '$' },
+        { id: 'users', label: 'Users today', help: 'How many users you have now. This sets the size of the SaaS bill and of your own hosting bill.', min: 100, max: 200000, value: 1000, log: true },
+        { id: 'growth', label: 'User growth per year', help: 'How fast the number of users grows. Fast growth makes renting more expensive every year.', min: 0, max: 150, step: 5, value: 40, unit: '%' }
       ],
       outputs: [
-        { label: '5-year TCO: build in-house', f: (v) => $(tco(v).build[59]) },
-        { label: '5-year TCO: rent (SaaS)', f: (v) => $(tco(v).saas[59]) },
-        { label: '5-year TCO: open source, self-hosted', f: (v) => $(tco(v).oss[59]) },
-        { label: 'Build becomes cheaper than SaaS', f: (v) => {
+        { label: '5-year total cost: build in-house', help: 'Build team, then the run team and hosting, added up over 60 months. Lower is better.', f: (v) => $(tco(v).build[59]) },
+        { label: '5-year total cost: rent (SaaS)', help: 'Subscription for every user, plus a one-time integration and a little admin time, over 60 months. Lower is better.', f: (v) => $(tco(v).saas[59]) },
+        { label: '5-year total cost: open source, run by you', help: 'No licence fee, but a setup project, a run team and hosting, over 60 months. Lower is better.', f: (v) => $(tco(v).oss[59]) },
+        { label: 'When building becomes cheaper than renting', help: 'The moment the total spent on the build drops below the total spent on SaaS and stays below. Earlier favours building; "not within 5 years" favours renting.', f: (v) => {
           const t = tco(v);
           if (t.build[59] > t.saas[59]) return 'not within 5 years';
           let last = -1;
@@ -170,25 +183,25 @@
           if (last < 0) return 'from day one';
           return 'year ' + (Math.floor((last + 1) / 12) + 1) + ' (month ' + (last + 2) + ')';
         } },
-        { label: 'Year-5 cost per user / month (build · SaaS · OSS)', f: (v) => {
+        { label: 'Cost per user per month in year 5 (build · SaaS · open source)', help: 'The fifth year\'s cost divided by that year\'s users. It shows what each option costs once the build is long finished. Lower is better.', f: (v) => {
           const t = tco(v), u = t.users.slice(48).reduce((a, b) => a + b, 0);
           return ['build', 'saas', 'oss'].map((k) => '$' + (yearCost(t[k], 5) / u).toFixed(2)).join(' · ');
         } },
-        { label: 'Cheapest over 5 years', f: (v) => {
+        { label: 'Cheapest over 5 years', help: 'The option with the lowest 5-year total, and how much it saves against the next cheapest. Cheapest is not the same as best: cost is only one line in the decision.', f: (v) => {
           const t = tco(v), r = [['Build', t.build[59]], ['SaaS', t.saas[59]], ['OSS', t.oss[59]]].sort((a, b) => a[1] - b[1]);
           return r[0][0] + ' by ' + $(r[1][1] - r[0][1]);
         } }
       ],
-      note: 'Cash only, no discounting (see the Python NPV snippet below). <em>Estimates</em> built into the model: self-run infrastructure ≈ $1 per user per month, SaaS integration ≈ 4 engineer-months plus 0.25 FTE of admin, OSS setup ≈ 30% of the custom build, OSS run team ≈ 80% of the custom run team. SaaS cost grows <b>with users</b>; build cost grows <b>with people</b>. That is why growth flips the answer. What this ignores is the <b>opportunity cost</b>: those build months were not spent on your product.'
+      note: '<b>How the numbers are worked out.</b> The model adds up cash month by month for 60 months. <b>Build</b>: the build team is paid until the first version is ready, and after that you pay the run team plus hosting. <b>Rent</b>: you pay the price per user every month, plus a one-time integration and a little admin time. <b>Open source</b>: a shorter setup project, then a run team plus hosting. Money in later years is counted at full value, with no discounting (the Python snippet below shows net present value (NPV), which counts future money as worth less). <em>Estimates</em> built into the model: hosting it yourself ≈ $1 per user per month, SaaS integration ≈ 4 engineer-months plus a quarter of one person for admin, open-source setup ≈ 30% of the custom build, open-source run team ≈ 80% of the custom run team. <b>What to notice:</b> the SaaS cost grows <b>with users</b>, and the build cost grows <b>with people</b>. That is why growth flips the answer. The model leaves out the <b>opportunity cost</b>: the build months were not spent on your product.'
     },
 
     api: [
-      { m: 'DOC', p: 'Weighted decision matrix', d: 'Criteria (time to value, 5-yr TCO, control, lock-in, ops burden, strategic fit, compliance) with <b>weights agreed before scoring</b>, a 1–5 score per option with evidence, and the weighted total. Include a sensitivity check: which weight change flips the winner?' },
-      { m: 'DOC', p: 'TCO / NPV model', d: '3–5 year cash flows per option: build, run (infra, on-call, upgrades, patching), licence or subscription, integration, customisation, training, exit. State the discount rate and growth assumptions. Mark hidden costs explicitly.' },
-      { m: 'ADR', p: 'ADR-0042: Feature flags: rent', d: 'Context, options considered, decision, consequences, <b>exit plan</b>, review trigger (e.g. "revisit at 50K MAU or a renewal +20%"). Status: proposed → accepted → superseded.' },
-      { m: 'DOC', p: 'Vendor evaluation scorecard', d: 'Security (SOC 2, ISO 27001, pen tests), data residency, SLA and credits, API completeness, export formats, roadmap, financial health, references, and for OSS: licence, governance, maintainers, CVE response time.' },
-      { m: 'POLICY', p: 'Exit plan', d: 'How data gets out (format, volume, time), which adapter replaces the supplier, parallel-run period, cost estimate, owner, and the <b>tested</b> date of the last export drill.' },
-      { m: 'POLICY', p: 'Contract terms checklist', d: 'SLA with real credits, price escalation cap, termination assistance, data-return clause, notice period, source escrow for critical on-prem products, no auto-renewal surprises.' }
+      { m: 'DOC', p: 'Weighted decision matrix', d: 'Criteria (time to value, 5-year TCO, control, lock-in, the burden of running it, strategic fit, compliance) with <b>weights agreed before scoring</b>, a 1–5 score per option with evidence, and the weighted total. Include a sensitivity check: which change of weight makes a different option win?' },
+      { m: 'DOC', p: 'TCO / NPV model', d: 'Cash flows for 3–5 years per option: build, run (infrastructure, on-call, upgrades, patching), licence or subscription, integration, customisation, training, exit. NPV means net present value: future money is counted as worth less than money today, by a stated discount rate. State that rate and the growth assumptions. Mark hidden costs explicitly.' },
+      { m: 'ADR', p: 'ADR-0042: Feature flags: rent', d: 'Context, options considered, decision, consequences, <b>exit plan</b>, review trigger (e.g. "revisit at 50,000 monthly active users (MAU) or a renewal price rise of 20%"). Status: proposed → accepted → superseded.' },
+      { m: 'DOC', p: 'Vendor evaluation scorecard', d: 'Security (audit reports such as System and Organization Controls (SOC) 2 and the ISO 27001 security standard from the International Organization for Standardization (ISO), penetration tests), where data is stored, the service level agreement (SLA) and its credits, API completeness, export formats, roadmap, financial health, references, and for open source: licence, governance, maintainers, time to fix a CVE.' },
+      { m: 'POLICY', p: 'Exit plan', d: 'How data gets out (format, volume, time), which adapter replaces the supplier, how long both systems run in parallel, cost estimate, owner, and the <b>tested</b> date of the last export drill.' },
+      { m: 'POLICY', p: 'Contract terms checklist', d: 'An SLA that pays real credits when the service is down, a cap on price rises, help with leaving (termination assistance), a clause that returns your data, notice period, source escrow (a copy of the source code held by a third party) for critical products you run yourself, no automatic renewal surprises.' }
     ],
 
     dataModel: [
@@ -206,13 +219,13 @@
         { id: 'map', label: 'Wardley map', sub: 'genesis → commodity', kind: 'policy', wide: [280, 165], tall: [210, 105], tip: 'Place the component by evolution. Novel things must be built; products and commodities should be bought or rented.' },
         { id: 'tco', label: 'TCO model', sub: '5 yr · run · exit', kind: 'compute', wide: [280, 275], tall: [350, 105], tip: 'Build + run + opportunity cost vs licence or subscription + integration + customisation + exit cost.' },
         { id: 'matrix', label: 'Decision matrix', sub: 'weighted criteria', kind: 'policy', wide: [470, 165], tall: [210, 215], tip: 'Weights agreed before scores. Run a sensitivity check: what would have to change for another option to win?' },
-        { id: 'exec', label: 'Exec sponsor', sub: 'CTO / CFO sign-off', kind: 'person', wide: [470, 0], tall: [70, 215], tip: 'Present one recommendation, the cost, the risk and the reversal plan. Not the whole spreadsheet.' },
+        { id: 'exec', label: 'Exec sponsor', sub: 'CTO / CFO sign-off', kind: 'person', wide: [470, 0], tall: [70, 215], tip: 'The chief technology officer (CTO) or chief financial officer (CFO) who approves the spend. Present one recommendation, the cost, the risk and the reversal plan. Not the whole spreadsheet.' },
         { id: 'adr', label: 'ADR + exit plan', sub: 'review trigger', kind: 'store', wide: [470, 330], tall: [350, 215], tip: 'The record future engineers will read: why this option, what we gave up, and how we would leave.' },
         { id: 'build', label: 'Build', sub: 'in-house team', kind: 'team', wide: [680, 0], tall: [70, 325], tip: 'Full control and fit. You pay for every hour of design, build, on-call, upgrades and patching, forever.' },
         { id: 'buy', label: 'Buy', sub: 'licensed / on-prem', kind: 'external', wide: [680, 110], tall: [350, 325], tip: 'A commercial product you run yourself. Licence plus support fees; you still own hosting and upgrades.' },
         { id: 'rent', label: 'Rent', sub: 'SaaS / managed', kind: 'external', wide: [680, 220], tall: [70, 435], tip: 'Someone else builds and runs it. Fastest to value; cost scales with usage; your data lives with them.' },
         { id: 'oss', label: 'Adopt OSS', sub: 'self-host or supported', kind: 'service', wide: [680, 330], tall: [350, 435], tip: 'No licence fee, but you run, patch and upgrade it, and the licence can change on future versions.' },
-        { id: 'port', label: 'Port + adapter', sub: 'our interface', kind: 'service', wide: [890, 165], tall: [210, 435], tip: 'Your own interface in front of the supplier SDK. Swapping suppliers becomes a new adapter, not a rewrite.' }
+        { id: 'port', label: 'Port + adapter', sub: 'our interface', kind: 'service', wide: [890, 165], tall: [210, 435], tip: 'Your own interface in front of the supplier\'s code library, its software development kit (SDK). Swapping suppliers becomes a new adapter, not a rewrite.' }
       ],
       edges: [
         { from: 'need', to: 'diff' },
@@ -233,67 +246,90 @@
 
     scenarios: [
       {
-        id: 'flags', title: 'CTO wants in-house feature flags', tone: 'ok',
+        id: 'flags', title: 'The boss wants to build feature flags in-house', tone: 'ok',
         steps: [
-          { text: 'The CTO proposes building an in-house <b>feature-flag service</b>: "it\'s a key-value lookup, two engineers, six weeks".', flow: ['need>diff'], badges: { need: 'flags' } },
-          { text: '<b>Differentiation test:</b> would a customer ever choose us because our flag system is better? No. It is <b>context</b>: necessary, not differentiating.', nodes: ['diff'], warn: ['diff'], badges: { diff: ['context', 'warn'] } },
-          { text: 'On the Wardley map, feature flagging sits at <b>product → commodity</b>: several SaaS products and open-source projects exist, plus the OpenFeature standard API.', flow: ['diff>map'], badges: { map: 'product' } },
-          { text: 'The TCO shows the hidden part: targeting rules, audit log, SDKs for every language, a UI, and <b>99.99% availability</b> because every request reads flags. That is a run team, not six weeks.', flow: ['map>tco', 'tco>matrix'], badges: { tco: 'run cost ≫ build' } },
-          { text: 'The matrix picks <b>rent</b>, isolated behind our own <code>FeatureFlags</code> interface so we can move to self-hosted OSS later.', flow: ['matrix>rent', 'rent>port'], ok: ['rent', 'port'], badges: { rent: ['winner', 'ok'] } },
-          { text: 'The ADR records the decision, the exit plan and a review trigger. The CTO gets a one-page summary: cost, time saved, risk, and how we would reverse it.', flow: ['matrix>adr', 'matrix>exec'], ok: ['adr'], tone: 'ok' }
+          { text: 'The chief technology officer (CTO) proposes building an in-house <b>feature-flag service</b>, a tool that switches features on or off for chosen users: "it\'s a key-value lookup, two engineers, six weeks".', flow: ['need>diff'], badges: { need: 'flags' } },
+          { text: '<b>First test, differentiation:</b> would a customer ever choose us because our flag system is better? No. So it is <b>context</b>: necessary, but not a reason to buy from us.', status: 'correct', nodes: ['diff'], warn: ['diff'], badges: { diff: ['context', 'warn'] } },
+          { text: '<b>Second test, maturity:</b> on the Wardley map, feature flagging sits between <b>product and commodity</b>. Several SaaS products and open-source projects exist, plus OpenFeature, a standard interface they share. There is plenty to buy.', status: 'correct', flow: ['diff>map'], badges: { map: 'product' } },
+          { text: 'The total cost of ownership (TCO) shows the hidden part. A real flag service needs targeting rules, an audit log, a code library for every programming language, a screen to manage it, and <b>99.99% availability</b>, because every request reads flags. That is a permanent run team, not six weeks. <b>The "six weeks" estimate is the problem</b>: it counts the build and leaves out the running.', status: 'problem', flow: ['map>tco', 'tco>matrix'], badges: { tco: 'run cost ≫ build' } },
+          { text: 'The decision matrix picks <b>rent</b>. The service sits behind our own <code>FeatureFlags</code> interface, so we can move to self-hosted open source later without touching the rest of the code.', status: 'fix', flow: ['matrix>rent', 'rent>port'], ok: ['rent', 'port'], badges: { rent: ['winner', 'ok'] } },
+          { text: 'The decision record (ADR) holds the decision, the exit plan and a review trigger. The CTO gets a one-page summary: cost, time saved, risk, and how we would reverse it.', status: 'correct', flow: ['matrix>adr', 'matrix>exec'], ok: ['adr'], tone: 'ok' },
+          { text: '<b>Renting is the right choice here</b>: the capability is context, the market is mature, and the run cost is far larger than the build. <b>Choose to build a tool like this only</b> if you have a need that no product covers, and then build only that part.', status: 'choose', nodes: ['rent', 'build'], ok: ['rent'], badges: { rent: ['rent context', 'ok'] } }
         ]
       },
       {
-        id: 'core', title: 'Core capability: build it', tone: 'info',
+        id: 'core', title: 'The thing customers choose you for: build it', tone: 'info',
         steps: [
-          { text: 'A marketplace needs a <b>dynamic pricing engine</b>. Better prices win more bookings, so this is directly why customers choose us.', flow: ['need>diff'], badges: { diff: ['core', 'ok'] }, ok: ['diff'] },
-          { text: 'The Wardley map puts it at <b>custom-built</b>: the algorithms are ours, and generic products only cover the basics.', flow: ['diff>map'], badges: { map: 'custom' } },
-          { text: 'TCO says building costs more than a product licence. The matrix still picks <b>build</b>, because <b>strategic fit</b> and control carry the most weight for a core capability.', flow: ['map>tco', 'tco>matrix', 'matrix>build'], ok: ['build'], badges: { build: ['winner', 'ok'] } },
-          { text: 'Build does not mean build <i>everything</i>: the engine still rents its database, queue and compute. Only the differentiating logic is custom.', nodes: ['build', 'rent'], badges: { rent: 'infra' }, tone: 'ok' }
+          { text: 'A marketplace needs a <b>dynamic pricing engine</b>: software that sets prices from demand. Better prices win more bookings, so this is directly why customers choose us. It is <b>core</b>.', status: 'correct', flow: ['need>diff'], badges: { diff: ['core', 'ok'] }, ok: ['diff'] },
+          { text: 'The Wardley map puts it at <b>custom-built</b>: the pricing methods are our own, and the products on sale cover only the basics.', flow: ['diff>map'], badges: { map: 'custom' } },
+          { text: 'The cost model says building costs more than a product licence. The matrix still picks <b>build</b>, because for a core capability <b>strategic fit</b> and control carry the most weight. Paying more is the price of owning the thing that wins customers.', status: 'tradeoff', flow: ['map>tco', 'tco>matrix', 'matrix>build'], ok: ['build'], badges: { build: ['winner', 'ok'] } },
+          { text: 'Build does not mean build <i>everything</i>. The engine still rents its database, its queue and its servers. Only the logic that makes us different is custom.', status: 'correct', nodes: ['build', 'rent'], badges: { rent: 'infra' }, tone: 'ok' },
+          { text: '<b>Building is the right choice</b> when the capability is core and no product does what you need. <b>Renting your core is the wrong choice</b>: your competitors can rent the same thing, and the supplier decides what it can do next.', status: 'choose', nodes: ['build', 'diff'], ok: ['build'], badges: { build: ['build the core', 'ok'] } }
         ]
       },
       {
-        id: 'licence', title: 'OSS licence change (Terraform 2023)', tone: 'err',
+        id: 'licence', title: 'An open-source licence changes (Terraform, 2023)', tone: 'err',
         steps: [
-          { text: 'You self-host an open-source tool. In August 2023 <b>HashiCorp moves Terraform from MPL 2.0 to the Business Source License</b> for future releases.', nodes: ['oss'], err: ['oss'], badges: { oss: ['licence changed', 'err'] }, tone: 'err' },
-          { text: 'Legal asks: does the new licence restrict <i>our</i> use? For most end users it does not, but if you offer a competing hosted product it might. Upgrades now carry legal review.', nodes: ['oss', 'adr'], warn: ['adr'], badges: { adr: ['re-review', 'warn'] } },
-          { text: 'Options: stay on the last MPL version (no new fixes), buy the commercial product, or move to the <b>OpenTofu</b> fork the Linux Foundation announced in September 2023.', flow: ['oss>port'], nodes: ['buy', 'oss'], badges: { buy: 'commercial', oss: 'fork?' } },
-          { text: 'Because the team kept a thin interface and its state in a portable format, the switch is a <b>planned migration</b>, not an emergency. The ADR is superseded by a new one.', flow: ['port>oss'], ok: ['port', 'oss'], tone: 'ok', badges: { port: ['adapter swap', 'ok'] } }
+          { text: 'You run an open-source tool yourself. In August 2023 <b>HashiCorp moves Terraform from the Mozilla Public License (MPL) 2.0 to the Business Source License</b> for future releases. The new licence is "source-available": you can read the code, but some uses are restricted.', status: 'problem', nodes: ['oss'], err: ['oss'], badges: { oss: ['licence changed', 'err'] }, tone: 'err' },
+          { text: 'The lawyers ask: does the new licence restrict <i>our</i> use? For most ordinary users it does not. If you sell a hosted product that competes with the owner, it might. Every upgrade now needs a legal check.', status: 'problem', nodes: ['oss', 'adr'], warn: ['adr'], badges: { adr: ['re-review', 'warn'] } },
+          { text: 'There are three options. Stay on the last version under the old licence, and get no new fixes. Buy the commercial product. Or move to <b>OpenTofu</b>, a copy of the code continued by others (a <b>fork</b>) that the Linux Foundation announced in September 2023.', status: 'tradeoff', flow: ['oss>port'], nodes: ['buy', 'oss'], badges: { buy: 'commercial', oss: 'fork?' } },
+          { text: 'The team had kept a thin interface of its own and stored its data in a format that other tools can read. So the switch is a <b>planned migration</b>, not an emergency. A new ADR replaces the old one.', status: 'fix', flow: ['port>oss'], ok: ['port', 'oss'], tone: 'ok', badges: { port: ['adapter swap', 'ok'] } },
+          { text: '<b>Adopting open source is a good choice</b> when you have people to run it and the project is healthy, ideally owned by a foundation and not by one company. <b>It is not free and not permanent</b>: you pay to run it, and the licence of future versions can change. Keep your own interface in front of it so that a change is a migration and not a crisis.', status: 'choose', nodes: ['oss', 'port'], ok: ['port'], badges: { port: ['keep the interface', 'ok'] } }
         ]
       },
       {
-        id: 'renewal', title: 'Scale: SaaS bill outgrows the business', tone: 'warn',
+        id: 'renewal', title: 'Growth: the rented service becomes too expensive', tone: 'warn',
         steps: [
-          { text: 'Users grew 10× in three years. The SaaS bill is <b>per user</b>, so it grew 10× too, and the renewal quote adds a price increase on top.', nodes: ['rent'], warn: ['rent'], badges: { rent: ['bill ×10', 'warn'] }, tone: 'warn' },
-          { text: 'Re-run the TCO with today\'s numbers. A <b>run team of two</b> now costs less than the subscription: the curves have crossed.', flow: ['rent>port', 'need>diff', 'diff>map', 'map>tco'], badges: { tco: 'crossed ✕' } },
-          { text: 'Before moving: negotiate. A credible <b>exit plan</b> (tested export, adapter ready) is your strongest lever for a volume discount or price cap.', flow: ['tco>matrix', 'matrix>exec'], badges: { exec: 'negotiate' } },
-          { text: 'If the vendor will not move, migrate to self-hosted OSS behind the same port, with a parallel run. Write a new ADR and set the next review trigger.', flow: ['matrix>oss', 'oss>port', 'matrix>adr'], ok: ['oss', 'adr'], tone: 'ok' }
+          { text: 'The number of users grew 10 times in three years. The SaaS bill is <b>per user</b>, so it grew 10 times too. The quote for the next contract adds a price increase on top.', status: 'problem', nodes: ['rent'], warn: ['rent'], badges: { rent: ['bill ×10', 'warn'] }, tone: 'warn' },
+          { text: 'Work out the total cost of ownership again with today\'s numbers. A <b>run team of two</b> now costs less than the subscription. The two cost lines have crossed. Renting was right three years ago and is no longer the cheapest option.', status: 'tradeoff', flow: ['rent>port', 'need>diff', 'diff>map', 'map>tco'], badges: { tco: 'crossed ✕' } },
+          { text: 'Before moving, negotiate. A believable <b>exit plan</b> (a tested data export and a replacement adapter ready to go) is your strongest argument for a volume discount or a cap on price rises.', status: 'fix', flow: ['tco>matrix', 'matrix>exec'], badges: { exec: 'negotiate' } },
+          { text: 'If the supplier will not move, migrate to self-hosted open source behind the same interface, and run both side by side for a while. Write a new ADR and set the next review trigger.', status: 'fix', flow: ['matrix>oss', 'oss>port', 'matrix>adr'], ok: ['oss', 'adr'], tone: 'ok' },
+          { text: '<b>No choice is right for ever.</b> Rent while you are small, because a subscription costs less than a run team. <b>Look again</b> when the bill grows faster than your income, or when the subscription costs more than the people who could run it. The review trigger in the ADR is what makes you look.', status: 'choose', nodes: ['tco', 'adr'], badges: { adr: ['review trigger', 'info'] } }
         ]
       },
       {
-        id: 'deadline', title: 'Pressure: launch in 8 weeks', tone: 'warn',
+        id: 'deadline', title: 'Deadline: it must be live in 8 weeks', tone: 'warn',
         steps: [
-          { text: 'Sales needs <b>enterprise single sign-on</b> for a big deal closing in 8 weeks. Building SAML/OIDC properly would take a quarter.', flow: ['need>diff'], warn: ['need'], badges: { need: ['8 weeks', 'warn'] } },
-          { text: 'SSO is context. Time to value dominates the weights for this decision, so the matrix picks <b>rent</b>.', flow: ['diff>map', 'map>tco', 'tco>matrix', 'matrix>rent'], ok: ['rent'] },
-          { text: 'Use a <b>bounded buy</b>: the identity service owns login only. Your user and permission model stays in your own service behind your own interface.', flow: ['rent>port'], badges: { port: 'bounded' }, ok: ['port'] },
-          { text: 'The ADR states the trade honestly: "rented for speed; revisit at 100K users or if per-user pricing exceeds X". The deal closes on time.', flow: ['matrix>adr', 'matrix>exec'], ok: ['adr', 'exec'], tone: 'ok' }
+          { text: 'Sales needs <b>enterprise single sign-on (SSO)</b>, which lets a customer\'s staff log in with their company account, for a big deal that closes in 8 weeks. Building it properly on the two standard protocols, Security Assertion Markup Language (SAML) and OpenID Connect (OIDC), would take three months.', status: 'problem', flow: ['need>diff'], warn: ['need'], badges: { need: ['8 weeks', 'warn'] } },
+          { text: 'Single sign-on is context: no customer picks us for it. For this decision, time to value carries the most weight, so the matrix picks <b>rent</b>.', status: 'correct', flow: ['diff>map', 'map>tco', 'tco>matrix', 'matrix>rent'], ok: ['rent'] },
+          { text: 'Keep the purchase small. This is a <b>bounded buy</b>: the identity service handles login and nothing else. Your own records of users and what they may do stay in your own service, behind your own interface.', status: 'fix', flow: ['rent>port'], badges: { port: 'bounded' }, ok: ['port'] },
+          { text: 'The ADR states the trade honestly: "rented for speed; revisit at 100,000 users or if the price per user goes above X". The deal closes on time.', status: 'correct', flow: ['matrix>adr', 'matrix>exec'], ok: ['adr', 'exec'], tone: 'ok' },
+          { text: '<b>Renting is the right choice under a deadline</b>, when the capability is context and a supplier can deliver in weeks. <b>It becomes a bad choice</b> only if the supplier\'s product spreads into parts of your system it was not bought for. Limit what it owns, and write down when you will review it.', status: 'choose', nodes: ['rent', 'port'], ok: ['rent', 'port'], badges: { rent: ['rent for speed', 'ok'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask two questions for each capability. <b>Does doing this better make customers choose us?</b> (core or context) and <b>how mature is the market for it?</b> (the Wardley stage). The answers pick the option. One company normally uses all four options, each for different capabilities.', status: 'choose', nodes: ['diff', 'map'], badges: { diff: ['core or context?', 'info'], map: ['how mature?', 'info'] } },
+          { text: '<b>Build</b> when the capability is core and nothing on sale does what you need (genesis or custom-built), and you have or can hire the skills. You get an exact fit. You pay for every hour of building and running it, for as long as it lives.', status: 'correct', flow: ['matrix>build'], ok: ['build'], badges: { build: ['core + new', 'ok'] }, tone: 'ok' },
+          { text: '<b>Rent</b> (SaaS or a managed service) when the capability is context or a commodity, your compliance needs are ordinary, and speed matters. This is the default for most things. Watch the bill as you grow.', status: 'correct', flow: ['matrix>rent', 'rent>port'], ok: ['rent', 'port'], badges: { rent: ['context, fast', 'ok'] }, tone: 'ok' },
+          { text: '<b>Buy a licensed product</b> when the capability is generic but the data must stay on your own machines. <b>Adopt open source</b> when you have a strong team to run it, the project is healthy, and cost at large scale matters. Both leave the running to you.', status: 'tradeoff', flow: [['matrix>buy', 'matrix>oss']], nodes: ['buy', 'oss'], badges: { buy: ['data stays with you', 'info'], oss: ['you run it', 'info'] } },
+          { text: '<b>Never</b> build a commodity because "ours will be better". <b>Never</b> treat open source as free: someone must run and patch it. <b>Never</b> take on a supplier without your own interface in front of it, an exit plan and an ADR with a review date.', status: 'wrong', nodes: ['build', 'port', 'adr'], err: ['build'], badges: { build: ['not for commodities', 'err'], adr: ['exit plan', 'info'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Describe the capability and your situation, then pick an option. The meters show what that option buys and costs <i>for this capability</i>. Numbers are an illustrative model, not a benchmark.',
+      intro: 'You are choosing how to get one capability. In the first four rows, describe the capability and your situation. In the last row, pick the option you want to test: build, buy, rent or adopt open source. Then read the meters and the verdict. A green bar is good and a red bar is bad <i>for this capability in this situation</i>. The verdict also names the option that scores best overall. The numbers are an illustrative model, not measurements.',
+      meterHelp: {
+        'Time to value': 'How long until the capability is in use. Shorter is better, so a longer green bar means sooner.',
+        '5-yr TCO (SaaS = 1.0×)': 'Total cost of ownership (TCO) over five years, compared with renting SaaS in the standard case. 1.7× means 70% more expensive. Lower is better.',
+        'Control / flexibility': 'How freely you can change the capability to fit your needs. Higher is better. With a rented service, the supplier decides what gets added.',
+        'Lock-in risk': 'How hard it would be to leave this option later. Lower risk is better, so a longer green bar means it is easier to leave.',
+        'Ops burden on you': 'How much of the running (operations: on-call, upgrades, patches) falls on your team. Less is better, so a longer green bar means the supplier does more of it.',
+        'Strategic fit': 'How well the option suits the kind of capability: building suits a core capability, renting suits a commodity. Higher is better.'
+      },
       controls: [
-        { id: 'cap', label: 'Capability type', type: 'seg', value: 'generic', options: [
-          { v: 'core', l: 'Core differentiator', hint: 'why customers choose you' }, { v: 'generic', l: 'Important but generic', hint: 'billing, search, SSO' }, { v: 'commodity', l: 'Commodity', hint: 'email, storage, DNS' }] },
-        { id: 'skill', label: 'Team skill in this area', type: 'seg', value: 'med', options: [
-          { v: 'low', l: 'Low' }, { v: 'med', l: 'Medium' }, { v: 'high', l: 'High (have experts)' }] },
-        { id: 'ttm', label: 'Time-to-market pressure', type: 'seg', value: 'normal', options: [
-          { v: 'relaxed', l: 'Relaxed' }, { v: 'normal', l: 'Normal' }, { v: 'urgent', l: 'Urgent (weeks)' }] },
-        { id: 'comp', label: 'Compliance needs', type: 'seg', value: 'std', options: [
-          { v: 'std', l: 'Standard' }, { v: 'strict', l: 'Strict (residency, audit)' }] },
-        { id: 'opt', label: 'Option chosen', type: 'seg', value: 'rent', options: [
-          { v: 'build', l: 'Build' }, { v: 'buy', l: 'Buy (licensed)' }, { v: 'rent', l: 'Rent (SaaS)' }, { v: 'oss', l: 'Adopt OSS' }] }
+        { id: 'cap', label: 'What kind of capability is it?', hint: 'The core-or-context question: does doing this better make customers choose you?', type: 'seg', value: 'generic', options: [
+          { v: 'core', l: 'Core differentiator', hint: 'The reason customers choose you, such as a pricing engine for a marketplace. Worth your best engineers.' }, { v: 'generic', l: 'Important but generic', hint: 'You need it and it must work, but every company needs the same thing: billing, search, single sign-on.' }, { v: 'commodity', l: 'Commodity', hint: 'A standard utility that suppliers sell cheaply: email delivery, file storage, domain name lookup.' }] },
+        { id: 'skill', label: 'How skilled is your team in this area?', hint: 'Whether you have people who already know how to build and run this kind of system.', type: 'seg', value: 'med', options: [
+          { v: 'low', l: 'Low', hint: 'Nobody has done this before. Building or self-hosting takes about 1.5 times longer and costs more to run.' }, { v: 'med', l: 'Medium', hint: 'Some experience. Build times and run costs are about average.' }, { v: 'high', l: 'High (have experts)', hint: 'You have experts. Building and self-hosting are faster and cheaper, about three quarters of the average.' }] },
+        { id: 'ttm', label: 'How soon must it be live?', hint: 'Time-to-market pressure. The tighter the deadline, the more a slow option hurts.', type: 'seg', value: 'normal', options: [
+          { v: 'relaxed', l: 'Relaxed', hint: 'A year or more is acceptable. Slow options are not punished much.' }, { v: 'normal', l: 'Normal', hint: 'It should be in use within the year.' }, { v: 'urgent', l: 'Urgent (weeks)', hint: 'A deal or a launch depends on it. Speed outweighs almost everything else.' }] },
+        { id: 'comp', label: 'How strict are the rules on your data?', hint: 'Compliance: laws or contracts about where data is stored and who can inspect it.', type: 'seg', value: 'std', options: [
+          { v: 'std', l: 'Standard', hint: 'Ordinary business data. A normal SaaS contract is acceptable.' }, { v: 'strict', l: 'Strict (residency, audit)', hint: 'Data must stay in a given country (residency) or pass formal audits. Renting gets slower and dearer; running it yourself fits better.' }] },
+        { id: 'opt', label: 'The option you want to test', hint: 'Who writes the software and who runs it. Try each one and compare the meters.', type: 'seg', value: 'rent', options: [
+          { v: 'build', l: 'Build', hint: 'Your engineers write it and run it. Exact fit and full control. Slowest, and you pay to run it for ever.' }, { v: 'buy', l: 'Buy (licensed)', hint: 'Pay a licence for a finished product and run it on your own machines. Your data stays with you. You still host and upgrade it.' }, { v: 'rent', l: 'Rent (SaaS)', hint: 'Pay a subscription and the supplier runs it. Fastest start and least work. The bill grows with use, and your data sits with the supplier.' }, { v: 'oss', l: 'Adopt open source', hint: 'Use free open-source software and run it yourself. No licence fee and you can read the code. You patch and upgrade it, and its licence can change.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(1, x));
@@ -324,21 +360,23 @@
           { k: 'Strategic fit', v: m.fit >= 0.8 ? 'strong' : m.fit >= 0.5 ? 'acceptable' : 'poor', s: m.fit, hint: s.cap }
         ];
         const notes = [];
-        if (s.cap === 'core' && s.opt !== 'build') notes.push('This is your differentiator. Renting it means your competitors can rent the <b>same</b> thing, and your roadmap follows the vendor\'s.');
-        if (s.cap === 'commodity' && s.opt === 'build') notes.push('Building a commodity is <b>not-invented-here</b>: you pay a run team to match what a utility already does better and cheaper.');
-        if (s.opt === 'oss') notes.push('Check the licence (OSI-approved?), governance (foundation or single vendor?), maintainer count and CVE response time. Elastic (2021), HashiCorp (2023) and Redis (2024) all relicensed future versions.');
-        if (s.opt === 'rent') notes.push('Put the SDK behind your own interface, negotiate a renewal price cap, and test a data export before you depend on it.');
-        if (s.opt === 'buy') notes.push('A licensed product gives you data control, but you still host, upgrade and patch it. Avoid customisations that block upgrades.');
-        if (s.opt === 'build' && s.skill === 'low') notes.push('Low team skill stretches the build and raises the run cost: a 1.5× factor in this model.');
-        if (s.skill === 'low' && s.opt !== 'build' && s.opt !== 'oss') notes.push('Low in-house skill is a good reason to let a vendor\'s experts run this, but keep one person who understands it well enough to judge the vendor.');
-        if (s.comp === 'strict' && s.opt === 'rent') notes.push('Strict residency or audit needs often mean an enterprise tier, a dedicated region or a DPA negotiation: slower and pricier.');
-        if (s.ttm === 'urgent' && s.opt === 'build') notes.push('With weeks to deliver, building puts the date at risk. Rent now and record a review trigger in the ADR.');
+        if (s.cap === 'core' && s.opt !== 'build') notes.push('This is the thing that makes you different. If you rent it, your competitors can rent the <b>same</b> thing, and the supplier decides what it will do next.');
+        if (s.cap === 'commodity' && s.opt === 'build') notes.push('Building a commodity is called <b>not-invented-here</b>: you pay a run team to match what a utility already does better and cheaper.');
+        if (s.opt === 'oss') notes.push('Check the licence (is it approved by the Open Source Initiative?), who controls the project (a foundation or a single company?), how many maintainers it has and how fast security flaws (CVEs) are fixed. Elastic (2021), HashiCorp (2023) and Redis (2024) all changed the licence of future versions.');
+        if (s.opt === 'rent') notes.push('Put the supplier\'s code library (its software development kit, SDK) behind your own interface, negotiate a cap on price rises at renewal, and test a data export before you depend on the service.');
+        if (s.opt === 'buy') notes.push('A licensed product keeps your data under your control, but you still host, upgrade and patch it. Avoid changes to the product that block its upgrades.');
+        if (s.opt === 'build' && s.skill === 'low') notes.push('Low team skill stretches the build and raises the run cost: a factor of 1.5 in this model.');
+        if (s.skill === 'low' && s.opt !== 'build' && s.opt !== 'oss') notes.push('Low in-house skill is a good reason to let a supplier\'s experts run this. Keep one person who understands it well enough to judge the supplier.');
+        if (s.comp === 'strict' && s.opt === 'rent') notes.push('Strict rules on where data lives or on audits often mean a more expensive plan, a dedicated region, or negotiating a data processing agreement (DPA), the contract that says how the supplier may handle your data. All of these are slower and dearer.');
+        if (s.ttm === 'urgent' && s.opt === 'build') notes.push('With only weeks to deliver, building puts the date at risk. Rent now and record a review trigger in the ADR.');
+        const capName = { core: 'core differentiator', generic: 'generic capability', commodity: 'commodity' }[s.cap];
+        const weak = metrics.filter((x) => x.s < 0.4).map((x) => x.k.toLowerCase()).join(', ');
         let verdict;
-        if (s.cap === 'commodity' && s.opt === 'build') verdict = '❌ <b>Building a commodity.</b> High cost, no differentiation. Rent it and spend the team on your core.';
-        else if (s.opt === best) verdict = '✅ <b>' + name[s.opt] + ' is the best fit</b> for a ' + { core: 'core differentiator', generic: 'generic capability', commodity: 'commodity' }[s.cap] + ' in this situation. Write the ADR with an exit plan.';
-        else if (gap < 0.06) verdict = '👍 <b>Close call.</b> ' + name[best] + ' scores slightly higher; ' + name[s.opt] + ' is defensible if you state the trade-off.';
-        else if (gap < 0.14) verdict = '⚠ <b>' + name[best] + ' fits better.</b> Choosing ' + name[s.opt] + ' costs you on ' + metrics.filter((x) => x.s < 0.4).map((x) => x.k.toLowerCase()).join(', ') + '.';
-        else verdict = '❌ <b>Poor fit.</b> ' + name[best] + ' wins clearly for this capability and situation.';
+        if (s.cap === 'commodity' && s.opt === 'build') verdict = '❌ <b>Bad: you are building a commodity.</b> You pay a high cost for something no customer will choose you for. <b>To fix it:</b> change the option to ' + name[best] + ' and spend the team on your core.';
+        else if (s.opt === best) verdict = '✅ <b>Good: ' + name[s.opt] + ' is the best fit</b> for a ' + capName + ' in this situation. It scores highest across speed, cost, control, lock-in, running effort and fit. Next step: write the ADR with an exit plan.';
+        else if (gap < 0.06) verdict = '👍 <b>Acceptable: a close call.</b> For a ' + capName + ' here, ' + name[best] + ' scores slightly higher, but ' + name[s.opt] + ' is defensible if you write down what you give up.';
+        else if (gap < 0.14) verdict = '⚠ <b>Not the best choice for a ' + capName + ' here: ' + name[best] + ' fits better.</b> Choosing ' + name[s.opt] + ' costs you on ' + (weak || 'the overall score') + '. <b>To fix it:</b> change the option to ' + name[best] + ', or accept those costs knowingly.';
+        else verdict = '❌ <b>Bad fit for a ' + capName + ' in this situation.</b> ' + name[s.opt] + ' scores far below ' + name[best] + (weak ? ', and is weak on ' + weak : '') + '. <b>To fix it:</b> change the option to ' + name[best] + '.';
         const flow = ['need>diff', 'diff>map', 'map>tco', 'tco>matrix', 'matrix>' + s.opt].concat(s.opt === 'build' ? [] : [s.opt + '>port']);
         const tone = s.opt === best ? 'ok' : gap < 0.14 ? 'warn' : 'err';
         return {
@@ -351,8 +389,8 @@
     },
 
     widget: {
-      title: '5-year TCO curves and a live decision matrix',
-      caption: 'Drag the sliders to change scale, price and effort. The curves are <b>cumulative cost</b> per month for Build, Rent (SaaS) and self-hosted OSS; the dot marks where build overtakes SaaS. Toggle the hidden costs. Then drag the <b>weights</b> in the matrix: the TCO score comes from the curves, and the winner changes live.'
+      title: '5-year total cost lines and a live decision matrix',
+      caption: 'The chart shows the <b>total money spent so far</b>, month by month over five years, for three options: Build, Rent (SaaS) and open source that you host yourself. A line that ends lower is cheaper. The dot marks the month where building becomes cheaper than renting. Try this order. First raise <b>Users today</b> or <b>Growth</b> and watch the Rent line climb until Build crosses under it: renting is right while you are small and gets expensive at scale. Then press the two buttons to add costs that people forget: a price rise at renewal, and an open-source licence change. Last, look at the <b>decision matrix</b> under the chart. Each row is one thing you care about, and its slider is how much it matters (the weight). Set the capability to <b>Core</b> and drag the weights: the winner can change even though the costs did not. The log tells you what each result means and when that option is the right one.'
     },
 
     realWorld: {
@@ -550,3 +588,394 @@ class DbFlags implements FeatureFlags {
     related: ['finops', 'risk-management', 'okrs-to-nfrs', 'stakeholder-communication', 'rfcs-adrs', 'sd:llm-gateway']
   });
 })();
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

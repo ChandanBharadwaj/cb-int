@@ -7,12 +7,12 @@ SD.widget('risk-management', function (root, ctx) {
   // p = likelihood per year (%), imp = impact ($K). mit = mitigation: multiplies p and impact, costs $K/yr.
   const BASE = [
     { id: 'R1', t: 'Vendor agent update crashes all hosts', cat: 'vendor', p: 10, imp: 6000, mit: { a: 'staged rollout + canary group', p: 0.5, i: 0.15, c: 60 } },
-    { id: 'R2', t: 'Critical CVE in a ubiquitous library', cat: 'security', p: 60, imp: 400, mit: { a: 'SBOM + auto-patch pipeline', p: 1, i: 0.25, c: 40 } },
+    { id: 'R2', t: 'Critical security flaw in a widely used library', cat: 'security', p: 60, imp: 400, mit: { a: 'library inventory + automatic patching', p: 1, i: 0.25, c: 40 } },
     { id: 'R3', t: 'Only one engineer understands billing', cat: 'people', p: 35, imp: 700, mit: { a: 'pairing, runbooks, 2nd owner', p: 0.4, i: 0.5, c: 50 } },
     { id: 'R4', t: 'Payment provider has no token export', cat: 'vendor', p: 15, imp: 3000, mit: { a: 'export clause + port/adapter', p: 1, i: 0.15, c: 45 } },
     { id: 'R5', t: 'Single cloud region outage', cat: 'technical', p: 25, imp: 1200, mit: { a: 'warm standby in 2nd region', p: 1, i: 0.2, c: 180 } },
     { id: 'R6', t: 'Launch date slips past contract deadline', cat: 'delivery', p: 55, imp: 220, mit: { a: 'cut scope, feature flags', p: 0.4, i: 1, c: 30 } },
-    { id: 'R7', t: 'Personal data stored outside the EU', cat: 'compliance', p: 12, imp: 4000, mit: { a: 'residency controls + DPA', p: 0.2, i: 1, c: 70 } },
+    { id: 'R7', t: 'Personal data stored outside the EU', cat: 'compliance', p: 12, imp: 4000, mit: { a: 'data-location controls + a data processing agreement', p: 0.2, i: 1, c: 70 } },
     { id: 'R8', t: 'Unpinned transitive npm package removed', cat: 'technical', p: 30, imp: 60, mit: { a: 'lockfile + internal mirror', p: 0.1, i: 1, c: 5 } }
   ];
   const LB = [5, 20, 50, 80], IB = [50, 250, 1000, 5000];
@@ -29,7 +29,7 @@ SD.widget('risk-management', function (root, ctx) {
     const CW = (VW - LM - 8) / 5, CH = narrow ? 58 : 62, VH = TM + CH * 5 + BM, FS = narrow ? 14 : 13, DOT = narrow ? 17 : 16;
 
     // filter + response controls
-    const fRow = el('div', { class: 'w-controls' }, el('b', { text: 'Category:' }));
+    const fRow = el('div', { class: 'w-controls' }, el('b', { text: 'Show risks of type:' }));
     const fBtns = ['all'].concat(Object.keys(CATS)).map((c) => {
       const b = el('button', { class: 'btn' + (filter === c ? ' primary' : ''), text: c === 'all' ? 'All' : CATS[c] });
       b.addEventListener('click', () => { filter = c; fBtns.forEach((x) => x.classList.toggle('primary', x === b)); draw(); });
@@ -38,12 +38,12 @@ SD.widget('risk-management', function (root, ctx) {
     root.append(fRow);
     const aRow = el('div', { class: 'w-controls' });
     const act = (label, fn, primary) => { const b = el('button', { class: 'btn' + (primary ? ' primary' : ''), text: label }); b.addEventListener('click', fn); aRow.append(b); return b; };
-    act('Mitigate', () => respond('mitigate'), true);
-    act('Transfer', () => respond('transfer'));
-    act('Avoid', () => respond('avoid'));
-    act('Accept', () => respond('accept'));
-    act('Mitigate all ≥ $100K', () => { risks.forEach((r) => { if (!r.resp && r.p0 * r.i0 / 100 >= 100) apply(r, 'mitigate', true); }); draw(); });
-    act('Reset', () => { reset(); say('Reset to the unmitigated register.'); draw(); });
+    act('Mitigate (reduce it)', () => respond('mitigate'), true);
+    act('Transfer (insure it)', () => respond('transfer'));
+    act('Avoid (remove the cause)', () => respond('avoid'));
+    act('Accept (live with it)', () => respond('accept'));
+    act('Mitigate every risk of $100K a year or more', () => { risks.forEach((r) => { if (!r.resp && r.p0 * r.i0 / 100 >= 100) apply(r, 'mitigate', true); }); draw(); say('Mitigated every untouched risk with an expected loss of $100K a year or more. Check the totals: if the net benefit is positive, the protections save more than they cost. Any risk still counted as above the appetite needs a second control or a signed acceptance.'); });
+    act('Reset', () => { reset(); say('Reset: every risk is back to its starting numbers, with no response chosen.'); draw(); });
     root.append(aRow);
 
     const S = svg('svg', { viewBox: `0 0 ${VW} ${VH}`, role: 'img', 'aria-label': 'Five by five risk heat map', style: narrow ? '' : 'max-width:640px;display:block;margin:0 auto' });
@@ -70,8 +70,8 @@ SD.widget('risk-management', function (root, ctx) {
       gCells.append(svg('text', { x: LM - 5, y: cellY(i) + CH / 2 + FS * 0.35, 'text-anchor': 'end', fill: 'var(--text-3)', style: `font:600 ${FS}px var(--sans)`, text: lLab[i] }));
       gCells.append(svg('text', { x: cellX(i) + CW / 2, y: TM + CH * 5 + FS + 4, 'text-anchor': 'middle', fill: 'var(--text-3)', style: `font:600 ${FS}px var(--sans)`, text: iLab[i] }));
     }
-    gCells.append(svg('text', { x: LM + CW * 2.5, y: VH - 4, 'text-anchor': 'middle', fill: 'var(--text-3)', style: `font:700 ${FS}px var(--sans)`, text: 'Impact →  (likelihood ↑ on the left)' }));
-    if (narrow) detail.before(el('p', { class: 'muted', style: { margin: '4px 0 0', fontSize: '13px' }, text: 'Rows: likelihood <5 / 5–20 / 20–50 / 50–80 / >80% per year. Columns: impact <$50K / $250K / $1M / $5M / more.' }));
+    gCells.append(svg('text', { x: LM + CW * 2.5, y: VH - 4, 'text-anchor': 'middle', fill: 'var(--text-3)', style: `font:700 ${FS}px var(--sans)`, text: 'Cost if it happens →   (rows: chance per year ↑)' }));
+    if (narrow) detail.before(el('p', { class: 'muted', style: { margin: '4px 0 0', fontSize: '13px' }, text: 'Rows, bottom to top: chance per year under 5%, 5–20%, 20–50%, 50–80%, over 80%. Columns, left to right: cost under $50K, $250K, $1M, $5M, or more.' }));
 
     function apply(r, kind, quiet) {
       r.p = r.p0; r.imp = r.i0; r.cost = 0; r.resp = kind;
@@ -80,8 +80,10 @@ SD.widget('risk-management', function (root, ctx) {
       if (kind === 'avoid') { r.p = 0; r.cost = 0.15 * r.i0 / 10; }                         // alternative design, illustrative
       if (!quiet) {
         const b = r.p0 * r.i0 / 100, a = r.p * r.imp / 100;
-        say(`<b>${r.id}</b> ${kind}: ${kind === 'mitigate' ? r.mit.a + '. ' : ''}expected loss ${money(b)} → <b>${money(a)}</b>/yr for ${money(r.cost)}/yr. ` +
-          (kind === 'transfer' ? 'Likelihood unchanged; users still feel it.' : kind === 'accept' ? 'Recorded with an owner and a trigger.' : (b - a > r.cost ? 'Pays for itself.' : '<b>Costs more than it saves.</b>')));
+        say(`<b>Risk ${r.id.slice(1)}</b>, ${kind}: ${kind === 'mitigate' ? r.mit.a + '. ' : ''}expected loss ${money(b)} → <b>${money(a)}</b> a year, at a cost of ${money(r.cost)} a year. ` +
+          (kind === 'transfer' ? (b - a > r.cost ? '✅ The insurance costs less than the loss it covers. ' : '❌ The insurance costs more than the loss it covers. ') + 'The event is just as likely and users still feel it, so this is right only when the loss is mostly money.'
+            : kind === 'accept' ? (a > 100 ? '⚠ <b>Above the $100K appetite.</b> Accepting this is wrong unless a senior person signs for it. Try Mitigate.' : '✅ Within the $100K appetite, so accepting is a fair choice. Record an owner and a trigger.')
+            : (b - a > r.cost ? '✅ <b>Good: it pays for itself</b>, saving ' + money(b - a - r.cost) + ' a year more than it costs.' : '❌ <b>Bad: it costs more than it saves.</b> Choose a cheaper response, or accept the risk if it is within the appetite.') + (kind === 'avoid' ? ' Avoiding means a different design, which brings its own new risks.' : '')));
       }
     }
     function respond(kind) { const r = risks.find((x) => x.id === sel); if (!r) return; apply(r, kind); draw(); }
@@ -119,18 +121,18 @@ SD.widget('risk-management', function (root, ctx) {
         list.append(row);
       });
       const s = risks.find((x) => x.id === sel);
-      detail.innerHTML = s ? `Selected <b>${s.id}</b>: ${s.t}. Likelihood <b>${s.p.toFixed(0)}%</b>/yr × impact <b>${money(s.imp)}</b> = <b>${money(s.p * s.imp / 100)}</b>/yr. Mitigation option: ${s.mit.a} (${money(s.mit.c)}/yr).` : '';
+      detail.innerHTML = s ? `Selected <b>risk ${s.id.slice(1)}</b>: ${s.t}. Chance <b>${s.p.toFixed(0)}%</b> a year × cost <b>${money(s.imp)}</b> = expected loss <b>${money(s.p * s.imp / 100)}</b> a year ${s.p * s.imp / 100 > 100 ? '(❌ above the $100K appetite)' : '(✅ within the $100K appetite)'}. Its mitigation would be: ${s.mit.a} (${money(s.mit.c)} a year).` : '';
       const before = vis.reduce((x, r) => x + r.p0 * r.i0 / 100, 0), after = vis.reduce((x, r) => x + r.p * r.imp / 100, 0), spend = vis.reduce((x, r) => x + r.cost, 0);
       stats.innerHTML = '';
       const add = (k, v) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` }));
-      add('Expected loss before', money(before) + '/yr');
-      add('After responses', money(after) + '/yr');
-      add('Response cost', money(spend) + '/yr');
-      add('Net benefit', (before - after - spend >= 0 ? '' : '−') + money(Math.abs(before - after - spend)) + '/yr');
-      add('Above $100K appetite', vis.filter((r) => r.p * r.imp / 100 > 100).length + ' of ' + vis.length);
+      add('Expected loss with no response', money(before) + '/yr');
+      add('Expected loss after your responses', money(after) + '/yr');
+      add('Cost of your responses', money(spend) + '/yr');
+      add('Net benefit (loss removed − cost)', (before - after - spend >= 0 ? '' : '−') + money(Math.abs(before - after - spend)) + '/yr' + (spend === 0 ? '' : before - after - spend >= 0 ? ' ✅' : ' ❌'));
+      add('Risks still above the $100K appetite', vis.filter((r) => r.p * r.imp / 100 > 100).length + ' of ' + vis.length);
     }
     draw();
-    say('Tip: <b>4</b> (no token export, 15% × $3M = $450K) and <b>3</b> (bus factor, 35% × $700K = $245K) differ by nearly 2× in expected loss but both land in amber cells (score 8–9). Rank by dollars, not colour.');
+    say('Start here: compare risk <b>4</b> (no way to export card tokens, 15% × $3M = $450K a year) with risk <b>3</b> (only one engineer knows billing, 35% × $700K = $245K a year). Their expected losses differ by nearly 2 times, yet both sit in amber cells (scores 8 and 9). <b>Ranking by colour is the wrong method; rank by dollars.</b> Then select a risk and press a response.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

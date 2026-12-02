@@ -7,15 +7,15 @@ SD.widget('build-vs-buy', function (root, ctx) {
   const OPTS = [
     { id: 'build', name: 'Build', col: 'var(--accent)' },
     { id: 'saas', name: 'Rent (SaaS)', col: 'var(--warn)' },
-    { id: 'oss', name: 'OSS self-host', col: 'var(--ok)' }
+    { id: 'oss', name: 'Open source', col: 'var(--ok)' }
   ];
   const CRIT = [
-    { id: 'ttv', l: 'Time to value', w: 3 },
-    { id: 'tco', l: '5-yr TCO (from curves)', w: 4 },
-    { id: 'ctl', l: 'Control & flexibility', w: 2 },
-    { id: 'lock', l: 'Low lock-in risk', w: 2 },
-    { id: 'ops', l: 'Low ops burden', w: 3 },
-    { id: 'fit', l: 'Strategic fit', w: 4 }
+    { id: 'ttv', l: 'Ready to use quickly', w: 3 },
+    { id: 'tco', l: 'Low 5-year total cost (from the chart)', w: 4 },
+    { id: 'ctl', l: 'Freedom to change it', w: 2 },
+    { id: 'lock', l: 'Easy to leave later', w: 2 },
+    { id: 'ops', l: 'Little work to run', w: 3 },
+    { id: 'fit', l: 'Fits this kind of capability', w: 4 }
   ];
   const FIT = { core: { build: 5, saas: 1, oss: 3 }, generic: { build: 2, saas: 4, oss: 4 }, commodity: { build: 1, saas: 5, oss: 3 } };
   let loopH = null, gen = 0, shown = 60, lastWin = null;
@@ -55,10 +55,10 @@ SD.widget('build-vs-buy', function (root, ctx) {
     // controls
     const sliders = [
       ['users', 'Users today', 100, 100000, 100, (v) => ctx.fmt.num(v)],
-      ['growth', 'Growth / yr', 0, 150, 5, (v) => v + '%'],
-      ['price', 'SaaS $/user/mo', 1, 60, 1, (v) => '$' + v],
-      ['effort', 'Build effort', 6, 120, 6, (v) => v + ' eng-mo'],
-      ['run', 'Run team', 0.5, 5, 0.25, (v) => v + ' FTE']
+      ['growth', 'User growth per year', 0, 150, 5, (v) => v + '%'],
+      ['price', 'SaaS price per user per month', 1, 60, 1, (v) => '$' + v],
+      ['effort', 'Work to build it', 6, 120, 6, (v) => v + ' engineer-months'],
+      ['run', 'People to run it afterwards', 0.5, 5, 0.25, (v) => v + (v === 1 ? ' person' : ' people')]
     ];
     const ctl = el('div', { class: 'w-controls' });
     sliders.forEach(([k, label, mn, mx, step, f]) => {
@@ -67,8 +67,8 @@ SD.widget('build-vs-buy', function (root, ctx) {
       inp.addEventListener('input', () => { st[k] = +inp.value; out.textContent = f(st[k]); update(true); });
       ctl.append(el('label', { style: { display: 'flex', flexDirection: 'column', gap: '2px', minWidth: narrow ? '140px' : '150px', flex: '1 1 140px' } }, el('span', null, label + ': ', out), inp));
     });
-    const tog = (k, on, off) => { const b = el('button', { class: 'btn', text: st[k] ? on : off }); b.addEventListener('click', () => { st[k] = !st[k]; b.textContent = st[k] ? on : off; b.classList.toggle('primary', st[k]); update(true); }); if (st[k]) b.classList.add('primary'); return b; };
-    ctl.append(tog('hike', '✓ SaaS +30% at renewal (yr 3)', '+ SaaS price hike at renewal'), tog('relicense', '✓ OSS relicensed in yr 3', '+ OSS licence change'));
+    const tog = (k, on, off, msgOn, msgOff) => { const b = el('button', { class: 'btn', text: st[k] ? on : off }); b.addEventListener('click', () => { st[k] = !st[k]; b.textContent = st[k] ? on : off; b.classList.toggle('primary', st[k]); update(true); say(st[k] ? msgOn : msgOff); }); if (st[k]) b.classList.add('primary'); return b; };
+    ctl.append(tog('hike', '✓ SaaS price +30% at renewal (year 3)', '+ Add a SaaS price rise at renewal', '⚠ <b>Problem for renting:</b> from year 3 the supplier charges 30% more, and the Rent line bends upward. This is why you ask for a cap on price rises in the contract and keep a tested way out.', 'Price rise removed: the SaaS price stays the same for all five years.'), tog('relicense', '✓ Open-source licence changed in year 3', '+ Add an open-source licence change', '⚠ <b>Problem for open source:</b> in month 30 the licence changes, and you pay about 6 engineer-months for a legal review and a move to a fork. Open source is not free and not permanent. Its "easy to leave" score also drops.', 'Licence change removed: the open-source project keeps its licence.'));
     root.append(ctl);
 
     const stage = el('div', { class: 'w-stage' });
@@ -76,17 +76,17 @@ SD.widget('build-vs-buy', function (root, ctx) {
     const gGrid = svg('g'), gLines = svg('g'), gMark = svg('g');
     S.append(gGrid, gLines, gMark);
     stage.append(S);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: OPTS.map((o) => `<b style="color:${o.col}">━</b> ${o.name}`).join(' · ') + ' · <b>●</b> build overtakes SaaS. Model: $15K per engineer-month, $1/user/month infra when self-run (<em>estimates</em>).' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: OPTS.map((o) => `<b style="color:${o.col}">━</b> ${o.name}`).join(' · ') + ' · <b>●</b> the month where building becomes cheaper than renting. A line that ends lower is cheaper. The model assumes $15,000 per engineer per month and $1 per user per month for hosting when you run it yourself (<em>estimates</em>).' }));
     root.append(stage);
     const stats = el('div', { class: 'w-stats' });
     root.append(stats);
 
     // decision matrix (HTML, so text never shrinks on phones)
     const mx = el('div', { style: { marginTop: '14px', borderTop: '1px solid var(--border)', paddingTop: '10px' } });
-    const capRow = el('div', { class: 'w-controls' }, el('b', { text: 'Decision matrix · capability is:' }));
+    const capRow = el('div', { class: 'w-controls' }, el('b', { text: 'Decision matrix · this capability is:' }));
     const capBtns = ['core', 'generic', 'commodity'].map((c) => {
       const b = el('button', { class: 'btn' + (st.cap === c ? ' primary' : ''), text: { core: 'Core', generic: 'Generic', commodity: 'Commodity' }[c] });
-      b.addEventListener('click', () => { st.cap = c; capBtns.forEach((x) => x.classList.toggle('primary', x === b)); update(false); });
+      b.addEventListener('click', () => { st.cap = c; capBtns.forEach((x) => x.classList.toggle('primary', x === b)); update(false); say({ core: '<b>Core</b>: the reason customers choose you. Build now scores 5 of 5 on fit and Rent scores 1, because competitors could rent the same thing. <b>Building is usually right here</b>, even when it costs more.', generic: '<b>Generic</b>: needed, but the same for every company (billing, search, login). Rent and open source score 4 of 5 on fit, Build scores 2. <b>Renting or adopting is usually right here.</b>', commodity: '<b>Commodity</b>: a standard utility (email, storage). Rent scores 5 of 5 on fit and Build scores 1. <b>Building this is the wrong choice</b> unless your scale is very unusual.' }[c]); });
       capRow.append(b); return b;
     });
     mx.append(capRow);
@@ -97,7 +97,7 @@ SD.widget('build-vs-buy', function (root, ctx) {
       inp.addEventListener('input', () => { cr.w = +inp.value; wOut.textContent = cr.w; update(false); });
       scoreEls[cr.id] = el('span', { style: { fontFamily: 'var(--mono)', fontSize: '13px', whiteSpace: 'nowrap' } });
       mx.append(el('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 10px', padding: '5px 0', borderBottom: '1px dashed var(--border)' } },
-        el('span', { style: { flex: '1 1 150px', fontSize: '14px' } }, cr.l + ' · w=', wOut), inp, scoreEls[cr.id]));
+        el('span', { style: { flex: '1 1 150px', fontSize: '14px' } }, cr.l + ' · weight ', wOut), inp, scoreEls[cr.id]));
     });
     const bars = el('div', { style: { marginTop: '10px', display: 'grid', gap: '6px' } });
     const barEls = OPTS.map((o) => {
@@ -108,7 +108,7 @@ SD.widget('build-vs-buy', function (root, ctx) {
         el('div', { style: { flex: '1', height: '14px', background: 'var(--surface-2)', borderRadius: '4px', overflow: 'hidden' } }, fill), val));
       return { fill, val };
     });
-    mx.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, text: 'Scores 1–5 per option, shown as B · R · O (Build, Rent, OSS). Weighted total = Σ(weight × score) ÷ Σ(weight × 5).' }), bars);
+    mx.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, text: 'Each row is one thing you care about. Its slider is the weight: 0 means it does not matter, 5 means it matters most. Next to it are the scores from 1 (bad) to 5 (good) for each option, shown as B · R · O (Build, Rent, Open source). An option\'s total is the sum of weight × score, divided by the highest total possible. The longest bar wins.' }), bars);
     root.append(mx);
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(log);
@@ -143,7 +143,7 @@ SD.widget('build-vs-buy', function (root, ctx) {
         const i = Math.floor(cm), f = cm - i, v = cur.c.build[i] + (cur.c.build[Math.min(60, i + 1)] - cur.c.build[i]) * f;
         const cx = X(cm), cy = Y(v), right = cx < L + PW * 0.55;
         gMark.append(svg('circle', { cx, cy, r: 6, fill: 'var(--text)', stroke: 'var(--surface)', 'stroke-width': 2 }));
-        gMark.append(svg('text', { x: cx + (right ? 9 : -9), y: Math.max(T + FS, cy - 9), 'text-anchor': right ? 'start' : 'end', fill: 'var(--text)', style: `font:700 ${FS}px var(--sans);paint-order:stroke;stroke:var(--surface);stroke-width:4px`, text: 'break-even ≈ yr ' + (cm / 12).toFixed(1) }));
+        gMark.append(svg('text', { x: cx + (right ? 9 : -9), y: Math.max(T + FS, cy - 9), 'text-anchor': right ? 'start' : 'end', fill: 'var(--text)', style: `font:700 ${FS}px var(--sans);paint-order:stroke;stroke:var(--surface);stroke-width:4px`, text: 'build cheaper from ≈ year ' + (cm / 12).toFixed(1) }));
       }
     }
 
@@ -171,23 +171,25 @@ SD.widget('build-vs-buy', function (root, ctx) {
       const cm = crossing(cur.c.build, cur.c.saas);
       stats.innerHTML = '';
       const add = (k, v) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` }));
-      OPTS.forEach((o) => add('5-yr ' + o.name, money(cur.c[o.id][60])));
-      add('build beats SaaS', cm == null ? 'not in 5 yrs' : cm === 0 ? 'from day 1' : 'yr ' + (cm / 12).toFixed(1));
+      OPTS.forEach((o) => add('5-year cost, ' + o.name, money(cur.c[o.id][60])));
+      add('building is cheaper than renting', cm == null ? 'not within 5 years (renting is cheaper)' : cm === 0 ? 'from day 1' : 'from year ' + (cm / 12).toFixed(1));
+      const cheap = OPTS.reduce((a, o) => (cur.c[o.id][60] < cur.c[a.id][60] ? o : a), OPTS[0]);
+      add('cheapest over 5 years', cheap.name);
       // matrix
       const sc = scores();
       const sumW = CRIT.reduce((a, c) => a + c.w, 0) || 1;
       CRIT.forEach((cr) => { scoreEls[cr.id].textContent = OPTS.map((o) => o.name[0] + ' ' + sc[cr.id][o.id]).join(' · '); });
       const totals = OPTS.map((o) => CRIT.reduce((a, cr) => a + cr.w * sc[cr.id][o.id], 0) / (sumW * 5));
       const best = totals.indexOf(Math.max(...totals));
-      barEls.forEach((b, i) => { b.fill.style.width = (totals[i] * 100).toFixed(0) + '%'; b.val.innerHTML = (totals[i] * 100).toFixed(0) + '%' + (i === best ? ' <b>✓ wins</b>' : ''); });
-      if (lastWin !== null && lastWin !== best) say(`Winner changed: <b>${OPTS[lastWin].name}</b> → <b>${OPTS[best].name}</b>. A small weight change flipped it, so treat this as a close call in the ADR.`);
+      barEls.forEach((b, i) => { b.fill.style.width = (totals[i] * 100).toFixed(0) + '%'; b.val.innerHTML = (totals[i] * 100).toFixed(0) + '%' + (i === best ? ' <b>✓ best choice</b>' : ''); });
+      if (lastWin !== null && lastWin !== best) say(`The best choice changed: <b>${OPTS[lastWin].name}</b> → <b>${OPTS[best].name}</b>. With these weights and costs, ${OPTS[best].name} is now the right option. If one small change was enough to flip it, the two are close: say so in the decision record (ADR) and name what would make you switch back.`);
       lastWin = best;
     }
 
     loopH = ctx.loop((dt) => { if (shown < 60) { shown = Math.min(60, shown + dt / 22); drawLines(); } });
     lastWin = null;
     update(true);
-    say('Try: raise <b>Users</b> or <b>Growth</b> until the build curve crosses SaaS. Then switch capability to <b>Core</b> and drag the weights.');
+    say('Start here: with 1,000 users, renting and building cost about the same over five years, and the matrix picks Open source, mainly because it is the cheapest of the three here. Raise <b>Users today</b> or <b>User growth</b> until the Build line crosses under the Rent line. Then set the capability to <b>Core</b> and drag the weights.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

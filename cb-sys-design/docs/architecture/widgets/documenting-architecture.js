@@ -60,7 +60,7 @@ SD.widget('documenting-architecture', function (root, ctx) {
   const lvlBtns = {};
   const ctl = el('div', { class: 'w-controls' });
   Object.entries(VIEWS).forEach(([k, v]) => { const b = el('button', { class: 'btn', text: v.level + ' ' + v.name, onclick: () => go(k) }); lvlBtns[k] = b; ctl.append(b); });
-  const badBtn = el('button', { class: 'btn', text: '⚠ Bad diagram + lint', onclick: () => { bad = !bad; say(bad ? 'Switched to the <b>whiteboard version</b>: same system, typical mistakes. The linter lists them below.' : 'Back to the <b>C4 version</b>: every rule passes.'); render(); } });
+  const badBtn = el('button', { class: 'btn', text: '⚠ Show the bad version', onclick: () => { bad = !bad; say(bad ? '❌ This is the <b>bad version</b>: the same system drawn the usual whiteboard way. A reader has to guess what the boxes and arrows mean. Each mistake is marked in red and listed under the picture with the rule it breaks.' : '✅ Back to the <b>good version</b>: every rule passes. A reader can understand this diagram without asking the author.'); render(); } });
   ctl.append(badBtn);
   root.append(ctl);
   const titleEl = el('p', { style: { margin: '6px 0 4px', fontSize: '14px', fontWeight: '700' } });
@@ -75,7 +75,7 @@ SD.widget('documenting-architecture', function (root, ctx) {
   [['Person', 'person'], ['Software system', 'system'], ['External system', 'external'], ['Container', 'container'], ['Database container', 'store'], ['Component', 'component']].forEach(([l, k]) => {
     legend.append(el('span', { html: `<span style="display:inline-block;width:14px;height:12px;vertical-align:-1px;margin-right:5px;border-radius:${k === 'store' ? '6px' : '3px'};background:${tint(COLOR[k], k === 'external' ? 15 : 30)};border:1.5px ${k === 'external' ? 'dashed' : 'solid'} ${COLOR[k]}"></span>${l}` }));
   });
-  legend.append(el('span', { html: '→ arrow = one-way dependency, label = intent [protocol] · ⊕ = tap to zoom in' }));
+  legend.append(el('span', { html: '→ arrow = who depends on whom; its label says what it does and, in [brackets], how it is sent · ⊕ = tap to zoom in' }));
   ctx.onResize(() => render());
 
   function effective() {
@@ -150,7 +150,7 @@ SD.widget('documenting-architecture', function (root, ctx) {
       if (['container', 'store', 'component', 'class', 'infra'].includes(x.kind)) g.append(svg('text', { x: p.x, y: p.y + 25, 'text-anchor': 'middle', fill: x.tech ? 'var(--text-2)' : 'var(--err)', style: `font:italic 500 ${fs[1]}px var(--sans)`, text: x.tech || 'tech?' }));
       if (x.drill) g.append(svg('text', { x: p.x + BW / 2 - 12, y: p.y - BH / 2 + 17, 'text-anchor': 'middle', fill: 'var(--accent)', style: 'font:700 16px var(--sans)', text: '⊕' }));
       if (flag) g.append(svg('text', { x: p.x - BW / 2 + 11, y: p.y - BH / 2 + 17, 'text-anchor': 'middle', fill: 'var(--err)', style: 'font:800 16px var(--sans)', text: '!' }));
-      const act = () => { sel = x.id; if (x.drill && !bad) { say(`⊕ Zoom into <b>${x.name}</b>: the next level shows what is inside it.`); go(x.drill); return; } say(`<b>${x.name}</b> [${TYPE[x.kind] || 'no type'}${x.tech ? ': ' + x.tech : ''}]: ${x.desc}${x.drill && bad ? ' (turn off the bad diagram to zoom)' : ''}`); render(); };
+      const act = () => { sel = x.id; if (x.drill && !bad) { say(`⊕ Zoom into <b>${x.name}</b>: the next level shows what is inside it. This is the right way to add detail: a new diagram, not more boxes on the old one.`); go(x.drill); return; } say(`<b>${x.name}</b> [${TYPE[x.kind] || 'no type'}${x.tech ? ': ' + x.tech : ''}]: ${x.desc}${x.drill && bad ? ' (switch back to the good version to zoom in)' : ''}`); render(); };
       g.addEventListener('click', act);
       g.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); act(); } });
       S.append(g);
@@ -158,10 +158,10 @@ SD.widget('documenting-architecture', function (root, ctx) {
     // lint report (HTML so it stays readable on phones)
     const fails = L.out.filter((r) => r.fails.length).length;
     lintBox.innerHTML = '';
-    lintBox.append(el('div', { style: { fontWeight: '700', margin: '0 0 4px' }, text: `Diagram lint: ${L.out.length - fails}/${L.out.length} rules pass` }));
+    lintBox.append(el('div', { style: { fontWeight: '700', margin: '0 0 4px' }, text: `Diagram check: ${L.out.length - fails} of ${L.out.length} rules pass. ` + (fails ? 'This diagram is a problem: fix every line marked ✗.' : 'This diagram is good: it can be read without its author.') }));
     L.out.forEach((r) => lintBox.append(el('div', { html: (r.fails.length ? '<b style="color:var(--err)">✗</b> ' : '<b style="color:var(--ok)">✓</b> ') + r.name + (r.fails.length ? ': <span class="muted">' + r.fails.slice(0, 3).join('; ') + (r.fails.length > 3 ? '…' : '') + '</span>' : '') })));
     stats.innerHTML = '';
-    [['Level', D.V.level + ' ' + D.V.name], ['Elements', D.els.length], ['Arrows', D.rels.length], ['Labelled', D.rels.filter((r) => r[2] && r[2] !== 'uses').length + ' / ' + D.rels.length], ['Lint', fails ? fails + ' problem' + (fails > 1 ? 's' : '') + ' ❌' : 'clean ✅']]
+    [['Level', D.V.level + ' ' + D.V.name], ['Elements', D.els.length], ['Arrows', D.rels.length], ['Labelled', D.rels.filter((r) => r[2] && r[2] !== 'uses').length + ' / ' + D.rels.length], ['Check', fails ? fails + ' rule' + (fails > 1 ? 's' : '') + ' broken ❌' : 'all rules pass ✅']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
   }
 
@@ -171,9 +171,9 @@ SD.widget('documenting-architecture', function (root, ctx) {
     view = k; sel = null;
     if (!ctx.reduced) { stage.style.transform = `scale(${deeper ? 0.9 : 1.08})`; stage.style.opacity = '0.2'; requestAnimationFrame(() => requestAnimationFrame(() => { stage.style.transform = 'scale(1)'; stage.style.opacity = '1'; })); }
     render();
-    say({ context: 'Level 1, <b>System context</b>: one box for the system, its users and neighbours. Readable by anyone, including executives.', container: 'Level 2, <b>Containers</b>: the separately deployable or runnable parts and the protocols between them. The most useful diagram for most teams.', component: 'Level 3, <b>Components</b> inside the API application. Draw it only for complex containers, or generate it from code. Level 4 (code) is best left to the IDE.' }[k]);
+    say({ context: 'Level 1, <b>System context</b>: one box for the whole system, plus its users and the outside systems it needs. <b>Right for everyone</b>, including executives. Wrong place for technology names or internal parts.', container: 'Level 2, <b>Containers</b>: the parts that run separately (apps, databases, queues) and the protocols between them. <b>Right for engineers and operations</b>, and the most useful diagram for most teams. Too detailed for an executive.', component: 'Level 3, <b>Components</b>: the building blocks inside one container, here the API application. <b>Draw it only for complicated containers</b>, or generate it from the code, because it changes often. Level 4 (classes) is best left to the code editor to generate.' }[k]);
   }
   function say(t) { log.prepend(el('div', { html: t })); while (log.children.length > 30) log.lastChild.remove(); }
   render();
-  say('Tap <b>Bookstore ⊕</b> to zoom from context to containers, then <b>API application ⊕</b> for its components. Then try <b>Bad diagram + lint</b> on each level.');
+  say('Start here: tap <b>Bookstore ⊕</b> to zoom from context to containers, then <b>API application ⊕</b> to see its components. Then press <b>Show the bad version</b> on each level and read which rules it breaks.');
 });

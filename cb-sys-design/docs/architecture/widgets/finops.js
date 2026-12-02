@@ -63,19 +63,19 @@ SD.widget('finops', function (root, ctx) {
       });
       return wrap;
     };
-    ctl.append(seg('Window', [[1, '24 h'], [7, '7 days']], 'days'), seg('Autoscaling', [[false, 'Off'], [true, 'On']], 'scale'), seg('Cache 40%', [[false, 'Off'], [true, 'On']], 'cache'));
+    ctl.append(seg('Show', [[1, 'One day'], [7, 'One week']], 'days'), seg('Autoscaling (servers follow the traffic)', [[false, 'Off'], [true, 'On']], 'scale'), seg('Cache (answers 40% of requests)', [[false, 'Off'], [true, 'On']], 'cache'));
     const slider = (k, label, max) => {
       const out = el('b', { text: st[k] + '%' });
       const inp = el('input', { type: 'range', min: 0, max, step: 10, value: st[k], 'aria-label': label });
       inp.addEventListener('input', () => { st[k] = +inp.value; out.textContent = st[k] + '%'; update(); });
       return el('label', { style: { display: 'flex', flexDirection: 'column', gap: '2px', flex: '1 1 150px', minWidth: '140px' } }, el('span', null, label + ': ', out), inp);
     };
-    ctl.append(slider('ri', 'Commitment (% of floor)', 150), slider('spot', 'Spot share above commitment', 100));
+    ctl.append(slider('ri', 'Committed capacity (% of the always-on floor)', 150), slider('spot', 'Share of the rest bought as cheap spot', 100));
     root.append(ctl);
 
     const S = svg('svg', { viewBox: `0 0 ${VW} ${VH}`, role: 'img', 'aria-label': 'Provisioned versus used capacity', style: narrow ? '' : 'max-width:760px;display:block;margin:0 auto' });
     root.append(el('div', { class: 'w-stage' }, S,
-      el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--accent)">▆</b> paid capacity · <b>━</b> demand · <b style="color:var(--err)">▆</b> waste · <b style="color:var(--ok)">┄</b> committed instances. Y axis: instances. $0.20/instance-hour, 100 req/s each, 25% headroom (<em>illustrative</em>).' })));
+      el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--accent)">▆</b> paid capacity (servers you pay for) · <b>━</b> demand (servers the traffic needs) · <b style="color:var(--err)">▆</b> waste (paid, not used) · <b style="color:var(--ok)">┄</b> servers under a commitment. The vertical axis counts servers. Each server costs $0.20 an hour and handles 100 requests a second; 25% spare room is kept for safety (<em>illustrative</em>).' })));
     const stats = el('div', { class: 'w-stats' });
     const bars = el('div', { style: { marginTop: '10px', display: 'grid', gap: '6px' } });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
@@ -112,18 +112,18 @@ SD.widget('finops', function (root, ctx) {
       stats.innerHTML = '';
       const add = (k, v) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` }));
       add('Bill (' + (st.days === 1 ? 'day' : 'week') + ')', money(m.total));
-      add('vs all on-demand', money(m.odAll + m.cdn));
-      add('Capacity used', Math.round(m.util * 100) + '%');
-      add('$ per 1M requests', '$' + (m.total / m.reqM).toFixed(3));
-      add('Spot reclaims (est.)', m.interrupts.toFixed(1));
+      add('Same at full on-demand price', money(m.odAll + m.cdn));
+      add('Paid capacity really used', Math.round(m.util * 100) + '%' + (m.util >= 0.6 ? ' ✅' : m.util >= 0.45 ? ' ⚠' : ' ❌'));
+      add('Unit cost per 1M requests', '$' + (m.total / m.reqM).toFixed(3));
+      add('Spot servers taken back (estimate)', m.interrupts.toFixed(1));
 
       const parts = [
-        ['Committed', m.riCost - m.unusedRi, 'var(--ok)'],
+        ['Committed, used', m.riCost - m.unusedRi, 'var(--ok)'],
         ['Unused commitment', m.unusedRi, 'var(--warn)'],
         ['On-demand', m.odCost, 'var(--accent)'],
         ['Spot', m.spotCost, 'var(--text-3)'],
-        ['Cache / CDN', m.cdn, 'var(--border)'],
-        ['of which idle waste', m.wasteCost, 'var(--err)']
+        ['Cache service', m.cdn, 'var(--border)'],
+        ['Part of bill that is idle', m.wasteCost, 'var(--err)']
       ];
       const mx = Math.max(...parts.map((p) => p[1]), 1);
       bars.innerHTML = '';
@@ -134,11 +134,11 @@ SD.widget('finops', function (root, ctx) {
         el('span', { text: money(v), style: { fontFamily: 'var(--mono)', fontSize: '13px', minWidth: '64px', textAlign: 'right' } }))));
 
       let msg;
-      if (!st.scale) msg = 'Fixed fleet sized for the <b>weekly peak</b> + headroom: everything above the black line is paid but unused. Turn autoscaling on.';
-      else if (m.unusedRi > m.riCost * 0.05) msg = 'Commitment above the floor: at night the fleet shrinks below the committed line and you pay for <b>unused commitment</b>. Commit to the floor, not the peak.';
-      else if (st.ri < 50) msg = 'The always-on floor is billed at on-demand prices. Commit to more of it: that portion is used every hour.';
-      else if (st.spot > 60) msg = 'Most of the burst is on spot: cheapest, but every reclaim must be survivable. Keep an on-demand floor for critical paths.';
-      else msg = 'Good shape: floor committed, burst autoscaled. ' + (st.cache ? 'Caching cut the instances you need.' : 'Try the cache: it reduces <b>quantity</b>, which discounts cannot.');
+      if (!st.scale) msg = '❌ <b>Problem: you pay for the peak all day.</b> The number of servers is fixed at the busiest hour of the week plus spare room. Everything above the black line is paid for and unused. <b>To fix it:</b> turn autoscaling on.';
+      else if (m.unusedRi > m.riCost * 0.05) msg = '❌ <b>Problem: over-committed.</b> At night the servers you need drop below the green committed line, and you still pay for the commitment (the "Unused commitment" bar). <b>To fix it:</b> lower the committed capacity to 100% of the floor or less. Commit to the floor, never to the peak.';
+      else if (st.ri < 50) msg = '⚠ <b>Money left on the table.</b> The floor runs every hour of the day, yet most of it is billed at the full on-demand price. <b>To fix it:</b> raise the committed capacity towards 80–100% of the floor. That part is always used, so the discount carries almost no risk.';
+      else if (st.spot > 60) msg = '⚠ <b>Cheapest, but fragile.</b> Most of the capacity above the commitment is spot, which the provider can take back at two minutes\' notice. <b>Right for</b> web servers that keep no data and for batch jobs. <b>Wrong for</b> anything that must not stop: keep some on-demand servers for those paths.';
+      else msg = '✅ <b>Good setup for a service with a daily peak.</b> The steady floor is committed at a discount, and the changing part is autoscaled so little is idle. ' + (st.cache ? 'The cache also cut the number of servers you need.' : 'Next, try the cache: it reduces the <b>quantity</b> of servers, which no discount can do.');
       log.innerHTML = ''; log.append(el('div', { html: msg }));
     }
     update();

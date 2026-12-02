@@ -18,9 +18,9 @@
     examples: 'Risk register, pre-mortem',
     tagline: 'Write down what could go wrong, put a <b>price and an owner</b> on each item, and decide on purpose whether to avoid, reduce, transfer or accept it, including how hard it would be to <b>leave a vendor</b>.',
     tldr: {
-      problem: 'Every architecture carries risk: a dependency vanishes, a vendor update crashes every machine, the one engineer who understands billing resigns, a contract makes leaving impossible. Unmanaged, these risks are discovered in production, by customers.',
-      idea: 'Keep a living <b>risk register</b>: each risk has a likelihood, an impact, an <b>owner</b>, a <b>response</b> (avoid, mitigate, transfer, accept), a <b>trigger</b> that says when to act and a review date. Find risks with <b>pre-mortems</b>, <b>risk storming</b> and <b>ATAM</b>. Rank them by <b>expected loss</b>, not only by colour on a heat map.',
-      insight: 'The goal is not zero risk. It is <b>risk you chose</b>: every residual risk is inside the agreed <b>risk appetite</b>, has a named owner, and has a tested plan. Vendor lock-in is one risk among many; price the <b>exit cost</b> instead of trying to remove it.',
+      problem: 'Every system depends on things that can fail or change. A library it uses disappears. A supplier sends an update that crashes every machine. The one engineer who understands billing resigns. A contract makes it impossible to leave a supplier. If nobody thought about these in advance, they are discovered in production, by customers.',
+      idea: 'Keep a living <b>risk register</b>: a list of what could go wrong. Each risk has a likelihood (how probable), an impact (how costly), an <b>owner</b> (one named person), a <b>response</b> (avoid it, mitigate it, which means reduce it, transfer it to someone else, or accept it), a <b>trigger</b> (the signal that says "act now") and a review date. Find the risks with a <b>pre-mortem</b> (imagine the project has failed and ask why), with <b>risk storming</b> (the team marks risky spots on the architecture diagram) and with the <b>Architecture Tradeoff Analysis Method (ATAM)</b>, a structured review. Rank them by <b>expected loss</b>, which is likelihood times impact, and not only by their colour on a chart.',
+      insight: 'The goal is not zero risk. It is <b>risk you chose</b>: every risk that remains is within the limit the business agreed to carry (its <b>risk appetite</b>), has a named owner, and has a tested plan. Vendor lock-in, being unable to leave a supplier, is one risk among many. Put a price on leaving (the <b>exit cost</b>) and keep it affordable; do not try to remove it completely.',
       numbers: [
         { v: '4 + 1', l: 'responses: avoid, mitigate, transfer, accept (+ exploit for opportunities)' },
         { v: '< 10%', l: 'of random hazard pairs a typical risk matrix ranks correctly (Cox, 2008)' },
@@ -29,18 +29,18 @@
     },
 
     intro: {
-      what: 'Risk management is the habit of <b>listing what could go wrong</b>, estimating how likely and how bad each thing is, and choosing a response before it happens. For an architect, risks include technical failures, security holes, vendor and licence changes, key people leaving, compliance gaps and late delivery. <b>Vendor lock-in</b> is the risk that leaving a supplier becomes too expensive to do.',
+      what: 'Every system depends on things outside the team\'s control: a cloud region, an open-source library, a supplier, a person who knows how something works. Any of them can fail or change. A <b>risk</b> is something that <i>might</i> happen and would hurt if it did. It has not happened yet. That is the point: you can still decide what to do about it.<br><br>Each risk is described by two numbers. <b>Likelihood</b> is the chance that it happens, for example 20% per year. <b>Impact</b> is what it costs if it does, for example $2 million. Multiply them and you get the <b>expected loss</b>: 20% × $2 million = $400,000 per year. This one number lets you compare very different risks and decide which deserve money.<br><br>The risks are kept in a <b>risk register</b>: a list with one row per risk. Each row names an <b>owner</b>, one person who is responsible for it, and a <b>trigger</b>, a signal you can observe that says the risk is starting to happen and the plan must start.<br><br>For each risk you choose one of four <b>responses</b>:<br>• <b>Avoid</b>: change the plan so that the risk cannot happen.<br>• <b>Mitigate</b>: make it less likely or less damaging.<br>• <b>Transfer</b>: make someone else pay for it, through insurance or a contract.<br>• <b>Accept</b>: decide knowingly to live with it.<br>What is left after the response is the <b>residual risk</b>. The business sets a limit on how much residual risk it will carry, called its <b>risk appetite</b>. Anything above that limit needs more work or a signature from someone senior.<br><br><b>Vendor lock-in</b> is one particular risk: leaving a supplier (a vendor) has become so expensive that you cannot realistically do it, even when the price rises or the service gets worse. The cost of leaving is the <b>exit cost</b>. You cannot remove lock-in completely, and trying to is very expensive. You can keep the exit cost low enough that leaving remains a real option.<br><br>The main idea: <b>write the risks down, put a price and an owner on each one, and choose the response on purpose.</b> This matters because a risk nobody chose is still accepted. It is accepted by accident, with no owner and no plan, and is found on the day it happens.',
       analogy: {
         icon: '🏠',
         title: 'A homeowner before winter',
         text: 'A homeowner cannot stop storms, but can <b>avoid</b> some risks (do not build on the flood plain), <b>reduce</b> others (clean the gutters), <b>transfer</b> some (buy insurance) and <b>accept</b> the rest (a few broken roof tiles). They check the list each autumn. The analogy breaks in one place: insurance pays money back, while in software a transferred risk still hurts your users.'
       },
-      problem: 'A team ships a payment service that depends on one cloud region, one open-source library and one senior engineer. Nobody wrote these down. The region has an outage, the library has a critical CVE, and the engineer is on holiday, all in the same quarter. The question this page answers is <b>"which risks are worth spending on, who owns each one, and how do we know when to act?"</b>',
+      problem: 'A team ships a payment service. It runs in <b>one cloud region</b>, it uses <b>one open-source library</b> for its core logic, and <b>one senior engineer</b> understands the billing code. Nobody wrote these three facts down as risks.<br><br>Take the first one and put numbers on it. Suppose the region has a 20% chance each year of a long outage, and an outage costs $2 million in lost payments. The expected loss is 20% × $2 million = <b>$400,000 a year</b>. A standby copy in a second region would cost about $120,000 a year and remove about 70% of that loss. So it would save $280,000 a year for $120,000. It was a good deal, and nobody made it, because nobody did the sum.<br><br>Then, in the same three months, the region has an outage, the library gets a critical security flaw, and the engineer is on holiday. Nobody knows who decides, what the fallback is, or what had been agreed in advance.<br><br>The question this page answers is: <b>which risks are worth spending on, who owns each one, and how do we know when to act?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Hope plus a heroic team',
-          text: 'Risks live in people\'s heads. When one fires, the strongest engineers drop everything and fix it. It seems to work, because <b>most risks do not fire most of the time</b>.',
+          text: 'The risks live in people\'s heads. When one happens, the strongest engineers drop everything and fix it. It seems to work, because <b>most risks do not happen most of the time</b>. <b>This works until two or three happen together</b>, or until one of the heroes is away.',
           scene: {
             nodes: [
               { id: 'plan', label: 'Project plan', sub: 'no risk list', kind: 'policy', at: [210, 0] },
@@ -56,7 +56,7 @@
         {
           stage: 'breaks',
           title: 'Three risks fire at once',
-          text: 'A vendor update breaks production, a library CVE needs patching everywhere, and the one person who knows the billing code is away. Nobody knows who decides, what the fallback is, or <b>what was already accepted</b>.',
+          text: 'A supplier\'s update breaks production. A library has a publicly listed security flaw, known as a CVE (Common Vulnerabilities and Exposures) entry, that must be patched everywhere. The one person who knows the billing code is away. Nobody knows who decides, what the fallback is, or <b>what had already been accepted</b>. <b>This is the problem: the risks were real all along, but nobody owned them, so there is no plan on the day they arrive.</b>',
           scene: {
             nodes: [
               { id: 'plan', label: 'Project plan', sub: 'date slips', kind: 'policy', at: [210, 0] },
@@ -74,7 +74,7 @@
         {
           stage: 'fix',
           title: 'A register with owners and triggers',
-          text: 'Each risk is written down with an <b>owner</b>, a response and a trigger. The vendor sits behind an interface with a staged rollout, the library is pinned and scanned, the billing knowledge is shared. When something fires, the <b>plan already exists</b>.',
+          text: 'Each risk is written down with an <b>owner</b>, a response and a trigger. The supplier sits behind an interface of our own, and its updates arrive in stages. The library is fixed at a known version and scanned for flaws. The billing knowledge is shared between two people. When something happens, the <b>plan already exists</b>. <b>This is the fix because every risk was looked at, priced and given to one person before it happened.</b> Choose something lighter for a small experiment that is cheap to undo: a full register would cost more than the risks on it.',
           scene: {
             nodes: [
               { id: 'plan', label: 'Risk register', sub: 'owner · trigger', kind: 'store', at: [210, 0] },
@@ -90,7 +90,7 @@
           }
         }
       ],
-      usedBy: ['ISO 31000 risk management guidelines (2018)', 'SEI ATAM architecture evaluations', 'NASA and defence programmes (risk matrices, risk registers)', 'Banks and insurers (risk appetite statements)', 'Teams running pre-mortems before launches'],
+      usedBy: ['ISO 31000 risk management guidelines (2018)', 'SEI ATAM architecture evaluations', 'NASA (the US space agency) and defence programmes (risk matrices, risk registers)', 'Banks and insurers (risk appetite statements)', 'Teams running pre-mortems before launches'],
       whenToUse: [
         'Before committing to an architecture, a vendor or a launch date: run a pre-mortem or risk storming session',
         'When a system becomes business-critical, regulated or dependent on a single supplier',
@@ -102,14 +102,30 @@
         'Recovering after an outage: that is <a href="disaster-recovery.html">Disaster Recovery</a>; this page decides how much to invest before'
       ],
       glossary: [
-        { term: 'Risk', def: 'ISO 31000: the "effect of uncertainty on objectives"; it can be negative (a threat) or positive (an opportunity).' },
-        { term: 'Risk register', def: 'The list of identified risks with likelihood, impact, owner, response, trigger and status.' },
+        { term: 'Risk', def: 'Something that might happen and would affect your goals. The standard ISO 31000 defines it as the "effect of uncertainty on objectives"; it can be negative (a threat) or positive (an opportunity).' },
+        { term: 'ISO 31000', def: 'The risk management guidelines published by the International Organization for Standardization (ISO).' },
+        { term: 'Likelihood / impact', def: 'Likelihood is the chance that the risk happens in a period, such as 20% per year. Impact is the cost if it does, in money or in user-minutes lost.' },
         { term: 'Expected loss', def: 'Likelihood × impact over a period, e.g. 10% per year × $2M = $200K per year.' },
+        { term: 'Risk register', def: 'The list of identified risks with likelihood, impact, owner, response, trigger and status.' },
+        { term: 'Owner', def: 'The one named person who is accountable for a risk: for watching it and for starting the plan.' },
+        { term: 'Avoid / mitigate / transfer / accept', def: 'The four responses. Avoid: change the plan so it cannot happen. Mitigate: make it less likely or less damaging. Transfer: have someone else carry the cost (insurance, contract). Accept: knowingly live with it.' },
         { term: 'Residual risk', def: 'The risk that remains after the chosen response is in place.' },
         { term: 'Risk appetite', def: 'How much risk the organisation is willing to carry to reach its goals, agreed by its leaders.' },
-        { term: 'Pre-mortem', def: 'Gary Klein\'s exercise: imagine the project has already failed and ask everyone to write down why.' },
         { term: 'Trigger', def: 'An observable signal (a metric, a date, an event) that says a risk is turning into an issue and the plan must start.' },
-        { term: 'Vendor lock-in', def: 'When leaving a supplier is so expensive (data, APIs, contracts, skills) that you effectively cannot.' }
+        { term: 'Pre-mortem', def: 'Gary Klein\'s exercise: imagine the project has already failed and ask everyone to write down why.' },
+        { term: 'Risk storming', def: 'A workshop where the team looks at the architecture diagram and each person marks where they see risk. Disagreements show where to look closer.' },
+        { term: 'ATAM', def: 'Architecture Tradeoff Analysis Method: a structured architecture review from the Software Engineering Institute (SEI) at Carnegie Mellon University. It lists the risks and trade-offs in a design.' },
+        { term: 'Risk matrix / heat map (5×5)', def: 'A grid with likelihood on one side and impact on the other, each split into 5 levels, coloured green, amber and red. Good for showing risks; poor for ranking them.' },
+        { term: 'Vendor lock-in', def: 'When leaving a supplier is so expensive (data, APIs, contracts, skills) that you effectively cannot.' },
+        { term: 'Exit cost / exit plan', def: 'What it would cost to leave a supplier, and the written, tested description of how you would do it.' },
+        { term: 'Port and adapter', def: 'Your own small interface (the port) that your code calls, with one piece of code behind it (the adapter) that talks to the supplier. Changing supplier then means a new adapter, not a rewrite.' },
+        { term: 'SDK', def: 'Software development kit: the code library a supplier gives you to call its service.' },
+        { term: 'SLA', def: 'Service level agreement: the supplier\'s contractual promise about availability, usually with a small refund (credits) when it is broken.' },
+        { term: 'CVE', def: 'Common Vulnerabilities and Exposures: the public list of known security flaws. "A CVE" is one listed flaw.' },
+        { term: 'OSS', def: 'Open-source software: software whose source code is published for anyone to use and change.' },
+        { term: 'SBOM', def: 'Software bill of materials: the full list of libraries, with versions, that a system is built from.' },
+        { term: 'Bus factor', def: 'How many people could leave before nobody can run or change a system. A bus factor of 1 means one person holds all the knowledge.' },
+        { term: 'Staged rollout / canary', def: 'Sending an update to a few machines first (the canary group), then to a growing share, so that a bad update hurts only a few.' }
       ]
     },
 
@@ -128,7 +144,7 @@
         'Every critical vendor has an exit plan with a tested data export in the last 12 months',
         'Bus factor ≥ 2 for every production system (two people can operate and change it)',
         'Third-party updates reach production in stages (canary → % rollout), never all at once',
-        'Dependency inventory (SBOM) answers "where do we use library X?" in under 1 hour'
+        'An inventory of every library in use, a software bill of materials (SBOM), answers "where do we use library X?" in under 1 hour'
       ],
       outOfScope: [
         '<b>Register theatre</b>: a spreadsheet filled once for an audit and never read again',
@@ -140,22 +156,23 @@
     },
 
     calculator: {
+      intro: 'This puts a price on <b>one risk</b> and tests whether a protection against it is worth buying. You enter how likely the risk is each year and what it would cost if it happened. Multiplied, they give the <b>expected loss</b>: the average yearly cost of living with the risk. Then you enter a <b>mitigation</b> (a protection): what it costs per year, and what share of the loss it removes. The last input is the <b>risk appetite</b>: the most expected loss per risk that the business agreed to carry. Read the <b>Decision</b> line at the bottom. One thing to try: raise the mitigation cost from $120K to $400K and watch the decision change from "pays for itself" to "costs more than it saves".',
       inputs: [
-        { id: 'p', label: 'Likelihood per year', min: 1, max: 95, value: 20, unit: '%' },
-        { id: 'impact', label: 'Impact if it happens ($K)', min: 10, max: 20000, value: 2000, log: true, unit: 'K' },
-        { id: 'cost', label: 'Mitigation cost per year ($K)', min: 0, max: 2000, value: 120, step: 10, unit: 'K' },
-        { id: 'eff', label: 'Mitigation effectiveness', min: 0, max: 100, value: 70, step: 5, unit: '%' },
-        { id: 'appetite', label: 'Risk appetite: max residual per risk ($K / yr)', min: 10, max: 1000, value: 100, step: 10, unit: 'K' }
+        { id: 'p', label: 'Chance it happens in a year (likelihood)', help: 'How probable the event is within one year. 20% means about once in five years.', min: 1, max: 95, value: 20, unit: '%' },
+        { id: 'impact', label: 'Cost if it happens ($ thousands)', help: 'The damage from one occurrence: lost revenue, repair work, fines, refunds. 2,000 means $2 million.', min: 10, max: 20000, value: 2000, log: true, unit: 'K' },
+        { id: 'cost', label: 'Yearly cost of the protection ($ thousands)', help: 'What the mitigation costs each year, whether or not the event happens. Lower is better.', min: 0, max: 2000, value: 120, step: 10, unit: 'K' },
+        { id: 'eff', label: 'Share of the loss the protection removes', help: 'How effective the mitigation is. 70% means the expected loss falls to 30% of what it was. Higher is better.', min: 0, max: 100, value: 70, step: 5, unit: '%' },
+        { id: 'appetite', label: 'Risk appetite: most expected loss allowed per risk ($ thousands a year)', help: 'The limit the business leaders agreed to. A remaining loss above this needs more protection or a senior signature.', min: 10, max: 1000, value: 100, step: 10, unit: 'K' }
       ],
       outputs: [
-        { label: 'Expected annual loss before (likelihood × impact)', f: (v) => k(el(v).before) },
-        { label: 'Residual expected loss after mitigation', f: (v) => k(el(v).after) + ' / yr' },
-        { label: 'Loss avoided per year', f: (v) => k(el(v).cut) },
-        { label: 'ROI of mitigation ((avoided − cost) ÷ cost)', f: (v) => { const r = el(v).roi; return r === Infinity ? 'free' : (r * 100).toFixed(0) + '%' + (r < 0 ? ' (costs more than it saves)' : ''); } },
-        { label: 'Priority score (5×5: L × I, 1–25)', f: (v) => { const s = bucketL(v.p) * bucketI(v.impact); return s + ' / 25 · ' + (s >= 15 ? 'high' : s >= 8 ? 'medium' : 'low'); } },
-        { label: 'Decision', f: (v) => { const e = el(v); if (e.after > v.appetite) return e.roi > 0 ? 'mitigate, and still above appetite: add controls or sign off' : 'above appetite: avoid, transfer or escalate'; return e.roi > 0 ? 'mitigate: pays for itself, residual within appetite' : (e.before <= v.appetite ? 'accept: within appetite, mitigation not worth it' : 'mitigation works but costs more than it saves: look for a cheaper one'); } }
+        { label: 'Expected loss per year with no protection (likelihood × impact)', help: 'The average yearly cost of doing nothing. This is the number to rank risks by. Lower is better.', f: (v) => k(el(v).before) },
+        { label: 'Expected loss per year that remains with the protection', help: 'The residual risk. Compare it with the risk appetite: it should be at or below it.', f: (v) => k(el(v).after) + ' / yr' },
+        { label: 'Loss avoided per year', help: 'How much expected loss the protection removes. Higher is better.', f: (v) => k(el(v).cut) },
+        { label: 'Return on the protection ((avoided − cost) ÷ cost)', help: 'Return on investment (ROI). Above 0% the protection saves more than it costs. Below 0% it costs more than it saves.', f: (v) => { const r = el(v).roi; return r === Infinity ? 'free' : (r * 100).toFixed(0) + '%' + (r < 0 ? ' (costs more than it saves)' : ''); } },
+        { label: 'Priority score on a 5×5 chart (likelihood level × impact level, 1–25)', help: 'The usual risk-matrix score: each number is turned into a level from 1 to 5 and the two levels are multiplied. 15 or more is "high". It is coarse: very different risks can get the same score.', f: (v) => { const s = bucketL(v.p) * bucketI(v.impact); return s + ' / 25 · ' + (s >= 15 ? 'high' : s >= 8 ? 'medium' : 'low'); } },
+        { label: 'Decision', help: 'What to do, from two tests: does the protection save more than it costs, and is what remains within the risk appetite?', f: (v) => { const e = el(v); if (e.after > v.appetite) return e.roi > 0 ? 'mitigate, and still above appetite: add controls or sign off' : 'above appetite: avoid, transfer or escalate'; return e.roi > 0 ? 'mitigate: pays for itself, residual within appetite' : (e.before <= v.appetite ? 'accept: within appetite, mitigation not worth it' : 'mitigation works but costs more than it saves: look for a cheaper one'); } }
       ],
-      note: 'Expected loss is a <b>mean</b>: it hides the tail. A 1% chance of a $50M loss and a 50% chance of $1M both give $500K/year, but only one can end the company, so check the impact against the appetite as well (see the Monte Carlo snippet below). The priority buckets are a common 5×5 scheme (<em>rule of thumb</em>): likelihood <5 / 20 / 50 / 80%, impact <$50K / $250K / $1M / $5M.'
+      note: '<b>How the numbers are worked out.</b> Expected loss = likelihood × impact. With the starting values that is 20% × $2M = $400K a year. The protection removes its stated share of that (70%, so $280K), which leaves $120K. The return compares what is avoided with what the protection costs. The priority score uses a common 5×5 scheme (<em>rule of thumb</em>): likelihood levels change at 5%, 20%, 50% and 80%, and impact levels at $50K, $250K, $1M and $5M. <b>What to notice:</b> expected loss is an <b>average</b>, and an average hides the worst case. A 1% chance of losing $50M and a 50% chance of losing $1M both give $500K a year, but only the first can end the company. So also check the impact itself against what the business could survive (see the Monte Carlo snippet below, which simulates many possible years).'
     },
 
     api: [
@@ -177,15 +194,15 @@
     architecture: {
       title: 'The risk management loop: identify → assess → respond → monitor',
       nodes: [
-        { id: 'src', label: 'Identify', sub: 'pre-mortem · storming', kind: 'team', wide: [90, 110], tall: [210, 0], tip: 'Pre-mortems, risk storming on the C4 diagrams, incident history, dependency scans, vendor reviews.' },
-        { id: 'atam', label: 'ATAM review', sub: 'risks · sensitivity', kind: 'policy', wide: [90, 250], tall: [350, 105], tip: 'SEI ATAM outputs risks, non-risks, sensitivity points and trade-off points against quality-attribute scenarios.' },
+        { id: 'src', label: 'Identify', sub: 'pre-mortem · storming', kind: 'team', wide: [90, 110], tall: [210, 0], tip: 'Ways to find risks: pre-mortems, risk storming on the architecture diagrams (for example C4 (context, containers, components, code) diagrams), the history of past incidents, scans of dependencies, reviews of suppliers.' },
+        { id: 'atam', label: 'ATAM review', sub: 'risks · sensitivity', kind: 'policy', wide: [90, 250], tall: [350, 105], tip: 'The Architecture Tradeoff Analysis Method (ATAM) from the Software Engineering Institute (SEI). It tests the design against written scenarios and lists risks, non-risks, sensitivity points (decisions that strongly affect one quality) and trade-off points (decisions that help one quality and hurt another).' },
         { id: 'reg', label: 'Risk register', sub: 'ID · L · I · owner', kind: 'store', wide: [280, 165], tall: [210, 105], tip: 'One row per risk: cause → event → effect, likelihood, impact, owner, response, trigger, status.' },
         { id: 'mon', label: 'Triggers + review', sub: 'monthly · on event', kind: 'compute', wide: [280, 330], tall: [70, 105], tip: 'Watch the triggers, re-score on a cadence and after incidents, licence changes or departures.' },
         { id: 'appetite', label: 'Risk appetite', sub: 'leadership limit', kind: 'person', wide: [470, 30], tall: [350, 215], tip: 'How much residual risk the business accepts, per category. Residual above appetite needs work or explicit sign-off.' },
-        { id: 'assess', label: 'Assess', sub: 'L × I · expected loss', kind: 'policy', wide: [470, 165], tall: [210, 215], tip: 'Score on a 5×5 matrix for communication, but rank by expected loss and check the worst case.' },
+        { id: 'assess', label: 'Assess', sub: 'L × I · expected loss', kind: 'policy', wide: [470, 165], tall: [210, 215], tip: 'Give each risk a likelihood (L) and an impact (I). Score it on a 5×5 matrix to show it to others, but rank by expected loss and check the worst case.' },
         { id: 'avoid', label: 'Avoid', sub: 'change the plan', kind: 'policy', wide: [680, 30], tall: [70, 325], tip: 'Remove the cause: do not take the dependency, drop the feature, choose another design.' },
         { id: 'mitig', label: 'Mitigate', sub: 'lower L or I', kind: 'service', wide: [680, 140], tall: [210, 325], tip: 'Reduce likelihood (tests, staged rollout) or impact (redundancy, fallbacks, blast-radius limits).' },
-        { id: 'transfer', label: 'Transfer', sub: 'insure · contract', kind: 'external', wide: [680, 250], tall: [350, 325], tip: 'Move the financial impact: insurance, SLA credits, indemnity. Your users still feel the outage.' },
+        { id: 'transfer', label: 'Transfer', sub: 'insure · contract', kind: 'external', wide: [680, 250], tall: [350, 325], tip: 'Move the financial impact to someone else: insurance, refunds under a service level agreement (SLA), or a contract clause that makes the supplier pay (indemnity). Your users still feel the outage.' },
         { id: 'accept', label: 'Accept', sub: 'signed + trigger', kind: 'person', wide: [680, 360], tall: [350, 435], tip: 'A deliberate, recorded choice by someone with authority, with a trigger that reopens it.' },
         { id: 'port', label: 'Port + exit plan', sub: 'lock-in mitigation', kind: 'service', wide: [890, 140], tall: [70, 435], tip: 'Your own interface in front of the vendor, portable data, a tested export and a contract exit clause.' },
         { id: 'resid', label: 'Residual risk', sub: '≤ appetite?', kind: 'store', wide: [890, 300], tall: [210, 435], tip: 'What remains after the response. Compare to appetite; record and monitor it.' }
@@ -210,64 +227,88 @@
 
     scenarios: [
       {
-        id: 'premortem', title: 'Pre-mortem fills the register', tone: 'ok',
+        id: 'premortem', title: 'Finding the risks: imagine the project has already failed', tone: 'ok',
         steps: [
-          { text: 'Before a migration to a new payments provider, the architect runs a <b>pre-mortem</b>: "It is a year from now and the migration was a disaster. Write down why." Two minutes, silently.', nodes: ['src'], badges: { src: '30 min' } },
-          { text: 'Reasons come round the room one at a time: <i>webhook format differs</i>, <i>only Priya knows reconciliation</i>, <i>no way to export card tokens</i>. Each becomes a register entry: cause → event → effect.', flow: ['src>reg'], badges: { reg: '+9 risks' } },
-          { text: 'Each risk is scored: likelihood per year and impact in dollars. "No token export" scores 20% × $3M = <b>$600K/yr</b> expected loss, top of the list.', flow: ['reg>assess'], warn: ['assess'], badges: { assess: ['$600K/yr', 'warn'] } },
-          { text: 'Leadership\'s appetite is ≤ $100K/yr residual per risk, so it must be treated. Response: <b>mitigate</b>, with a token-portability clause in the contract and a port in front of the SDK.', flow: ['appetite>assess', 'assess>mitig', 'mitig>port'], ok: ['port'] },
-          { text: 'Residual drops to about $90K/yr, inside appetite. Owner and trigger ("contract renewal, or export test fails") are recorded.', flow: ['mitig>resid', 'resid>mon'], ok: ['resid'], tone: 'ok', badges: { resid: ['≤ appetite', 'ok'] } }
+          { text: 'Before moving to a new payments provider, the architect runs a <b>pre-mortem</b>. She tells the team: "It is a year from now and the migration was a disaster. Write down why." Everyone writes silently for two minutes. Imagining a failure that has already happened makes people name causes they would otherwise keep quiet about.', status: 'correct', nodes: ['src'], badges: { src: '30 min' } },
+          { text: 'The reasons are read out one at a time: <i>the format of the provider\'s notifications is different</i>, <i>only Priya knows how payments are matched to orders</i>, <i>there is no way to export the stored card tokens</i>. Each becomes a row in the register, written as cause → event → effect.', status: 'correct', flow: ['src>reg'], badges: { reg: '+9 risks' } },
+          { text: 'Each risk gets two numbers: likelihood per year and impact in dollars. "No token export" scores 20% × $3M = <b>$600K a year</b> of expected loss. It goes to the top of the list.', status: 'problem', flow: ['reg>assess'], warn: ['assess'], badges: { assess: ['$600K/yr', 'warn'] } },
+          { text: 'The leaders\' risk appetite is at most $100K a year of remaining loss per risk, so this one must be dealt with. The response is to <b>mitigate</b>: a contract clause that guarantees the tokens can be exported, and an interface of our own (a port) in front of the provider\'s code library, its software development kit (SDK).', status: 'fix', flow: ['appetite>assess', 'assess>mitig', 'mitig>port'], ok: ['port'] },
+          { text: 'The remaining loss drops to about $90K a year, inside the appetite. The owner and the trigger ("contract renewal, or the export test fails") are recorded.', status: 'correct', flow: ['mitig>resid', 'resid>mon'], ok: ['resid'], tone: 'ok', badges: { resid: ['≤ appetite', 'ok'] } },
+          { text: '<b>A pre-mortem is the right way to start</b> before any large commitment: a migration, a new supplier, a launch date. It takes 30 minutes and finds risks that a normal review misses. <b>Skip it</b> only for small experiments that are cheap to undo.', status: 'choose', nodes: ['src', 'reg'], ok: ['src'], badges: { src: ['before you commit', 'ok'] } }
         ]
       },
       {
-        id: 'crowdstrike', title: 'Failure: a trusted vendor update (CrowdStrike, July 2024)', tone: 'err',
+        id: 'crowdstrike', title: 'What goes wrong: a trusted supplier\'s update (CrowdStrike, July 2024)', tone: 'err',
         steps: [
-          { text: 'On 19 July 2024 a CrowdStrike Falcon <b>content update</b> (Channel File 291) caused an out-of-bounds memory read in a Windows kernel driver. Machines that received it crashed and could not boot normally.', nodes: ['transfer'], err: ['transfer'], labels: { transfer: { label: 'Security vendor', sub: 'kernel agent' } }, badges: { transfer: ['bad update', 'err'] }, tone: 'err' },
-          { text: 'Many customers had implicitly <b>accepted</b> "vendor content updates go everywhere at once", because it was the product default and nobody had written it down as a risk.', flow: ['assess>accept'], warn: ['accept'], badges: { accept: ['implicit', 'warn'] } },
-          { text: 'The impact was not in the register, so there was no plan: recovery needed <b>hands-on fixes per machine</b>, and BitLocker recovery keys had to be found first.', flow: ['accept>resid'], err: ['resid'], badges: { resid: ['not planned', 'err'] } },
-          { text: 'CrowdStrike\'s review added content validation, bounds checks and <b>staged deployment</b> of content updates, plus customer control over update timing. The general lesson: a vendor with kernel access is a top-tier risk; demand staged rollout and plan recovery.', flow: ['resid>mon', 'mon>reg', 'reg>assess', 'assess>mitig'], ok: ['mitig'], badges: { mitig: ['staged rollout', 'ok'] } }
+          { text: 'On 19 July 2024 a <b>content update</b> for CrowdStrike Falcon, a security product (the file was Channel File 291), made a Windows kernel driver read memory outside its allowed range. The kernel is the core of the operating system, so the fault crashed the whole machine. Machines that received the update could not start normally.', status: 'problem', nodes: ['transfer'], err: ['transfer'], labels: { transfer: { label: 'Security vendor', sub: 'kernel agent' } }, badges: { transfer: ['bad update', 'err'] }, tone: 'err' },
+          { text: 'Many customers had <b>accepted</b>, without ever deciding to, that "the supplier\'s content updates go to every machine at once". It was the product\'s default setting, and nobody had written it down as a risk. <b>This is the wrong kind of acceptance</b>: nobody chose it, signed it or owned it.', status: 'wrong', flow: ['assess>accept'], warn: ['accept'], badges: { accept: ['implicit', 'warn'] } },
+          { text: 'The impact was not in the register, so there was no plan. Recovery needed <b>a hands-on fix on each machine</b>, and the BitLocker recovery keys (the keys that unlock an encrypted Windows disk) had to be found first.', status: 'problem', flow: ['accept>resid'], err: ['resid'], badges: { resid: ['not planned', 'err'] } },
+          { text: 'CrowdStrike\'s review added checks on the content, bounds checks in the driver, and <b>staged deployment</b> of content updates, and gave customers control over when updates arrive.', status: 'fix', flow: ['resid>mon', 'mon>reg', 'reg>assess', 'assess>mitig'], ok: ['mitig'], badges: { mitig: ['staged rollout', 'ok'] } },
+          { text: 'The general lesson: <b>a supplier whose software runs inside the kernel of every machine is one of your largest risks</b>. Write it in the register, require that updates arrive in stages, and plan how you would recover. <b>Accepting a risk is fine. Accepting it by default, without knowing, is the mistake.</b>', status: 'choose', nodes: ['mitig', 'reg'], ok: ['mitig', 'reg'], badges: { reg: ['write it down', 'ok'] } }
         ]
       },
       {
-        id: 'lockin', title: 'Vendor lock-in: price the exit', tone: 'info',
+        id: 'lockin', title: 'Vendor lock-in: put a price on leaving', tone: 'info',
         steps: [
-          { text: 'A team adopts a managed queue with proprietary APIs. The register lists <b>four kinds of lock-in</b>: data (message history), API (SDK calls in 40 services), contractual (3-year commit) and skills (only this vendor\'s tooling).', flow: ['src>reg', 'reg>assess'], badges: { assess: '4 lock-in types' } },
-          { text: 'Full avoidance (multi-cloud everything) would double run cost. Accepting all of it means a <b>$2M exit</b> if prices rise. The middle path is to mitigate.', nodes: ['avoid', 'accept'], warn: ['avoid', 'accept'] },
-          { text: 'Mitigations: a <b>port</b> in the code so only one adapter imports the SDK, an open protocol where possible, data in an open format, a contract exit clause. Estimated exit cost drops to ~$300K (<em>estimate</em>).', flow: ['assess>mitig', 'mitig>port'], ok: ['port'], badges: { port: ['exit ≈ $300K', 'ok'] } },
-          { text: 'The remaining lock-in is <b>accepted on purpose</b> and recorded in an ADR, with the trigger "renewal price +20% or SLA breached twice".', flow: ['mitig>resid', 'resid>mon'], ok: ['resid'], tone: 'ok' }
+          { text: 'A team adopts a managed message queue that has its own, non-standard interface. The register lists <b>four kinds of lock-in</b>: data (the message history is stored there), interface (calls to the supplier\'s SDK in 40 services), contract (a 3-year commitment) and skills (the team knows only this supplier\'s tools).', status: 'problem', flow: ['src>reg', 'reg>assess'], badges: { assess: '4 lock-in types' } },
+          { text: 'There are two extremes. Avoiding all lock-in, by building everything to run on several clouds, would double the running cost. Accepting all of it means an <b>exit cost of $2M</b> if prices rise. Neither is a good deal, so the team takes the middle path and mitigates.', status: 'tradeoff', nodes: ['avoid', 'accept'], warn: ['avoid', 'accept'] },
+          { text: 'The mitigations: a <b>port</b> in the code, so that only one adapter uses the SDK; an open protocol where one exists; data kept in an open format; and a clause in the contract that allows leaving. The estimated exit cost drops to about $300K (<em>estimate</em>).', status: 'fix', flow: ['assess>mitig', 'mitig>port'], ok: ['port'], badges: { port: ['exit ≈ $300K', 'ok'] } },
+          { text: 'The lock-in that remains is <b>accepted on purpose</b>. It is recorded in an architecture decision record (ADR), a short note of the decision, with the trigger "price at renewal up 20%, or the service level agreement broken twice".', status: 'correct', flow: ['mitig>resid', 'resid>mon'], ok: ['resid'], tone: 'ok' },
+          { text: '<b>Choose your own interface plus an exit plan</b> for any supplier that matters: it is cheap and cuts the exit cost by most of its size. <b>Choose two live suppliers</b> only for the few paths where an outage is intolerable, because it doubles the work. <b>Choose no protection</b> only for tools you could replace in a week.', status: 'choose', nodes: ['port', 'resid'], ok: ['port'], badges: { port: ['default for key vendors', 'ok'] } }
         ]
       },
       {
-        id: 'scale', title: 'Scale: 200 risks and a red heat map', tone: 'warn',
+        id: 'scale', title: 'A year later: 200 risks and a chart that is all red', tone: 'warn',
         steps: [
-          { text: 'After a year, the register has <b>200 entries</b>. Forty are red. Leadership stops reading it.', nodes: ['reg'], warn: ['reg'], badges: { reg: ['200 rows', 'warn'] }, tone: 'warn' },
-          { text: 'The 5×5 matrix suffers <b>range compression</b>: a $300K risk and a $4M risk share a cell. Cox (2008) showed typical matrices rank most random pairs of hazards ambiguously.', flow: ['reg>assess'], warn: ['assess'], badges: { assess: ['same colour ≠ same risk', 'warn'] } },
-          { text: 'Fix: sort by <b>expected loss</b>, show the top 10 with owners and trends, merge duplicates, close risks whose cause is gone. Keep the matrix only as a communication picture.', flow: ['assess>mitig', 'mitig>resid'], ok: ['assess'], labels: { assess: { label: 'Rank by $', sub: 'top 10 · trend' } } },
-          { text: 'The monthly review now takes 30 minutes and focuses on triggers that moved.', flow: ['resid>mon', 'mon>reg'], ok: ['mon'], tone: 'ok', badges: { mon: ['top 10', 'ok'] } }
+          { text: 'After a year the register has <b>200 rows</b>. Forty are coloured red. The leaders stop reading it, because a list on which everything is urgent tells them nothing.', status: 'problem', nodes: ['reg'], warn: ['reg'], badges: { reg: ['200 rows', 'warn'] }, tone: 'warn' },
+          { text: 'The 5×5 chart is part of the cause. Each of its cells covers a wide range, so a $300K risk and a $4M risk land in the same cell and get the same colour. This is called <b>range compression</b>. Cox (2008) showed that typical risk matrices cannot reliably rank most pairs of risks.', status: 'wrong', flow: ['reg>assess'], warn: ['assess'], badges: { assess: ['same colour ≠ same risk', 'warn'] } },
+          { text: 'The fix: sort by <b>expected loss</b> in dollars, show the top 10 with their owners and whether each is growing or shrinking, merge duplicates, and close risks whose cause is gone. Keep the coloured chart only as a picture for presentations.', status: 'fix', flow: ['assess>mitig', 'mitig>resid'], ok: ['assess'], labels: { assess: { label: 'Rank by $', sub: 'top 10 · trend' } } },
+          { text: 'The monthly review now takes 30 minutes and looks only at the triggers that moved.', status: 'correct', flow: ['resid>mon', 'mon>reg'], ok: ['mon'], tone: 'ok', badges: { mon: ['top 10', 'ok'] } },
+          { text: '<b>Use the coloured chart to show risks to others. Use expected loss in dollars to rank them.</b> Ranking by colour is the wrong choice once you have more than a handful of risks, because many very different risks share one colour.', status: 'choose', nodes: ['assess', 'reg'], ok: ['assess'], badges: { assess: ['rank by dollars', 'ok'] } }
         ]
       },
       {
-        id: 'deadline', title: 'Pressure: launch date vs risk appetite', tone: 'warn',
+        id: 'deadline', title: 'Deadline: the launch date against the risk limit', tone: 'warn',
         steps: [
-          { text: 'A launch is in 3 weeks. Load testing is not finished: a <b>30%</b> chance the service falls over on launch day, with a $500K revenue impact (<em>estimates</em>).', nodes: ['assess'], warn: ['assess'], badges: { assess: ['$150K', 'warn'] } },
-          { text: 'That is above the $100K appetite. Options: <b>avoid</b> (slip the date), <b>mitigate</b> (feature flag + waitlist to cap traffic), or <b>accept</b> with sign-off.', flow: ['appetite>assess', ['assess>avoid', 'assess>mitig', 'assess>accept']] },
-          { text: 'The team mitigates: a waitlist caps traffic at the tested load, cutting likelihood to ~5%. Residual ≈ $25K, inside appetite.', flow: ['assess>mitig', 'mitig>resid'], ok: ['mitig', 'resid'] },
-          { text: 'The product owner signs the residual risk; the trigger is "p99 latency > 800 ms for 5 minutes": the waitlist closes automatically.', flow: ['resid>mon'], ok: ['mon'], tone: 'ok', badges: { mon: ['auto trigger', 'ok'] } }
+          { text: 'The launch is in 3 weeks and load testing is not finished. The team estimates a <b>30%</b> chance that the service fails on launch day, which would cost $500K in revenue (<em>estimates</em>). Expected loss: 30% × $500K = $150K.', status: 'problem', nodes: ['assess'], warn: ['assess'], badges: { assess: ['$150K', 'warn'] } },
+          { text: 'That is above the $100K appetite, so doing nothing is not allowed. There are three options: <b>avoid</b> (move the date), <b>mitigate</b> (limit the traffic with a feature flag and a waiting list), or <b>accept</b> with a senior signature.', status: 'tradeoff', flow: ['appetite>assess', ['assess>avoid', 'assess>mitig', 'assess>accept']] },
+          { text: 'The team mitigates. A waiting list keeps traffic at the level that was tested, which cuts the chance of failure to about 5%. The remaining expected loss is 5% × $500K = $25K, inside the appetite.', status: 'fix', flow: ['assess>mitig', 'mitig>resid'], ok: ['mitig', 'resid'] },
+          { text: 'The product owner signs for the remaining risk. The trigger is automatic: if the slowest 1% of requests (the 99th percentile, p99) take longer than 800 ms for 5 minutes, the waiting list closes by itself.', status: 'correct', flow: ['resid>mon'], ok: ['mon'], tone: 'ok', badges: { mon: ['auto trigger', 'ok'] } },
+          { text: '<b>Under a deadline, mitigate when a cheap control brings the risk inside the limit</b>, as the waiting list did here. <b>Move the date</b> when no control can do that. <b>Accept</b> only with a signature from someone who has the authority, never silently because time ran out.', status: 'choose', nodes: ['mitig', 'avoid', 'accept'], ok: ['mitig'], badges: { mitig: ['cheap control first', 'ok'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'For each risk, work out the expected loss (likelihood × impact) and compare it with the risk appetite. Then ask: <b>can I remove the cause, reduce it cheaply, pass the cost to someone else, or live with it?</b> A real register uses all four responses, each for different risks.', status: 'choose', flow: ['reg>assess', 'appetite>assess'], badges: { assess: ['price it first', 'info'] } },
+          { text: '<b>Avoid</b> when the impact could end the business, or when a different design removes the cause at little cost. You give up whatever the risky choice offered, and new risks appear in its place.', status: 'correct', flow: ['assess>avoid'], ok: ['avoid'], badges: { avoid: ['impact too large', 'ok'] }, tone: 'ok' },
+          { text: '<b>Mitigate</b> when a protection costs less than the loss it removes. This is the most common response: staged rollouts, fallbacks, a second person who knows the system, your own interface in front of a supplier.', status: 'correct', flow: ['assess>mitig', 'mitig>port'], ok: ['mitig', 'port'], badges: { mitig: ['saves more than it costs', 'ok'] }, tone: 'ok' },
+          { text: '<b>Transfer</b> when the event is rare, the loss is mostly money, and someone else can carry it more cheaply: insurance, or a contract clause. It does not make the event less likely, and your users still feel it.', status: 'tradeoff', flow: ['assess>transfer', 'transfer>resid'], badges: { transfer: ['money only', 'info'] } },
+          { text: '<b>Accept</b> when the expected loss is inside the appetite and any protection would cost more than it saves. Acceptance must be recorded, signed by someone with authority, and given a trigger that reopens it.', status: 'correct', flow: ['assess>accept', 'accept>resid', 'resid>mon'], ok: ['accept'], badges: { accept: ['signed + trigger', 'ok'] } },
+          { text: '<b>Never</b> accept by default because nobody decided. <b>Never</b> give a risk to a committee: one named owner. <b>Never</b> rank by colour alone. And <b>never</b> chase zero lock-in: protect the few suppliers that matter and price the exit for the rest.', status: 'wrong', nodes: ['accept', 'reg'], err: ['accept'], badges: { accept: ['not by default', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Take one significant risk: a <b>critical third-party dependency</b> with a 20%/year chance of a $2M incident (illustrative). Choose how to respond, how much lock-in protection to build, and how often you review. The meters are an illustrative model, not a benchmark.',
+      intro: 'You are handling one important risk: your system depends on an <b>outside supplier</b>, and each year there is a 20% chance of an incident. For a revenue-critical system the incident costs $2 million, so the expected loss is $400,000 a year (illustrative numbers). Pick one option in each row: how you respond, how much protection against lock-in you build, how often you review, and how much the system matters. Then read the meters and the verdict. A green bar is good and a red bar is bad. The verdict compares the loss that remains with the <b>risk appetite</b>, the limit the business agreed to. The meters are an illustrative model, not measurements.',
+      meterHelp: {
+        'Residual expected loss': 'The average yearly loss that remains after your choices: the residual risk. Lower is better, and it should be at or below the risk appetite shown next to it.',
+        'Annual cost of response': 'What your protections cost each year, whether or not the incident happens. Lower is better.',
+        'Delivery speed': 'How fast the team can still ship features with these protections in place, compared with having none. Higher is better.',
+        'Complexity': 'How much extra machinery the team must build and understand. Lower is better, so a longer green bar means a simpler system.',
+        'Exit cost (lock-in)': 'What it would cost to leave the supplier. Lower is better, so a longer green bar means it is cheaper to leave.',
+        'Time to notice drift': 'How long before you find out that the risk has grown, for example after a new version or new usage. Shorter is better.'
+      },
       controls: [
-        { id: 'resp', label: 'Response strategy', type: 'seg', value: 'mitigate', options: [
-          { v: 'avoid', l: 'Avoid', hint: 'drop the dependency' }, { v: 'mitigate', l: 'Mitigate', hint: 'tests, staging, fallback' }, { v: 'transfer', l: 'Transfer', hint: 'insurance, SLA credits' }, { v: 'accept', l: 'Accept', hint: 'record + trigger' }] },
-        { id: 'lock', label: 'Lock-in mitigation', type: 'seg', value: 'port', options: [
-          { v: 'none', l: 'None', hint: 'SDK everywhere' }, { v: 'port', l: 'Abstraction layer', hint: 'port + adapter, exit plan' }, { v: 'multi', l: 'Multi-provider', hint: 'two live vendors' }] },
-        { id: 'cad', label: 'Review cadence', type: 'seg', value: 'monthly', options: [
-          { v: 'never', l: 'Set and forget' }, { v: 'quarterly', l: 'Quarterly' }, { v: 'monthly', l: 'Monthly + triggers' }] },
-        { id: 'crit', label: 'How critical is the system?', type: 'seg', value: 'high', options: [
-          { v: 'low', l: 'Internal tool' }, { v: 'high', l: 'Revenue-critical' }] }
+        { id: 'resp', label: 'How you respond to the risk', hint: 'The four standard responses to a risk. Each trades cost and speed against how much loss remains.', type: 'seg', value: 'mitigate', options: [
+          { v: 'avoid', l: 'Avoid', hint: 'Drop the supplier and do the job yourself. The risk almost disappears, and so does lock-in. The most expensive and slowest option, and running it yourself brings new risks.' }, { v: 'mitigate', l: 'Mitigate', hint: 'Keep the supplier and add protections: tests, staged updates, a fallback. The incident becomes less likely and less damaging, at a moderate cost.' }, { v: 'transfer', l: 'Transfer', hint: 'Buy insurance, or rely on refunds under the supplier\'s service level agreement (SLA). Cheap and fast. It halves the money you lose; the incident is just as likely and users still feel it.' }, { v: 'accept', l: 'Accept', hint: 'Do nothing except record the decision and a trigger. Free and fast. The whole expected loss stays with you.' }] },
+        { id: 'lock', label: 'Protection against lock-in', hint: 'How hard you make it for one supplier to trap you. More protection means a lower exit cost and more work.', type: 'seg', value: 'port', options: [
+          { v: 'none', l: 'None', hint: 'The supplier\'s code library (its SDK) is called directly all over your code. No extra work now. Leaving would mean a rewrite: about $2M for a critical system.' }, { v: 'port', l: 'Abstraction layer', hint: 'Your own interface in front of the supplier (a port and adapter), plus a tested exit plan. A small yearly cost. Leaving falls to under a fifth of that.' }, { v: 'multi', l: 'Multi-provider', hint: 'Two suppliers live at the same time. An outage of one hurts far less, and leaving is nearly free. Expensive, slower to build on, and you can use only what both suppliers offer.' }] },
+        { id: 'cad', label: 'How often you review the risk', hint: 'Risks change as versions, usage and contracts change. Reviews are how you notice.', type: 'seg', value: 'monthly', options: [
+          { v: 'never', l: 'Set and forget', hint: 'Decide once and never look again. No effort. The risk grows unnoticed (40% more likely in this model), and customers tell you first.' }, { v: 'quarterly', l: 'Quarterly', hint: 'Look again every three months. Little effort. A change can go unnoticed for up to a quarter.' }, { v: 'monthly', l: 'Monthly + triggers', hint: 'A monthly review, plus automatic alerts on the signals you named as triggers. The most effort. You find out within days.' }] },
+        { id: 'crit', label: 'How critical is the system?', hint: 'How much an incident costs. The right amount of protection depends on what there is to lose.', type: 'seg', value: 'high', options: [
+          { v: 'low', l: 'Internal tool', hint: 'Used by staff only. An incident costs about $200K, and the risk appetite is $30K a year. Heavy protection is rarely worth it.' }, { v: 'high', l: 'Revenue-critical', hint: 'Customers pay through it. An incident costs about $2M, and the risk appetite is $100K a year. Protection usually pays for itself.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(1, x));
@@ -294,19 +335,26 @@
         ];
         const net = before - resid - cost;
         const notes = [];
-        if (s.resp === 'transfer') notes.push('Insurance or SLA credits move <b>money</b>, not the outage: users still see it, and SLA credits rarely cover real losses. Likelihood is unchanged.');
-        if (s.resp === 'accept') notes.push('Accepting is fine when it is <b>signed</b> by someone with authority, recorded, and has a trigger. "Accepted by default" is the anti-pattern.');
-        if (s.resp === 'avoid') notes.push('Avoiding removes the risk and any lock-in, but you now build or run the capability yourself: new risks (key person, run cost) appear in the register.');
-        if (s.lock === 'multi' && s.resp !== 'avoid') notes.push('Multi-provider protects against one vendor failing, but costs two integrations, the <b>lowest common denominator</b> of features and constant drift testing. Worth it for a few truly critical paths only.');
-        if (s.lock === 'none' && s.resp !== 'avoid' && s.crit === 'high') notes.push('With the SDK spread through the code, leaving costs a rewrite. A port + adapter and a tested export usually cut exit cost by most of that for a small price.');
-        if (s.cad === 'never') notes.push('Without reviews, likelihood drifts up unnoticed (new versions, new usage). The model adds +40% likelihood.');
+        if (s.resp === 'transfer') notes.push('Insurance or SLA refunds move the <b>money</b>, not the outage: users still see it, and SLA refunds rarely cover the real loss. The likelihood is unchanged.');
+        if (s.resp === 'accept') notes.push('Accepting is fine when it is <b>signed</b> by someone with the authority, recorded, and given a trigger. "Accepted by default", because nobody decided, is the mistake to avoid.');
+        if (s.resp === 'avoid') notes.push('Avoiding removes the risk and the lock-in, but you now build or run the capability yourself. New risks (a key person, the cost of running it) appear in the register.');
+        if (s.lock === 'multi' && s.resp !== 'avoid') notes.push('Two suppliers protect you when one fails. The price is two integrations, only the features that <b>both</b> offer (the lowest common denominator), and constant testing that the two still behave alike. Worth it only for a few truly critical paths.');
+        if (s.lock === 'none' && s.resp !== 'avoid' && s.crit === 'high') notes.push('With the supplier\'s SDK spread through the code, leaving costs a rewrite. Your own interface (a port and adapter) and a tested data export usually remove most of that exit cost for a small price.');
+        if (s.cad === 'never') notes.push('Without reviews, the likelihood creeps up unnoticed (new versions, new usage). The model makes it 40% more likely.');
         if (s.crit === 'low' && (s.lock === 'multi' || s.resp === 'avoid')) notes.push('For an internal tool this is <b>over-engineering</b>: the protection costs more than the risk.');
+        const tip = (s.resp === 'accept' || s.resp === 'transfer') ? 'change the response to Mitigate or Avoid, which make the incident less likely'
+          : s.cad !== 'monthly' ? 'review monthly with triggers, so the likelihood does not creep up unnoticed'
+          : s.lock !== 'multi' && s.resp !== 'avoid' ? 'add more protection against lock-in to limit the damage, or get a signed acceptance from a senior leader'
+          : 'get a signed acceptance from a senior leader';
+        const lighter = s.lock === 'multi' ? 'change lock-in protection from Multi-provider to Abstraction layer'
+          : s.resp === 'avoid' ? 'change the response from Avoid to Mitigate' + (s.crit === 'low' ? ' or Accept' : '')
+          : 'choose a cheaper response, such as Accept with a regular review';
         let verdict;
-        if (resid > appetite * 2) verdict = '❌ <b>Residual risk $' + Math.round(resid) + 'K/yr is far above appetite ($' + appetite + 'K).</b> Mitigate, avoid or get explicit executive sign-off.';
-        else if (net < 0) verdict = '⚠ <b>Over-insured.</b> The response costs more than the loss it removes (net $' + Math.round(net) + 'K/yr). Choose something lighter.';
-        else if (resid > appetite) verdict = '⚠ <b>Close to appetite.</b> Residual $' + Math.round(resid) + 'K/yr vs $' + appetite + 'K: add one more control or record a signed acceptance.';
-        else if (s.cad === 'never') verdict = '👍 <b>Within appetite today</b>, but with no reviews you will not know when that stops being true.';
-        else verdict = '✅ <b>Risk you chose.</b> Residual $' + Math.round(resid) + 'K/yr within appetite, net benefit $' + Math.round(net) + 'K/yr. Record owner, trigger and exit plan.';
+        if (resid > appetite * 2) verdict = '❌ <b>Bad: the remaining risk, $' + Math.round(resid) + 'K a year, is far above the appetite ($' + appetite + 'K).</b> For this ' + (s.crit === 'high' ? 'revenue-critical system' : 'internal tool') + ' you carry much more risk than the business agreed to. <b>To fix it:</b> ' + tip + '.';
+        else if (net < 0) verdict = '⚠ <b>Over-protected.</b> The protections cost more than the loss they remove (net $' + Math.round(net) + 'K a year). This is too heavy for ' + (s.crit === 'high' ? 'this system' : 'an internal tool') + '. <b>To fix it:</b> ' + lighter + '.';
+        else if (resid > appetite) verdict = '⚠ <b>Above the appetite.</b> The remaining risk is $' + Math.round(resid) + 'K a year against a limit of $' + appetite + 'K. <b>To fix it:</b> ' + tip + '.';
+        else if (s.cad === 'never') verdict = '👍 <b>Good today, but unwatched.</b> The remaining risk is within the appetite now. With no reviews you will not know when that stops being true. <b>To fix it:</b> set the review to Quarterly or Monthly + triggers.';
+        else verdict = '✅ <b>Good: this is a risk you chose.</b> The remaining risk, $' + Math.round(resid) + 'K a year, is within the appetite, and the protections save $' + Math.round(net) + 'K a year more than they cost. Right for a ' + (s.crit === 'high' ? 'revenue-critical system' : 'internal tool') + '. Record the owner, the trigger and the exit plan.';
         const node = { avoid: 'avoid', mitigate: 'mitig', transfer: 'transfer', accept: 'accept' }[s.resp];
         const flow = ['reg>assess', 'assess>' + node].concat(s.resp === 'mitigate' && s.lock !== 'none' ? ['mitig>port'] : []).concat(s.resp === 'avoid' ? [] : [node + '>resid', 'resid>mon']).concat(s.cad === 'never' ? [] : ['mon>reg']);
         const tone = verdict[0] === '✅' ? 'ok' : verdict[0] === '❌' ? 'err' : 'warn';
@@ -325,7 +373,7 @@
 
     widget: {
       title: '5×5 risk heat map with live mitigations',
-      caption: 'Eight sample risks for a payments platform, placed by likelihood (rows) and impact (columns). Select a risk and apply a response: <b>Mitigate</b> moves it down or left, <b>Transfer</b> lowers the impact you carry, <b>Avoid</b> removes it. Totals show expected loss before and after, and what the mitigations cost. Filter by category. Notice risks in the same cell with very different expected loss: that is the matrix\'s blind spot.'
+      caption: 'You are looking at a <b>risk heat map</b>: a 5×5 grid with eight sample risks for a payments platform. A risk sits higher if it is more likely, and further right if it costs more when it happens. Green cells are low, amber are medium, red are high. Try this order. First read the list under the chart and notice risks 3 and 4: both sit in amber cells, yet one has nearly twice the expected loss of the other. That is the blind spot of ranking by colour. Then select a risk and press a response. <b>Mitigate</b> moves it down or left. <b>Transfer</b> lowers the cost you carry and leaves the likelihood unchanged. <b>Avoid</b> removes it from the chart. <b>Accept</b> leaves it where it is, on purpose. After each action the log says whether that response paid for itself or cost more than it saved. Watch the totals: the aim is a high net benefit with no risk left above the $100K appetite, not an empty chart.'
     },
 
     realWorld: {
