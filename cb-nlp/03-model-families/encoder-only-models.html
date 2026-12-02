@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Encoder-Only: BERT to ModernBERT — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="03-model-families/encoder-only-models">
+<main id="content">
+
+  <h1>Encoder-Only: BERT to ModernBERT</h1>
+
+  <p>
+    An <strong>encoder-only model</strong> reads the whole input at once, every token attending to every
+    other token in both directions, and outputs one contextual vector per token. It does not generate
+    text. You put a small task head on those vectors to get a label, a tag per token, an answer span, an
+    embedding or a relevance score. This page is the map of the family from BERT (2018) to ModernBERT and
+    its 2025 successors, what each generation changed, which Auto class and head to use for which task,
+    and how to choose one. Encoders handle most of the closed-output tasks in this track
+    (<a href="../04-classification/framing-and-labelling.html">M4</a>,
+    <a href="../05-extraction/ner-and-gliner-pipelines.html">M5</a>,
+    <a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7</a>).
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Encoder-only inference pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Tokenize</span>
+      <span class="st-lib">AutoTokenizer</span>
+      <span class="st-note">text (or text pair) → input_ids, attention_mask</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Encode</span>
+      <span class="st-lib">AutoModel · bidirectional self-attention</span>
+      <span class="st-note">one pass → hidden states (seq_len × d)</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Pool / select</span>
+      <span class="st-lib">[CLS] · mean pool · per token · start/end</span>
+      <span class="st-note">which vectors the head reads</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Head</span>
+      <span class="st-lib">AutoModelFor… (Sequence / Token / QA)</span>
+      <span class="st-note">linear layer → logits</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Post-process</span>
+      <span class="st-lib">softmax · sigmoid · BIO merge · span decode</span>
+      <span class="st-note">label, tags, span, vector or score</span>
+    </div>
+  </div>
+
+  <p>
+    Recap: BERT is pretrained with <em>masked language modelling</em> (MLM), predicting hidden tokens from
+    context on both sides, which is why its token vectors are good at understanding and useless at
+    left-to-right generation. <a href="../../cb-ml-transformers/06-model-families/bert-and-masked-lm.html">BERT &amp; Masked LM</a>
+    covers the objective; <a href="../../cb-ml-transformers/05-transformer/encoder-vs-decoder-vs-both.html">Encoder vs Decoder vs Both</a>
+    covers why the attention mask decides what a model is good at.
+    <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">M2.2</a> builds one from scratch.
+  </p>
+
+  <h2>The lineage, and what each step changed</h2>
+
+  <p>
+    Every model below is the same silhouette: a stack of transformer encoder blocks plus a pretraining
+    objective. What changed is the recipe (data, objective, masking), the efficiency tricks and the
+    architecture details that set context length and speed.
+  </p>
+
+  <table class="libs">
+    <tr><th>Model</th><th>Year</th><th>Sizes (params)</th><th>Max tokens</th><th>Licence</th><th>What it changed</th></tr>
+    <tr><td>BERT</td><td>2018</td><td>base 110M, large 340M</td><td>512</td><td>Apache 2.0</td><td>MLM + next-sentence prediction; fine-tune the whole model per task. The template for everything below.</td></tr>
+    <tr><td>RoBERTa</td><td>2019</td><td>base 125M, large 355M</td><td>512</td><td>MIT</td><td>Same architecture, better recipe: 10× more data, longer training, dynamic masking, no NSP, byte-level BPE. Showed BERT was undertrained.</td></tr>
+    <tr><td>DistilBERT</td><td>2019</td><td>66M</td><td>512</td><td>Apache 2.0</td><td>Knowledge distillation: 6 layers, about 40% smaller and 60% faster, keeping about 97% of BERT's GLUE score.</td></tr>
+    <tr><td>TinyBERT, MiniLM</td><td>2019, 2020</td><td>~15M to 33M (e.g. MiniLM-L12-H384 33M)</td><td>512</td><td>MIT (MiniLM); check card for others</td><td>Distil attention distributions and hidden states, not just outputs. MiniLM is the backbone of <code>all-MiniLM-L6-v2</code> and many rerankers.</td></tr>
+    <tr><td>ALBERT</td><td>2019</td><td>base 12M, xxlarge 235M</td><td>512</td><td>Apache 2.0</td><td>Factorised embeddings and cross-layer weight sharing: fewer parameters but <em>not</em> less compute. Rarely used now.</td></tr>
+    <tr><td>ELECTRA</td><td>2020</td><td>small 14M, base 110M, large 335M</td><td>512</td><td>Apache 2.0</td><td>Replaced-token detection: a discriminator judges every token, not 15%, so it learns more per FLOP.</td></tr>
+    <tr><td>DeBERTa-v3</td><td>2021</td><td>xsmall 70M, small 140M, base 184M, large 435M (incl. 128k-vocab embeddings)</td><td>512 (relative positions)</td><td>MIT</td><td>Disentangled content/position attention plus ELECTRA-style training. The fine-tuning accuracy leader on classification and NLI for years.</td></tr>
+    <tr><td>ModernBERT</td><td>Dec 2024</td><td>base 149M, large 395M</td><td>8,192</td><td>Apache 2.0</td><td>RoPE, GeGLU, alternating local/global attention, unpadding and FlashAttention; 2T tokens including code. Fast at long inputs.</td></tr>
+    <tr><td>NeoBERT</td><td>2025</td><td>250M</td><td>4,096</td><td>Open (check card)</td><td>Modern decoder-style components (RoPE, SwiGLU, pre-norm) in a deeper, narrower BERT.</td></tr>
+    <tr><td>Ettin (JHU)</td><td>2025</td><td>17M to 1B encoders, with paired decoders</td><td>long (8k class; check card)</td><td>Open (check card)</td><td>Same data and recipe for encoder and decoder at each size; the encoders compare well with ModernBERT.</td></tr>
+  </table>
+
+  <div class="keypoint callout">
+    <div class="co-head">The three ideas that mattered</div>
+    <p>
+      Of all the changes, three carry into every modern encoder: <strong>train longer on more and cleaner
+      data</strong> (RoBERTa), <strong>distil into smaller students</strong> for serving (DistilBERT, MiniLM),
+      and <strong>borrow decoder-era engineering</strong> (rotary positions, gated MLPs, FlashAttention,
+      long context) so encoders are fast on modern GPUs (ModernBERT and later). Objective tweaks such as
+      ELECTRA's helped, but less than data and engineering.
+    </p>
+  </div>
+
+  <h3>Multilingual encoders</h3>
+
+  <table class="libs">
+    <tr><th>Model</th><th>Year</th><th>Sizes</th><th>Languages</th><th>Max tokens</th><th>Notes</th></tr>
+    <tr><td>mBERT</td><td>2018</td><td>178M</td><td>104</td><td>512</td><td>Historical baseline; weaker than XLM-R everywhere.</td></tr>
+    <tr><td>XLM-RoBERTa (XLM-R)</td><td>2019</td><td>base 270M, large 560M</td><td>100</td><td>512</td><td>MIT. Still the most common multilingual fine-tuning base and the backbone of bge-m3 and multilingual-e5.</td></tr>
+    <tr><td>mDeBERTa-v3-base</td><td>2021</td><td>276M</td><td>100</td><td>512</td><td>MIT. Strong for multilingual classification and NLI zero-shot.</td></tr>
+    <tr><td>EuroBERT</td><td>2025</td><td>210M, 610M, 2.1B</td><td>European plus major world languages</td><td>8,192</td><td>Apache 2.0 (model card). ModernBERT-style architecture, also trained on code and maths.</td></tr>
+    <tr><td>mmBERT</td><td>Sep 2025</td><td>small 140M, base 307M</td><td>1,800+</td><td>8,192</td><td>ModernBERT architecture with the Gemma 2 tokenizer, 3T tokens. The long-context multilingual successor to XLM-R.</td></tr>
+  </table>
+
+  <h3>Domain encoders</h3>
+
+  <p>
+    Domain models continued pretraining (or pretrained from scratch) on in-domain text. They mostly date
+    from 2019 to 2021, so they have BERT-era limits (512 tokens, older tokenizers). They still help when
+    the vocabulary is far from web text, but test them against a modern general encoder plus your own
+    domain-adaptive pretraining (<a href="../08-fine-tuning/debugging-and-domain-adaptation.html">M8.4</a>).
+  </p>
+
+  <table class="libs">
+    <tr><th>Domain</th><th>Models</th><th>Notes</th></tr>
+    <tr><td>Biomedical</td><td>BioBERT (2019), PubMedBERT / BiomedBERT (2020), BioLinkBERT</td><td>PubMedBERT was trained from scratch with a biomedical vocabulary, so drug and gene names are not split into fragments.</td></tr>
+    <tr><td>Clinical</td><td>ClinicalBERT, Bio_ClinicalBERT</td><td>Trained on MIMIC notes; check the data-use terms.</td></tr>
+    <tr><td>Finance</td><td>FinBERT (ProsusAI, 2019; also yiyanghkust)</td><td>Usually used as a ready-made financial sentiment classifier, not as a base.</td></tr>
+    <tr><td>Legal</td><td>LEGAL-BERT (2020)</td><td>EU/UK/US legislation and contracts.</td></tr>
+    <tr><td>Science</td><td>SciBERT (2019)</td><td>Semantic Scholar papers, own vocabulary.</td></tr>
+    <tr><td>Code</td><td>CodeBERT (2020), GraphCodeBERT</td><td>Code search and code-comment matching; modern code embedders have largely replaced them.</td></tr>
+  </table>
+
+  <h3>Long-context options</h3>
+
+  <p>
+    BERT-era models stop at 512 tokens; anything after is silently truncated. For longer inputs:
+    use a native long-context encoder (ModernBERT, mmBERT, EuroBERT, gte-modernbert at 8,192 tokens), or
+    <strong>chunk and aggregate</strong> (split into overlapping 512-token windows, classify each, then take
+    the max or mean, or feed chunk vectors to a small attention pooler). Longformer and BigBird (2020,
+    4,096 tokens via sparse attention) are legacy options you will meet in older code. Attention cost
+    still grows with length, so measure latency at your real p95 input length, not the average.
+  </p>
+
+  <h2>What encoders are for: which head, which Auto class</h2>
+
+  <p>
+    The backbone is shared; the head and the Auto class change with the task. Pipelines wrap
+    tokenize → model → post-process for each one.
+  </p>
+
+  <table class="libs">
+    <tr><th>Task</th><th>Auto class</th><th>Head reads</th><th>Output</th><th>pipeline task</th><th>Track page</th></tr>
+    <tr><td>Classification (single, multi-label), sentiment, intent</td><td><code>AutoModelForSequenceClassification</code></td><td>[CLS] or pooled vector</td><td>one logit per label</td><td><code>text-classification</code></td><td><a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a></td></tr>
+    <tr><td>NLI and zero-shot classification</td><td><code>AutoModelForSequenceClassification</code> (pair input)</td><td>[CLS] of premise + hypothesis</td><td>entailment / neutral / contradiction</td><td><code>zero-shot-classification</code></td><td><a href="../04-classification/zero-shot-nli-and-llm.html">M4.5</a></td></tr>
+    <tr><td>NER, PII, POS, chunking</td><td><code>AutoModelForTokenClassification</code></td><td>every token</td><td>BIO tag per token</td><td><code>token-classification</code></td><td><a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a></td></tr>
+    <tr><td>Extractive QA</td><td><code>AutoModelForQuestionAnswering</code></td><td>every token</td><td>start and end logits</td><td><code>question-answering</code></td><td><a href="../06-text-to-text/question-answering.html">M6.4</a></td></tr>
+    <tr><td>Embeddings (bi-encoder)</td><td><code>AutoModel</code> + pooling, or <code>SentenceTransformer</code></td><td>mean or [CLS] pooled</td><td>vector</td><td><code>feature-extraction</code></td><td><a href="embedding-models-and-choosing-a-family.html">M3.4</a></td></tr>
+    <tr><td>Reranking (cross-encoder)</td><td><code>AutoModelForSequenceClassification</code> (1 label), or <code>CrossEncoder</code></td><td>[CLS] of query + doc</td><td>relevance score</td><td><code>text-classification</code> (pair)</td><td><a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a></td></tr>
+    <tr><td>Fill-mask, domain-adaptive pretraining</td><td><code>AutoModelForMaskedLM</code></td><td>every token</td><td>vocab logits per position</td><td><code>fill-mask</code></td><td><a href="../02-encoder-from-scratch/mlm-pretraining-loop.html">M2.3</a></td></tr>
+    <tr><td>Multiple choice</td><td><code>AutoModelForMultipleChoice</code></td><td>[CLS] per (context, option)</td><td>one score per option</td><td>(none)</td><td></td></tr>
+  </table>
+
+  <h3>Loading each head</h3>
+
+  <p>
+    Loading a base checkpoint into a task class creates a randomly initialised head (transformers warns
+    about "newly initialized" weights). That is expected before fine-tuning and a bug in production.
+  </p>
+
+<pre><code>import torch
+from transformers import (AutoTokenizer, AutoModelForSequenceClassification,
+                          AutoModelForTokenClassification)
+
+# Tokenize → Encode → Head: classification head on ModernBERT, ready for fine-tuning
+base = "answerdotai/ModernBERT-base"            # transformers &gt;= 4.48
+labels = ["billing", "shipping", "tech", "account"]
+tok = AutoTokenizer.from_pretrained(base)
+clf = AutoModelForSequenceClassification.from_pretrained(
+    base, num_labels=len(labels),
+    id2label=dict(enumerate(labels)), label2id={l: i for i, l in enumerate(labels)},
+    problem_type="single_label_classification",   # "multi_label_classification" → sigmoid + BCE
+)
+
+# Token classification head: one logit vector per token, BIO scheme
+tags = ["O", "B-ORDER", "I-ORDER", "B-MONEY", "I-MONEY"]
+ner = AutoModelForTokenClassification.from_pretrained(
+    base, num_labels=len(tags), id2label=dict(enumerate(tags)))
+
+batch = tok(["I was charged twice for order A-4471"], return_tensors="pt")
+with torch.inference_mode():
+    print(clf(**batch).logits.shape)   # torch.Size([1, 4])   random until fine-tuned
+    print(ner(**batch).logits.shape)   # torch.Size([1, 12, 5])  one row per token</code></pre>
+
+  <p>Already fine-tuned checkpoints run straight through <code>pipeline()</code>:</p>
+
+<pre><code>from transformers import pipeline
+
+# Post-process is built in: softmax for labels, BIO merging for entities
+sent = pipeline("text-classification",
+                model="cardiffnlp/twitter-roberta-base-sentiment-latest")
+print(sent("Refund arrived in two days, great service"))
+# [{'label': 'positive', 'score': 0.98}]
+
+ents = pipeline("token-classification", model="dslim/bert-base-NER",
+                aggregation_strategy="simple")    # merge B-/I- word pieces into spans
+print(ents("Priya Shah emailed Acme Ltd from Leeds"))
+# [{'entity_group': 'PER', 'word': 'Priya Shah', ...},
+#  {'entity_group': 'ORG', 'word': 'Acme Ltd', ...},
+#  {'entity_group': 'LOC', 'word': 'Leeds', ...}]</code></pre>
+
+  <h3>Extractive QA: start and end logits</h3>
+
+<pre><code>import torch
+from transformers import AutoTokenizer, AutoModelForQuestionAnswering
+
+name = "deepset/roberta-base-squad2"
+tok = AutoTokenizer.from_pretrained(name)
+qa = AutoModelForQuestionAnswering.from_pretrained(name)
+
+question = "How much should be refunded?"
+context = "I was charged twice for order A-4471. Please refund the duplicate 49.99 GBP."
+
+# Tokenize as a pair, Encode, Head gives start/end logits per token
+enc = tok(question, context, return_tensors="pt", truncation="only_second", max_length=384)
+with torch.inference_mode():
+    out = qa(**enc)
+start = int(out.start_logits.argmax())
+end = int(out.end_logits.argmax())
+print(tok.decode(enc["input_ids"][0][start:end + 1]))   # 49.99 GBP
+# SQuAD2 models can also predict "no answer" (start = end = 0, the &lt;s&gt; token)</code></pre>
+
+  <h3>Embeddings and reranking from the same family</h3>
+
+  <p>
+    An embedding model is an encoder plus pooling, trained contrastively. A cross-encoder reranker is
+    an encoder with a one-logit sequence-classification head over a (query, document) pair.
+    Both are covered in depth in <a href="embedding-models-and-choosing-a-family.html">M3.4</a>.
+  </p>
+
+<pre><code>import torch
+import torch.nn.functional as F
+from transformers import AutoTokenizer, AutoModel, AutoModelForSequenceClassification
+
+# Pool: mean over real tokens (mask out padding), then L2-normalise
+name = "sentence-transformers/all-MiniLM-L6-v2"
+tok, enc = AutoTokenizer.from_pretrained(name), AutoModel.from_pretrained(name)
+texts = ["refund for a double charge", "parcel never arrived"]
+b = tok(texts, padding=True, truncation=True, return_tensors="pt")
+with torch.inference_mode():
+    h = enc(**b).last_hidden_state                       # (2, seq, 384)
+mask = b["attention_mask"].unsqueeze(-1).float()
+emb = F.normalize((h * mask).sum(1) / mask.sum(1), dim=-1)
+print(emb.shape)                                         # torch.Size([2, 384])
+
+# Cross-encoder: the pair is read together, one relevance logit out
+rr_name = "cross-encoder/ms-marco-MiniLM-L6-v2"
+rr_tok = AutoTokenizer.from_pretrained(rr_name)
+rr = AutoModelForSequenceClassification.from_pretrained(rr_name)
+pairs = rr_tok(["was I charged twice?"] * 2, texts, padding=True, return_tensors="pt")
+with torch.inference_mode():
+    print(rr(**pairs).logits.squeeze(-1))                # tensor([ 6.1, -9.8])  illustrative</code></pre>
+
+  <h2>Sizes and latency</h2>
+
+  <p>
+    Encoders are small. Latency depends on sequence length, batch size, runtime and hardware far more
+    than on the model name, so treat these as orders of magnitude for one request of about 128 tokens.
+  </p>
+
+  <table class="libs">
+    <tr><th>Size class</th><th>Examples</th><th>Params</th><th>fp32 on disk</th><th>CPU, ONNX Runtime, batch 1</th><th>GPU, batched</th></tr>
+    <tr><td>Tiny</td><td>MiniLM-L6, ELECTRA-small, Ettin-17M/32M</td><td>15M to 35M</td><td>60 to 140 MB</td><td>~1 to 5 ms</td><td>10k+ texts/s</td></tr>
+    <tr><td>Small / distilled</td><td>DistilBERT, MiniLM-L12, DeBERTa-v3-small</td><td>65M to 140M</td><td>250 to 550 MB</td><td>~5 to 15 ms</td><td>several k texts/s</td></tr>
+    <tr><td>Base</td><td>BERT/RoBERTa-base, DeBERTa-v3-base, ModernBERT-base, XLM-R-base</td><td>110M to 280M</td><td>0.4 to 1.1 GB</td><td>~10 to 30 ms</td><td>1k to 5k texts/s</td></tr>
+    <tr><td>Large</td><td>RoBERTa-large, DeBERTa-v3-large, ModernBERT-large, XLM-R-large</td><td>335M to 560M</td><td>1.3 to 2.2 GB</td><td>~30 to 100 ms</td><td>hundreds to ~1k texts/s</td></tr>
+  </table>
+
+  <div class="realnum callout">
+    <div class="co-head">Reading the latency table</div>
+    <p>
+      Illustrative ranges for a modern 4 to 8 core x86 server and a single mid-range GPU; they are not
+      benchmark results. Dynamic int8 quantisation in ONNX Runtime typically cuts CPU latency by around
+      1.5 to 3× with a small accuracy loss you must measure. Attention is quadratic in length: a base model
+      at 512 tokens is several times slower than at 128.
+      <a href="../10-production/serving-encoders.html">M10.1</a> shows how to measure your own.
+    </p>
+  </div>
+
+<pre><code>import time
+import numpy as np
+from optimum.onnxruntime import ORTModelForSequenceClassification
+from transformers import AutoTokenizer
+
+# Export once to ONNX and measure p50/p95 at your real input length
+name = "cardiffnlp/twitter-roberta-base-sentiment-latest"
+tok = AutoTokenizer.from_pretrained(name)
+ort_model = ORTModelForSequenceClassification.from_pretrained(name, export=True)
+
+text = "The parcel arrived late but support sorted it quickly. " * 6   # ~128 tokens
+inputs = tok(text, return_tensors="np", truncation=True, max_length=128)
+
+for _ in range(10):                      # warm-up
+    ort_model(**inputs)
+times = []
+for _ in range(200):
+    t0 = time.perf_counter()
+    ort_model(**inputs)
+    times.append((time.perf_counter() - t0) * 1000)
+print(f"p50={np.percentile(times, 50):.1f} ms  p95={np.percentile(times, 95):.1f} ms")
+# p50=11.8 ms  p95=14.0 ms   (illustrative, 8-core CPU)</code></pre>
+
+  <h2>How to choose an encoder</h2>
+
+  <div class="flow-title">Decision flow</div>
+  <div class="flow" role="list" aria-label="How to choose an encoder">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Task shape</span>
+      <span class="st-lib">label · tags · span · vector · score</span>
+      <span class="st-note">vector/score → use a trained embedder or reranker (M3.4)</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Language</span>
+      <span class="st-lib">English → ModernBERT / DeBERTa-v3</span>
+      <span class="st-note">many → XLM-R, mDeBERTa, mmBERT, EuroBERT</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Input length</span>
+      <span class="st-lib">&gt; 512 tokens → ModernBERT / mmBERT</span>
+      <span class="st-note">or chunk and aggregate</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Domain</span>
+      <span class="st-lib">PubMedBERT · LEGAL-BERT · FinBERT</span>
+      <span class="st-note">test against general + domain-adaptive pretraining</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Latency budget</span>
+      <span class="st-lib">tiny/small on CPU · base on GPU</span>
+      <span class="st-note">or distil base → small after training</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Shortlist + benchmark</span>
+      <span class="st-lib">Trainer · evaluate</span>
+      <span class="st-note">2 or 3 candidates on your gold set</span>
+    </div>
+  </div>
+
+  <ul>
+    <li><strong>Default English classifier:</strong> ModernBERT-base or DeBERTa-v3-base. DeBERTa-v3 is often a little stronger on short-text classification and NLI; ModernBERT is faster, handles 8k tokens and is trained on code. Benchmark both.</li>
+    <li><strong>Default multilingual:</strong> XLM-R-base for breadth and tooling, mmBERT-base for long inputs or low-resource languages, mDeBERTa-v3-base for NLI-style zero-shot.</li>
+    <li><strong>CPU with a tight budget:</strong> fine-tune base, then distil to a MiniLM-sized student or quantise to int8; do not start from a tiny model unless the base model shows the task is easy.</li>
+    <li><strong>NER:</strong> any of the above with a token head, or GLiNER (itself a DeBERTa encoder) when entity types change (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>).</li>
+  </ul>
+
+  <h2>Why encoders are still the production workhorse</h2>
+
+  <p>
+    BERT-family checkpoints remain among the most downloaded models on the Hugging Face Hub years after
+    LLMs arrived, because for closed-output tasks they win on the things operations care about:
+  </p>
+
+  <table class="libs">
+    <tr><th>Property</th><th>Fine-tuned encoder</th><th>Prompted LLM</th></tr>
+    <tr><td>Cost per request</td><td>One forward pass of 100M to 400M params, CPU-capable</td><td>Billions of params, one pass per output token</td></tr>
+    <tr><td>Latency</td><td>Milliseconds, predictable</td><td>Hundreds of ms to seconds, grows with output</td></tr>
+    <tr><td>Output</td><td>Closed by construction: a probability per label</td><td>Free text unless constrained</td></tr>
+    <tr><td>Calibration and thresholds</td><td>Scores can be calibrated and thresholded per label</td><td>Verbalised confidence is poorly calibrated</td></tr>
+    <tr><td>Determinism and testing</td><td>Same input, same output; regression-test in CI</td><td>Provider updates can change behaviour</td></tr>
+    <tr><td>Privacy</td><td>Runs inside your network on commodity hardware</td><td>API or a GPU fleet</td></tr>
+    <tr><td>Where it loses</td><td>Needs labelled data; fixed label set; no explanations</td><td>Wins on zero-shot, changing labels, reasoning, open output</td></tr>
+  </table>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>transformers</td><td>Auto classes, tokenizers, pipelines for every encoder head</td><td>spaCy transformer components for NER pipelines</td></tr>
+    <tr><td>torch</td><td>Runs the forward pass; <code>inference_mode</code> for serving</td><td>ONNX Runtime</td></tr>
+    <tr><td>optimum (onnxruntime)</td><td>Exports to ONNX and runs on CPU for latency measurement</td><td>OpenVINO, TensorRT, TEI for embedders and classifiers</td></tr>
+    <tr><td>sentence-transformers</td><td>Wraps encoder + pooling and cross-encoders (M3.4)</td><td>Manual pooling as shown above</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Pin the transformers version per architecture.</strong> ModernBERT needs transformers 4.48 or later; newer architectures (mmBERT, EuroBERT, Ettin) need recent versions or <code>trust_remote_code</code>. Check before you upgrade the serving image.</li>
+    <li><strong>Dynamic padding and length bucketing</strong> often halve CPU latency on mixed-length traffic; padding everything to 512 wastes most of the compute.</li>
+    <li><strong>Typical fine-tuned scores</strong> (illustrative): base-size encoders reach 0.85 to 0.95 macro-F1 on well-defined intent or topic tasks with a few thousand labels, and 0.85 to 0.92 entity F1 on clean NER. Noisy labels cap these more than model choice does.</li>
+    <li><strong>Batch jobs</strong> on a single GPU process millions of short texts per hour with a base model; this is usually the cheapest way to enrich a warehouse table with labels or embeddings.</li>
+    <li><strong>Serve with</strong> ONNX Runtime behind FastAPI, Triton, or TEI (which serves sequence-classification and embedding models). See <a href="../10-production/serving-encoders.html">M10.1</a>.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Silent truncation at 512.</strong> The tokenizer cuts long inputs without error. A contract classifier that only sees the first page will look fine on short test documents. Log the token length distribution.</p>
+    <p><strong>Using raw [CLS] or mean-pooled vectors of a plain BERT as embeddings.</strong> Without contrastive training these vectors are poor for similarity. Use a trained embedding model.</p>
+    <p><strong>Cased versus uncased mismatch.</strong> <code>bert-base-uncased</code> lowercases; feeding case-sensitive features (product codes, names) to it loses signal. Pick the tokenizer that matches the data.</p>
+    <p><strong>DeBERTa-v3 and fp16.</strong> Some DeBERTa-v3 fine-tunes overflow in fp16 and produce NaN losses; bf16 or fp32 avoids it. Check before you blame the learning rate.</p>
+    <p><strong>Choosing a domain model by name.</strong> A 2019 domain BERT can lose to a 2024 general encoder with a little domain-adaptive pretraining. Benchmark both on your gold set.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/bert-and-masked-lm.html">BERT &amp; Masked Language Modeling</a>: the MLM objective, 80/10/10 masking, [CLS] and NSP.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/encoder-vs-decoder-vs-both.html">Encoder vs Decoder vs Both</a>: why bidirectional attention suits understanding tasks.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/08-fine-tuning/transfer-learning-and-heads.html">Transfer learning &amp; heads</a>: what the head is and why fine-tuning works.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/distillation-the-minilm-part.html">Distillation: the MiniLM part</a>: how the small students are made.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/ner-as-token-classification.html">NER as token classification</a>: the token head in detail.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    An encoder turns text into contextual vectors in one pass; the head decides the task. For any
+    closed-output task with labelled data, a fine-tuned base-size encoder (ModernBERT, DeBERTa-v3, XLM-R
+    or mmBERT) is the cheapest, fastest and most testable option, and it should be the model an LLM has
+    to beat, not the other way round.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>What did RoBERTa, DeBERTa and ModernBERT each change relative to BERT?</summary>
+      <div>
+        <p>RoBERTa kept the architecture and fixed the training recipe: much more data, longer training, dynamic masking, larger batches and no next-sentence prediction, which showed BERT was undertrained. DeBERTa changed attention to treat content and relative position separately (disentangled attention), and v3 added ELECTRA-style replaced-token detection, which made it the accuracy leader for fine-tuning. ModernBERT brought decoder-era engineering to encoders: rotary embeddings, GeGLU, alternating local and global attention, unpadding and FlashAttention, trained on about 2T tokens including code, giving 8,192-token context and much better speed on long inputs.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why are encoders still widely used in production when LLMs can do classification zero-shot?</summary>
+      <div>
+        <p>Because for closed-output tasks they are one forward pass of a few hundred million parameters, so they run in milliseconds on CPU at a tiny fraction of the cost. Their output is a probability over a fixed label set, which can be calibrated and thresholded, and they are deterministic, so they can be regression-tested in CI. They run inside your network, which matters for privacy. LLMs win when there are no labels, the label set changes often, or the task needs reasoning or open output, and a common pattern is to use an LLM to label data and then fine-tune an encoder.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How would you handle documents longer than the encoder's context?</summary>
+      <div>
+        <p>First measure the length distribution and check where the signal is; often the first 512 tokens or the title and first paragraph are enough. If not, use a long-context encoder such as ModernBERT or mmBERT with 8,192 tokens, which is simplest. Otherwise chunk into overlapping windows, run the encoder on each, and aggregate: max over chunks for "does any part mention X", mean or a small learned attention pooler for document-level topics. For extraction tasks, chunk with overlap and merge spans across boundaries.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Which Auto class and output would you use for NER, extractive QA and reranking?</summary>
+      <div>
+        <p>NER uses AutoModelForTokenClassification: a linear head on every token produces BIO tag logits, and the pipeline merges word pieces into entity spans. Extractive QA uses AutoModelForQuestionAnswering on a question-context pair; the head produces start and end logits per token and you decode the best valid span, with a no-answer option for SQuAD2-style models. Reranking uses AutoModelForSequenceClassification with a single output on a query-document pair, wrapped by sentence-transformers' CrossEncoder; the logit is the relevance score used to sort candidates.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>You need a multilingual classifier for 30 languages including some low-resource ones. What do you pick?</summary>
+      <div>
+        <p>I would shortlist XLM-R-base, mDeBERTa-v3-base and mmBERT-base. XLM-R has the widest tooling and is the usual baseline; mDeBERTa tends to be strong for classification and NLI; mmBERT was trained on far more languages with a modern architecture and 8k context, so it should help low-resource languages and long inputs. I would fine-tune each on the same data, evaluate per language rather than only on the average, and check whether translating training data or using an LLM to label low-resource languages closes the gaps.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What is the latency difference between a base and a distilled encoder, and when is distillation worth it?</summary>
+      <div>
+        <p>A 6-layer student such as DistilBERT has half the layers of a 12-layer base model, so it is roughly twice as fast at the same width and sequence length, and MiniLM-style students with smaller hidden sizes are faster still. Distillation is worth it when the base model meets the accuracy bar with margin and latency or cost per request is the constraint, typically CPU serving at high QPS. The practical recipe is to fine-tune the base model first, then distil it into a smaller student using its soft predictions on unlabelled in-domain text, and compare both on the gold set before switching.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

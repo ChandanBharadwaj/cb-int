@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Translation — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="06-text-to-text/translation">
+<main id="content">
+
+  <h1>Translation</h1>
+
+  <p>
+    Machine translation (MT) maps text in one language to another while keeping meaning, tone and
+    format. In products it shows up as UI localisation, help-centre and email translation,
+    cross-language search and support, and normalising multilingual input into one language before
+    other NLP. The model call is the easy part. The production work is everything around it:
+    detecting the language, splitting documents, protecting placeholders and markup, enforcing
+    terminology, reusing past translations, and deciding which outputs a human must check.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Translation pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Detect language</span>
+      <span class="st-lib">lingua · fastText LID</span>
+      <span class="st-note">source language + confidence</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Segment</span>
+      <span class="st-lib">pysbd · wtpsplit</span>
+      <span class="st-note">document → sentences, markup kept</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Protect</span>
+      <span class="st-lib">re · glossary · TM</span>
+      <span class="st-note">mask placeholders, apply terms, reuse past</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Translate</span>
+      <span class="st-lib">MarianMT · NLLB · CTranslate2 · LLM · DeepL</span>
+      <span class="st-note">route by language pair and content</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Restore &amp; validate</span>
+      <span class="st-lib">placeholder diff · glossary check</span>
+      <span class="st-note">same variables, same tags, right terms</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Estimate quality</span>
+      <span class="st-lib">unbabel-comet · CometKiwi</span>
+      <span class="st-note">score without a reference</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Route</span>
+      <span class="st-lib">threshold</span>
+      <span class="st-note">publish, or send to human post-edit</span>
+    </div>
+  </div>
+
+  <h2>Choosing an engine</h2>
+
+  <p>
+    Translation is where the encoder-decoder transformer was born: the attention mechanism was
+    invented to let a decoder look back over the source sentence while it writes the target
+    (<a href="../../cb-ml-transformers/04-sequences-attention/attention-is-born.html">Attention is born</a>).
+    Dedicated neural MT (NMT) models are still that architecture. Today you choose between three
+    families, and many teams use all three behind one router.
+  </p>
+
+  <table class="libs">
+    <tr><th>Engine</th><th>Strengths</th><th>Weaknesses</th><th>Right choice when</th></tr>
+    <tr><td>Open NMT model (MarianMT, NLLB-200, MADLAD-400, IndicTrans2)</td><td>Cheap, fast (tens of ms per sentence on CPU with CTranslate2), deterministic, self-hosted, broad language coverage</td><td>Sentence-level, no instructions, weak on tone and terminology unless fine-tuned; some licences are non-commercial</td><td>High volume, data cannot leave your network, low-resource languages, predictable cost</td></tr>
+    <tr><td>LLM via OpenAI-compatible API</td><td>Uses document context, follows glossaries, tone and formality instructions, handles markup and messy input</td><td>Higher cost and latency, can omit or add content, output varies between runs, weaker on many low-resource languages</td><td>Marketing, support replies, UI strings with context, anything where tone matters</td></tr>
+    <tr><td>Hosted MT API (DeepL, Google Cloud Translation, Azure Translator)</td><td>Strong quality on major pairs, glossaries, formality, document formats, no ops</td><td>Per-character pricing, data leaves your network, limited customisation</td><td>You need good quality on common pairs now and volume is moderate</td></tr>
+  </table>
+
+  <h2>Dedicated NMT models</h2>
+
+  <p>
+    Each family uses its own language-code convention, and getting it wrong is the most common
+    bug: the model silently translates into the wrong language or copies the input.
+  </p>
+
+  <table class="libs">
+    <tr><th>Model</th><th>Coverage</th><th>Language codes</th><th>Licence (check the card)</th></tr>
+    <tr><td>MarianMT / OPUS-MT (<code>Helsinki-NLP/opus-mt-en-de</code>)</td><td>One model per pair or group, about 300 MB each</td><td>Pair in the model name; multi-target models need a prefix like <code>&gt;&gt;fra&lt;&lt;</code></td><td>Permissive (CC-BY)</td></tr>
+    <tr><td>NLLB-200 (<code>facebook/nllb-200-distilled-600M</code>, 1.3B, 3.3B)</td><td>About 200 languages, any-to-any</td><td>FLORES-200 codes: <code>eng_Latn</code>, <code>deu_Latn</code>, <code>hin_Deva</code>, <code>zho_Hans</code></td><td>CC-BY-NC 4.0: not for commercial use</td></tr>
+    <tr><td>MADLAD-400 (<code>google/madlad400-3b-mt</code>, 7B, 10B)</td><td>400+ languages, T5 architecture</td><td>Target token at the start of the input: <code>&lt;2de&gt;</code>, <code>&lt;2hi&gt;</code></td><td>Apache 2.0</td></tr>
+    <tr><td>IndicTrans2 (<code>ai4bharat/indictrans2-en-indic-1B</code>, dist-200M)</td><td>English and 22 scheduled Indian languages</td><td>FLORES-style codes with <code>IndicProcessor</code></td><td>MIT</td></tr>
+  </table>
+
+  <h3>MarianMT: one small model per pair</h3>
+
+<pre><code>import torch
+from transformers import MarianMTModel, MarianTokenizer
+
+NAME = "Helsinki-NLP/opus-mt-en-de"
+tok = MarianTokenizer.from_pretrained(NAME)
+model = MarianMTModel.from_pretrained(NAME).eval()
+
+def translate_marian(sentences: list[str]) -&gt; list[str]:
+    enc = tok(sentences, return_tensors="pt", padding=True, truncation=True, max_length=512)
+    with torch.inference_mode():
+        out = model.generate(**enc, num_beams=4, max_new_tokens=256)
+    return tok.batch_decode(out, skip_special_tokens=True)
+
+print(translate_marian(["Your order has shipped.", "Reset your password from Settings."]))
+# ['Ihre Bestellung wurde versandt.', 'Setzen Sie Ihr Passwort in den Einstellungen zurück.']</code></pre>
+
+  <h3>NLLB-200: any-to-any with forced target token</h3>
+
+  <p>
+    NLLB sets the source language on the tokenizer and forces the first generated token to be the
+    target language code. Forgetting <code>forced_bos_token_id</code> is the classic mistake.
+  </p>
+
+<pre><code>from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+
+NLLB = "facebook/nllb-200-distilled-600M"
+nllb_tok = AutoTokenizer.from_pretrained(NLLB, src_lang="eng_Latn")
+nllb = AutoModelForSeq2SeqLM.from_pretrained(NLLB).eval()
+
+def translate_nllb(sentences: list[str], src: str, tgt: str) -&gt; list[str]:
+    nllb_tok.src_lang = src                                  # e.g. "eng_Latn"
+    enc = nllb_tok(sentences, return_tensors="pt", padding=True)
+    with torch.inference_mode():
+        out = nllb.generate(
+            **enc,
+            forced_bos_token_id=nllb_tok.convert_tokens_to_ids(tgt),   # e.g. "hin_Deva"
+            num_beams=4, max_new_tokens=256)
+    return nllb_tok.batch_decode(out, skip_special_tokens=True)
+
+translate_nllb(["The meeting is moved to Friday."], "eng_Latn", "hin_Deva")
+# ['बैठक शुक्रवार को स्थानांतरित कर दी गई है।']   (illustrative)</code></pre>
+
+  <h3>MADLAD-400: a target tag in the input</h3>
+
+<pre><code>from transformers import T5ForConditionalGeneration, T5Tokenizer
+
+MAD = "google/madlad400-3b-mt"
+mad_tok = T5Tokenizer.from_pretrained(MAD)
+mad = T5ForConditionalGeneration.from_pretrained(MAD, device_map="auto", torch_dtype="auto")
+
+def translate_madlad(sentences: list[str], tgt: str) -&gt; list[str]:
+    inputs = [f"&lt;2{tgt}&gt; {s}" for s in sentences]                # "&lt;2pt&gt; I love pizza!"
+    enc = mad_tok(inputs, return_tensors="pt", padding=True).to(mad.device)
+    out = mad.generate(**enc, max_new_tokens=256)
+    return mad_tok.batch_decode(out, skip_special_tokens=True)</code></pre>
+
+  <h2>Fast inference with CTranslate2</h2>
+
+  <p>
+    CTranslate2 is an inference engine for transformer models (Marian, NLLB, M2M-100, T5 and
+    others) with int8 quantisation, batch reordering and efficient beam search on CPU and GPU. It
+    is often several times faster than plain PyTorch for the same model and uses much less memory
+    (measure on your hardware). Convert once, then serve.
+  </p>
+
+<pre data-lang="bash"><code>pip install ctranslate2 transformers sentencepiece
+ct2-transformers-converter --model Helsinki-NLP/opus-mt-en-de \
+    --output_dir models/opus-mt-en-de-ct2 --quantization int8
+ct2-transformers-converter --model facebook/nllb-200-distilled-600M \
+    --output_dir models/nllb-600m-ct2 --quantization int8_float16</code></pre>
+
+<pre><code>import ctranslate2
+from transformers import AutoTokenizer
+
+# Translate: Marian via CTranslate2 (tokens in, tokens out)
+ct_tok = AutoTokenizer.from_pretrained("Helsinki-NLP/opus-mt-en-de")
+marian_ct2 = ctranslate2.Translator("models/opus-mt-en-de-ct2", device="cpu",
+                                    inter_threads=2, intra_threads=4)
+
+def translate_ct2(sentences: list[str]) -&gt; list[str]:
+    batch = [ct_tok.convert_ids_to_tokens(ct_tok.encode(s)) for s in sentences]
+    results = marian_ct2.translate_batch(batch, beam_size=4, max_batch_size=32)
+    return [ct_tok.decode(ct_tok.convert_tokens_to_ids(r.hypotheses[0]), skip_special_tokens=True)
+            for r in results]
+
+# NLLB: pass the target language as a forced prefix, then drop it from the output
+nllb_ct2 = ctranslate2.Translator("models/nllb-600m-ct2", device="cuda", compute_type="int8_float16")
+src_tokens = nllb_tok.convert_ids_to_tokens(nllb_tok.encode("Where is the station?"))
+res = nllb_ct2.translate_batch([src_tokens], target_prefix=[["fra_Latn"]], beam_size=4)
+print(nllb_tok.decode(nllb_tok.convert_tokens_to_ids(res[0].hypotheses[0][1:])))
+# Où est la gare ?</code></pre>
+
+  <h2>LLM translation</h2>
+
+  <p>
+    An instruction-tuned LLM translates well between major languages and, unlike sentence-level
+    NMT, can use what is around the sentence. Send segments with ids and ask for the same ids back
+    so alignment survives; give the glossary, the formality and the surrounding text in the prompt.
+  </p>
+
+<pre><code>import json
+from openai import OpenAI
+from pydantic import BaseModel
+
+client = OpenAI(base_url="http://vllm:8000/v1", api_key="EMPTY")
+MODEL = "meta-llama/Llama-3.1-8B-Instruct"          # any instruct model your gateway exposes
+
+class Seg(BaseModel):
+    id: str
+    text: str
+
+class Batch(BaseModel):
+    translations: list[Seg]
+
+def translate_llm(segs: list[Seg], src: str, tgt: str, glossary: dict[str, str],
+                  dnt: list[str], formality: str, context: str = "") -&gt; dict[str, str]:
+    system = (f"You are a professional {src} to {tgt} translator. Translate every segment "
+              f"faithfully: do not add, drop or explain content. Use {formality} register. "
+              f"Use these term translations exactly: {json.dumps(glossary, ensure_ascii=False)}. "
+              f"Never translate: {', '.join(dnt)}. Copy tokens like __PH0__ unchanged.")
+    user = (f"Context (do not translate): {context}\n\n"
+            f"Segments:\n{json.dumps([s.model_dump() for s in segs], ensure_ascii=False)}")
+    resp = client.chat.completions.create(
+        model=MODEL, temperature=0.0, max_tokens=2000,
+        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "batch", "schema": Batch.model_json_schema()}})
+    out = Batch.model_validate_json(resp.choices[0].message.content)
+    got = {s.id: s.text for s in out.translations}
+    if set(got) != {s.id for s in segs}:                 # dropped or merged segments
+        raise ValueError("segment ids do not match")
+    return got</code></pre>
+
+  <div class="keypoint callout">
+    <div class="co-head">Where LLMs beat NMT, and where they lose</div>
+    <p>
+      <strong>Beat:</strong> document context (pronoun gender, which "bank", consistent naming
+      across a page), tone and brand voice, formality on request, glossaries and do-not-translate
+      lists, short UI strings with a description of where they appear, and noisy input such as chat
+      messages. <strong>Lose:</strong> cost and latency at volume (an LLM may be one to two orders of
+      magnitude more expensive per character than a self-hosted NMT model; measure yours),
+      run-to-run consistency (the same string can come back worded differently, which breaks
+      translation memory), occasional omissions or added explanations, and quality on many
+      low-resource languages where NLLB, MADLAD or IndicTrans2 were trained on far more parallel data.
+    </p>
+  </div>
+
+  <h2>Hosted MT APIs: when to buy</h2>
+
+  <p>
+    Buy when your pairs are mainstream, volume is moderate, and you want glossaries, formality and
+    file formats (DOCX, HTML, XLIFF) without running GPUs. DeepL, Google Cloud Translation and Azure
+    Translator all offer glossaries or custom dictionaries; Google and Azure also offer custom-trained
+    models. Build or self-host when data cannot leave your network, when volume makes per-character
+    pricing dominate, or when you need languages the vendor handles poorly. The general framing is in
+    <a href="../../cb-sys-design/architecture/topics/build-vs-buy.html">Build vs buy</a>.
+  </p>
+
+<pre><code>import os
+import deepl          # recent versions expose DeepLClient; older code uses deepl.Translator
+
+dl = deepl.DeepLClient(os.environ["DEEPL_AUTH_KEY"])
+
+glossary = dl.create_glossary(
+    "product-terms-en-de", source_lang="EN", target_lang="DE",
+    entries={"workspace": "Arbeitsbereich", "seat": "Lizenz"})
+
+res = dl.translate_text(
+    "&lt;p&gt;Add a &lt;b&gt;seat&lt;/b&gt; to your workspace.&lt;/p&gt;",
+    source_lang="EN", target_lang="DE",
+    formality="prefer_more",          # "less", "more", "prefer_less", "prefer_more"
+    glossary=glossary,
+    tag_handling="html")              # translate text, keep tags
+print(res.text)
+# &lt;p&gt;Fügen Sie Ihrem Arbeitsbereich eine &lt;b&gt;Lizenz&lt;/b&gt; hinzu.&lt;/p&gt;</code></pre>
+
+  <h2>Document-level translation</h2>
+
+  <h3>Sentence segmentation</h3>
+
+  <p>
+    NMT models are trained on sentences, so long inputs must be split, translated in batches and
+    rejoined with the original whitespace and paragraph breaks. Rule-based <code>pysbd</code> handles
+    abbreviations and decimals; <code>wtpsplit</code> (SaT models) segments text with missing
+    punctuation and many languages. LLMs can take whole paragraphs, which is one source of their
+    context advantage.
+  </p>
+
+<pre><code>import pysbd
+
+def translate_document(text: str, translate_fn, lang: str = "en") -&gt; str:
+    seg = pysbd.Segmenter(language=lang, clean=False)
+    out_paragraphs = []
+    for para in text.split("\n\n"):                       # keep paragraph structure
+        sents = [s.strip() for s in seg.segment(para) if s.strip()]
+        out_paragraphs.append(" ".join(translate_fn(sents)) if sents else "")
+    return "\n\n".join(out_paragraphs)</code></pre>
+
+  <h3>Preserving markup, placeholders and variables</h3>
+
+  <p>
+    Software strings contain variables (<code>{name}</code>, <code>%s</code>, <code>${count}</code>),
+    HTML tags and ICU MessageFormat plurals such as
+    <code>{count, plural, one {# file} other {# files}}</code>. A translated string that renames a
+    variable crashes the app or shows raw braces. Mask them with opaque tokens before MT, restore
+    after, and reject any output where the multiset of placeholders changed.
+  </p>
+
+<pre><code>import re
+from collections import Counter
+
+PLACEHOLDER = re.compile(r"\{[A-Za-z_][\w.]*\}|%\(\w+\)[sd]|%[sd]|\$\{\w+\}|&lt;/?[a-z][^&gt;]*&gt;")
+
+def mask(text: str) -&gt; tuple[str, list[str]]:
+    found: list[str] = []
+    def repl(m: re.Match) -&gt; str:
+        found.append(m.group(0))
+        return f"__PH{len(found) - 1}__"
+    return PLACEHOLDER.sub(repl, text), found
+
+def unmask(text: str, found: list[str]) -&gt; str:
+    return re.sub(r"__PH(\d+)__", lambda m: found[int(m.group(1))], text)
+
+def placeholders_ok(src: str, tgt: str) -&gt; bool:
+    return Counter(PLACEHOLDER.findall(src)) == Counter(PLACEHOLDER.findall(tgt))
+
+masked, ph = mask("Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new messages.")
+# 'Hi __PH0__, you have __PH1____PH2____PH3__ new messages.'
+target = unmask(translate_marian([masked])[0], ph)
+assert placeholders_ok("Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new messages.", target)</code></pre>
+
+  <p>
+    Test which token shape your engine copies reliably; some NMT models mangle underscores or
+    reorder adjacent tokens, and some APIs prefer XML tags with tag handling switched on. ICU plurals
+    need more than masking: the target language may need different plural categories (English has
+    <code>one</code>/<code>other</code>; Polish adds <code>few</code> and <code>many</code>; Arabic uses
+    six). Translate each branch, add the categories the target locale requires (<code>babel</code>'s
+    <code>Locale.parse("pl").plural_form.tags</code> lists them), and validate the final pattern with a
+    real ICU parser, for example ICU4J's <code>MessageFormat</code> in your Java build.
+  </p>
+
+  <h3>Glossaries and do-not-translate terms</h3>
+
+  <p>
+    A <strong>glossary</strong> fixes how a term is translated ("workspace" is always
+    "Arbeitsbereich"). A <strong>do-not-translate</strong> (DNT) list keeps product names, code and
+    commands unchanged. Hosted APIs accept glossaries; LLMs take them in the prompt; for NMT you mask
+    DNT terms like placeholders and post-check glossary terms. Checks must allow for inflection in
+    morphologically rich languages (German cases, Finnish, Russian), so match lemmas or use an LLM
+    check for flagged items.
+  </p>
+
+<pre><code>def check_terms(src: str, tgt: str, glossary: dict[str, str], dnt: set[str]) -&gt; list[str]:
+    issues = []
+    for term, expected in glossary.items():
+        if re.search(rf"\b{re.escape(term)}\b", src, re.I) and expected.lower() not in tgt.lower():
+            issues.append(f"glossary: '{term}' should be '{expected}'")
+    for term in dnt:
+        if term in src and term not in tgt:
+            issues.append(f"do-not-translate: '{term}' missing")
+    return issues
+
+check_terms("Open the workspace in Acme Studio.", "Öffnen Sie den Bereich in Acme Studio.",
+            {"workspace": "Arbeitsbereich"}, {"Acme Studio"})
+# ["glossary: 'workspace' should be 'Arbeitsbereich'"]</code></pre>
+
+  <h3>Translation memory</h3>
+
+  <p>
+    A <strong>translation memory</strong> (TM) stores approved source/target pairs. Exact matches
+    are reused without MT (consistent and free); fuzzy matches (say 75 to 99% similar) are given to
+    a translator or to the LLM as a reference. In Postgres, the <code>pg_trgm</code> extension gives
+    trigram similarity with an index; in Python, <code>rapidfuzz</code> does the same in memory.
+  </p>
+
+<pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE TABLE tm (
+  id bigserial PRIMARY KEY, src_lang text, tgt_lang text,
+  source text NOT NULL, target text NOT NULL, approved_by text, updated_at timestamptz DEFAULT now());
+CREATE INDEX tm_source_trgm ON tm USING gin (source gin_trgm_ops);
+
+-- best fuzzy match for one segment
+SELECT target, similarity(source, $1) AS score
+FROM tm
+WHERE src_lang = 'en' AND tgt_lang = 'de' AND source % $1      -- % uses pg_trgm.similarity_threshold
+ORDER BY score DESC
+LIMIT 1;</code></pre>
+
+  <h3>Formality</h3>
+
+  <p>
+    Many languages encode formality in grammar: German <em>Sie/du</em>, French <em>vous/tu</em>,
+    Hindi <em>aap/tum</em>, Japanese politeness levels. Open NMT models pick whatever their
+    training data favoured, often inconsistently within a page. DeepL exposes a
+    <code>formality</code> parameter for supported languages; with an LLM put the register in the
+    system prompt and test it; with NMT, fine-tune on in-register data or post-edit.
+  </p>
+
+  <h2>Language detection and routing</h2>
+
+  <p>
+    Detect the source language before translating: user content arrives mislabelled, mixed or
+    already in the target language. <code>lingua</code> is accurate on short text;
+    fastText's <code>lid.176</code> and GlotLID are fast and cover many more languages. Short strings
+    ("OK", product names) are ambiguous, so require a confidence margin and fall back to the
+    account or UI locale.
+  </p>
+
+<pre><code>from lingua import Language, LanguageDetectorBuilder
+
+detector = (LanguageDetectorBuilder
+            .from_languages(Language.ENGLISH, Language.GERMAN, Language.FRENCH,
+                            Language.SPANISH, Language.HINDI)
+            .with_minimum_relative_distance(0.2)      # returns None when unsure
+            .build())
+
+ROUTES = {("en", "de"): "ct2-marian", ("en", "hi"): "indictrans2", ("en", "fr"): "ct2-marian"}
+
+def route(text: str, tgt: str, fallback_src: str) -&gt; tuple[str, str]:
+    lang = detector.detect_language_of(text)
+    src = lang.iso_code_639_1.name.lower() if lang else fallback_src
+    if src == tgt:
+        return src, "skip"                              # already in the target language
+    return src, ROUTES.get((src, tgt), "llm")           # unknown pair: general LLM</code></pre>
+
+  <h2>Quality estimation without references</h2>
+
+  <p>
+    <strong>Quality estimation</strong> (QE) predicts how good a translation is from the source and
+    the output alone. That is what production needs: there is no reference for new content. COMET
+    QE models such as CometKiwi output a score per segment; route low scorers to human post-editing
+    and publish the rest. Note that the CometKiwi checkpoints on Hugging Face are gated and carry a
+    non-commercial licence; check terms or train your own QE model for commercial use.
+  </p>
+
+<pre><code>from comet import download_model, load_from_checkpoint
+
+qe = load_from_checkpoint(download_model("Unbabel/wmt22-cometkiwi-da"))   # gated: accept licence
+
+def needs_post_edit(pairs: list[tuple[str, str]], threshold: float = 0.80) -&gt; list[bool]:
+    data = [{"src": s, "mt": m} for s, m in pairs]          # no "ref" field: reference-free
+    out = qe.predict(data, batch_size=32, gpus=1)
+    return [score &lt; threshold for score in out.scores]
+
+needs_post_edit([("Reset your password.", "Setzen Sie Ihr Passwort zurück."),
+                 ("Reset your password.", "Passwort Sie zurück das.")])
+# [False, True]    (illustrative; calibrate the threshold on your own post-edited data)</code></pre>
+
+  <p>
+    Calibrate the threshold against what your translators actually changed: take a few hundred
+    post-edited segments, compute the edit distance between MT and final text, and pick the QE
+    threshold that catches the heavy edits at a review budget you can afford.
+  </p>
+
+  <h2>Evaluation</h2>
+
+  <p>
+    With reference translations, report <strong>BLEU</strong> and <strong>chrF</strong> via
+    <code>sacrebleu</code> (always with its signature, so scores are comparable) and
+    <strong>COMET</strong>, a learned metric that tracks human judgement better than BLEU.
+    chrF is more robust than BLEU for morphologically rich languages. Metric definitions and
+    caveats are in <a href="../09-evaluation/generation-metrics.html">M9.4</a>; human evaluation
+    methods such as MQM-style error annotation are in
+    <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>.
+  </p>
+
+<pre><code>from sacrebleu.metrics import BLEU, CHRF
+from comet import download_model, load_from_checkpoint
+
+hyps = translate_ct2(sources)                     # sources, refs: a held-out test set
+bleu, chrf = BLEU(), CHRF(word_order=2)           # word_order=2 gives chrF++
+print(bleu.corpus_score(hyps, [refs]), bleu.get_signature())
+print(chrf.corpus_score(hyps, [refs]))
+
+comet = load_from_checkpoint(download_model("Unbabel/wmt22-comet-da"))
+out = comet.predict([{"src": s, "mt": h, "ref": r} for s, h, r in zip(sources, hyps, refs)],
+                    batch_size=32, gpus=1)
+print(round(out.system_score, 4))
+# BLEU = 31.2 ... | chrF2++ = 58.4 | COMET 0.84    (illustrative; compare systems on the same set)</code></pre>
+
+  <h2>Indic and low-resource languages</h2>
+
+  <p>
+    For Indian languages, IndicTrans2 (AI4Bharat) covers English and the 22 scheduled languages in
+    both directions, with distilled 200M models for cheap serving. It needs the
+    <code>IndicTransToolkit</code> preprocessor for script normalisation and tagging. For other
+    low-resource languages, compare NLLB-200 and MADLAD-400 on your own content and expect to need
+    human review; general LLMs are often weaker here. Watch script variants (Serbian Cyrillic/Latin,
+    Punjabi Gurmukhi/Shahmukhi) and code-mixed input such as Hinglish, which needs detection and
+    possibly transliteration first.
+  </p>
+
+<pre><code>import torch
+from IndicTransToolkit import IndicProcessor          # pip install IndicTransToolkit
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+
+IT2 = "ai4bharat/indictrans2-en-indic-dist-200M"
+ip = IndicProcessor(inference=True)
+it_tok = AutoTokenizer.from_pretrained(IT2, trust_remote_code=True)
+it_model = AutoModelForSeq2SeqLM.from_pretrained(IT2, trust_remote_code=True).eval()
+
+def translate_indic(sentences: list[str], tgt: str = "hin_Deva") -&gt; list[str]:
+    batch = ip.preprocess_batch(sentences, src_lang="eng_Latn", tgt_lang=tgt)
+    enc = it_tok(batch, padding="longest", truncation=True, max_length=256, return_tensors="pt")
+    with torch.inference_mode():
+        out = it_model.generate(**enc, num_beams=5, max_length=256)
+    decoded = it_tok.batch_decode(out, skip_special_tokens=True, clean_up_tokenization_spaces=True)
+    return ip.postprocess_batch(decoded, lang=tgt)</code></pre>
+
+  <h2>A localisation pipeline</h2>
+
+  <div class="flow-title">Software localisation, per release</div>
+  <div class="flow" role="list" aria-label="Localisation pipeline">
+    <div class="stage in" role="listitem"><span class="st-name">Extract strings</span><span class="st-lib">gettext · ICU JSON · XLIFF</span><span class="st-note">new or changed keys, with dev notes</span></div>
+    <div class="stage" role="listitem"><span class="st-name">TM lookup</span><span class="st-lib">pg_trgm · rapidfuzz</span><span class="st-note">exact reuse, fuzzy as reference</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Machine translate</span><span class="st-lib">router: NMT · LLM · API</span><span class="st-note">masked, with glossary and context</span></div>
+    <div class="stage warn" role="listitem"><span class="st-name">Validate</span><span class="st-lib">placeholders · ICU parse · length</span><span class="st-note">reject broken strings</span></div>
+    <div class="stage" role="listitem"><span class="st-name">QE triage</span><span class="st-lib">CometKiwi</span><span class="st-note">low scores to humans</span></div>
+    <div class="stage alt" role="listitem"><span class="st-name">Post-edit</span><span class="st-lib">TMS (Crowdin, Phrase, Lokalise)</span><span class="st-note">linguist fixes, approves</span></div>
+    <div class="stage out" role="listitem"><span class="st-name">Update TM &amp; ship</span><span class="st-lib">tm table · bundle build</span><span class="st-note">approved pairs feed the next release</span></div>
+  </div>
+
+  <p>
+    Developer notes ("button label, max 20 characters", "{count} is a number of seats") are the
+    single best quality lever for short UI strings; pass them as context to the LLM and to
+    linguists. Also check length: German and Finnish strings are often noticeably longer than
+    English and break fixed-width layouts.
+  </p>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>transformers</td><td>Loads MarianMT, NLLB, MADLAD, IndicTrans2 and runs <code>generate()</code></td><td>fairseq (legacy), CTranslate2</td></tr>
+    <tr><td>ctranslate2</td><td>Fast int8 CPU/GPU inference for seq2seq MT models</td><td>ONNX Runtime via <code>optimum</code>, Marian C++ (marian-nmt)</td></tr>
+    <tr><td>openai (client)</td><td>LLM translation through an OpenAI-compatible endpoint with JSON schema output</td><td>LiteLLM, provider SDKs</td></tr>
+    <tr><td>deepl</td><td>Hosted MT with glossaries, formality, tag handling</td><td><code>google-cloud-translate</code>, Azure Translator REST</td></tr>
+    <tr><td>lingua-language-detector</td><td>Language identification with confidence</td><td>fastText <code>lid.176</code>, GlotLID, <code>fast-langdetect</code></td></tr>
+    <tr><td>pysbd</td><td>Sentence segmentation before sentence-level MT</td><td><code>wtpsplit</code>, spaCy</td></tr>
+    <tr><td>rapidfuzz / pg_trgm</td><td>Fuzzy translation-memory lookup</td><td>A TMS's built-in TM</td></tr>
+    <tr><td>unbabel-comet</td><td>COMET (with reference) and CometKiwi (QE, no reference)</td><td>MetricX, xCOMET, LLM-judge MQM</td></tr>
+    <tr><td>sacrebleu</td><td>Reproducible BLEU and chrF with signatures</td><td><code>evaluate</code> wrappers</td></tr>
+    <tr><td>IndicTransToolkit</td><td>Pre/post-processing for IndicTrans2</td><td>NLLB for the same languages</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Throughput.</strong> A Marian model under CTranslate2 int8 on a few CPU cores translates short sentences in tens of milliseconds each, and batching raises throughput a lot (illustrative; benchmark with your sentence lengths). NLLB-600M and MADLAD-3B want a GPU for volume.</li>
+    <li><strong>Cache and TM first.</strong> Most UI and help-centre traffic repeats. Hash normalised source + target language + engine version and cache; consult TM before MT. This often removes the majority of MT calls on mature products.</li>
+    <li><strong>Batch by length.</strong> Sort segments by token length before batching to cut padding; CTranslate2 does this with <code>max_batch_size</code> and batch reordering.</li>
+    <li><strong>Pin engine versions.</strong> A model or vendor update changes wording across the product and invalidates TM consistency. Record engine and version with every stored translation.</li>
+    <li><strong>Licences.</strong> NLLB-200 and the CometKiwi checkpoints are non-commercial; MADLAD-400 is Apache 2.0; check each model card before shipping.</li>
+    <li><strong>Monitor.</strong> Track QE score distribution per language pair, placeholder-validation failure rate, post-edit distance and the share of segments sent to humans (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Wrong language codes.</strong> <code>hi</code> vs <code>hin_Deva</code> vs <code>&lt;2hi&gt;</code> vs <code>HI</code>; a wrong or missing code produces the wrong language or a copy of the input with no error. Validate output language with the detector.</p>
+    <p><strong>Broken placeholders.</strong> One renamed <code>{count}</code> crashes a screen in production. Mask, restore and diff every string; fail the build on mismatch.</p>
+    <p><strong>Translating sentence by sentence without context.</strong> Pronoun gender, terminology and formality drift across a page. Use document-level LLM translation or glossaries for content where consistency matters.</p>
+    <p><strong>Trusting BLEU alone.</strong> BLEU penalises valid paraphrases and misses meaning errors. Use COMET or chrF alongside, and human review for launches.</p>
+    <p><strong>LLM omissions.</strong> An LLM may skip a sentence or "helpfully" explain one. Check segment counts and source/target length ratios.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/04-sequences-attention/attention-is-born.html">Attention is born</a>: attention was invented for translation; this explains source-target alignment.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/04-sequences-attention/seq2seq-and-the-bottleneck.html">Seq2seq and the bottleneck</a>: why the encoder-decoder shape exists.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/t5-and-seq2seq-revived.html">T5 &amp; seq2seq revived</a>: the architecture under MADLAD-400 and most NMT models.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/architecture/topics/build-vs-buy.html">Build vs buy</a>: the decision framework for hosted MT versus self-hosted models.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Translation quality in production is decided around the model: detect the language, protect
+    placeholders and markup, enforce terminology, reuse translation memory, and use reference-free
+    quality estimation to decide which segments a human must see. Choose NMT for volume and
+    low-resource languages, an LLM for context and tone, and a hosted API when you want quality on
+    common pairs without operating anything.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>When would you use a dedicated NMT model instead of an LLM for translation?</summary>
+      <div>
+        <p>When volume is high and cost or latency matter, since a Marian or NLLB model under CTranslate2 runs on CPU in tens of milliseconds per sentence and costs a fraction of an LLM call. When outputs must be consistent run to run, so translation memory and caching work. When the language is low-resource and an MT model trained on large parallel corpora for that language beats a general LLM. And when data cannot leave your network. LLMs win for context-dependent, tone-sensitive content and for instructions such as glossaries and formality.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you keep placeholders and HTML intact through machine translation?</summary>
+      <div>
+        <p>Mask them with opaque tokens the engine copies reliably, translate, then restore and compare the multiset of placeholders in source and target, rejecting any mismatch. For HTML, either translate only the text nodes or use an engine's tag-handling mode. ICU plural messages need branch-level translation plus adding the plural categories the target locale requires, then validating with a real ICU parser. These checks belong in CI for localisation bundles so a broken string fails the build rather than a user's screen.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What is quality estimation and how would you use it?</summary>
+      <div>
+        <p>Quality estimation predicts translation quality from the source and output alone, without a reference, using models such as CometKiwi. In production there is never a reference for new content, so QE is how you triage: publish high-scoring segments and send low scorers to human post-editors. Calibrate the threshold on historical post-edits by checking which QE scores corresponded to heavy human edits. Monitor the QE distribution per language pair to catch engine regressions.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Compare BLEU, chrF and COMET.</summary>
+      <div>
+        <p>BLEU measures word n-gram precision against references with a brevity penalty; it is reproducible with sacrebleu but penalises valid paraphrases and correlates only moderately with human judgement at segment level. chrF uses character n-gram F-score, which is more forgiving of morphology and works better for inflected languages. COMET is a learned metric that encodes source, hypothesis and reference with a multilingual encoder and predicts a human-like score, and it correlates better with human ratings. Report chrF and COMET together, and use human evaluation for decisions that matter.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you enforce company terminology in translations?</summary>
+      <div>
+        <p>Keep a glossary per language pair and a do-not-translate list. Hosted APIs accept glossaries directly; LLMs take the glossary in the prompt; for open NMT, mask do-not-translate terms and post-check glossary terms. Validate after translation, allowing for inflection by matching lemmas or using an LLM check on flagged segments. Translation memory adds consistency for whole sentences that were already approved.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Design translation for user-generated support tickets in 30 languages.</summary>
+      <div>
+        <p>Detect the language with confidence and skip tickets already in the agent's language. Route by pair: a self-hosted NMT model under CTranslate2 for common pairs and volume, an LLM for messy or tone-sensitive replies, and a stronger model or human for low-confidence cases. Mask order numbers, emails and code, cache repeated text, and translate the agent's reply back with formality matching the customer. Use QE to flag low-quality translations to the agent, and log language, engine and QE score for monitoring.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

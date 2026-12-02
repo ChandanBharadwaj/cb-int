@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Distilling an LLM into a Small Model — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="08-fine-tuning/distilling-llm-to-small-model">
+<main id="content">
+
+  <h1>Distilling an LLM into a Small Model</h1>
+
+  <p>
+    <strong>Distillation</strong> here means using a large LLM (the <strong>teacher</strong>) to label data, then
+    training a small, cheap model (the <strong>student</strong>) to reproduce its decisions. It is the most common
+    cost-reduction pattern in production NLP: ship fast with an LLM prompt, log the traffic, then replace most of
+    those calls with a 150&nbsp;M-parameter encoder that runs in milliseconds, keeping the LLM as a fallback for the
+    hard cases. This page is the full pipeline with code, the quality gates that stop you from distilling the teacher's
+    mistakes, and the cost arithmetic. Classic logit distillation is explained in the Missing Middle's
+    <a href="../../cb-ml-transformers/09-sentence-embeddings/distillation-the-minilm-part.html">Distillation: The MiniLM Part</a>.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Build the student (offline)</div>
+  <div class="flow" role="list" aria-label="LLM-to-student distillation pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Collect</span>
+      <span class="st-lib">logs · presidio · datasets</span>
+      <span class="st-note">unlabelled production text</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Synthesise</span>
+      <span class="st-lib">LLM · sentence-transformers dedup</span>
+      <span class="st-note">optional: coverage, rare classes</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Teacher label</span>
+      <span class="st-lib">OpenAI-compatible API · pydantic</span>
+      <span class="st-note">label + rationale + confidence</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Quality gates</span>
+      <span class="st-lib">human audit · kappa · cleanlab</span>
+      <span class="st-note">drop or fix bad labels</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Train student</span>
+      <span class="st-lib">transformers Trainer · KD loss</span>
+      <span class="st-note">hard or soft labels</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">human gold set · scikit-learn</span>
+      <span class="st-note">student vs teacher vs gold</span>
+    </div>
+  </div>
+
+  <div class="flow-title">Roll out (online)</div>
+  <div class="flow" role="list" aria-label="Student rollout with shadow mode and cascade">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Shadow deploy</span>
+      <span class="st-lib">student logs, teacher answers</span>
+      <span class="st-note">measure agreement on live traffic</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Cascade</span>
+      <span class="st-lib">student · max-prob threshold</span>
+      <span class="st-note">confident → answer</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Teacher fallback</span>
+      <span class="st-lib">LLM call</span>
+      <span class="st-note">low confidence → teacher</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Feedback</span>
+      <span class="st-lib">fallback logs → retrain</span>
+      <span class="st-note">teacher answers become new labels</span>
+    </div>
+  </div>
+
+  <h2>Collect</h2>
+
+  <p>
+    Start from real, unlabelled production text: it has the typos, lengths and topic mix the student will face.
+    Sample across time and sources rather than taking the last week, redact personal data before it reaches an
+    external teacher (<a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>), and deduplicate. Then
+    carve out a <strong>gold set</strong> of 500 to 2,000 examples for humans to label; it never goes near the teacher
+    prompt design or training.
+  </p>
+
+<pre><code># Stage: Collect
+import pandas as pd
+from presidio_analyzer import AnalyzerEngine
+from presidio_anonymizer import AnonymizerEngine
+
+logs = pd.read_parquet("logs/tickets_2026.parquet")             # text, source, created_at
+logs = logs.drop_duplicates(subset="text")
+# stratify by month and source so one busy week does not dominate
+pool = (logs.groupby([logs.created_at.dt.to_period("M"), "source"], group_keys=False)
+            .apply(lambda g: g.sample(min(len(g), 4000), random_state=42)))
+
+analyzer, anonymizer = AnalyzerEngine(), AnonymizerEngine()
+def redact(t):
+    return anonymizer.anonymize(text=t, analyzer_results=analyzer.analyze(text=t, language="en")).text
+pool["text"] = pool["text"].map(redact)
+
+gold = pool.sample(1000, random_state=7)              # → human labelling, frozen
+unlabelled = pool.drop(gold.index)
+print(len(unlabelled), "to label;", len(gold), "gold")</code></pre>
+
+  <h2>Synthesise (optional)</h2>
+
+  <p>
+    Real traffic is skewed: a rare class may have 30 examples in 50,000. An LLM can generate extra inputs for coverage,
+    but generated text is cleaner and more uniform than real text. Force diversity with explicit attributes (persona,
+    length, tone, channel, product), generate at a moderate temperature, deduplicate against itself and against the
+    real pool, and keep synthetic data to a minority of the training set. Never put synthetic examples in the gold set.
+  </p>
+
+<pre><code># Stage: Synthesise
+import itertools, random, json
+from openai import OpenAI
+from sentence_transformers import SentenceTransformer
+
+client = OpenAI()      # base_url/api_key from env: any OpenAI-compatible gateway or vLLM
+personas = ["first-time buyer", "angry repeat customer", "small business owner", "non-native speaker"]
+lengths  = ["one short sentence", "two or three sentences", "a rambling paragraph with a typo"]
+channels = ["email", "chat", "app review"]
+
+def synth(cls, n_per_combo=1):
+    out = []
+    for p, l, c in random.Random(0).sample(list(itertools.product(personas, lengths, channels)), 12):
+        r = client.chat.completions.create(model="generator-model", temperature=0.9, messages=[{
+            "role": "user",
+            "content": f"Write a realistic customer {c} message from a {p}, {l}, about this situation: "
+                       f"{SCENARIOS[cls]}. Do not use the words {sorted(CLASS_WORDS[cls])}. Output only the message."}])
+        out.append({"text": r.choices[0].message.content.strip(), "synthetic": True, "target": cls})
+    return out
+
+# dedup: drop synthetic items too close to each other or to real data
+emb = SentenceTransformer("BAAI/bge-small-en-v1.5")
+def near_dup_mask(new_texts, ref_texts, thr=0.9):
+    N = emb.encode(new_texts, normalize_embeddings=True)
+    R = emb.encode(ref_texts, normalize_embeddings=True)
+    return (N @ R.T).max(axis=1) &gt; thr</code></pre>
+
+  <p>
+    Two details above matter. The prompt describes a <em>situation</em> rather than naming the class, and bans the
+    obvious class words, so the student cannot learn "contains the word refund" (label leakage). And the generated
+    item's <code>target</code> is only a hint: it still goes through the teacher and the quality gates like real data.
+  </p>
+
+  <h2>Teacher label</h2>
+
+  <p>
+    Give the teacher the same label definitions your annotators use, including boundary cases, and constrain the
+    output with a JSON schema. Ask for a short <strong>rationale before the label</strong> (it improves the label and
+    makes audits fast) and a confidence. Verbalised confidence is poorly calibrated, so for soft labels prefer
+    <strong>self-consistency</strong>: sample several answers and use the vote fractions. Use the provider's batch
+    endpoint where available; offline labelling rarely needs real-time latency, and batch pricing is often lower.
+  </p>
+
+<pre><code># Stage: Teacher label
+from typing import Literal
+from collections import Counter
+from pydantic import BaseModel
+
+LABELS = ["billing", "refund", "shipping", "technical", "account", "other"]
+
+class TeacherLabel(BaseModel):
+    rationale: str                     # one sentence quoting the deciding words
+    label: Literal["billing", "refund", "shipping", "technical", "account", "other"]
+    confidence: float                  # 0..1, verbalised: use only as a weak signal
+
+SCHEMA = {"type": "json_schema", "json_schema": {
+    "name": "ticket_label", "strict": True, "schema": TeacherLabel.model_json_schema()}}
+SYSTEM = open("prompts/label_guidelines.md").read()     # same definitions the annotators use
+
+def label_one(text, n=5, model="teacher-model"):
+    r = client.chat.completions.create(
+        model=model, n=n, temperature=0.7 if n &gt; 1 else 0.0, response_format=SCHEMA,
+        messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}])
+    votes = [TeacherLabel.model_validate_json(c.message.content) for c in r.choices]
+    counts = Counter(v.label for v in votes)
+    top, k = counts.most_common(1)[0]
+    return {
+        "label": top,
+        "agreement": k / n,                                        # self-consistency
+        "teacher_probs": [counts[l] / n for l in LABELS],          # soft label
+        "rationale": next(v.rationale for v in votes if v.label == top),
+    }
+
+print(label_one("Charged twice for #A-4471, refund the extra please"))
+# {'label': 'refund', 'agreement': 0.8, 'teacher_probs': [0.2, 0.8, 0, 0, 0, 0], 'rationale': '...'}</code></pre>
+
+  <p>
+    Five samples per item is 5× the labelling cost; a common compromise is one greedy label for everything plus
+    self-consistency on a sample, or on items where a cheaper check (a second teacher, the current student) disagrees.
+    If your endpoint returns token log-probabilities and each label begins with a distinct token, the probabilities of
+    those first tokens are another source of soft labels.
+  </p>
+
+  <h2>Quality gates</h2>
+
+  <p>
+    The student can only be as good as its labels, and it will learn the teacher's systematic errors as faithfully as
+    its correct answers. Three gates, cheapest last to run but most important first:
+  </p>
+
+  <table class="libs">
+    <tr><th>Gate</th><th>How</th><th>Decision rule</th></tr>
+    <tr><td>Human audit sample</td><td>Humans label 200 to 500 random teacher-labelled items blind, plus 50 per rare class</td><td>Teacher accuracy per class; a class below target gets better guidelines or human labels</td></tr>
+    <tr><td>Agreement</td><td>Second teacher (different model family) or self-consistency; Cohen's kappa</td><td>Items where teachers disagree or agreement &lt; 0.6 go to human review or are dropped</td></tr>
+    <tr><td>Confident learning</td><td><code>cleanlab</code> on out-of-fold probabilities from a cheap model</td><td>Review the top-ranked suspected label errors; fix or drop</td></tr>
+  </table>
+
+<pre><code># Stage: Quality gates
+import numpy as np
+from sklearn.metrics import cohen_kappa_score, classification_report
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_predict
+from cleanlab.filter import find_label_issues
+
+df = pd.read_parquet("labels/teacher_a.parquet")                     # text, label, agreement, teacher_probs
+df["label_b"] = pd.read_parquet("labels/teacher_b.parquet")["label"]
+print("kappa A vs B:", round(cohen_kappa_score(df.label, df.label_b), 3))
+
+audit = df.sample(400, random_state=1).merge(pd.read_csv("audit/human.csv"), on="text")
+print(classification_report(audit.human_label, audit.label, digits=3))   # teacher vs humans
+
+keep = (df.label == df.label_b) &amp; (df.agreement &gt;= 0.6)
+clean = df[keep].reset_index(drop=True)
+
+y = clean.label.map(LABELS.index).to_numpy()
+X = emb.encode(clean.text.tolist(), normalize_embeddings=True, batch_size=256)
+oof = cross_val_predict(LogisticRegression(max_iter=2000), X, y, cv=5, method="predict_proba")
+suspects = find_label_issues(labels=y, pred_probs=oof, return_indices_ranked_by="self_confidence")
+print(len(clean), "kept;", len(suspects), "flagged for review")       # review top few hundred
+clean.drop(index=suspects[:300]).to_parquet("labels/train_clean.parquet")</code></pre>
+
+  <h2>Train student</h2>
+
+  <p>
+    The default student for a label task is a fine-tuned encoder classifier: train it exactly as in
+    <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a> on the cleaned <strong>hard labels</strong>.
+    With <strong>soft labels</strong> the student also learns how sure the teacher was, which helps on ambiguous
+    examples and with calibration. The standard knowledge-distillation loss mixes cross-entropy on the hard label with
+    a KL divergence to the teacher's distribution, both softened by a temperature T:
+  </p>
+
+  <div class="formula">
+    <div class="math">L = α · CE(y, softmax(z<sub>s</sub>)) + (1 − α) · T² · KL( p<sub>t</sub><sup>(T)</sup> ‖ softmax(z<sub>s</sub> / T) )</div>
+    <div class="plain"><b>z<sub>s</sub></b> student logits; <b>p<sub>t</sub><sup>(T)</sup></b> teacher distribution sharpened or flattened by T (for an LLM teacher without logits, renormalise p<sup>1/T</sup>); <b>T²</b> keeps gradient size comparable across temperatures; <b>α</b> around 0.5, T around 2.</div>
+  </div>
+
+<pre><code># Stage: Train student  (soft-label distillation with Trainer)
+import torch
+import torch.nn.functional as F
+from datasets import Dataset
+from transformers import Trainer, TrainingArguments, AutoTokenizer, AutoModelForSequenceClassification
+
+class DistillTrainer(Trainer):
+    def __init__(self, *args, temperature=2.0, alpha=0.5, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.T, self.alpha = temperature, alpha
+
+    def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
+        teacher_probs = inputs.pop("teacher_probs", None)      # (B, C)
+        labels = inputs.pop("labels")                           # (B,)
+        outputs = model(**inputs)
+        logits = outputs.logits
+        loss = F.cross_entropy(logits, labels)
+        if teacher_probs is not None:
+            t = teacher_probs.float().clamp_min(1e-6).pow(1.0 / self.T)
+            t = t / t.sum(dim=-1, keepdim=True)
+            kd = F.kl_div(F.log_softmax(logits / self.T, dim=-1), t, reduction="batchmean") * self.T ** 2
+            loss = self.alpha * loss + (1 - self.alpha) * kd
+        return (loss, outputs) if return_outputs else loss
+
+tok = AutoTokenizer.from_pretrained("answerdotai/ModernBERT-base")
+clean = pd.read_parquet("labels/train_clean.parquet")
+clean["label"] = clean.label.map(LABELS.index)
+train = Dataset.from_pandas(clean[["text", "label", "teacher_probs"]], preserve_index=False)
+train = train.map(lambda b: tok(b["text"], truncation=True, max_length=256),
+                  batched=True, remove_columns=["text"])
+student = AutoModelForSequenceClassification.from_pretrained(
+    "answerdotai/ModernBERT-base", num_labels=len(LABELS),
+    id2label=dict(enumerate(LABELS)), label2id={l: i for i, l in enumerate(LABELS)})
+
+args = TrainingArguments("runs/student", learning_rate=3e-5, num_train_epochs=4,
+                         per_device_train_batch_size=32, warmup_steps=0.06, weight_decay=0.01,
+                         bf16=True, remove_unused_columns=False,   # keep teacher_probs in the batch
+                         save_strategy="epoch", report_to="none", seed=42)
+DistillTrainer(model=student, args=args, train_dataset=train, processing_class=tok,
+               temperature=2.0, alpha=0.5).train()</code></pre>
+
+  <p>
+    <code>remove_unused_columns=False</code> is the line people miss: by default Trainer drops any column the model's
+    <code>forward</code> does not accept, so <code>teacher_probs</code> would silently vanish and you would train on hard
+    labels only. Add a validation split, <code>compute_metrics</code> and early stopping exactly as in M8.1.
+  </p>
+
+  <h3>Other student shapes</h3>
+
+  <table class="libs">
+    <tr><th>Task shape</th><th>Student</th><th>What the teacher produces</th></tr>
+    <tr><td>Label (intent, topic, moderation)</td><td>Encoder classifier (ModernBERT, DeBERTa-v3), or SetFit for very small sets</td><td>Label, optional vote distribution</td></tr>
+    <tr><td>Spans (NER, PII, fields)</td><td>GLiNER fine-tuned on teacher spans, or a token classifier (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>)</td><td>JSON list of {text, type}; map back to character offsets and drop spans not found verbatim</td></tr>
+    <tr><td>Text (rewrite, summary, short JSON)</td><td>Small seq2seq (Flan-T5) or a 1 to 4&nbsp;B SLM with LoRA (<a href="../08-fine-tuning/lora-for-llms-on-text-tasks.html">M8.2</a>)</td><td>The output text: sequence-level distillation, trained with ordinary SFT</td></tr>
+  </table>
+
+  <h2>Evaluate</h2>
+
+  <p>
+    Score the teacher and the student against the human gold set, never against teacher labels alone: agreement with
+    the teacher tells you how well the student copies, not whether either is right. Report per class, and plot
+    accuracy against coverage at different confidence thresholds, because that curve sets the cascade.
+  </p>
+
+<pre><code># Stage: Evaluate
+from sklearn.metrics import f1_score
+from transformers import pipeline
+
+clf = pipeline("text-classification", model="runs/student", top_k=None, device=0)
+g = gold.merge(pd.read_csv("gold/human_labels.csv"), on="text")         # human label column: y_true
+g["teacher"] = [label_one(t, n=1)["label"] for t in g.text]
+probs = [{d["label"]: d["score"] for d in out} for out in clf(g.text.tolist(), truncation=True)]
+g["student"] = [max(p, key=p.get) for p in probs]
+g["conf"] = [max(p.values()) for p in probs]
+
+for who in ["teacher", "student"]:
+    print(who, "macro-F1", round(f1_score(g.y_true, g[who], average="macro"), 3))
+print("student-teacher agreement", round((g.student == g.teacher).mean(), 3))
+
+for thr in [0.5, 0.7, 0.8, 0.9, 0.95]:
+    acc = g.conf &gt;= thr
+    print(f"thr {thr:.2f} coverage {acc.mean():.2f} "
+          f"accuracy-on-covered {(g.student[acc] == g.y_true[acc]).mean():.3f}")
+# thr 0.90 coverage 0.88 accuracy-on-covered 0.95   (illustrative)</code></pre>
+
+  <h2>Shadow deploy and Cascade</h2>
+
+  <p>
+    In <strong>shadow mode</strong> the teacher still answers every request while the student's prediction is logged
+    next to it. A week or two of shadow traffic shows live agreement per class and per source, including inputs that
+    did not exist when you built the gold set. Then switch to a <strong>cascade</strong>: the student answers when its
+    top probability clears a threshold chosen on the gold set; otherwise the request goes to the teacher, and the
+    teacher's answer is logged as a new training label. Calibrate the student first
+    (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>) so the threshold means what it says.
+    The full router pattern is <a href="../11-pipelines/intent-router-with-llm-fallback.html">M11.7</a>.
+  </p>
+
+<pre><code># Stage: Cascade
+def pick_threshold(g, max_drop=0.01):
+    """Smallest threshold whose covered accuracy is within max_drop of the teacher's."""
+    teacher_acc = (g.teacher == g.y_true).mean()
+    for thr in np.arange(0.50, 0.99, 0.01):
+        m = g.conf &gt;= thr
+        if m.any() and (g.student[m] == g.y_true[m]).mean() &gt;= teacher_acc - max_drop:
+            return round(float(thr), 2), float(m.mean())
+    return None, 0.0
+
+THR, coverage = pick_threshold(g)
+print(THR, coverage)       # 0.86 0.91  → ~9% of traffic still goes to the teacher (illustrative)
+
+def classify(text):
+    scores = {d["label"]: d["score"] for d in clf(text, truncation=True)[0]}
+    label, p = max(scores.items(), key=lambda kv: kv[1])
+    if p &gt;= THR:
+        return {"label": label, "source": "student", "p": p}
+    t = label_one(text, n=1)
+    log_for_retraining(text, t)                     # feedback loop: tomorrow's training data
+    return {"label": t["label"], "source": "teacher", "p": None}</code></pre>
+
+  <h2>Cost arithmetic</h2>
+
+  <p>
+    A worked example at 1&nbsp;M requests per day (30&nbsp;M per month), each 500 input tokens with a 20-token answer.
+    Prices are <em>illustrative</em> placeholders to show the method; substitute your provider's current rates.
+  </p>
+
+  <table class="libs">
+    <tr><th>Option</th><th>Assumption</th><th>Per 1&nbsp;M requests</th><th>Per month</th></tr>
+    <tr><td>Large hosted LLM (teacher)</td><td>$2.50 / M input, $10 / M output tokens</td><td>500 × 2.5 + 20 × 10 = $1,450</td><td>~$43,500</td></tr>
+    <tr><td>Small hosted LLM</td><td>$0.15 / M input, $0.60 / M output</td><td>75 + 12 = $87</td><td>~$2,600</td></tr>
+    <tr><td>Student encoder, self-hosted</td><td>2 × L4-class GPU always on (redundancy), ~$0.80/h each</td><td>~$40</td><td>~$1,200</td></tr>
+    <tr><td>Cascade, 9% to teacher</td><td>student + 0.09 × teacher</td><td>~$170</td><td>~$5,100</td></tr>
+  </table>
+
+  <p>
+    One-off costs: teacher labelling of 50k items with a rationale (~800 input, ~80 output tokens) at the teacher rates is
+    50,000 × (800 × 2.5 + 80 × 10) / 1M ≈ $140, and up to about $700 with five-way self-consistency (less where the prompt is billed once per request); a human gold set of 1,000 items
+    at about a minute each is roughly two person-days; engineering time dominates both. Payback here is days, not
+    months. At 5,000 requests a day it would not be worth the engineering.
+  </p>
+
+  <h2>When the student matches the teacher, and when it will not</h2>
+
+  <table class="libs">
+    <tr><th>Student usually gets within a point or two</th><th>Student will fall short</th></tr>
+    <tr><td>Closed label set decided by cues in the text itself</td><td>Needs world knowledge or multi-step reasoning the small model lacks</td></tr>
+    <tr><td>Thousands of labels per class, distribution stable over time</td><td>Rare classes with dozens of examples; label set that changes monthly</td></tr>
+    <tr><td>Inputs fit the student's context (encoders: 512 to 8k tokens)</td><td>Very long documents, or the teacher used retrieval or tools to decide</td></tr>
+    <tr><td>Teacher is accurate on the audit (the ceiling is the teacher's quality, plus what the gates fixed)</td><td>Teacher is itself inconsistent: the student inherits the noise</td></tr>
+  </table>
+
+  <p>
+    A student can even beat its teacher on the gold set: training on many labels averages out the teacher's random
+    errors, and the cleaned labels fixed some systematic ones. It cannot fix errors the teacher makes consistently and
+    the gates did not catch.
+  </p>
+
+  <div class="connect callout">
+    <div class="co-head">Licence and terms</div>
+    <p>
+      Using one model's outputs to train another is governed by the provider's terms of service or the open model's
+      licence, and some restrict it (for example, for building competing models) or attach conditions. Sending production
+      text to an external teacher also raises data-protection questions. Check the current terms for every teacher you use
+      with whoever owns legal review in your organisation before you build the dataset; this page makes no legal claims.
+    </p>
+  </div>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>openai (client)</td><td>OpenAI-compatible calls to the teacher and generator; JSON-schema outputs; <code>n</code> samples</td><td>litellm, provider SDKs, vLLM for an open-weight teacher</td></tr>
+    <tr><td>pydantic</td><td>Teacher output schema and validation</td><td>instructor, outlines</td></tr>
+    <tr><td>presidio</td><td>Redact personal data before it leaves your boundary</td><td>GLiNER PII models, regex</td></tr>
+    <tr><td>sentence-transformers</td><td>Embeddings for dedup and for the cheap cleanlab model</td><td>datasketch MinHash for dedup</td></tr>
+    <tr><td>cleanlab</td><td>Rank likely label errors from out-of-fold probabilities</td><td>Manual review of teacher-student disagreements</td></tr>
+    <tr><td>scikit-learn</td><td>Cohen's kappa, reports, cross-validated probabilities</td><td></td></tr>
+    <tr><td>transformers</td><td>Student training with a custom <code>compute_loss</code>; inference pipeline</td><td>SetFit, GLiNER training scripts, TRL for SLM students</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Typical shape.</strong> Student covers 80 to 95% of traffic at single-digit-millisecond latency; the rest goes to the teacher. Coverage rises with each retrain as fallback answers become labels.</li>
+    <li><strong>Monitor the fallback rate.</strong> A rising share of low-confidence traffic is your earliest drift alarm (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+    <li><strong>Keep sampling for audit.</strong> Send a small random slice of student-answered traffic to the teacher and to humans every week; otherwise confident student errors are invisible.</li>
+    <li><strong>Re-distil on teacher upgrades.</strong> A better teacher model is a new labelling run; keep the pipeline scripted so this is a job, not a project.</li>
+    <li><strong>Version the dataset.</strong> Teacher model and prompt version are part of each label's provenance; store them with the label.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Teaching the teacher's errors.</strong> Without a human audit, a systematic teacher mistake (say, every "cancel subscription" labelled as billing) becomes a confident student mistake. Audit per class.</p>
+    <p><strong>Distribution collapse in synthetic data.</strong> Generated messages converge on the same phrasing and length; the student learns that style. Force attributes, dedup, cap the synthetic share, and evaluate on real data only.</p>
+    <p><strong>Label leakage in synthesis.</strong> Prompts that name the class produce text containing the class word; the student learns a keyword rule that fails on real traffic.</p>
+    <p><strong>Evaluating against teacher labels.</strong> High student-teacher agreement says nothing about correctness. The gold set must be human-labelled.</p>
+    <p><strong>Losing the soft labels.</strong> Trainer drops unknown columns unless <code>remove_unused_columns=False</code>; the KD term silently never runs.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/distillation-the-minilm-part.html">Distillation: The MiniLM Part</a>: soft targets, dark knowledge, temperature, and distilling attention.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/gliner-vs-llm-extraction.html">GLiNER vs LLM extraction</a>: choosing the student for span tasks.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/07-compute-and-scale/inference-economics.html">Inference economics</a>: the cost model behind the arithmetic above.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-mlops-production.html">MLOps &amp; production</a>: registries, shadow deployments and retraining loops.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    The student is only as good as the labels, and the labels are only as good as your checks on the teacher. Spend the
+    effort on the human gold set and the audit; the training script is the easy part.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Describe how you would replace an expensive LLM classifier with a small model.</summary>
+      <div>
+        <p>Collect a stratified sample of unlabelled production text, redact personal data, and set aside a human-labelled gold set. Label the rest with the LLM using the annotation guidelines, a JSON schema and a short rationale, plus self-consistency or a second teacher on a sample. Apply quality gates: a human audit per class, dropping disagreements, and cleanlab to find likely errors. Train an encoder classifier on the cleaned labels, optionally with a KD loss on soft labels, and evaluate teacher and student against the gold set. Then shadow deploy, and finally run a cascade where low-confidence cases fall back to the LLM and become new training data.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Hard labels or soft labels: what is the difference and when do soft labels help?</summary>
+      <div>
+        <p>Hard labels train the student with cross-entropy on the teacher's single answer. Soft labels add a KL-divergence term to the teacher's probability distribution, softened by a temperature and scaled by T squared, so the student also learns which classes the teacher found plausible. This helps on ambiguous examples, with small datasets, and with calibration of the student's confidence, which matters for a cascade. With an API LLM you rarely get logits, so soft labels come from self-consistency vote fractions or first-token log-probabilities.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you choose the confidence threshold for a student-with-fallback cascade?</summary>
+      <div>
+        <p>On a human-labelled gold set, compute the student's accuracy on the covered slice and the coverage for a range of thresholds, and the teacher's accuracy on the full set. Pick the lowest threshold whose covered accuracy is within an agreed tolerance of the teacher, which maximises the share of traffic the cheap model handles. Calibrate the student first, for example with temperature scaling, so probabilities are meaningful, and check the threshold per class since rare classes often need a stricter one. Revisit it on each retrain and monitor the fallback rate as a drift signal.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What can go wrong with synthetic training data generated by an LLM?</summary>
+      <div>
+        <p>Distribution collapse: generations converge on similar phrasing, length and politeness, unlike messy real traffic. Label leakage: prompts that mention the class make the text contain the class word, so the student learns a keyword shortcut. The generator's biases and errors become training signal. And if synthetic data leaks into evaluation, scores are inflated. Mitigations are explicit diversity attributes, banned-word lists, dedup against real data, capping the synthetic share, labelling synthetic items with the teacher like any other, and evaluating only on real human-labelled data.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Can a distilled student outperform its teacher?</summary>
+      <div>
+        <p>On the gold set it sometimes can, because training on many teacher labels averages out the teacher's random inconsistencies, and quality gates may have corrected some errors with human review. It cannot recover from errors the teacher makes systematically that were not caught, and it will fall short on inputs that need knowledge, reasoning or context the small model does not have. In practice the expectation is "close to the teacher on the covered slice", with the cascade sending the rest to the teacher.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Walk through the cost case for distillation. When is it not worth it?</summary>
+      <div>
+        <p>Per-request LLM cost is input tokens times input price plus output tokens times output price; multiply by volume. The student's cost is mostly fixed: a small always-on GPU or CPU fleet, plus the teacher share for fallbacks in a cascade. Add one-off costs: teacher labelling, human gold set and audit, and engineering time. At millions of requests per day the payback is days; at a few thousand per day, or when the label set changes constantly so you would re-distil every week, the engineering and maintenance outweigh the savings and a small hosted LLM is the better answer.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

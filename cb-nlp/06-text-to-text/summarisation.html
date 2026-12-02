@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Summarisation — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="06-text-to-text/summarisation">
+<main id="content">
+
+  <h1>Summarisation</h1>
+
+  <p>
+    Summarisation turns a long text into a shorter one that keeps what a particular reader needs.
+    You use it for ticket and call digests, meeting notes, contract and report briefs, news and
+    changelog roll-ups, and as a compression step inside agents and RAG. The engineering problem is
+    rarely "which model"; it is how to fit a long document into a finite context window, how to
+    control length and audience, and how to stop the model from stating things the source never said.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Summarisation pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Ingest</span>
+      <span class="st-lib">str · markdown · transcript</span>
+      <span class="st-note">clean text with structure kept</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Chunk</span>
+      <span class="st-lib">re · tokenizer · pysbd</span>
+      <span class="st-note">by headings, then by token budget</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Choose strategy</span>
+      <span class="st-lib">token count vs context</span>
+      <span class="st-note">extractive, stuff, map-reduce, refine, hierarchical</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Summarise</span>
+      <span class="st-lib">transformers · openai client</span>
+      <span class="st-note">seq2seq model or LLM, with chunk ids</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Verify</span>
+      <span class="st-lib">CrossEncoder NLI · citation check</span>
+      <span class="st-note">every claim traced to a chunk</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Deliver</span>
+      <span class="st-lib">pydantic · stream=True</span>
+      <span class="st-note">text, bullets or JSON schema</span>
+    </div>
+  </div>
+
+  <h2>Extractive vs abstractive</h2>
+
+  <p>
+    <strong>Extractive</strong> summarisation selects sentences from the source and returns them
+    verbatim. <strong>Abstractive</strong> summarisation generates new sentences. Extractive output
+    cannot hallucinate a fact (it can still mislead by omission or by losing context), runs in
+    milliseconds on CPU and needs no generator. Abstractive output reads better, can merge and
+    compress, and can follow instructions about audience, but every sentence is a new claim that
+    may be wrong.
+  </p>
+
+  <table class="libs">
+    <tr><th>Approach</th><th>Typical tools</th><th>Right choice when</th></tr>
+    <tr><td>Extractive (graph or embedding)</td><td>TextRank, MMR over sentence embeddings, <code>sumy</code></td><td>Legal, medical or audit settings that need verbatim text; preview snippets; a cheap first pass before an LLM; no GPU</td></tr>
+    <tr><td>Abstractive seq2seq</td><td>BART, PEGASUS, FLAN-T5, LongT5/LED for long inputs</td><td>One narrow, stable format (news-style lead, one-line ticket summary) at high volume; you can fine-tune on a few thousand pairs; must self-host cheaply</td></tr>
+    <tr><td>Abstractive LLM</td><td>Any instruct model behind an OpenAI-compatible API (vLLM, gateway)</td><td>Long or messy inputs, instructions that change per request (audience, schema, focus), structured output, multi-document work</td></tr>
+  </table>
+
+  <h3>Extractive: TextRank and MMR over embeddings</h3>
+
+  <p>
+    TextRank builds a graph where sentences are nodes and edge weights are similarities, then runs
+    PageRank: a sentence similar to many others is central. The modern version uses sentence
+    embeddings for the similarity. <strong>MMR</strong> (maximal marginal relevance) picks sentences
+    one at a time, rewarding similarity to the document centroid (or to a query) and penalising
+    similarity to sentences already chosen, which removes repetition.
+  </p>
+
+<pre><code>import numpy as np
+import networkx as nx
+import pysbd
+from sentence_transformers import SentenceTransformer
+
+seg = pysbd.Segmenter(language="en", clean=False)      # rule-based sentence splitter
+emb = SentenceTransformer("BAAI/bge-small-en-v1.5")
+
+def textrank(text: str, k: int = 5) -&gt; list[str]:
+    sents = seg.segment(text)
+    X = emb.encode(sents, normalize_embeddings=True)
+    sim = np.clip(X @ X.T, 0, None)                     # cosine, negatives dropped
+    np.fill_diagonal(sim, 0)
+    scores = nx.pagerank(nx.from_numpy_array(sim))      # centrality per sentence
+    top = sorted(scores, key=scores.get, reverse=True)[:k]
+    return [sents[i].strip() for i in sorted(top)]      # keep document order
+
+def mmr(text: str, k: int = 5, lam: float = 0.7, query: str | None = None) -&gt; list[str]:
+    sents = seg.segment(text)
+    X = emb.encode(sents, normalize_embeddings=True)
+    if query:                                           # query-focused variant
+        target = emb.encode(query, normalize_embeddings=True)
+    else:                                               # generic: document centroid
+        target = X.mean(axis=0) / np.linalg.norm(X.mean(axis=0))
+    relevance = X @ target
+    chosen: list[int] = []
+    while len(chosen) &lt; min(k, len(sents)):
+        redundancy = (X @ X[chosen].T).max(axis=1) if chosen else np.zeros(len(sents))
+        score = lam * relevance - (1 - lam) * redundancy
+        score[chosen] = -np.inf
+        chosen.append(int(score.argmax()))
+    return [sents[i].strip() for i in sorted(chosen)]</code></pre>
+
+  <p>
+    <code>lam</code> trades relevance against diversity; 0.6 to 0.8 is a common range. For a
+    no-embedding baseline, <code>sumy</code> ships TextRank, LexRank and LSA over TF-IDF.
+  </p>
+
+  <h3>Abstractive with a seq2seq model</h3>
+
+  <p>
+    Encoder-decoder models (<a href="../03-model-families/encoder-decoder-models.html">M3.2</a>)
+    were trained for exactly this: <code>facebook/bart-large-cnn</code> (news, multi-sentence,
+    1,024 input tokens), <code>google/pegasus-xsum</code> (one-sentence, very abstractive, known to
+    add unsupported details), <code>google/flan-t5-*</code> (instruction-following, prompt it with
+    "Summarize: ..."), and long-input variants such as <code>google/long-t5-tglobal-base</code> and
+    <code>allenai/led-base-16384</code>. They are small enough to run on one GPU or even CPU, but
+    they summarise in the style of their training data unless you fine-tune
+    (<a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>).
+  </p>
+
+<pre><code>import torch
+from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+
+NAME = "facebook/bart-large-cnn"
+tok = AutoTokenizer.from_pretrained(NAME)
+model = AutoModelForSeq2SeqLM.from_pretrained(NAME).eval()
+MAX_IN = tok.model_max_length                               # 1024 for BART
+
+def summarise_seq2seq(text: str) -&gt; str:
+    n = len(tok(text).input_ids)
+    if n &gt; MAX_IN:                                          # truncation is silent: log it
+        print(f"warning: {n} tokens, only first {MAX_IN} are read")
+    enc = tok(text, return_tensors="pt", truncation=True, max_length=MAX_IN)
+    with torch.inference_mode():
+        out = model.generate(
+            **enc,
+            num_beams=4,                 # beam search: safer, less creative
+            min_new_tokens=40,           # length floor
+            max_new_tokens=140,          # length ceiling (hard cut)
+            length_penalty=2.0,          # &gt;1 favours longer beams
+            no_repeat_ngram_size=3,      # blocks "the company said the company said"
+            early_stopping=True,
+        )
+    return tok.decode(out[0], skip_special_tokens=True)</code></pre>
+
+  <h3>Abstractive with an LLM</h3>
+
+  <p>
+    The LLM route uses the OpenAI-compatible chat API, which vLLM, most gateways and hosted
+    providers all speak, so swapping the model is a config change. Keep temperature low for
+    summaries: you want the most probable faithful wording, not variety
+    (<a href="text-to-sql-and-decoding-control.html">M6.5</a> covers decoding control).
+  </p>
+
+<pre><code>from openai import OpenAI
+
+client = OpenAI(base_url="http://vllm:8000/v1", api_key="EMPTY")   # or your gateway
+MODEL = "meta-llama/Llama-3.1-8B-Instruct"                         # any instruct model you serve
+
+SYSTEM = ("You summarise documents faithfully. Use only facts stated in the text. "
+          "If something is unclear in the text, say so rather than guessing.")
+
+def summarise_llm(text: str, audience: str = "an engineering manager",
+                  words: int = 120) -&gt; str:
+    resp = client.chat.completions.create(
+        model=MODEL,
+        temperature=0.2,
+        max_tokens=int(words * 2),          # ceiling only; the prompt sets the target
+        messages=[
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content":
+                f"Summarise the text below for {audience} in about {words} words.\n"
+                f"&lt;text&gt;\n{text}\n&lt;/text&gt;"},
+        ],
+    )
+    return resp.choices[0].message.content</code></pre>
+
+  <div class="keypoint callout">
+    <div class="co-head">Which route</div>
+    <p>
+      Start with an LLM: it handles any format and audience on day one. Move to a fine-tuned
+      seq2seq model (or a small LLM distilled from the big one, <a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>)
+      when the format is fixed, volume is high and you have collected a few thousand good outputs.
+      Use extractive selection when verbatim text is a requirement or as a cheap pre-filter.
+    </p>
+  </div>
+
+  <h2>Chunking: by structure, then by tokens</h2>
+
+  <p>
+    Any input longer than the model's usable context must be split. Split on structure first
+    (headings, speaker turns, numbered clauses, email boundaries) because a chunk that is one
+    section has a coherent topic. Then pack paragraphs into chunks up to a token budget, counted
+    with the <em>target model's</em> tokenizer (<a href="../01-text-foundations/tokenization-in-practice.html">M1.2</a>);
+    character counts drift by language and content. Give every chunk a stable id, because the
+    faithfulness checks later cite those ids.
+  </p>
+
+<pre><code>import re
+from dataclasses import dataclass
+from transformers import AutoTokenizer
+
+tok = AutoTokenizer.from_pretrained("meta-llama/Llama-3.1-8B-Instruct")
+
+@dataclass
+class Chunk:
+    id: str
+    heading: str
+    text: str
+    n_tokens: int
+
+def n_tokens(s: str) -&gt; int:
+    return len(tok(s, add_special_tokens=False).input_ids)
+
+def split_by_headings(md: str) -&gt; list[tuple[str, str]]:
+    parts = re.split(r"(?m)^(#{1,3} .+)$", md)          # [pre, h1, body1, h2, body2, ...]
+    sections = [("(intro)", parts[0])] if parts[0].strip() else []
+    sections += [(parts[i].strip("# ").strip(), parts[i + 1]) for i in range(1, len(parts), 2)]
+    return sections
+
+def chunk_document(md: str, budget: int = 3000) -&gt; list[Chunk]:
+    chunks: list[Chunk] = []
+    for heading, body in split_by_headings(md):
+        buf, buf_tokens = [], 0
+        for para in [p for p in body.split("\n\n") if p.strip()]:
+            t = n_tokens(para)
+            if buf and buf_tokens + t &gt; budget:          # close the chunk at a paragraph edge
+                chunks.append(Chunk(f"c{len(chunks)}", heading, "\n\n".join(buf), buf_tokens))
+                buf, buf_tokens = [], 0
+            buf.append(para)                              # a single huge paragraph still passes;
+            buf_tokens += t                               # split it by sentences if that matters
+        if buf:
+            chunks.append(Chunk(f"c{len(chunks)}", heading, "\n\n".join(buf), buf_tokens))
+    return chunks</code></pre>
+
+  <p>
+    Overlap between chunks (10 to 15%) matters for retrieval, where a fact split across a boundary
+    may not be found. For summarisation it matters less, and overlap double-counts content in
+    map-reduce, so keep it small or zero when you split at paragraph edges. Libraries that do the
+    same job: <code>langchain-text-splitters</code> (<code>RecursiveCharacterTextSplitter.from_tiktoken_encoder</code>),
+    <code>semchunk</code>, <code>chonkie</code>.
+  </p>
+
+  <h2>Long-document strategies</h2>
+
+  <p>
+    Four strategies cover almost every case. Why the context is finite, and why long prompts slow
+    the first token, is explained in
+    <a href="../../cb-ml-transformers/11-llm-era/context-windows-and-kv-cache.html">Context windows &amp; the KV cache</a>;
+    the short version is that prefill cost grows with input length and quality on facts in the
+    middle of very long prompts is often weaker than at the start and end. The arithmetic below
+    uses one illustrative input: a <strong>120,000-token</strong> document split into
+    <strong>15 chunks of 8,000 tokens</strong>, with partial summaries of about 300 tokens.
+  </p>
+
+  <h3>Stuff</h3>
+
+  <div class="flow-title">Stuff: one call</div>
+  <div class="flow" role="list" aria-label="Stuff strategy">
+    <div class="stage in" role="listitem"><span class="st-name">Whole document</span><span class="st-lib">count tokens</span><span class="st-note">must fit with room for output</span></div>
+    <div class="stage" role="listitem"><span class="st-name">One prompt</span><span class="st-lib">chat.completions</span><span class="st-note">instructions + full text</span></div>
+    <div class="stage out" role="listitem"><span class="st-name">Summary</span><span class="st-lib">verify</span><span class="st-note">1 call, 1 round trip</span></div>
+  </div>
+
+  <p>
+    Put the whole text in one prompt. Input cost about 120k tokens, output about 800, one round
+    trip. Best quality when it fits, because the model sees cross-references. Requires a model
+    with a context window comfortably above input plus output (here 128k is too tight once you add
+    instructions), and time to first token can be many seconds. Use it whenever the document fits;
+    with prompt caching it is also cheap to ask several questions of the same document.
+  </p>
+
+  <h3>Map-reduce</h3>
+
+  <div class="flow-title">Map-reduce: parallel then combine</div>
+  <div class="flow" role="list" aria-label="Map-reduce strategy">
+    <div class="stage in" role="listitem"><span class="st-name">Chunks</span><span class="st-lib">chunk_document</span><span class="st-note">15 × 8k tokens</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Map</span><span class="st-lib">AsyncOpenAI · asyncio.gather</span><span class="st-note">summarise each chunk in parallel</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Collect</span><span class="st-lib">tag with chunk id</span><span class="st-note">15 × 300 tokens</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Reduce</span><span class="st-lib">one call</span><span class="st-note">merge, dedupe, order</span></div>
+    <div class="stage out" role="listitem"><span class="st-name">Summary</span><span class="st-lib">verify</span><span class="st-note">16 calls, 2 sequential rounds</span></div>
+  </div>
+
+  <p>
+    Map: 15 calls × (8,000 + ~200 prompt) ≈ 123k input tokens and 4.5k output. Reduce: ~4.7k input
+    and ~800 output. Total ≈ 128k input, 5.3k output; wall-clock is about two calls because the map
+    runs in parallel. Works with an 8k to 16k context model. Weakness: each map call sees one chunk,
+    so it cannot know that "the vendor" in chunk 9 is the one named in chunk 1, and it cannot judge
+    what is globally important.
+  </p>
+
+<pre><code>import asyncio
+from openai import AsyncOpenAI
+
+aclient = AsyncOpenAI(base_url="http://vllm:8000/v1", api_key="EMPTY")
+MODEL = "meta-llama/Llama-3.1-8B-Instruct"
+sem = asyncio.Semaphore(8)                  # cap concurrency to protect the server / rate limit
+
+MAP_PROMPT = ("Goal: {goal}\nSummarise this section in at most 5 bullets. Keep names, numbers "
+              "and dates exactly. Section id: {cid}\n&lt;section&gt;\n{text}\n&lt;/section&gt;")
+REDUCE_PROMPT = ("Goal: {goal}\nBelow are section summaries, each tagged with its id. Merge them "
+                 "into one summary of at most {words} words. Remove duplicates, keep the most "
+                 "important points first, and end each sentence with the ids it came from, "
+                 "like [c3, c7].\n\n{partials}")
+
+async def call(prompt: str, max_tokens: int = 400) -&gt; str:
+    async with sem:
+        r = await aclient.chat.completions.create(
+            model=MODEL, temperature=0.2, max_tokens=max_tokens,
+            messages=[{"role": "user", "content": prompt}])
+        return r.choices[0].message.content
+
+async def map_reduce(chunks: list, goal: str, words: int = 250) -&gt; str:
+    partials = await asyncio.gather(*[                        # Map
+        call(MAP_PROMPT.format(goal=goal, cid=c.id, text=c.text)) for c in chunks])
+    tagged = "\n\n".join(f"[{c.id}] {p}" for c, p in zip(chunks, partials))   # Collect
+    return await call(REDUCE_PROMPT.format(goal=goal, words=words, partials=tagged),
+                      max_tokens=words * 2)                    # Reduce</code></pre>
+
+  <h3>Refine (iterative)</h3>
+
+  <div class="flow-title">Refine: a running summary</div>
+  <div class="flow" role="list" aria-label="Refine strategy">
+    <div class="stage in" role="listitem"><span class="st-name">Chunk 1</span><span class="st-lib">first call</span><span class="st-note">initial summary</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Refine</span><span class="st-lib">loop over chunks</span><span class="st-note">summary so far + next chunk</span></div>
+    <div class="stage warn" role="listitem"><span class="st-name">Drift check</span><span class="st-lib">length cap</span><span class="st-note">early content gets squeezed out</span></div>
+    <div class="stage out" role="listitem"><span class="st-name">Summary</span><span class="st-lib">verify</span><span class="st-note">15 calls, 15 sequential rounds</span></div>
+  </div>
+
+  <p>
+    Each call sees the summary so far (~800 tokens) plus the next chunk: 15 × 8.8k ≈ 132k input.
+    Cost is similar to map-reduce, but the calls are strictly sequential, so latency is 15 round
+    trips. It keeps narrative continuity (good for transcripts and stories) but suffers recency
+    bias: later chunks overwrite earlier points as the summary is rewritten fifteen times.
+  </p>
+
+<pre><code>REFINE_PROMPT = ("Goal: {goal}\nCurrent summary:\n{summary}\n\nNew section ({cid}):\n{text}\n\n"
+                 "Update the summary with any important new information from the new section. "
+                 "Do not drop earlier points unless the new section corrects them. "
+                 "Stay under {words} words.")
+
+async def refine(chunks: list, goal: str, words: int = 250) -&gt; str:
+    summary = "(empty)"
+    for c in chunks:                                            # strictly sequential
+        summary = await call(REFINE_PROMPT.format(
+            goal=goal, summary=summary, cid=c.id, text=c.text, words=words),
+            max_tokens=words * 2)
+    return summary</code></pre>
+
+  <h3>Hierarchical</h3>
+
+  <div class="flow-title">Hierarchical: a tree of reduces</div>
+  <div class="flow" role="list" aria-label="Hierarchical strategy">
+    <div class="stage in" role="listitem"><span class="st-name">Chunks</span><span class="st-lib">by section</span><span class="st-note">hundreds of leaves</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Leaf summaries</span><span class="st-lib">parallel map</span><span class="st-note">one per chunk</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Group</span><span class="st-lib">fan-in 5 to 8</span><span class="st-note">by section or chapter</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Reduce level</span><span class="st-lib">repeat until fits</span><span class="st-note">log(N) rounds</span></div>
+    <div class="stage out" role="listitem"><span class="st-name">Root summary</span><span class="st-lib">plus section summaries</span><span class="st-note">a navigable outline</span></div>
+  </div>
+
+  <p>
+    When even the concatenated partials do not fit (a 300-page filing, a year of tickets), reduce
+    in groups and repeat. With 150 chunks and fan-in 6: 150 leaf calls, then 25, then 5, then 1
+    (181 calls, four sequential rounds). Grouping by the document's own structure (chapters, months,
+    customers) makes the intermediate summaries useful in their own right, so you can show a root
+    summary with drill-down.
+  </p>
+
+<pre><code>async def hierarchical(chunks: list, goal: str, fan_in: int = 6,
+                       budget: int = 6000, words: int = 300) -&gt; str:
+    level = await asyncio.gather(*[                                   # Leaf summaries
+        call(MAP_PROMPT.format(goal=goal, cid=c.id, text=c.text)) for c in chunks])
+    level = [f"[{c.id}] {s}" for c, s in zip(chunks, level)]
+    while n_tokens("\n\n".join(level)) &gt; budget:                     # Reduce level
+        groups = [level[i:i + fan_in] for i in range(0, len(level), fan_in)]
+        level = await asyncio.gather(*[
+            call(REDUCE_PROMPT.format(goal=goal, words=words, partials="\n\n".join(g)),
+                 max_tokens=words * 2) for g in groups])
+    return await call(REDUCE_PROMPT.format(goal=goal, words=words,    # Root summary
+                                           partials="\n\n".join(level)), max_tokens=words * 2)</code></pre>
+
+  <table class="libs">
+    <tr><th>Strategy</th><th>Calls (example)</th><th>Sequential rounds</th><th>Input tokens</th><th>Main failure</th></tr>
+    <tr><td>Stuff</td><td>1</td><td>1</td><td>~120k</td><td>Does not fit; slow first token; lost-in-the-middle</td></tr>
+    <tr><td>Map-reduce</td><td>16</td><td>2</td><td>~128k</td><td>No cross-chunk context; repeated points</td></tr>
+    <tr><td>Refine</td><td>15</td><td>15</td><td>~132k</td><td>Slow; early points squeezed out</td></tr>
+    <tr><td>Hierarchical</td><td>N + N/f + ...</td><td>log<sub>f</sub> N + 1</td><td>~1.1 × document</td><td>Errors compound through levels</td></tr>
+  </table>
+
+  <div class="realnum callout">
+    <div class="co-head">Cost arithmetic (illustrative prices)</div>
+    <p>
+      Every strategy reads the whole document at least once, so input cost is roughly the same
+      (~120k to 130k tokens). At an illustrative $0.50 per million input tokens and $1.50 per
+      million output tokens, one document costs about $0.07 whichever strategy you pick, and 10,000
+      documents a month about $700. Strategy changes latency and quality far more than cost. The
+      real cost lever is not reading what you do not need: filter boilerplate, quoted email
+      history and signatures first, or use extractive selection to cut the input in half.
+    </p>
+  </div>
+
+  <h2>Query-focused and structured summaries</h2>
+
+  <p>
+    A <strong>query-focused</strong> summary answers "summarise what this contract says about
+    termination". Retrieve or select the relevant chunks first (MMR with a query, or embeddings
+    as in <a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>), then
+    summarise only those. A <strong>structured</strong> summary returns fields instead of prose,
+    which downstream code can store, filter and render. Define the shape with pydantic and ask the
+    server to enforce it with a JSON schema (the mechanics are in
+    <a href="../05-extraction/structured-extraction-with-llms.html">M5.2</a>).
+  </p>
+
+<pre><code>from pydantic import BaseModel, Field
+
+class ActionItem(BaseModel):
+    task: str
+    owner: str | None = Field(None, description="Only if a person is named in the text")
+    due: str | None = Field(None, description="Only if a date is stated")
+    sources: list[str] = Field(description="Chunk ids that support this item, e.g. ['c4']")
+
+class Decision(BaseModel):
+    decision: str
+    sources: list[str]
+
+class MeetingSummary(BaseModel):
+    key_points: list[str] = Field(max_length=7)
+    decisions: list[Decision]
+    action_items: list[ActionItem]
+    open_questions: list[str]
+
+def structured_summary(chunks: list) -&gt; MeetingSummary:
+    text = "\n\n".join(f"[{c.id}]\n{c.text}" for c in chunks)
+    resp = client.chat.completions.create(
+        model=MODEL, temperature=0.0, max_tokens=1200,
+        messages=[{"role": "system", "content": SYSTEM},
+                  {"role": "user", "content":
+                   "Summarise this meeting transcript. Cite chunk ids for every decision and "
+                   "action item. Leave owner and due empty unless stated.\n\n" + text}],
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "meeting_summary",
+                                         "schema": MeetingSummary.model_json_schema()}},
+    )
+    return MeetingSummary.model_validate_json(resp.choices[0].message.content)</code></pre>
+
+  <p>
+    Field descriptions are part of the prompt; "only if stated" reduces invented owners and dates.
+    OpenAI's <code>strict: true</code> mode additionally requires every property to be listed as
+    required and <code>additionalProperties: false</code>; vLLM enforces the schema with its
+    structured-outputs backend either way. Always validate on your side as well.
+  </p>
+
+  <h2>Controlling length, style and audience</h2>
+
+  <ul>
+    <li><strong>Length.</strong> <code>max_tokens</code> / <code>max_new_tokens</code> is a hard cut, not a target: the summary stops mid-sentence. Set the target in the prompt ("about 120 words", "exactly 5 bullets"), set the ceiling at roughly twice that, and check <code>finish_reason == "length"</code> to detect truncation. Models follow counts of bullets or sentences better than word counts. Seq2seq models use <code>min_new_tokens</code>, <code>max_new_tokens</code> and <code>length_penalty</code>.</li>
+    <li><strong>Style.</strong> Specify format (bullets, headline + paragraph, TL;DR line), tense and voice. Two or three example summaries in the prompt fix style more reliably than adjectives.</li>
+    <li><strong>Audience.</strong> "For a customer", "for the on-call engineer" and "for legal" change what is kept, not just wording. Make audience a parameter and keep a separate eval set per audience.</li>
+    <li><strong>Post-check and retry.</strong> Count words or bullets after generation; if outside bounds, retry once with the measured length in the prompt, then fall back to truncating at a sentence boundary.</li>
+  </ul>
+
+  <h2>Faithfulness: hallucination risks and mitigations</h2>
+
+  <p>
+    An <strong>unfaithful</strong> summary states something the source does not support.
+    Intrinsic errors distort the source (wrong number, swapped subject, negation lost); extrinsic
+    errors add facts from the model's own knowledge. Abstractive models of every size do both,
+    and fluent text hides them. Design the pipeline so every claim can be traced and checked.
+  </p>
+
+  <div class="flow-title">Grounded summarisation</div>
+  <div class="flow" role="list" aria-label="Faithfulness pipeline">
+    <div class="stage in" role="listitem"><span class="st-name">Quote</span><span class="st-lib">LLM call 1</span><span class="st-note">extract verbatim key passages with ids</span></div>
+    <div class="stage" role="listitem"><span class="st-name">Summarise with citations</span><span class="st-lib">LLM call 2</span><span class="st-note">claims cite [chunk ids]</span></div>
+    <div class="stage warn" role="listitem"><span class="st-name">Check citations</span><span class="st-lib">regex · set lookup</span><span class="st-note">ids exist, quotes are substrings</span></div>
+    <div class="stage warn" role="listitem"><span class="st-name">Entailment check</span><span class="st-lib">CrossEncoder NLI</span><span class="st-note">does the chunk entail the claim?</span></div>
+    <div class="stage alt" role="listitem"><span class="st-name">Repair or flag</span><span class="st-lib">regenerate · human review</span><span class="st-note">drop or mark unsupported claims</span></div>
+  </div>
+
+  <ul>
+    <li><strong>Quote-then-summarise.</strong> First ask for verbatim quotes relevant to the goal; check each is a real substring of the source (cheap and exact); then summarise only from the quotes. The model has less room to invent.</li>
+    <li><strong>Citations to chunk ids.</strong> Ask for <code>[c3]</code>-style ids after each sentence. Invalid ids are an automatic failure signal; valid ids tell the checker which premise to use.</li>
+    <li><strong>Chain of density.</strong> A prompting technique (Adams et al., 2023) that iteratively rewrites a summary to add missing salient entities without growing its length. It produces denser summaries; it is a quality technique, not a faithfulness guarantee, so still verify.</li>
+    <li><strong>Entailment checks.</strong> An NLI model scores whether the cited chunk entails each summary sentence. It is cheap, runs on CPU, and catches number and negation errors well.</li>
+  </ul>
+
+<pre><code>import re
+from sentence_transformers import CrossEncoder
+
+nli = CrossEncoder("cross-encoder/nli-deberta-v3-base")
+LABELS = ["contradiction", "entailment", "neutral"]          # order from the model card
+
+def check_summary(summary: str, chunks_by_id: dict[str, str], min_entail: float = 0.5):
+    report = []
+    for sent in seg.segment(summary):                          # pysbd segmenter from above
+        ids = re.findall(r"c\d+", " ".join(re.findall(r"\[([^\]]+)\]", sent)))
+        claim = re.sub(r"\s*\[[^\]]+\]", "", sent).strip()
+        if not ids or any(i not in chunks_by_id for i in ids):
+            report.append((claim, "bad_citation", 0.0))
+            continue
+        # the NLI model reads about 512 tokens: score against each sentence window, keep the max
+        premise_sents = seg.segment(" ".join(chunks_by_id[i] for i in ids))
+        windows = [" ".join(premise_sents[j:j + 4]) for j in range(0, len(premise_sents), 3)]
+        probs = nli.predict([(w, claim) for w in windows], apply_softmax=True)
+        best = float(probs[:, LABELS.index("entailment")].max())
+        report.append((claim, "ok" if best &gt;= min_entail else "unsupported", best))
+    return report
+# [('Refund of £49.99 approved.', 'ok', 0.94), ('Customer will churn.', 'unsupported', 0.08)]</code></pre>
+
+  <p>
+    NLI checkers are imperfect: they miss errors that need several sentences of context, and they
+    flag valid abstractions as "neutral". Use the score to route, not to delete silently: below
+    threshold, regenerate that sentence with the quote in hand, or mark it for review. Dedicated
+    checkers exist (SummaC, AlignScore, Vectara's HHEM), and LLM judges are covered in
+    <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>.
+  </p>
+
+  <h2>Multi-document summarisation</h2>
+
+  <p>
+    Summarising 200 reviews or 50 incident reports is a different job: the sources overlap,
+    disagree and vary in reliability. The working pattern is: deduplicate near-identical items
+    with embeddings (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>),
+    cluster by theme (<a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a>),
+    summarise each cluster with its size ("34 of 200 reviews mention delivery delays"), then reduce
+    across clusters. Keep source ids per claim, and tell the model to report disagreement instead of
+    averaging it away ("three reports say root cause was DNS; one says the load balancer"). Counts
+    should come from your code, not from the model; LLMs are unreliable at counting items in a prompt.
+  </p>
+
+  <h2>Streaming output</h2>
+
+  <p>
+    Streaming shows tokens as they are generated, so a 600-token summary feels instant even though
+    it takes several seconds. The catch: you cannot verify text the user has already seen. Stream
+    when a person is watching and the stakes are low, then run checks on the finished text and
+    annotate or retract. For structured output or high-stakes summaries, generate, verify, then send.
+  </p>
+
+<pre><code>from collections.abc import Iterator
+
+def stream_summary(text: str) -&gt; Iterator[str]:
+    stream = client.chat.completions.create(
+        model=MODEL, temperature=0.2, max_tokens=600, stream=True,
+        messages=[{"role": "system", "content": SYSTEM},
+                  {"role": "user", "content": f"Summarise in 5 bullets:\n{text}"}])
+    parts = []
+    for event in stream:
+        if not event.choices:                    # some servers send a final usage-only event
+            continue
+        delta = event.choices[0].delta.content or ""
+        parts.append(delta)
+        yield delta                              # FastAPI: StreamingResponse(..., media_type="text/event-stream")
+    full = "".join(parts)
+    # after the stream: run check_summary(full, ...) and push a follow-up event if it fails</code></pre>
+
+  <h2>Evaluation pointers</h2>
+
+  <p>
+    Use several signals, because no single metric tracks quality. Details and caveats are in
+    <a href="../09-evaluation/generation-metrics.html">M9.4</a> and
+    <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>.
+  </p>
+
+  <ul>
+    <li><strong>ROUGE-1/2/L</strong> (<code>rouge-score</code>, <code>evaluate</code>): n-gram overlap with reference summaries. Cheap regression signal; rewards copying and says nothing about faithfulness.</li>
+    <li><strong>BERTScore</strong> (<code>bert-score</code>): embedding-level overlap, more tolerant of paraphrase.</li>
+    <li><strong>Faithfulness</strong>: NLI-based checks as above, or an LLM judge that lists unsupported claims per summary. Track the share of summaries with zero unsupported claims.</li>
+    <li><strong>Human rubric</strong>: coverage of key points, faithfulness, concision, fitness for the audience, each on a 1 to 5 scale, on 50 to 200 items per release.</li>
+  </ul>
+
+<pre><code>import evaluate
+
+rouge = evaluate.load("rouge")
+bertscore = evaluate.load("bertscore")
+
+preds = [summarise_llm(doc) for doc in docs]               # docs, refs: your gold set
+print(rouge.compute(predictions=preds, references=refs, use_stemmer=True))
+# {'rouge1': 0.41, 'rouge2': 0.18, 'rougeL': 0.29, 'rougeLsum': 0.36}   (illustrative)
+bs = bertscore.compute(predictions=preds, references=refs, lang="en")
+print(sum(bs["f1"]) / len(bs["f1"]))
+# 0.88   (illustrative; absolute BERTScore values are compressed, compare systems not numbers)</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>pysbd</td><td>Rule-based sentence segmentation for extractive selection and checks</td><td>spaCy sentencizer, <code>wtpsplit</code> (SaT models), nltk punkt</td></tr>
+    <tr><td>sentence-transformers</td><td>Sentence embeddings for TextRank/MMR; <code>CrossEncoder</code> NLI checks</td><td>TEI server; SummaC, AlignScore</td></tr>
+    <tr><td>networkx</td><td>PageRank over the sentence similarity graph</td><td><code>sumy</code> TextRank/LexRank</td></tr>
+    <tr><td>transformers</td><td>BART/PEGASUS/FLAN-T5 summarisation; tokenizer for token counting</td><td>CTranslate2 for faster seq2seq serving; <code>tiktoken</code> for OpenAI token counts</td></tr>
+    <tr><td>openai (client)</td><td>OpenAI-compatible chat calls, async map-reduce, streaming, JSON schema</td><td>LiteLLM, provider SDKs, LangChain summarisation chains</td></tr>
+    <tr><td>vLLM</td><td>Self-hosted server behind the same API, with structured outputs</td><td>SGLang, TGI, hosted APIs</td></tr>
+    <tr><td>pydantic</td><td>Schema for structured summaries and validation</td><td><code>instructor</code>, <code>outlines</code></td></tr>
+    <tr><td>evaluate / rouge-score / bert-score</td><td>Reference-based metrics</td><td>LLM judge, human rubric (M9.5)</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Route by length.</strong> Count tokens first. Under the budget: stuff. Over it: map-reduce for reports, refine for narratives you must keep in order, hierarchical for very large or naturally nested inputs. Log which path each request took.</li>
+    <li><strong>Latency.</strong> Time to first token grows with input length; output speed is a few tens of tokens per second per request on a mid-size self-hosted model (illustrative; measure your hardware). A 300-word summary therefore takes several seconds of generation alone; stream it or run it asynchronously.</li>
+    <li><strong>Cache.</strong> Hash (document version, prompt version, model) and store the summary. Summaries of unchanged documents should never be regenerated. Prompt prefix caching (vLLM automatic prefix caching, provider prompt caching) helps when many questions hit the same document.</li>
+    <li><strong>Pre-clean.</strong> Strip quoted reply chains, signatures, disclaimers and boilerplate (<a href="../01-text-foundations/cleaning-and-normalisation.html">M1.1</a>); it reduces cost and stops the model summarising legal footers.</li>
+    <li><strong>PII.</strong> Summaries concentrate sensitive facts. Redact before sending to an external API where policy requires (<a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>).</li>
+    <li><strong>Version everything.</strong> Prompt, model and strategy changes alter every summary. Run the eval set in CI before switching (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>). A full service is built in <a href="../11-pipelines/transcript-summarisation-service.html">M11.5</a>.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Silent truncation.</strong> Tokenizers with <code>truncation=True</code> and APIs that clip input give a confident summary of the first 10% of the document. Always count tokens and log when you cut.</p>
+    <p><strong>Treating max_tokens as a length control.</strong> It truncates mid-sentence. Put the target in the prompt and check <code>finish_reason</code>.</p>
+    <p><strong>Map step with no global goal.</strong> Without the goal in every map prompt, each chunk summary keeps whatever is locally salient and the reduce step cannot recover what was dropped.</p>
+    <p><strong>Trusting ROUGE.</strong> A summary can score well on ROUGE and contain a wrong number. Pair overlap metrics with a faithfulness check.</p>
+    <p><strong>Letting the model count.</strong> "Most customers complained about X" in a multi-document summary is often wrong. Compute counts in code and pass them in.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/11-llm-era/context-windows-and-kv-cache.html">Context windows &amp; the KV cache</a>: why long prompts are slow and expensive, which is what drives the chunking strategies here.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/t5-and-seq2seq-revived.html">T5 &amp; seq2seq revived</a>: the encoder-decoder family behind BART, PEGASUS and FLAN-T5.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p2-prompt-engineering.html">Prompt engineering</a>: few-shot examples and output formats used in the prompts above.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM gateway</a>: rate limits, caching and routing for the async fan-out in map-reduce.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Summarisation is a context-budget problem plus a faithfulness problem. Pick the strategy from
+    the token count (stuff if it fits, otherwise map-reduce, refine or hierarchical), carry chunk
+    ids through every step, and check each claim against its cited chunk before anyone acts on it.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Compare stuff, map-reduce, refine and hierarchical summarisation.</summary>
+      <div>
+        <p>Stuff puts the whole document in one prompt: best quality and one call, but only when it fits, and time to first token grows with length. Map-reduce summarises chunks in parallel then merges: low latency and works with small context windows, but chunks lose cross-references. Refine walks chunks in order with a running summary: keeps narrative flow, but is sequential and biased toward later content. Hierarchical repeats the reduce in groups, which scales to very large inputs and gives useful intermediate summaries, at the cost of errors compounding through levels. Input token cost is roughly the same for all of them because each reads the document once.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When would you choose extractive over abstractive summarisation?</summary>
+      <div>
+        <p>When verbatim text is a requirement (legal, regulatory, clinical), when you need sub-100 ms CPU latency at large volume, or as a pre-filter to shrink input before an LLM. Extractive output cannot invent a fact, which makes it easy to audit, though it can still mislead through omission or lost context such as pronouns. It reads less smoothly and cannot merge points across sentences. TextRank or MMR over sentence embeddings is a strong, simple implementation.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you detect and reduce hallucinations in summaries?</summary>
+      <div>
+        <p>Reduce them by grounding: low temperature, explicit "only use the text" instructions, quote-then-summarise, and citations to chunk ids. Detect them by checking each summary sentence against its cited chunk with an NLI model or an LLM judge, and by validating that cited ids and quotes exist. Route low-scoring sentences to regeneration or human review rather than shipping them. Measure the rate of summaries with any unsupported claim on a gold set, because ROUGE does not see these errors.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>A 300-page document must be summarised with a 32k-context model. Walk through your design.</summary>
+      <div>
+        <p>Strip boilerplate, then split by the document's own structure (chapters, sections) and pack paragraphs into chunks of a few thousand tokens counted with the model's tokenizer, each with an id. Summarise chunks in parallel with the overall goal in every prompt, then reduce in groups by chapter, repeating until the result fits, which yields chapter summaries plus a root summary. Carry chunk ids through so the final claims can be checked against the source. Cache results by document hash, and evaluate a sample against a human rubric for coverage and faithfulness.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you make an LLM produce summaries of a controlled length?</summary>
+      <div>
+        <p>Set the target in the prompt in units the model follows well, such as a number of bullets or sentences, and show an example of the right length. Use max_tokens only as a safety ceiling, about twice the target, and check finish_reason to detect truncation. After generation, measure the length and retry once with feedback if it is out of bounds, then fall back to cutting at a sentence boundary. For seq2seq models, min_new_tokens, max_new_tokens and length_penalty in beam search control length directly.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When is a fine-tuned BART or FLAN-T5 summariser better than an LLM?</summary>
+      <div>
+        <p>When the task is narrow and stable, such as one-line ticket summaries in a fixed style, the volume is high, and you have or can generate a few thousand good examples. A fine-tuned seq2seq model of a few hundred million parameters is much cheaper and faster to serve, its outputs are consistent, and it can run on CPU or a small GPU. It loses on long inputs, changing instructions, structured output and unusual documents. A common path is to launch with an LLM, collect its reviewed outputs, then distil into the small model.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>
