@@ -5,29 +5,29 @@ SD.register({
   examples: 'SOLID, Demeter, Gall',
   tagline: 'SOLID, DRY, KISS, YAGNI, Demeter, information hiding, coupling and cohesion. They all serve one goal: <b>a change in one place should not force changes everywhere else</b>. Know where each came from, what it really says, and how to measure it.',
   tldr: {
-    problem: 'Code that is hard to change is expensive forever. Every feature ripples through modules, tests are slow because nothing can be isolated, and new people need months to know what is safe to touch.',
-    idea: 'Hide each <b>design decision likely to change</b> behind a narrow interface (Parnas, 1972). Keep things that change together in one module (<b>high cohesion</b>) and make modules depend on each other as little as possible (<b>low coupling</b>). Point dependencies <b>towards stable, abstract</b> things and never in a cycle.',
-    insight: 'The principles are heuristics about <b>change</b>, not laws of style. Applied blindly they contradict each other: DRY pulls code together, SRP and coupling pull it apart, YAGNI says do not abstract yet. Martin\'s package metrics (I, A, D) turn the argument into numbers you can check in CI.',
+    problem: 'Code that is hard to change is expensive forever. Every feature ripples through many modules, tests are slow because nothing can be tested on its own, and new people need months to learn what is safe to touch.',
+    idea: 'Hide each <b>design decision that is likely to change</b> behind a small, fixed <b>interface</b> (David Parnas, 1972). Keep things that change together in one module (<b>high cohesion</b>) and make modules depend on each other as little as possible (<b>low coupling</b>). Point dependencies <b>towards stable, abstract</b> things, and never in a circle. The famous acronyms are reminders of this. <b>SOLID</b> is five class-design rules: <b>S</b>ingle responsibility, <b>O</b>pen/closed, <b>L</b>iskov substitution, <b>I</b>nterface segregation, <b>D</b>ependency inversion. <b>DRY</b> = "don\'t repeat yourself". <b>KISS</b> = "keep it simple, stupid". <b>YAGNI</b> = "you aren\'t gonna need it".',
+    insight: 'The principles are rules of thumb about <b>change</b>, not laws of style. Applied blindly they contradict each other: DRY pulls code together, the single responsibility principle (SRP) and low coupling pull it apart, and YAGNI says do not abstract yet. Robert C. Martin\'s package metrics turn the argument into numbers: <b>I</b> (instability), <b>A</b> (abstractness) and <b>D</b> (distance from the ideal line). You can check them automatically on every build, in the continuous integration (CI) pipeline.',
     numbers: [
-      { v: 'D = |A + I − 1|', l: 'distance from the main sequence (Martin, 1994); 0 is ideal' },
-      { v: '1972', l: 'Parnas publishes information hiding in CACM' },
-      { v: '0 cycles', l: 'Acyclic Dependencies Principle target between packages (rule)' }
+      { v: 'D = |A + I − 1|', l: 'distance from the "main sequence", the ideal line where abstractness A plus instability I equals 1 (Martin, 1994); 0 is ideal' },
+      { v: '1972', l: 'Parnas publishes information hiding in Communications of the ACM (CACM)' },
+      { v: '0 cycles', l: 'target of the Acyclic Dependencies Principle: no circular dependencies between packages (rule)' }
     ]
   },
 
   intro: {
-    what: '<b>Design principles</b> are rules of thumb for splitting code into parts so that it stays cheap to change. They tell you what to put together, what to keep apart, and which way the arrows between parts should point. They apply to classes, packages, modules and whole services.',
+    what: 'A program is split into parts: <b>classes</b>, groups of classes called <b>packages</b> or <b>modules</b>, and whole <b>services</b>. The parts use each other. When part A uses part B, we say A <b>depends on</b> B: A needs B to work, so a change in B can break A. Draw every dependency as an arrow from A to B and you get the dependency graph of the system. Design principles are rules of thumb for drawing that graph so the code stays <b>cheap to change</b>.<br><br>Two words measure the graph. <b>Coupling</b> is how much one module depends on another. Low coupling is good: a change in one module rarely forces a change in the other. <b>Cohesion</b> is how well the things inside one module belong together. High cohesion is good: they change for the same reason, so one change touches one module.<br><br>The oldest tool is <b>information hiding</b> (David Parnas, 1972). Find each decision that is likely to change, such as how tax is calculated or which database is used. Put it inside one module, and let other modules reach it only through an <b>interface</b>: a short list of operations that says <i>what</i> can be done, not <i>how</i>. When the decision changes, only that one module changes.<br><br>Next comes the <b>direction</b> of the arrows. A module that many others depend on is <b>stable</b>: changing it is expensive, because every user may break. So arrows should point towards modules that rarely change, and never form a circle (a <b>cycle</b>), because modules in a cycle can only be built, tested and released together. When an arrow points the wrong way, you turn it around with <b>dependency inversion</b>: the caller defines an interface for what it needs, and the other module implements it.<br><br>The well-known named principles are reminders of these ideas:<br>• <b>SOLID</b>, five rules for classes. <b>S</b>ingle responsibility (SRP): one reason to change. <b>O</b>pen/closed (OCP): add behaviour by adding code, not by editing working code. <b>L</b>iskov substitution (LSP): a subtype must work wherever its parent type is expected. <b>I</b>nterface segregation (ISP): small interfaces made for each client. <b>D</b>ependency inversion (DIP): depend on interfaces, not on concrete classes.<br>• <b>DRY</b> (don\'t repeat yourself): each piece of knowledge has one home.<br>• <b>KISS</b> (keep it simple) and <b>YAGNI</b> (you aren\'t gonna need it): build only what is needed now.<br>• <b>Law of Demeter</b>: talk only to your direct collaborators, do not reach through them.<br>• <b>Gall\'s law</b>: a complex system that works grew from a simple system that worked.<br>• <b>Postel\'s law</b>: be careful in what you send and tolerant in what you accept.<br><br>The main idea: <b>all of them serve one goal, that a change in one place should not force changes everywhere else.</b> They are not laws, and they pull against each other, so you weigh them case by case. This matters because most of the cost of software comes after the first release, in changing it.',
     analogy: {
       icon: '🔌',
       title: 'Wall sockets instead of wiring appliances into the house',
       text: 'Your kettle plugs into a <b>standard socket</b>. You can replace the kettle without calling an electrician, and the power company can change the grid without visiting your kitchen. That socket is an <b>interface</b>: both sides depend on it, neither depends on the other\'s insides. Hard-wiring the kettle into the wall is <b>tight coupling</b>. The analogy breaks in one place: real sockets are standardised by a committee once, while software interfaces are designed by you, and a bad one is as painful as no socket at all.'
     },
-    problem: 'A team changes how tax is calculated. The change breaks the order screen, two reports and the invoice email, because each of them reached into the tax code directly. Fixing those breaks needs a change in billing, which imports orders, which imports billing. <b>How do we split code so that a change stays local, and how do we know when the split is wrong?</b>',
+    problem: 'A shop has three modules: Orders, Billing and Reports. Tax is calculated in one Billing class, <code>TaxRules</code>. A new law needs a second tax rate, so a developer changes one method in <code>TaxRules</code>. It should be a one-file change.<br><br>It is not. The order screen, two reports and the invoice email each called <code>TaxRules</code> directly and each assumed there is one rate. All four break. Fixing them needs a change in Billing, which imports Orders, which imports Billing: the two modules depend on each other in a circle, so neither can be built or tested without the other. The one-file change becomes <b>9 files in 3 modules</b>, and the whole system must be retested.<br><br>Nobody wrote bad code on purpose. Every direct call was the quickest thing at the time. So the questions are: <b>how do we split code so that a change stays local, and how do we notice when the split is going wrong?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Call whatever you need',
-        text: 'Each class calls the concrete classes it needs. Orders calls Billing directly to charge a customer. It is quick to write and easy to follow when the app is small.',
+        text: 'Each class calls the concrete classes it needs. Orders calls Billing directly to charge a customer. It is quick to write and easy to follow. <b>This works while the app is small</b> and one person understands all of it. It stops working when the modules start to need each other in both directions.',
         scene: {
           nodes: [
             { id: 'web', label: 'Web', sub: 'controllers', kind: 'client', at: [210, 0] },
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'A cycle forms, and everything moves together',
-        text: 'Billing now needs order details, so it imports Orders. The two modules form a <b>cycle</b>: neither can be built, tested or released alone. A change to tax rules recompiles and retests half the system.',
+        text: 'Billing now needs order details, so it imports Orders. Orders already imports Billing. The two modules form a <b>cycle</b>. <b>This is the problem: neither can be built, tested or released alone</b>, so in practice they are one big module with two names. A change to the tax rules recompiles and retests half the system.',
         scene: {
           nodes: [
             { id: 'web', label: 'Web', sub: 'breaks too', kind: 'client', at: [210, 0] },
@@ -59,7 +59,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Depend on a socket, not on the appliance',
-        text: 'Orders defines a small <b>BillingPort</b> interface that says what it needs. Billing implements it. Now both depend on the interface, the arrow from Orders to Billing is gone, and so is the cycle. This is <b>dependency inversion</b>.',
+        text: 'Orders defines a small interface, <b>BillingPort</b>, that says what it needs ("charge this customer"). Billing implements it. Orders no longer imports any Billing class, so the arrow from Orders to Billing is gone, and so is the cycle. This is <b>dependency inversion</b>. <b>This is the fix because</b> Orders can now be changed and tested with a fake BillingPort, without Billing. Choose it at the boundary between modules. Inside one module, a plain direct call is simpler and is the better choice.',
         scene: {
           nodes: [
             { id: 'web', label: 'Web', sub: 'controllers', kind: 'client', at: [210, 0] },
@@ -75,85 +75,98 @@ SD.register({
         }
       }
     ],
-    usedBy: ['Spring Framework (dependency injection)', 'ArchUnit and Spring Modulith users', 'Java and .NET standard libraries', 'The IETF (robustness principle debate)', 'Extreme Programming teams (YAGNI)', 'Shopify (Packwerk boundaries)'],
+    usedBy: ['Spring Framework (dependency injection)', 'ArchUnit and Spring Modulith users', 'Java and .NET standard libraries', 'The Internet Engineering Task Force, IETF (robustness principle debate)', 'Extreme Programming teams (YAGNI)', 'Shopify (Packwerk boundaries)'],
     whenToUse: [
       'Code will live for years and be changed by people who did not write it: invest in <b>information hiding</b> and clear module boundaries',
       'Two parts change for <b>different reasons</b> or at different speeds (tax rules vs order flow): separate them behind an interface',
-      'You need fast, isolated tests or plan to swap a technology (payment provider, database): <b>invert the dependency</b> at that boundary'
+      'You need fast tests that run one module on its own, or you plan to swap a technology (payment provider, database): <b>invert the dependency</b> at that boundary'
     ],
     whenNot: [
-      'Do not add an interface for every class "in case". One implementation and no test need is YAGNI territory',
+      'Do not add an interface for every class "in case". One implementation and no need for it in tests is a case for YAGNI: you aren\'t gonna need it',
       'Do not merge code just because it looks alike. If the two copies change for different reasons, the shared function becomes the wrong abstraction',
       'Do not treat the principles as a substitute for a domain model. Boundaries come from the business (see <a href="ddd.html">Domain-Driven Design</a>)'
     ],
     glossary: [
+      { term: 'Module / package', def: 'A named group of classes that belong together, such as "orders" or "billing". The unit that is built, tested and owned as a whole.' },
+      { term: 'Dependency', def: 'A depends on B when A uses B (calls it, imports it, extends it). A change in B can then break A.' },
+      { term: 'Interface', def: 'A list of operations with no implementation. It says what can be done and hides how. Callers depend on the interface; any class that implements it can be plugged in.' },
       { term: 'Coupling', def: 'How much one module depends on another. Low coupling means a change in one rarely forces a change in the other.' },
       { term: 'Cohesion', def: 'How closely the parts inside one module belong together. High cohesion means they change for the same reason.' },
       { term: 'Information hiding', def: 'Parnas\'s rule: each module hides one design decision that is likely to change behind an interface.' },
-      { term: 'Afferent coupling (Ca)', def: 'Number of classes outside a package that depend on classes inside it: its incoming responsibility.' },
-      { term: 'Efferent coupling (Ce)', def: 'Number of classes inside a package that depend on classes outside it: its outgoing dependence.' },
+      { term: 'SOLID', def: 'Five class-design principles: Single responsibility (SRP), Open/closed (OCP), Liskov substitution (LSP), Interface segregation (ISP), Dependency inversion (DIP).' },
+      { term: 'DRY, KISS, YAGNI', def: 'DRY: don\'t repeat yourself, each piece of knowledge has one home. KISS: keep it simple. YAGNI: you aren\'t gonna need it, so do not build for futures nobody asked for.' },
+      { term: 'Dependency inversion', def: 'High-level policy and low-level detail both depend on an abstraction, usually owned by the high-level side.' },
+      { term: 'Port and adapter', def: 'A port is an interface a module defines for something it needs from outside (billing, a database). An adapter is a class that implements the port with a real technology.' },
+      { term: 'Cycle (cyclic dependency)', def: 'A depends on B and B depends on A, directly or through others. The modules in a cycle cannot be built, tested or released separately.' },
+      { term: 'Afferent coupling (Ca)', def: 'Incoming: the number of classes outside a package that depend on classes inside it. High Ca means many would break if it changed.' },
+      { term: 'Efferent coupling (Ce)', def: 'Outgoing: the number of classes inside a package that depend on classes outside it.' },
       { term: 'Instability (I)', def: 'Ce / (Ca + Ce). 0 means nothing it depends on can force it to change; 1 means nothing depends on it.' },
       { term: 'Abstractness (A)', def: 'Abstract classes and interfaces divided by all classes in the package.' },
-      { term: 'Dependency inversion', def: 'High-level policy and low-level detail both depend on an abstraction, usually owned by the high-level side.' }
+      { term: 'Main sequence and distance (D)', def: 'The ideal line A + I = 1: a package many depend on should be abstract, a package nobody depends on may be concrete. D = |A + I − 1| is how far a package is from that line; 0 is ideal.' },
+      { term: 'Zone of pain / zone of uselessness', def: 'Zone of pain: many depend on the package and it is all concrete code, so every change hurts. Zone of uselessness: all interfaces, and nobody uses them.' },
+      { term: 'Law of Demeter', def: 'A method should call only its own object, its parameters, and objects it creates or holds directly. No chains like <code>a.getB().getC()</code>.' },
+      { term: 'Postel\'s law (robustness principle)', def: 'Be conservative in what you send and liberal in what you accept. Today read as: ignore unknown extra fields, but reject malformed data.' },
+      { term: 'Data transfer object (DTO)', def: 'A simple class that only carries data between modules or services, with no behaviour.' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Information hiding</b> (Parnas, 1972): decompose by the design decisions likely to change, and hide each behind an interface',
+      '<b>Information hiding</b> (Parnas, 1972): split the system by the design decisions likely to change, and hide each behind an interface',
       '<b>High cohesion, low coupling</b> (Stevens, Myers & Constantine, 1974): gather what changes together; make modules talk through narrow contracts',
       '<b>SOLID</b> for classes: one reason to change, open for extension, substitutable subtypes, small client-specific interfaces, depend on abstractions',
-      '<b>Acyclic</b> and <b>stable</b> dependencies: no cycles between packages; depend in the direction of stability',
-      '<b>Simplest thing that works</b> (KISS, YAGNI, Gall): build what is needed now and keep it easy to change',
-      '<b>Talk to friends only</b> (Law of Demeter) and <b>least astonishment</b>: callers should not navigate internals or be surprised by behaviour'
+      '<b>Acyclic</b> and <b>stable</b> dependencies: no cycles between packages; depend in the direction of stability (on things that change less often than you do)',
+      '<b>Simplest thing that works</b> (KISS, YAGNI, Gall\'s law): build what is needed now and keep it easy to change',
+      '<b>Talk to friends only</b> (Law of Demeter) and <b>least astonishment</b>: callers should not navigate through another object\'s internals or be surprised by behaviour'
     ],
     nonFunctional: [
       '<b>Change locality</b>: most changes touch one module (track files and modules per commit; target the large majority, rule of thumb)',
-      '<b>Testability</b>: core logic unit-tested without a database or network; suite runs in minutes',
-      '<b>Zero package cycles</b>, enforced by an ArchUnit or Spring Modulith test in CI',
-      '<b>Distance from main sequence</b> D ≤ 0.3 for most packages (common rule of thumb, not a standard)',
+      '<b>Testability</b>: core logic unit-tested without a database or network; the test suite runs in minutes',
+      '<b>Zero package cycles</b>, enforced by an ArchUnit or Spring Modulith test in continuous integration (CI), the automatic build that runs on every change',
+      '<b>Distance from the main sequence</b> D ≤ 0.3 for most packages (common rule of thumb, not a standard)',
       '<b>Onboarding</b>: a new engineer can ship a change in one module in their first week',
       '<b>Duplication of knowledge</b>: each business rule (tax, discount, status) has one authoritative home'
     ],
     outOfScope: [
       '<b>Cyclic dependencies</b> between packages or services',
-      '<b>Speculative generality</b>: interfaces, plug-ins and config for futures nobody asked for',
+      '<b>Speculative generality</b>: interfaces, plug-ins and configuration for futures nobody asked for',
       '<b>God class / util dumping ground</b>: one class or "common" module everybody depends on and everybody edits',
       '<b>Train wrecks</b>: <code>a.getB().getC().getD()</code> chains through other objects\' internals',
-      '<b>Inheritance for code reuse</b>: subclassing to borrow methods, breaking substitutability'
+      '<b>Inheritance for code reuse</b>: subclassing only to borrow methods, so the subclass cannot stand in for its parent'
     ]
   },
 
   calculator: {
+    intro: 'This scores <b>one package</b> with Robert C. Martin\'s metrics. You enter four counts that a tool can read from the code: how many outside classes use the package, how many of its classes use other packages, how many of its classes are abstract (interfaces or abstract classes), and how many classes it has. The outputs say how risky the package is to change (<b>instability I</b>), how easy it is to extend without editing (<b>abstractness A</b>), and how far it is from the ideal balance (<b>distance D</b>; 0 is ideal, above 0.3 is a warning). The default values describe a typical "common" library: 12 classes use it and almost nothing in it is abstract, so it lands in the <b>zone of pain</b>. Try raising the abstract types from 1 to 16 and watch D fall to 0.',
     inputs: [
-      { id: 'ca', label: 'Afferent coupling Ca (outside classes that use this package)', min: 0, max: 60, value: 12 },
-      { id: 'ce', label: 'Efferent coupling Ce (classes here that use other packages)', min: 0, max: 60, value: 3 },
-      { id: 'na', label: 'Abstract classes + interfaces in the package', min: 0, max: 60, value: 1 },
-      { id: 'nc', label: 'Total classes in the package', min: 1, max: 60, value: 20 }
+      { id: 'ca', label: 'Outside classes that use this package (incoming, Ca)', help: 'Afferent coupling. Every one of these may break when this package changes, so a high number means the package must be kept stable.', min: 0, max: 60, value: 12 },
+      { id: 'ce', label: 'Classes here that use other packages (outgoing, Ce)', help: 'Efferent coupling. Each one is a way for a change elsewhere to force a change here.', min: 0, max: 60, value: 3 },
+      { id: 'na', label: 'Abstract classes and interfaces in the package', help: 'Types that say what can be done without fixing how. They let others extend the package without editing it.', min: 0, max: 60, value: 1 },
+      { id: 'nc', label: 'Total classes in the package', help: 'All classes and interfaces together.', min: 1, max: 60, value: 20 }
     ],
     outputs: [
-      { label: 'Instability I = Ce / (Ca + Ce)', f: (v) => (v.ca + v.ce === 0 ? 'undefined (no deps)' : (v.ce / (v.ca + v.ce)).toFixed(2)) },
-      { label: 'Abstractness A = Na / Nc', f: (v) => (Math.min(v.na, v.nc) / v.nc).toFixed(2) },
-      { label: 'Distance D = |A + I − 1|', f: (v) => { const I = v.ca + v.ce ? v.ce / (v.ca + v.ce) : 0; return Math.abs(Math.min(v.na, v.nc) / v.nc + I - 1).toFixed(2); } },
-      { label: 'Zone', f: (v) => { const I = v.ca + v.ce ? v.ce / (v.ca + v.ce) : 0, A = Math.min(v.na, v.nc) / v.nc, D = Math.abs(A + I - 1); if (D <= 0.3) return 'near the main sequence ✓'; return A + I < 1 ? 'zone of pain (stable + concrete)' : 'zone of uselessness (abstract + unused)'; } },
-      { label: 'Abstract types needed to sit on the line (A = 1 − I)', f: (v) => { const I = v.ca + v.ce ? v.ce / (v.ca + v.ce) : 0; return Math.round((1 - I) * v.nc) + ' of ' + v.nc; } },
-      { label: 'Classes that may break if this package changes (≈ Ca)', f: (v) => v.ca }
+      { label: 'Instability I = outgoing ÷ (incoming + outgoing)', help: 'From 0 to 1. Near 0: many depend on it and it depends on little, so it is hard to change and should rarely need to. Near 1: nobody depends on it, so it is free to change. Neither end is bad by itself.', f: (v) => (v.ca + v.ce === 0 ? 'undefined (no deps)' : (v.ce / (v.ca + v.ce)).toFixed(2)) },
+      { label: 'Abstractness A = abstract types ÷ all types', help: 'From 0 (all concrete code) to 1 (only interfaces). A package that many depend on should be high here.', f: (v) => (Math.min(v.na, v.nc) / v.nc).toFixed(2) },
+      { label: 'Distance from the ideal line, D = |A + I − 1|', help: 'How far the package is from the balance A + I = 1. 0 is ideal. Lower is better; above 0.3 deserves a look.', f: (v) => { const I = v.ca + v.ce ? v.ce / (v.ca + v.ce) : 0; return Math.abs(Math.min(v.na, v.nc) / v.nc + I - 1).toFixed(2); } },
+      { label: 'Verdict (zone)', help: 'Near the line is good. "Zone of pain" = many users and all concrete code, so every change hurts. "Zone of uselessness" = abstractions that nobody uses.', f: (v) => { const I = v.ca + v.ce ? v.ce / (v.ca + v.ce) : 0, A = Math.min(v.na, v.nc) / v.nc, D = Math.abs(A + I - 1); if (D <= 0.3) return 'near the main sequence ✓'; return A + I < 1 ? 'zone of pain (stable + concrete)' : 'zone of uselessness (abstract + unused)'; } },
+      { label: 'Abstract types needed to reach the ideal line', help: 'How many of the classes would have to be interfaces or abstract classes to make D = 0 at the current instability.', f: (v) => { const I = v.ca + v.ce ? v.ce / (v.ca + v.ce) : 0; return Math.round((1 - I) * v.nc) + ' of ' + v.nc; } },
+      { label: 'Classes that may break if this package changes', help: 'About equal to the incoming count Ca. Lower means a change here is cheaper.', f: (v) => v.ca }
     ],
-    note: 'Formulas from Robert C. Martin\'s 1994 paper <i>OO Design Quality Metrics</i>. Some tools normalise D by √2; here D is the normalised 0–1 form. A package with I = 0 and A = 0 (many users, all concrete) is in the <b>zone of pain</b>: hard to change and impossible to extend. That is fine for things that never change (<code>String</code>, a currency library), and painful for your domain code. The 0.3 threshold is a <em>rule of thumb</em>.'
+    note: '<b>How the numbers are worked out.</b> The formulas come from Robert C. Martin\'s 1994 paper <i>OO Design Quality Metrics</i> (OO stands for object-oriented). With the default values: I = 3 ÷ (12 + 3) = 0.20, A = 1 ÷ 20 = 0.05, so D = |0.05 + 0.20 − 1| = 0.75. Some tools divide D by √2; here D runs from 0 to 1. The 0.3 threshold is a <em>rule of thumb</em>. <b>What to notice:</b> a package with I = 0 and A = 0 (many users, all concrete) is in the <b>zone of pain</b>: hard to change and impossible to extend without editing. That is fine for things that never change (<code>String</code>, a currency library), and painful for your business code, which changes all the time. The fix is either fewer users (split the package) or more abstraction (interfaces), not both everywhere.'
   },
 
   api: [
-    { m: 'ADR', p: 'ADR-012: Billing depends on Orders through BillingPort', d: 'Context (cycle between orders and billing found by CI), options (merge modules, event, interface owned by orders), decision, consequences (one more type, orders tests use a fake billing), and how to revert.' },
-    { m: 'POLICY', p: 'Dependency rules (ArchUnit)', d: 'A <code>beFreeOfCycles()</code> rule over module slices, layer rules, and "domain must not import Spring/JPA". Runs on every build; the rule file is the executable architecture.' },
-    { m: 'DOC', p: 'Module README: public API and owner', d: 'What the module hides (the design decision), its published interfaces, what it may depend on, and its owner. The Parnas "secret" written down in one sentence.' },
-    { m: 'YAML', p: 'Metrics gate (CI)', d: 'Per-package Ca, Ce, I, A, D from a tool such as JDepend or NDepend; fail or warn when D > 0.3 for a domain package, or when a stable package (I &lt; 0.2) gains a new concrete class.' },
-    { m: 'HTTP', p: 'Tolerant-reader contract', d: 'For APIs and events: producers send exactly the documented schema; consumers ignore unknown fields but <b>reject</b> malformed required ones. RFC 9413 style: be strict, version on purpose.' },
-    { m: 'RFC', p: 'Design review checklist', d: 'Does each module hide one decision? Any new cycle? Does the dependency point towards stability? Is the new abstraction used by two real clients today? Any surprise for callers?' }
+    { m: 'ADR', p: 'ADR-012: Billing depends on Orders through BillingPort', d: 'An architecture decision record (ADR) is a short note that records one design decision and why. This one gives the context (a cycle between orders and billing, found by the automatic build), the options (merge the modules, use an event, or an interface owned by orders), the decision, the consequences (one more type; orders tests use a fake billing), and how to revert.' },
+    { m: 'POLICY', p: 'Dependency rules (ArchUnit)', d: 'ArchUnit is a Java library for writing architecture rules as tests. Here: a <code>beFreeOfCycles()</code> rule over the modules, layer rules, and "domain code must not import Spring or the Java Persistence API (JPA)". The rules run on every build, so the rule file is the architecture in executable form.' },
+    { m: 'DOC', p: 'Module README: public API and owner', d: 'A short text file in each module: what the module hides (the design decision), its published interfaces, what it may depend on, and its owner. It is the Parnas "secret" written down in one sentence.' },
+    { m: 'YAML', p: 'Metrics gate (CI)', d: 'Per-package Ca, Ce, I, A and D from a tool such as JDepend or NDepend, checked in continuous integration (CI). The build fails or warns when D > 0.3 for a business package, or when a package that many depend on (I &lt; 0.2) gains a new concrete class.' },
+    { m: 'HTTP', p: 'Tolerant-reader contract', d: 'For APIs and events: producers send exactly the documented format; consumers ignore unknown fields but <b>reject</b> malformed required ones. This follows RFC 9413 (an RFC, "Request for Comments", is an internet standards document): be strict, and change versions on purpose.' },
+    { m: 'RFC', p: 'Design review checklist', d: 'Here RFC means an internal design proposal. Does each module hide one decision? Any new cycle? Does the dependency point towards stability? Is the new abstraction used by two real clients today? Any surprise for callers?' }
   ],
 
   dataModel: [
-    { name: 'package_metrics', store: 'Postgres (from CI scan)', fields: [['package', 'text', 'pk'], ['build_id', 'bigint', 'pk'], ['ca', 'int'], ['ce', 'int'], ['abstract_types', 'int'], ['total_types', 'int'], ['instability', 'numeric(3,2)'], ['distance', 'numeric(3,2)', 'idx']], note: 'One row per package per build. Plot D over time: a package drifting into the zone of pain is an early warning of tech debt.' },
-    { name: 'dependency_edge', store: 'Postgres (from bytecode scan)', fields: [['from_class', 'text', 'pk'], ['to_class', 'text', 'pk'], ['from_pkg', 'text', 'idx'], ['to_pkg', 'text', 'idx'], ['kind', 'enum (call|extends|implements|field)'], ['in_cycle', 'bool', 'idx']], note: 'Class-level edges roll up into package Ca/Ce. <code>in_cycle</code> comes from a strongly connected components pass.' },
+    { name: 'package_metrics', store: 'Postgres (from CI scan)', fields: [['package', 'text', 'pk'], ['build_id', 'bigint', 'pk'], ['ca', 'int'], ['ce', 'int'], ['abstract_types', 'int'], ['total_types', 'int'], ['instability', 'numeric(3,2)'], ['distance', 'numeric(3,2)', 'idx']], note: 'One row per package per build. Plot the distance D over time: a package drifting into the zone of pain is an early warning that the code is getting harder to change.' },
+    { name: 'dependency_edge', store: 'Postgres (from bytecode scan)', fields: [['from_class', 'text', 'pk'], ['to_class', 'text', 'pk'], ['from_pkg', 'text', 'idx'], ['to_pkg', 'text', 'idx'], ['kind', 'enum (call|extends|implements|field)'], ['in_cycle', 'bool', 'idx']], note: 'Class-level edges roll up into package Ca/Ce. <code>in_cycle</code> comes from a graph search for groups of packages that can all reach each other (strongly connected components).' },
     { name: 'arch_rule', store: 'repo (ArchUnit tests)', fields: [['rule_id', 'text', 'pk'], ['description', 'text'], ['severity', 'enum (fail|warn)'], ['frozen_violations', 'int'], ['owner', 'text']], note: 'ArchUnit can "freeze" existing violations so only new ones fail the build: the way to adopt rules on a legacy codebase.' }
   ],
 
@@ -161,15 +174,15 @@ SD.register({
     title: 'Orders, Billing and the arrows between them',
     nodes: [
       { id: 'dev', label: 'Developer', sub: 'changes tax rules', kind: 'person', wide: [100, 80], tall: [70, 0], tip: 'The person whose change should stay local.' },
-      { id: 'web', label: 'Web module', sub: 'controllers', kind: 'client', wide: [320, 80], tall: [210, 0], tip: 'Unstable by design (I near 1): depends on others, nothing depends on it.' },
-      { id: 'ci', label: 'ArchUnit in CI', sub: 'cycles · layers', kind: 'policy', wide: [880, 80], tall: [350, 0], tip: 'Fitness functions that fail the build on cycles or forbidden imports.' },
-      { id: 'ord', label: 'Orders core', sub: 'domain + use cases', kind: 'service', wide: [320, 210], tall: [70, 110], tip: 'High-level policy. Should depend only on abstractions it owns.' },
-      { id: 'port', label: 'BillingPort', sub: 'interface (orders)', kind: 'edge', wide: [600, 210], tall: [210, 110], tip: 'The abstraction. Owned by the client (orders), implemented by billing. Abstract and stable: A = 1, I near 0.' },
-      { id: 'bill', label: 'Billing core', sub: 'implements port', kind: 'service', wide: [880, 210], tall: [350, 110], tip: 'Low-level detail from the orders point of view. Depends on the port, not the other way round.' },
-      { id: 'adp', label: 'JPA adapter', sub: 'OrderRepository impl', kind: 'compute', wide: [320, 340], tall: [70, 220], tip: 'Another inverted dependency: orders defines OrderRepository, the adapter implements it.' },
-      { id: 'lib', label: 'shared-lib', sub: 'common utils + DTOs', kind: 'external', wide: [600, 340], tall: [210, 220], tip: 'High Ca, all concrete: the classic zone of pain. Every change ripples to every user.' },
-      { id: 'bus', label: 'Event bus', sub: 'OrderPlaced', kind: 'queue', wide: [880, 340], tall: [350, 220], tip: 'The loosest coupling: billing reacts to an event and orders does not know it exists.' },
-      { id: 'db', label: 'Database', sub: 'schema per module?', kind: 'store', wide: [600, 460], tall: [210, 330], tip: 'Sharing tables between modules is hidden coupling that no import graph shows.' }
+      { id: 'web', label: 'Web module', sub: 'controllers', kind: 'client', wide: [320, 80], tall: [210, 0], tip: 'Depends on others, and nothing depends on it. Its instability I is near 1, which is right for a module at the edge: it can change freely without breaking anyone.' },
+      { id: 'ci', label: 'ArchUnit in the build', sub: 'checks cycles · layers', kind: 'policy', wide: [880, 80], tall: [350, 0], tip: 'Architecture rules written as tests (with the ArchUnit library). They run in continuous integration (CI), the automatic build, and fail it on a cycle or a forbidden import.' },
+      { id: 'ord', label: 'Orders core', sub: 'domain + use cases', kind: 'service', wide: [320, 210], tall: [70, 110], tip: 'The business rules for orders: the high-level policy. It should depend only on interfaces that it owns itself.' },
+      { id: 'port', label: 'BillingPort', sub: 'interface (orders)', kind: 'edge', wide: [600, 210], tall: [210, 110], tip: 'The interface. It is owned by the caller (orders) and implemented by billing. It is fully abstract (A = 1) and others depend on it (I near 0), which is exactly where a stable thing should be.' },
+      { id: 'bill', label: 'Billing core', sub: 'implements port', kind: 'service', wide: [880, 210], tall: [350, 110], tip: 'A detail, from the point of view of orders. Billing depends on the port; orders does not depend on billing.' },
+      { id: 'adp', label: 'Database adapter', sub: 'implements OrderRepository', kind: 'compute', wide: [320, 340], tall: [70, 220], tip: 'Another inverted dependency: orders defines the OrderRepository interface, and this adapter implements it with the Java Persistence API (JPA), the standard Java way to store objects in a database.' },
+      { id: 'lib', label: 'shared-lib', sub: 'common helpers + data classes', kind: 'external', wide: [600, 340], tall: [210, 220], tip: 'Many classes depend on it (high incoming coupling, Ca) and it is all concrete code: the classic zone of pain. Every change ripples to every user.' },
+      { id: 'bus', label: 'Event bus', sub: 'OrderPlaced', kind: 'queue', wide: [880, 340], tall: [350, 220], tip: 'Carries messages such as OrderPlaced. The loosest coupling: billing reacts to the event, and orders does not know billing exists.' },
+      { id: 'db', label: 'Database', sub: 'schema per module?', kind: 'store', wide: [600, 460], tall: [210, 330], tip: 'When two modules use the same tables, they depend on each other in a way that does not show up in the code or in any dependency check.' }
     ],
     edges: [
       { from: 'dev', to: 'web' },
@@ -189,59 +202,83 @@ SD.register({
 
   scenarios: [
     {
-      id: 'dip', title: 'Dependency inversion: orders owns the socket', tone: 'ok',
+      id: 'dip', title: 'Turning an arrow around: orders owns the socket', tone: 'ok',
       steps: [
-        { text: 'A checkout request reaches the <b>web module</b>, which calls the orders use case. Web is <b>unstable</b> by design: it depends on others and nothing depends on it.', flow: ['dev>web', 'web>ord'], badges: { web: 'I = 1' } },
-        { text: 'Orders needs to charge the customer. It calls <code>BillingPort.charge()</code>, an interface <b>declared in the orders package</b>. Orders does not import any billing class.', flow: ['ord>port'], ok: ['ord'], badges: { port: ['A = 1', 'ok'] } },
-        { text: 'Billing <b>implements</b> the port. Spring injects the implementation at startup. The source-code arrow now points from billing to orders, against the flow of control.', flow: ['bill>port'], ok: ['bill'], badges: { bill: 'implements' } },
-        { text: 'Same trick for persistence: orders defines <code>OrderRepository</code>; the JPA adapter implements it. Orders unit tests use in-memory fakes and run in milliseconds.', flow: ['adp>ord', 'adp>db'], ok: ['ord', 'adp'], badges: { ord: ['no DB in tests', 'ok'] }, tone: 'ok' }
+        { text: 'A checkout request reaches the <b>web module</b>, which calls the orders code. Web depends on others and nothing depends on it. Its instability is I = 1: it is free to change, because nobody breaks when it does. That is right for a module at the edge.', status: 'correct', flow: ['dev>web', 'web>ord'], badges: { web: 'I = 1' } },
+        { text: 'Orders needs to charge the customer. It calls <code>BillingPort.charge()</code>. BillingPort is an <b>interface declared inside the orders package</b>: it says "charge this amount" and nothing about how. Orders does not import any billing class.', status: 'correct', flow: ['ord>port'], ok: ['ord'], badges: { port: ['interface', 'ok'] } },
+        { text: 'Billing <b>implements</b> the port. At startup the Spring framework hands the billing implementation to orders (this is dependency injection). In the source code the arrow now points from billing to orders, although at run time the call still goes from orders to billing. That reversal is the "inversion".', status: 'fix', flow: ['bill>port'], ok: ['bill'], badges: { bill: 'implements' } },
+        { text: 'The same trick works for storage. Orders defines an <code>OrderRepository</code> interface, and a database adapter implements it. Orders unit tests use simple in-memory fakes, need no database, and run in milliseconds.', status: 'correct', flow: ['adp>ord', 'adp>db'], ok: ['ord', 'adp'], badges: { ord: ['no database in tests', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose dependency inversion</b> at the boundary between modules, towards external systems (payment, database), and wherever tests need a fake. <b>Do not use it</b> between two classes in the same module with one implementation: there a direct call is simpler and just as safe.', status: 'choose', nodes: ['port'], badges: { port: ['at boundaries only', 'info'] } }
       ]
     },
     {
-      id: 'cycle', title: 'A sneaky cycle fails the build', tone: 'err',
+      id: 'cycle', title: 'One extra import closes a circle', tone: 'err',
       steps: [
-        { text: 'A developer needs the order total in an invoice and imports <code>com.shop.orders.Order</code> into billing. Orders already reaches billing through the port, so this looks harmless.', flow: ['dev>web', 'bill>port'], nodes: ['bill', 'ord'], warn: ['bill'], labels: { bill: { label: 'Billing core', sub: 'imports Order' } } },
-        { text: 'If orders also has any direct import of billing (a leftover helper), the two packages now form a <b>cycle</b>. Neither can be released, tested or understood alone.', nodes: ['ord', 'bill'], err: ['ord', 'bill'], badges: { ord: ['cycle', 'err'], bill: ['cycle', 'err'] }, tone: 'err' },
-        { text: 'The ArchUnit rule <code>slices().matching("com.shop.(*)..").should().beFreeOfCycles()</code> fails the pull request and prints the edge that closes the loop.', flow: ['ci>bill'], err: ['ci'], badges: { ci: ['build red', 'err'] }, tone: 'err' },
-        { text: 'Fix options: pass the total through the port method, publish <b>OrderPlaced</b> on the event bus, or move the shared type to a stable, abstract package both may use.', flow: ['ord>bus', 'bus>bill'], ok: ['ord', 'bill', 'ci'], badges: { ci: ['green', 'ok'] }, tone: 'ok' }
+        { text: 'A developer needs the order total on an invoice, and imports the class <code>com.shop.orders.Order</code> into billing. It looks harmless: one import, and the code compiles.', flow: ['dev>web', 'bill>port'], nodes: ['bill', 'ord'], warn: ['bill'], labels: { bill: { label: 'Billing core', sub: 'imports Order' } } },
+        { text: 'But orders still has one direct import of a billing class, a leftover helper. Now orders depends on billing <b>and</b> billing depends on orders: a <b>cycle</b>. <b>This is wrong:</b> neither module can be released, tested or understood without the other.', status: 'wrong', nodes: ['ord', 'bill'], err: ['ord', 'bill'], badges: { ord: ['cycle', 'err'], bill: ['cycle', 'err'] }, tone: 'err' },
+        { text: 'The automatic build runs an ArchUnit rule, <code>slices().matching("com.shop.(*)..").should().beFreeOfCycles()</code>. It fails the change and prints the import that closed the circle. The problem is caught in minutes, before the cycle spreads.', status: 'correct', flow: ['ci>bill'], err: ['ci'], badges: { ci: ['build fails', 'err'] }, tone: 'err' },
+        { text: 'Three ways to fix it. (1) Pass the total as a parameter of the port method, so billing needs no <code>Order</code> class. (2) Let orders publish an <b>OrderPlaced</b> event that carries the total. (3) Move the shared type into a small, stable package that both may use.', status: 'fix', flow: ['ord>bus', 'bus>bill'], ok: ['ord', 'bill', 'ci'], badges: { ci: ['build passes', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a parameter</b> when billing needs one or two values. <b>Choose an event</b> when orders does not need an answer back. <b>Choose a shared package</b> only for small types that almost never change. <b>Always</b> keep the cycle check in the build: people do not notice the first cycle by eye.', status: 'choose', nodes: ['ci'], badges: { ci: ['0 cycles, enforced', 'info'] } }
       ]
     },
     {
-      id: 'pain', title: 'shared-lib drifts into the zone of pain', tone: 'warn',
+      id: 'pain', title: 'The "common" library that everything depends on', tone: 'warn',
       steps: [
-        { text: 'Forty modules use <code>shared-lib</code>: date helpers, DTOs, a <code>MoneyUtils</code> class. Ca = 40, Ce = 0, so <b>I = 0</b>. It has no interfaces, so <b>A = 0</b>.', flow: [['ord>lib', 'bill>lib']], warn: ['lib'], badges: { lib: ['Ca 40 · I 0 · A 0', 'warn'] }, tone: 'warn' },
-        { text: '<b>D = |0 + 0 − 1| = 1</b>: as far from the main sequence as possible. It is stable (everyone depends on it) and concrete (nobody can extend it without editing it).', nodes: ['lib'], err: ['lib'], badges: { lib: ['D = 1.0', 'err'] } },
-        { text: 'A rounding fix in <code>MoneyUtils</code> changes invoice totals in billing and refund maths in orders. Every module must be retested and released. DRY applied to <b>unrelated knowledge</b> created hidden coupling.', flow: [['ord>lib', 'bill>lib']], err: ['ord', 'bill'], tone: 'err' },
-        { text: 'Fix: split by reason to change. Money becomes a tiny, stable value-type library. DTOs move to the module that owns them. Helpers used once go back inline. D drops for each piece.', nodes: ['lib'], ok: ['lib'], labels: { lib: { label: 'money-lib', sub: 'small · stable · final' } }, badges: { lib: ['D 0.2', 'ok'] }, tone: 'ok' }
+        { text: 'Forty modules use <code>shared-lib</code>: date helpers, data transfer objects (DTOs: classes that only carry data) and a <code>MoneyUtils</code> class. Incoming users Ca = 40, outgoing dependencies Ce = 0, so instability <b>I = 0</b>. It has no interfaces, so abstractness <b>A = 0</b>.', status: 'problem', flow: [['ord>lib', 'bill>lib']], warn: ['lib'], badges: { lib: ['Ca 40 · I 0 · A 0', 'warn'] }, tone: 'warn' },
+        { text: 'Distance <b>D = |0 + 0 − 1| = 1</b>, the worst possible value. Everyone depends on the library, so it is costly to change. It is all concrete code, so the only way to change its behaviour is to edit it. This corner is called the <b>zone of pain</b>.', status: 'problem', nodes: ['lib'], err: ['lib'], badges: { lib: ['D = 1.0', 'err'] } },
+        { text: 'Someone fixes rounding in <code>MoneyUtils</code>. Invoice totals in billing change, and so does the refund calculation in orders. All forty modules must be retested and released. <b>This is wrong:</b> "don\'t repeat yourself" was applied to code that only looked alike, and it tied unrelated modules together.', status: 'wrong', flow: [['ord>lib', 'bill>lib']], err: ['ord', 'bill'], tone: 'err' },
+        { text: 'The fix: split the library by <b>reason to change</b>. Money becomes a tiny library of value types that almost never changes. Each DTO moves to the module that owns it. Helpers used in one place go back into that place. D drops for every piece.', status: 'fix', nodes: ['lib'], ok: ['lib'], labels: { lib: { label: 'money-lib', sub: 'small · stable · final' } }, badges: { lib: ['D 0.2', 'ok'] }, tone: 'ok' },
+        { text: '<b>Share code</b> when it is the same <b>knowledge</b> (one tax rule, one money type) and it rarely changes. <b>Keep separate copies</b> when two pieces only look alike and change for different reasons. A little duplication is cheaper than the wrong shared dependency.', status: 'choose', nodes: ['lib'], badges: { lib: ['share knowledge, not look-alikes', 'info'] } }
       ]
     },
     {
-      id: 'db', title: 'Hidden coupling through a shared table', tone: 'err',
+      id: 'db', title: 'A dependency no tool can see: the shared table', tone: 'err',
       steps: [
-        { text: 'The import graph is clean: no cycles, all arrows point the right way. Yet billing reads the <code>orders</code> table directly for a report.', flow: ['bill>db'], warn: ['db'], badges: { db: ['shared table', 'warn'] } },
-        { text: 'Orders renames <code>status</code> to <code>state</code>. All its tests pass. Billing breaks in production: the coupling was real but <b>invisible to the compiler</b> (Parnas: the table layout was the secret that leaked).', flow: ['adp>db', 'bill>db'], err: ['bill', 'db'], tone: 'err' },
-        { text: 'Fix: billing gets the data through a published interface or an event. Each module owns its schema; database grants enforce it.', flow: ['ord>bus', 'bus>bill'], ok: ['bill', 'db'], labels: { db: { label: 'Database', sub: 'schema per module' } }, tone: 'ok' }
+        { text: 'The code looks clean: no cycles, every arrow points the right way, all rules pass. But for a report, billing reads the <code>orders</code> table straight from the database.', status: 'problem', flow: ['bill>db'], warn: ['db'], badges: { db: ['shared table', 'warn'] } },
+        { text: 'The orders team renames the column <code>status</code> to <code>state</code>. All their tests pass. Billing breaks in production. <b>This is wrong:</b> the dependency was real, but it lived in the database, where the compiler and the architecture rules cannot see it. In Parnas\'s terms, the table layout was the secret, and it leaked.', status: 'wrong', flow: ['adp>db', 'bill>db'], err: ['bill', 'db'], tone: 'err' },
+        { text: 'The fix: billing gets the data through a published interface or an event from orders. Each module owns its own tables (its own schema), and database permissions stop other modules from reading them.', status: 'fix', flow: ['ord>bus', 'bus>bill'], ok: ['bill', 'db'], labels: { db: { label: 'Database', sub: 'schema per module' } }, tone: 'ok' },
+        { text: '<b>Choose one schema per module</b> for any system with more than one team or module. <b>Never</b> let two modules write the same table. Shared tables are acceptable only inside a single module.', status: 'choose', nodes: ['db'], badges: { db: ['one owner per table', 'info'] } }
       ]
     },
     {
-      id: 'postel', title: 'Postel\'s Law at a boundary', tone: 'info',
+      id: 'postel', title: 'How forgiving should a reader be? (Postel\'s law)', tone: 'info',
       steps: [
-        { text: 'Orders publishes <code>OrderPlaced v1</code>. Billing is a <b>tolerant reader</b>: it reads only the fields it needs and ignores unknown ones, so orders can add fields freely.', flow: ['ord>bus', 'bus>bill'], ok: ['bill'] },
-        { text: 'A producer bug sends <code>total</code> as a string. A too-liberal consumer quietly parses it, and soon another producer relies on that. The bug has become <b>part of the contract</b>.', flow: ['ord>bus', 'bus>bill'], warn: ['bill'], badges: { bill: ['accepts junk', 'warn'] }, tone: 'warn' },
-        { text: 'RFC 9413 (2023) advice: tolerate <b>unknown extensions</b>, but reject <b>malformed</b> data loudly and fix the producer. Be conservative in what you send, precise in what you accept.', flow: ['ord>bus'], ok: ['bill'], badges: { bus: ['schema check', 'ok'] }, tone: 'ok' }
+        { text: 'Orders publishes an event, <code>OrderPlaced v1</code>. Billing is a <b>tolerant reader</b>: it reads only the fields it needs and ignores fields it does not know. So orders can add new fields without breaking billing. <b>This is right.</b>', status: 'correct', flow: ['ord>bus', 'bus>bill'], ok: ['bill'] },
+        { text: 'Then a bug in a producer sends <code>total</code> as text instead of a number. A reader that is too forgiving quietly converts it. Soon another producer relies on that. <b>This is wrong:</b> the bug has become part of the contract, and now nobody can remove it.', status: 'wrong', flow: ['ord>bus', 'bus>bill'], warn: ['bill'], badges: { bill: ['accepts junk', 'warn'] }, tone: 'warn' },
+        { text: 'The internet standards document RFC 9413 (2023) gives the modern advice: tolerate <b>unknown extra fields</b>, but reject <b>malformed</b> data loudly and get the producer fixed. A format check at the event bus catches it early.', status: 'fix', flow: ['ord>bus'], ok: ['bill'], badges: { bus: ['format check', 'ok'] }, tone: 'ok' },
+        { text: '<b>Ignore what you do not know; reject what is wrong.</b> Be tolerant of additions, so the two sides can change at different times. Be strict about the type and presence of the fields you rely on.', status: 'choose', nodes: ['bus', 'bill'], badges: { bus: ['strict on required fields', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Ask one question about any design choice: <b>when this changes, how many other places must change too?</b> The principles are different ways of keeping that number small. When two of them disagree, pick the one that keeps the next likely change local.', status: 'choose', nodes: ['dev'], badges: { dev: ['how far does a change spread?', 'info'] } },
+        { text: '<b>Inside one module:</b> choose plain direct calls and the simplest code (KISS, YAGNI). No interface until there is a second implementation or a test needs a fake.', status: 'correct', flow: ['web>ord'], ok: ['ord'], badges: { ord: ['simple inside', 'ok'] }, tone: 'ok' },
+        { text: '<b>Between modules, when the caller needs an answer:</b> choose an interface owned by the caller (dependency inversion). The dependency then points at something small and stable.', status: 'correct', flow: ['ord>port', 'bill>port'], ok: ['port'], badges: { port: ['interface at the boundary', 'ok'] }, tone: 'ok' },
+        { text: '<b>Between modules, when the caller needs no answer:</b> choose an event. It is the loosest coupling, at the price of a delay and a flow that is harder to follow.', status: 'correct', flow: ['ord>bus', 'bus>bill'], ok: ['bus'], badges: { bus: ['event', 'ok'] }, tone: 'ok' },
+        { text: '<b>Shared code:</b> choose a shared library only for small, stable types such as money or dates. For business rules, keep one owner module and let others ask it.', status: 'tradeoff', flow: [['ord>lib', 'bill>lib']], warn: ['lib'], badges: { lib: ['small and stable only', 'warn'] } },
+        { text: '<b>Never</b>: a cycle between modules; two modules reading or writing the same table; an interface for every class "just in case"; one "common" module that everybody edits. Let the build check the first one for you.', status: 'wrong', nodes: ['db', 'ci'], err: ['db'], ok: ['ci'], badges: { db: ['no shared tables', 'err'], ci: ['cycle check on', 'ok'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Choose how two modules are coupled, how much you abstract, and how finely you cut modules. Numbers are <em>illustrative</em>; the direction of each change is the point.',
+    intro: 'You are designing how the <b>orders</b> and <b>billing</b> modules of a shop work together. Pick one option in each row: how the two modules are connected, how many interfaces you add, and how big the modules are. Then read the meters and the verdict. A green bar is good and a red bar is bad, for every meter. The values are <em>illustrative</em>, not measured; what matters is the direction each choice pushes them.',
+    meterHelp: {
+      'Change cost': 'How far a typical change spreads. A full green bar means a change stays inside one module; a red bar means it ripples through many.',
+      'Testability': 'How easily one module can be tested on its own, without a real database or the other modules. Higher is better.',
+      'Onboarding': 'How easy it is for a new developer to follow the code. Too many layers of interfaces lower it. Higher is better.',
+      'Runtime performance': 'Speed of a call between the modules when the program runs. Direct calls are fastest; events add a delay. Higher is better.',
+      'Duplication risk': 'Whether each business rule lives in exactly one place. A full green bar means low risk; a red bar means rules get copied, or unrelated code gets merged.',
+      'Cycle risk': 'How likely the modules are to end up depending on each other in a circle. "None" is best. "Hidden" means a dependency that tools cannot see.'
+    },
     controls: [
-      { id: 'cpl', label: 'Coupling style between modules', type: 'seg', value: 'iface', options: [
-        { v: 'db', l: 'Shared DB tables' }, { v: 'lib', l: 'Shared library' }, { v: 'direct', l: 'Direct class calls' }, { v: 'events', l: 'Events' }, { v: 'iface', l: 'Interfaces (DIP)' }] },
-      { id: 'abs', label: 'Abstraction level', type: 'seg', value: 'ports', options: [
-        { v: 'none', l: 'Concrete everywhere' }, { v: 'ports', l: 'Ports at boundaries' }, { v: 'all', l: 'Interface for every class' }] },
-      { id: 'gran', label: 'Module granularity', type: 'seg', value: 'cap', options: [
-        { v: 'one', l: 'One big module' }, { v: 'cap', l: 'By business capability' }, { v: 'tiny', l: 'Many tiny modules' }] }
+      { id: 'cpl', label: 'How the two modules are connected', hint: 'The way billing and orders reach each other. This decides how far a change in one spreads to the other.', type: 'seg', value: 'iface', options: [
+        { v: 'db', l: 'Shared database tables', hint: 'Billing reads the orders tables directly. Quick to build. The dependency is invisible in the code, so a column rename breaks the other module without warning.' }, { v: 'lib', l: 'Shared library', hint: 'Both use the same "common" code. Avoids copies. Every change to the library forces both modules to retest and release.' }, { v: 'direct', l: 'Direct class calls', hint: 'Orders calls a concrete billing class. Simplest and fastest. Easy to end up with a cycle once billing calls back.' }, { v: 'events', l: 'Events', hint: 'Orders announces "order placed" and billing reacts later. Neither knows the other. The result arrives with a delay and the flow is harder to trace.' }, { v: 'iface', l: 'Interfaces (dependency inversion)', hint: 'Orders defines an interface for what it needs and billing implements it. Changes stay local and tests can use a fake. Costs one extra type per boundary.' }] },
+      { id: 'abs', label: 'How many interfaces you add', hint: 'An interface makes a part replaceable, and adds one more thing to read.', type: 'seg', value: 'ports', options: [
+        { v: 'none', l: 'No interfaces (all concrete)', hint: 'Every class calls real classes. Easy to read today. Tests need the real collaborators, so they are slow and hard to isolate.' }, { v: 'ports', l: 'Interfaces at module boundaries', hint: 'Interfaces (ports) only where one module meets another or an outside system. The usual balance.' }, { v: 'all', l: 'An interface for every class', hint: 'Maximum flexibility on paper. In practice most interfaces have one implementation, and readers must jump through a layer that does nothing.' }] },
+      { id: 'gran', label: 'How big the modules are', hint: 'Where you draw the lines between modules.', type: 'seg', value: 'cap', options: [
+        { v: 'one', l: 'One big module', hint: 'No internal boundaries. Nothing to configure, and nothing to stop any class from using any other.' }, { v: 'cap', l: 'One per business capability', hint: 'One module per business area, such as orders, billing or shipping. Things that change together sit together.' }, { v: 'tiny', l: 'Many tiny modules', hint: 'Each small piece is its own module. One feature then spans many modules, and the connections between them become the hard part.' }] }
     ],
     evaluate(s) {
       const c = (x) => Math.max(0.05, Math.min(1, x));
@@ -254,32 +291,32 @@ SD.register({
       if (s.gran === 'cap') { change += 0.05; }
       const cyc = s.cpl === 'direct' && s.gran !== 'tiny' ? 'likely' : s.cpl === 'db' ? 'hidden' : 'none';
       const metrics = [
-        { k: 'Change cost', v: change > 0.7 ? 'local, one module' : change > 0.45 ? 'a few modules' : 'ripples widely', s: c(change) },
-        { k: 'Testability', v: test > 0.7 ? 'fakes at ports, fast' : test > 0.45 ? 'needs some wiring' : 'needs real DB / everything', s: c(test) },
-        { k: 'Onboarding', v: onboard > 0.65 ? 'easy to follow' : onboard > 0.4 ? 'some indirection' : 'maze of indirection', s: c(onboard) },
-        { k: 'Runtime performance', v: s.cpl === 'events' ? 'async lag, broker hop' : 'in-process calls', s: c(perf) },
-        { k: 'Duplication risk', v: dup > 0.6 ? 'knowledge has one home' : dup > 0.4 ? 'some copies drift' : 'rules copied or over-shared', s: c(dup) },
+        { k: 'Change cost', v: change > 0.7 ? 'low: a change stays in one module' : change > 0.45 ? 'medium: a change touches a few modules' : 'high: a change ripples widely', s: c(change) },
+        { k: 'Testability', v: test > 0.7 ? 'good: fakes at the interfaces, fast tests' : test > 0.45 ? 'fair: tests need some setup' : 'poor: tests need the real database and all modules', s: c(test) },
+        { k: 'Onboarding', v: onboard > 0.65 ? 'easy to follow' : onboard > 0.4 ? 'some indirection to learn' : 'a maze of indirection', s: c(onboard) },
+        { k: 'Runtime performance', v: s.cpl === 'events' ? 'delayed: goes through a message broker' : 'fast: calls inside one process', s: c(perf) },
+        { k: 'Duplication risk', v: dup > 0.6 ? 'low: each rule has one home' : dup > 0.4 ? 'medium: some copies drift apart' : 'high: rules copied, or unrelated code merged', s: c(dup) },
         { k: 'Cycle risk', v: cyc, s: cyc === 'none' ? 0.9 : cyc === 'hidden' ? 0.2 : 0.35 }
       ];
       const notes = [];
-      if (s.cpl === 'db') notes.push('Shared tables are coupling the compiler cannot see. ArchUnit stays green while a column rename breaks another module.');
-      if (s.cpl === 'lib') notes.push('A shared library with many users and no abstractions sits in the <b>zone of pain</b> (I ≈ 0, A ≈ 0). Keep shared libs small, stable and about one kind of knowledge.');
-      if (s.cpl === 'direct') notes.push('Direct calls are the simplest thing and fine inside a module. Across modules, they make cycles easy; add a cycle check in CI.');
-      if (s.cpl === 'events') notes.push('Events remove the compile-time dependency but add eventual consistency and make the flow harder to follow. Keep an event catalogue.');
-      if (s.cpl === 'iface') notes.push('The client owns the interface (DIP). The arrow points from detail to policy, so the high-level module stays stable and testable.');
-      if (s.abs === 'all') notes.push('An interface per class with one implementation is <b>speculative generality</b>. Every jump to definition lands on an interface. YAGNI.');
-      if (s.abs === 'none' && s.cpl !== 'events') notes.push('No abstractions: easy to read today, but tests need the real collaborators and every package lands near A = 0.');
-      if (s.gran === 'tiny') notes.push('Very fine modules lower cohesion: one feature spans many modules and the dependency graph grows faster than the code.');
-      if (s.gran === 'one') notes.push('One big module has no boundaries to enforce, so coupling grows freely and DRY has nowhere to put shared knowledge except "util".');
+      if (s.cpl === 'db') notes.push('Shared tables are coupling the compiler cannot see. The architecture tests stay green while a column rename breaks the other module.');
+      if (s.cpl === 'lib') notes.push('A shared library with many users and no interfaces sits in the <b>zone of pain</b> (instability I ≈ 0, abstractness A ≈ 0). Keep shared libraries small, stable and about one kind of knowledge.');
+      if (s.cpl === 'direct') notes.push('Direct calls are the simplest thing and fine inside a module. Between modules they make cycles easy, so add a cycle check to the automatic build.');
+      if (s.cpl === 'events') notes.push('Events remove the dependency in the code, but the two modules are only consistent after a delay (eventual consistency), and the flow is harder to follow. Keep a list of all events and who uses them.');
+      if (s.cpl === 'iface') notes.push('The caller owns the interface (the dependency inversion principle). The arrow points from the detail (billing) to the policy (orders), so the high-level module stays stable and easy to test.');
+      if (s.abs === 'all') notes.push('An interface for every class, each with one implementation, is <b>speculative generality</b>: building for a future nobody asked for. Every "go to definition" lands on an interface. The YAGNI rule (you aren\'t gonna need it) applies.');
+      if (s.abs === 'none' && s.cpl !== 'events') notes.push('No interfaces: easy to read today, but tests need the real collaborators, and every package has abstractness A near 0.');
+      if (s.gran === 'tiny') notes.push('Very small modules lower cohesion: one feature spans many modules, and the dependency graph grows faster than the code.');
+      if (s.gran === 'one') notes.push('One big module has no boundaries to enforce, so coupling grows freely, and shared knowledge has nowhere to go except a "util" package.');
       let verdict;
-      if (s.cpl === 'db') verdict = '❌ <b>Hidden coupling.</b> Give each module its own schema and talk through an API or events.';
-      else if (s.gran === 'one') verdict = '⚠ <b>No real boundaries.</b> Cut modules by business capability first; coupling style matters less until then.';
-      else if (s.abs === 'all') verdict = '⚠ <b>Over-abstracted.</b> Keep interfaces at module boundaries and for things you really swap or fake.';
-      else if (s.cpl === 'lib') verdict = '⚠ <b>Shared library as glue.</b> Fine for stable value types; risky for business rules that change.';
-      else if (s.cpl === 'iface' && s.abs === 'ports' && s.gran === 'cap') verdict = '✅ <b>The sensible default:</b> capability modules, ports at the boundaries, dependencies pointing at stable abstractions.';
-      else if (s.cpl === 'events') verdict = '👍 <b>Loosest coupling</b>, paid for with eventual consistency and harder tracing. Use where the caller does not need an answer.';
-      else if (s.cpl === 'direct') verdict = '👍 <b>Simple and fast</b>, fine for a small codebase. Add a cycle check before it grows.';
-      else verdict = '👍 <b>Reasonable.</b> Watch the metrics as it grows.';
+      if (s.cpl === 'db') verdict = '❌ <b>Bad for any system that more than one team changes: hidden coupling.</b> A change to a table in one module breaks the other, and no tool warns you. <b>To fix it:</b> give each module its own tables and connect them with interfaces or events.';
+      else if (s.gran === 'one') verdict = '⚠ <b>Fine for a prototype or a very small app; bad once several people work on it.</b> With no boundaries, how the parts are connected hardly matters. <b>To fix it:</b> first cut the code into modules by business capability.';
+      else if (s.abs === 'all') verdict = '⚠ <b>Over-engineered.</b> Good for testing, bad for reading: most of the interfaces have one implementation and only add a layer to jump through. <b>To fix it:</b> keep interfaces at module boundaries and for the things you really swap or fake in tests.';
+      else if (s.cpl === 'lib') verdict = '⚠ <b>Good for small, stable types such as money or dates; bad for business rules that change.</b> Every change to the library forces every user to retest. <b>To fix it:</b> shrink the library, and connect the modules with interfaces or events.';
+      else if (s.cpl === 'iface' && s.abs === 'ports' && s.gran === 'cap') verdict = '✅ <b>Good: the sensible default for a long-lived business system.</b> Modules follow business capabilities, interfaces sit at the boundaries, and dependencies point at small, stable abstractions. The cost is one extra type per boundary.';
+      else if (s.cpl === 'events') verdict = '👍 <b>Good when the caller does not need an answer</b> (send an email, update a report). The loosest coupling, paid for with a delay and a flow that is harder to trace. <b>Bad when the caller needs the result at once</b>: use an interface there.';
+      else if (s.cpl === 'direct') verdict = '👍 <b>Good for a small codebase or inside one module: simple and fast.</b> Risky between modules as the code grows, because a cycle forms easily. <b>To stay safe:</b> add a cycle check to the build, and switch to interfaces at the module boundary when it fails.';
+      else verdict = '👍 <b>Reasonable.</b> Nothing here is a clear mistake. Look at the yellow and red meters for the weak spot, and move that row towards the default (interfaces at boundaries, one module per business capability).';
       const portLbl = { iface: { label: 'BillingPort', sub: 'interface (orders)' }, direct: { label: 'BillingService', sub: 'concrete class' }, lib: { label: 'shared DTOs', sub: 'in shared-lib' }, events: { label: 'OrderPlaced', sub: 'event contract' }, db: { label: 'orders table', sub: 'read by billing' } }[s.cpl];
       const flow = s.cpl === 'events' ? ['web>ord', 'ord>bus', 'bus>bill'] : s.cpl === 'db' ? ['web>ord', 'adp>db', 'bill>db'] : s.cpl === 'lib' ? ['web>ord', ['ord>lib', 'bill>lib']] : ['web>ord', 'ord>port', 'bill>port'];
       return {
@@ -296,7 +333,7 @@ SD.register({
 
   widget: {
     title: 'Move classes, invert a dependency, watch the metrics',
-    caption: 'Eight classes in three modules. Tap a class, then <b>Move to</b> a module. Pick a cross-module dependency and press <b>Invert via interface</b>: an interface is created in the caller\'s module and the arrow flips. Ca, Ce, I, A and D are recomputed from the class graph, module <b>cycles</b> are found with a strongly-connected-components pass, and each module is plotted on the <b>A–I main-sequence chart</b>.'
+    caption: 'Eight classes in three modules: <b>web</b>, <b>orders</b> and <b>billing</b>. An arrow from A to B means "A uses B". Thick coloured arrows cross a module boundary; red arrows are part of a <b>cycle</b> (two modules that depend on each other), which is the thing to remove. At the start, orders and billing form a cycle. Try this order. (1) In the drop-down, pick <b>OrderService → BillingSvc</b> and press <b>Invert via interface</b>. An interface appears in the orders module, billing implements it (dashed arrow), and the cycle is gone: the line under the picture turns green. (2) Press <b>Reset</b>, tap the class <b>Order</b> and move it to billing, to see a different way to break the same cycle and what it does to the numbers. (3) Read the table and the chart: for each module they show how many classes depend on it, how abstract it is, and how far it is from the ideal line (<b>D</b>, where 0 is best). A dot in the red corner is in the "zone of pain". The log tells you after each action whether it made things better or worse.'
   },
 
   realWorld: {
@@ -344,22 +381,22 @@ SD.register({
   tradeoffs: {
     headers: ['Principle', 'Buys you', 'Misreading / cost', 'Use when…'],
     rows: [
-      ['<b>SRP / cohesion</b>', 'Changes for one stakeholder stay in one place', '"A class must do one thing" leads to hundreds of one-method classes', 'Two groups of people ask for changes to the same code'],
-      ['<b>DRY</b>', 'One home per business rule; no drifting copies', 'Merging code that only <i>looks</i> alike: the wrong abstraction, shared-lib zone of pain', 'The same <b>knowledge</b> appears twice (rule, schema, constant)'],
-      ['<b>DIP / interfaces</b>', 'Stable policy, fast tests, swappable details', 'An interface for every class; indirection without a second implementation or a test need', 'At module boundaries, external systems, and things you fake in tests'],
-      ['<b>YAGNI / KISS / Gall</b>', 'Less code, faster feedback, systems that evolve from working ones', 'Excuse for no design or no refactoring; Fowler: YAGNI needs code that is easy to change', 'Features for presumed futures; plug-in frameworks with one plug-in'],
-      ['<b>Law of Demeter</b>', 'Callers do not depend on internal structure', 'Wrapper methods everywhere; it does not apply to fluent APIs or plain data', 'Navigating object graphs of other modules'],
-      ['<b>Postel / tolerant reader</b>', 'Interoperability across versions', 'Accepting malformed input turns bugs into de facto contracts (RFC 9413)', 'Ignore unknown fields; reject invalid ones']
+      ['<b>Single responsibility (SRP) / cohesion</b>', 'Changes for one stakeholder stay in one place', '"A class must do one thing" leads to hundreds of one-method classes', 'Two groups of people ask for changes to the same code'],
+      ['<b>DRY</b> (don\'t repeat yourself)', 'One home per business rule; no copies that drift apart', 'Merging code that only <i>looks</i> alike: the wrong abstraction, and a shared library in the zone of pain', 'The same <b>knowledge</b> appears twice (rule, schema, constant)'],
+      ['<b>Dependency inversion (DIP) / interfaces</b>', 'Stable policy, fast tests, swappable details', 'An interface for every class; indirection without a second implementation or a test need', 'At module boundaries, external systems, and things you fake in tests'],
+      ['<b>YAGNI / KISS / Gall\'s law</b>', 'Less code, faster feedback, systems that evolve from working ones', 'Excuse for no design or no refactoring; Fowler: YAGNI needs code that is easy to change', 'Features for presumed futures; plug-in frameworks with one plug-in'],
+      ['<b>Law of Demeter</b>', 'Callers do not depend on internal structure', 'Wrapper methods everywhere; it does not apply to chained builder-style calls (fluent APIs) or plain data', 'Navigating object graphs of other modules'],
+      ['<b>Postel / tolerant reader</b>', 'Interoperability across versions', 'Accepting malformed input turns bugs into contracts that nobody agreed to (RFC 9413)', 'Ignore unknown fields; reject invalid ones']
     ]
   },
 
   failures: [
     { f: '<b>Package cycle</b>: two modules import each other', detect: 'ArchUnit <code>beFreeOfCycles()</code>, Spring Modulith <code>verify()</code>, JDepend cycle report', fix: 'Invert one edge via an interface owned by the caller, publish an event, or merge the modules if they really are one concept' },
-    { f: '<b>Zone of pain</b>: a stable, concrete "common" module', detect: 'I &lt; 0.2 and A &lt; 0.2 with high Ca; every release touches it', fix: 'Split by reason to change; move DTOs to their owners; leave only stable value types' },
-    { f: '<b>Zone of uselessness</b>: interfaces nobody uses', detect: 'A near 1, Ca near 0; interfaces with one implementation and no test fakes', fix: 'Delete the abstraction (YAGNI); reintroduce it when a second client appears' },
+    { f: '<b>Zone of pain</b>: a stable, concrete "common" module', detect: 'Instability I &lt; 0.2 and abstractness A &lt; 0.2 with many incoming users (high Ca); every release touches it', fix: 'Split by reason to change; move data classes (DTOs) to the modules that own them; leave only stable value types' },
+    { f: '<b>Zone of uselessness</b>: interfaces nobody uses', detect: 'Abstractness A near 1, incoming users Ca near 0; interfaces with one implementation and no test fakes', fix: 'Delete the abstraction (YAGNI: you aren\'t gonna need it); reintroduce it when a second client appears' },
     { f: '<b>Wrong abstraction</b>: a shared function full of flags', detect: 'Boolean parameters per caller; every change needs "if caller == X"', fix: 'Inline it back into the callers, then extract what is really common (Metz)' },
-    { f: '<b>LSP violation</b>: subclass that throws or weakens behaviour', detect: '<code>UnsupportedOperationException</code> in overrides; <code>instanceof</code> checks in clients', fix: 'Composition over inheritance; split the interface (ISP) so the subtype only promises what it can do' },
-    { f: '<b>Hidden coupling</b> through a shared DB, file or config', detect: 'Import graph is clean but changes still break other modules; DB access logs show cross-schema reads', fix: 'Schema per module with grants; publish data through an API or events' }
+    { f: '<b>Liskov substitution (LSP) violation</b>: a subclass that throws or does less than its parent promises', detect: '<code>UnsupportedOperationException</code> in overrides; <code>instanceof</code> checks in clients', fix: 'Prefer composition (hold an object and call it) over inheritance; split the interface (interface segregation, ISP) so the subtype only promises what it can do' },
+    { f: '<b>Hidden coupling</b> through a shared database, file or configuration', detect: 'The import graph is clean but changes still break other modules; database access logs show one module reading another module\'s tables', fix: 'One schema per module, enforced with database permissions; publish data through an API or events' }
   ],
 
   interview: [

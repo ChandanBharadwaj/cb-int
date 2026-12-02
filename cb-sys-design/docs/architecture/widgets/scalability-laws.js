@@ -43,15 +43,15 @@ SD.widget('scalability-laws', function (root, ctx) {
 
     // ===== 1. speed-up curves =====
     root.append(el('div', { class: 'w-controls' },
-      slider('Parallel p', 'p', 50, 100, 0.5, (v) => v + '%'),
-      slider('α', 'a', 0, 20, 0.5, (v) => v + '%'),
-      slider('β', 'b', 0, 50, 0.5, (v) => (v / 10000).toFixed(5).replace(/0+$/, '').replace(/\.$/, ''))));
+      slider('Work that can run in parallel (Amdahl, Gustafson)', 'p', 50, 100, 0.5, (v) => v + '%'),
+      slider('Contention α: waiting for a shared lock (USL)', 'a', 0, 20, 0.5, (v) => v + '%'),
+      slider('Coherency β: nodes keeping each other in sync (USL)', 'b', 0, 50, 0.5, (v) => (v / 10000).toFixed(5).replace(/0+$/, '').replace(/\.$/, ''))));
     const H1 = narrow ? 250 : 240, L = narrow ? 44 : 46, T = 14, PW = W - L - 14, PH = H1 - T - 42;
     const S1 = svg('svg', { viewBox: `0 0 ${W} ${H1}`, role: 'img', 'aria-label': 'Speed-up versus number of nodes' });
     const X = (n) => L + PW * (n - 1) / (NMAX - 1), Y = (v) => T + PH * (1 - Math.min(v, YMAX) / YMAX);
     [0, 16, 32, 48, 64].forEach((v) => { S1.append(svg('line', { x1: L, x2: L + PW, y1: Y(v), y2: Y(v), stroke: 'var(--border)', 'stroke-dasharray': v ? '3 4' : '' }), txt(L - 6, Y(v) + 5, String(v), { a: 'end' })); });
     [1, 16, 32, 48, 64].forEach((n) => S1.append(txt(X(n), T + PH + 20, String(n), { a: 'middle' })));
-    S1.append(txt(L + PW / 2, H1 - 4, 'nodes N', { a: 'middle' }));
+    S1.append(txt(L + PW / 2, H1 - 4, 'number of nodes N  →  capacity (× one node)', { a: 'middle' }));
     S1.append(svg('line', { x1: X(1), y1: Y(1), x2: X(64), y2: Y(64), stroke: 'var(--text-3)', 'stroke-dasharray': '2 5' }));
     const mk = (c, w) => { const p = svg('path', { fill: 'none', stroke: c, 'stroke-width': w }); S1.append(p); return p; };
     const pG = mk('var(--ok)', 2.5), pA = mk('var(--warn)', 2.5), pU = mk('var(--accent)', 3);
@@ -60,11 +60,12 @@ SD.widget('scalability-laws', function (root, ctx) {
     S1.append(lA, lU, lG);
     root.append(el('div', { class: 'w-stage' }, S1));
     const stats1 = el('div', { class: 'w-stats' }); root.append(stats1);
+    const j1 = note(''); root.append(j1);
 
     // ===== 2. queueing knee =====
     root.append(el('div', { class: 'w-controls', style: { marginTop: '14px' } },
-      slider('Utilisation ρ', 'rho', 10, 98, 1, (v) => v + '%'),
-      slider('Variability (c²ₐ+c²ₛ)/2', 'k', 0.5, 3, 0.5, (v) => v + (v === 1 ? ' (M/M/1)' : ''))));
+      slider('How busy the server is (utilisation ρ)', 'rho', 10, 98, 1, (v) => v + '%'),
+      slider('How bursty the traffic is (1 = plain random)', 'k', 0.5, 3, 0.5, (v) => v + (v === 1 ? ' (simple model, M/M/1)' : v > 1 ? ' (bursty)' : ' (smooth)'))));
     const H2 = narrow ? 230 : 220, P2H = H2 - T - 42, YM2 = 20;
     const S2 = svg('svg', { viewBox: `0 0 ${W} ${H2}`, role: 'img', 'aria-label': 'Response time versus utilisation' });
     const X2 = (r) => L + PW * r, Y2 = (v) => T + P2H * (1 - Math.min(v, YM2) / YM2);
@@ -72,27 +73,28 @@ SD.widget('scalability-laws', function (root, ctx) {
     (narrow ? [0, 0.5, 0.7, 1] : [0, 0.5, 0.7, 0.9, 1]).forEach((r) => S2.append(txt(X2(r), T + P2H + 20, Math.round(r * 100) + '%', { a: r === 1 ? 'end' : r === 0 ? 'start' : 'middle' })));
     S2.append(svg('rect', { x: X2(0.7), y: T, width: X2(1) - X2(0.7), height: P2H, fill: 'color-mix(in srgb, var(--err) 9%, transparent)' }));
     S2.append(txt(X2(0.72), T + 16, 'knee', { c: 'var(--err)' }));
-    S2.append(txt(L + PW / 2, H2 - 4, 'utilisation ρ  →  response time ÷ service time', { a: 'middle', f: narrow ? 13 : F }));
+    S2.append(txt(L + PW / 2, H2 - 4, narrow ? 'how busy  →  response ÷ service time' : 'how busy (utilisation ρ)  →  response time ÷ service time', { a: 'middle', f: narrow ? 13 : F }));
     const qBase = svg('path', { fill: 'none', stroke: 'var(--text-3)', 'stroke-width': 1.5, 'stroke-dasharray': '4 4' });
     const qCur = svg('path', { fill: 'none', stroke: 'var(--accent)', 'stroke-width': 3 });
     const qDot = svg('circle', { r: 6, fill: 'var(--warn)', stroke: 'var(--surface)', 'stroke-width': 2 });
     S2.append(qBase, qCur, qDot);
     root.append(el('div', { class: 'w-stage' }, S2));
-    root.append(note('Dashed: M/M/1, R = S/(1−ρ). Solid: Kingman-style, R ≈ S·(1 + v·ρ/(1−ρ)) with variability v. Bursty traffic (v &gt; 1) reaches the same latency at lower utilisation.'));
+    root.append(note('The height of the curve is the response time as a multiple of the service time S: 1× means no waiting, 5× means a 10 ms request takes 50 ms. Dashed line: the simplest queue model (M/M/1), response time R = S/(1−ρ). Solid line: the same with your burstiness factor v (Kingman\'s formula), R ≈ S·(1 + v·ρ/(1−ρ)). Bursty traffic (v above 1) reaches the same latency at a lower utilisation. The red area is the knee, where waiting rises steeply.'));
     const stats2 = el('div', { class: 'w-stats' }); root.append(stats2);
+    const j2 = note(''); root.append(j2);
 
     // ===== 3. fan-out =====
     const runBtn = el('button', { class: 'btn primary', text: '▶ Simulate 2,000 requests' });
-    const hBtn = el('button', { class: 'btn', text: 'Hedging: on' });
-    hBtn.addEventListener('click', () => { st.hedge = !st.hedge; hBtn.textContent = 'Hedging: ' + (st.hedge ? 'on' : 'off'); fan(); });
+    const hBtn = el('button', { class: 'btn', text: 'Hedging (send a second copy if slow): on' });
+    hBtn.addEventListener('click', () => { st.hedge = !st.hedge; hBtn.textContent = 'Hedging (send a second copy if slow): ' + (st.hedge ? 'on' : 'off'); fan(); });
     runBtn.addEventListener('click', fan);
     const mOut = el('b', { text: st.M });
     const mIn = el('input', { type: 'range', min: 1, max: 200, step: 1, value: st.M, 'aria-label': 'Fan-out width' });
     mIn.addEventListener('input', () => { st.M = +mIn.value; mOut.textContent = st.M; });
     mIn.addEventListener('change', fan);
-    root.append(el('div', { class: 'w-controls', style: { marginTop: '14px' } }, runBtn, hBtn, el('label', null, 'Fan-out M ', mOut, ' ', mIn)));
-    const rows = ['p50 plain', 'p99 plain', 'p50 hedged', 'p99 hedged'];
-    const LB = narrow ? 104 : 110, BW = W - LB - 70, RH = 34, H3 = rows.length * RH + 12;
+    root.append(el('div', { class: 'w-controls', style: { marginTop: '14px' } }, runBtn, hBtn, el('label', null, 'Servers called per request (fan-out M) ', mOut, ' ', mIn)));
+    const rows = narrow ? ['typical', 'slowest 1%', 'typical +hedge', 'slow 1% +hedge'] : ['typical (p50)', 'slowest 1% (p99)', 'p50, hedged', 'p99, hedged'];
+    const LB = narrow ? 118 : 130, BW = W - LB - 70, RH = 34, H3 = rows.length * RH + 12;
     const S3 = svg('svg', { viewBox: `0 0 ${W} ${H3}`, role: 'img', 'aria-label': 'Fan-out latency percentiles' });
     const bars = rows.map((r, i) => {
       const y = 6 + i * RH;
@@ -119,11 +121,17 @@ SD.widget('scalability-laws', function (root, ctx) {
       lG.setAttribute('x', X(narrow ? 6 : 8)); lG.setAttribute('y', Math.max(T + 12, Y(gust(narrow ? 6 : 8)) - 30));
       const s = 1 - st.p / 100;
       setStats(stats1, {
-        'Amdahl @64': amdahl(64).toFixed(1) + '× (cap ' + (s > 0 ? (1 / s).toFixed(0) + '×' : '∞') + ')',
-        'Gustafson @64': gust(64).toFixed(1) + '×',
-        'USL @64': usl(64).toFixed(1) + '×',
-        'USL peak N*': isFinite(nStar) ? Math.round(nStar) + ' → ' + usl(nStar).toFixed(1) + '×' : 'none (β = 0)'
+        'Amdahl at 64 nodes': amdahl(64).toFixed(1) + '× (can never pass ' + (s > 0 ? (1 / s).toFixed(0) + '×' : '∞') + ')',
+        'Gustafson at 64 nodes': gust(64).toFixed(1) + '×',
+        'USL at 64 nodes': usl(64).toFixed(1) + '×',
+        'USL best size N*': isFinite(nStar) ? Math.round(nStar) + ' nodes → ' + usl(nStar).toFixed(1) + '×' : 'no peak (β = 0)'
       });
+      const u64 = usl(64);
+      j1.innerHTML = isFinite(nStar) && nStar < 64
+        ? '❌ <b>Problem:</b> by the USL, throughput is highest at about ' + Math.round(nStar) + ' nodes. Every node beyond that makes the cluster <b>slower</b>, so buying more is wrong. <b>Fix:</b> lower β (make nodes talk to each other less, for example one owner per cache key) or split the work into independent shards.'
+        : u64 < 32
+          ? '⚠ <b>It still grows, but wastefully:</b> 64 nodes give only ' + u64.toFixed(1) + '× the capacity of one, so more than half of what you pay for is lost. <b>Fix:</b> lower α (shorten or split the shared lock) before adding nodes.'
+          : '✅ <b>Good:</b> 64 nodes give ' + u64.toFixed(1) + '×, close to the ideal dotted line. Adding nodes is the right way to grow this workload.';
       const r = st.rho / 100, k = st.k;
       qBase.setAttribute('d', line((x) => 1 / (1 - x), 0, 0.985, X2, Y2, 120));
       qCur.setAttribute('d', line((x) => 1 + k * x / (1 - x), 0, 0.985, X2, Y2, 120));
@@ -131,11 +139,16 @@ SD.widget('scalability-laws', function (root, ctx) {
       qDot.setAttribute('cx', X2(r)); qDot.setAttribute('cy', Y2(R));
       const r2 = Math.min(0.99, r * 1.1), R2 = 1 + k * r2 / (1 - r2);
       setStats(stats2, {
-        'response time': R.toFixed(1) + '× S',
-        'waiting': (k * r / (1 - r)).toFixed(1) + '× S',
-        '+10% traffic': '→ ' + R2.toFixed(1) + '× S (' + (R2 / R >= 1.995 ? '≥ 2×' : '+' + Math.round((R2 / R - 1) * 100) + '%') + ')',
-        "Little: L per node": (r * k * r / (1 - r) + r).toFixed(1)
+        'response time': R.toFixed(1) + '× the service time',
+        'of which waiting': (k * r / (1 - r)).toFixed(1) + '×',
+        'with +10% traffic': '→ ' + R2.toFixed(1) + '× (' + (R2 / R >= 1.995 ? 'at least double' : '+' + Math.round((R2 / R - 1) * 100) + '%') + ')',
+        'requests on the node (Little)': (r * k * r / (1 - r) + r).toFixed(1)
       });
+      j2.innerHTML = r < 0.7
+        ? '✅ <b>Good for an interactive service.</b> Below the knee: a 10% rise in traffic changes the response time only a little, so there is room for bursts and for a failed node.'
+        : r < 0.85
+          ? '⚠ <b>On the knee.</b> Acceptable for steady traffic, risky for bursts: 10% more traffic already adds ' + Math.round((R2 / R - 1) * 100) + '% to the response time. <b>Fix:</b> add capacity until you are below 70%.'
+          : '❌ <b>Too busy for a service people wait on.</b> A request takes ' + R.toFixed(1) + '× its service time, and 10% more traffic makes it ' + R2.toFixed(1) + '×. Fine only for batch work. <b>Fix:</b> add nodes or reject excess requests so utilisation drops to 60–70%.';
     }
 
     function fan() {
@@ -150,12 +163,13 @@ SD.widget('scalability-laws', function (root, ctx) {
       });
       const slowFrac = res.plain.filter((x) => x > 100).length / res.plain.length;
       setStats(stats3, {
-        'slow (> 100 ms), plain': Math.round(slowFrac * 100) + '%',
-        'formula 1 − 0.99^M': Math.round((1 - Math.pow(0.99, st.M)) * 100) + '%',
-        'hedge delay (leaf p95)': res.d.toFixed(0) + ' ms',
-        'extra requests': st.hedge ? (res.extra * 100).toFixed(1) + '%' : '0%'
+        'slow requests (> 100 ms), no hedging': Math.round(slowFrac * 100) + '%',
+        'predicted by 1 − 0.99^M': Math.round((1 - Math.pow(0.99, st.M)) * 100) + '%',
+        'second copy sent after': res.d.toFixed(0) + ' ms (a server\'s p95)',
+        'extra calls caused by hedging': st.hedge ? (res.extra * 100).toFixed(1) + '%' : '0%'
       });
-      log.prepend(el('div', { html: `M = <b>${st.M}</b>: plain p99 <b>${Math.round(v[1])} ms</b>` + (st.hedge ? `, hedged p99 <b>${Math.round(v[3])} ms</b> for ${(res.extra * 100).toFixed(1)}% extra leaf calls.` : '. Turn hedging on to compare.') }));
+      const badTail = v[1] > 100;
+      log.prepend(el('div', { html: `Each request calls <b>${st.M}</b> server${st.M === 1 ? '' : 's'}. Without hedging the slowest 1% take <b>${Math.round(v[1])} ms</b> and ${Math.round(slowFrac * 100)}% of all requests are slow` + (badTail ? ' (❌ <b>a problem</b>: each server is slow only 1% of the time, but the request waits for the slowest one)' : ' (✅ fine at this fan-out)') + (st.hedge ? `. With hedging the slowest 1% take <b>${Math.round(v[3])} ms</b>, for ${(res.extra * 100).toFixed(1)}% extra calls` + (v[3] < v[1] * 0.5 ? ' (✅ <b>the fix works</b>: a big cut for a small cost).' : ' (little gain here, because few requests were slow to begin with).') : '. Turn hedging on to see the fix.') }));
       while (log.children.length > 12) log.lastChild.remove();
     }
     draw(); fan();

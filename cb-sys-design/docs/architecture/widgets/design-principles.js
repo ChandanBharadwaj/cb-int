@@ -59,16 +59,19 @@ SD.widget('design-principles', function (root, ctx) {
   const invRow = el('div', { class: 'w-controls' });
   const pick = el('select', { 'aria-label': 'Cross-module dependency to invert', style: { maxWidth: '100%', fontSize: '14px', padding: '6px' } });
   const invBtn = el('button', { class: 'btn primary', text: '⇄ Invert via interface' });
+  const cycText = (cy) => (cy.length ? '❌ <b>Still a problem:</b> ' + cy.map((c) => c.join(' ⇄ ')).join(', ') + ' depend on each other in a cycle, so they cannot be built, tested or released separately.' : '✅ <b>Good:</b> no module cycle now, so each module can be built and tested on its own.');
   const resetBtn = el('button', { class: 'btn', text: '↺ Reset' });
-  const moveBtns = MODS.map(([m]) => { const b = el('button', { class: 'btn', text: '→ ' + m }); b.onclick = () => { if (!sel) return say('Tap a class first.'); const c = cls(sel); if (c.m === m) return; say(`Moved <b>${sel}</b> from ${c.m} to <b>${m}</b>.`); c.m = m; render(); }; return b; });
-  moveRow.append(el('span', { class: 'muted', style: { fontSize: '14px' }, text: 'Move selected:' }), ...moveBtns);
+  const moveBtns = MODS.map(([m]) => { const b = el('button', { class: 'btn', text: '→ ' + m }); b.onclick = () => { if (!sel) return say('Tap a class in the picture first, then choose the module to move it to.'); const c = cls(sel); if (c.m === m) return; const from = c.m; c.m = m; say(`Moved <b>${sel}</b> from ${from} to <b>${m}</b>. ` + cycText(cycles()) + ' Check the D column: lower is better.'); render(); }; return b; });
+  moveRow.append(el('span', { class: 'muted', style: { fontSize: '14px' }, text: 'Move the selected class to:' }), ...moveBtns);
   invRow.append(pick, invBtn, resetBtn);
   const stage = el('div', { class: 'w-stage' });
   const chart = el('div', { class: 'w-stage', style: { marginTop: '8px' } });
   const table = el('div', { style: { overflowX: 'auto', marginTop: '8px' } });
   const stats = el('div', { class: 'w-stats' });
+  const judge = el('p', { style: { margin: '8px 0', fontSize: '14px' } });
+  const legend = el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b>How to read the table.</b> <b>Used by (Ca)</b>: classes in other modules that depend on this one. <b>Uses (Ce)</b>: classes in this module that depend on other modules. <b>I</b> (instability) = Ce ÷ (Ca + Ce): 0 means many depend on it, so it is costly to change; 1 means nobody does. <b>A</b> (abstractness) = share of its classes that are interfaces. <b>D</b> = |A + I − 1|, the distance from the ideal line: <b>0 is best</b>, and red (above 0.5) is a warning. In the chart below, the green dashed line is the ideal; the red corner is the zone of pain (many users, all concrete code) and the yellow corner is the zone of uselessness (interfaces nobody uses). In the picture, «i» with a dashed border marks an interface, and a dashed arrow means that a class implements that interface.' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
-  root.append(moveRow, invRow, stage, stats, table, chart, log);
+  root.append(moveRow, invRow, stage, stats, judge, table, legend, chart, log);
   function say(t) { log.prepend(el('div', { html: t })); while (log.children.length > 20) log.lastChild.remove(); }
 
   invBtn.onclick = () => {
@@ -80,10 +83,10 @@ SD.widget('design-principles', function (root, ctx) {
     edges.splice(i, 1);
     if (!edges.some((x) => x.f === a.n && x.t === name)) edges.push({ f: a.n, t: name, impl: false });
     if (!edges.some((x) => x.f === b.n && x.t === name)) edges.push({ f: b.n, t: name, impl: true });
-    say(`Inverted <b>${a.n} → ${b.n}</b>: ${a.n} now uses interface <b>${name}</b> owned by <b>${a.m}</b>; ${b.n} implements it, so the arrow now runs ${b.m} → ${a.m}.`);
+    say(`Inverted <b>${a.n} → ${b.n}</b>: ${a.n} now uses the interface <b>${name}</b>, which belongs to <b>${a.m}</b>. ${b.n} implements it, so the dependency now runs ${b.m} → ${a.m} and no longer ${a.m} → ${b.m}. ` + cycText(cycles()) + (cycles().length ? ' This was not the arrow that needed turning; try another one, or Reset.' : ''));
     render();
   };
-  resetBtn.onclick = () => { reset(); log.innerHTML = ''; say('Reset. Note the <b>orders ⇄ billing</b> cycle: OrderService → BillingSvc and BillingSvc → Order.'); render(); };
+  resetBtn.onclick = () => { reset(); log.innerHTML = ''; say('Reset. ❌ <b>Problem to solve:</b> the <b>orders ⇄ billing</b> cycle. OrderService (orders) uses BillingSvc (billing), and BillingSvc uses Order (orders).'); render(); };
 
   // ---- drawing ----
   function render() {
@@ -151,13 +154,19 @@ SD.widget('design-principles', function (root, ctx) {
 
     // table
     const f2 = (x) => (x === null ? 'n/a' : x.toFixed(2));
-    table.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:14px;text-align:left"><thead><tr style="color:var(--text-3)"><th>Module</th><th>Ca</th><th>Ce</th><th>I</th><th>A</th><th>D</th></tr></thead><tbody>` +
-      MODS.map(([m]) => { const r = M[m]; const z = r.D === null ? '' : r.D > 0.5 ? (r.A + r.I < 1 ? ' · pain' : ' · useless') : ''; return `<tr><td style="color:${MCOL[m]};font-weight:700">${m}${inCyc.has(m) ? ' ⟲' : ''}</td><td>${r.Ca}</td><td>${r.Ce}</td><td>${f2(r.I)}</td><td>${r.A.toFixed(2)}</td><td style="${r.D !== null && r.D > 0.5 ? 'color:var(--err);font-weight:700' : ''}">${f2(r.D)}${z}</td></tr>`; }).join('') + '</tbody></table>';
+    table.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:14px;text-align:left"><thead><tr style="color:var(--text-3)"><th>Module</th><th>Used by (Ca)</th><th>Uses (Ce)</th><th>I</th><th>A</th><th>D (0 is best)</th></tr></thead><tbody>` +
+      MODS.map(([m]) => { const r = M[m]; const z = r.D === null ? '' : r.D > 0.5 ? (r.A + r.I < 1 ? ' · zone of pain' : ' · zone of uselessness') : r.D <= 0.3 ? ' ✓' : ''; return `<tr><td style="color:${MCOL[m]};font-weight:700">${m}${inCyc.has(m) ? ' ⟲' : ''}</td><td>${r.Ca}</td><td>${r.Ce}</td><td>${f2(r.I)}</td><td>${r.A.toFixed(2)}</td><td style="${r.D !== null && r.D > 0.5 ? 'color:var(--err);font-weight:700' : ''}">${f2(r.D)}${z}</td></tr>`; }).join('') + '</tbody></table>';
     table.querySelectorAll('td,th').forEach((c) => { c.style.padding = '4px 6px'; c.style.borderBottom = '1px solid var(--border)'; });
     stats.innerHTML = '';
     const avgD = MODS.map(([m]) => M[m].D).filter((d) => d !== null);
-    [['module cycles', cyc.length ? cyc.map((c) => c.join(' ⇄ ')).join(', ') : '0 ✓'], ['interfaces', classes.filter((c) => c.a).length], ['mean D', avgD.length ? (avgD.reduce((s, d) => s + d, 0) / avgD.length).toFixed(2) : 'n/a'], ['selected', sel || 'none']]
+    [['module cycles', cyc.length ? cyc.map((c) => c.join(' ⇄ ')).join(', ') : '0 ✓'], ['interfaces', classes.filter((c) => c.a).length], ['average D (lower is better)', avgD.length ? (avgD.reduce((s, d) => s + d, 0) / avgD.length).toFixed(2) : 'n/a'], ['selected class', sel || 'none (tap one)']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b${k === 'module cycles' && cyc.length ? ' style="color:var(--err)"' : ''}>${v}</b>` })));
+    const painful = MODS.filter(([m]) => M[m].D !== null && M[m].D > 0.5).map(([m]) => m + (M[m].A + M[m].I < 1 ? ' (zone of pain: others depend on it and it has no interfaces)' : ' (zone of uselessness: abstract, but nobody depends on it)'));
+    judge.innerHTML = cyc.length
+      ? '❌ <b>Problem: ' + cyc.map((c) => c.join(' ⇄ ')).join(', ') + ' form a cycle</b> (red arrows). A change in one can break the other, and neither can be tested alone. <b>To fix it:</b> invert one of the red arrows through an interface, or move a class so that all arrows between the two modules point the same way.'
+      : painful.length
+        ? '⚠ <b>No cycles, which is good.</b> But check ' + painful.join('; ') + '. <b>To improve it:</b> give that module an interface for others to depend on, or reduce how many classes use it.'
+        : '✅ <b>Good:</b> no cycles, and no module is far from the ideal line. Each module can be changed and tested on its own.';
     drawChart(M);
   }
 
@@ -169,11 +178,11 @@ SD.widget('design-principles', function (root, ctx) {
       svg('path', { d: `M${X(0)},${Y(0)} L${X(0.5)},${Y(0)} L${X(0)},${Y(0.5)} z`, fill: 'color-mix(in srgb, var(--err) 16%, transparent)' }),
       svg('path', { d: `M${X(1)},${Y(1)} L${X(0.5)},${Y(1)} L${X(1)},${Y(0.5)} z`, fill: 'color-mix(in srgb, var(--warn) 18%, transparent)' }),
       svg('line', { x1: X(0), y1: Y(1), x2: X(1), y2: Y(0), stroke: 'var(--ok)', 'stroke-width': 2.5, 'stroke-dasharray': '8 5' }),
-      svg('text', { x: X(0.03), y: Y(0.05), fill: 'var(--err)', style: 'font:700 14px var(--sans)', text: 'pain' }),
-      svg('text', { x: X(0.97), y: Y(0.92), 'text-anchor': 'end', fill: 'var(--warn)', style: 'font:700 14px var(--sans)', text: 'useless' }),
-      svg('text', { x: X(0.55), y: Y(0.52), fill: 'var(--ok)', style: 'font:600 13px var(--sans)', text: 'A + I = 1' }),
-      svg('text', { x: X(0.5), y: H - 10, 'text-anchor': 'middle', fill: 'var(--text-2)', style: 'font:600 14px var(--sans)', text: 'Instability I →' }),
-      svg('text', { x: 16, y: Y(0.5), 'text-anchor': 'middle', fill: 'var(--text-2)', transform: `rotate(-90 16 ${Y(0.5)})`, style: 'font:600 14px var(--sans)', text: 'Abstractness A →' }));
+      svg('text', { x: X(0.03), y: Y(0.05), fill: 'var(--err)', style: 'font:700 14px var(--sans)', text: 'zone of pain' }),
+      svg('text', { x: X(0.97), y: Y(0.92), 'text-anchor': 'end', fill: 'var(--warn)', style: 'font:700 14px var(--sans)', text: 'zone of uselessness' }),
+      svg('text', { x: X(0.55), y: Y(0.52), fill: 'var(--ok)', style: 'font:600 13px var(--sans)', text: 'ideal: A + I = 1' }),
+      svg('text', { x: X(0.5), y: H - 10, 'text-anchor': 'middle', fill: 'var(--text-2)', style: 'font:600 14px var(--sans)', text: narrow ? 'Instability I → (1 = nobody depends on it)' : 'Instability I → (0 = many depend on it, 1 = nobody does)' }),
+      svg('text', { x: 16, y: Y(0.5), 'text-anchor': 'middle', fill: 'var(--text-2)', transform: `rotate(-90 16 ${Y(0.5)})`, style: 'font:600 14px var(--sans)', text: 'Abstractness A → (1 = all interfaces)' }));
     [0, 0.5, 1].forEach((t) => C.append(svg('text', { x: X(t), y: Y(0) + 18, 'text-anchor': 'middle', fill: 'var(--text-3)', style: 'font:13px var(--sans)', text: t }), svg('text', { x: X(0) - 6, y: Y(t) + 5, 'text-anchor': 'end', fill: 'var(--text-3)', style: 'font:13px var(--sans)', text: t })));
     const DY = { web: -16, orders: -16, billing: -36 };
     MODS.forEach(([m], k) => {
@@ -187,7 +196,7 @@ SD.widget('design-principles', function (root, ctx) {
     chart.innerHTML = ''; chart.append(C);
   }
 
-  say('Start: <b>orders ⇄ billing</b> form a cycle (OrderService → BillingSvc, BillingSvc → Order). Try inverting <b>OrderService → BillingSvc</b>.');
+  say('Start: ❌ <b>orders ⇄ billing</b> form a cycle (OrderService → BillingSvc, and BillingSvc → Order). That is the problem to solve. Try inverting <b>OrderService → BillingSvc</b> with the button above.');
   render();
   ctx.onResize((nw) => { narrow = nw; render(); });
 });

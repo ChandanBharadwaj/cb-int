@@ -7,34 +7,34 @@ SD.widget('consistency-models', function (root, ctx) {
   const PRESETS = {
     lost: {
       name: 'Lost update', init: { stock: 1 },
-      goal: 'One item in stock. Both buyers read it, decide in code, and write back stock − 1.',
+      goal: 'One item in stock. Both buyers read the stock, decide in code that it is available, and write back stock − 1. Right result: one sale. Wrong result: two sales.',
       ops: [['A', R('stock')], ['B', R('stock')], ['A', { t: 'w', k: 'stock', calc: 'dec' }], ['B', { t: 'w', k: 'stock', calc: 'dec' }], ['A', { t: 'c' }], ['B', { t: 'c' }]],
-      fix: 'SELECT … FOR UPDATE', fixOps: [['A', R('stock'), 1], ['B', R('stock'), 1], ['A', { t: 'w', k: 'stock', calc: 'dec' }], ['B', { t: 'w', k: 'stock', calc: 'dec' }], ['A', { t: 'c' }], ['B', { t: 'c' }]],
-      bad: (d, ok) => ok.A && ok.B && d.sold === 2 ? 'Two orders for one item: lost update' : null,
+      fix: 'lock the row when reading: SELECT … FOR UPDATE', fixOps: [['A', R('stock'), 1], ['B', R('stock'), 1], ['A', { t: 'w', k: 'stock', calc: 'dec' }], ['B', { t: 'w', k: 'stock', calc: 'dec' }], ['A', { t: 'c' }], ['B', { t: 'c' }]],
+      bad: (d, ok) => ok.A && ok.B && d.sold === 2 ? 'WRONG: two orders for one item. This is a lost update. Use a stronger level or turn Fix on' : null,
       matrix: [['Read uncommitted / committed', 1], ['Repeatable read (ANSI, locking)', 0], ['Snapshot isolation', 0], ['Serializable', 0]]
     },
     skew: {
       name: 'Write skew', init: { 'doc:alice': 'on', 'doc:bob': 'on' },
-      goal: 'Rule: at least one doctor on call. Each nurse counts, and if 2 are on call sends one home.',
+      goal: 'Rule: at least one doctor on call. Alice and Bob are on call. Each nurse counts the doctors on call, and if the count is 2 sends one home. Right result: one doctor stays. Wrong result: both go home.',
       ops: [['A', C('doc:', 'on')], ['B', C('doc:', 'on')], ['A', { t: 'w', k: 'doc:alice', v: 'off', guard: 2 }], ['B', { t: 'w', k: 'doc:bob', v: 'off', guard: 2 }], ['A', { t: 'c' }], ['B', { t: 'c' }]],
-      fix: 'lock shift row FOR UPDATE', fixOps: [['A', R('shift'), 1], ['A', C('doc:', 'on')], ['B', R('shift'), 1], ['B', C('doc:', 'on')], ['A', { t: 'w', k: 'doc:alice', v: 'off', guard: 2 }], ['B', { t: 'w', k: 'doc:bob', v: 'off', guard: 2 }], ['A', { t: 'c' }], ['B', { t: 'c' }]],
-      bad: (d) => d['doc:alice'] === 'off' && d['doc:bob'] === 'off' ? 'Nobody on call: write skew' : null,
+      fix: 'lock the shared shift row first: FOR UPDATE', fixOps: [['A', R('shift'), 1], ['A', C('doc:', 'on')], ['B', R('shift'), 1], ['B', C('doc:', 'on')], ['A', { t: 'w', k: 'doc:alice', v: 'off', guard: 2 }], ['B', { t: 'w', k: 'doc:bob', v: 'off', guard: 2 }], ['A', { t: 'c' }], ['B', { t: 'c' }]],
+      bad: (d) => d['doc:alice'] === 'off' && d['doc:bob'] === 'off' ? 'WRONG: nobody is on call. This is write skew. Use SERIALIZABLE or turn Fix on' : null,
       matrix: [['Read committed', 1], ['Repeatable read (ANSI, locking)', 0], ['Snapshot isolation (Postgres RR)', 1], ['Serializable', 0]]
     },
     phantom: {
       name: 'Phantom', init: {},
-      goal: 'Book room 1 at 9:00 only if no booking overlaps. Each client counts overlapping bookings, sees 0, and inserts a new row.',
+      goal: 'Book room 1 at 9:00 only if no booking overlaps. Each client counts overlapping bookings, sees 0, and inserts a new row. Right result: one booking. Wrong result: two bookings for the same slot.',
       ops: [['A', C('bk:')], ['B', C('bk:')], ['A', { t: 'w', k: 'bk:A', v: 'A', guard0: 1 }], ['B', { t: 'w', k: 'bk:B', v: 'B', guard0: 1 }], ['A', { t: 'c' }], ['B', { t: 'c' }]],
-      fix: 'EXCLUDE constraint', fixOps: null,
-      bad: (d) => d['bk:A'] && d['bk:B'] ? 'Room booked twice: phantom / predicate write skew' : null,
+      fix: 'database rule that rejects overlaps: EXCLUDE constraint', fixOps: null,
+      bad: (d) => d['bk:A'] && d['bk:B'] ? 'WRONG: the room is booked twice. Each insert was a phantom for the other check. Use SERIALIZABLE or turn Fix on' : null,
       matrix: [['Read committed', 1], ['Repeatable read (ANSI: phantoms allowed)', 1], ['Snapshot isolation (Postgres RR)', 1], ['Serializable', 0]]
     },
     stale: {
       name: 'Stale replica read', init: { name: 'Ann' },
-      goal: 'A renames the profile, commits, then reloads the page. Reads go through the read router.',
+      goal: 'A renames the profile from Ann to Anna, commits, then reloads the page. The reads go to a replica, a copy that is a moment behind. Right result: A sees Anna. Wrong result: A sees the old name.',
       ops: [['A', { t: 'w', k: 'name', v: 'Anna' }], ['A', { t: 'c' }], ['A', { t: 'r', k: 'name', rep: 1 }], ['B', { t: 'r', k: 'name', rep: 1 }], ['B', { t: 'replay' }], ['A', { t: 'r', k: 'name', rep: 1 }]],
-      fix: 'read-your-writes routing', fixOps: null,
-      bad: (d, ok, staleA) => staleA ? 'A did not see its own write: read-your-writes violated' : null,
+      fix: 'send the writer\'s reads to the primary (read-your-writes)', fixOps: null,
+      bad: (d, ok, staleA) => staleA ? 'WRONG for A: A did not see its own write (no read-your-writes). The isolation level cannot fix this; turn Fix on' : null,
       matrix: [['Eventual consistency', 1], ['Monotonic reads', 1], ['Read-your-writes', 0], ['Causal / sequential / linearizable', 0]]
     }
   };
@@ -71,7 +71,7 @@ SD.widget('consistency-models', function (root, ctx) {
     function lockRow(t, k) {                // returns null if acquired, 'wait', or an error result
       const h = locks[k];
       if (h && h !== t.c) return 'wait';
-      if (lv !== 'rc') { const last = (rows[k] || []).slice(-1)[0]; if (last && last.cts > snapOf(t)) return abort(t, '40001 could not serialize access due to concurrent update'); }
+      if (lv !== 'rc') { const last = (rows[k] || []).slice(-1)[0]; if (last && last.cts > snapOf(t)) return abort(t, '40001 could not serialize access due to concurrent update (aborted: the row changed after this transaction\'s snapshot; the app must retry)'); }
       locks[k] = t.c; return null;
     }
     function exec(c, op) {
@@ -80,8 +80,8 @@ SD.widget('consistency-models', function (root, ctx) {
       if (op.t !== 'replay' && op.t !== 'c' && !op.rep) snapOf(t);   // Postgres takes the snapshot when the statement starts, even if it then waits
       if (op.t === 'replay') { repSeq = seq; return { s: 'ok', n: 'replica replays the WAL (caught up)' }; }
       if (op.t === 'r') {
-        if (op.rep && !useFixRoute) { const v = visible({ w: {} }, op.k, repSeq); if (c === 'A' && v !== visible(t, op.k, seq) ) out.staleA = true; t.vars[op.k] = v; return { s: v === visible({ w: {} }, op.k, seq) ? 'ok' : 'warn', n: 'replica → ' + op.k + ' = ' + v + (v !== visible({ w: {} }, op.k, seq) ? ' (stale)' : '') }; }
-        if (op.lock) { const l = lockRow(t, op.k); if (l === 'wait') return { s: 'wait', n: 'FOR UPDATE waits for ' + other(c) + '\'s row lock' }; if (l) return l; }
+        if (op.rep && !useFixRoute) { const v = visible({ w: {} }, op.k, repSeq); if (c === 'A' && v !== visible(t, op.k, seq) ) out.staleA = true; t.vars[op.k] = v; return { s: v === visible({ w: {} }, op.k, seq) ? 'ok' : 'warn', n: 'replica → ' + op.k + ' = ' + v + (v !== visible({ w: {} }, op.k, seq) ? ' (stale: the replica is behind)' : ' (current)') }; }
+        if (op.lock) { const l = lockRow(t, op.k); if (l === 'wait') return { s: 'wait', n: 'FOR UPDATE waits: ' + other(c) + ' holds the row lock' }; if (l) return l; }
         const at = op.lock && lv === 'rc' ? seq : snapOf(t);
         const v = visible(t, op.k, at); t.vars[op.k] = v; t.rd.add(op.k); rwRead(t, op.k);
         return { s: 'ok', n: (op.rep ? 'primary → ' : 'read ') + op.k + ' = ' + v + (op.lock ? ' (locked)' : '') };
@@ -96,18 +96,18 @@ SD.widget('consistency-models', function (root, ctx) {
         if (op.guard && t.vars.count < op.guard) return { s: 'ok', n: 'count is ' + t.vars.count + ': rule says stop, no write' };
         if (op.guard0 && t.vars.count > 0) return { s: 'ok', n: 'slot taken: no booking' };
         if (useExcl && op.k.startsWith('bk:')) {
-          if (keysOf('bk:').some((k) => k !== op.k && rows[k])) return abort(t, '23P01 exclusion constraint: overlaps an existing booking');
+          if (keysOf('bk:').some((k) => k !== op.k && rows[k])) return abort(t, '23P01 exclusion constraint: overlaps an existing booking (rejected by the database rule: this is the fix working)');
           const u = tx[other(c)];
           if (u && u.st === 'run' && Object.keys(u.w).some((k) => k.startsWith('bk:'))) return { s: 'wait', n: 'INSERT waits: may conflict with ' + u.c + '\'s uncommitted booking' };
         }
-        const l = lockRow(t, op.k); if (l === 'wait') return { s: 'wait', n: 'UPDATE waits for ' + other(c) + '\'s row lock' }; if (l) return l;
+        const l = lockRow(t, op.k); if (l === 'wait') return { s: 'wait', n: 'UPDATE waits: ' + other(c) + ' holds the row lock' }; if (l) return l;
         if (op.calc === 'dec' && !(t.vars[op.k] > 0)) return { s: 'ok', n: 'stock is ' + t.vars[op.k] + ': out of stock, no write' };
         const v = op.calc === 'dec' ? t.vars[op.k] - 1 : op.v; snapOf(t);
         t.w[op.k] = v; rwWrite(t, op.k);
         return { s: 'ok', n: 'write ' + op.k + ' = ' + v };
       }
       if (op.t === 'c') {
-        if (lv === 'ser' && t.inE.size && [...t.outE].some((u) => tx[u] && tx[u].st === 'commit')) return abort(t, '40001 could not serialize access due to read/write dependencies');
+        if (lv === 'ser' && t.inE.size && [...t.outE].some((u) => tx[u] && tx[u].st === 'commit')) return abort(t, '40001 could not serialize access due to read/write dependencies (aborted to keep the one-at-a-time result; the app must retry)');
         seq++; t.cts = seq; t.st = 'commit'; t.wrote = Object.keys(t.w);
         Object.entries(t.w).forEach(([k, v]) => { (rows[k] = rows[k] || []).push({ v, cts: seq }); if (k === 'stock') out.sold++; });
         if (!useFixRoute && !P.ops.some((o) => o[1].t === 'replay')) repSeq = seq;
@@ -144,12 +144,12 @@ SD.widget('consistency-models', function (root, ctx) {
     const bs = opts.map(([v, l]) => { const b = el('button', { class: 'btn', text: l }); b.addEventListener('click', () => { S[key] = v; S.step = 0; after(); }); row.append(b); return [v, b]; });
     return { row, sync: () => bs.forEach(([v, b]) => b.classList.toggle('primary', S[key] === v)) };
   };
-  const pre = segRow('History', Object.entries(PRESETS).map(([k, p]) => [k, p.name]), 'p', paint);
-  const lev = segRow('Level', Object.entries(LV).map(([k, l]) => [k, l]), 'lv', paint);
+  const pre = segRow('Situation', Object.entries(PRESETS).map(([k, p]) => [k, p.name]), 'p', paint);
+  const lev = segRow('Isolation level', Object.entries(LV).map(([k, l]) => [k, l]), 'lv', paint);
   const fixB = el('button', { class: 'btn' }); fixB.addEventListener('click', () => { S.fix = !S.fix; S.step = 0; paint(); });
-  const stepB = el('button', { class: 'btn primary', text: 'Step ▶' }); stepB.addEventListener('click', () => { S.step++; paint(); });
-  const allB = el('button', { class: 'btn', text: 'Run all' }); allB.addEventListener('click', () => { S.step = 99; paint(); });
-  const rstB = el('button', { class: 'btn', text: '↺' }); rstB.addEventListener('click', () => { S.step = 0; paint(); });
+  const stepB = el('button', { class: 'btn primary', text: 'Next step ▶' }); stepB.addEventListener('click', () => { S.step++; paint(); });
+  const allB = el('button', { class: 'btn', text: 'Run to the end' }); allB.addEventListener('click', () => { S.step = 99; paint(); });
+  const rstB = el('button', { class: 'btn', text: '↺ Restart' }); rstB.addEventListener('click', () => { S.step = 0; paint(); });
   const goal = el('p', { class: 'muted', style: { margin: '6px 0', fontSize: '14px' } });
   const stage = el('div', { class: 'w-stage' });
   const stats = el('div', { class: 'w-stats' }), cmp = el('div', { class: 'w-log' }), mtx = el('div', { style: { marginTop: '8px', fontSize: '14px' } });
@@ -185,16 +185,16 @@ SD.widget('consistency-models', function (root, ctx) {
     const done = evs, last = done.length ? done[done.length - 1] : null;
     stats.innerHTML = '';
     const fin = done.length === r.order.length;
-    [['level', LV[S.lv]], ['step', done.length + ' / ' + r.order.length], ['outcome', fin ? (r.anomaly ? '❌ ' + r.anomaly : '✅ invariant holds') : last ? r.ops[last.i][0] + ': ' + last.r.n : 'press Step']]
+    [['level', LV[S.lv]], ['step', done.length + ' / ' + r.order.length], ['outcome', fin ? (r.anomaly ? '❌ ' + r.anomaly : '✅ RIGHT: the rule holds' + (r.res.some((q) => q.s === 'err') ? '. One transaction was aborted or rejected, which is the safe result' : '')) : last ? r.ops[last.i][0] + ': ' + last.r.n : 'press Next step']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     // compare all three levels at once
-    cmp.innerHTML = '<b>Same history at each level</b>' + (S.fix ? ' (with fix)' : '') + ':';
+    cmp.innerHTML = '<b>The same steps at each isolation level</b>' + (S.fix ? ' (with the fix on)' : '') + '. ✅ = the result is right, ❌ = the result is wrong:';
     Object.keys(LV).forEach((l) => {
       const x = simulate(S.p, l, S.fix);
       const errs = x.res.filter((q) => q.s === 'err').map((q) => (q.n.match(/\d{2}[0-9P]\d{2}/) || ['error'])[0]);
-      cmp.append(el('div', { html: `${l === S.lv ? '▶ ' : ''}<b>${LV[l]}</b>: ${x.anomaly ? '❌ ' + x.anomaly : '✅ safe'}${errs.length ? ' · aborts: <code>' + errs.join(', ') + '</code>' : ''}` }));
+      cmp.append(el('div', { html: `${l === S.lv ? '▶ ' : ''}<b>${LV[l]}</b>: ${x.anomaly ? '❌ ' + x.anomaly.replace(/\. Use .*$| \(no read.*$/, '') : '✅ right'}${errs.length ? ' · the database stopped one transaction with error <code>' + errs.join(', ') + '</code>' : ''}` }));
     });
-    mtx.innerHTML = '<b>Which models allow this history?</b> ' + '<ul style="margin:4px 0;padding-left:18px">' + P.matrix.map(([m, a]) => `<li>${a ? '✓ <b>allows</b>' : '✗ <b>forbids</b>'}: ${m}</li>`).join('') + '</ul>' + (S.p === 'lost' ? '<br><span class="muted">Postgres READ UNCOMMITTED behaves as READ COMMITTED.</span>' : S.p === 'skew' && S.fix ? '<br><span class="muted">Under REPEATABLE READ, locking an unchanged parent row does not refresh the snapshot, so B still counts 2. Lock-the-parent works at READ COMMITTED; at RR, update the parent row instead.</span>' : S.p === 'stale' ? '<br><span class="muted">Isolation level is irrelevant here: the fix is routing, not a stronger level.</span>' : '');
+    mtx.innerHTML = '<b>Which levels let this wrong result happen?</b> ("allows" means you are not protected) ' + '<ul style="margin:4px 0;padding-left:18px">' + P.matrix.map(([m, a]) => `<li>${a ? '⚠ <b>allows it</b>' : '✅ <b>prevents it</b>'}: ${m}</li>`).join('') + '</ul>' + (S.p === 'lost' ? '<br><span class="muted">Postgres READ UNCOMMITTED behaves as READ COMMITTED.</span>' : S.p === 'skew' && S.fix ? '<br><span class="muted">This fix is right at READ COMMITTED only. Under REPEATABLE READ, locking an unchanged parent row does not refresh the snapshot, so B still counts 2. At REPEATABLE READ, update the parent row instead, or use SERIALIZABLE.</span>' : S.p === 'stale' ? '<br><span class="muted">The isolation level changes nothing here. The fix is where the read is sent (to the primary after a write), not a stronger level.</span>' : '');
     stepB.disabled = fin;
   }
   paint();

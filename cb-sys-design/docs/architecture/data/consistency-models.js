@@ -5,29 +5,29 @@ SD.register({
   examples: 'Jepsen, Postgres SSI',
   tagline: 'A consistency model is a <b>contract about which histories are allowed</b>: what a read may return while other clients write. Stronger contracts forbid more anomalies, and cost <b>latency, aborts and retries</b>.',
   tldr: {
-    problem: 'Two requests touch the same data at the same time, or a read goes to a replica that is a few hundred milliseconds behind. Without a clear contract you get <b>lost updates, double bookings and "my change vanished"</b>, and nobody can say whether the database or the code is wrong.',
-    idea: 'Name the guarantee. For single objects on replicas: <b>linearizable → sequential → causal → session guarantees → eventual</b>. For multi-row transactions: <b>serializable → snapshot isolation / repeatable read → read committed</b>. Each level is defined by the <b>anomalies it forbids</b> (Berenson et al. 1995, Adya 1999).',
-    insight: 'Postgres defaults to <b>Read Committed</b>, which allows lost updates and write skew. Its REPEATABLE READ is <b>snapshot isolation</b>; SERIALIZABLE is <b>SSI</b> and aborts with SQLSTATE <code>40001</code>, so you <b>must retry</b>. In an interview, name the anomaly, the level that stops it, and the cheaper targeted fix (<code>FOR UPDATE</code>, a constraint, a version column).',
+    problem: 'Two requests change the same data at the same moment. Or a read goes to a copy of the database that is a few hundred milliseconds behind. Without a clear rule you get <b>lost updates, double bookings and "my change vanished"</b>, and nobody can say whether the database or the code is wrong.',
+    idea: 'Name the guarantee you need. For one value kept on several copies (replicas), from strongest to weakest: <b>linearizable</b> (behaves like one copy, every read sees the latest write) → <b>sequential</b> → <b>causal</b> → <b>session guarantees</b> (such as "you always see your own writes") → <b>eventual</b> (the copies agree some time later). For transactions (groups of statements that succeed or fail together), the <b>isolation level</b> runs from <b>serializable</b> (as if transactions ran one at a time) → <b>snapshot isolation / repeatable read</b> (each transaction sees one frozen picture of the data) → <b>read committed</b> (each statement sees the latest saved data). Each level is defined by the <b>anomalies</b> (wrong outcomes) it forbids (Berenson et al. 1995, Adya 1999).',
+    insight: 'Postgres defaults to <b>Read Committed</b>, which allows lost updates and write skew. Its REPEATABLE READ is <b>snapshot isolation (SI)</b>. Its SERIALIZABLE is <b>serializable snapshot isolation (SSI)</b>: it cancels a transaction that would break the one-at-a-time illusion, with the SQL error code (SQLSTATE) <code>40001</code>, so you <b>must retry</b>. In an interview, name the anomaly, the level that stops it, and the cheaper targeted fix: a row lock (<code>FOR UPDATE</code>), a database constraint, or a version column.',
     numbers: [
       { v: 'READ COMMITTED', l: 'Postgres default isolation level; allows lost update, write skew and phantoms' },
-      { v: '40001', l: 'SQLSTATE serialization_failure: Postgres docs say retry the whole transaction' },
-      { v: '< 7%', l: 'SSI throughput cost vs snapshot isolation on the benchmarks in Ports & Grittner (VLDB 2012)' }
+      { v: '40001', l: 'the SQL error code (SQLSTATE) serialization_failure: Postgres docs say retry the whole transaction' },
+      { v: '< 7%', l: 'throughput cost of serializable snapshot isolation (SSI) vs snapshot isolation on the benchmarks in Ports & Grittner (VLDB 2012)' }
     ]
   },
 
   intro: {
-    what: 'A <b>consistency model</b> is a promise a database makes about what a read can return when many clients read and write at once, or when data is copied to several machines. An <b>isolation level</b> is the same idea for transactions: how much one transaction may see of another that is still running. The stronger the promise, the more the database must <b>wait, lock or abort</b> to keep it.',
+    what: 'A database serves many requests at the same time. A request usually runs a <b>transaction</b>: a group of statements that either all take effect (<b>commit</b>) or all are undone (<b>abort</b>). The database does not run transactions one after another, because that would be slow. It lets their steps <b>interleave</b>: a step of A, then a step of B, then A again.<br><br>Interleaving can produce a result that could never happen if the transactions ran one at a time. Such a wrong result is called an <b>anomaly</b>. The common ones have names. A <b>lost update</b>: two transactions read the same value and both write back, so one change disappears. A <b>write skew</b>: two transactions check the same rule, then change <i>different</i> rows, and together they break the rule. A <b>phantom</b>: a new row appears that would have changed a check another transaction already made.<br><br>An <b>isolation level</b> is a setting on a transaction that says which anomalies the database must prevent. Postgres has three that matter:<br>• <b>Read Committed</b> (the default): each statement sees the latest committed data. It allows all three anomalies above.<br>• <b>Repeatable Read</b>: the whole transaction reads from one <b>snapshot</b>, a frozen picture of the data taken when it starts. In Postgres this is <b>snapshot isolation (SI)</b>. It stops lost updates but allows write skew.<br>• <b>Serializable</b>: the result always equals <i>some</i> one-at-a-time order. No anomalies. Postgres does it with <b>serializable snapshot isolation (SSI)</b>: it watches what each transaction reads and writes, and aborts one when the pattern is dangerous.<br><br>A <b>consistency model</b> is the same kind of promise for data that is copied to several machines (<b>replicas</b>). The strongest is <b>linearizable</b>: the system behaves as if there were one copy, and every read returns the latest completed write. The weakest common one is <b>eventual</b>: the copies agree some time after writes stop, and a read before that may be old. In between sit <b>session guarantees</b> such as <b>read-your-writes</b>: you, at least, always see your own changes.<br><br>The main idea: <b>a stronger promise is never free.</b> To keep it the database must make someone <b>wait</b> (a lock), <b>abort and retry</b> (a serialization failure), or <b>read from a slower place</b> (the main copy instead of a nearby replica). So you do not pick "the strongest everywhere". You name the anomaly that would hurt, then pick the cheapest tool that prevents it.<br><br>This matters because the default is weak and the bugs are invisible in testing. Every statement is correct on its own. The error only appears when two requests overlap, which means under load, in production.',
     analogy: {
       icon: '📝',
       title: 'A shared whiteboard in an office',
       text: 'Everyone edits one whiteboard. The strictest rule is <b>one marker</b>: people queue, and everyone sees each change the moment it is made (linearizable, serializable). A looser rule lets people copy the board to their notebook and work from the copy (a <b>snapshot</b>), which is faster but two people can each erase a line based on an old copy. Photos of the board sent to other floors arrive late (<b>replicas</b>), so someone there may act on yesterday\'s plan. The analogy is loose in one way: a database can detect many conflicts after the fact and undo one transaction, which an office cannot.'
     },
-    problem: 'Two nurses look at the on-call rota at the same moment. Each sees two doctors on call, so each lets one go home. Both updates touch <b>different rows</b>, so no row lock fires, and the hospital now has <b>nobody on call</b>. Every statement was correct; the interleaving was not. <b>Which interleavings must the database refuse, and what does that cost?</b>',
+    problem: 'A hospital rota has one rule: <b>at least one doctor must be on call</b>. Tonight two are on call, Alice and Bob. Two nurses open the rota at the same moment.<br><br>Nurse 1 counts the doctors on call and sees <b>2</b>, so she lets Alice go home. Nurse 2 counts at the same time, also sees <b>2</b>, and lets Bob go home. Each update changes a <b>different row</b> (Alice\'s row, Bob\'s row), so the database sees no conflict and saves both.<br><br>The rota now shows <b>0 doctors on call</b>. Every statement was correct. Each nurse checked the rule. Only the interleaving was wrong: if they had gone one after the other, the second nurse would have counted 1 and stopped. This is a write skew, and the Postgres default lets it happen. So the real questions are: <b>which interleavings must the database refuse, and what does refusing cost?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Read, decide in code, write',
-        text: 'The app reads a value, decides in Java, and writes the result back. With one user at a time this is perfectly correct, so it passes every unit test.',
+        text: 'The app reads a value (<code>stock = 1</code>), decides in Java ("1 is more than 0, so sell"), and writes the result back (<code>stock = 0</code>). With one user at a time this is correct, so it passes every unit test. <b>This works until two requests arrive at the same moment.</b>',
         scene: {
           nodes: [
             { id: 'a', label: 'Request A', sub: 'stock check', kind: 'client', at: [70, 0] },
@@ -41,8 +41,8 @@ SD.register({
       },
       {
         stage: 'breaks',
-        title: 'Two requests interleave',
-        text: 'Two requests read <b>stock = 1</b> at the same time, both decide "in stock", and both write <b>stock = 0</b>. Under the default <b>Read Committed</b> level both commit: one item, two orders. This is a <b>lost update</b>.',
+        title: 'Two requests overlap',
+        text: 'Two requests read <b>stock = 1</b> at the same time. Both decide "in stock", and both write <b>stock = 0</b>. Under the default <b>Read Committed</b> level both commit with no error. <b>This is the problem: one item, two orders.</b> It is called a <b>lost update</b>, because the second write silently replaced the first instead of building on it.',
         scene: {
           nodes: [
             { id: 'a', label: 'Request A', sub: 'reads 1', kind: 'client', at: [70, 0] },
@@ -59,7 +59,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Name the anomaly, then block it',
-        text: 'Lock the row while deciding (<code>SELECT … FOR UPDATE</code>), check a <b>version</b> on write, or run the transaction as <b>SERIALIZABLE</b> and retry the one that the database aborts. The second request now sees <b>stock = 0</b>.',
+        text: 'Make the second request see the first one\'s result. Three ways: lock the row while deciding (<code>SELECT … FOR UPDATE</code>), check a <b>version</b> number when writing, or run the transaction as <b>SERIALIZABLE</b> and retry the one the database aborts. <b>This is the fix because</b> request B now reads <b>stock = 0</b> and reports "out of stock". Choose the lock when conflicts are common, the version check when they are rare, and SERIALIZABLE when the rule spans several rows.',
         scene: {
           nodes: [
             { id: 'a', label: 'Request A', sub: 'commits', kind: 'client', at: [70, 0] },
@@ -77,8 +77,8 @@ SD.register({
     ],
     usedBy: ['PostgreSQL (SSI since 9.1)', 'Google Spanner', 'CockroachDB', 'Amazon DynamoDB', 'MySQL InnoDB', 'Jepsen test suite'],
     whenToUse: [
-      'Any read-modify-write on shared data: balances, stock, seats, quotas, unique slots',
-      'You add read replicas or caches and must say which reads may be stale and by how much',
+      'Any read-modify-write on shared data (read a value, compute, write it back): balances, stock, seats, quotas, unique slots',
+      'You add read replicas or caches and must say which reads may be stale (out of date) and by how much',
       'You review a design or incident and need a precise name for "it went wrong only under load"'
     ],
     whenNot: [
@@ -87,14 +87,27 @@ SD.register({
       'Making nodes agree on a leader or an order of commands (see <a href="consensus-theory.html">Consensus &amp; Impossibility Results</a>)'
     ],
     glossary: [
-      { term: 'Linearizable', def: 'Every operation seems to take effect at one instant between its start and its end, as if on a single copy (Herlihy & Wing, 1990).' },
+      { term: 'Transaction', def: 'A group of statements that the database treats as one unit: all of them take effect (commit) or none do (abort / rollback).' },
+      { term: 'Anomaly', def: 'A wrong result that can only happen because two transactions overlapped. It could not happen if they ran one after the other.' },
+      { term: 'Isolation level', def: 'A setting on a transaction that says which anomalies the database must prevent. Stronger levels prevent more and cost more waiting or retries.' },
+      { term: 'Read Committed (RC)', def: 'The Postgres default level. Each statement sees the latest committed data. Allows lost update, write skew and phantoms.' },
+      { term: 'Snapshot isolation (SI)', def: 'Each transaction reads from a snapshot taken at its start; of two concurrent writers to the same row, the first committer wins. Postgres calls this level REPEATABLE READ (RR).' },
       { term: 'Serializable', def: 'The result of running transactions together equals some one-at-a-time order of them; that order need not match real time.' },
-      { term: 'Snapshot isolation (SI)', def: 'Each transaction reads from a snapshot taken at its start; of two concurrent writers to the same row, the first committer wins.' },
+      { term: 'Serializable snapshot isolation (SSI)', def: 'How Postgres implements SERIALIZABLE: snapshot isolation plus tracking of who read what. It aborts one transaction when the pattern could break the one-at-a-time result.' },
+      { term: 'Linearizable', def: 'Every operation seems to take effect at one instant between its start and its end, as if on a single copy (Herlihy & Wing, 1990).' },
       { term: 'Lost update', def: 'Two transactions read the same value and both write back a result, so one change silently disappears.' },
       { term: 'Write skew', def: 'Two transactions read an overlapping set, then write different rows, together breaking a rule that each one checked.' },
       { term: 'Phantom', def: 'A row that matches a search appears or disappears because another transaction inserted or deleted it.' },
+      { term: 'Row lock / FOR UPDATE', def: 'A lock on one row. <code>SELECT … FOR UPDATE</code> takes it at read time, so other transactions that want the same row wait until you commit. This is pessimistic locking.' },
+      { term: 'Optimistic locking (version column)', def: 'No lock is taken. Each row has a version number, and the write says "only if the version is still the one I read". If someone else changed the row, zero rows are updated and you retry.' },
+      { term: 'Atomic update', def: 'One statement that reads and writes in a single step, such as <code>UPDATE … SET stock = stock - 1 WHERE stock &gt; 0</code>. No other transaction can slip in between.' },
+      { term: '40001 / 40P01', def: 'Postgres error codes (SQLSTATE). 40001 = serialization failure: the database aborted your transaction to keep its promise. 40P01 = deadlock: two transactions each waited for a lock the other held. Both mean "retry the whole transaction".' },
+      { term: 'Replica and replica lag', def: 'A replica is a copy of the database that receives changes from the main copy (the primary). Lag is how far behind it is, usually milliseconds to seconds.' },
       { term: 'Read-your-writes', def: 'A session guarantee: after you write, your own later reads show that write (Terry et al., 1994).' },
-      { term: 'MVCC', def: 'Multi-version concurrency control: the database keeps old row versions so readers do not block writers.' }
+      { term: 'MVCC', def: 'Multi-version concurrency control: the database keeps old row versions so readers do not block writers.' },
+      { term: 'WAL and LSN', def: 'The write-ahead log (WAL) is the ordered list of changes that the primary writes first and replicas replay. A log sequence number (LSN) is a position in that log, so it tells you how far a replica has caught up.' },
+      { term: 'Hot row', def: 'A row that very many transactions want to change at the same time, such as the stock count in a flash sale.' },
+      { term: 'Goodput', def: 'Useful throughput: transactions per second that actually commit, not counting the ones that abort and are retried.' }
     ]
   },
 
@@ -104,53 +117,54 @@ SD.register({
       'Define levels by <b>anomalies forbidden</b> (dirty read, lost update, write skew, phantom), not by vendor names',
       'Every <b>read-modify-write</b> on shared data uses a lock, a version check, an atomic SQL update or SERIALIZABLE',
       'Treat <code>40001</code> and deadlocks as <b>normal outcomes</b>: retry the whole transaction, with a bounded budget',
-      'Push invariants into the database where possible: <b>unique and exclusion constraints, CHECKs</b>',
-      'Route reads deliberately: <b>primary</b> for read-your-writes, replicas with a stated <b>staleness bound</b> otherwise'
+      'Push invariants (rules that must always hold) into the database where possible: <b>unique and exclusion constraints, CHECK constraints</b>',
+      'Route reads deliberately: <b>primary</b> for read-your-writes, replicas with a stated <b>staleness bound</b> (a limit on how old the data may be) otherwise'
     ],
     nonFunctional: [
       'Money and stock: <b>zero</b> lost updates or double bookings, verified by concurrency tests',
-      'Serialization retries <b>&lt; 1%</b> of transactions at p99 load (<em>rule of thumb</em>; alert above it)',
-      'Retry budget: at most <b>3 attempts</b> with jittered backoff, then a clean error',
-      'Replica staleness <b>p99 &lt; 1 s</b>, with read-your-writes for the writer\'s own session',
+      'Serialization retries <b>&lt; 1%</b> of transactions at peak load (<em>rule of thumb</em>; alert above it)',
+      'Retry budget: at most <b>3 attempts</b> with jittered backoff (a short random wait that grows each time), then a clean error',
+      'Replica staleness under 1 s for 99% of reads (written <b>p99 &lt; 1 s</b>; p99 is the 99th percentile), with read-your-writes for the writer\'s own session',
       'Lock waits <b>p99 &lt; 50 ms</b> on hot rows; transactions short, no network calls inside them',
       'Isolation level and routing <b>documented per endpoint</b> and checked in code review'
     ],
     outOfScope: [
       '<b>"We use transactions, so we are safe"</b>: Read Committed transactions still lose updates',
-      '<b>Assuming REPEATABLE READ means the same everywhere</b>: Postgres is SI, MySQL InnoDB differs, ANSI is lock-based',
-      '<b>SERIALIZABLE without a retry loop</b>: the first busy day turns 40001s into user-facing 500s',
+      '<b>Assuming REPEATABLE READ means the same everywhere</b>: Postgres is snapshot isolation, MySQL InnoDB differs, and the SQL standard (ANSI SQL, from the American National Standards Institute (ANSI)) describes a lock-based level',
+      '<b>SERIALIZABLE without a retry loop</b>: the first busy day turns 40001 errors into user-facing 500s',
       '<b>Check-then-insert for uniqueness</b> instead of a unique or exclusion constraint',
       '<b>Reading from a replica right after a write</b> in the same user flow'
     ]
   },
 
   calculator: {
+    intro: 'This models two separate risks for a busy database. <b>Risk 1, stale reads:</b> a user saves something, then reads it back from a replica that has not received the change yet. It depends on the <b>replica lag</b> (how far behind the copy is) and on how soon the user reads again. <b>Risk 2, conflicts:</b> two transactions touch the same row at the same time, so one must abort and retry. It depends on how many transactions run at once and how many <b>hot rows</b> they fight over. Look at the conflict chance: under 1% is cheap, above 10% is a hot spot. Try lowering "hot rows" from 1,000 to 10 and watch the retries explode.',
     inputs: [
-      { id: 'lag', label: 'Replica lag (p50)', min: 1, max: 5000, value: 200, unit: 'ms', log: true },
-      { id: 'gap', label: 'Mean gap from a user\'s write to their next read', min: 50, max: 60000, value: 1500, unit: 'ms', log: true },
-      { id: 'rep', label: 'Reads routed to replicas', min: 0, max: 100, value: 80, unit: '%' },
-      { id: 'tps', label: 'Transactions per second on the hot set', min: 1, max: 20000, value: 500, log: true },
-      { id: 'dur', label: 'Transaction duration', min: 1, max: 2000, value: 20, unit: 'ms', log: true },
-      { id: 'hot', label: 'Hot rows they contend on', min: 1, max: 100000, value: 1000, log: true }
+      { id: 'lag', label: 'Replica lag (typical)', help: 'How far behind the read copy is, in the typical (median) case. Lower is better.', min: 1, max: 5000, value: 200, unit: 'ms', log: true },
+      { id: 'gap', label: 'Average time from a user\'s write to their next read', help: 'For example, save a profile and the page reloads 1.5 s later. A shorter gap means the replica has less time to catch up.', min: 50, max: 60000, value: 1500, unit: 'ms', log: true },
+      { id: 'rep', label: 'Share of reads sent to replicas', help: 'The rest go to the primary, which is always up to date. More replica reads means less load on the primary and more stale reads.', min: 0, max: 100, value: 80, unit: '%' },
+      { id: 'tps', label: 'Transactions per second on the busy rows', help: 'How many transactions per second touch the contended data.', min: 1, max: 20000, value: 500, log: true },
+      { id: 'dur', label: 'How long one transaction runs', help: 'From BEGIN to COMMIT. Shorter transactions overlap with fewer others, so they conflict less.', min: 1, max: 2000, value: 20, unit: 'ms', log: true },
+      { id: 'hot', label: 'Number of hot rows they compete for', help: 'The rows these transactions update. Fewer rows means more transactions hit the same one. 1 is a single stock counter.', min: 1, max: 100000, value: 1000, log: true }
     ],
     outputs: [
-      { label: 'Read-your-writes violation chance per follow-up read', fmt: 'pct', f: (v) => (v.rep / 100) * (1 - Math.exp(-v.lag / v.gap)) * 100 },
-      { label: 'Concurrent transactions in flight (Little\'s law)', fmt: 'raw', f: (v) => (v.tps * v.dur / 1000).toFixed(1) },
-      { label: 'Chance a transaction conflicts (SI / SSI abort)', fmt: 'pct', f: (v) => { const k = v.tps * v.dur / 1000; return (1 - Math.exp(-2 * k / v.hot)) * 100; } },
-      { label: 'Expected attempts per transaction', fmt: 'raw', f: (v) => { const k = v.tps * v.dur / 1000, p = Math.min(0.99, 1 - Math.exp(-2 * k / v.hot)); return (1 / (1 - p)).toFixed(3) + '×'; } },
-      { label: 'Retries per second', fmt: 'raw', f: (v) => { const k = v.tps * v.dur / 1000, p = Math.min(0.99, 1 - Math.exp(-2 * k / v.hot)); return SD.fmt.num(Math.round(v.tps * p / (1 - p))) + ' /s'; } },
-      { label: 'Verdict', fmt: 'raw', f: (v) => { const k = v.tps * v.dur / 1000, p = 1 - Math.exp(-2 * k / v.hot); return p < 0.01 ? 'SERIALIZABLE is cheap here' : p < 0.1 ? 'SERIALIZABLE fine with a retry loop' : 'Hot spot: shorten transactions or use FOR UPDATE / atomic SQL'; } }
+      { label: 'Chance a user does not see their own write', help: 'Chance that the follow-up read lands on a replica that is still behind (a read-your-writes violation). Lower is better.', fmt: 'pct', f: (v) => (v.rep / 100) * (1 - Math.exp(-v.lag / v.gap)) * 100 },
+      { label: 'Transactions running at the same moment', help: 'Rate times duration (Little\'s law). The more that overlap, the more can collide.', fmt: 'raw', f: (v) => (v.tps * v.dur / 1000).toFixed(1) },
+      { label: 'Chance a transaction conflicts and aborts', help: 'Chance that another running transaction touches the same row, so one is aborted under snapshot isolation or SERIALIZABLE. Lower is better.', fmt: 'pct', f: (v) => { const k = v.tps * v.dur / 1000; return (1 - Math.exp(-2 * k / v.hot)) * 100; } },
+      { label: 'Average attempts per transaction', help: '1.000× means almost no retries. 2× means every transaction runs twice on average, doubling the database work.', fmt: 'raw', f: (v) => { const k = v.tps * v.dur / 1000, p = Math.min(0.99, 1 - Math.exp(-2 * k / v.hot)); return (1 / (1 - p)).toFixed(3) + '×'; } },
+      { label: 'Retries per second', help: 'Extra transactions the database runs only because of aborts. Lower is better.', fmt: 'raw', f: (v) => { const k = v.tps * v.dur / 1000, p = Math.min(0.99, 1 - Math.exp(-2 * k / v.hot)); return SD.fmt.num(Math.round(v.tps * p / (1 - p))) + ' /s'; } },
+      { label: 'Verdict', help: 'Whether running these transactions as SERIALIZABLE is affordable, and what to do if not.', fmt: 'raw', f: (v) => { const k = v.tps * v.dur / 1000, p = 1 - Math.exp(-2 * k / v.hot); return p < 0.01 ? 'SERIALIZABLE is cheap here' : p < 0.1 ? 'SERIALIZABLE fine with a retry loop' : 'Hot spot: shorten transactions or use FOR UPDATE / atomic SQL'; } }
     ],
-    note: 'Stale-read model: the follow-up read hits a replica with probability <i>rep</i> and arrives before the write is replayed with probability <code>1 − e^(−lag/gap)</code> (exponential gaps, <em>estimate</em>). Conflict model: each transaction touches one uniformly random hot row and overlaps with <code>k = tps × duration</code> others, so <code>P ≈ 1 − e^(−2k/rows)</code>. This is a <em>rule-of-thumb</em> upper bound for write-write conflicts; SSI can also abort on read-write patterns (false positives), and skewed keys make it much worse. Measure with <code>pg_stat_database.xact_rollback</code> and your retry counter.'
+    note: '<b>How the numbers are worked out.</b> Stale reads: the follow-up read goes to a replica with the share you set, and it arrives before the replica has caught up with probability <code>1 − e^(−lag/gap)</code> (an <em>estimate</em> that assumes the gaps vary randomly). Conflicts: each transaction touches one hot row picked at random and overlaps with <code>k = rate × duration</code> others, so the chance is about <code>1 − e^(−2k/rows)</code>. This is a <em>rule-of-thumb</em> upper bound for two writers on one row. Real numbers can be worse: SERIALIZABLE in Postgres also aborts on some read-write patterns that were in fact harmless (false positives), and a few very popular keys concentrate the load. Measure with <code>pg_stat_database.xact_rollback</code> and your own retry counter. <b>What to notice:</b> the isolation level is rarely the expensive part. The cost comes from many transactions wanting the same few rows, and shortening the transaction or spreading the rows cuts it directly.'
   },
 
   api: [
-    { m: 'ADR', p: 'ADR-021: isolation and routing per use case', d: 'Default <b>READ COMMITTED</b> + atomic SQL; <b>SERIALIZABLE + retry</b> for booking and transfers; replica reads only for catalog and reports, with a 1 s staleness bound. Lists the anomaly each choice prevents.' },
-    { m: 'SQL', p: 'Constraints that encode invariants', d: '<code>UNIQUE (seat_id, show_id)</code>, <code>EXCLUDE USING gist (room WITH =, during WITH &amp;&amp;)</code>, <code>CHECK (balance &gt;= 0)</code>. The cheapest serializability is a constraint the database enforces for you.' },
-    { m: 'POLICY', p: 'Retry contract', d: 'Retry on <code>40001</code> and <code>40P01</code> only, whole transaction, max 3 attempts, exponential backoff with jitter, idempotency key on the request. Never retry inside the transaction.' },
-    { m: 'HTTP', p: 'PUT /orders/{id} + If-Match', d: 'Optimistic concurrency at the API: the client sends the <code>ETag</code> (row version) it read; a mismatch returns <b>412 Precondition Failed</b> instead of overwriting.' },
+    { m: 'ADR', p: 'ADR-021: isolation and routing per use case', d: 'An architecture decision record (ADR) is a short note that records one design decision and why. This one says: default <b>READ COMMITTED</b> + atomic SQL; <b>SERIALIZABLE + retry</b> for booking and transfers; replica reads only for catalog and reports, with a 1 s staleness bound. It lists the anomaly each choice prevents.' },
+    { m: 'SQL', p: 'Constraints that encode invariants', d: '<code>UNIQUE (seat_id, show_id)</code>, <code>EXCLUDE USING gist (room WITH =, during WITH &amp;&amp;)</code>, <code>CHECK (balance &gt;= 0)</code>. A constraint is a rule the database itself checks on every write, at every isolation level. It is the cheapest way to make a rule safe.' },
+    { m: 'POLICY', p: 'Retry contract', d: 'Retry on <code>40001</code> (serialization failure) and <code>40P01</code> (deadlock) only, whole transaction, max 3 attempts, exponential backoff with jitter, idempotency key on the request (so a repeated request is not applied twice). Never retry inside the transaction.' },
+    { m: 'HTTP', p: 'PUT /orders/{id} + If-Match', d: 'Optimistic locking at the API: the client sends back the <code>ETag</code> (a tag that identifies the row version it read). If the row has changed since, the server returns <b>412 Precondition Failed</b> instead of overwriting.' },
     { m: 'DOC', p: 'Read-routing matrix', d: 'For each endpoint: primary, replica, or "primary for N s after this session wrote" (read-your-writes). Names the <b>session guarantee</b> each route provides.' },
-    { m: 'SLO', p: 'Contention SLO', d: 'Serialization failures &lt; 1% of transactions; lock wait p99 &lt; 50 ms; replica <code>replay_lag</code> p99 &lt; 1 s.' }
+    { m: 'SLO', p: 'Contention SLO', d: 'A service level objective (SLO) is a measurable target you promise to keep. Here: serialization failures &lt; 1% of transactions; lock wait p99 &lt; 50 ms; replica <code>replay_lag</code> p99 &lt; 1 s.' }
   ],
 
   dataModel: [
@@ -165,14 +179,14 @@ SD.register({
     nodes: [
       { id: 'cliA', label: 'Client A', sub: 'nurse 1 / buyer 1', kind: 'client', wide: [150, 0], tall: [70, 0], tip: 'One concurrent request. Its operations interleave with Client B\'s.' },
       { id: 'cliB', label: 'Client B', sub: 'nurse 2 / buyer 2', kind: 'client', wide: [450, 0], tall: [350, 0], tip: 'The other concurrent request.' },
-      { id: 'iso', label: 'Isolation policy', sub: 'RC · RR (SI) · SSI', kind: 'policy', wide: [800, 0], tall: [210, 0], tip: 'Chosen per transaction: SET TRANSACTION ISOLATION LEVEL, or @Transactional(isolation = ...).' },
+      { id: 'iso', label: 'Isolation policy', sub: 'per transaction', kind: 'policy', wide: [800, 0], tall: [210, 0], tip: 'The isolation level: Read Committed, Repeatable Read (snapshot isolation) or Serializable. Chosen per transaction with SET TRANSACTION ISOLATION LEVEL, or @Transactional(isolation = ...) in Spring.' },
       { id: 'app', label: 'Order service', sub: '@Transactional', kind: 'service', wide: [300, 125], tall: [210, 105], tip: 'Opens the transaction, runs read → decide → write, commits. The bug usually lives here, in the decide step.' },
       { id: 'router', label: 'Read router', sub: 'primary or replica', kind: 'edge', wide: [600, 125], tall: [350, 105], tip: 'Sends writes and fresh reads to the primary, other reads to replicas. Read-your-writes needs a rule here.' },
-      { id: 'retry', label: 'Retry loop', sub: 'on 40001 / 40P01', kind: 'compute', wide: [150, 250], tall: [70, 105], tip: 'Re-runs the whole transaction after a serialization failure or deadlock, with backoff and a small budget.' },
-      { id: 'primary', label: 'Postgres primary', sub: 'MVCC · row locks', kind: 'store', wide: [450, 250], tall: [210, 210], tip: 'Serves all writes. Each transaction reads a snapshot; concurrent writers to one row wait on its row lock.' },
-      { id: 'replica', label: 'Read replica', sub: 'async · lag ~ms–s', kind: 'store', wide: [800, 250], tall: [350, 210], tip: 'Replays the WAL stream later. Reads here can be stale; serializable transactions cannot run here as serializable writes.' },
-      { id: 'mvcc', label: 'MVCC versions', sub: 'snapshot per stmt/tx', kind: 'cache', wide: [300, 375], tall: [70, 210], tip: 'Read Committed takes a new snapshot per statement; Repeatable Read and Serializable keep one snapshot for the whole transaction.' },
-      { id: 'ssi', label: 'SSI tracker', sub: 'SIREAD locks · rw edges', kind: 'compute', wide: [600, 375], tall: [210, 315], tip: 'Only at SERIALIZABLE: records what each transaction read and flags a dangerous structure of two read-write dependencies, then aborts one transaction.' }
+      { id: 'retry', label: 'Retry loop', sub: 'on error 40001 / 40P01', kind: 'compute', wide: [150, 250], tall: [70, 105], tip: 'Re-runs the whole transaction after a serialization failure or deadlock, with backoff and a small budget.' },
+      { id: 'primary', label: 'Postgres primary', sub: 'row versions · row locks', kind: 'store', wide: [450, 250], tall: [210, 210], tip: 'The main copy. Serves all writes. Each transaction reads a snapshot; two writers to the same row cannot run together: the second waits for the first one\'s row lock.' },
+      { id: 'replica', label: 'Read replica', sub: 'async · lag ~ms–s', kind: 'store', wide: [800, 250], tall: [350, 210], tip: 'A copy that replays the primary\'s write-ahead log (WAL) a little later. Reads here can be stale (out of date). It accepts no writes.' },
+      { id: 'mvcc', label: 'Row versions', sub: 'snapshots (MVCC)', kind: 'cache', wide: [300, 375], tall: [70, 210], tip: 'Multi-version concurrency control (MVCC): the database keeps old versions of each row, so a reader can see the data as it was at its snapshot. Read Committed takes a new snapshot per statement; Repeatable Read and Serializable keep one snapshot for the whole transaction.' },
+      { id: 'ssi', label: 'Serializable check', sub: 'tracks reads and writes', kind: 'compute', wide: [600, 375], tall: [210, 315], tip: 'Only at SERIALIZABLE. This is serializable snapshot isolation (SSI): Postgres records what each transaction read (it calls these records SIREAD locks; they block nobody). When one transaction reads data that another changes, and the pattern could break the one-at-a-time result, it aborts one of them.' }
     ],
     edges: [
       { from: 'cliA', to: 'app' },
@@ -182,7 +196,7 @@ SD.register({
       { from: 'app', to: 'retry', bidi: true },
       { from: 'router', to: 'primary', bidi: true },
       { from: 'router', to: 'replica', bidi: true },
-      { from: 'primary', to: 'replica', label: 'WAL async' },
+      { from: 'primary', to: 'replica', label: 'changes, later' },
       { from: 'primary', to: 'mvcc', bidi: true },
       { from: 'primary', to: 'ssi', bidi: true }
     ]
@@ -190,66 +204,90 @@ SD.register({
 
   scenarios: [
     {
-      id: 'lost', title: 'Lost update under Read Committed', tone: 'err',
+      id: 'lost', title: 'Two buyers, one item: the lost update', tone: 'err',
       steps: [
-        { text: 'Both clients buy the last item. Each transaction runs <code>SELECT stock FROM item WHERE id = 7</code> and reads <b>1</b>.', flow: [['cliA>app', 'cliB>app'], 'app>router', 'router>primary', 'primary>mvcc'], badges: { primary: 'stock = 1' } },
-        { text: 'Each decides in Java: <code>1 &gt; 0</code>, so sell. A writes <code>stock = 0</code> and takes the <b>row lock</b>.', flow: ['app>router', 'router>primary'], badges: { primary: ['A locks row', 'info'] } },
-        { text: 'B\'s <code>UPDATE … SET stock = 0</code> <b>waits</b> on A\'s row lock. A commits; Read Committed lets B proceed and write its <b>precomputed</b> 0.', flow: ['router>primary'], warn: ['primary'], badges: { primary: ['B waited, then wrote', 'warn'] }, tone: 'warn' },
-        { text: 'Both commit: <b>two orders, one item</b>. No error was raised, because Read Committed does not forbid lost updates.', nodes: ['cliA', 'cliB', 'primary'], err: ['primary'], badges: { primary: ['sold twice', 'err'] }, tone: 'err' },
-        { text: 'Fixes: atomic <code>UPDATE … SET stock = stock - 1 WHERE stock &gt; 0</code>, or <code>SELECT … FOR UPDATE</code>, or a <b>version column</b>, or REPEATABLE READ, where B gets <code>40001</code>.', nodes: ['iso', 'app'], ok: ['app'], badges: { iso: ['pick one', 'ok'] }, tone: 'ok' }
+        { text: 'One item is left: <code>stock = 1</code>. Both clients buy it at the same moment. Each transaction runs <code>SELECT stock FROM item WHERE id = 7</code> and reads <b>1</b>. The isolation level is the Postgres default, <b>Read Committed</b>.', flow: [['cliA>app', 'cliB>app'], 'app>router', 'router>primary', 'primary>mvcc'], badges: { primary: 'stock = 1' } },
+        { text: 'Each decides in Java: <code>1 &gt; 0</code>, so sell. A writes <code>stock = 0</code> and takes the <b>row lock</b>: until A commits, nobody else may change this row.', flow: ['app>router', 'router>primary'], badges: { primary: ['A locks row', 'info'] } },
+        { text: 'B\'s <code>UPDATE … SET stock = 0</code> <b>waits</b> for A\'s row lock. A commits. Read Committed then lets B continue, and B writes the <b>0 it computed earlier</b> from the old value 1. B never looks at the row again.', status: 'problem', flow: ['router>primary'], warn: ['primary'], badges: { primary: ['B waited, then wrote', 'warn'] }, tone: 'warn' },
+        { text: 'Both commit: <b>two orders, one item</b>. No error was raised, because Read Committed does not forbid lost updates. <b>This is wrong</b>, and nothing in the logs shows it.', status: 'wrong', nodes: ['cliA', 'cliB', 'primary'], err: ['primary'], badges: { primary: ['sold twice', 'err'] }, tone: 'err' },
+        { text: 'Four fixes, each makes B see A\'s result. (1) One atomic statement: <code>UPDATE … SET stock = stock - 1 WHERE stock &gt; 0</code>. (2) Lock at read time: <code>SELECT … FOR UPDATE</code>. (3) A <b>version column</b> checked on write. (4) REPEATABLE READ, where B is aborted with error <code>40001</code> and retried.', status: 'fix', nodes: ['iso', 'app'], ok: ['app'], badges: { iso: ['pick one', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose the atomic statement</b> whenever the change fits in one SQL statement: it is the cheapest and never aborts. <b>Choose the lock or the version column</b> when Java code must decide between the read and the write. <b>Never</b> leave "read, decide, write" unprotected on shared data.', status: 'choose', nodes: ['iso'], badges: { iso: ['atomic SQL first', 'info'] } }
       ]
     },
     {
-      id: 'skew', title: 'Write skew: SI allows it, SSI aborts it', tone: 'warn',
+      id: 'skew', title: 'Two nurses, two rows: write skew', tone: 'warn',
       steps: [
-        { text: 'Rota rule: at least one doctor on call. A and B both run <code>SELECT count(*) … WHERE on_call</code> and see <b>2</b>.', flow: [['cliA>app', 'cliB>app'], 'app>router', 'router>primary'], badges: { primary: 'on call = 2' } },
-        { text: 'A sets <b>Alice</b> off call; B sets <b>Bob</b> off call. <b>Different rows</b>, so no row lock conflict and no first-committer-wins.', flow: ['router>primary', 'primary>mvcc'], badges: { mvcc: 'two new versions' } },
-        { text: 'Under <b>REPEATABLE READ</b> (snapshot isolation in Postgres) both commit. Nobody is on call. This is <b>write skew</b>, anomaly A5B in Berenson et al.', nodes: ['primary'], err: ['primary'], badges: { primary: ['on call = 0', 'err'] }, tone: 'err' },
-        { text: 'Under <b>SERIALIZABLE</b>, the SSI tracker saw A read Bob\'s row that B wrote, and B read Alice\'s row that A wrote: a <b>cycle of rw-dependencies</b>.', flow: ['primary>ssi', 'ssi>primary'], warn: ['ssi'], badges: { ssi: ['A ⇄ B rw', 'warn'] }, tone: 'warn' },
-        { text: 'A commits first. B\'s COMMIT fails with <code>40001 could not serialize access</code>. The retry loop re-runs B, which now sees <b>1</b> on call and refuses.', flow: ['primary>app', 'app>retry', 'retry>app', 'app>router', 'router>primary'], ok: ['retry', 'primary'], badges: { retry: ['retry 1 ✓', 'ok'], primary: ['on call = 1', 'ok'] }, tone: 'ok' }
+        { text: 'The rota rule: at least one doctor on call. Alice and Bob are on call. Nurses A and B both run <code>SELECT count(*) … WHERE on_call</code> and see <b>2</b>.', flow: [['cliA>app', 'cliB>app'], 'app>router', 'router>primary'], badges: { primary: 'on call = 2' } },
+        { text: 'A sets <b>Alice</b> off call. B sets <b>Bob</b> off call. These are <b>different rows</b>, so neither waits for the other\'s row lock, and the "first committer wins" rule of snapshot isolation does not apply.', status: 'problem', flow: ['router>primary', 'primary>mvcc'], badges: { mvcc: 'two new versions' } },
+        { text: 'Under <b>REPEATABLE READ</b> (snapshot isolation in Postgres) both commit. Nobody is on call. <b>This is wrong.</b> It is called <b>write skew</b> (listed as anomaly "A5B" in Berenson et al.). Each transaction was correct on its own snapshot.', status: 'wrong', nodes: ['primary'], err: ['primary'], badges: { primary: ['on call = 0', 'err'] }, tone: 'err' },
+        { text: 'Now run both as <b>SERIALIZABLE</b>. Postgres tracks what each transaction read. It notices that A read a row B then changed (Bob), and B read a row A then changed (Alice). Each depends on the other: a <b>cycle of read-write dependencies</b>. No one-at-a-time order could give this result.', status: 'fix', flow: ['primary>ssi', 'ssi>primary'], warn: ['ssi'], badges: { ssi: ['A ⇄ B read-write', 'warn'] }, tone: 'warn' },
+        { text: 'A commits first. B\'s COMMIT fails with <code>40001 could not serialize access</code>. The retry loop runs B again from the start. B now counts <b>1</b> on call and refuses to send Bob home. <b>This is correct.</b>', status: 'correct', flow: ['primary>app', 'app>retry', 'retry>app', 'app>router', 'router>primary'], ok: ['retry', 'primary'], badges: { retry: ['retry 1 ✓', 'ok'], primary: ['on call = 1', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose SERIALIZABLE with a retry loop</b> when a rule spans several rows and few transactions compete. <b>Choose a lock on a shared parent row</b> (the shift) when you must stay on Read Committed. Row locks on the rows you update are <b>not enough</b>: the two nurses updated different rows.', status: 'choose', nodes: ['iso', 'ssi'], badges: { iso: ['SERIALIZABLE + retry', 'info'] } }
       ]
     },
     {
-      id: 'stale', title: 'Stale replica read: read-your-writes broken', tone: 'warn',
+      id: 'stale', title: 'Old data from a replica: "my change vanished"', tone: 'warn',
       steps: [
-        { text: 'Client A renames its profile. The write commits on the <b>primary</b>.', flow: ['cliA>app', 'app>router', 'router>primary'], ok: ['primary'], badges: { primary: ['name = Anna', 'ok'] } },
-        { text: 'The redirect loads the profile page. The router sends the read to the <b>replica</b>, which has not replayed that WAL yet.', flow: ['app>router', 'router>replica'], warn: ['replica'], badges: { replica: ['name = Ann (old)', 'warn'] }, tone: 'warn' },
-        { text: 'The user sees the old name and edits again. Isolation level does <b>not</b> matter: this is a <b>replication</b> guarantee (read-your-writes), not a transaction one.', nodes: ['iso', 'replica'], err: ['cliA'], badges: { cliA: ['"my change vanished"', 'err'] }, tone: 'err' },
-        { text: 'Fix: route this session to the primary for a few seconds after a write, or wait until the replica\'s replay LSN passes the session\'s commit LSN.', flow: ['primary>replica', 'app>router', 'router>primary'], ok: ['router', 'cliA'], badges: { router: ['sticky to primary', 'ok'] }, tone: 'ok' }
+        { text: 'Client A renames its profile from Ann to Anna. The write commits on the <b>primary</b>, the main copy that takes all writes.', status: 'correct', flow: ['cliA>app', 'app>router', 'router>primary'], ok: ['primary'], badges: { primary: ['name = Anna', 'ok'] } },
+        { text: 'The page reloads. The router sends this read to the <b>replica</b>, a copy that receives changes a little later. The replica has not yet replayed that change from the primary\'s write-ahead log (WAL), so it answers with the old name.', status: 'problem', flow: ['app>router', 'router>replica'], warn: ['replica'], badges: { replica: ['name = Ann (old)', 'warn'] }, tone: 'warn' },
+        { text: 'The user sees the old name and edits again. <b>This is wrong for the person who just saved.</b> A stronger isolation level would <b>not</b> help: the transaction was fine. What is missing is a replication guarantee called <b>read-your-writes</b>.', status: 'wrong', nodes: ['iso', 'replica'], err: ['cliA'], badges: { cliA: ['"my change vanished"', 'err'] }, tone: 'err' },
+        { text: 'The fix is in the router. Either send this session to the primary for a few seconds after it writes, or remember the write\'s position in the log (its log sequence number, LSN) and use a replica only once it has replayed past that position.', status: 'fix', flow: ['primary>replica', 'app>router', 'router>primary'], ok: ['router', 'cliA'], badges: { router: ['sticky to primary', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose replica reads</b> for pages where data a second old is harmless: catalogue, search, reports, other people\'s profiles. <b>Choose the primary (or the wait-for-replica rule)</b> for anything a user reads right after they changed it.', status: 'choose', nodes: ['router'], badges: { router: ['route per read', 'info'] } }
       ]
     },
     {
-      id: 'pess', title: 'FOR UPDATE vs optimistic version', tone: 'info',
+      id: 'pess', title: 'Lock first, or check at the end?', tone: 'info',
       steps: [
-        { text: '<b>Pessimistic</b>: <code>SELECT … FOR UPDATE</code> locks the row at read time. B\'s locking read <b>waits</b> until A commits, then sees A\'s value.', flow: ['cliA>app', 'app>router', 'router>primary', 'cliB>app'], badges: { primary: ['B waits on lock', 'info'] } },
-        { text: 'Good when conflicts are <b>frequent</b>: nobody does work that is thrown away. Cost: lock waits, and deadlocks if rows are locked in different orders.', nodes: ['primary'], warn: ['primary'], badges: { primary: ['lock wait p99', 'warn'] } },
-        { text: '<b>Optimistic</b>: read without locks, then <code>UPDATE … WHERE id = ? AND version = 4</code>. If 0 rows change, someone else won; JPA throws <code>OptimisticLockException</code>.', flow: ['app>router', 'router>primary', 'primary>app', 'app>retry'], badges: { retry: 'reload + retry' } },
-        { text: 'Good when conflicts are <b>rare</b> and the read spans a user\'s think time (HTTP <code>If-Match</code>). Never hold a database lock across a user\'s think time.', nodes: ['app', 'retry'], ok: ['app', 'retry'], badges: { app: ['no locks held', 'ok'] }, tone: 'ok' }
+        { text: '<b>Pessimistic locking</b> assumes a conflict will happen. <code>SELECT … FOR UPDATE</code> locks the row at read time. B\'s locking read <b>waits</b> until A commits, then sees A\'s new value. The lost update cannot happen.', status: 'correct', flow: ['cliA>app', 'app>router', 'router>primary', 'cliB>app'], badges: { primary: ['B waits on lock', 'info'] } },
+        { text: 'The cost: everyone queues for the lock, so waits grow under load. And if two transactions lock the same rows in a different order, each waits for the other forever. This is a <b>deadlock</b>; Postgres detects it and aborts one with error <code>40P01</code>.', status: 'tradeoff', nodes: ['primary'], warn: ['primary'], badges: { primary: ['lock waits', 'warn'] } },
+        { text: '<b>Optimistic locking</b> assumes a conflict is unlikely. Read without locks, then write with <code>UPDATE … WHERE id = ? AND version = 4</code>. If 0 rows change, someone else got there first. The Java Persistence API (JPA) throws <code>OptimisticLockException</code>, and you reload and retry.', status: 'correct', flow: ['app>router', 'router>primary', 'primary>app', 'app>retry'], badges: { retry: 'reload + retry' } },
+        { text: 'The cost: the loser\'s work is thrown away and done again. With many conflicts, most attempts are wasted.', status: 'tradeoff', nodes: ['app', 'retry'], warn: ['retry'], badges: { retry: ['wasted work', 'warn'] } },
+        { text: '<b>Choose pessimistic</b> (<code>FOR UPDATE</code>) when conflicts are <b>frequent</b> and the transaction is short. <b>Choose optimistic</b> (version column, or HTTP <code>If-Match</code>) when conflicts are <b>rare</b>, or when a person thinks between the read and the write. <b>Never</b> hold a database lock while a user is looking at a form.', status: 'choose', nodes: ['app', 'retry'], ok: ['app', 'retry'], badges: { app: ['no lock across think time', 'ok'] }, tone: 'ok' }
       ]
     },
     {
-      id: 'hot', title: 'Under load: SERIALIZABLE on a hot row', tone: 'warn',
+      id: 'hot', title: 'Flash sale: the strongest level on one busy row', tone: 'warn',
       steps: [
-        { text: 'Flash sale: 2,000 transactions per second all touch the same <b>stock row</b>, each running ~20 ms. About 40 are in flight at any moment.', flow: [['cliA>app', 'cliB>app'], 'app>router', 'router>primary'], warn: ['primary'], badges: { primary: ['~40 in flight', 'warn'] }, tone: 'warn' },
-        { text: 'At SERIALIZABLE nearly every pair conflicts. Most transactions abort with <code>40001</code>; retries add more load, and goodput falls.', flow: ['primary>app', 'app>retry', 'retry>app', 'app>router', 'router>primary'], err: ['retry', 'primary'], badges: { retry: ['retry storm', 'err'] }, tone: 'err' },
-        { text: 'Fix the access pattern, not the level: one atomic <code>UPDATE … WHERE stock &gt; 0 RETURNING</code> queues on the row lock but never aborts.', flow: ['app>router', 'router>primary'], ok: ['primary'], badges: { primary: ['1 statement, no retry', 'ok'] } },
-        { text: 'Or split the hot row into <b>N stock buckets</b>, or reserve through a queue. Keep SERIALIZABLE for the low-contention, multi-row invariants.', nodes: ['iso', 'primary'], ok: ['iso'], badges: { iso: ['level per use case', 'ok'] }, tone: 'ok' }
+        { text: 'A flash sale. 2,000 transactions per second all touch the same <b>stock row</b>, and each runs about 20 ms. So about 40 are running at any moment, all wanting one row. Such a row is called a <b>hot row</b>.', status: 'problem', flow: [['cliA>app', 'cliB>app'], 'app>router', 'router>primary'], warn: ['primary'], badges: { primary: ['~40 at once', 'warn'] }, tone: 'warn' },
+        { text: 'At SERIALIZABLE nearly every pair conflicts. Most transactions abort with <code>40001</code>. Each retry adds more load, which causes more aborts. This is a <b>retry storm</b>, and the number of transactions that actually commit (the goodput) falls. <b>The data stays correct, but the service is too slow to use.</b>', status: 'wrong', flow: ['primary>app', 'app>retry', 'retry>app', 'app>router', 'router>primary'], err: ['retry', 'primary'], badges: { retry: ['retry storm', 'err'] }, tone: 'err' },
+        { text: 'Fix the way the row is accessed, not the level. One atomic statement, <code>UPDATE … WHERE stock &gt; 0 RETURNING</code>, makes the transactions queue briefly on the row lock. Each takes its turn, sees the latest stock, and none aborts.', status: 'fix', flow: ['app>router', 'router>primary'], ok: ['primary'], badges: { primary: ['1 statement, no retry', 'ok'] } },
+        { text: 'If one row is still too busy, split the stock into <b>N buckets</b> (several rows that each hold part of the stock), or take reservations through a queue.', status: 'fix', nodes: ['primary'], ok: ['primary'], badges: { primary: ['N stock buckets', 'ok'] } },
+        { text: '<b>Choose atomic SQL on Read Committed</b> for hot single-row counters. <b>Keep SERIALIZABLE</b> for rules that span several rows on data with little contention. One service normally uses both.', status: 'choose', nodes: ['iso', 'primary'], ok: ['iso'], badges: { iso: ['level per use case', 'ok'] }, tone: 'ok' }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Start from the default, <b>Read Committed</b>, and ask of every write: <b>does it read a value, decide, and write back?</b> If yes, it needs one of the protections below. If no (a plain insert, or an overwrite where the last value is always right), the default is enough.', status: 'choose', nodes: ['iso'], badges: { iso: ['per transaction', 'info'] } },
+        { text: '<b>The change fits one statement</b> (decrement stock, add to a balance): choose an <b>atomic UPDATE</b> with a <code>WHERE</code> condition, or a <b>constraint</b> (unique, exclusion, CHECK). Cheapest, no retries, works at every level.', status: 'correct', flow: ['cliA>app', 'app>router', 'router>primary'], ok: ['primary'], badges: { primary: ['atomic SQL / constraint', 'ok'] }, tone: 'ok' },
+        { text: '<b>Code must decide between read and write, on one row</b>: choose <code>SELECT … FOR UPDATE</code> when conflicts are frequent, a <b>version column</b> when they are rare or a user thinks in between.', status: 'correct', nodes: ['app', 'retry', 'primary'], ok: ['app'], badges: { app: ['lock or version', 'ok'] }, tone: 'ok' },
+        { text: '<b>The rule spans several rows</b> ("at least one on call", "total of two accounts stays positive"): choose <b>SERIALIZABLE with a retry loop</b>, as long as contention is low. On a hot row, go back to atomic SQL.', status: 'correct', flow: ['primary>ssi', 'primary>app', 'app>retry'], ok: ['ssi', 'retry'], badges: { ssi: ['SERIALIZABLE', 'ok'], retry: ['retry on 40001', 'ok'] }, tone: 'ok' },
+        { text: '<b>Reads</b> are a separate choice. Read from a <b>replica</b> when slightly old data is harmless. Read from the <b>primary</b> right after the same user wrote.', status: 'correct', flow: ['app>router', 'router>replica'], ok: ['router'], badges: { router: ['fresh read → primary', 'ok'], replica: ['browse, reports', 'info'] }, tone: 'ok' },
+        { text: '<b>Never</b>: "we use transactions, so we are safe"; SERIALIZABLE without a retry loop; check-then-insert for uniqueness in place of a constraint; a stronger isolation level to cure a stale replica read.', status: 'wrong', nodes: ['iso', 'replica'], err: ['iso'], badges: { iso: ['name the anomaly', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'A booking service on Postgres with one async replica. Choose the isolation level, how read-modify-write is written, where reads go, and how hot the data is. Numbers are <em>illustrative</em>, derived from the mechanisms on this page.',
+    intro: 'You are configuring a booking service on Postgres with one replica that receives changes a moment late. Pick one option in each row: the isolation level, how the code does "read, decide, write", where reads go, and how many requests compete for the same rows. Then read the meters and the verdict. A green bar is good and a red bar is bad. The numbers are <em>illustrative</em>, derived from the mechanisms on this page, not measured.',
     diagram: null,
+    meterHelp: {
+      'Lost-update risk': 'Can two requests read the same value and both write back, so one change disappears (for example, the last item sold twice)? "Prevented" is best.',
+      'Write-skew / phantom risk': 'Can two requests each check a rule, change different rows, and break the rule together (for example, nobody left on call, or a room booked twice)? "Prevented" is best.',
+      'Stale-read risk': 'Can a read return old data, in particular can a user fail to see their own change? "None" is best.',
+      'Abort / retry rate': 'Share of transactions the database cancels so that they must run again. Lower is better; above 20% the service spends most of its time redoing work.',
+      'Typical latency (incl. retries)': 'Time for a typical (median) transaction, counting the time spent on attempts that were aborted and on waiting for locks. Lower is better.',
+      'Useful throughput (goodput)': 'Transactions per second that actually commit. Higher is better.'
+    },
     controls: [
-      { id: 'iso', label: 'Isolation level', type: 'seg', value: 'rc', options: [
-        { v: 'rc', l: 'READ COMMITTED' }, { v: 'rr', l: 'REPEATABLE READ (SI)' }, { v: 'ser', l: 'SERIALIZABLE (SSI)' }] },
-      { id: 'rmw', label: 'Read-modify-write style', type: 'seg', value: 'naive', options: [
-        { v: 'naive', l: 'Read, decide, write' }, { v: 'lock', l: 'SELECT … FOR UPDATE' }, { v: 'opt', l: '@Version (optimistic)' }, { v: 'atomic', l: 'Atomic SQL + constraint' }] },
-      { id: 'route', label: 'Read routing', type: 'seg', value: 'primary', options: [
-        { v: 'primary', l: 'All reads on primary' }, { v: 'replica', l: 'Reads on replica' }, { v: 'ryw', l: 'Replica + read-your-writes' }] },
-      { id: 'cont', label: 'Contention', type: 'seg', value: 'low', options: [
-        { v: 'low', l: 'Low (many rows)' }, { v: 'high', l: 'Hot rows (flash sale)' }] }
+      { id: 'iso', label: 'Isolation level', hint: 'How much the database protects a transaction from others that run at the same time.', type: 'seg', value: 'rc', options: [
+        { v: 'rc', l: 'READ COMMITTED', hint: 'The Postgres default. Each statement sees the latest committed data. Never aborts for conflicts, but allows lost updates and write skew unless the code protects itself.' }, { v: 'rr', l: 'REPEATABLE READ (snapshot)', hint: 'The transaction reads one frozen snapshot. Two writers to the same row: the second is aborted (40001). Stops lost updates, still allows write skew.' }, { v: 'ser', l: 'SERIALIZABLE', hint: 'The result always equals some one-at-a-time order. Stops every anomaly. Costs a few percent and aborts (40001) that you must retry.' }] },
+      { id: 'rmw', label: 'How the code reads, decides and writes', hint: 'The pattern used when new data depends on old data, such as "if stock is above 0, sell one".', type: 'seg', value: 'naive', options: [
+        { v: 'naive', l: 'Read, decide, write', hint: 'A SELECT, then Java logic, then an UPDATE, with no protection. Simple, and unsafe when two requests overlap.' }, { v: 'lock', l: 'SELECT … FOR UPDATE', hint: 'Lock the row when reading it (pessimistic). Others wait their turn. Safe for one row; slow when many requests queue for it.' }, { v: 'opt', l: '@Version (optimistic)', hint: 'No lock. The write succeeds only if the row version is unchanged; otherwise retry. Cheap when conflicts are rare, wasteful when they are common.' }, { v: 'atomic', l: 'Atomic SQL + constraint', hint: 'One statement does the check and the change, and a database constraint guards the rule. Fastest and safest when the logic fits in SQL.' }] },
+      { id: 'route', label: 'Where reads go', hint: 'The primary is always up to date. A replica takes load off it but is a moment behind.', type: 'seg', value: 'primary', options: [
+        { v: 'primary', l: 'All reads on primary', hint: 'Every read is current. The primary carries all the load, so total capacity is lower.' }, { v: 'replica', l: 'Reads on replica', hint: 'Reads are spread out and cheap, but can be old. A user may not see what they just saved.' }, { v: 'ryw', l: 'Replica + read-your-writes', hint: 'Reads use the replica, except that a user who just wrote is sent to the primary for a short time. Other users may still see data up to about 1 s old.' }] },
+      { id: 'cont', label: 'How many requests compete for the same rows', hint: 'Contention: the chance that two transactions want the same row at the same time.', type: 'seg', value: 'low', options: [
+        { v: 'low', l: 'Low (many rows)', hint: 'Requests are spread over many rows, such as different users\' accounts. Conflicts are rare (about 1%).' }, { v: 'high', l: 'Hot rows (flash sale)', hint: 'Most requests want the same few rows, such as one stock counter. Conflicts are the normal case.' }] }
     ],
     evaluate(s) {
       const hot = s.cont === 'high';
@@ -257,14 +295,14 @@ SD.register({
       // lost update risk
       let lu, luS;
       if (s.rmw === 'atomic' || s.rmw === 'lock' || s.rmw === 'opt') { lu = 'prevented by ' + { atomic: 'atomic SQL', lock: 'row lock', opt: 'version check' }[s.rmw]; luS = 0.95; }
-      else if (isoRank >= 1) { lu = 'prevented: 40001 on concurrent update'; luS = 0.9; }
-      else { lu = hot ? 'high: concurrent writers overwrite each other' : 'possible under concurrency'; luS = hot ? 0.05 : 0.3; }
+      else if (isoRank >= 1) { lu = 'prevented: second writer aborted (40001)'; luS = 0.9; }
+      else { lu = hot ? 'high: concurrent writers overwrite each other' : 'possible when two requests overlap'; luS = hot ? 0.05 : 0.3; }
       // write skew / phantom risk (multi-row invariants)
       let ws, wsS;
-      if (s.iso === 'ser') { ws = 'prevented by SSI'; wsS = 0.95; }
-      else if (s.rmw === 'atomic') { ws = 'only where a constraint encodes the rule'; wsS = 0.7; }
-      else if (s.rmw === 'lock') { ws = 'existing rows locked; phantoms still possible'; wsS = 0.5; }
-      else { ws = 'possible: ' + (s.iso === 'rr' ? 'SI allows write skew' : 'RC allows it'); wsS = 0.2; }
+      if (s.iso === 'ser') { ws = 'prevented by SERIALIZABLE'; wsS = 0.95; }
+      else if (s.rmw === 'atomic') { ws = 'prevented only where a constraint encodes the rule'; wsS = 0.7; }
+      else if (s.rmw === 'lock') { ws = 'existing rows locked; new rows (phantoms) still possible'; wsS = 0.5; }
+      else { ws = 'possible: ' + (s.iso === 'rr' ? 'snapshot isolation allows write skew' : 'Read Committed allows it'); wsS = 0.2; }
       // staleness
       const stale = s.route === 'primary' ? ['none: one copy', 0.95] : s.route === 'ryw' ? ['others may lag ≤ 1 s; your own writes visible', 0.75] : ['your own write may be missing', 0.2];
       // abort / retry rate
@@ -289,32 +327,32 @@ SD.register({
         { k: 'Lost-update risk', v: lu, s: luS },
         { k: 'Write-skew / phantom risk', v: ws, s: wsS },
         { k: 'Stale-read risk', v: stale[0], s: stale[1] },
-        { k: 'Abort / retry rate', v: pct(abort) + ' of transactions', s: abort < 0.02 ? 0.95 : abort < 0.2 ? 0.55 : 0.1, hint: s.rmw === 'opt' ? 'OptimisticLockException' : '40001 / 40P01' },
-        { k: 'Latency p50 (incl. retries)', v: '≈ ' + lat.toFixed(1) + ' ms', s: lat < 6 ? 0.95 : lat < 15 ? 0.6 : 0.2 },
-        { k: 'Goodput', v: '≈ ' + SD.fmt.num(Math.round(tput)) + ' tx/s', s: Math.min(1, tput / 18000) + 0.05, hint: 'illustrative' }
+        { k: 'Abort / retry rate', v: pct(abort) + ' of transactions', s: abort < 0.02 ? 0.95 : abort < 0.2 ? 0.55 : 0.1, hint: s.rmw === 'opt' ? 'OptimisticLockException' : 'errors 40001 / 40P01' },
+        { k: 'Typical latency (incl. retries)', v: '≈ ' + lat.toFixed(1) + ' ms', s: lat < 6 ? 0.95 : lat < 15 ? 0.6 : 0.2 },
+        { k: 'Useful throughput (goodput)', v: '≈ ' + SD.fmt.num(Math.round(tput)) + ' transactions/s', s: Math.min(1, tput / 18000) + 0.05, hint: 'illustrative' }
       ];
       const notes = [];
-      if (s.iso === 'rr') notes.push('Postgres REPEATABLE READ is <b>snapshot isolation</b>: stronger than ANSI RR for phantoms, weaker for write skew. Jepsen notes SI and RR are incomparable.');
-      if (s.iso === 'ser') notes.push('SSI keeps "readers never block writers" but aborts on dangerous read-write patterns, including some <b>false positives</b>. A retry loop is mandatory.');
+      if (s.iso === 'rr') notes.push('Postgres REPEATABLE READ is <b>snapshot isolation</b>. Compared with the REPEATABLE READ of the SQL standard, it is stronger on phantoms and weaker on write skew. Jepsen notes that the two levels cannot be ranked against each other.');
+      if (s.iso === 'ser') notes.push('Postgres SERIALIZABLE (serializable snapshot isolation) keeps "readers never block writers", but aborts on dangerous read-write patterns, including some that were in fact harmless (<b>false positives</b>). A retry loop is mandatory.');
       if (s.iso === 'rc' && s.rmw === 'naive') notes.push('This is the <b>Postgres default</b> and the most common source of oversold stock in code reviews.');
-      if (s.rmw === 'lock') notes.push('<code>FOR UPDATE</code> locks rows that exist. It cannot lock a <b>row that is not there yet</b>, so check-then-insert still double-books.');
+      if (s.rmw === 'lock') notes.push('<code>FOR UPDATE</code> locks rows that exist. It cannot lock a <b>row that is not there yet</b>, so "check that no booking exists, then insert one" still double-books.');
       if (s.rmw === 'opt' && hot) notes.push('Optimistic locking under contention means most attempts are <b>wasted work</b>. Switch to a lock or an atomic statement for hot rows.');
-      if (s.route === 'replica') notes.push('Async replicas break <b>read-your-writes</b> and <b>monotonic reads</b> (two reads may hit replicas at different lag).');
-      if (s.route !== 'primary' && s.iso === 'ser') notes.push('A standby can run SERIALIZABLE only as <b>read-only, deferrable</b>; the serializable read-write transactions still go to the primary.');
+      if (s.route === 'replica') notes.push('A replica that lags breaks <b>read-your-writes</b> (you may not see your own change) and <b>monotonic reads</b> (two reads may hit replicas at different lag, so data can seem to go back in time).');
+      if (s.route !== 'primary' && s.iso === 'ser') notes.push('A replica can run SERIALIZABLE only for <b>read-only, deferrable</b> transactions; the serializable read-write transactions still go to the primary.');
       let verdict;
-      if (luS >= 0.9 && wsS >= 0.9 && stale[1] >= 0.75 && abort < 0.2) verdict = '✅ <b>Strong and affordable:</b> serializable invariants, fresh reads where they matter, retries rare.';
-      else if (luS < 0.5) verdict = '❌ <b>Lost updates are possible:</b> two buyers can both take the last item. Lock, version, or update atomically.';
-      else if (abort >= 0.2) verdict = '⚠ <b>Correct but thrashing:</b> ' + pct(abort) + ' of transactions abort on hot rows. Use atomic SQL or split the hot row.';
-      else if (wsS < 0.5) verdict = '⚠ <b>Single-row safe, multi-row rules exposed:</b> write skew can break "at least one on call". Use SERIALIZABLE or a constraint.';
-      else if (stale[1] < 0.5) verdict = '⚠ <b>Transactions are fine, reads are not:</b> users may not see their own writes on the replica.';
-      else verdict = '👍 <b>Reasonable:</b> the main anomalies are covered; document the remaining gap in the ADR.';
+      if (luS >= 0.9 && wsS >= 0.9 && stale[1] >= 0.75 && abort < 0.2) verdict = '✅ <b>Good for bookings, transfers and other rules that must never break.</b> Lost updates and write skew are prevented, users see their own writes, and retries are rare. The cost is a retry loop in the code and a few percent of throughput.';
+      else if (luS < 0.5) verdict = '❌ <b>Bad for any shared counter, balance or stock: lost updates are possible.</b> Two buyers can both take the last item, with no error. <b>To fix it:</b> change the code style to FOR UPDATE, @Version or atomic SQL, or raise the isolation level to REPEATABLE READ or SERIALIZABLE.';
+      else if (abort >= 0.2) verdict = '⚠ <b>Correct data, but too slow to use under this load.</b> ' + pct(abort) + ' of transactions abort on the hot rows and must be redone. <b>To fix it:</b> use atomic SQL (it queues on the row lock and does not abort), or split the hot row into several.';
+      else if (wsS < 0.5) verdict = '⚠ <b>Good for single-row changes, bad for rules that span several rows.</b> Write skew can still break a rule such as "at least one doctor on call". <b>To fix it:</b> set the isolation level to SERIALIZABLE, or express the rule as a database constraint.';
+      else if (stale[1] < 0.5) verdict = '⚠ <b>The writes are safe, the reads are not.</b> A user can save a change and not see it on the next page, because the replica is behind. Fine for reports and browsing; bad for "edit, then view". <b>To fix it:</b> choose "Replica + read-your-writes" or read from the primary.';
+      else verdict = '👍 <b>Reasonable for most services.</b> The main anomalies are covered. Check the yellow meters for what is left, and write that remaining gap down in the design record.';
       return {
         metrics, verdict, notes,
         flow: ['cliA>app', 'app>router', s.route === 'primary' ? 'router>primary' : 'router>replica'].concat(s.iso === 'ser' ? ['primary>ssi'] : ['primary>mvcc']),
         labels: {
-          iso: { label: { rc: 'READ COMMITTED', rr: 'REPEATABLE READ', ser: 'SERIALIZABLE' }[s.iso], sub: { rc: 'snapshot per statement', rr: 'snapshot isolation', ser: 'SSI' }[s.iso] },
+          iso: { label: { rc: 'READ COMMITTED', rr: 'REPEATABLE READ', ser: 'SERIALIZABLE' }[s.iso], sub: { rc: 'snapshot per statement', rr: 'snapshot isolation', ser: 'aborts on conflict' }[s.iso] },
           app: { label: 'Order service', sub: { naive: 'read → decide → write', lock: 'SELECT … FOR UPDATE', opt: '@Version check', atomic: 'UPDATE … WHERE' }[s.rmw] },
-          router: { label: 'Read router', sub: { primary: 'all → primary', replica: 'reads → replica', ryw: 'sticky after write' }[s.route] }
+          router: { label: 'Read router', sub: { primary: 'all → primary', replica: 'reads → replica', ryw: 'primary after own write' }[s.route] }
         },
         hide: s.iso === 'ser' ? [] : ['ssi'],
         hot: hot ? ['primary'] : [],
@@ -328,7 +366,7 @@ SD.register({
 
   widget: {
     title: 'Interleave two transactions and run them as Postgres would',
-    caption: 'Pick a history: <b>lost update</b>, <b>write skew</b>, <b>phantom</b> or <b>stale replica read</b>. Step through it under <b>READ COMMITTED</b>, <b>REPEATABLE READ</b> (snapshot isolation) or <b>SERIALIZABLE</b> (SSI). The simulator implements MVCC snapshots, row locks with waits, first-updater-wins errors and a simplified SSI check (abort a transaction with both an incoming and an outgoing read-write dependency when the other side has committed). Toggle <b>Fix</b> to apply the targeted remedy. The table shows which models allow the history.'
+    caption: 'Two clients, A and B, each run a short transaction. The boxes are their statements, top to bottom in time order. A small simulator runs them the way Postgres would: snapshots, row locks that make a statement wait, and aborts with error <code>40001</code>. Try this order: pick <b>Lost update</b>, keep the level at <b>READ COMMITTED</b>, and press <b>Next step</b> until the end. The outcome line turns red: one item was sold twice. Now switch the level to <b>REPEATABLE READ</b> and run again: B is aborted and the data stays right. Go back to READ COMMITTED and turn <b>Fix</b> on to see the cheaper, targeted remedy. Then try <b>Write skew</b>: only <b>SERIALIZABLE</b> (or the fix) stops it. The panel under the timeline compares all three levels at once and says which is safe. <b>Stale replica read</b> shows a problem that no isolation level cures.'
   },
 
   realWorld: {
@@ -373,22 +411,22 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['Isolation level', '<b>READ COMMITTED</b>: no aborts on read-write patterns, anomalies possible', '<b>SERIALIZABLE (SSI)</b>: no anomalies, ~few % overhead, 40001 retries', 'SERIALIZABLE for multi-row invariants on low-contention data; RC + targeted fixes for hot paths'],
+      ['Isolation level', '<b>READ COMMITTED</b>: no aborts on read-write patterns, anomalies possible', '<b>SERIALIZABLE</b>: no anomalies, a few % overhead, 40001 retries', 'SERIALIZABLE for rules that span several rows on low-contention data; Read Committed + targeted fixes for hot paths'],
       ['Read-modify-write', '<b>Pessimistic</b> <code>FOR UPDATE</code>: waits, no wasted work', '<b>Optimistic</b> version check: no locks, retry on conflict', 'Pessimistic when conflicts are frequent; optimistic when rare or across user think time'],
       ['Invariant enforcement', '<b>Constraint</b> (unique, exclusion, check)', '<b>Application check</b> inside a transaction', 'Always prefer a constraint when the rule fits one; it holds at every level'],
-      ['Snapshot vs per-statement', '<b>RR / SI</b>: stable reads for reports, first-updater-wins', '<b>RC</b>: each statement sees latest commits', 'SI for consistent multi-query reads; remember it still allows write skew'],
-      ['Read routing', '<b>Primary</b>: linearizable for single rows, more primary load', '<b>Replica</b>: scales reads, stale by the lag', 'Replicas for browse and reports; primary or LSN-wait for read-after-write'],
+      ['One snapshot or one per statement', '<b>Repeatable Read (snapshot isolation)</b>: stable reads for reports, first-updater-wins', '<b>Read Committed</b>: each statement sees latest commits', 'Snapshot isolation for consistent multi-query reads; remember it still allows write skew'],
+      ['Read routing', '<b>Primary</b>: linearizable for single rows, more primary load', '<b>Replica</b>: scales reads, stale by the lag', 'Replicas for browse and reports; primary, or wait until the replica has caught up, for read-after-write'],
       ['Distributed store', '<b>Strict serializable</b> (Spanner, CockroachDB)', '<b>Eventual + session guarantees</b> (Dynamo-style)', 'Strict for money and identity; eventual for feeds, counters, carts with merge']
     ]
   },
   failures: [
     { f: 'Lost update on read-modify-write', detect: 'Counts or balances drift from the ledger; concurrency test with 2 threads reproduces it', fix: 'Atomic <code>UPDATE … SET x = x - 1 WHERE x &gt; 0</code>, <code>FOR UPDATE</code>, <code>@Version</code>, or REPEATABLE READ with retry.' },
     { f: 'Write skew breaks a multi-row rule', detect: 'Invariant check job finds "zero on call", overdrawn joint accounts', fix: 'SERIALIZABLE for that transaction, lock a parent row (the shift) <code>FOR UPDATE</code>, or materialise the rule as a constrained row.' },
-    { f: 'Double booking via phantom insert', detect: 'Overlapping bookings for the same room and time', fix: '<code>EXCLUDE USING gist</code> constraint, a unique slot row, or SERIALIZABLE (SSI takes predicate SIREAD locks).' },
+    { f: 'Double booking via phantom insert', detect: 'Overlapping bookings for the same room and time', fix: '<code>EXCLUDE USING gist</code> constraint, a unique slot row, or SERIALIZABLE (it also tracks the search condition you read, so it notices the new row).' },
     { f: '40001 surfaced as HTTP 500', detect: 'Error logs with "could not serialize access"; spikes at peak', fix: 'Retry the whole transaction (not one statement) with jittered backoff; make the handler idempotent.' },
-    { f: 'Retry storm on a hot row', detect: 'Rollback rate &gt; 10%, latency rising with load, CPU on primary high', fix: 'Atomic statements, shorter transactions, split the counter, queue the writes; cap retries.' },
+    { f: 'Retry storm on a hot row', detect: 'Rollback rate &gt; 10%, latency rising with load, high processor load on the primary', fix: 'Atomic statements, shorter transactions, split the counter, queue the writes; cap retries.' },
     { f: 'Deadlocks from inconsistent lock order', detect: '<code>40P01 deadlock detected</code> in logs', fix: 'Lock rows in a fixed order (e.g. by id), keep transactions short, retry 40P01.' },
-    { f: 'Read-your-writes broken by replicas', detect: 'Users report changes disappearing; reads within seconds of writes hit replicas', fix: 'Sticky primary reads after a write, or wait for replica replay LSN ≥ commit LSN.' }
+    { f: 'Read-your-writes broken by replicas', detect: 'Users report changes disappearing; reads within seconds of writes hit replicas', fix: 'Send the session\'s reads to the primary for a short time after a write, or wait until the replica\'s replayed log position (LSN) has reached the position of the commit.' }
   ],
 
   interview: [

@@ -21,11 +21,11 @@ SD.widget('consensus-theory', function (root, ctx) {
   function becomeLeader(n) {
     n.role = 'L'; n.next = Array(N).fill(lastIdx(n) + 1); n.match = Array(N).fill(0);
     n.log.push({ term: n.term, v: 'noop' }); n.match[n.id] = lastIdx(n); n.hbAt = 0;
-    say(`👑 <b>${name(n.id)}</b> wins term <b>${n.term}</b> with ${n.votes.size} of 5 votes and appends a no-op to commit earlier entries.`);
+    say(`👑 <b>${name(n.id)}</b> wins term <b>${n.term}</b> with ${n.votes.size} of 5 votes. <b>Right:</b> each node votes once per term, so no second node can also reach 3 votes in this term. The new leader adds an empty entry so that entries from earlier terms get committed too.`);
   }
   function startElection(n) {
     n.term++; n.role = 'C'; n.voted = n.id; n.votes = new Set([n.id]); n.deadline = S.now + rnd(...ET);
-    say(`⏱ ${name(n.id)} timed out → candidate for term <b>${n.term}</b>.`);
+    say(`⏱ ${name(n.id)} heard nothing from a leader for too long → it becomes a candidate and asks for votes in term <b>${n.term}</b>. (It cannot know whether the leader is dead or only slow.)`);
     for (let p = 0; p < N; p++) if (p !== n.id) send(n.id, p, { t: 'RV', term: n.term, li: lastIdx(n), lt: lastTerm(n) });
   }
   function sendAE(n, p) {
@@ -35,7 +35,7 @@ SD.widget('consensus-theory', function (root, ctx) {
   function advance(n) {
     for (let i = lastIdx(n); i > n.commit; i--) {
       if (n.log[i - 1].term !== n.term) break;
-      if (n.match.filter((x, k) => k === n.id ? lastIdx(n) >= i : x >= i).length >= MAJ) { say(`✅ ${name(n.id)} commits up to entry <b>${i}</b> (stored on a majority).`); n.commit = i; break; }
+      if (n.match.filter((x, k) => k === n.id ? lastIdx(n) >= i : x >= i).length >= MAJ) { say(`✅ ${name(n.id)} commits up to entry <b>${i}</b>: it is stored on a majority, so it can never be lost and it is safe to answer the client.`); n.commit = i; break; }
     }
   }
   function handle(n, from, m) {
@@ -84,21 +84,21 @@ SD.widget('consensus-theory', function (root, ctx) {
   // ---- actions ----
   function write() {
     const ls = S.nodes.filter((n) => n.alive && n.role === 'L');
-    if (!ls.length) { say('❌ No node believes it is leader right now: the write is refused (election in progress).'); return; }
+    if (!ls.length) { say('❌ No node is leader right now (an election is in progress), so the write is refused. <b>This is the safe result</b>: no answer is better than a wrong one. Try again in a moment.'); return; }
     const v = 'c' + (++S.cmd);
-    ls.forEach((n) => { n.log.push({ term: n.term, v }); say(`✍ ${name(n.id)} (term ${n.term}) appends <b>${v}</b> at index ${lastIdx(n)}` + (ls.length > 1 ? ' (one of ' + ls.length + ' would-be leaders)' : '') + '.'); });
+    ls.forEach((n) => { n.log.push({ term: n.term, v }); say(`✍ ${name(n.id)} (term ${n.term}) appends <b>${v}</b> at index ${lastIdx(n)}` + (ls.length > 1 ? ' (one of ' + ls.length + ' nodes that believe they are leader; only the one that can reach 3 of 5 nodes will commit it)' : '') + '. Not committed yet: it turns solid once 3 of 5 nodes store it.'); });
   }
   function toggle(i) {
     const n = S.nodes[i];
     n.alive = !n.alive;
-    if (n.alive) { n.role = 'F'; n.deadline = S.now + rnd(...ET); say(`🔌 ${name(i)} restarts with its saved term ${n.term} and log.`); }
-    else { S.msgs = S.msgs.filter((x) => x.from !== i); say(`💥 ${name(i)} crashed` + (n.role === 'L' ? ' (it was leader)' : '') + '.'); }
+    if (n.alive) { n.role = 'F'; n.deadline = S.now + rnd(...ET); say(`🔌 ${name(i)} restarts with the term (${n.term}) and log it saved on disk, as a follower. If a newer leader exists, it will catch up from that leader.`); }
+    else { S.msgs = S.msgs.filter((x) => x.from !== i); const up = S.nodes.filter((x) => x.alive).length; say(`💥 ${name(i)} crashed` + (n.role === 'L' ? ' (it was the leader; the others will notice the silence and elect a new one)' : '') + '. ' + (up >= MAJ ? `${up} of 5 are alive, still a majority: <b>the group keeps working</b>.` : `Only ${up} of 5 are alive: <b>no majority, so nothing new can be committed</b>. This is the correct behaviour (stopping is safer than deciding with a minority). To fix it, tap a crashed node to revive it.`)); }
   }
   function partition() {
-    if (S.groupA) { S.groupA = null; say('🔗 Partition healed.'); return; }
+    if (S.groupA) { S.groupA = null; say('🔗 Network healed. The old leader on the small side sees a higher term, steps down, and its uncommitted entries are overwritten. <b>Right:</b> those entries were never confirmed to a client, so nothing confirmed is lost.'); return; }
     const L = S.nodes.find((n) => n.alive && n.role === 'L') || S.nodes[0];
     S.groupA = new Set([L.id, (L.id + 1) % N]);
-    say(`✂ Partition: {${[...S.groupA].map(name).join(', ')}} cut off from the other three. Write now and watch which side commits.`);
+    say(`✂ Network cut: {${[...S.groupA].map(name).join(', ')}} can no longer reach the other three. Press <b>Client write</b> now. The side with 3 nodes elects a leader and commits (right: it has a majority). The side with 2 nodes accepts the entry but can never commit it (safe, but that side is unavailable).`);
   }
 
   // ---- layout ----
@@ -113,7 +113,7 @@ SD.widget('consensus-theory', function (root, ctx) {
     const LG = narrow ? { x0: 46, y0: 310, row: 36, cell: 26, gap: 3, max: 10 } : { x0: 360, y0: 70, row: 50, cell: 22, gap: 3, max: 10 };
     const pos = Array.from({ length: N }, (_, i) => { const a = -Math.PI / 2 + i * 2 * Math.PI / N; return [C.x + C.r * Math.cos(a), C.y + C.r * Math.sin(a)]; });
     const btn = (t, fn, cls) => { const b = el('button', { class: 'btn' + (cls ? ' ' + cls : ''), text: t }); b.addEventListener('click', fn); return b; };
-    const pB = btn('✂ Partition', () => { partition(); });
+    const pB = btn('✂ Partition (cut / heal network)', () => { partition(); });
     const zB = btn('⏸ Pause', () => { S.paused = !S.paused; zB.textContent = S.paused ? '▶ Run' : '⏸ Pause'; });
     root.append(el('div', { class: 'w-controls' },
       btn('✍ Client write', write, 'primary'), pB, zB,
@@ -122,7 +122,7 @@ SD.widget('consensus-theory', function (root, ctx) {
     const Sv = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Five Raft nodes and their logs' });
     const gL = svg('g'), gM = svg('g'), gN = svg('g'), gLog = svg('g');
     Sv.append(gL, gM, gN, gLog); stage.append(Sv); root.append(stage);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Tap a node to <b>kill / revive</b> it. Dots: <span style="color:var(--warn)">●</span> vote request, <span style="color:var(--accent)">●</span> append / heartbeat, <span style="color:var(--ok)">●</span> reply. Log cells show the <b>term</b>; faded with dashed border = not yet committed on that node.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Tap a node to <b>crash / revive</b> it. 👑 = leader, ? = candidate asking for votes, ✗ = crashed, T = term number. Dots are messages: <span style="color:var(--warn)">●</span> vote request, <span style="color:var(--accent)">●</span> new entry or heartbeat from the leader, <span style="color:var(--ok)">●</span> reply. Each log cell shows the <b>term</b> in which the entry was written. Solid = committed (safe). Faded with a dashed border = not yet committed on that node (could still be replaced).' }));
     const stats = el('div', { class: 'w-stats' });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stats, log);
@@ -139,7 +139,7 @@ SD.widget('consensus-theory', function (root, ctx) {
       g.append(c, t1, t2); g.addEventListener('click', () => toggle(i)); gN.append(g);
       return { c, t1, t2 };
     });
-    gLog.append(svg('text', { x: narrow ? 8 : LG.x0 - 40, y: LG.y0 - 14, fill: 'var(--text-3)', style: `font:700 ${F.b}px var(--sans)`, text: 'LOGS (index →, cell = term)' }));
+    gLog.append(svg('text', { x: narrow ? 8 : LG.x0 - 40, y: LG.y0 - 14, fill: 'var(--text-3)', style: `font:700 ${F.b}px var(--sans)`, text: 'LOGS (one row per node, oldest entry left; number = term)' }));
     const rows = S.nodes.map((_, i) => {
       const y = LG.y0 + i * LG.row;
       gLog.append(svg('text', { x: LG.x0 - 8, y: y + LG.cell * 0.7, 'text-anchor': 'end', fill: 'var(--text-2)', style: `font:700 ${F.b}px var(--sans)`, text: name(i) }));
@@ -182,7 +182,7 @@ SD.widget('consensus-theory', function (root, ctx) {
       });
       stats.innerHTML = '';
       const alive = S.nodes.filter((n) => n.alive).length;
-      [['leader', L ? name(L.id) + ' (term ' + L.term + ')' : 'none'], ['commit index', L ? L.commit : '–'], ['alive', alive + ' of 5'], ['majority', '3 of 5'], ['partition', S.groupA ? 'yes' : 'no'], ['offset', off ? 'showing from ' + (off + 1) : '1']]
+      [['leader', L ? name(L.id) + ' (term ' + L.term + ')' : 'none'], ['entries committed', L ? L.commit : '–'], ['alive', alive + ' of 5' + (alive >= MAJ ? ' ✓ majority' : ' ✗ no majority')], ['majority needed', '3 of 5'], ['network cut', S.groupA ? 'yes' : 'no'], ['log shown from entry', off ? off + 1 : '1']]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     }
     let acc = 0;
@@ -192,10 +192,10 @@ SD.widget('consensus-theory', function (root, ctx) {
       acc += dt; if (acc > 40 || ctx.reduced) { acc = 0; paint(); }
     });
     paint();
-    if (!log.children.length) say('Watch n1 win the first election, then: <b>Client write</b> a few times → tap the leader to kill it → see a new term → <b>Partition</b> and write again.');
+    if (!log.children.length) say('Watch n1 win the first election. Then try: <b>Client write</b> a few times → tap the leader to crash it → see a new leader in a new term → <b>Partition</b> and write again. Each line here says whether the result is safe.');
 
     // ---- quorum overlap checker ----
-    root.append(el('p', { style: { margin: '16px 0 6px', fontWeight: '700' }, text: 'Quorum overlap check (N replicas, write quorum W, read quorum R)' }));
+    root.append(el('p', { style: { margin: '16px 0 6px', fontWeight: '700' }, text: 'Do the quorums overlap? N = number of copies, W = copies that must confirm a write, R = copies a read must ask' }));
     const qs = { n: 5, w: 3, r: 3 };
     const outs = {};
     const ctl = el('div', { class: 'w-controls' });
@@ -203,7 +203,7 @@ SD.widget('consensus-theory', function (root, ctx) {
       outs[k] = el('b');
       const inp = el('input', { type: 'range', min: 1, max: 9, value: qs[k], 'aria-label': k.toUpperCase() });
       inp.addEventListener('input', () => { qs[k] = +inp.value; qPaint(); });
-      ctl.append(el('label', null, k.toUpperCase() + ' ', outs[k], inp));
+      ctl.append(el('label', null, { n: 'N (copies) ', w: 'W (confirm a write) ', r: 'R (answer a read) ' }[k], outs[k], inp));
     });
     const qStats = el('div', { class: 'w-stats' });
     const qMsg = el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '14px' } });
@@ -213,11 +213,11 @@ SD.widget('consensus-theory', function (root, ctx) {
       Object.keys(outs).forEach((k) => { outs[k].textContent = { n, w, r }[k]; });
       const rw = r + w - n, ww = 2 * w - n;
       qStats.innerHTML = '';
-      [['read ∩ write ≥', Math.max(0, rw) + (rw > 0 ? ' ✓' : ' ✗')], ['write ∩ write ≥', Math.max(0, ww) + (ww > 0 ? ' ✓' : ' ✗')], ['writes survive', (n - w) + ' down'], ['reads survive', (n - r) + ' down']]
+      [['copies shared by any read and any write', Math.max(0, rw) + (rw > 0 ? ' ✓' : ' ✗')], ['copies shared by any two writes', Math.max(0, ww) + (ww > 0 ? ' ✓' : ' ✗')], ['writes still work with', (n - w) + ' down'], ['reads still work with', (n - r) + ' down']]
         .forEach(([k, v]) => qStats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
-      qMsg.innerHTML = rw > 0 && ww > 0 ? `✅ Any read set meets any write set (R + W = ${r + w} &gt; ${n}) and two writes cannot both succeed on disjoint sets (2W &gt; N). Raft uses W = R = majority = ${Math.floor(n / 2) + 1}.`
-        : rw > 0 ? `⚠ Reads see the latest write, but <b>2W ≤ N</b>: two concurrent writes can be acknowledged by disjoint sets, so you need versions or consensus to order them.`
-        : `❌ <b>R + W ≤ N</b>: a read set can miss every replica that holds the last write. Stale reads are possible even with no failures.`;
+      qMsg.innerHTML = rw > 0 && ww > 0 ? `✅ <b>Safe.</b> Every read asks at least one copy that has the latest write (R + W = ${r + w} is more than ${n}), and two writes can never both be confirmed by completely separate groups of copies (2W is more than N). Raft uses W = R = majority = ${Math.floor(n / 2) + 1}.`
+        : rw > 0 ? `⚠ <b>Half safe.</b> Reads see the latest write, but <b>2W is not more than N</b>: two writes at the same time can each be confirmed by separate groups of copies, and nobody knows which came first. Fine if you resolve conflicts with version numbers; not enough to elect a leader. <b>To fix it:</b> raise W above half of N.`
+        : `❌ <b>Not safe for reads that must be current.</b> R + W is not more than N, so a read can ask only copies that missed the last write. Old answers are possible even when nothing has failed. <b>To fix it:</b> raise R or W until R + W is more than N.`;
     }
     qPaint();
   }
