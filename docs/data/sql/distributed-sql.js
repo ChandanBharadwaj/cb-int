@@ -20,7 +20,8 @@ IA.register({
       { t: 'Split the data', d: 'Tables are cut into ranges (by key). Different ranges can live on different servers, so writes are spread out.' },
       { t: 'Copy each range', d: 'Each range has 3 (or 5) copies. One copy is the <b>leader</b> that orders the writes.' },
       { t: 'Vote on each write', d: 'The leader sends the write to the others and waits until a <b>majority</b> (2 of 3) has stored it. Then it is committed. This is the Raft consensus protocol.' },
-      { t: 'Pay for distance', d: 'If the copies are in different regions, each vote crosses an ocean. That is why multi-region writes are slower, and why you place data near its users.' }
+      { t: 'Pay for distance', d: 'If the copies are in different regions, each vote crosses an ocean. That is why multi-region writes are slower, and why you place data near its users.' },
+      { t: 'Go deeper', d: 'How data is split and copied in more detail: <a href="sharding-strategies.html">sharding &amp; consistent hashing</a> and <a href="quorum-tunable-consistency.html">quorums &amp; tunable consistency</a>.' }
     ],
     widget: 'distributed-sql-intro',
     terms: [

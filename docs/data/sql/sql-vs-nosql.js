@@ -20,7 +20,8 @@ IA.register({
       { t: 'Start from the question', d: 'What will the app ask most often? “Get order 42”, “find products matching red shoes”, “friends of friends”, “average temperature per hour”, “documents similar to this one”.' },
       { t: 'Each family has one fast path', d: 'Document: fetch a whole object. Key-value: get by key. Wide-column: read a partition in order. Graph: hop along edges. Search: look up words. Time-series: scan a time range. Vector: find nearest neighbours.' },
       { t: 'Each has a classic failure', d: 'Asking a question the model was not designed for is slow or impossible, e.g. a key-value store asked “all orders over $100”.' },
-      { t: 'Postgres can do much of this', d: 'JSONB for documents, tsvector for search, recursive CTEs for graphs, partitioning or Timescale for time series, pgvector for vectors. Specialists win past certain sizes.', code: "SELECT doc->>'name' FROM product\nWHERE doc @> '{\"attrs\":{\"color\":\"red\"}}';" }
+      { t: 'Postgres can do much of this', d: 'JSONB for documents, tsvector for search, recursive CTEs for graphs, partitioning or Timescale for time series, pgvector for vectors. Specialists win past certain sizes.', code: "SELECT doc->>'name' FROM product\nWHERE doc @> '{\"attrs\":{\"color\":\"red\"}}';" },
+      { t: 'Go deeper', d: 'Each family has a deep dive: <a href="lsm-vs-btree.html">LSM trees</a>, <a href="wide-column-modeling.html">Cassandra &amp; DynamoDB modeling</a>, <a href="quorum-tunable-consistency.html">quorums</a>, <a href="redis-internals.html">Redis</a>, <a href="document-modeling-mongodb.html">MongoDB</a>, <a href="search-engines.html">search engines</a> and <a href="time-series-columnar.html">time-series &amp; columnar stores</a>.' }
     ],
     widget: 'sql-vs-nosql-intro',
     terms: [
