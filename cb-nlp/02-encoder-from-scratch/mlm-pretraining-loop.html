@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The MLM Pretraining Loop — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="02-encoder-from-scratch/mlm-pretraining-loop">
+<main id="content">
+
+  <h1>The MLM Pretraining Loop</h1>
+
+  <p>
+    This page writes <code>train_mlm.py</code>: the loop that turns the randomly initialised
+    <code>EncoderForMLM</code> from <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">M2.2</a>
+    into a pretrained encoder, using the masked batches from
+    <a href="../02-encoder-from-scratch/data-and-tokenizer-pipeline.html">M2.1</a>. It is the same
+    four-beat loop as any PyTorch training (forward, loss, backward, step) plus the parts that make
+    pretraining work in practice: weight-decay groups, warmup, bf16, gradient accumulation and
+    clipping, <code>torch.compile</code>, a proper evaluation, checkpoints you can resume, logging,
+    and a budget. At the end the same run is expressed with <code>accelerate</code> for multiple GPUs
+    and with the <code>transformers</code> <code>Trainer</code>.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="MLM pretraining run">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Setup</span>
+      <span class="st-lib">torch · seed, TF32, make_loaders</span>
+      <span class="st-note">device, data, TrainConfig</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Model &amp; compile</span>
+      <span class="st-lib">EncoderForMLM · torch.compile</span>
+      <span class="st-note">17.3M params on GPU</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Optimizer &amp; schedule</span>
+      <span class="st-lib">torch.optim.AdamW · LambdaLR</span>
+      <span class="st-note">decay groups, warmup → linear decay</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Train step</span>
+      <span class="st-lib">torch.autocast(bf16) · clip_grad_norm_</span>
+      <span class="st-note">accumulate 2 micro-batches → 1 step</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">fixed eval batches · no_grad</span>
+      <span class="st-note">MLM loss, masked accuracy, PPPL</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Checkpoint &amp; log</span>
+      <span class="st-lib">torch.save · wandb / mlflow / tensorboard</span>
+      <span class="st-note">resumable state, curves</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Sanity check</span>
+      <span class="st-lib">fill_mask</span>
+      <span class="st-note">"capital of france is [MASK]"</span>
+    </div>
+  </div>
+
+  <div class="flow-title">One optimizer step (inside "Train step")</div>
+  <div class="flow" role="list" aria-label="Single optimizer step with accumulation">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Micro-batch × 2</span>
+      <span class="st-lib">next(data_iter)</span>
+      <span class="st-note">(128, 128) each</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Forward in bf16</span>
+      <span class="st-lib">torch.autocast</span>
+      <span class="st-note">loss in fp32</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Backward</span>
+      <span class="st-lib">(loss / accum).backward()</span>
+      <span class="st-note">gradients add up in .grad</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Clip</span>
+      <span class="st-lib">clip_grad_norm_(1.0)</span>
+      <span class="st-note">log the norm: spikes warn early</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Step</span>
+      <span class="st-lib">opt.step · sched.step · zero_grad</span>
+      <span class="st-note">one of 40,000</span>
+    </div>
+  </div>
+
+  <p>
+    The underlying loop and how to read loss curves are taught on
+    <a href="../../cb-ml-transformers/03-neural-nets/gradient-descent-training-loop.html">The Gradient Descent Training Loop</a>;
+    why self-supervised pretraining works at all is on
+    <a href="../../cb-ml-transformers/06-model-families/pretraining-the-big-idea.html">Pretraining: the big idea</a>.
+  </p>
+
+  <h2>Setup</h2>
+
+  <p>
+    All run settings live in one dataclass that is saved into every checkpoint, so any result can be
+    traced back to its exact configuration. The plan: 40,000 optimizer steps of 256 sequences × 128
+    tokens, about 1.3B tokens, roughly ten passes over WikiText-103.
+  </p>
+
+<pre><code># train_mlm.py — Setup
+import math
+import os
+import time
+from dataclasses import asdict, dataclass
+from functools import partial
+
+import torch
+import torch.nn.functional as F
+from torch.optim.lr_scheduler import LambdaLR
+
+from data import make_loaders
+from model import EncoderConfig, EncoderForMLM, count_params
+
+
+@dataclass
+class TrainConfig:
+    data_path: str = "artifacts/wt103_L128"
+    out_dir: str = "artifacts/ckpt"
+    micro_batch: int = 128            # sequences per forward pass
+    grad_accum: int = 2               # 2 x 128 = 256 sequences = 32,768 tokens per step
+    max_steps: int = 40_000           # optimizer steps, ~1.3B tokens
+    warmup_steps: int = 2_000         # 5% of training
+    peak_lr: float = 5e-4
+    min_lr_ratio: float = 0.0
+    weight_decay: float = 0.01
+    betas: tuple = (0.9, 0.98)        # RoBERTa-style beta2 for stability
+    eps: float = 1e-6
+    grad_clip: float = 1.0
+    mlm_probability: float = 0.15     # try 0.30, the modern default
+    precision: str = "bf16"           # "bf16" | "fp16" | "fp32"
+    compile: bool = True
+    log_every: int = 50
+    eval_every: int = 1_000
+    eval_batches: int = 50
+    ckpt_every: int = 2_000
+    logger: str = "wandb"             # "wandb" | "mlflow" | "tensorboard"
+    seed: int = 0
+
+
+def setup(tc: TrainConfig) -&gt; str:
+    torch.manual_seed(tc.seed)
+    torch.set_float32_matmul_precision("high")      # allow TF32 matmuls for any fp32 work on Ampere+
+    os.makedirs(tc.out_dir, exist_ok=True)
+    return "cuda" if torch.cuda.is_available() else "cpu"</code></pre>
+
+  <h2>Optimizer &amp; schedule</h2>
+
+  <h3>AdamW with weight-decay groups</h3>
+
+  <p>
+    AdamW applies weight decay directly to the weights, decoupled from the adaptive gradient step
+    (see <a href="../../cb-ml-transformers/03-neural-nets/optimizers-and-regularization.html">Optimizers &amp; Regularization</a>).
+    Decay should shrink weight matrices, not biases or LayerNorm gains: pulling a LayerNorm scale
+    towards zero fights the normalisation. The rule "decay only tensors with two or more
+    dimensions" captures that in one line. The tied embedding is a 2-D matrix and is decayed, as in BERT.
+  </p>
+
+<pre><code># train_mlm.py — Optimizer with weight-decay parameter groups
+def build_optimizer(model: torch.nn.Module, tc: TrainConfig) -&gt; torch.optim.AdamW:
+    decay, no_decay = [], []
+    for name, p in model.named_parameters():          # a tied tensor appears once
+        if not p.requires_grad:
+            continue
+        (decay if p.ndim &gt;= 2 else no_decay).append(p)  # matrices vs biases / LayerNorm
+    groups = [{"params": decay, "weight_decay": tc.weight_decay},
+              {"params": no_decay, "weight_decay": 0.0}]
+    print(f"decay {sum(p.numel() for p in decay):,}  no-decay {sum(p.numel() for p in no_decay):,}")
+    # decay 17,252,352  no-decay 49,024
+    return torch.optim.AdamW(groups, lr=tc.peak_lr, betas=tc.betas, eps=tc.eps,
+                             fused=torch.cuda.is_available())</code></pre>
+
+  <h3>Linear warmup and decay</h3>
+
+  <p>
+    At step 0 Adam's moment estimates are noise and the weights are random, so large updates can
+    push the model into a bad region it never leaves. Warmup ramps the learning rate from near zero
+    to its peak over the first few percent of steps; then it decays so the model can settle into a
+    minimum. Linear decay to zero is the BERT and RoBERTa recipe. ModernBERT and several recent
+    encoders use warmup-stable-decay (WSD, also called trapezoidal): hold the peak for most of
+    training, then decay quickly at the end, which lets you extend a run or branch off checkpoints
+    without committing to the total length up front.
+  </p>
+
+<pre><code># train_mlm.py — Learning-rate schedules (multipliers on peak_lr)
+def lr_linear(step: int, tc: TrainConfig) -&gt; float:
+    if step &lt; tc.warmup_steps:
+        return (step + 1) / tc.warmup_steps                       # 0 -&gt; 1
+    progress = (step - tc.warmup_steps) / max(1, tc.max_steps - tc.warmup_steps)
+    return max(tc.min_lr_ratio, 1.0 - progress)                   # 1 -&gt; 0
+
+
+def lr_wsd(step: int, tc: TrainConfig, decay_frac: float = 0.1) -&gt; float:
+    decay_start = int(tc.max_steps * (1 - decay_frac))
+    if step &lt; tc.warmup_steps:
+        return (step + 1) / tc.warmup_steps
+    if step &lt; decay_start:
+        return 1.0                                                # stable phase
+    progress = (step - decay_start) / max(1, tc.max_steps - decay_start)
+    return max(tc.min_lr_ratio, 1.0 - math.sqrt(progress))        # "1 - sqrt" decay
+
+
+# sched = LambdaLR(opt, partial(lr_linear, tc=tc))   -&gt; sched.step() once per optimizer step</code></pre>
+
+  <h2>Train step</h2>
+
+  <h3>Mixed precision</h3>
+
+  <p>
+    Running matmuls in 16-bit roughly doubles throughput and halves activation memory on tensor-core
+    GPUs. <code>torch.autocast</code> runs eligible ops (matmuls, attention) in low precision and keeps
+    precision-sensitive ones (softmax, LayerNorm, losses) in fp32; the weights themselves stay fp32.
+    <strong>bf16</strong> has fp32's exponent range, so gradients do not underflow and no loss
+    scaling is needed: use it on Ampere (A100, RTX 30xx) and newer. <strong>fp16</strong> has a narrow
+    range, so small gradients flush to zero unless you multiply the loss by a large factor first;
+    <code>torch.amp.GradScaler</code> does that and backs off automatically when it sees inf or NaN.
+    Our model computes the loss on <code>logits.float()</code> for the same reason.
+  </p>
+
+<pre><code># train_mlm.py — Mixed precision helpers
+def amp_tools(tc: TrainConfig, device: str):
+    dtype = {"bf16": torch.bfloat16, "fp16": torch.float16}.get(tc.precision)   # None = fp32
+    autocast = partial(torch.autocast, device_type=device, dtype=dtype, enabled=dtype is not None)
+    scaler = torch.amp.GradScaler(device, enabled=tc.precision == "fp16")       # no-op unless fp16
+    return autocast, scaler</code></pre>
+
+  <h3>The loop: accumulation, clipping, compile</h3>
+
+  <p>
+    <em>Gradient accumulation</em> runs several micro-batches before each optimizer step, summing
+    their gradients, so an effective batch of 256 fits in the memory of 128. Divide each micro-batch
+    loss by the number of micro-batches so the sum equals the mean. <em>Gradient clipping</em> rescales
+    the whole gradient when its norm exceeds 1.0, which caps the damage of a rare bad batch; log the
+    pre-clip norm, because a rising norm is the earliest sign of instability. With fp16, unscale
+    before clipping so the threshold applies to real gradient values. <code>torch.compile</code> traces
+    the model into fused kernels; expect a one-off compile of tens of seconds and a noticeable
+    speed-up for small models where Python overhead and many small kernels dominate. Keep a handle on
+    the uncompiled module for saving, because the compiled wrapper prefixes state-dict keys with
+    <code>_orig_mod.</code>.
+  </p>
+
+<pre><code># train_mlm.py — Train step and main loop
+def infinite(loader):
+    while True:                                  # new shuffle each pass; new masks each batch
+        yield from loader
+
+
+def train(tc: TrainConfig) -&gt; None:
+    device = setup(tc)
+    raw_model = EncoderForMLM(EncoderConfig()).to(device)
+    model = torch.compile(raw_model) if tc.compile else raw_model
+    opt = build_optimizer(raw_model, tc)
+    sched = LambdaLR(opt, partial(lr_linear, tc=tc))
+    autocast, scaler = amp_tools(tc, device)
+    train_dl, val_dl = make_loaders(tc.data_path, tc.micro_batch, tc.mlm_probability)
+    eval_set = fixed_eval_batches(val_dl, tc.eval_batches)
+    step = maybe_resume(f"{tc.out_dir}/latest.pt", raw_model, opt, sched, scaler)
+    log = Logger(tc)
+    data_iter = infinite(train_dl)
+    tokens_per_step = tc.micro_batch * tc.grad_accum * 128
+    print(f"params {count_params(raw_model):,}  start step {step}")
+
+    model.train()
+    t0 = time.time()
+    while step &lt; tc.max_steps:
+        for _ in range(tc.grad_accum):
+            batch = next(data_iter)
+            ids = batch["input_ids"].to(device, non_blocking=True)      # (128, 128)
+            labels = batch["labels"].to(device, non_blocking=True)      # (128, 128), -100 = ignore
+            with autocast():
+                # packed blocks contain no padding, so no mask: lets SDPA use the Flash kernel
+                _, loss = model(ids, attention_mask=None, labels=labels)
+            scaler.scale(loss / tc.grad_accum).backward()
+        scaler.unscale_(opt)                                            # no-op unless fp16
+        grad_norm = torch.nn.utils.clip_grad_norm_(raw_model.parameters(), tc.grad_clip)
+        scaler.step(opt)
+        scaler.update()
+        opt.zero_grad(set_to_none=True)
+        sched.step()
+        step += 1
+
+        if step % tc.log_every == 0:
+            dt, t0 = time.time() - t0, time.time()
+            log.log({"train/loss": loss.item(), "train/grad_norm": grad_norm.item(),
+                     "train/lr": sched.get_last_lr()[0],
+                     "perf/tokens_per_s": tokens_per_step * tc.log_every / dt}, step)
+        if step % tc.eval_every == 0:
+            log.log(evaluate(model, eval_set, device, autocast), step)
+            model.train()
+        if step % tc.ckpt_every == 0 or step == tc.max_steps:
+            save_checkpoint(f"{tc.out_dir}/latest.pt", raw_model, opt, sched, scaler, step, tc)</code></pre>
+
+  <div class="keypoint callout">
+    <div class="co-head">Accumulation is not quite free</div>
+    <p>
+      Dividing by <code>grad_accum</code> averages per-micro-batch means. Because dynamic masking
+      selects a slightly different number of tokens in each micro-batch, that is a very slightly
+      different weighting than one big batch. To match exactly, sum per-token losses and divide by the
+      total number of masked tokens across the micro-batches. At 16k masked tokens per micro-batch the
+      difference is negligible; for small batches or token classification it can matter.
+    </p>
+  </div>
+
+  <h2>Evaluate</h2>
+
+  <p>
+    Evaluate on held-out text with <em>fixed</em> masks, otherwise the eval loss moves with the random
+    mask draw and you cannot compare step 10,000 with step 20,000. Report three numbers. <strong>MLM
+    loss</strong>: mean cross-entropy over masked positions. <strong>Masked-token accuracy</strong>:
+    how often the top prediction is the original token. <strong>Perplexity</strong>: people often report
+    <code>exp(MLM loss)</code>, but that is not comparable to a decoder's perplexity. The principled
+    measure for masked models is <strong>pseudo-perplexity</strong> (Salazar et al., 2020): mask each
+    token in turn, score it given all the others, and exponentiate the mean negative log-likelihood. It
+    costs one forward pass per token, so run it on a small sample.
+  </p>
+
+<pre><code># train_mlm.py — Evaluate: fixed eval batches, MLM loss, masked accuracy
+def fixed_eval_batches(val_dl, n: int, seed: int = 1234) -&gt; list[dict]:
+    state = torch.get_rng_state()
+    torch.manual_seed(seed)                                   # same masks at every evaluation
+    batches = [b for _, b in zip(range(n), val_dl)]
+    torch.set_rng_state(state)
+    return batches
+
+
+@torch.no_grad()
+def evaluate(model, eval_set, device, autocast) -&gt; dict:
+    model.eval()
+    nll, correct, n = 0.0, 0, 0
+    for batch in eval_set:
+        ids = batch["input_ids"].to(device)
+        labels = batch["labels"].to(device)                   # (B, L)
+        with autocast():
+            logits, _ = model(ids)                            # (B, L, V)
+        sel = labels != -100                                  # (B, L) bool
+        lg, tgt = logits[sel].float(), labels[sel]            # (M, V), (M,)
+        nll += F.cross_entropy(lg, tgt, reduction="sum").item()
+        correct += (lg.argmax(-1) == tgt).sum().item()
+        n += sel.sum().item()
+    loss = nll / n
+    return {"eval/mlm_loss": loss, "eval/masked_acc": correct / n, "eval/exp_mlm_loss": math.exp(loss)}</code></pre>
+
+<pre><code># train_mlm.py — Pseudo-perplexity on a few sentences (one masked copy per token)
+@torch.no_grad()
+def pseudo_perplexity(model, tokenizer, texts: list[str], device: str, chunk: int = 64) -&gt; float:
+    model.eval()
+    total_nll, total_tokens = 0.0, 0
+    for text in texts:
+        ids = tokenizer(text, return_tensors="pt")["input_ids"][0].to(device)    # (L,)
+        positions = torch.arange(1, ids.numel() - 1, device=device)             # skip [CLS], [SEP]
+        for pos in positions.split(chunk):
+            batch = ids.repeat(pos.numel(), 1)                                   # (b, L)
+            rows = torch.arange(pos.numel(), device=device)
+            batch[rows, pos] = tokenizer.mask_token_id                           # one mask per row
+            logits, _ = model(batch)                                             # (b, L, V)
+            logp = logits[rows, pos].float().log_softmax(-1)                     # (b, V)
+            total_nll -= logp[rows, ids[pos]].sum().item()
+        total_tokens += positions.numel()
+    return math.exp(total_nll / total_tokens)</code></pre>
+
+  <h2>Checkpoint &amp; log</h2>
+
+  <h3>Checkpointing and resume</h3>
+
+  <p>
+    A resumable checkpoint holds more than weights: optimizer moments, scheduler position, the fp16
+    scaler, the step counter, both configs and the RNG state. Write to a temporary file and rename it,
+    so a crash mid-write never corrupts <code>latest.pt</code>. This version resumes the schedule and
+    optimizer exactly; the data order after resume is a fresh shuffle, which is fine for pretraining.
+    If you need exact data-order resume, seed the sampler per epoch and skip the batches already
+    consumed (<code>accelerate.skip_first_batches</code> does this).
+  </p>
+
+<pre><code># train_mlm.py — Checkpoint and resume
+def save_checkpoint(path, raw_model, opt, sched, scaler, step: int, tc: TrainConfig) -&gt; None:
+    state = {
+        "model": raw_model.state_dict(),                 # uncompiled module: clean key names
+        "optimizer": opt.state_dict(),
+        "scheduler": sched.state_dict(),
+        "scaler": scaler.state_dict(),
+        "step": step,
+        "model_config": asdict(raw_model.cfg),
+        "train_config": asdict(tc),
+        "rng_cpu": torch.get_rng_state(),
+        "rng_cuda": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+    }
+    torch.save(state, path + ".tmp")
+    os.replace(path + ".tmp", path)                      # atomic on POSIX
+    if step % 10_000 == 0:
+        torch.save({"model": state["model"], "model_config": state["model_config"]},
+                   f"{os.path.dirname(path)}/step_{step}.pt")   # small weights-only snapshot
+
+
+def maybe_resume(path, raw_model, opt, sched, scaler) -&gt; int:
+    if not os.path.exists(path):
+        return 0
+    ck = torch.load(path, map_location="cpu")            # weights_only=True default is fine here
+    raw_model.load_state_dict(ck["model"])
+    opt.load_state_dict(ck["optimizer"])
+    sched.load_state_dict(ck["scheduler"])
+    scaler.load_state_dict(ck["scaler"])
+    torch.set_rng_state(ck["rng_cpu"])
+    if ck["rng_cuda"]:
+        torch.cuda.set_rng_state_all(ck["rng_cuda"])
+    return ck["step"]</code></pre>
+
+  <h3>Logging</h3>
+
+  <p>
+    Log at least: training loss, learning rate, gradient norm, tokens per second, and every eval
+    metric. Weights &amp; Biases (<code>wandb</code>) is the most common choice for training curves,
+    MLflow fits teams that already use it as a model registry
+    (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>), and TensorBoard needs no
+    account. A tiny adapter keeps the loop independent of the choice.
+  </p>
+
+<pre><code># train_mlm.py — Logger adapter for wandb, mlflow or tensorboard
+class Logger:
+    def __init__(self, tc: TrainConfig):
+        self.kind = tc.logger
+        if self.kind == "wandb":
+            import wandb
+            self.run = wandb.init(project="scratchbert", config=asdict(tc))
+        elif self.kind == "mlflow":
+            import mlflow
+            mlflow.set_experiment("scratchbert")
+            mlflow.start_run()
+            mlflow.log_params(asdict(tc))
+        else:
+            from torch.utils.tensorboard import SummaryWriter
+            self.tb = SummaryWriter(log_dir=f"{tc.out_dir}/tb")
+
+    def log(self, metrics: dict, step: int) -&gt; None:
+        if self.kind == "wandb":
+            self.run.log(metrics, step=step)
+        elif self.kind == "mlflow":
+            import mlflow
+            mlflow.log_metrics(metrics, step=step)
+        else:
+            for k, v in metrics.items():
+                self.tb.add_scalar(k, v, step)
+
+
+if __name__ == "__main__":
+    train(TrainConfig())</code></pre>
+
+  <h2>What a healthy loss curve looks like</h2>
+
+  <p>
+    MLM loss starts at about <code>ln(16,384) ≈ 9.7</code>: a uniform guess. Within the first few
+    hundred steps it falls fast to the level of a <em>unigram</em> model, which predicts frequent
+    tokens ("the", ",", ".") regardless of context; fill-mask output at this stage is all
+    punctuation and function words. Small models can sit on that plateau for a while. Then the
+    model starts using context and the loss declines steadily, roughly linearly against the
+    logarithm of steps, with eval loss tracking train loss closely because the corpus is large
+    relative to the model. Masked accuracy rises in mirror image. Near the end of a linear or WSD
+    decay the loss often drops a little faster as the learning rate approaches zero. Exact values
+    depend on corpus, tokenizer and mask rate (a 30% mask rate gives a higher loss for the same model,
+    because each prediction has less context), so compare runs only under identical settings.
+  </p>
+
+  <table class="libs">
+    <tr><th>Signature</th><th>Likely cause</th><th>First thing to check</th></tr>
+    <tr><td>Loss stuck at ~9.7 from the start</td><td>No learning: LR is zero, gradients not reaching weights, or all labels are -100</td><td><code>sched.get_last_lr()</code>; <code>(labels != -100).float().mean()</code> should be ~0.15</td></tr>
+    <tr><td>Loss collapses towards 0 within minutes</td><td>Label leakage: labels set at unmasked positions, or masked inputs not actually replaced</td><td>The collator rate test from M2.1</td></tr>
+    <tr><td>Long plateau at the unigram level, fill-mask returns only "the" and ","</td><td>Model not using context: attention mask inverted, positions missing, LR too low or too high</td><td>The padding-invariance and overfit-one-batch tests from M2.2</td></tr>
+    <tr><td>Sudden spikes, then NaN</td><td>LR too high, warmup too short, fp16 overflow, post-norm with a large LR</td><td>Gradient-norm log; switch to bf16, lower peak LR, lengthen warmup, use pre-norm</td></tr>
+    <tr><td>Eval loss rises while train loss falls</td><td>Overfitting after many passes over a small corpus</td><td>More data, fewer epochs, or keep dropout at 0.1</td></tr>
+    <tr><td>Tokens per second far below expectation</td><td>Data loader bound, graph breaks in <code>torch.compile</code>, padding masks forcing a slower kernel</td><td>Time the loader alone; GPU utilisation; <code>TORCH_LOGS=graph_breaks</code></td></tr>
+  </table>
+
+  <h2>Sanity check</h2>
+
+  <p>
+    Numbers can look fine while the model has learned something useless. Every eval, print a few
+    fill-mask predictions. They tell you in one glance whether the model is at the unigram stage, has
+    learned syntax ("she [MASK] to the store" → went, walked) or has picked up facts.
+  </p>
+
+<pre><code># sanity.py — Fill-mask sanity check (also handy to call from the eval branch of train())
+import torch
+from transformers import PreTrainedTokenizerFast
+
+from model import EncoderConfig, EncoderForMLM
+
+
+@torch.no_grad()
+def fill_mask(model, tokenizer, text: str, device: str, k: int = 5) -&gt; list[tuple[str, float]]:
+    model.eval()
+    enc = tokenizer(text, return_tensors="pt").to(device)
+    logits, _ = model(enc["input_ids"], enc["attention_mask"])          # (1, L, V)
+    pos = (enc["input_ids"][0] == tokenizer.mask_token_id).nonzero()[0, 0]
+    probs = logits[0, pos].float().softmax(-1)                          # (V,)
+    top = probs.topk(k)
+    return [(tokenizer.decode([int(i)]), round(float(p), 3)) for p, i in zip(top.values, top.indices)]
+
+
+ck = torch.load("artifacts/ckpt/latest.pt", map_location="cpu")
+raw_model = EncoderForMLM(EncoderConfig(**ck["model_config"]))
+raw_model.load_state_dict(ck["model"])
+raw_model.to("cuda")
+tokenizer = PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer")
+for s in ["the capital of france is [MASK] .",
+          "she [MASK] to the store yesterday .",
+          "the album was released in [MASK] by the band ."]:
+    print(s, fill_mask(raw_model, tokenizer, s, "cuda"))
+# step 500:    [('the', 0.06), (',', 0.05), ('.', 0.04), ...]     unigram stage
+# step 40000:  [('paris', 0.3), ('london', 0.05), ...]            illustrative</code></pre>
+
+  <h2>Budget: compute, time and cost</h2>
+
+  <p>
+    Training compute for a transformer is about <code>6 × N × D</code> FLOPs, where <code>N</code> is
+    the number of parameters doing matmuls and <code>D</code> the number of training tokens (2 for the
+    forward pass, 4 for the backward). For us <code>N</code> is the blocks plus the head including
+    the tied output projection (about 17.1M; the embedding lookup itself costs no FLOPs). Divide by
+    the GPU's peak throughput times its achieved fraction, the model FLOPs utilisation (MFU). Small
+    models rarely reach high MFU, so treat the result as a lower bound. Where the formula comes from is
+    on <a href="../../cb-ml-transformers/07-compute-and-scale/scaling-laws-and-chinchilla.html">Scaling Laws &amp; Chinchilla</a>.
+  </p>
+
+<pre><code># budget.py — back-of-envelope compute, time and cost (illustrative inputs)
+def budget(n_params: float, tokens: float, peak_flops: float, mfu: float, usd_per_hour: float):
+    flops = 6 * n_params * tokens
+    hours = flops / (peak_flops * mfu) / 3600
+    return {"flops": f"{flops:.2e}", "gpu_hours": round(hours, 2), "usd": round(hours * usd_per_hour, 2)}
+
+
+tokens = 40_000 * 256 * 128                     # 1.31e9
+print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.30, usd_per_hour=2.0))   # A100 bf16 dense peak
+# {'flops': '1.34e+17', 'gpu_hours': 0.4, 'usd': 0.8}
+print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.10, usd_per_hour=2.0))   # pessimistic MFU
+# {'flops': '1.34e+17', 'gpu_hours': 1.2, 'usd': 2.39}
+# Measured MFU = 6 * N * tokens_per_s / peak_flops, from the perf/tokens_per_s log line.</code></pre>
+
+  <div class="realnum callout">
+    <div class="co-head">Rough numbers for this build</div>
+    <p>
+      Arithmetic, not a benchmark: about 1.3 × 10¹⁷ FLOPs, which is under an hour to a few hours on one
+      A100-class GPU depending on achieved utilisation, eval frequency and loader speed, and a few hours
+      on a recent 24&nbsp;GB consumer card. Cloud cost is single-digit dollars at typical on-demand
+      prices. For contrast, ModernBERT-base saw 2 trillion tokens with about 149M parameters: roughly
+      1,500 times our tokens and 9 times our parameters, so on the order of 10,000 times our compute.
+    </p>
+  </div>
+
+  <h2>Scaling to multiple GPUs with accelerate</h2>
+
+  <p>
+    With data parallelism each GPU holds a full model copy, processes its own slice of the batch, and
+    gradients are averaged with an all-reduce before every step (the strategies, including FSDP for
+    models that do not fit, are on
+    <a href="../../cb-ml-transformers/07-compute-and-scale/training-at-scale.html">Training at Scale</a>).
+    <code>accelerate</code> wraps the model in DistributedDataParallel, shards the DataLoader, handles
+    autocast and makes accumulation skip the all-reduce on non-final micro-batches. Keep the global
+    batch at 256 when you add GPUs: four GPUs × 64 sequences × 1 accumulation step.
+  </p>
+
+<pre><code># train_mlm_accel.py — the same run on N GPUs
+from accelerate import Accelerator
+from accelerate.utils import set_seed
+
+
+def train_accelerate(tc: TrainConfig) -&gt; None:
+    acc = Accelerator(mixed_precision="bf16", gradient_accumulation_steps=tc.grad_accum,
+                      log_with="wandb")
+    acc.init_trackers("scratchbert", config=asdict(tc))
+    set_seed(tc.seed)
+    model = EncoderForMLM(EncoderConfig())
+    opt = build_optimizer(model, tc)
+    train_dl, _ = make_loaders(tc.data_path, tc.micro_batch, tc.mlm_probability)
+    model, opt, train_dl = acc.prepare(model, opt, train_dl)
+    sched = LambdaLR(opt, partial(lr_linear, tc=tc))   # stepped by us, once per optimizer step
+
+    step = 0
+    model.train()
+    while step &lt; tc.max_steps:
+        for batch in train_dl:                          # already on the right device
+            with acc.accumulate(model):                 # no all-reduce until the last micro-batch
+                _, loss = model(batch["input_ids"], labels=batch["labels"])
+                acc.backward(loss)                      # divides by gradient_accumulation_steps
+                if acc.sync_gradients:
+                    acc.clip_grad_norm_(model.parameters(), tc.grad_clip)
+                opt.step()
+                opt.zero_grad()
+            if acc.sync_gradients:
+                sched.step()
+                step += 1
+                if step % tc.log_every == 0:
+                    acc.log({"train/loss": loss.item(), "train/lr": sched.get_last_lr()[0]}, step=step)
+                if step % tc.ckpt_every == 0:
+                    acc.save_state(f"{tc.out_dir}/accel_step_{step}")   # model, optimizer, RNG
+                if step &gt;= tc.max_steps:
+                    break
+    acc.end_training()</code></pre>
+
+<pre data-lang="bash"><code># 4 GPUs on one machine: 4 x 64 sequences x 1 accumulation = global batch 256
+accelerate launch --multi_gpu --num_processes 4 --mixed_precision bf16 train_mlm_accel.py
+# plain PyTorch alternative: torchrun --nproc_per_node 4 train_mlm_ddp.py</code></pre>
+
+  <h2>The same run with Trainer and BertConfig</h2>
+
+  <p>
+    <code>transformers</code> can do all of the above in about 30 lines, with <code>BertForMaskedLM</code>
+    as the model. Its architecture is post-norm BERT with segment embeddings, so its parameter count
+    is a few hundred parameters different from ours, and it lets you compare your from-scratch loop
+    against a well-tested reference on identical data. <code>Trainer</code> creates the weight-decay
+    groups (no decay on biases and LayerNorm), the warmup schedule, bf16 autocast, accumulation,
+    clipping, checkpoint rotation and resume for you.
+  </p>
+
+<pre><code># train_hf.py — reference run with transformers Trainer
+from datasets import load_from_disk
+from transformers import (BertConfig, BertForMaskedLM, DataCollatorForLanguageModeling,
+                          PreTrainedTokenizerFast, Trainer, TrainingArguments)
+
+tokenizer = PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer")
+ds = load_from_disk("artifacts/wt103_L128")
+
+config = BertConfig(vocab_size=16_384, hidden_size=384, num_hidden_layers=6,
+                    num_attention_heads=6, intermediate_size=1536,
+                    max_position_embeddings=512, type_vocab_size=1, pad_token_id=0)
+model = BertForMaskedLM(config)
+print(f"{model.num_parameters():,}")      # ~17.30M (17,300,992 by the M2.2 arithmetic)
+
+
+def preprocess_logits_for_metrics(logits, labels):
+    return logits.argmax(dim=-1)          # keep (B, L) ids, not (B, L, V) logits, in memory
+
+
+def compute_metrics(pred):
+    preds, labels = pred                  # numpy arrays (N, L)
+    m = labels != -100
+    return {"masked_acc": float((preds[m] == labels[m]).mean())}
+
+
+args = TrainingArguments(
+    output_dir="artifacts/hf_bert",
+    per_device_train_batch_size=128, gradient_accumulation_steps=2,
+    max_steps=40_000, learning_rate=5e-4, warmup_steps=2_000, lr_scheduler_type="linear",
+    weight_decay=0.01, adam_beta2=0.98, adam_epsilon=1e-6, max_grad_norm=1.0,
+    bf16=True, torch_compile=True,
+    eval_strategy="steps", eval_steps=1_000, per_device_eval_batch_size=128,
+    save_steps=2_000, save_total_limit=3, logging_steps=50,
+    report_to="wandb", dataloader_num_workers=4, seed=0,
+)
+trainer = Trainer(
+    model=model, args=args, processing_class=tokenizer,
+    train_dataset=ds["train"], eval_dataset=ds["validation"].select(range(6_400)),
+    data_collator=DataCollatorForLanguageModeling(tokenizer, mlm_probability=0.15),
+    preprocess_logits_for_metrics=preprocess_logits_for_metrics, compute_metrics=compute_metrics,
+)
+trainer.train()                           # resume later: trainer.train(resume_from_checkpoint=True)</code></pre>
+
+  <table class="libs">
+    <tr><th>Concern</th><th>Hand-written loop</th><th>Trainer</th></tr>
+    <tr><td>Control and transparency</td><td>Every line visible; easy to add sparse prediction, custom schedules, odd losses</td><td>Override <code>compute_loss</code> or use callbacks</td></tr>
+    <tr><td>Checkpoint and resume</td><td>Yours to get right</td><td>Built in, including data-order skipping</td></tr>
+    <tr><td>Multi-GPU</td><td>Add <code>accelerate</code> (above)</td><td>Same script under <code>accelerate launch</code> or <code>torchrun</code></td></tr>
+    <tr><td>Eval metrics</td><td>Computed inline on GPU</td><td>Needs <code>preprocess_logits_for_metrics</code> or it stores all logits</td></tr>
+    <tr><td>When to use</td><td>Learning, research, unusual objectives</td><td>Standard objectives, team code, fine-tuning (<a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>)</td></tr>
+  </table>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>torch (optim, amp, compile)</td><td>AdamW (fused), <code>LambdaLR</code>, <code>autocast</code>, <code>GradScaler</code>, <code>clip_grad_norm_</code>, <code>torch.compile</code></td><td>StableAdamW (used by ModernBERT), <code>bitsandbytes</code> 8-bit Adam for memory</td></tr>
+    <tr><td>accelerate</td><td>Multi-GPU data parallelism, mixed precision, accumulation, <code>save_state</code></td><td><code>torchrun</code> + DDP by hand; PyTorch Lightning; Composer</td></tr>
+    <tr><td>transformers</td><td><code>BertConfig</code>, <code>BertForMaskedLM</code>, <code>Trainer</code>, <code>TrainingArguments</code> reference run</td><td>The hand-written loop on this page</td></tr>
+    <tr><td>wandb / mlflow / tensorboard</td><td>Curves, configs, run comparison</td><td>Aim, Comet, Neptune; plain CSV</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Pretraining is rare; continued pretraining is common.</strong> Few teams pretrain an encoder from scratch. The same loop, started from a public checkpoint and run on in-domain text for a few thousand steps at a lower learning rate, is domain-adaptive pretraining (<a href="../08-fine-tuning/debugging-and-domain-adaptation.html">M8.4</a>).</li>
+    <li><strong>Spot and preemptible GPUs</strong> cost much less and are fine for this job if checkpoints are frequent and resume is tested. Kill the job on purpose once and resume it before trusting a long run.</li>
+    <li><strong>Watch throughput, not only loss.</strong> Tokens per second and MFU tell you whether you are paying for a GPU that waits on the loader.</li>
+    <li><strong>Pin versions.</strong> Record <code>torch</code>, <code>transformers</code> and CUDA versions in the run config; kernel selection and compile behaviour change between releases.</li>
+    <li><strong>Keep the eval set fixed for the life of a project</strong> so curves from different runs and different weeks are comparable.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Saving the compiled model.</strong> <code>torch.compile</code> returns a wrapper whose state-dict keys start with <code>_orig_mod.</code>; loading them into a plain model fails. Save <code>raw_model</code>, or strip the prefix.</p>
+    <p><strong>Not dividing the loss by the accumulation steps.</strong> Gradients become <code>grad_accum</code> times too large, which behaves like a larger learning rate and can destabilise training.</p>
+    <p><strong>Clipping fp16 gradients before unscaling.</strong> The norm you clip is multiplied by the loss scale, so clipping does nothing useful. Call <code>scaler.unscale_(opt)</code> first, or use bf16.</p>
+    <p><strong>Decaying LayerNorm and bias parameters.</strong> Weight decay on LayerNorm gains pulls them towards zero and slightly degrades training; use parameter groups.</p>
+    <p><strong>Evaluating with fresh random masks.</strong> The eval loss then wobbles by more than the improvement you are trying to measure. Fix the masks once.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/bert-and-masked-lm.html">BERT &amp; Masked Language Modeling</a>: the objective, its 15% signal density and ELECTRA's alternative.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/pretraining-the-big-idea.html">Pretraining: the big idea</a>: loss against tokens as the compass for a run.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/03-neural-nets/gradient-descent-training-loop.html">The Gradient Descent Training Loop</a>: the four-beat loop and reading loss curves.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/07-compute-and-scale/training-at-scale.html">Training at Scale</a>: mixed precision, accumulation, DDP, FSDP and ZeRO.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-mlops-production.html">MLOps in production</a>: experiment tracking and registries.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    A pretraining loop is the ordinary training loop plus guard rails: warmup and decay, bf16,
+    accumulation divided correctly, clipping with the norm logged, fixed-mask evaluation, and
+    atomic checkpoints you have actually resumed from. Budget it with <code>6 × N × D</code>
+    before you start, and read the fill-mask output, not only the loss.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Why do transformers need learning-rate warmup?</summary>
+      <div>
+        <p>Early in training Adam's second-moment estimates are based on very few gradients, so the effective per-parameter step size is unreliable, and the randomly initialised network produces large, poorly conditioned gradients. A full learning rate at that point can push weights into a region where activations or attention logits blow up, especially in post-norm models where every update passes through LayerNorm on the residual path. Warmup ramps the learning rate over the first few percent of steps so the optimizer statistics settle first. Pre-norm models tolerate shorter warmup, but nearly every recipe keeps some.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>bf16 vs fp16 mixed precision: what is the difference and when do you need a GradScaler?</summary>
+      <div>
+        <p>Both use 16 bits, but bf16 keeps fp32's 8-bit exponent with only 7 mantissa bits, while fp16 has a 5-bit exponent and 10 mantissa bits. bf16 therefore has the same range as fp32 and gradients rarely underflow, so it trains without loss scaling; it is the default on Ampere and newer GPUs. fp16 is more precise but small gradients underflow to zero, so you multiply the loss by a large factor before backward, unscale before the optimizer step, and skip steps that overflow: that is what <code>GradScaler</code> automates. In both cases the master weights and precision-sensitive ops stay in fp32 under autocast.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How does gradient accumulation work, and is it exactly equivalent to a larger batch?</summary>
+      <div>
+        <p>You run k micro-batches forward and backward without stepping the optimizer, letting gradients sum in <code>.grad</code>, scaling each loss by 1/k, then step once. For losses that are means over a fixed number of items, the result equals one batch k times larger. It is not exactly equivalent when the number of contributing items varies between micro-batches (masked tokens in MLM, tokens in variable-length sequence tasks) or when the model has batch-dependent layers like BatchNorm. In data-parallel training you also skip the gradient all-reduce on non-final micro-batches, which is what <code>accelerator.accumulate</code> or DDP's <code>no_sync</code> does.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What metrics would you track during MLM pretraining, and what is pseudo-perplexity?</summary>
+      <div>
+        <p>Training loss, learning rate, gradient norm and throughput every few dozen steps; and on a held-out set with fixed masks, MLM loss and masked-token accuracy. Qualitative fill-mask examples catch problems the numbers hide. Perplexity in the decoder sense does not apply because MLM does not define a left-to-right probability of the sequence; <code>exp(MLM loss)</code> is often reported but depends on the mask rate. Pseudo-perplexity masks each token in turn, scores it given all the others, and exponentiates the average negative log-likelihood, which is comparable across masked models but costs one forward pass per token. Ultimately the metric that matters is downstream fine-tuning performance.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your pretraining loss spikes and then goes NaN after 8,000 steps. How do you debug it?</summary>
+      <div>
+        <p>First, look at the logged gradient norm and learning rate around the spike: rising norms before the spike point to instability rather than a bad batch. Resume from the last good checkpoint with a lower peak learning rate or longer warmup, and make sure clipping is on and applied to unscaled gradients. If running fp16, switch to bf16, or check for overflow in attention logits and the loss (compute the loss in fp32). Then check data: log the indices of the batch at the spike and inspect them for garbage such as very long repeated tokens. Architecturally, pre-norm and a final LayerNorm are much more stable than post-norm at high learning rates.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Estimate how long it takes to pretrain a 17M-parameter encoder on 1.3B tokens.</summary>
+      <div>
+        <p>Use the 6 × N × D rule: 6 × 17M × 1.3B ≈ 1.3 × 10¹⁷ FLOPs. An A100 has about 312 TFLOP/s of dense bf16 peak; at 30% utilisation that is about 94 TFLOP/s, giving roughly 1,400 seconds, under half an hour. Small models usually achieve lower utilisation because their matmuls are small and overheads dominate, and you also spend time on evaluation and data loading, so plan for one to a few GPU hours. Then verify from the logged tokens per second after the first few hundred steps and recompute.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

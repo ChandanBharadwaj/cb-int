@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PII Detection &amp; Redaction — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="05-extraction/pii-detection-and-redaction">
+<main id="content">
+
+  <h1>PII Detection &amp; Redaction</h1>
+
+  <p>
+    PII detection is NER with an asymmetric cost: a missed phone number leaks a customer's data to a
+    vendor or a log index, while an over-redacted word only makes a summary slightly worse. You use it
+    before text leaves your trust boundary (a third-party LLM, a support vendor, an analytics warehouse),
+    before logging, and when building training sets. This page layers cheap pattern validators,
+    NER and GLiNER models inside Microsoft Presidio, then adds reversible pseudonymisation so an LLM can
+    work on redacted text and its answer can be re-identified. Inputs are text; if a source is a PDF,
+    assume its text has already been extracted.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="PII detection and redaction pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Raw text</span>
+      <span class="st-lib">str + language</span>
+      <span class="st-note">ticket, chat, transcript, note</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Detect patterns</span>
+      <span class="st-lib">regex + python-stdnum checksums</span>
+      <span class="st-note">cards, IBAN, Aadhaar, PAN, SSN, email</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Detect entities</span>
+      <span class="st-lib">spaCy · transformers · GLiNER PII</span>
+      <span class="st-note">names, addresses, free-form ids</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Analyse</span>
+      <span class="st-lib">presidio · AnalyzerEngine</span>
+      <span class="st-note">merge, context boost, score threshold</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Anonymise</span>
+      <span class="st-lib">presidio · AnonymizerEngine</span>
+      <span class="st-note">redact, mask, hash, encrypt, surrogate</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Vault</span>
+      <span class="st-lib">encrypted token map · Redis/KMS</span>
+      <span class="st-note">&lt;PERSON_1&gt; → original, with TTL</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Safe text</span>
+      <span class="st-lib">LLM · logs · warehouse</span>
+      <span class="st-note">plus an audit record</span>
+    </div>
+  </div>
+
+  <h2>What counts, and why it matters</h2>
+
+  <table class="libs">
+    <tr><th>Category</th><th>Examples</th><th>Detection difficulty</th></tr>
+    <tr><td>Direct identifiers (PII)</td><td>Name, email, phone, postal address, national ids (SSN, Aadhaar, PAN, passport)</td><td>Ids: easy with patterns. Names and addresses: need models.</td></tr>
+    <tr><td>Quasi-identifiers</td><td>Date of birth, postcode, employer plus job title, rare diagnosis</td><td>Hard: harmless alone, identifying in combination</td></tr>
+    <tr><td>Health data (PHI)</td><td>Diagnoses, medications, record numbers, any identifier tied to care</td><td>Needs domain models and a policy decision on what to remove</td></tr>
+    <tr><td>Payment card data (PCI)</td><td>Card number (PAN), expiry, CVV</td><td>Patterns plus Luhn; CVV needs context</td></tr>
+    <tr><td>Secrets</td><td>API keys, passwords, tokens pasted into tickets</td><td>Patterns and entropy checks (detect-secrets style)</td></tr>
+  </table>
+
+  <p>Engineering context only, not legal advice; your privacy and legal teams define the policy.</p>
+  <ul>
+    <li><strong>GDPR</strong> (EU, and UK GDPR): personal data is any information about an identifiable person; pseudonymised data is still personal data, only truly anonymised data is out of scope.</li>
+    <li><strong>HIPAA</strong> (US): protects health information held by covered entities and their business associates; its Safe Harbor de-identification method lists 18 identifier types to remove.</li>
+    <li><strong>PCI DSS</strong> (card industry standard): stored card numbers must be unreadable, CVVs must not be stored after authorisation, and displayed numbers are masked.</li>
+    <li><strong>India DPDP Act 2023</strong>: consent- and purpose-based processing of digital personal data; its Rules were notified in November 2025 with obligations phasing in through 2027.</li>
+  </ul>
+
+  <h2>Detect patterns: regex plus checksum validators</h2>
+
+  <p>
+    Structured identifiers have formats and often check digits. A regex finds candidates; a validator
+    rejects the ones that only look right. Card numbers use the Luhn check, IBANs use mod-97, Aadhaar
+    uses the Verhoeff algorithm, PAN has a fixed letter-digit layout whose fourth letter encodes the
+    holder type, and SSNs exclude known invalid ranges. <code>python-stdnum</code> implements these
+    validators for many countries. A checksum is a precision tool: Luhn alone passes about one random
+    digit string in ten, so combine it with length, prefix and context words.
+  </p>
+
+<pre><code>import re
+from stdnum import iban, luhn
+from stdnum.in_ import aadhaar, pan
+from stdnum.us import ssn
+
+def digits(s: str) -&gt; str:
+    return re.sub(r"\D", "", s)
+
+# Detect patterns: candidate regex -&gt; checksum validator
+RULES = {
+    "CREDIT_CARD": (re.compile(r"\b(?:\d[ -]?){12,18}\d\b"),
+                    lambda s: 13 &lt;= len(digits(s)) &lt;= 19 and luhn.is_valid(digits(s))),
+    "IBAN_CODE":   (re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b"), iban.is_valid),
+    "IN_AADHAAR":  (re.compile(r"\b[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}\b"), aadhaar.is_valid),  # Verhoeff
+    "IN_PAN":      (re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"), pan.is_valid),
+    "US_SSN":      (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), ssn.is_valid),      # rejects 000, 666, 9xx
+    "EMAIL_ADDRESS": (re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"), lambda s: True),
+}
+
+def pattern_pii(text: str) -&gt; list[dict]:
+    found = []
+    for etype, (rx, valid) in RULES.items():
+        for m in rx.finditer(text):
+            if valid(m.group()):
+                found.append({"type": etype, "start": m.start(), "end": m.end(), "score": 1.0})
+    return found
+
+print(pattern_pii("Card 4111 1111 1111 1111, PAN ABCPS1234K, ref 1234 5678 9012"))
+# [{'type': 'CREDIT_CARD', 'start': 5, 'end': 24, ...}, {'type': 'IN_PAN', 'start': 30, 'end': 40, ...}]
+# The 12-digit "ref" is too short for a card and starts with 1, so it is not an Aadhaar candidate.</code></pre>
+
+  <h2>Detect entities: NER and GLiNER PII models</h2>
+
+  <p>
+    Names, addresses and free-text identifiers have no checksum. General NER models (spaCy's
+    <code>en_core_web_lg</code>, transformer token classifiers) find PERSON, LOCATION and ORG reasonably
+    on well-formed text. GLiNER models trained on PII take the entity list as labels:
+    <code>urchade/gliner_multi_pii-v1</code> (Apache-2.0, multilingual), <code>nvidia/gliner-PII</code>
+    (NVIDIA Open Model License) and Fastino's GLiNER2 privacy checkpoints. For recall, run them at a low
+    threshold and let the analyser and the policy decide.
+  </p>
+
+<pre><code>from gliner import GLiNER
+
+pii_model = GLiNER.from_pretrained("urchade/gliner_multi_pii-v1")
+
+PII_LABELS = ["person", "email", "phone number", "address", "date of birth",
+              "passport number", "bank account number", "medical condition", "username"]
+
+text = ("Hi, this is Priya Sharma, DOB 14/02/1991. I moved to 22 Park Street, Kolkata. "
+        "Call me on +91 98765 43210 or priya.s@example.com about my asthma inhaler refund.")
+
+for e in pii_model.predict_entities(text, PII_LABELS, threshold=0.3):   # low threshold: recall first
+    print(f'{e["label"]:&gt;18}  {e["text"]!r:32} {e["score"]:.2f}')
+#             person  'Priya Sharma'                   0.97
+#      date of birth  '14/02/1991'                     0.88
+#            address  '22 Park Street, Kolkata'        0.81
+#       phone number  '+91 98765 43210'                0.93
+#              email  'priya.s@example.com'            0.95
+#  medical condition  'asthma'                         0.64</code></pre>
+
+  <h2>Analyse: Microsoft Presidio</h2>
+
+  <p>
+    Presidio splits the job in two. <code>presidio-analyzer</code>'s <code>AnalyzerEngine</code> runs a
+    registry of <em>recognizers</em>: pattern recognizers with validators and context words (a nearby
+    "card" or "PAN" raises the score), plus an NLP-engine recognizer backed by spaCy, a transformers
+    model, or GLiNER via <code>GLiNERRecognizer</code>. It returns <code>RecognizerResult</code>s with
+    type, offsets and score. <code>presidio-anonymizer</code> then applies an operator per entity type.
+    Some country recognizers, including the Indian Aadhaar and PAN ones, are disabled by default and
+    must be added to the registry.
+  </p>
+
+<pre><code># pip install presidio-analyzer[gliner] presidio-anonymizer ; python -m spacy download en_core_web_lg
+from presidio_analyzer import AnalyzerEngine
+from presidio_analyzer.nlp_engine import NlpEngineProvider
+from presidio_analyzer.predefined_recognizers import (GLiNERRecognizer, InAadhaarRecognizer,
+                                                      InPanRecognizer)
+
+provider = NlpEngineProvider(nlp_configuration={
+    "nlp_engine_name": "spacy",
+    "models": [{"lang_code": "en", "model_name": "en_core_web_lg"}],
+})
+analyzer = AnalyzerEngine(nlp_engine=provider.create_engine(), supported_languages=["en"])
+
+# Country recognizers that are off by default
+analyzer.registry.add_recognizer(InAadhaarRecognizer())
+analyzer.registry.add_recognizer(InPanRecognizer())
+
+# GLiNER as an extra NER recognizer (kept alongside spaCy for recall)
+analyzer.registry.add_recognizer(GLiNERRecognizer(
+    model_name="urchade/gliner_multi_pii-v1",
+    entity_mapping={"person": "PERSON", "address": "LOCATION", "phone number": "PHONE_NUMBER",
+                    "email": "EMAIL_ADDRESS", "date of birth": "DATE_OF_BIRTH",
+                    "medical condition": "MEDICAL_CONDITION"},
+    flat_ner=False, multi_label=True, map_location="cpu"))
+
+sample = text + " PAN ABCPS1234K, card 4111 1111 1111 1111."
+results = analyzer.analyze(text=sample, language="en", score_threshold=0.3)
+for r in sorted(results, key=lambda r: r.start):
+    print(r.entity_type, repr(sample[r.start:r.end]), round(r.score, 2))
+# PERSON 'Priya Sharma' 0.85 ... PHONE_NUMBER '+91 98765 43210' 0.75 ... IN_PAN 'ABCPS1234K' 0.85
+# CREDIT_CARD '4111 1111 1111 1111' 1.0  (Luhn-validated pattern scores are raised to the maximum)</code></pre>
+
+  <p>
+    To use a transformers token classifier instead of spaCy's NER, swap the NLP engine. Presidio's
+    <code>TransformersNlpEngine</code> wraps a Hugging Face model inside a spaCy pipeline and maps its labels
+    to Presidio entity types; the same engine choice applies to every language you configure.
+  </p>
+
+<pre><code>from presidio_analyzer import AnalyzerEngine
+from presidio_analyzer.nlp_engine import NerModelConfiguration, TransformersNlpEngine
+
+engine = TransformersNlpEngine(
+    models=[{"lang_code": "en",
+             "model_name": {"spacy": "en_core_web_sm",                       # tokens, lemmas
+                            "transformers": "StanfordAIMI/stanford-deidentifier-base"}}],
+    ner_model_configuration=NerModelConfiguration(
+        model_to_presidio_entity_mapping={"PATIENT": "PERSON", "STAFF": "PERSON", "HOSP": "LOCATION",
+                                          "PHONE": "PHONE_NUMBER", "DATE": "DATE_TIME", "ID": "ID"},
+        aggregation_strategy="max", alignment_mode="expand", labels_to_ignore=["O"]))
+clinical_analyzer = AnalyzerEngine(nlp_engine=engine, supported_languages=["en"])</code></pre>
+
+  <h3>A custom recognizer</h3>
+
+  <p>
+    Every company has identifiers no library knows: customer numbers, employee ids, internal project
+    names. Subclass <code>PatternRecognizer</code>, give it patterns with a base score and context words,
+    and override <code>validate_result</code> to apply your own check digit. Returning <code>True</code>
+    raises the score to the maximum, <code>False</code> drops the match. A deny list handles fixed names.
+  </p>
+
+<pre><code>from presidio_analyzer import Pattern, PatternRecognizer
+
+class CustomerIdRecognizer(PatternRecognizer):
+    """Customer ids look like CUS-1234567 where the last digit is a mod-11 check digit."""
+
+    def __init__(self):
+        super().__init__(
+            supported_entity="CUSTOMER_ID",
+            patterns=[Pattern("customer_id", r"\bCUS-\d{7}\b", 0.4)],
+            context=["customer", "account", "cust id", "client number"],
+            supported_language="en",
+        )
+
+    def validate_result(self, pattern_text: str) -&gt; bool:
+        body = pattern_text[4:]
+        weights = range(7, 1, -1)
+        check = sum(int(d) * w for d, w in zip(body[:6], weights)) % 11 % 10
+        return check == int(body[6])
+
+projects = PatternRecognizer(supported_entity="INTERNAL_PROJECT",
+                             deny_list=["Project Falcon", "Bluebird"], supported_language="en")
+
+analyzer.registry.add_recognizer(CustomerIdRecognizer())
+analyzer.registry.add_recognizer(projects)</code></pre>
+
+  <h2>Anonymise: operators</h2>
+
+  <table class="libs">
+    <tr><th>Operator</th><th>Output for "Priya Sharma"</th><th>Reversible?</th><th>Use for</th></tr>
+    <tr><td><code>redact</code></td><td>(removed)</td><td>No</td><td>Logs, where the value is never needed</td></tr>
+    <tr><td><code>replace</code></td><td>&lt;PERSON&gt;</td><td>No (unless you keep a map)</td><td>Readable placeholders for LLMs and analysts</td></tr>
+    <tr><td><code>mask</code></td><td>Priya ******</td><td>No</td><td>Display: last four card digits</td></tr>
+    <tr><td><code>hash</code></td><td>sha256 hex</td><td>No; joinable if the salt is fixed</td><td>Counting or joining by person without the value</td></tr>
+    <tr><td><code>encrypt</code></td><td>AES ciphertext</td><td>Yes, with the key (<code>DeanonymizeEngine</code> + <code>decrypt</code>)</td><td>Values a privileged service must recover</td></tr>
+    <tr><td><code>custom</code> (Faker)</td><td>"Anita Rao"</td><td>Only with a map</td><td>Realistic surrogates for training data and demos</td></tr>
+  </table>
+
+<pre><code>import os
+from faker import Faker
+from presidio_anonymizer import AnonymizerEngine, DeanonymizeEngine
+from presidio_anonymizer.entities import OperatorConfig
+
+anonymizer = AnonymizerEngine()
+fake = Faker("en_IN")
+AES_KEY = os.environ["PII_AES_KEY"]          # 16/24/32 chars, from your KMS, never in code
+SALT = os.environ["PII_HASH_SALT"]           # &gt;= 16 bytes; fixed salt = same hash for same value
+
+_surrogates: dict[str, str] = {}
+def surrogate_name(original: str) -&gt; str:    # same real name -&gt; same fake name in this process
+    return _surrogates.setdefault(original, fake.name())
+
+ops = {
+    "DEFAULT":       OperatorConfig("replace", {"new_value": "&lt;PII&gt;"}),
+    "PERSON":        OperatorConfig("custom", {"lambda": surrogate_name}),
+    "CREDIT_CARD":   OperatorConfig("mask", {"masking_char": "*", "chars_to_mask": 15, "from_end": False}),
+    "EMAIL_ADDRESS": OperatorConfig("hash", {"hash_type": "sha256", "salt": SALT}),
+    "IN_PAN":        OperatorConfig("encrypt", {"key": AES_KEY}),
+    "IN_AADHAAR":    OperatorConfig("redact", {}),
+}
+res = anonymizer.anonymize(text=sample, analyzer_results=analyzer.analyze(text=sample, language="en"),
+                           operators=ops)
+print(res.text)
+# "Hi, this is Anita Rao ... card ***************1111 ... PAN 3Fh9...=="
+
+# Recover only the encrypted values, in a privileged service
+pan_items = [i for i in res.items if i.entity_type == "IN_PAN"]
+back = DeanonymizeEngine().deanonymize(text=res.text, entities=pan_items,
+                                       operators={"DEFAULT": OperatorConfig("decrypt", {"key": AES_KEY})})</code></pre>
+
+  <h2>Vault: reversible pseudonymisation for LLM round trips</h2>
+
+  <p>
+    To let a third-party LLM summarise or answer a ticket without seeing the customer, replace each
+    entity with a typed placeholder, keep the placeholder-to-value map in a short-lived encrypted
+    vault, send the placeholder text, and substitute the values back into the answer. Two properties
+    matter. <strong>Consistency</strong>: the same value gets the same placeholder throughout the
+    document (and, if needed, across a conversation), so the model can reason that
+    <code>&lt;PERSON_1&gt;</code> in line 1 and line 9 is one person. <strong>Unambiguous restore</strong>:
+    placeholders must be strings the model will not invent or alter; validate the answer and flag any
+    placeholder that is not in the map.
+  </p>
+
+  <div class="flow-title">Redact → LLM → de-redact round trip</div>
+  <div class="flow" role="list" aria-label="Pseudonymisation round trip through a third-party LLM">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Analyse</span>
+      <span class="st-lib">AnalyzerEngine</span>
+      <span class="st-note">spans with types</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Pseudonymise</span>
+      <span class="st-lib">Pseudonymiser.redact</span>
+      <span class="st-note">Priya → &lt;PERSON_1&gt;, consistently</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Vault</span>
+      <span class="st-lib">Fernet + Redis SETEX</span>
+      <span class="st-note">encrypted map, 1 h TTL</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Call LLM</span>
+      <span class="st-lib">openai client · gateway</span>
+      <span class="st-note">sees only placeholders</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Validate placeholders</span>
+      <span class="st-lib">regex over the answer</span>
+      <span class="st-note">unknown token → flag</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Re-identify</span>
+      <span class="st-lib">Pseudonymiser.restore</span>
+      <span class="st-note">answer with real values</span>
+    </div>
+  </div>
+
+<pre><code>import json
+import re
+import uuid
+from collections import Counter
+
+import redis
+from cryptography.fernet import Fernet
+
+TOKEN_RE = re.compile(r"&lt;([A-Z_]+)_(\d+)&gt;")
+
+class Pseudonymiser:
+    def __init__(self, analyzer, r: redis.Redis, key: bytes, ttl_s: int = 3600):
+        self.analyzer, self.r, self.f, self.ttl = analyzer, r, Fernet(key), ttl_s
+
+    @staticmethod
+    def _non_overlapping(results):
+        kept = []
+        for x in sorted(results, key=lambda x: (-x.score, -(x.end - x.start))):
+            if all(x.end &lt;= k.start or x.start &gt;= k.end for k in kept):
+                kept.append(x)
+        return sorted(kept, key=lambda x: x.start)
+
+    def redact(self, text: str, language: str = "en") -&gt; tuple[str, str]:
+        found = self.analyzer.analyze(text=text, language=language, score_threshold=0.3)
+        token_for: dict[tuple[str, str], str] = {}   # (type, normalised value) -&gt; token
+        value_for: dict[str, str] = {}               # token -&gt; original surface form
+        n = Counter()
+        out, last = [], 0
+        for x in self._non_overlapping(found):
+            raw = text[x.start:x.end]
+            key = (x.entity_type, " ".join(raw.casefold().split()))
+            if key not in token_for:                 # consistency within the document
+                n[x.entity_type] += 1
+                tok = f"&lt;{x.entity_type}_{n[x.entity_type]}&gt;"
+                token_for[key], value_for[tok] = tok, raw
+            out += [text[last:x.start], token_for[key]]
+            last = x.end
+        out.append(text[last:])
+        vault_id = uuid.uuid4().hex
+        self.r.setex(f"pii:{vault_id}", self.ttl, self.f.encrypt(json.dumps(value_for).encode()))
+        return "".join(out), vault_id
+
+    def restore(self, text: str, vault_id: str) -&gt; tuple[str, list[str]]:
+        blob = self.r.get(f"pii:{vault_id}")
+        if blob is None:
+            raise KeyError("vault entry expired")
+        value_for = json.loads(self.f.decrypt(blob))
+        unknown = [m.group() for m in TOKEN_RE.finditer(text) if m.group() not in value_for]
+        return TOKEN_RE.sub(lambda m: value_for.get(m.group(), m.group()), text), unknown</code></pre>
+
+<pre><code>from openai import OpenAI
+
+llm = OpenAI(base_url="https://llm-gateway.internal/v1", api_key="...")
+pz = Pseudonymiser(analyzer, redis.Redis(host="vault-redis"), key=Fernet.generate_key())
+
+ticket = ("Priya Sharma (priya.s@example.com) says her refund for card ending 1111 never arrived. "
+          "Priya called twice from +91 98765 43210.")
+
+safe_text, vault_id = pz.redact(ticket)
+# '&lt;PERSON_1&gt; (&lt;EMAIL_ADDRESS_1&gt;) says ... &lt;PERSON_2&gt; called twice from &lt;PHONE_NUMBER_1&gt;.'
+# "Priya" alone got a second token. Link name variants first (a first-name-of-known-person
+# rule, or coreference as in M5.4) so both map to &lt;PERSON_1&gt;.
+
+reply = llm.chat.completions.create(
+    model="support-drafter", temperature=0.2,
+    messages=[{"role": "system", "content":
+               "Draft a reply to the customer. Placeholders like &lt;PERSON_1&gt; stand for real values: "
+               "copy them exactly, never invent new ones, never ask what they contain."},
+              {"role": "user", "content": safe_text}],
+).choices[0].message.content
+
+final, unknown = pz.restore(reply, vault_id)
+if unknown:
+    raise ValueError(f"LLM produced placeholders not in the vault: {unknown}")   # route to review</code></pre>
+
+  <h2>Redact before logging</h2>
+
+  <p>
+    Logs are the most common leak: request bodies, prompts and model outputs end up in a log index
+    with broad access and long retention. Redact in a logging filter so no call site can forget. The
+    hot path should use the cheap pattern layer only; run the model-based analyser on prompts and
+    payloads before they are written to the LLM trace store.
+  </p>
+
+<pre><code>import logging
+
+class PIIRedactingFilter(logging.Filter):
+    """Pattern-only redaction: cheap enough for every log line."""
+    def filter(self, record: logging.LogRecord) -&gt; bool:
+        msg = record.getMessage()
+        for f in sorted(pattern_pii(msg), key=lambda f: f["start"], reverse=True):
+            msg = msg[:f["start"]] + f"&lt;{f['type']}&gt;" + msg[f["end"]:]
+        record.msg, record.args = msg, ()
+        return True
+
+handler = logging.StreamHandler()
+handler.addFilter(PIIRedactingFilter())
+logging.getLogger("app").addHandler(handler)</code></pre>
+
+  <h2>Streaming redaction</h2>
+
+  <p>
+    When you stream an LLM's answer to a user or a log, a phone number can arrive split across two
+    chunks. Hold back a tail buffer at least as long as the longest PII pattern, redact what is safely
+    before the tail, and never cut inside a match. Any partially arrived identifier is a suffix of the
+    buffer shorter than the hold length, so it is never emitted unredacted. Model-based detection in a
+    stream works the same way with sentence boundaries as the cut points.
+  </p>
+
+<pre><code>from typing import Iterable, Iterator
+
+HOLD = 48          # &gt;= longest pattern you redact (IBAN with spaces is about 42 chars)
+
+def redact_patterns(s: str) -&gt; str:
+    for f in sorted(pattern_pii(s), key=lambda f: f["start"], reverse=True):
+        s = s[:f["start"]] + f"&lt;{f['type']}&gt;" + s[f["end"]:]
+    return s
+
+def stream_redact(chunks: Iterable[str]) -&gt; Iterator[str]:
+    buf = ""
+    for chunk in chunks:
+        buf += chunk
+        if len(buf) &lt;= HOLD:
+            continue
+        cut = len(buf) - HOLD
+        for f in pattern_pii(buf):             # never cut through a detected entity
+            if f["start"] &lt; cut &lt; f["end"]:
+                cut = f["start"]
+        safe, buf = buf[:cut], buf[cut:]
+        if safe:
+            yield redact_patterns(safe)
+    if buf:
+        yield redact_patterns(buf)             # flush at end of stream</code></pre>
+
+  <h2>Multilingual and code-mixed text</h2>
+
+  <p>
+    Indian support traffic mixes English, Hindi in Devanagari and romanised Hindi ("mera number 98765
+    43210 hai"). English NER models miss transliterated names; language identification often fails on
+    code-mixed sentences, so routing to a per-language model is unreliable. Practical defaults:
+    normalise digits from other scripts to ASCII before running patterns (patterns are language
+    independent), run a multilingual model (<code>urchade/gliner_multi_pii-v1</code> or an XLM-R based
+    token classifier) on every message rather than routing, add context words in each language to
+    pattern recognizers, and report recall per language slice, because the aggregate hides the weakest one.
+  </p>
+
+<pre><code>import unicodedata
+
+def ascii_digits(text: str) -&gt; str:
+    """'९८७६५ ४३२१०' (Devanagari) -&gt; '98765 43210'; keeps string length, so offsets still match."""
+    return "".join(str(unicodedata.digit(ch)) if ch.isdigit() and not ch.isascii() else ch
+                   for ch in text)
+
+msg = "Mera naam Rahul Verma hai, number ९८७६५ ४३२१०, PAN ABCPV1234K"
+print(pattern_pii(ascii_digits(msg)))          # patterns now see the phone digits
+print(pii_model.predict_entities(msg, ["person", "phone number"], threshold=0.3))
+# [{'text': 'Rahul Verma', 'label': 'person', ...}, ...]  (multilingual GLiNER)</code></pre>
+
+  <h2>Evaluate recall first</h2>
+
+  <p>
+    The metric that matters is how much PII gets through. Build a gold set with every PII span marked
+    (including messy cases: names in email signatures, numbers split by spaces, ids in URLs), and report
+    <strong>per-entity-type recall</strong> plus a type-agnostic <strong>leak rate</strong>: the share of
+    gold PII characters not covered by any redaction. A span redacted with the wrong type is still
+    protected, so it counts for leakage but not for typed recall. Track precision too, because heavy
+    over-redaction destroys downstream usefulness, but choose thresholds for a recall target (or
+    optimise F2, which weights recall twice as much as precision). See
+    <a href="../09-evaluation/extraction-metrics.html">M9.3</a>.
+  </p>
+
+<pre><code>from collections import defaultdict
+
+def pii_recall(gold: list[list[dict]], pred: list[list[dict]], texts: list[str]) -&gt; dict:
+    hit, total = defaultdict(int), defaultdict(int)
+    leaked_chars = gold_chars = 0
+    for g_spans, p_spans, t in zip(gold, pred, texts):
+        covered = [False] * len(t)
+        for p in p_spans:
+            for i in range(p["start"], p["end"]):
+                covered[i] = True
+        for g in g_spans:
+            total[g["type"]] += 1
+            # typed recall: any overlapping prediction with the same type counts as found
+            if any(p["type"] == g["type"] and p["start"] &lt; g["end"] and g["start"] &lt; p["end"]
+                   for p in p_spans):
+                hit[g["type"]] += 1
+            chars = range(g["start"], g["end"])
+            gold_chars += len(chars)
+            leaked_chars += sum(not covered[i] for i in chars)
+    per_type = {k: hit[k] / total[k] for k in total}
+    return {"recall_by_type": per_type, "leak_rate": leaked_chars / max(gold_chars, 1)}
+# {'recall_by_type': {'PERSON': 0.96, 'PHONE_NUMBER': 0.99, 'IN_AADHAAR': 1.0, ...}, 'leak_rate': 0.012}
+# (illustrative)</code></pre>
+
+  <h2>Audit logging</h2>
+
+  <p>
+    Record what was redacted, by which recognizer, with what score and operator, under which pipeline
+    version, keyed to the document id. Never log the raw value; if you need to prove which value was
+    present, log a keyed HMAC of it. Audit records answer "did we send this customer's data to the
+    vendor?" and let you re-run detection when a recognizer improves.
+  </p>
+
+<pre data-lang="json"><code>{"ts": "2026-12-02T10:14:03Z", "doc_id": "tkt-88213", "pipeline": "pii-v14",
+ "destination": "llm-gateway/support-drafter",
+ "redactions": [
+   {"type": "PERSON", "start": 0, "end": 12, "score": 0.85, "recognizer": "GLiNERRecognizer",
+    "operator": "pseudonymise", "value_hmac": "9c1e...a7"},
+   {"type": "PHONE_NUMBER", "start": 101, "end": 116, "score": 0.75,
+    "recognizer": "PhoneRecognizer", "operator": "pseudonymise", "value_hmac": "41d0...3b"}],
+ "vault_id": "5f2c...", "vault_ttl_s": 3600}</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>presidio-analyzer</td><td>Recognizer registry, context scoring, spaCy/transformers/GLiNER backends</td><td>Hand-rolled pipeline, cloud DLP services</td></tr>
+    <tr><td>presidio-anonymizer</td><td>Operators: redact, replace, mask, hash, encrypt, custom; de-anonymise</td><td>scrubadub, custom code</td></tr>
+    <tr><td>python-stdnum</td><td>Checksum and format validators (Luhn, IBAN, Aadhaar, PAN, SSN, ...)</td><td>Presidio's built-in validators</td></tr>
+    <tr><td>gliner</td><td>Zero-shot PII entity detection with PII-trained checkpoints</td><td>Transformer token classifiers trained on PII data</td></tr>
+    <tr><td>spaCy</td><td>Tokenisation and stock NER under Presidio</td><td>Stanza</td></tr>
+    <tr><td>Faker</td><td>Realistic surrogate values per locale</td><td>Fixed placeholder tokens</td></tr>
+    <tr><td>cryptography (Fernet), Redis</td><td>Encrypted, expiring token vault</td><td>KMS-backed vault service, Postgres with pgcrypto</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Latency (illustrative).</strong> The pattern layer costs microseconds. Presidio with spaCy <code>lg</code> adds a few milliseconds to tens of milliseconds per short message on CPU; adding a GLiNER recognizer adds roughly the cost of one encoder pass per chunk. Long transcripts are chunked (the GLiNER recognizer chunks internally).</li>
+    <li><strong>Placement.</strong> Run redaction inside your trust boundary, as a library in the service or a sidecar, or as a step in the LLM gateway so every team gets it (<a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM gateway</a>). Fail closed: if the redactor errors, the text does not leave.</li>
+    <li><strong>Key and vault hygiene.</strong> Encryption keys and hash salts come from a KMS and rotate; vault entries carry a TTL that matches the conversation lifetime; access to <code>restore</code> is limited and audited.</li>
+    <li><strong>Regression tests.</strong> Keep a canary set of synthetic PII in every format you support and run it in CI for every recognizer, model or threshold change; any leak fails the build.</li>
+    <li><strong>Feedback.</strong> Let reviewers mark leaks and over-redactions in the tools that show redacted text; leaks become new test cases and new patterns.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Calling pseudonymised data anonymous.</strong> Placeholders, hashes and encryption are reversible or linkable, so under GDPR the data remains personal data. Quasi-identifiers left in the text can also re-identify people.</p>
+    <p><strong>Random salts break joins.</strong> Presidio's <code>hash</code> operator uses a random salt per entity unless you pass one, so the same email hashes differently each time. Pass a fixed, secret salt when you need consistency, and treat that salt as a key.</p>
+    <p><strong>Inconsistent surrogates.</strong> If "Priya Sharma" becomes &lt;PERSON_1&gt; and "Priya" becomes &lt;PERSON_2&gt;, the LLM thinks there are two people. Normalise values and link name variants before assigning tokens.</p>
+    <p><strong>Redacting only the prompt.</strong> The model can echo PII back, retrieval can inject it from documents, and tool outputs can carry it. Redact every text that crosses the boundary, in both directions, and the logs of all of it.</p>
+    <p><strong>Tuning on clean data.</strong> Gold sets made of tidy sentences overstate recall. Real leaks hide in signatures, URLs, spaced-out numbers, code-mixed text and copy-pasted tables.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">Safety, injection and guardrails</a>: where PII filtering sits among the other guardrails.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/privacy-data-platform.html">Privacy data platform</a>: discovery, consent and deletion at system scale.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/architecture/topics/data-privacy.html">Data privacy</a>: anonymisation vs pseudonymisation, retention and residency.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/architecture/topics/secrets-kms.html">Secrets and KMS</a>: managing the keys and salts used here.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/python/agent-evals-guardrails.html">Agent evals and guardrails</a>: PII checks as one guardrail in an agent stack.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Layer cheap validated patterns under NER and GLiNER, tune for recall per entity type, and redact
+    before anything crosses your trust boundary or reaches a log. When an LLM needs to work on the text,
+    use consistent placeholders with an encrypted, expiring vault so the answer can be re-identified
+    and nothing else can.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Design PII protection for a support tool that sends tickets to a third-party LLM and shows the drafted reply to agents.</summary>
+      <div>
+        <p>Inside our boundary, run an analyser that layers checksummed patterns (cards, national ids, IBAN), a NER model and a PII-trained GLiNER, at a recall-oriented threshold. Replace each entity with a typed placeholder, consistent per document, and store the placeholder map encrypted in a vault with a short TTL. Send only placeholder text, instruct the model to copy placeholders exactly, then validate that every placeholder in the reply exists in the map before restoring values. Redact logs and traces with a filter, keep audit records without raw values, fail closed if redaction errors, and run a synthetic-PII canary suite in CI.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why evaluate PII detection recall-first, and how do you measure it?</summary>
+      <div>
+        <p>The costs are asymmetric: a missed identifier is a data leak with legal and trust consequences, while an over-redaction usually only degrades the downstream task a little. So I report per-entity-type recall on a gold set drawn from real, messy traffic, plus a type-agnostic leak rate (gold PII characters not covered by any redaction), sliced by language and source. I set thresholds to meet a recall target per type and then check precision is acceptable, or optimise F2. Leaks found in production become regression test cases.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What role do checksums play in PII detection?</summary>
+      <div>
+        <p>They turn high-recall but noisy regexes into high-precision detectors. A 16-digit regex matches order numbers and tracking codes; requiring a valid Luhn check, plus length and issuer prefix, removes most of them. Similarly IBAN mod-97, Verhoeff for Aadhaar and the PAN layout rules. Checksums do not help recall for unstructured PII like names and addresses, and a check digit passes some random numbers too, so context words and models complement them. In Presidio, a validated pattern match gets its score raised to the maximum.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Compare redact, mask, hash, encrypt and token-vault pseudonymisation.</summary>
+      <div>
+        <p>Redact and mask destroy information and suit logs and display. Hashing with a fixed secret salt gives a stable pseudonym you can join or count on without seeing the value, but it is not reversible and low-entropy values like phone numbers can be brute-forced if the salt leaks. Encryption is reversible with the key, so the ciphertext travels with the data and access to the key is the control. A token vault keeps readable placeholders in the text and the mapping elsewhere, which suits LLM round trips because placeholders are short and the model can reason about them. All except redaction and masking are pseudonymisation, so the data is still personal data.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you redact PII from a streamed LLM response?</summary>
+      <div>
+        <p>Buffer the stream and keep a tail at least as long as the longest pattern you redact. On each chunk, run detection over the buffer, choose a cut point before the tail that does not fall inside a detected entity, redact and emit the safe prefix, and keep the rest. Any partially arrived identifier is a suffix shorter than the hold length, so it cannot slip out. For model-based detection I cut on sentence boundaries instead, which adds a little latency. At the end of the stream I flush the remaining buffer through the same redaction.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your PII recall is good on English but poor on Hinglish chat. What do you do?</summary>
+      <div>
+        <p>First measure per language slice to confirm where it fails. Then normalise non-ASCII digits before patterns, add context words in Hindi and romanised Hindi to the pattern recognizers, and run a multilingual model (multilingual GLiNER PII or an XLM-R token classifier) on all messages instead of routing by detected language, which is unreliable on code-mixed text. Collect and annotate a few hundred real code-mixed messages, use them as a test set and, if needed, to fine-tune. Keep the recall target per language, not just overall.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

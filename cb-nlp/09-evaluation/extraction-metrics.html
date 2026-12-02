@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sequence-Labelling &amp; Extraction Metrics — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="09-evaluation/extraction-metrics">
+<main id="content">
+
+  <h1>Sequence-Labelling &amp; Extraction Metrics</h1>
+
+  <p>
+    Extraction tasks (NER, PII detection, invoice fields, relations, extractive QA) output <em>structure</em>:
+    spans with types, or a JSON object. Scoring them looks like classification but is not: the unit is an
+    entity or a field rather than a token, a prediction can be half right (right type, wrong boundary), and
+    the same value can be written many ways ("3 March 2026" vs "2026-03-03"). This page defines each metric,
+    works it by hand, shows the standard library for it (<code>seqeval</code>, <code>nervaluate</code>, SQuAD
+    scripts, and plain Python for JSON), and says when the number misleads.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Span extraction (NER, PII, GLiNER, LLM spans)</div>
+  <div class="flow" role="list" aria-label="Span extraction evaluation pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Gold &amp; predicted spans</span>
+      <span class="st-lib">BIO tags · char offsets</span>
+      <span class="st-note">per document</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Align &amp; normalise</span>
+      <span class="st-lib">unicodedata · re · offsets</span>
+      <span class="st-note">same text, same coordinates</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Match spans</span>
+      <span class="st-lib">seqeval · nervaluate</span>
+      <span class="st-note">strict, exact, partial, type</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Count outcomes</span>
+      <span class="st-lib">COR · INC · PAR · MIS · SPU</span>
+      <span class="st-note">TP / FP / FN</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Per-type report</span>
+      <span class="st-lib">classification_report · pandas</span>
+      <span class="st-note">P / R / F1 per entity type</span>
+    </div>
+  </div>
+
+  <div class="flow-title">Structured (JSON) extraction</div>
+  <div class="flow" role="list" aria-label="JSON extraction evaluation pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Validate schema</span>
+      <span class="st-lib">pydantic</span>
+      <span class="st-note">schema validity rate</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Normalise fields</span>
+      <span class="st-lib">dateutil · decimal · rapidfuzz</span>
+      <span class="st-note">dates, money, names</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Align list items</span>
+      <span class="st-lib">scipy · linear_sum_assignment</span>
+      <span class="st-note">Hungarian matching</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Aggregate</span>
+      <span class="st-lib">field F1 · doc accuracy</span>
+      <span class="st-note">per field and per document</span>
+    </div>
+  </div>
+
+  <h2>Token-level vs entity-level scoring</h2>
+
+  <p>
+    A token classifier predicts one tag per token, so it is tempting to compute token accuracy. Don't. Most
+    tokens are <code>O</code> (outside any entity), so a model that predicts <code>O</code> everywhere scores
+    very well. In a 200-token email with 10 entity tokens, "all O" has token accuracy 190/200 =
+    <strong>95%</strong> and entity F1 <strong>0</strong>. Users care about entities: an address with one wrong
+    token is a wrong address. Score <strong>entities</strong> (contiguous spans with a type), and report token-level
+    numbers, if at all, only with <code>O</code> excluded.
+  </p>
+
+  <h3>Tagging schemes</h3>
+
+  <table class="libs">
+    <tr><th>Scheme</th><th>Tags</th><th>"New York City" as LOC</th><th>Notes</th></tr>
+    <tr><td>IOB2 (BIO)</td><td>B-, I-, O</td><td>B-LOC I-LOC I-LOC</td><td>The common default; every entity starts with B-</td></tr>
+    <tr><td>IOB1</td><td>B- only between adjacent same-type entities</td><td>I-LOC I-LOC I-LOC</td><td>Original CoNLL-2003 files; convert before scoring</td></tr>
+    <tr><td>BILOU / BIOES</td><td>Begin, Inside, Last, Outside, Unit</td><td>B-LOC I-LOC L-LOC</td><td>Explicit ends and single-token units; used by spaCy's NER internally</td></tr>
+  </table>
+
+  <p>
+    Scoring code must decode tags into spans the same way the model was trained. An orphan <code>I-LOC</code>
+    with no <code>B-LOC</code> before it is invalid in IOB2: <code>seqeval</code>'s default mode (compatible with the
+    classic <code>conlleval</code> Perl script) still counts it as an entity start; <code>mode="strict"</code> with a
+    <code>scheme</code> does not. Pick one and keep it fixed across model versions.
+  </p>
+
+  <h2>Match spans: exact-match entity F1</h2>
+
+  <p><strong>Measures:</strong> precision and recall over entities, where a predicted entity is correct only if its start, end and type all equal a gold entity (the CoNLL definition).</p>
+  <div class="formula">
+    <div class="math">P = |pred ∩ gold| / |pred|,&nbsp;&nbsp; R = |pred ∩ gold| / |gold|,&nbsp;&nbsp; F1 = 2PR / (P + R)&nbsp;&nbsp; over (start, end, type) triples</div>
+  </div>
+
+  <p><strong>By hand:</strong> "Priya Shah flew to New York on 3 March".</p>
+  <table class="libs">
+    <tr><th>Token</th><th>Priya</th><th>Shah</th><th>flew</th><th>to</th><th>New</th><th>York</th><th>on</th><th>3</th><th>March</th></tr>
+    <tr><td>gold</td><td>B-PER</td><td>I-PER</td><td>O</td><td>O</td><td>B-LOC</td><td>I-LOC</td><td>O</td><td>B-DATE</td><td>I-DATE</td></tr>
+    <tr><td>pred</td><td>B-PER</td><td>I-PER</td><td>O</td><td>O</td><td>B-LOC</td><td>O</td><td>O</td><td>B-DATE</td><td>I-DATE</td></tr>
+  </table>
+  <p>
+    Token accuracy is 8/9 = 0.89. Entities: gold {PER "Priya Shah", LOC "New York", DATE "3 March"}, predicted
+    {PER "Priya Shah", LOC "New", DATE "3 March"}. Two exact matches: P = 2/3, R = 2/3, F1 = <strong>0.667</strong>.
+    The boundary error costs twice: "New" is a false positive <em>and</em> "New York" is a false negative.
+  </p>
+  <p><strong>Misleads when:</strong> partial credit is legitimate for the product (highlighting "New" still points a reviewer to the right place), when annotators disagree on boundaries ("Dr Priya Shah" vs "Priya Shah"), or when the scoring tokeniser differs from the annotation tokeniser.</p>
+
+<pre><code>from seqeval.metrics import classification_report, f1_score, precision_score, recall_score
+from seqeval.scheme import IOB2
+
+y_true = [["B-PER", "I-PER", "O", "O", "B-LOC", "I-LOC", "O", "B-DATE", "I-DATE"]]
+y_pred = [["B-PER", "I-PER", "O", "O", "B-LOC", "O",     "O", "B-DATE", "I-DATE"]]
+
+print(round(f1_score(y_true, y_pred), 3))                  # 0.667 (entity level)
+print(classification_report(y_true, y_pred, digits=3))
+#               precision    recall  f1-score   support
+#         DATE      1.000     1.000     1.000         1
+#          LOC      0.000     0.000     0.000         1
+#          PER      1.000     1.000     1.000         1
+#    micro avg      0.667     0.667     0.667         3
+#    macro avg      0.667     0.667     0.667         3
+# weighted avg      0.667     0.667     0.667         3
+
+# Strict mode: invalid sequences (an I- with no B-) are not counted as entities
+y_bad = [["I-PER", "I-PER", "O", "O", "B-LOC", "I-LOC", "O", "B-DATE", "I-DATE"]]
+print(f1_score(y_true, y_bad))                             # 1.0   default, conlleval-style
+print(round(f1_score(y_true, y_bad, mode="strict", scheme=IOB2), 3))   # 0.8   PER dropped
+
+# Token accuracy for contrast: inflated by "O"
+flat_t = sum(y_true, []); flat_p = sum(y_pred, [])
+print(sum(a == b for a, b in zip(flat_t, flat_p)) / len(flat_t))      # 0.889</code></pre>
+
+  <h2>Count outcomes: strict vs partial matching</h2>
+
+  <p>
+    The MUC evaluations and later SemEval-2013 Task 9 defined five outcomes for each gold/predicted entity
+    pair, and four schemas that differ in what has to match. This gives partial credit and, more usefully,
+    separates boundary errors from type errors.
+  </p>
+
+  <table class="libs">
+    <tr><th>Outcome</th><th>Meaning</th></tr>
+    <tr><td>COR (correct)</td><td>Prediction matches gold under the schema</td></tr>
+    <tr><td>INC (incorrect)</td><td>Overlaps a gold entity but fails the schema's test (wrong type, or wrong boundary in strict)</td></tr>
+    <tr><td>PAR (partial)</td><td>Overlaps with the right type but not exact boundaries (only in the partial schema)</td></tr>
+    <tr><td>MIS (missing)</td><td>Gold entity with no overlapping prediction</td></tr>
+    <tr><td>SPU (spurious)</td><td>Prediction with no overlapping gold entity</td></tr>
+  </table>
+
+  <div class="formula">
+    <div class="math">POS = COR + INC + PAR + MIS,&nbsp; ACT = COR + INC + PAR + SPU</div>
+    <div class="math">strict / exact: P = COR / ACT, R = COR / POS;&nbsp;&nbsp; partial / type: P = (COR + 0.5·PAR) / ACT, R = (COR + 0.5·PAR) / POS</div>
+    <div class="plain"><b>strict</b>: boundary and type must match. <b>exact</b>: boundary must match, type ignored. <b>ent_type</b>: type must match, any overlap is enough. <b>partial</b>: overlap is enough, exact boundaries get full credit and overlaps half.</div>
+  </div>
+
+  <p><strong>By hand</strong> on the sentence above, plus a variant where "New York" is predicted with the right boundaries but as ORG:</p>
+  <table class="libs">
+    <tr><th>Schema</th><th>"New" as LOC (boundary error)</th><th>"New York" as ORG (type error)</th></tr>
+    <tr><td>strict</td><td>COR 2, INC 1 → P = R = 0.667</td><td>COR 2, INC 1 → 0.667</td></tr>
+    <tr><td>exact</td><td>COR 2, INC 1 → 0.667</td><td>COR 3 → 1.0</td></tr>
+    <tr><td>ent_type</td><td>COR 3 → 1.0</td><td>COR 2, INC 1 → 0.667</td></tr>
+    <tr><td>partial</td><td>COR 2, PAR 1 → (2 + 0.5)/3 = 0.833</td><td>COR 3 → 1.0</td></tr>
+  </table>
+  <p>
+    Reading across schemas is the diagnosis: if <em>ent_type</em> is much higher than <em>strict</em>, the model finds
+    the right things but cuts them badly (fix tokenisation, annotation boundary rules, or post-processing); if
+    <em>exact</em> is much higher than <em>strict</em>, it finds the right spans but confuses types (fix the label set or add
+    examples of the confused pair).
+  </p>
+  <p><strong>Misleads when:</strong> partial-match scores are reported as the headline for a task where only exact values are usable (an account number with a missing digit is useless), or when different papers' "partial F1" use different credit rules.</p>
+
+<pre><code>from nervaluate import Evaluator          # nervaluate &gt;= 1.0
+
+true = [["B-PER", "I-PER", "O", "O", "B-LOC", "I-LOC", "O", "B-DATE", "I-DATE"]]
+pred = [["B-PER", "I-PER", "O", "O", "B-LOC", "O",     "O", "B-DATE", "I-DATE"]]
+
+ev = Evaluator(true, pred, tags=["PER", "LOC", "DATE"], loader="list")
+res = ev.evaluate()      # {"overall": {...}, "entities": {...}, "overall_indices": ..., ...}
+
+for schema in ["strict", "exact", "ent_type", "partial"]:
+    r = res["overall"][schema]
+    print(f"{schema:&lt;9} COR={r.correct} INC={r.incorrect} PAR={r.partial} "
+          f"MIS={r.missed} SPU={r.spurious}  P={r.precision:.3f} R={r.recall:.3f} F1={r.f1:.3f}")
+# strict    COR=2 INC=1 PAR=0 MIS=0 SPU=0  P=0.667 R=0.667 F1=0.667
+# exact     COR=2 INC=1 PAR=0 MIS=0 SPU=0  P=0.667 R=0.667 F1=0.667
+# ent_type  COR=3 INC=0 PAR=0 MIS=0 SPU=0  P=1.000 R=1.000 F1=1.000
+# partial   COR=2 INC=0 PAR=1 MIS=0 SPU=0  P=0.833 R=0.833 F1=0.833
+
+print(ev.summary_report())                                        # all schemas
+print(ev.summary_report(mode="entities", scenario="partial"))     # per type
+
+# Character-offset spans (GLiNER, LLMs) use the dict loader: one list of spans per document
+gold_spans = [[{"label": "PER", "start": 0, "end": 10}, {"label": "LOC", "start": 19, "end": 27}]]
+pred_spans = [[{"label": "PER", "start": 0, "end": 10}, {"label": "LOC", "start": 19, "end": 22}]]
+res_chars = Evaluator(gold_spans, pred_spans, tags=["PER", "LOC"], loader="dict").evaluate()</code></pre>
+
+  <h3>Type-only vs boundary-only errors, per entity type</h3>
+
+  <p>
+    Beyond the four schemas, an explicit error table per entity type is the most actionable artefact you can
+    hand a team. Classify every non-correct prediction or gold entity into one bucket and count.
+  </p>
+
+<pre><code>from collections import Counter
+
+def overlap(a, b):
+    return a["start"] &lt; b["end"] and b["start"] &lt; a["end"]
+
+def error_buckets(gold_docs, pred_docs):
+    """gold_docs/pred_docs: list (per doc) of lists of {label, start, end} with end exclusive."""
+    c = Counter()
+    for gold, pred in zip(gold_docs, pred_docs):
+        used = set()
+        for p in pred:
+            hits = [g for g in gold if overlap(p, g)]
+            if not hits:
+                c[(p["label"], "spurious")] += 1
+                continue
+            g = hits[0]
+            used.add((g["start"], g["end"], g["label"]))
+            same_span = (p["start"], p["end"]) == (g["start"], g["end"])
+            same_type = p["label"] == g["label"]
+            bucket = ("correct" if same_span and same_type else
+                      "type_error" if same_span else
+                      "boundary_error" if same_type else "type_and_boundary")
+            c[(g["label"], bucket)] += 1
+        for g in gold:
+            if (g["start"], g["end"], g["label"]) not in used:
+                c[(g["label"], "missed")] += 1
+    return c
+
+import pandas as pd
+counts = error_buckets(gold_spans, pred_spans)
+table = (pd.Series(counts).unstack(fill_value=0)
+         .reindex(columns=["correct", "boundary_error", "type_error",
+                           "type_and_boundary", "missed", "spurious"], fill_value=0))
+print(table)</code></pre>
+
+  <h2>Align &amp; normalise: scoring GLiNER and LLM span output</h2>
+
+  <p>
+    GLiNER returns character offsets; LLMs usually return the entity <em>text</em>, sometimes reformatted. Before
+    matching, everything must be in one coordinate system:
+  </p>
+  <ul>
+    <li><strong>Same source text.</strong> Offsets are only comparable if gold and prediction refer to the same string after the same cleaning (NFC vs NFKC, CRLF vs LF, stripped HTML). Score on the exact string the model received.</li>
+    <li><strong>Locate LLM strings.</strong> Find each returned string in the source; if it occurs several times, take the occurrence order the model implied or count it once at the first match. A string that does not occur in the source is a <em>hallucinated span</em>: count it as spurious and track the rate separately.</li>
+    <li><strong>Normalise before comparing values</strong> when the task is "which entities are mentioned" rather than "where": casefold, collapse whitespace, strip surrounding punctuation, unify quotes and dashes.</li>
+    <li><strong>Label mapping.</strong> GLiNER labels are free strings ("person", "money amount"); map them to the gold type names explicitly and fail on unmapped labels.</li>
+  </ul>
+
+<pre><code>import re, unicodedata
+
+LABEL_MAP = {"person": "PER", "location": "LOC", "date": "DATE", "money amount": "MONEY"}
+
+def norm(s: str) -&gt; str:
+    s = unicodedata.normalize("NFKC", s).casefold()
+    s = s.replace("’", "'").replace("–", "-")
+    return re.sub(r"\s+", " ", s).strip(" .,;:!?\"'()[]")
+
+def llm_strings_to_spans(source: str, items: list[dict]) -&gt; tuple[list[dict], int]:
+    """items: [{"text": "...", "label": "person"}] from an LLM. Returns spans and hallucination count."""
+    spans, hallucinated, taken = [], 0, set()
+    for it in items:
+        pattern = re.escape(it["text"].strip())
+        found = [m for m in re.finditer(pattern, source, flags=re.IGNORECASE)
+                 if (m.start(), m.end()) not in taken]
+        if not found:
+            hallucinated += 1
+            continue
+        m = found[0]
+        taken.add((m.start(), m.end()))
+        spans.append({"label": LABEL_MAP[it["label"]], "start": m.start(), "end": m.end()})
+    return spans, hallucinated
+
+def gliner_to_spans(ents: list[dict]) -&gt; list[dict]:
+    return [{"label": LABEL_MAP[e["label"]], "start": e["start"], "end": e["end"]} for e in ents]
+
+# Mention-level ("which entities") comparison as normalised sets
+def mention_f1(gold: list[tuple[str, str]], pred: list[tuple[str, str]]) -&gt; float:
+    g = {(norm(t), l) for t, l in gold}; p = {(norm(t), l) for t, l in pred}
+    tp = len(g &amp; p)
+    return 0.0 if tp == 0 else 2 * tp / (len(g) + len(p))</code></pre>
+
+  <h2>Structured (JSON) extraction metrics</h2>
+
+  <p>
+    When an LLM or a document model fills a schema (invoice, contract, CV), the unit is the <strong>field</strong>.
+    Define, per field: a gold value or null, a predicted value or null, and a comparator suited to the field type.
+  </p>
+
+  <div class="formula">
+    <div class="math">field P = correct / predicted non-null,&nbsp;&nbsp; field R = correct / gold non-null,&nbsp;&nbsp; doc accuracy = docs with all fields correct / docs</div>
+    <div class="plain">A predicted value where gold is null is a false positive (hallucinated field). A null where gold has a value is a false negative. A wrong non-null value is both a false positive and a false negative. <b>Schema validity rate</b> = outputs that parse and validate / all outputs, reported separately.</div>
+  </div>
+
+  <h3>Validate schema</h3>
+  <p>
+    Count invalid outputs first, and decide how they enter the field metrics (usually: every field of an invalid
+    document counts as null predicted). Constrained decoding (<code>outlines</code>, <code>instructor</code>, vLLM
+    structured outputs) pushes validity close to 100% but does not make the values right
+    (<a href="../05-extraction/structured-extraction-with-llms.html">M5.2</a>).
+  </p>
+
+  <h3>Normalise fields: comparators by type</h3>
+  <table class="libs">
+    <tr><th>Field type</th><th>Exact</th><th>Normalised</th><th>Fuzzy</th></tr>
+    <tr><td>IDs, codes, account numbers</td><td>Yes, after stripping spaces</td><td>Uppercase, remove separators</td><td>Never: one wrong digit is wrong</td></tr>
+    <tr><td>Dates</td><td>Rarely matches</td><td>Parse to ISO 8601 (<code>dateutil</code>), with a fixed day-first rule per locale</td><td>No</td></tr>
+    <tr><td>Money</td><td>No</td><td><code>Decimal</code> amount + ISO currency; tolerance 0.005</td><td>No</td></tr>
+    <tr><td>Names, organisations</td><td>Too strict</td><td>Casefold, strip legal suffixes (Ltd, Limited, GmbH)</td><td><code>rapidfuzz</code> token_sort_ratio ≥ 90</td></tr>
+    <tr><td>Enums (status, category)</td><td>Yes</td><td>Map synonyms</td><td>No</td></tr>
+    <tr><td>Free text (description, address)</td><td>Too strict</td><td>Whitespace and case</td><td>Token F1 or similarity ≥ threshold, or an LLM judge (M9.5)</td></tr>
+  </table>
+
+  <p><strong>By hand</strong>, one invoice:</p>
+  <table class="libs">
+    <tr><th>Field</th><th>Gold</th><th>Predicted</th><th>Exact</th><th>Normalised</th></tr>
+    <tr><td>invoice_number</td><td>INV-0042</td><td>INV-0042</td><td>✓</td><td>✓</td></tr>
+    <tr><td>date</td><td>2026-03-03</td><td>3 March 2026</td><td>✗</td><td>✓</td></tr>
+    <tr><td>total</td><td>1249.50 GBP</td><td>£1,249.50</td><td>✗</td><td>✓</td></tr>
+    <tr><td>vendor</td><td>Acme Ltd</td><td>ACME Limited</td><td>✗</td><td>✓</td></tr>
+    <tr><td>po_number</td><td>null</td><td>PO-17</td><td>FP</td><td>FP</td></tr>
+  </table>
+  <p>
+    Gold non-null = 4, predicted non-null = 5. Exact matching: 1 correct, P = 1/5 = 0.20, R = 1/4 = 0.25.
+    Normalised: 4 correct, P = 4/5 = <strong>0.80</strong>, R = 4/4 = <strong>1.00</strong>, F1 = 0.89. Document all-fields-correct:
+    <strong>no</strong>, because of the hallucinated PO number. The gap between 0.25 and 1.0 recall is entirely the comparator;
+    the comparators are part of the metric definition and belong in version control.
+  </p>
+
+  <h3>Align list items: Hungarian matching</h3>
+  <p>
+    List-valued fields come in two kinds. A list of simple values (tags, email addresses) is scored as a set:
+    set P, R and F1 after normalisation. A list of objects (invoice line items) has no natural order, so first
+    find the best one-to-one pairing between gold and predicted items, then score fields within pairs. The
+    <strong>Hungarian algorithm</strong> (<code>scipy.optimize.linear_sum_assignment</code>) finds the pairing that maximises total similarity.
+    Gold has 3 line items, the model returns 2 that match "Widget A" and "Cable": item-level P = 2/2, R = 2/3,
+    and the unmatched gold item makes all its fields false negatives.
+  </p>
+
+<pre><code>from datetime import date
+from decimal import Decimal, InvalidOperation
+import re
+import numpy as np
+from dateutil import parser as dparser
+from pydantic import BaseModel, ValidationError
+from rapidfuzz import fuzz
+from scipy.optimize import linear_sum_assignment
+
+class LineItem(BaseModel):
+    description: str
+    quantity: float
+    amount: str
+
+class Invoice(BaseModel):
+    invoice_number: str | None = None
+    date: str | None = None
+    total: str | None = None
+    vendor: str | None = None
+    po_number: str | None = None
+    line_items: list[LineItem] = []
+
+SUFFIX = re.compile(r"\b(ltd|limited|llc|inc|gmbh|plc)\.?$")
+
+def to_date(v):  return dparser.parse(v, dayfirst=True).date().isoformat()
+def to_money(v): return Decimal(re.sub(r"[^\d.\-]", "", v)).quantize(Decimal("0.01"))
+def to_name(v):  return SUFFIX.sub("", v.casefold().strip()).strip()
+def to_id(v):    return re.sub(r"[\s\-_/]", "", v.upper())
+
+COMPARE = {
+    "invoice_number": lambda g, p: to_id(g) == to_id(p),
+    "po_number":      lambda g, p: to_id(g) == to_id(p),
+    "date":           lambda g, p: to_date(g) == to_date(p),
+    "total":          lambda g, p: abs(to_money(g) - to_money(p)) &lt; Decimal("0.005"),
+    "vendor":         lambda g, p: fuzz.token_sort_ratio(to_name(g), to_name(p)) &gt;= 90,
+}
+
+def field_counts(gold: Invoice, raw_pred: str):
+    try:
+        pred = Invoice.model_validate_json(raw_pred)
+        valid = True
+    except ValidationError:
+        pred, valid = Invoice(), False          # invalid output: every field predicted null
+    tp = fp = fn = 0
+    for field, same in COMPARE.items():
+        g, p = getattr(gold, field), getattr(pred, field)
+        try:
+            ok = g is not None and p is not None and same(g, p)
+        except (ValueError, InvalidOperation, OverflowError):
+            ok = False
+        tp += ok
+        fp += p is not None and not ok
+        fn += g is not None and not ok
+    return tp, fp, fn, valid, (fp == 0 and fn == 0)
+
+def match_line_items(gold: list[LineItem], pred: list[LineItem], min_sim=60):
+    if not gold or not pred:
+        return [], len(pred), len(gold)
+    sim = np.array([[fuzz.token_set_ratio(g.description, p.description) for p in pred] for g in gold])
+    rows, cols = linear_sum_assignment(-sim)              # maximise similarity
+    pairs = [(r, c) for r, c in zip(rows, cols) if sim[r, c] &gt;= min_sim]
+    return pairs, len(pred) - len(pairs), len(gold) - len(pairs)   # matched, spurious, missed
+
+totals = np.zeros(3); n_valid = n_perfect = 0
+for gold_doc, raw in zip(gold_invoices, llm_outputs):
+    tp, fp, fn, valid, perfect = field_counts(gold_doc, raw)
+    totals += (tp, fp, fn); n_valid += valid; n_perfect += perfect
+tp, fp, fn = totals
+print(f"field P={tp / (tp + fp):.3f} R={tp / (tp + fn):.3f} "
+      f"schema-valid={n_valid / len(llm_outputs):.3f} all-fields-correct={n_perfect / len(llm_outputs):.3f}")</code></pre>
+
+  <p><strong>Misleads when:</strong> fields differ hugely in importance but are micro-averaged together (20 easy header fields swamp the one total that matters: report per field), fuzzy thresholds are tuned until the score looks good, or the comparator silently treats parse failures as matches.</p>
+
+  <h2>Relation extraction: triple match</h2>
+
+  <p><strong>Measures:</strong> P/R/F1 over (head, relation, tail) triples. <strong>Strict</strong> scoring requires head and tail spans (and their types) to match exactly; <strong>boundaries</strong> scoring requires spans but not entity types; <strong>relaxed</strong> scoring compares normalised entity strings or linked IDs.</p>
+  <p>
+    <strong>By hand:</strong> gold {(Acme, acquired, Beta Ltd), (Beta Ltd, based_in, Leeds)}, predicted
+    {(Acme, acquired, Beta), (Beta, based_in, York)}. Strict span match: "Beta" ≠ "Beta Ltd", so 0 correct, F1 = 0.
+    Relaxed with suffix normalisation: the acquisition matches, the location does not: TP 1, FP 1, FN 1, F1 = <strong>0.5</strong>.
+    Direction matters: (Beta, acquired, Acme) is wrong.
+  </p>
+  <p><strong>Misleads when:</strong> errors in entity extraction cascade into relation scores (report entity F1 and relation F1 separately, and relation F1 given gold entities); relaxed matching hides entity boundary problems.</p>
+
+<pre><code>def triple_prf(gold: set[tuple], pred: set[tuple], key=lambda t: t):
+    g = {key(t) for t in gold}; p = {key(t) for t in pred}
+    tp = len(g &amp; p)
+    prec = tp / len(p) if p else 0.0
+    rec = tp / len(g) if g else 0.0
+    return prec, rec, (2 * prec * rec / (prec + rec)) if tp else 0.0
+
+gold = {("Acme", "acquired", "Beta Ltd"), ("Beta Ltd", "based_in", "Leeds")}
+pred = {("Acme", "acquired", "Beta"), ("Beta", "based_in", "York")}
+
+print(triple_prf(gold, pred))                                    # strict: (0.0, 0.0, 0.0)
+relaxed = lambda t: (to_name(t[0]), t[1], to_name(t[2]))         # to_name from the JSON block
+print(triple_prf(gold, pred, key=relaxed))                       # (0.5, 0.5, 0.5)</code></pre>
+
+  <h2>PII detection: recall first</h2>
+
+  <p>
+    For redaction, a missed entity is a data leak and a false positive is a slightly over-redacted document, so
+    the headline is <strong>recall</strong>, per PII type, with precision as a secondary constraint
+    (<a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>). Two further numbers matter:
+  </p>
+  <ul>
+    <li><strong>Per-type recall</strong>: emails and card numbers are easy for regex and checksums; person names and addresses are where models miss. An average hides it.</li>
+    <li><strong>Leak rate</strong>: the share of documents that still contain at least one unredacted PII entity after redaction. This is what a privacy reviewer asks about.</li>
+    <li><strong>Character-level recall</strong> for partial overlaps: redacting "4111 1111 1111" of a 16-digit card number leaves the last four, which may or may not be acceptable; score covered characters per gold entity and require 100% coverage for sensitive types.</li>
+  </ul>
+  <div class="formula">
+    <div class="math">leak rate = |{ docs with ≥ 1 gold PII entity not fully redacted }| / |docs|</div>
+  </div>
+  <p>
+    <strong>By hand</strong> (illustrative): 500 documents with 1,200 PII entities; the system fully redacts 1,150. Entity recall
+    = 95.8%, which sounds fine. The 50 misses fall in 38 different documents, so the leak rate is 38/500 = <strong>7.6%</strong>
+    of documents still exposing PII.
+  </p>
+  <p><strong>Misleads when:</strong> recall is micro-averaged across types (thousands of easy email addresses mask poor name recall), or partial-overlap matches are counted as caught.</p>
+
+<pre><code>from collections import defaultdict
+
+def pii_report(docs):
+    """docs: list of {"gold": [{label,start,end}], "redacted": [{start,end}]} (end exclusive)."""
+    found, total = defaultdict(int), defaultdict(int)
+    leaked_docs = 0
+    for d in docs:
+        masked = set()
+        for r in d["redacted"]:
+            masked.update(range(r["start"], r["end"]))
+        doc_leaks = False
+        for g in d["gold"]:
+            chars = set(range(g["start"], g["end"]))
+            covered = len(chars &amp; masked) / len(chars)
+            total[g["label"]] += 1
+            if covered == 1.0:                  # sensitive types need full coverage
+                found[g["label"]] += 1
+            else:
+                doc_leaks = True
+        leaked_docs += doc_leaks
+    per_type = {k: found[k] / total[k] for k in total}
+    return per_type, leaked_docs / len(docs)
+
+per_type, leak = pii_report(eval_docs)
+for k, v in sorted(per_type.items(), key=lambda kv: kv[1]):
+    print(f"{k:&lt;14} recall {v:.3f}")
+print(f"leak rate {leak:.3f}")</code></pre>
+
+  <h2>Extractive QA: exact match and token F1</h2>
+
+  <p>
+    For extractive question answering the answer is a span of the passage, and SQuAD defined two metrics that
+    are still standard. Both <strong>normalise</strong> first: lowercase, remove punctuation, remove the articles
+    "a", "an", "the", and collapse whitespace. With several gold answers, take the maximum over them.
+  </p>
+  <div class="formula">
+    <div class="math">EM = 1[norm(pred) = norm(gold)]&nbsp;&nbsp; token F1 = 2PR/(P + R), P = |common| / |pred tokens|, R = |common| / |gold tokens|</div>
+    <div class="plain"><b>common</b> is the multiset intersection of normalised tokens. SQuAD 2.0 adds unanswerable questions: predicting "" for them counts as correct, and results are reported for HasAns and NoAns subsets.</div>
+  </div>
+  <p>
+    <strong>By hand:</strong> gold "the 3rd of March", prediction "3rd March." → normalised "3rd of march" and "3rd march".
+    EM = 0. Common tokens {3rd, march} = 2: P = 2/2, R = 2/3, F1 = <strong>0.80</strong>.
+  </p>
+  <p><strong>Misleads when:</strong> answers are generated rather than extracted (an LLM answer "It was on 3 March" scores low token F1 while correct: use an LLM judge or answer-equivalence model, M9.5); numbers and units are formatted differently; or English article removal is applied to other languages.</p>
+
+<pre><code>import collections, re, string
+import evaluate
+
+def normalize_answer(s: str) -&gt; str:
+    s = s.lower()
+    s = "".join(ch for ch in s if ch not in set(string.punctuation))
+    s = re.sub(r"\b(a|an|the)\b", " ", s)
+    return " ".join(s.split())
+
+def squad_f1(pred: str, gold: str) -&gt; float:
+    p, g = normalize_answer(pred).split(), normalize_answer(gold).split()
+    common = collections.Counter(p) &amp; collections.Counter(g)
+    same = sum(common.values())
+    if same == 0:
+        return 0.0
+    prec, rec = same / len(p), same / len(g)
+    return 2 * prec * rec / (prec + rec)
+
+print(squad_f1("3rd March.", "the 3rd of March"))          # 0.8
+
+squad = evaluate.load("squad")
+print(squad.compute(
+    predictions=[{"id": "q1", "prediction_text": "3rd March."}],
+    references=[{"id": "q1", "answers": {"text": ["the 3rd of March", "3 March"],
+                                          "answer_start": [41, 41]}}]))
+# {'exact_match': 0.0, 'f1': 80.0}      (max over the gold answers, in percent)
+
+squad_v2 = evaluate.load("squad_v2")   # needs "no_answer_probability" in each prediction</code></pre>
+
+  <h2>Metric selection</h2>
+
+  <table class="libs">
+    <tr><th>If your task is</th><th>Report</th><th>Watch</th></tr>
+    <tr><td>NER with fixed types</td><td>Entity-level strict F1 (seqeval), per type</td><td>Token accuracy; scheme decoding mode; tokeniser mismatch</td></tr>
+    <tr><td>NER where highlights help humans</td><td>Strict and partial F1 side by side (nervaluate)</td><td>Partial as headline when exact values are needed</td></tr>
+    <tr><td>Diagnosing an NER model</td><td>All four schemas + error-bucket table per type</td><td>Boundary vs type errors, spurious rate</td></tr>
+    <tr><td>GLiNER / LLM span extraction</td><td>Char-offset strict F1 + mention-level F1 + hallucinated-span rate</td><td>Offsets on different text versions; unmapped labels</td></tr>
+    <tr><td>JSON / form extraction</td><td>Per-field P/R/F1 with typed comparators, doc all-fields-correct, schema validity</td><td>Micro-average over fields of very different value; fuzzy thresholds</td></tr>
+    <tr><td>Line items and other object lists</td><td>Item P/R after Hungarian matching, then field scores within pairs</td><td>Order-dependent comparison</td></tr>
+    <tr><td>Relation extraction</td><td>Triple F1, strict and relaxed; relation F1 given gold entities</td><td>Cascading entity errors; direction</td></tr>
+    <tr><td>PII redaction</td><td>Per-type recall, document leak rate, char-coverage recall</td><td>Micro-averaged recall dominated by easy types</td></tr>
+    <tr><td>Extractive QA</td><td>SQuAD EM and F1; HasAns/NoAns for v2-style data</td><td>Generated answers scored with token F1</td></tr>
+  </table>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>seqeval</td><td>Entity-level P/R/F1 from tag sequences, IOB1/IOB2/IOE/IOBES/BILOU, default and strict modes</td><td><code>evaluate.load("seqeval")</code> (wraps it), spaCy's <code>Scorer</code></td></tr>
+    <tr><td>nervaluate</td><td>MUC/SemEval-2013 schemas: strict, exact, partial, ent_type with COR/INC/PAR/MIS/SPU</td><td>The error-bucket function above</td></tr>
+    <tr><td>pydantic</td><td>Schema validation of JSON outputs; validity rate</td><td><code>jsonschema</code></td></tr>
+    <tr><td>python-dateutil</td><td>Date normalisation for comparison</td><td><code>dateparser</code> (more languages)</td></tr>
+    <tr><td>rapidfuzz</td><td>Fuzzy string comparators (<code>token_sort_ratio</code>, <code>token_set_ratio</code>)</td><td><code>difflib</code> (slower)</td></tr>
+    <tr><td>scipy</td><td><code>linear_sum_assignment</code> for one-to-one list-item matching</td><td>Greedy matching (order-dependent)</td></tr>
+    <tr><td>evaluate</td><td>Official SQuAD v1/v2 metric implementations</td><td>The 15-line functions above</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Gold spans are expensive.</strong> Span annotation is several times slower than document labels. A few hundred well-annotated documents per entity type, with double annotation on a subset to measure entity-level agreement, is a typical starting gold set.</li>
+    <li><strong>Agreement ceiling.</strong> Annotator-vs-annotator entity F1 is the practical ceiling; boundary disagreements are the main source, so write boundary rules (titles, punctuation, nested entities) into the guidelines.</li>
+    <li><strong>Field-level dashboards.</strong> For document extraction, track per-field accuracy and the all-fields-correct rate over time; the latter is what determines how many documents skip human review (<a href="../11-pipelines/document-extraction.html">M11.3</a>).</li>
+    <li><strong>Human review as a free label source.</strong> When reviewers correct extracted fields, log the before/after pair; it is a continuous, production-distributed gold set.</li>
+    <li><strong>Hallucination tracking.</strong> For LLM extractors, the hallucinated-span or hallucinated-field rate (value not supported by the source text) is a separate KPI from F1, and it is often the one compliance cares about.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Token accuracy for NER.</strong> The <code>O</code> class makes it meaningless; an all-<code>O</code> model scores 95%.</p>
+    <p><strong>Scoring on different text.</strong> Offsets computed on cleaned text compared with gold offsets on raw text give near-zero F1 for a perfect model. Score on the exact string the model saw.</p>
+    <p><strong>Exact string match for typed fields.</strong> Dates, money and names need normalisers; without them you measure formatting, not extraction.</p>
+    <p><strong>Ignoring nulls.</strong> Predicting a value where gold is null (a hallucinated field) must count as a false positive, or LLM extractors look better than they are.</p>
+    <p><strong>Micro-averaged PII recall.</strong> Report recall per type and the document leak rate.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/fine-tuning-ner-in-practice.html">Fine-tuning NER &amp; GLiNER in practice</a>: evaluation that predicts production, with span-F1.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/ner-as-token-classification.html">NER as token classification</a>: BIO tags and subword alignment.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/gliner-vs-llm-extraction.html">GLiNER vs LLM extraction</a>: what each outputs and costs.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1 NER &amp; GLiNER pipelines</a> and <a href="../05-extraction/structured-extraction-with-llms.html">M5.2 Structured extraction</a>.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Score the unit the user consumes: entities, fields and documents, not tokens. Decide the matching rule
+    (strict, partial, normalised, fuzzy) per field type before you look at results, write it as code, and report
+    precision and recall per type plus one document-level number such as all-fields-correct or leak rate.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Why is token-level accuracy a bad metric for NER, and what do you use instead?</summary>
+      <div>
+        <p>Most tokens are tagged O, so a model that predicts O everywhere gets high token accuracy while finding no entities. Users consume whole entities, and an entity with one wrong token is usually unusable. I use entity-level precision, recall and F1 with exact boundary and type match, computed with seqeval, broken down per entity type. If partial credit matters for the product I add the SemEval partial and type schemas from nervaluate to separate boundary errors from type errors.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Explain the strict, exact, partial and type matching schemas.</summary>
+      <div>
+        <p>They come from MUC and SemEval-2013 and classify each prediction as correct, incorrect, partial, missing or spurious. Strict needs both boundaries and type to match. Exact needs boundaries only, so it measures segmentation. Type needs the right type and any overlap, so it measures detection and typing while forgiving boundaries. Partial gives full credit for exact boundaries and half credit for overlaps, ignoring type. Comparing them tells you whether to fix boundaries or types.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How would you evaluate an LLM that extracts invoice fields as JSON?</summary>
+      <div>
+        <p>First, schema validity rate with pydantic, treating invalid outputs as all-null. Then per-field precision and recall, where a predicted value with null gold is a false positive, with typed comparators: ISO-normalised dates, Decimal amounts with currency, casefolded names with legal suffixes stripped and a fuzzy threshold, exact match for IDs. Line items are aligned with Hungarian matching before scoring fields within pairs. I report per field, a document-level all-fields-correct rate, and the hallucinated-field rate, and keep the comparators in version control because they are part of the metric.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your PII detector has 96% recall. Is it good enough to ship?</summary>
+      <div>
+        <p>Not on that number alone. I would ask for recall per PII type, since easy types such as emails dominate a micro average and names or addresses may be far lower. I would compute the document leak rate, because 4% of entities missed can mean a much larger share of documents still exposing PII. I would check whether partial redactions are being counted as caught, and require full character coverage for sensitive types. Then the decision depends on the risk owner's tolerance and whether a second layer, such as rules for high-risk types, closes the gap.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How are SQuAD exact match and F1 defined, and when do they fail?</summary>
+      <div>
+        <p>Both normalise the prediction and each gold answer by lowercasing, removing punctuation and the articles a, an and the, and collapsing whitespace. Exact match is 1 if the normalised strings are identical. F1 treats both as bags of tokens and computes precision and recall over the overlap, and both metrics take the maximum over gold answers. They fail for generative QA, where a correct answer phrased as a sentence gets low token F1, for numbers and dates in different formats, and for languages where the English article rule makes no sense.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you score relation extraction?</summary>
+      <div>
+        <p>As precision, recall and F1 over (head, relation, tail) triples, with direction mattering. Strict scoring requires the head and tail spans and types to match gold exactly; relaxed scoring matches on normalised strings or linked entity IDs. Because entity errors cascade, I also report relation F1 given gold entities, which isolates the relation classifier, and entity F1 separately. Per-relation-type numbers are important because rare relations are usually the hard ones.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>
