@@ -2,7 +2,6 @@
    DSA Interview Runbook — shared runtime
    1. Stepper: step-through engine for inline SVG animations
    2. Java syntax highlighter for <pre class="code"><code> blocks
-   3. Progress tracker (localStorage) for index topic checkboxes
    No external dependencies.
    ============================================================ */
 
@@ -161,53 +160,5 @@ Stepper.setText = function (svg, selector, text) {
     document.querySelectorAll('pre.code code').forEach(function (block) {
       block.innerHTML = highlight(block.textContent);
     });
-  });
-})();
-
-/* ---------- 3. Progress tracker (index page) ----------
-   Topic cards: <div class="topic-card" data-topic="01-arrays-hashing">
-                  <input type="checkbox"> ... </div>
-   Progress bar: <div class="progress-bar-inner" id="progressInner"></div>
-                 <div class="progress-label" id="progressLabel"></div>  */
-(function () {
-  var LS_KEY = 'dsa-runbook-progress';
-
-  function load() {
-    try { return JSON.parse(localStorage.getItem(LS_KEY)) || {}; }
-    catch (e) { return {}; }
-  }
-  function save(state) {
-    try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch (e) {}
-  }
-
-  document.addEventListener('DOMContentLoaded', function () {
-    var cards = document.querySelectorAll('.topic-card[data-topic]');
-    if (!cards.length) return;
-    var state = load();
-
-    function refreshBar() {
-      var doneCount = 0;
-      cards.forEach(function (c) { if (state[c.getAttribute('data-topic')]) doneCount++; });
-      var pct = Math.round((doneCount / cards.length) * 100);
-      var inner = document.getElementById('progressInner');
-      var label = document.getElementById('progressLabel');
-      if (inner) inner.style.width = pct + '%';
-      if (label) label.textContent = doneCount + ' of ' + cards.length + ' topics complete (' + pct + '%)';
-    }
-
-    cards.forEach(function (card) {
-      var key = card.getAttribute('data-topic');
-      var cb = card.querySelector('input[type="checkbox"]');
-      if (!cb) return;
-      cb.checked = !!state[key];
-      card.classList.toggle('done', cb.checked);
-      cb.addEventListener('change', function () {
-        state[key] = cb.checked;
-        save(state);
-        card.classList.toggle('done', cb.checked);
-        refreshBar();
-      });
-    });
-    refreshBar();
   });
 })();

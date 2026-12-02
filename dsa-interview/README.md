@@ -15,8 +15,6 @@ server, no internet needed — everything (styles, scripts, SVG animations) is l
   stacks & queues → recursion, trees, heaps, tries → strings → graphs & shortest
   paths → dynamic programming & greedy → bits, math & design → a real-world-systems
   capstone (recommendation systems, Google Maps, Git, databases, and more).
-- **A 14-week study roadmap** with week-by-week goals and a progress tracker
-  (checkboxes persist in your browser via localStorage).
 - **Interactive SVG animations** (Play / Step / Reset) for the mechanics that benefit
   from motion: BFS vs DFS, Dijkstra's frontier, merge/quicksort, the LCS table,
   the sieve of Eratosthenes, and many more.

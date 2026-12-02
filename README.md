@@ -32,7 +32,6 @@ The widget renders inside a Shadow DOM, so it can't change any track's CSS. It i
 
 One-time setup: **Settings → Pages → Source → GitHub Actions**.
 
-Workflows inside the track folders (for example `cb-ml-transformers/.github/`) came from the old repos. GitHub ignores them.
 
 ## Run locally
 ```bash
@@ -42,4 +41,4 @@ cd _site && python3 -m http.server 8000
 The widget and search live in `home/site/nav.js`, and the landing page is `home/index.html`.
 You can also serve a single track straight from its own folder. For the SQL Atlas, `cd docs && python3 -m http.server 8000` works as before.
 
-Interview Atlas: `TRACKER.md` (SQL) and `TRACKS-TRACKER.md` (the other tracks, starting with Java, Spring, Kubernetes, Python, Node.js and Azure) track progress. `tools/AUTHORING.md` is the page schema, `tools/AGENT_BRIEF.md` the brief for content agents, and `python3 tools/gen_shells.py` regenerates the HTML shells and track pages.
+Interview Atlas: `tools/AUTHORING.md` is the page schema, and `python3 tools/gen_shells.py` regenerates the HTML shells and track pages.
