@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Batch Sentiment &amp; Voice of Customer — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="11-pipelines/batch-sentiment-analytics">
+<main id="content">
+
+  <h1>Batch Sentiment &amp; Voice of Customer</h1>
+
+  <p>
+    Reviews, survey comments, app-store reviews and support feedback arrive by the million. "Voice of
+    customer" analytics turns them into answers a product team can act on: which aspects of which products
+    people complain about, whether that changed this week, and what new themes are appearing that nobody has
+    a category for yet. Nobody waits on a single prediction, so this is a batch system: throughput, cost per
+    million documents and the reliability of the nightly run matter more than per-request latency, and the
+    quality that counts is the quality of the aggregates.
+  </p>
+
+  <h2>Scenario and requirements</h2>
+
+  <div class="realnum callout">
+    <div class="co-head">Illustrative numbers</div>
+    <p>Volumes, GPU throughputs, prices and costs below are examples to make the arithmetic concrete. Measure your own throughput before sizing a cluster.</p>
+  </div>
+
+  <table class="libs">
+    <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
+    <tr><td>Volume</td><td>3M new texts/night; backfill of 1B historical texts when the model changes</td><td>Single node is enough nightly; backfills need distribution</td></tr>
+    <tr><td>Freshness</td><td>Dashboards ready by 07:00; a streaming variant for alerts within 10 minutes</td><td>Nightly Spark job plus an optional Structured Streaming job on the same code</td></tr>
+    <tr><td>Output</td><td>Sentiment per aspect (delivery, price, quality, service, app ...) per product, store, region, day</td><td>Aspect-based sentiment, not one score per document</td></tr>
+    <tr><td>Quality</td><td>Aspect sentiment macro-F1 &ge; 0.80 on gold; aggregate net sentiment within ±3 points of human-labelled sample</td><td>Evaluate aggregates as well as items</td></tr>
+    <tr><td>Languages</td><td>15 languages</td><td>Multilingual models or per-language routing; language ID early</td></tr>
+    <tr><td>Cost</td><td>A few dollars per million documents</td><td>Encoders on GPU batches, not LLM calls per document</td></tr>
+  </table>
+
+  <h2>Pipeline at a glance</h2>
+
+  <p>For a batch system the nightly inference job is the serving path. The streaming variant later on this page reuses its stages.</p>
+
+  <div class="flow-title">Nightly: batch inference path</div>
+  <div class="flow" role="list" aria-label="Nightly batch voice-of-customer pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Ingest to lake</span>
+      <span class="st-lib">Spark · Delta Lake bronze</span>
+      <span class="st-note">reviews, surveys, app stores</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Dedup + language ID</span>
+      <span class="st-lib">sha256 · MinHashLSH · fasttext</span>
+      <span class="st-note">silver table, one row per unique text</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Aspect extraction</span>
+      <span class="st-lib">gliner · mapInPandas on GPU</span>
+      <span class="st-note">text → (aspect span, category)</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Aspect sentiment</span>
+      <span class="st-lib">pair classifier (text, aspect)</span>
+      <span class="st-note">negative / neutral / positive</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Topic discovery</span>
+      <span class="st-lib">sentence-transformers · bertopic</span>
+      <span class="st-note">new themes outside the taxonomy</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Aggregate</span>
+      <span class="st-lib">Spark SQL · Delta gold</span>
+      <span class="st-note">counts, net sentiment, intervals</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Dashboards</span>
+      <span class="st-lib">BI tool on gold tables</span>
+      <span class="st-note">product × aspect × day</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Spike alerts</span>
+      <span class="st-lib">z-score vs baseline · Slack/PagerDuty</span>
+      <span class="st-note">minimum volume rule</span>
+    </div>
+  </div>
+
+  <h2>Offline path</h2>
+
+  <div class="flow-title">Offline: data → labels → train → eval → deploy → monitor → retrain</div>
+  <div class="flow" role="list" aria-label="Offline training loop for aspect sentiment">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Sample</span>
+      <span class="st-lib">Spark · stratified by language, source</span>
+      <span class="st-note">plus low-confidence items</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Pre-label</span>
+      <span class="st-lib">LLM with aspect schema</span>
+      <span class="st-note">aspects + sentiment per aspect</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Verify</span>
+      <span class="st-lib">Argilla · native speakers</span>
+      <span class="st-note">accept / fix, agreement checks</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Train</span>
+      <span class="st-lib">transformers Trainer · gliner</span>
+      <span class="st-note">pair classifier + aspect extractor</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">item F1 + aggregate error</span>
+      <span class="st-note">per language and source</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Register + backfill</span>
+      <span class="st-lib">mlflow · Spark backfill job</span>
+      <span class="st-note">versioned gold tables</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Monitor</span>
+      <span class="st-lib">nightly LLM audit · drift checks</span>
+      <span class="st-note">agreement, label mix, "other" rate</span>
+    </div>
+  </div>
+
+  <h2>Stage by stage</h2>
+
+  <h3>Ingest, dedup and language ID</h3>
+
+  <p>
+    Raw feedback lands in a bronze Delta table, one partition per day. Duplicates are common and harmful: the
+    same review syndicated to several sites, survey answers pasted twice, bot campaigns. Exact duplicates are
+    removed by hashing normalised text; near-duplicates within the day by MinHash LSH
+    (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>). Language ID runs as a
+    pandas UDF with the fastText model loaded once per Python worker, not once per row
+    (<a href="../../atlas/spark/udfs.html">why pandas UDFs</a>).
+  </p>
+
+<pre><code>import pandas as pd
+from pyspark.sql import SparkSession, functions as F
+
+spark = SparkSession.builder.appName("voc-nightly").getOrCreate()
+DS = "2026-12-01"
+
+_LID = None
+def _lid():
+    global _LID                                   # one load per Python worker process, reused across batches
+    if _LID is None:
+        import fasttext
+        from huggingface_hub import hf_hub_download
+        _LID = fasttext.load_model(hf_hub_download("facebook/fasttext-language-identification", "model.bin"))
+    return _LID
+
+@F.pandas_udf("string")
+def lang_id(texts: pd.Series) -&gt; pd.Series:
+    labels, _ = _lid().predict([t.replace("\n", " ") for t in texts], k=1)
+    return pd.Series([l[0].removeprefix("__label__") for l in labels])
+
+bronze = spark.read.table("bronze.feedback").where(F.col("ds") == DS)
+silver = (bronze
+          .withColumn("norm", F.lower(F.regexp_replace(F.trim("text"), r"\s+", " ")))
+          .where(F.length("norm") &gt;= 10)
+          .withColumn("text_hash", F.sha2("norm", 256))
+          .dropDuplicates(["text_hash"])                       # exact duplicates
+          .withColumn("lang", lang_id("text")))
+silver.write.format("delta").mode("overwrite").option("replaceWhere", f"ds = '{DS}'").saveAsTable("silver.feedback")</code></pre>
+
+  <h3>Aspect extraction and aspect sentiment</h3>
+
+  <p>
+    Aspect-based sentiment answers "positive or negative <em>about what</em>". "Delivery was quick but the
+    jacket's zip broke in a week" is positive on delivery and negative on quality; a document-level model
+    calls it neutral and loses both signals. Two models in sequence: GLiNER finds aspect mentions and assigns
+    them to the fixed aspect taxonomy (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>); a
+    pair classifier then reads (text, aspect) and outputs a sentiment for that aspect
+    (<a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>). Documents with no aspect
+    get a document-level sentiment under the aspect <code>overall</code>.
+  </p>
+  <p>
+    The distributed pattern is <code>mapInPandas</code>: Spark hands each task an iterator of pandas
+    batches, the models load once at the start, and every batch goes through the GPU in one call. Spark's
+    <code>predict_batch_udf</code> wraps the same idea for single-output models; here one input row yields
+    several output rows (one per aspect), which <code>mapInPandas</code> handles naturally.
+  </p>
+
+<pre><code>from typing import Iterator
+
+ASPECTS = ["delivery", "price", "product quality", "size and fit", "customer service",
+           "packaging", "returns and refunds", "app or website"]
+OUT_SCHEMA = "doc_id string, ds string, lang string, aspect string, mention string, sentiment string, score float"
+
+def absa_partition(batches: Iterator[pd.DataFrame]) -&gt; Iterator[pd.DataFrame]:
+    import torch
+    from gliner import GLiNER
+    from transformers import pipeline
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    extractor = GLiNER.from_pretrained("/models/gliner-aspects-v3").to(dev)        # loaded once per task
+    clf = pipeline("text-classification", model="/models/absa-pair-mmbert-v3", device=dev,
+                   truncation=True, max_length=256)
+    for pdf in batches:
+        rows = []
+        texts = pdf["text"].tolist()
+        spans = extractor.batch_predict_entities(texts, ASPECTS, threshold=0.4)    # one GPU call per batch
+        pairs, meta = [], []
+        for (_, r), ents in zip(pdf.iterrows(), spans):
+            found = {(e["label"], e["text"]) for e in ents} or {("overall", "")}
+            for aspect, mention in found:
+                pairs.append({"text": r["text"], "text_pair": mention or aspect})
+                meta.append((r["doc_id"], r["ds"], r["lang"], aspect, mention))
+        preds = clf(pairs, batch_size=128)
+        for m, p in zip(meta, preds):
+            rows.append((*m, p["label"].lower(), float(p["score"])))
+        yield pd.DataFrame(rows, columns=["doc_id", "ds", "lang", "aspect", "mention", "sentiment", "score"])
+
+aspects = (spark.read.table("silver.feedback").where(F.col("ds") == DS)
+           .repartition(64)                       # enough tasks to keep every GPU busy, not thousands
+           .mapInPandas(absa_partition, schema=OUT_SCHEMA))
+aspects.write.format("delta").mode("overwrite").option("replaceWhere", f"ds = '{DS}'").saveAsTable("silver.aspect_sentiment")
+# cluster config: spark.executor.resource.gpu.amount=1, spark.task.resource.gpu.amount=1 (one task per GPU)</code></pre>
+
+  <h3>Alternatives: Ray Data, or one machine</h3>
+
+  <p>
+    Ray Data expresses the same job as a stateful map over batches with an actor pool, which keeps models
+    resident on GPUs and streams data through them; it is often simpler than tuning Spark for GPU work when
+    the data is already Parquet. And before distributing anything, do the arithmetic: 3M documents at 3.5
+    model passes each is about 10M passes; at an illustrative 1,500 passes per second on one GPU, that is
+    under two hours on a single machine with Hugging Face <code>datasets.map</code>. Distribution earns its
+    complexity for backfills and when the data, dedup and aggregation already live in Spark.
+  </p>
+
+<pre><code>import numpy as np
+import ray
+
+class ABSAPredictor:
+    def __init__(self):
+        from gliner import GLiNER
+        from transformers import pipeline
+        self.extractor = GLiNER.from_pretrained("/models/gliner-aspects-v3").to("cuda")
+        self.clf = pipeline("text-classification", model="/models/absa-pair-mmbert-v3", device="cuda")
+
+    def __call__(self, batch: pd.DataFrame) -&gt; pd.DataFrame:
+        return next(absa_partition_with(self.extractor, self.clf, iter([batch])))   # same logic as above
+
+ds = ray.data.read_parquet(f"s3://lake/silver/feedback/ds={DS}/")
+out = ds.map_batches(ABSAPredictor, batch_format="pandas", batch_size=512, num_gpus=1,
+                     compute=ray.data.ActorPoolStrategy(size=4))   # Ray 2.51+; older releases used concurrency=4
+out.write_parquet(f"s3://lake/silver/aspect_sentiment/ds={DS}/")
+
+# single machine, same models:
+# from datasets import load_dataset
+# d = load_dataset("parquet", data_files=f"silver/feedback/ds={DS}/*.parquet")["train"]
+# d = d.map(predict_batch, batched=True, batch_size=512, remove_columns=d.column_names)</code></pre>
+
+  <h3>Topic discovery: themes nobody has a category for</h3>
+
+  <p>
+    The aspect taxonomy only finds what you thought to ask about. Topic discovery finds the rest: embed
+    tonight's negative feedback, cluster it with BERTopic, and compare clusters with the known themes from
+    previous weeks. A cluster that is large and far from every known theme centroid is a candidate emerging
+    theme ("app crashes on login after update"), sent to an analyst with representative examples. An LLM can
+    write the cluster's label from its top documents. Clustering and topic models are covered in
+    <a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a> and
+    <a href="../05-extraction/relations-linking-and-topics.html">M5.4</a>.
+  </p>
+
+<pre><code>from bertopic import BERTopic
+from sentence_transformers import SentenceTransformer
+
+emb_model = SentenceTransformer("BAAI/bge-m3")
+
+def emerging_themes(neg_docs: list[str], known_centroids: np.ndarray, min_size: int = 50,
+                    max_sim: float = 0.75) -&gt; pd.DataFrame:
+    emb = emb_model.encode(neg_docs, batch_size=256, normalize_embeddings=True, show_progress_bar=False)
+    topic_model = BERTopic(embedding_model=emb_model, min_topic_size=min_size, calculate_probabilities=False)
+    topics, _ = topic_model.fit_transform(neg_docs, emb)
+    info = topic_model.get_topic_info()
+    rows = []
+    for t in info.Topic:
+        if t == -1:                                          # HDBSCAN outliers
+            continue
+        idx = np.where(np.array(topics) == t)[0]
+        centroid = emb[idx].mean(0)
+        centroid /= np.linalg.norm(centroid)
+        nearest = float((known_centroids @ centroid).max()) if len(known_centroids) else 0.0
+        if nearest &lt; max_sim:
+            rows.append({"topic": t, "size": len(idx), "nearest_known_sim": nearest,
+                         "keywords": [w for w, _ in topic_model.get_topic(t)[:8]],
+                         "examples": [neg_docs[i] for i in idx[:5]]})
+    return pd.DataFrame(rows).sort_values("size", ascending=False)</code></pre>
+
+  <h3>Aggregate and alert</h3>
+
+  <p>
+    Dashboards read gold tables keyed by product, aspect, region and day, with counts as well as net
+    sentiment so readers can see when a number rests on twelve reviews. Alerts compare today's negative share
+    with the trailing four weeks and fire only above a minimum volume, otherwise small products alert every
+    night on noise.
+  </p>
+
+<pre data-lang="sql"><code>CREATE OR REPLACE TABLE gold.aspect_daily AS
+SELECT f.ds, f.product_id, f.region, a.aspect,
+       count(*)                                         AS mentions,
+       avg(CASE a.sentiment WHEN 'positive' THEN 1 WHEN 'negative' THEN -1 ELSE 0 END) AS net_sentiment,
+       avg(CASE WHEN a.sentiment = 'negative' THEN 1.0 ELSE 0.0 END)                    AS neg_share,
+       'absa-pair-mmbert-v3'                            AS model_version
+FROM silver.aspect_sentiment a JOIN silver.feedback f USING (doc_id, ds)
+GROUP BY f.ds, f.product_id, f.region, a.aspect;</code></pre>
+
+<pre><code>def spike_alerts(daily: pd.DataFrame, today: str, min_mentions: int = 30, z_min: float = 3.0) -&gt; pd.DataFrame:
+    """daily: gold.aspect_daily for the last 29 days as pandas."""
+    hist = daily[daily.ds &lt; today].groupby(["product_id", "aspect"]).neg_share.agg(["mean", "std", "count"])
+    now = daily[daily.ds == today].set_index(["product_id", "aspect"])
+    j = now.join(hist, how="left")
+    j["std"] = j["std"].fillna(0).clip(lower=0.03)           # floor avoids infinite z on flat history
+    j["z"] = (j.neg_share - j["mean"].fillna(j.neg_share.median())) / j["std"]
+    return (j[(j.mentions &gt;= min_mentions) &amp; (j.z &gt;= z_min)]
+            .reset_index()[["product_id", "aspect", "mentions", "neg_share", "mean", "z"]]
+            .sort_values("z", ascending=False))</code></pre>
+
+  <h3>Streaming variant: Kafka and Structured Streaming</h3>
+
+  <p>
+    Some signals cannot wait for the morning: an app release that breaks checkout produces a burst of
+    one-star reviews within minutes. The streaming job reads the same feedback topic, deduplicates within a
+    watermark, runs the same <code>absa_partition</code> function on each micro-batch and appends to the same
+    silver table. A small alert job reads that table every few minutes
+    (<a href="../../atlas/spark/structured-streaming.html">Structured Streaming</a>).
+  </p>
+
+<pre><code>from pyspark.sql.types import StructType, StructField, StringType, TimestampType
+
+schema = StructType([StructField("doc_id", StringType()), StructField("text", StringType()),
+                     StructField("product_id", StringType()), StructField("created_at", TimestampType())])
+
+stream = (spark.readStream.format("kafka")
+          .option("kafka.bootstrap.servers", "kafka:9092")
+          .option("subscribe", "feedback.created")
+          .option("startingOffsets", "latest").load()
+          .select(F.from_json(F.col("value").cast("string"), schema).alias("v")).select("v.*")
+          .withWatermark("created_at", "1 hour")
+          .dropDuplicatesWithinWatermark(["doc_id"])            # Spark 3.5+
+          .withColumn("ds", F.date_format("created_at", "yyyy-MM-dd"))
+          .withColumn("lang", lang_id("text")))
+
+def process(batch_df, batch_id: int) -&gt; None:
+    (batch_df.mapInPandas(absa_partition, schema=OUT_SCHEMA)
+     .write.format("delta").mode("append").saveAsTable("silver.aspect_sentiment_stream"))
+
+(stream.writeStream.foreachBatch(process)
+ .option("checkpointLocation", "s3://lake/_checkpoints/voc-stream")
+ .trigger(processingTime="2 minutes").start())</code></pre>
+
+  <h2>Model choices</h2>
+
+  <table class="libs">
+    <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
+    <tr><td>Aspect extraction</td><td>GLiNER fine-tuned on verified aspect spans</td><td>Zero-shot GLiNER with aspect names; keyword lists per aspect</td><td>Taxonomy changes are label edits; spans give evidence for dashboards</td></tr>
+    <tr><td>Aspect sentiment</td><td>Multilingual encoder (mmBERT-base or XLM-R) fine-tuned as a (text, aspect) pair classifier</td><td>English-only off-the-shelf ABSA model (for example <code>yangheng/deberta-v3-base-absa-v1.1</code>) plus translation for other languages</td><td>One forward pass per aspect, cheap on GPU batches</td></tr>
+    <tr><td>Labels for training</td><td>LLM pre-labels, humans verify, then distil (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>)</td><td>Human labelling from scratch</td><td>Much faster to a few thousand verified examples per language</td></tr>
+    <tr><td>Themes</td><td>BERTopic on bge-m3 embeddings</td><td>k-means on embeddings + LLM labels</td><td>Finds structure without a fixed number of clusters</td></tr>
+  </table>
+
+  <h2>Evaluation plan</h2>
+
+  <ul>
+    <li><strong>Gold set.</strong> 3,000 texts stratified by language and source, aspects and per-aspect sentiment double-annotated (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).</li>
+    <li><strong>Item metrics.</strong> Aspect extraction span F1 and category accuracy (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>); sentiment macro-F1 per aspect and per language (<a href="../09-evaluation/classification-metrics.html">M9.2</a>). End to end: a (aspect, sentiment) pair is right only if both are.</li>
+    <li><strong>Aggregate metrics.</strong> For a human-labelled sample of product-days, the error of net sentiment and negative share per aspect. Item errors that are symmetric cancel in aggregates; systematic ones (sarcasm read as positive) do not, which is why aggregates are tested directly.</li>
+    <li><strong>Ongoing quality.</strong> Every night an LLM labels 500 random items with the same schema; agreement with the production model is tracked per language, and a sustained drop opens a labelling task. Label mix (share of negative), "overall only" rate (no aspect found) and language mix are monitored for drift (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+  </ul>
+
+  <h2>Cost and latency budget</h2>
+
+  <table class="libs">
+    <tr><th>Item</th><th>Per million documents (illustrative)</th></tr>
+    <tr><td>Model passes</td><td>1M aspect extraction + 2.5M (text, aspect) classifications = 3.5M passes at ≤ 256 tokens</td></tr>
+    <tr><td>GPU time</td><td>3.5M / 1,500 per second ≈ 39 minutes ≈ 0.65 GPU-hours; at $0.80/GPU-hour ≈ <strong>$0.52</strong></td></tr>
+    <tr><td>Spark CPU (dedup, language ID, joins)</td><td>Roughly comparable to the GPU cost at this scale; ≈ $1 to $2 all in</td></tr>
+    <tr><td>LLM per document instead</td><td>1M × (350 input + 60 output tokens) = 350M + 60M tokens; at $0.15/M and $0.60/M ≈ $53 + $36 ≈ <strong>$89</strong></td></tr>
+    <tr><td>Nightly run (3M documents)</td><td>Encoders ≈ $3 to $6 and under two hours on one GPU; LLM ≈ $265</td></tr>
+    <tr><td>Backfill (1B documents)</td><td>Encoders ≈ 650 GPU-hours: a few hours on a 100-GPU job or a weekend on 8 GPUs; LLM ≈ $89,000</td></tr>
+  </table>
+
+  <p>
+    The two-orders-of-magnitude gap is why the LLM labels a few thousand training examples and a nightly
+    audit sample, and the encoders label everything. GPU batching discipline (sort by length, batch 128 to
+    512, one model load per task) moves throughput more than any cluster setting.
+  </p>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>PySpark, Delta Lake</td><td>Lake tables, dedup, pandas UDFs, <code>mapInPandas</code> GPU inference, aggregation</td><td>Databricks jobs, Iceberg tables</td></tr>
+    <tr><td>Spark Structured Streaming</td><td>Streaming variant from Kafka with watermark dedup</td><td>Flink, Kafka Streams with a Python sidecar</td></tr>
+    <tr><td>Ray Data</td><td>Actor-pool batch inference over Parquet</td><td>Spark <code>predict_batch_udf</code>, Dask</td></tr>
+    <tr><td>datasets</td><td>Single-node batched inference</td><td>A plain loop over pandas chunks</td></tr>
+    <tr><td>fasttext</td><td>Language ID inside a pandas UDF</td><td>lingua, GlotLID</td></tr>
+    <tr><td>gliner, transformers</td><td>Aspect extraction and pair sentiment</td><td>PyABSA, LLM labelling</td></tr>
+    <tr><td>bertopic, sentence-transformers</td><td>Emerging theme discovery</td><td>Top2Vec, k-means + c-TF-IDF</td></tr>
+    <tr><td>Argilla</td><td>Verifying LLM pre-labels</td><td>Label Studio, Prodigy</td></tr>
+  </table>
+
+  <h2>In production: failure modes and guardrails</h2>
+
+  <ul>
+    <li><strong>Duplicate inflation.</strong> A bot campaign or syndication can make one complaint look like hundreds. Dedup before modelling, and show unique-author counts beside mention counts.</li>
+    <li><strong>Small-sample spikes.</strong> Net sentiment on twelve reviews swings wildly. Minimum volumes on alerts, confidence intervals on dashboards.</li>
+    <li><strong>Model changes move history.</strong> A new model shifts sentiment by a few points and every chart shows a step on deploy day. Stamp <code>model_version</code> in gold tables and backfill history before switching dashboards.</li>
+    <li><strong>Idempotent reruns.</strong> A failed night rerun must not double-count. Overwrite by partition (<code>replaceWhere</code> on the date) rather than append.</li>
+    <li><strong>Executor out-of-memory and slow jobs.</strong> Loading a model per row or per tiny partition, or thousands of partitions each loading a model, kills throughput. One load per task, a few dozen large partitions per GPU, length-sorted batches.</li>
+    <li><strong>Sarcasm and domain language.</strong> "Great, another broken zip" reads positive to weak models. Track it in the gold set and add hard examples to training; accept that aggregate error, not perfection, is the target.</li>
+  </ul>
+
+  <h2>How it evolves</h2>
+
+  <ul>
+    <li><strong>v1: document sentiment + keyword aspects.</strong> An off-the-shelf sentiment model on every document and SQL <code>LIKE</code> rules for aspects. Quick dashboards, misleading on mixed reviews.</li>
+    <li><strong>v2: aspect-based and distributed.</strong> GLiNER aspects, pair sentiment classifier distilled from verified LLM labels, Spark <code>mapInPandas</code> on GPUs, BERTopic for new themes, spike alerts with minimum volumes, nightly LLM audit.</li>
+    <li><strong>v3: streaming and narrative.</strong> Streaming job for release-day alerts, LLM-written weekly summaries per product built on the aggregates (not on raw text), linking spikes to release and incident events, and automatic proposals to add recurring emerging themes to the aspect taxonomy.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>A Python UDF per row.</strong> Serialising each row to Python and calling the model one item at a time is the classic slow Spark job. Use Arrow batches with <code>mapInPandas</code> or a pandas UDF.</p>
+    <p><strong>Distributing too early.</strong> If one GPU finishes the night in two hours, a cluster adds failure modes without saving anything. Distribute for backfills.</p>
+    <p><strong>Document-level sentiment for product decisions.</strong> Mixed reviews average to neutral and hide both the praise and the complaint.</p>
+    <p><strong>Only measuring items.</strong> The product team reads aggregates. Test aggregate error on labelled product-days.</p>
+    <p><strong>Appending on rerun.</strong> Partition overwrite, not append, for batch outputs.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/spark/udfs.html">Spark UDFs</a>: why Python UDFs are slow and how pandas UDFs and Arrow batches fix it.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/spark/structured-streaming.html">Structured Streaming</a>: triggers, watermarks, checkpoints and foreachBatch.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/spark/delta-lake-lakehouse.html">Delta Lake &amp; the lakehouse</a>: bronze, silver, gold and partition overwrite.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/stream-analytics.html">Stream analytics</a>: the streaming aggregation architecture behind the alert path.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../08-fine-tuning/distilling-llm-to-small-model.html">Distilling an LLM into a small model</a>: how the training labels are produced.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    At batch scale the LLM is a labeller and an auditor, not the inference engine. Small encoders on GPU
+    batches, loaded once per task, label everything for a few dollars per million documents; aspect-level
+    output makes the numbers actionable; and quality is judged on the aggregates people read, with
+    deduplication and minimum volumes protecting them from noise.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Design a nightly pipeline that turns 3 million reviews into aspect-level sentiment dashboards.</summary>
+      <div>
+        <p>Land raw feedback in a bronze Delta table partitioned by day. A Spark job normalises, removes exact and near duplicates, and adds language with a pandas UDF. Aspect extraction and aspect sentiment run in <code>mapInPandas</code> on GPU executors with models loaded once per task, producing one row per (document, aspect). BERTopic on the negative subset surfaces new themes. Spark SQL aggregates into gold tables with counts and net sentiment by product, aspect and day; dashboards read gold, and a spike job alerts on z-scores with minimum volumes. Reruns overwrite partitions, and the model version is stamped in every table.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you run a transformer model efficiently inside Spark?</summary>
+      <div>
+        <p>Avoid row-at-a-time Python UDFs. Use <code>mapInPandas</code> or a pandas UDF so Spark sends Arrow batches, load the model once per task or per Python worker and keep it on the GPU, and batch inputs, ideally sorted by length to reduce padding. Size partitions so each GPU gets a few large tasks, and configure GPU resources so one task owns one GPU. <code>predict_batch_udf</code> packages the same pattern for single-output models.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Spark, Ray Data, or a single machine: how do you decide?</summary>
+      <div>
+        <p>Do the throughput arithmetic first. If one GPU processes the nightly volume within the window, a single machine with batched inference is simplest and most reliable. Spark fits when the data, deduplication and aggregations already live in the lake and when backfills need hundreds of GPU-hours. Ray Data is attractive for GPU-heavy, Python-native pipelines over Parquet because actor pools keep models resident and stream data through them with less JVM tuning.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why aspect-based sentiment rather than document sentiment?</summary>
+      <div>
+        <p>Reviews are mixed: quick delivery and a broken zip in the same sentence. Document-level sentiment averages them into neutral and tells the product team nothing about either. Aspect-based sentiment produces one judgement per (document, aspect), which aggregates into "quality complaints for this product doubled this week", the form in which a team can act. It costs a few extra forward passes per document, which encoders on GPU handle cheaply.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you monitor quality of a model that labels millions of items nobody reviews?</summary>
+      <div>
+        <p>Keep a frozen gold set for item-level metrics at every release, and test aggregate error on labelled product-days because that is what people read. In production, have an LLM or annotators label a small random sample every night and track agreement with the model by language and source; monitor label mix, no-aspect rate and language mix for drift; and alert when agreement drops so a labelling and retraining task opens.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What would a streaming version change?</summary>
+      <div>
+        <p>Read the feedback topic from Kafka with Structured Streaming, deduplicate within a watermark, and run the same inference function per micro-batch through <code>foreachBatch</code>, appending to Delta with a checkpoint for exactly-once output. Alerts then run every few minutes on recent windows. It adds always-on GPU cost and operational load, so it is usually reserved for the alerting path while dashboards stay nightly.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>
