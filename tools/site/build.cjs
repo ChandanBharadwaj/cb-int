@@ -19,6 +19,7 @@ const TRACKS = [
   ['docs', 'atlas'],          // Interview Atlas: every track under docs/data (SQL, Java, Spring, Python, Kubernetes, Azure, Node.js, Spark, …)
   ['cb-ml', 'cb-ml'],
   ['cb-ml-transformers', 'cb-ml-transformers'],
+  ['cb-nlp', 'cb-nlp'],
   ['cb-sys-design/docs', 'cb-sys-design'],
   ['dsa-interview', 'dsa-interview'],
 ];
