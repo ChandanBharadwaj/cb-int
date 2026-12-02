@@ -694,7 +694,9 @@
         hidden: st.hidden || sc.hidden, active: flowPairs, labels: st.labels, badges: reduced || !(st.flow || []).length ? st.badges : {}
       });
       caption.className = 'caption ' + (st.tone || sc.tone || '');
-      caption.innerHTML = `<span class="n">${ix + 1}/${sc.steps.length}</span><span class="t">${st.text}</span>`;
+      const STATUS = { problem: 'Problem', wrong: 'Wrong here', fix: 'Fix', correct: 'Correct', tradeoff: 'Trade-off', choose: 'How to choose' };
+      const chip = st.status && STATUS[st.status] ? `<span class="st st-${st.status}">${STATUS[st.status]}</span>` : '';
+      caption.innerHTML = `<span class="n">${ix + 1}/${sc.steps.length}</span><span class="t">${chip}${st.text}</span>`;
       [...dots.children].forEach((d, k) => {
         d.classList.toggle('done', k < ix);
         d.classList.toggle('cur', k === ix);
@@ -791,18 +793,23 @@
         box.append(el('div', { class: 'kl' }, el('span', { text: c.label }), o), inp);
       } else {
         const seg = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': c.label });
+        const optHint = el('div', { class: 'opt-hint' });
+        const paintHint = () => { const cur = c.options.find((x) => x.v === state[c.id]); optHint.innerHTML = (cur && cur.hint) || ''; optHint.hidden = !(cur && cur.hint); };
+        box._paintHint = paintHint;
         c.options.forEach((op) => {
           const b = el('button', { class: state[c.id] === op.v ? 'on' : '', role: 'radio', 'aria-checked': state[c.id] === op.v, text: op.l, title: op.hint || '' });
           b.addEventListener('click', () => {
             state[c.id] = op.v;
             [...seg.children].forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-checked', x === b); });
+            paintHint();
             update(true);
           });
           seg.append(b);
         });
-        box.append(el('div', { class: 'kl' }, el('span', { text: c.label })), seg);
+        box.append(el('div', { class: 'kl' }, el('span', { text: c.label })), seg, optHint);
+        paintHint();
       }
-      if (c.hint) box.append(el('div', { class: 'tiny', text: c.hint }));
+      if (c.hint) box.insertBefore(el('div', { class: 'knob-hint', html: c.hint }), box.children[1]);
       panel.append(box);
     });
     const reset = el('button', { class: 'btn', text: '↺ Reset to baseline' });
@@ -812,7 +819,7 @@
       panel.querySelectorAll('.knob').forEach((box, i) => {
         const c = K.controls[i];
         if (c.type === 'range') { const inp = box.querySelector('input'); inp.value = state[c.id]; inp.dispatchEvent(new Event('input')); }
-        else [...box.querySelectorAll('.seg button')].forEach((b, j) => { const on = c.options[j].v === state[c.id]; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
+        else { [...box.querySelectorAll('.seg button')].forEach((b, j) => { const on = c.options[j].v === state[c.id]; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); }); if (box._paintHint) box._paintHint(); }
       });
       update(true);
     });
@@ -826,7 +833,8 @@
         let me = meterEls[m.k];
         if (!me) {
           const v = el('div', { class: 'mv' }); const i = el('i'); const hint = el('span');
-          const box = el('div', { class: 'meter' }, el('div', { class: 'mh' }, el('span', { text: m.k }), hint), v, el('div', { class: 'bar' }, i));
+          const what = m.what || (K.meterHelp && K.meterHelp[m.k]);
+          const box = el('div', { class: 'meter' }, el('div', { class: 'mh' }, el('span', { text: m.k }), hint), v, el('div', { class: 'bar' }, i), what ? el('div', { class: 'mw', html: what }) : null);
           meters.append(box); me = meterEls[m.k] = { v, i, hint };
         }
         me.v.textContent = m.v;
@@ -861,13 +869,14 @@
     const card = el('div', { class: 'card' });
     const grid = el('div', { class: 'calc' });
     const left = el('div'); const right = el('div', { class: 'calc-out' });
+    if (C.intro) card.append(el('div', { class: 'calc-intro', html: C.intro }));
     grid.append(left, right); card.append(grid);
-    if (C.note) card.append(el('div', { class: 'calc-note', html: C.note }));
+    if (C.note) card.append(el('div', { class: 'calc-note' + (C.intro ? ' plain' : ''), html: C.note }));
     host.append(card);
     const vals = {};
     const outs = C.outputs.map((o) => {
       const v = el('div', { class: 'v', text: '—' });
-      right.append(el('div', { class: 'stat' }, v, el('div', { class: 'l', text: o.label })));
+      right.append(el('div', { class: 'stat' }, v, el('div', { class: 'l', text: o.label }), o.help ? el('div', { class: 'h', html: o.help }) : null));
       return v;
     });
     C.inputs.forEach((inp) => {
@@ -884,7 +893,7 @@
       const paint = () => { o.textContent = fmt(vals[inp.id], inp.fmt, inp.unit); };
       r.addEventListener('input', () => { vals[inp.id] = fromSlider(r.value); paint(); compute(); });
       paint();
-      left.append(el('div', { class: 'slider-row' }, el('label', null, el('span', { text: inp.label }), o), r));
+      left.append(el('div', { class: 'slider-row' }, el('label', null, el('span', { text: inp.label }), o), r, inp.help ? el('div', { class: 'h', html: inp.help }) : null));
     });
     function compute() {
       C.outputs.forEach((o, i) => {

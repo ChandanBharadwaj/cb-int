@@ -6,28 +6,28 @@ SD.register({
   tagline: 'When the network splits, a replicated store must <b>refuse some requests or let copies disagree</b>. When it does not split, every request still pays: <b>wait for other replicas, or answer fast and maybe stale</b>.',
   tldr: {
     problem: 'You keep copies of data on several machines so you survive failures. Copies must talk over a network, and networks drop, delay and cut messages. What should a replica do when it <b>cannot reach the others</b>?',
-    idea: '<b>CAP</b> (Brewer 2000, proved by Gilbert &amp; Lynch 2002): during a <b>partition</b>, a system cannot be both <b>linearizable</b> and answer every request. <b>PACELC</b> (Abadi 2012): if <b>P</b>artitioned choose <b>A</b> or <b>C</b>; <b>E</b>lse choose <b>L</b>atency or <b>C</b>onsistency.',
-    insight: 'Partitions are rare, but the <b>latency vs consistency</b> trade-off is paid on <i>every</i> request. In an interview, decide <b>per operation</b> (cart vs balance), name the quorum (R + W &gt; N), and say what happens at <b>heal time</b>.',
+    idea: '<b>CAP</b> stands for <b>C</b>onsistency (every read returns the latest saved value), <b>A</b>vailability (every request gets a real answer, not an error) and <b>P</b>artition tolerance (the system keeps running when its machines cannot reach each other). The CAP theorem (Eric Brewer, 2000; proved by Gilbert &amp; Lynch, 2002) says that during a partition you can keep C or A, not both. <b>PACELC</b> (Daniel Abadi, 2012) adds normal days: if <b>P</b>artition, choose <b>A</b> or <b>C</b>; <b>E</b>lse, choose <b>L</b>atency (speed) or <b>C</b>onsistency.',
+    insight: 'Partitions are rare, but the <b>speed or freshness</b> choice is paid on <i>every</i> request. In an interview, decide <b>per operation</b> (a cart is not a bank balance), say how many copies must confirm a write (W) and answer a read (R) out of N copies, and say what happens when the network <b>heals</b>.',
     numbers: [
       { v: '2 of 3?', l: 'misleading: Brewer (2012) says only C vs A during a partition is the real choice' },
-      { v: 'R + W > N', l: 'read and write quorums overlap, so a read meets the latest acked write' },
-      { v: '(3, 2, 2)', l: 'common (N, R, W) in Amazon\'s Dynamo paper (2007)' }
+      { v: 'R + W > N', l: 'if the copies a read asks (R) plus the copies a write waits for (W) exceed the total (N), every read includes the latest write' },
+      { v: '(3, 2, 2)', l: '3 copies, reads ask 2, writes wait for 2: the common setting in Amazon\'s Dynamo paper (2007)' }
     ]
   },
 
   intro: {
-    what: 'The <b>CAP theorem</b> is a rule about databases that keep copies of the same data on several machines. It says that when those machines <b>cannot talk to each other</b>, each one must choose: <b>refuse the request</b> (stay correct) or <b>answer anyway</b> (stay up, risk being wrong). <b>PACELC</b> adds the everyday case: even when the network is fine, waiting for other copies makes every request slower.',
+    what: 'Many databases keep the <b>same data on several machines</b>. Each copy is called a <b>replica</b>. Copies protect you when a machine dies, and they let far-away users read from a machine near them. The copies stay equal by sending each other every change over the network.<br><br>Sometimes the network between them breaks while the machines keep running. This is a <b>partition</b>: the replicas are alive but cannot talk to each other.<br><br>The <b>CAP theorem</b> is about that moment. CAP names three things you want:<br>• <b>Consistency (C)</b>: every read returns the latest saved value, as if there were only one copy.<br>• <b>Availability (A)</b>: every request gets a real answer, not an error.<br>• <b>Partition tolerance (P)</b>: the system keeps working when replicas cannot reach each other.<br><br>The theorem says: <b>during a partition you can keep C or A, not both.</b> A cut-off replica that receives a request has two options. It can <b>refuse</b>, so nobody sees wrong data (keeps C, gives up A). Or it can <b>answer from its own copy</b>, which may be out of date (keeps A, gives up C). Giving up P is not an option, because you do not control when a network breaks.<br><br><b>PACELC</b> (said "pass-elk") adds the normal day. Read it as: if <b>P</b>artition, choose <b>A</b> or <b>C</b>; <b>E</b>lse, choose <b>L</b>atency or <b>C</b>onsistency. Latency is how long a request takes. Even on a healthy network, a replica that waits for others to confirm is correct but slower, and one that answers at once is fast but may be a moment out of date.',
     analogy: {
       icon: '📒',
       title: 'Two bank branches with one shared ledger',
       text: 'Two branches each keep a copy of your account book and phone each other after every change. One day the phone line is cut. A customer asks the cut-off branch for a withdrawal. The clerk can <b>say no</b> until the line is back (correct but unhelpful), or <b>pay out</b> and fix the books later (helpful, but you might overdraw twice). Even on a normal day, phoning the other branch before every withdrawal makes the queue slower. The analogy is loose in one place: real databases detect a "cut line" only through timeouts, so they can never be sure the other side is down rather than just slow.'
     },
-    problem: 'You replicate your orders table to a second region for safety. A fibre cut separates the regions for ten minutes. Customers in both regions keep clicking <b>Buy</b>. If both regions accept, the last item in stock is sold twice. If one region refuses, its customers see errors. <b>Which side may keep writing, and what do you do with the writes when the link heals?</b>',
+    problem: 'A shop keeps its orders database in two regions, Europe and the US, for safety. One item is left in stock: <code>stock = 1</code> in both copies. A cable fault cuts the link between the regions for ten minutes. During the cut, one customer in each region clicks <b>Buy</b>.<br><br><b>If both regions accept</b>, each copy sets stock to 0 and confirms the order. The one item is sold twice. Nobody saw an error, but the data is wrong.<br><b>If one region refuses</b>, its customer sees an error and may leave. The data stays right.<br><br>There is no third option that avoids both costs. So the real questions are: <b>for this kind of data, is a wrong answer worse than no answer? Which side may keep writing? And how do you repair the copies when the link returns?</b>',
     story: [
       {
         stage: 'naive',
         title: 'One database, one copy',
-        text: 'Every app talks to <b>one database</b>. There is only one copy, so every read sees the latest write. Simple and correct, until that one machine, or the network to it, fails.',
+        text: 'Every app talks to <b>one database</b>. There is only one copy, so every read sees the latest write. <b>This is correct, and fragile</b>: when that one machine or the network to it fails, everything stops.',
         scene: {
           nodes: [
             { id: 'cw', label: 'Web app', sub: 'Europe users', kind: 'client', at: [70, 0] },
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Two copies, and the link between them is cut',
-        text: 'You add a copy in a second region for safety and speed. Then the network between regions is <b>cut</b>. A write arrives on each side. Each copy must either <b>refuse</b> (it cannot confirm with the other) or <b>accept</b> and let the copies drift apart.',
+        text: 'You add a copy in a second region for safety and speed. Then the network between regions is <b>cut</b>. A write arrives on each side. Each copy must either <b>refuse</b> (it cannot confirm with the other) or <b>accept</b> and let the copies drift apart. <b>This is the problem CAP describes.</b> If both accept, the last item is sold twice. If both refuse, nobody can buy anything.',
         scene: {
           nodes: [
             { id: 'cw', label: 'Web app', sub: 'Europe users', kind: 'client', at: [70, 0] },
@@ -59,7 +59,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Majority decides, and you choose per operation',
-        text: 'Keep <b>three</b> copies. A write counts when a <b>majority</b> (2 of 3) confirms it, so only one side of a cut can keep writing. For data where a stale answer is harmless, like a shopping cart, let both sides accept and <b>merge</b> after the link heals.',
+        text: 'Keep <b>three</b> copies. A write counts when a <b>majority</b> (2 of 3) confirms it. A cut always leaves a majority on at most one side, so only that side keeps writing and the copies can never disagree. <b>This is the fix for data that must be right</b>, such as stock and money: the smaller side refuses. For data where an old answer is harmless, such as a shopping cart, <b>choose the other way</b>: let both sides accept and <b>merge</b> after the link heals.',
         scene: {
           nodes: [
             { id: 'cw', label: 'Web app', sub: 'Europe users', kind: 'client', at: [70, 0] },
@@ -88,6 +88,7 @@ SD.register({
       'You need to know how replicas agree on order and who is leader (see <a href="consensus-theory.html">Consensus &amp; Impossibility Results</a>)'
     ],
     glossary: [
+      { term: 'PACELC labels (PC, PA, EC, EL)', def: 'Two letters for the cut and two for the normal day. PC = refuse during a partition, PA = accept during a partition, EC = wait for other copies on a normal day, EL = answer fast on a normal day.' },
       { term: 'Partition', def: 'Some nodes cannot exchange messages with others (lost or delayed indefinitely), while each side keeps running.' },
       { term: 'Linearizability', def: 'The C in CAP: the system behaves as if there is one copy, and every read returns the latest completed write.' },
       { term: 'Availability (CAP)', def: 'Every request that reaches a non-failing node eventually gets a non-error response.' },
@@ -111,10 +112,10 @@ SD.register({
     nonFunctional: [
       'Ledger and inventory writes: <b>zero</b> lost or double-applied acknowledged writes',
       'Cart and session writes accepted <b>≥ 99.99%</b> of the time, including during a region cut',
-      'Local reads <b>p99 &lt; 10 ms</b>; cross-region quorum reads budgeted at ~1 RTT (<em>rule of thumb</em>)',
+      'Local reads answer in under 10 ms for 99% of requests (written <b>p99 &lt; 10 ms</b>; p99 is the 99th percentile). Cross-region quorum reads are budgeted at about one round-trip time (RTT) (<em>rule of thumb</em>)',
       'Bounded staleness for replica reads: e.g. <b>&lt; 1 s</b> lag at p99, alerted',
       'Conflicts after heal resolved <b>deterministically</b>, with zero silent drops for money',
-      'Failover RPO stated per store: <b>0</b> with synchronous quorum, <b>seconds</b> with async replication'
+      'Data you may lose in a failover, the recovery point objective (RPO), stated per store: <b>0</b> when writes wait for a majority, <b>seconds</b> with asynchronous replication'
     ],
     outOfScope: [
       '<b>"We are CA"</b>: claiming to give up partition tolerance in a system that runs on a network',
@@ -126,23 +127,24 @@ SD.register({
   },
 
   calculator: {
+    intro: 'Set up a replicated database and see what you get. <b>N</b> is how many copies (replicas) you keep. <b>W</b> is how many copies must confirm a write before the user is told "saved". <b>R</b> is how many copies must answer before a read returns. The rule to watch: when <b>R + W is greater than N</b>, every read is certain to include a copy that has the newest write. Start with N = 3, W = 2, R = 2, which is safe. Then lower R to 1: reads get faster, and can now be out of date.',
     inputs: [
-      { id: 'n', label: 'Replicas N', min: 1, max: 9, value: 3 },
-      { id: 'w', label: 'Write quorum W (acks before success)', min: 1, max: 9, value: 2 },
-      { id: 'r', label: 'Read quorum R (replies before answer)', min: 1, max: 9, value: 2 },
-      { id: 'rtt', label: 'Cross-region round trip', min: 1, max: 250, value: 70, unit: 'ms', log: true },
-      { id: 'parts', label: 'Partitions per year (between regions)', min: 0, max: 50, value: 6 },
-      { id: 'dur', label: 'Mean partition duration', min: 1, max: 120, value: 12, unit: 'min' }
+      { id: 'n', label: 'Replicas (N)', help: 'How many copies of the data you keep. More copies survive more failures.', min: 1, max: 9, value: 3 },
+      { id: 'w', label: 'Copies that confirm a write (W)', help: 'A write counts as saved after this many copies confirm it. Higher is safer and slower.', min: 1, max: 9, value: 2 },
+      { id: 'r', label: 'Copies that answer a read (R)', help: 'A read returns after this many copies reply. Higher is fresher and slower.', min: 1, max: 9, value: 2 },
+      { id: 'rtt', label: 'Round trip between regions', help: 'Time for a message to reach another region and come back. Europe to the US east coast is about 70 ms.', min: 1, max: 250, value: 70, unit: 'ms', log: true },
+      { id: 'parts', label: 'Network cuts per year (between regions)', help: 'How often the link between regions breaks.', min: 0, max: 50, value: 6 },
+      { id: 'dur', label: 'Average length of a cut', help: 'How long a typical break lasts.', min: 1, max: 120, value: 12, unit: 'min' }
     ],
     outputs: [
-      { label: 'Quorum overlap (R + W > N)?', fmt: 'raw', f: (v) => { const w = Math.min(v.w, v.n), r = Math.min(v.r, v.n); return (r + w > v.n) ? 'yes: ' + r + ' + ' + w + ' > ' + v.n + ', reads meet the latest write' : 'no: ' + r + ' + ' + w + ' ≤ ' + v.n + ', stale reads possible'; } },
-      { label: 'Write latency (W-th ack, replicas spread over 3 regions)', fmt: 'ms', f: (v) => { const local = Math.ceil(v.n / 3), w = Math.min(v.w, v.n); return w <= local ? 1 : v.rtt; } },
-      { label: 'Read latency (R-th reply)', fmt: 'ms', f: (v) => { const local = Math.ceil(v.n / 3), r = Math.min(v.r, v.n); return r <= local ? 1 : v.rtt; } },
-      { label: 'Replicas that can be down and still serve', fmt: 'raw', f: (v) => 'writes: ' + Math.max(0, v.n - Math.min(v.w, v.n)) + ' · reads: ' + Math.max(0, v.n - Math.min(v.r, v.n)) },
-      { label: 'Staleness window with no partition', fmt: 'raw', f: (v) => (Math.min(v.r, v.n) + Math.min(v.w, v.n) > v.n) ? '0: quorums overlap' : '≈ ' + SD.fmt.dur(v.rtt / 2 + 5) + ' or more (one-way delay + apply, estimate)' },
-      { label: 'Time per year in partition mode', fmt: 'raw', f: (v) => { const m = v.parts * v.dur; return SD.fmt.num(m) + ' min (' + (m / 5256).toFixed(3) + '% of the year)'; } }
+      { label: 'Do reads always see the latest write? (R + W > N)', help: 'Yes when R + W is greater than N: the copies a read asks then always include one that took the latest write.', fmt: 'raw', f: (v) => { const w = Math.min(v.w, v.n), r = Math.min(v.r, v.n); return (r + w > v.n) ? 'yes: ' + r + ' + ' + w + ' > ' + v.n + ', reads meet the latest write' : 'no: ' + r + ' + ' + w + ' ≤ ' + v.n + ', stale reads possible'; } },
+      { label: 'Time to save a write', help: 'How long the user waits for "saved": until copy number W confirms. Lower is better.', fmt: 'ms', f: (v) => { const local = Math.ceil(v.n / 3), w = Math.min(v.w, v.n); return w <= local ? 1 : v.rtt; } },
+      { label: 'Time to answer a read', help: 'Until copy number R replies. Lower is better.', fmt: 'ms', f: (v) => { const local = Math.ceil(v.n / 3), r = Math.min(v.r, v.n); return r <= local ? 1 : v.rtt; } },
+      { label: 'Copies that can fail before requests stop', help: 'Higher is better. Raising W or R lowers it.', fmt: 'raw', f: (v) => 'writes: ' + Math.max(0, v.n - Math.min(v.w, v.n)) + ' · reads: ' + Math.max(0, v.n - Math.min(v.r, v.n)) },
+      { label: 'How old can a read be on a normal day?', help: '0 means reads are always current. Otherwise a read can return a value this far out of date.', fmt: 'raw', f: (v) => (Math.min(v.r, v.n) + Math.min(v.w, v.n) > v.n) ? '0: quorums overlap' : '≈ ' + SD.fmt.dur(v.rtt / 2 + 5) + ' or more (one-way delay + apply, estimate)' },
+      { label: 'Time per year the regions are cut off', help: 'The only time the refuse-or-accept (CP or AP) choice applies.', fmt: 'raw', f: (v) => { const m = v.parts * v.dur; return SD.fmt.num(m) + ' min (' + (m / 5256).toFixed(3) + '% of the year)'; } }
     ],
-    note: 'Latency model: replicas are spread evenly over 3 regions, so <code>ceil(N/3)</code> are local (~1 ms) and the rest are one cross-region RTT away (<em>estimate</em>; real p99 is higher). Partition counts and durations are <em>illustrative</em>; measure yours. Notice the asymmetry PACELC points at: a few minutes a year in partition mode, but the <b>RTT on every quorum request</b>, all year.'
+    note: '<b>How the numbers are worked out.</b> The copies are spread evenly over 3 regions. Copies in your own region answer in about 1 ms, and copies in another region take one round trip. This is a simplified <em>estimate</em>; real systems are slower in their worst moments. The numbers for network cuts are <em>examples</em>, so put in your own. <b>What to notice:</b> the regions are cut off for only minutes a year, while the wait for other copies is paid on every request. That difference is the point of PACELC.'
   },
 
   api: [
@@ -151,7 +153,7 @@ SD.register({
     { m: 'YAML', p: 'Driver profiles', d: 'Named execution profiles such as <code>ledger</code> (<code>LOCAL_QUORUM</code> + serial <code>LOCAL_SERIAL</code>) and <code>feed</code> (<code>LOCAL_ONE</code>), so code picks a profile, not a raw level.' },
     { m: 'SQL', p: 'synchronous_standby_names', d: 'Postgres quorum commit: <code>ANY 1 (replica_b, replica_c)</code>. Documents which commits wait for a standby and the RPO this buys.' },
     { m: 'DOC', p: 'Partition-mode runbook', d: 'How a partition is detected, which side keeps writing, what is queued or compensated, and the <b>recovery</b> steps: replay hints, merge siblings, reconcile invariants, notify users.' },
-    { m: 'SLO', p: 'Replica staleness SLO', d: '<code>replica_lag_seconds p99 &lt; 1</code> over 30 days, plus an alert when a read path silently falls back to a weaker level.' }
+    { m: 'SLO', p: 'Replica staleness SLO', d: 'A service level objective (SLO) is a measurable target you promise to keep. <code>replica_lag_seconds p99 &lt; 1</code> over 30 days, plus an alert when a read path silently falls back to a weaker level.' }
   ],
 
   dataModel: [
@@ -190,64 +192,87 @@ SD.register({
 
   scenarios: [
     {
-      id: 'normal', title: 'No partition: quorum write + read', tone: 'info',
+      id: 'normal', title: 'Normal day: fast answer or sure answer', tone: 'info',
       steps: [
-        { text: 'Client West writes <code>balance = 90</code>. Replica A coordinates and sends the write to <b>all three</b> replicas.', flow: ['cliW>r1', ['r1>r2', 'r1>r3']] },
-        { text: 'With <b>W = 2</b>, A answers as soon as A and B have it (~1 ms). C\'s ack arrives ~70 ms later and is not waited for.', flow: ['r2>r1', 'r1>cliW'], ok: ['r1', 'r2'], badges: { r2: ['ack 1 ms', 'ok'], r3: ['ack 70 ms', 'info'] }, tone: 'ok' },
-        { text: 'Client East reads with <b>R = 1</b> from C only: ~1 ms, but if C has not applied the write yet it returns <b>100</b>. That is the <b>EL</b> choice: low latency, maybe stale.', flow: ['cliE>r3', 'r3>cliE'], warn: ['r3'], badges: { r3: ['stale 100?', 'warn'] }, tone: 'warn' },
-        { text: 'With <b>R = 2</b>, C must also ask a West replica: ~70 ms, but since <b>R + W = 4 &gt; 3</b> the two sets overlap and the newest version wins. That is the <b>EC</b> choice.', flow: ['cliE>r3', 'r3>r1', 'r1>r3', 'r3>cliE'], ok: ['r3'], badges: { r3: ['90 ✓ (70 ms)', 'ok'] }, tone: 'ok' }
+        { text: 'The network is healthy. Client West saves <code>balance = 90</code> (it was 100). Replica A receives the write and sends it to <b>all three</b> replicas.', flow: ['cliW>r1', ['r1>r2', 'r1>r3']] },
+        { text: 'Our setting is <b>W = 2</b>: a write counts as saved once 2 replicas confirm it. A and B are in the same region and confirm in about 1 ms. C is far away, its confirmation arrives about 70 ms later, and nobody waits for it. The write is safe: two copies hold it.', status: 'correct', flow: ['r2>r1', 'r1>cliW'], ok: ['r1', 'r2'], badges: { r2: ['confirmed 1 ms', 'ok'], r3: ['confirmed 70 ms', 'info'] }, tone: 'ok' },
+        { text: 'Client East reads from C alone (<b>R = 1</b>: one replica is enough to answer). It takes about 1 ms. But if C has not received the change yet, it answers <b>100</b>, the old value. For a bank balance that is wrong. This is the <b>L</b> in PACELC: choose low latency (a fast answer) and accept that it may be old.', status: 'wrong', flow: ['cliE>r3', 'r3>cliE'], warn: ['r3'], badges: { r3: ['old value 100?', 'warn'] }, tone: 'warn' },
+        { text: 'Read with <b>R = 2</b> instead. C must also ask one West replica, so the read takes about 70 ms. R + W = 2 + 2 = 4, which is more than the 3 replicas, so the replicas asked always include one that holds the newest write. The answer is always <b>90</b>. This is the <b>C</b> after the E in PACELC: choose consistency and pay with latency.', status: 'fix', flow: ['cliE>r3', 'r3>r1', 'r1>r3', 'r3>cliE'], ok: ['r3'], badges: { r3: ['90 ✓ (70 ms)', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose the slower, sure read (R = 2)</b> for balances, stock and anything where an old value does harm. <b>Choose the fast read (R = 1)</b> for feeds, catalogues and view counters, where a value that is a moment old hurts nobody.', status: 'choose', nodes: ['policy'], badges: { policy: ['per operation', 'info'] } }
       ]
     },
     {
-      id: 'cp', title: 'Partition, CP: minority refuses', tone: 'err',
+      id: 'cp', title: 'Network cut, choice 1: refuse (CP)', tone: 'err',
       steps: [
-        { text: 'The link between regions is cut. Nothing announces it: the <b>failure detector</b> only sees heartbeats time out on both sides.', nodes: ['fd', 'r1', 'r3'], err: ['r3'], badges: { fd: ['timeouts', 'warn'], r3: ['cut off', 'err'] }, tone: 'warn' },
-        { text: 'West has A and B: still <b>2 of 3</b>. A write from Client West reaches its quorum and succeeds. The majority side stays fully consistent and available.', flow: ['cliW>r1', 'r1>r2', 'r2>r1', 'r1>cliW'], ok: ['r1', 'r2'], badges: { r1: ['W=2 ✓', 'ok'] } },
-        { text: 'Client East writes to C. C cannot reach any other replica, so it cannot get 2 acks. The <b>CP</b> policy returns an error (or times out) instead of accepting.', flow: ['cliE>r3', 'policy>r3', 'r3>cliE'], err: ['r3', 'cliE'], badges: { r3: ['unavailable', 'err'], cliE: ['503', 'err'] }, tone: 'err' },
-        { text: 'This is CAP: C is a <b>non-failing node</b> that gives an error, so the system is not "available" in the CAP sense. In return nobody ever reads a balance that disagrees with West.', nodes: ['r3', 'policy'], err: ['r3'], badges: { policy: ['chose C', 'info'] } }
+        { text: 'The link between the regions is cut. This is a <b>partition</b>. No alarm announces it. Each side simply stops getting replies: the <b>failure detector</b> (the part that checks whether other replicas are alive) sees its checks time out, and it cannot tell a cut link from a slow one.', status: 'problem', nodes: ['fd', 'r1', 'r3'], err: ['r3'], badges: { fd: ['no replies', 'warn'], r3: ['cut off', 'err'] }, tone: 'warn' },
+        { text: 'West still has A and B: <b>2 of 3</b>, a majority. A write from Client West gets its 2 confirmations and succeeds as on a normal day.', status: 'correct', flow: ['cliW>r1', 'r1>r2', 'r2>r1', 'r1>cliW'], ok: ['r1', 'r2'], badges: { r1: ['2 of 3 ✓', 'ok'] } },
+        { text: 'Client East writes to C. C cannot reach A or B, so it cannot get 2 confirmations. The policy here is <b>CP</b> (consistency over availability), so C <b>refuses</b> and the client gets an error.', status: 'tradeoff', flow: ['cliE>r3', 'policy>r3', 'r3>cliE'], err: ['r3', 'cliE'], badges: { r3: ['refuses', 'err'], cliE: ['error 503', 'err'] }, tone: 'err' },
+        { text: 'The result: East users cannot write until the link is back, so the system is <b>not fully available</b>. In return, no two replicas ever disagree, and nobody reads a wrong balance.', status: 'tradeoff', nodes: ['r3', 'policy'], err: ['r3'], badges: { policy: ['chose C', 'info'] } },
+        { text: '<b>Refusing is the right choice</b> when a wrong answer costs more than no answer: money, stock counts, seat bookings, locks. <b>It is the wrong choice</b> for a shopping cart or a like button, where the error annoys the user and accepting would have done no harm.', status: 'choose', nodes: ['policy'], badges: { policy: ['CP for money', 'info'] } }
       ]
     },
     {
-      id: 'ap', title: 'Partition, AP: both sides diverge', tone: 'warn',
+      id: 'ap', title: 'Network cut, choice 2: accept (AP)', tone: 'warn',
       steps: [
-        { text: 'Same cut. This time the operation is <b>add to cart</b>, and the policy says <b>accept locally</b>.', nodes: ['policy', 'r3'], warn: ['r3'], badges: { policy: ['AP', 'warn'] }, tone: 'warn' },
-        { text: 'Client West adds <b>milk</b>. A and B store it. The copy meant for C is kept as a <b>hint</b> for later (hinted handoff).', flow: ['cliW>r1', 'r1>r2', 'r2>hint'], ok: ['r1', 'r2'], badges: { hint: '1 hint for C' } },
-        { text: 'Client East adds <b>tea</b> at the same time. C accepts it alone (<b>sloppy quorum</b>) and answers success. Now West says [milk], East says [tea].', flow: ['cliE>r3', 'r3>cliE'], warn: ['r3', 'r1'], badges: { r3: ['[tea]', 'warn'], r1: ['[milk]', 'warn'] }, tone: 'warn' },
-        { text: 'Every request got a non-error answer: the system is <b>available</b>, and reads are no longer linearizable. The bill arrives at heal time.', nodes: ['r1', 'r3', 'recon'], warn: ['recon'], badges: { recon: ['2 versions', 'warn'] } }
+        { text: 'The same cut. This time the operation is <b>add to cart</b>, and the policy is <b>AP</b> (availability over consistency): every replica keeps accepting requests and uses its own copy.', nodes: ['policy', 'r3'], warn: ['r3'], badges: { policy: ['AP', 'warn'] }, tone: 'warn' },
+        { text: 'Client West adds <b>milk</b>. A and B store it. The copy meant for C goes into a <b>hint log</b>: a list of writes to deliver once C can be reached again. This is called hinted handoff.', status: 'correct', flow: ['cliW>r1', 'r1>r2', 'r2>hint'], ok: ['r1', 'r2'], badges: { hint: '1 write waiting for C' } },
+        { text: 'Client East adds <b>tea</b> at the same time. C accepts it alone and answers "saved". Accepting with fewer of the usual replicas is called a <b>sloppy quorum</b>. West now says the cart is [milk]. East says it is [tea].', status: 'tradeoff', flow: ['cliE>r3', 'r3>cliE'], warn: ['r3', 'r1'], badges: { r3: ['[tea]', 'warn'], r1: ['[milk]', 'warn'] }, tone: 'warn' },
+        { text: 'The result: nobody saw an error, so the system stayed <b>available</b>. But the two sides now <b>disagree</b>, and a read returns a different cart depending on where you ask. The disagreement has to be repaired when the link returns.', status: 'tradeoff', nodes: ['r1', 'r3', 'recon'], warn: ['recon'], badges: { recon: ['2 versions', 'warn'] } },
+        { text: '<b>Accepting is the right choice</b> when two versions can be merged later without harm: carts, likes, drafts, sensor readings. <b>It is the wrong choice</b> for a balance or the last item in stock, because both sides could spend the same money or sell the same item.', status: 'choose', nodes: ['policy'], badges: { policy: ['AP for carts', 'info'] } }
       ]
     },
     {
-      id: 'heal', title: 'Heal: LWW vs siblings', tone: 'ok',
+      id: 'heal', title: 'After the cut: repairing the two sides', tone: 'ok',
       steps: [
-        { text: 'The link returns. Hints are replayed to C, and anti-entropy compares Merkle trees to find keys that differ.', flow: ['hint>r3', 'r3>recon'], badges: { hint: 'replay', recon: 'diff' } },
-        { text: '<b>Last-write-wins</b>: keep the version with the highest timestamp. The cart becomes [tea] and <b>milk is silently lost</b>. With clock skew, an older write can even win.', nodes: ['recon', 'r3'], err: ['recon'], badges: { recon: ['milk lost', 'err'] }, tone: 'err' },
-        { text: '<b>Siblings</b>: vector clocks show the two versions are <b>concurrent</b>, so both are kept. The next read returns both, and the app merges them: [milk, tea]. This is what Dynamo did for the cart.', flow: ['recon>r3', 'r3>r1'], ok: ['recon', 'r1', 'r3'], badges: { recon: ['merge ∪', 'ok'] }, tone: 'ok' },
-        { text: 'Or use a <b>CRDT</b> (e.g. an observed-remove set), whose merge is built in and deterministic. For money, neither LWW nor union is enough: you need CP, or compensating actions.', nodes: ['recon'], ok: ['recon', 'r1', 'r2', 'r3'], badges: { r2: ['converged', 'ok'] } }
+        { text: 'The link returns. The hint log delivers its saved writes to C, and a background check compares the replicas to find every key where they differ.', flow: ['hint>r3', 'r3>recon'], badges: { hint: 'delivering', recon: 'comparing' } },
+        { text: 'Repair method 1, <b>last-write-wins (LWW)</b>: keep the version with the newest timestamp and discard the other. The cart becomes [tea], and <b>milk disappears with no error shown to anyone</b>. Server clocks are never exactly equal, so the write that really came first can even win.', status: 'wrong', nodes: ['recon', 'r3'], err: ['recon'], badges: { recon: ['milk lost', 'err'] }, tone: 'err' },
+        { text: 'Repair method 2, <b>keep both versions</b> (called siblings). Each version carries one counter per replica, called a <b>vector clock</b>, which shows that neither version came after the other. The app receives both and merges them into [milk, tea]. Nothing is lost.', status: 'fix', flow: ['recon>r3', 'r3>r1'], ok: ['recon', 'r1', 'r3'], badges: { recon: ['merged', 'ok'] }, tone: 'ok' },
+        { text: 'Repair method 3, a <b>CRDT</b> (conflict-free replicated data type): a data structure, such as a set, that has merging built in, so every replica reaches the same result without help from the app.', status: 'fix', nodes: ['recon'], ok: ['recon', 'r1', 'r2', 'r3'], badges: { r2: ['all equal', 'ok'] } },
+        { text: '<b>Use last-write-wins</b> only where losing one of two updates is acceptable, such as a "last seen" time. <b>Use siblings or a CRDT</b> where every update matters and updates can be combined, such as a cart. <b>For money, no merge is safe</b>: refuse during the cut (CP) so there is nothing to repair.', status: 'choose', nodes: ['recon', 'policy'], badges: { policy: ['pick per data type', 'info'] } }
       ]
     },
     {
-      id: 'scale', title: 'Under load: the latency tax', tone: 'warn',
+      id: 'scale', title: 'Busy day: the cost of waiting', tone: 'warn',
       steps: [
-        { text: 'Peak traffic, no partition. East users read with <b>QUORUM</b>: each read waits for a West replica, so every page pays <b>~70 ms</b> more, thousands of times a second.', flow: [['cliE>r3', 'cliE>r3'], 'r3>r1', 'r1>r3'], warn: ['r3'], badges: { r3: ['+70 ms each', 'warn'] }, tone: 'warn' },
-        { text: 'A slow West replica (GC pause) now sets the latency of East reads too. Quorums make you depend on the <b>R-th fastest</b> replica.', nodes: ['r1', 'r2'], warn: ['r1'], badges: { r1: ['p99 spike', 'warn'] } },
-        { text: 'Fix for read-mostly data: <b>LOCAL_QUORUM</b> or follower reads with a <b>staleness bound</b>. Keep cross-region quorums for the few operations that need them.', flow: ['cliE>r3', 'r3>cliE'], ok: ['r3'], badges: { r3: ['1 ms, ≤ 5 s stale', 'ok'] }, tone: 'ok' },
-        { text: 'This is Abadi\'s point: partitions are rare, but the <b>latency vs consistency</b> trade-off is paid all year, so it shapes the design more than CAP does.', nodes: ['policy'], badges: { policy: ['ELC', 'info'] } }
+        { text: 'A busy day with a healthy network. East users read with <b>QUORUM</b> (2 of 3 replicas must answer), so every read waits about <b>70 ms</b> for a West replica, thousands of times a second.', status: 'problem', flow: [['cliE>r3', 'cliE>r3'], 'r3>r1', 'r1>r3'], warn: ['r3'], badges: { r3: ['+70 ms each', 'warn'] }, tone: 'warn' },
+        { text: 'A West replica pauses for a moment, for example while its runtime frees memory (a garbage-collection pause). East reads now wait for it too. With quorums, your speed depends on replicas far away.', status: 'problem', nodes: ['r1', 'r2'], warn: ['r1'], badges: { r1: ['slow moment', 'warn'] } },
+        { text: 'For data that is read often and rarely changed, read from the local replica only and accept a value that is at most a few seconds old. That limit is called a <b>staleness bound</b>. Keep cross-region quorum reads for the few operations that must be exact.', status: 'fix', flow: ['cliE>r3', 'r3>cliE'], ok: ['r3'], badges: { r3: ['1 ms, at most 5 s old', 'ok'] }, tone: 'ok' },
+        { text: 'This is the main message of PACELC. The regions are cut off for minutes a year, but the <b>speed or freshness</b> choice is paid on every request, so it shapes the design more than CAP does. Decide per operation: exact and slower, or fast and slightly old.', status: 'choose', nodes: ['policy'], badges: { policy: ['L or C', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Ask one question for each kind of data: <b>which is worse, a wrong answer or no answer?</b> The answer picks the design. One system normally uses several of the choices below.', status: 'choose', nodes: ['policy'], badges: { policy: ['per data type', 'info'] } },
+        { text: '<b>A wrong answer is worse</b> (balance, stock, booking, lock): choose <b>CP</b>. Writes need a majority (W = 2 of 3), the cut-off side refuses, and reads use R = 2 so they always see the latest write.', status: 'correct', nodes: ['r1', 'r2', 'r3'], ok: ['r1', 'r2'], err: ['r3'], badges: { r1: ['2 of 3 ✓', 'ok'], r3: ['refuses in a cut', 'err'] }, tone: 'ok' },
+        { text: '<b>No answer is worse</b> (cart, likes, drafts): choose <b>AP</b>. Every side accepts, and after the cut you merge the versions with siblings or a CRDT.', status: 'correct', nodes: ['r1', 'r3', 'hint', 'recon'], ok: ['recon'], badges: { r3: ['accepts in a cut', 'ok'], recon: ['merge after', 'ok'] }, tone: 'ok' },
+        { text: '<b>A slightly old answer is fine</b> (catalogue, feed, profile page): read from the nearest replica (R = 1) for speed, and set a limit on how old the data may be.', status: 'correct', flow: ['cliE>r3', 'r3>cliE'], ok: ['r3'], badges: { r3: ['1 ms, bounded age', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never</b>: last-write-wins on money; one label for a whole database ("we are AP"); or a claim that your network has no partitions. Each of these hides the real decision.', status: 'wrong', nodes: ['policy', 'recon'], err: ['recon'], badges: { recon: ['no LWW on money', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Three replicas; Client West writes through Replica A. Each control is a real setting. The partition meters assume one replica is cut off from the other two, with clients spread evenly.',
+    intro: 'You are configuring a database with three replicas: A and B in the West, C in the East. Pick one option in each row, then read the diagram, the meters and the verdict below it. A green bar is good and a red bar is bad. The first two meters assume the network is cut so that one replica is alone, with users spread evenly over all three.',
     diagram: null,
+    meterHelp: {
+      'Writes served in partition': 'Share of users who can still save during a network cut. Higher is better.',
+      'Reads served in partition': 'Share of users who can still read during a network cut. Higher is better.',
+      'Read latency (no partition)': 'Time to answer a read on a normal day. Lower is better.',
+      'Write latency (no partition)': 'Time to confirm a write on a normal day. Lower is better.',
+      'Stale-read risk': 'Can a read return an old value? "None" is best.',
+      'Conflict / lost-write risk': 'Can two sides save different values, so that one is lost? "None" is best.',
+      'Replica failures tolerated': 'How many replicas can fail before requests stop. Higher is better.'
+    },
     controls: [
-      { id: 'mode', label: 'When a quorum is unreachable', type: 'seg', value: 'cp', options: [
-        { v: 'cp', l: 'CP: refuse (strict quorum)' }, { v: 'ap', l: 'AP: accept (sloppy quorum + hints)' }] },
-      { id: 'read', label: 'Read consistency level', type: 'seg', value: 'quorum', options: [
-        { v: 'one', l: 'ONE' }, { v: 'quorum', l: 'QUORUM (2)' }, { v: 'all', l: 'ALL (3)' }] },
-      { id: 'write', label: 'Write replication', type: 'seg', value: 'quorum', options: [
-        { v: 'async', l: 'Async (W = 1)' }, { v: 'quorum', l: 'Quorum sync (W = 2)' }, { v: 'all', l: 'Fully sync (W = 3)' }] },
-      { id: 'layout', label: 'Region layout', type: 'seg', value: 'r2', options: [
-        { v: 'az', l: '1 region, 3 zones' }, { v: 'r2', l: '2 regions (2 + 1)' }, { v: 'r3', l: '3 regions (1 + 1 + 1)' }] }
+      { id: 'mode', label: 'When replicas cannot reach each other', hint: 'The CAP choice: what a cut-off replica does with a request.', type: 'seg', value: 'cp', options: [
+        { v: 'cp', l: 'Refuse (CP)', hint: '<b>CP = consistency over availability.</b> A request needs 2 of the 3 replicas, so the cut-off side returns an error. No wrong data; some users are blocked.' }, { v: 'ap', l: 'Accept (AP)', hint: '<b>AP = availability over consistency.</b> Any replica that can be reached answers, and writes for unreachable replicas are kept for later. No errors; the sides can disagree.' }] },
+      { id: 'read', label: 'Replicas that must answer a read (R)', hint: 'Asking more replicas gives a fresher answer and a slower one.', type: 'seg', value: 'quorum', options: [
+        { v: 'one', l: 'ONE', hint: 'Ask one replica. Fastest. It may return an old value.' }, { v: 'quorum', l: 'QUORUM (2)', hint: 'Ask a majority: 2 of 3. Sees the latest write as long as writes also wait for 2.' }, { v: 'all', l: 'ALL (3)', hint: 'Ask every replica. Always fresh, but one slow or dead replica blocks the read.' }] },
+      { id: 'write', label: 'Replicas that must confirm a write (W)', hint: 'Waiting for more confirmations makes a write safer and slower.', type: 'seg', value: 'quorum', options: [
+        { v: 'async', l: 'One, rest later (W = 1)', hint: 'Tell the user "saved" after one copy; the others catch up afterwards (asynchronous replication). Fast, but a crash can lose the latest writes.' }, { v: 'quorum', l: 'Majority (W = 2)', hint: 'Wait for 2 of 3 copies. The usual safe choice.' }, { v: 'all', l: 'All (W = 3)', hint: 'Wait for every copy. One slow or dead replica blocks all writes.' }] },
+      { id: 'layout', label: 'Where the replicas live', hint: 'The distance between replicas sets how long confirmations take.', type: 'seg', value: 'r2', options: [
+        { v: 'az', l: '1 region, 3 zones', hint: 'Three data centres in one area, about 1 ms apart. Fast, but an outage of the whole region takes all three.' }, { v: 'r2', l: '2 regions (2 + 1)', hint: 'Two replicas in one region and one in another, about 70 ms away.' }, { v: 'r3', l: '3 regions (1 + 1 + 1)', hint: 'One replica per region. Survives the loss of a region, but every majority has to cross a long link.' }] }
     ],
     evaluate(s) {
       const N = 3;
@@ -276,11 +301,11 @@ SD.register({
       const metrics = [
         { k: 'Writes served in partition', v: pct(servedW) + ' of clients', s: servedW, hint: cp ? 'minority side refused' : 'every side accepts' },
         { k: 'Reads served in partition', v: pct(servedR) + ' of clients', s: servedR },
-        { k: 'Read latency (no partition)', v: '≈ ' + ms(rl), s: rl < 5 ? 0.95 : rl < 50 ? 0.55 : 0.25, hint: 'R-th fastest reply' },
-        { k: 'Write latency (no partition)', v: '≈ ' + ms(wl), s: wl < 5 ? 0.95 : wl < 50 ? 0.55 : 0.25, hint: 'W-th fastest ack' },
+        { k: 'Read latency (no partition)', v: '≈ ' + ms(rl), s: rl < 5 ? 0.95 : rl < 50 ? 0.55 : 0.25, hint: 'wait for reply no. R' },
+        { k: 'Write latency (no partition)', v: '≈ ' + ms(wl), s: wl < 5 ? 0.95 : wl < 50 ? 0.55 : 0.25, hint: 'wait for confirmation no. W' },
         { k: 'Stale-read risk', v: staleV, s: staleS },
         { k: 'Conflict / lost-write risk', v: confV, s: confS },
-        { k: 'Replica failures tolerated', v: tol + ' of 3', s: tol / 2, hint: cp ? 'min(N − R, N − W)' : 'sloppy quorum' }
+        { k: 'Replica failures tolerated', v: tol + ' of 3', s: tol / 2, hint: cp ? 'smaller of N − R and N − W' : 'any replica answers' }
       ];
       const pc = cp ? 'PC' : 'PA';
       const ec = overlap ? 'EC' : 'EL';
@@ -289,16 +314,16 @@ SD.register({
       if (cp && !overlap) notes.push('Strict quorums but <b>R + W ≤ N</b>: a read can miss the latest write even with no partition, so this is not consistent despite refusing requests.');
       if (!cp && overlap) notes.push('Sloppy quorums count <i>any</i> reachable nodes (including hint holders), so <b>R + W &gt; N no longer guarantees overlap</b> during a partition. Dynamo and Cassandra both document this.');
       if (R === 3 || W === 3) notes.push('<b>ALL</b> means one slow or dead replica blocks the operation. You pay CP unavailability even without a partition.');
-      if (s.layout === 'r3' && (R >= 2 || W >= 2)) notes.push('With one replica per region, <b>every quorum crosses the WAN</b>. Spanner and CockroachDB accept this for writes and offer bounded-staleness or follower reads to keep reads local.');
+      if (s.layout === 'r3' && (R >= 2 || W >= 2)) notes.push('With one replica per region, <b>every majority crosses a long-distance link</b> (a wide-area network, WAN). Spanner and CockroachDB accept this for writes and offer bounded-staleness or follower reads to keep reads local.');
       if (s.layout === 'az') notes.push('One region with 3 zones: quorums cost ~1 ms, so <b>EC is almost free</b>; but a whole-region outage takes everything down.');
-      if (s.write === 'async') notes.push('Async replication is the Postgres default: a failover can <b>lose the last few acknowledged commits</b> (RPO &gt; 0).');
+      if (s.write === 'async') notes.push('Async replication is the Postgres default: a switch to another replica after a crash (a failover) can <b>lose the last few confirmed writes</b>. The amount of data you may lose is called the recovery point objective (RPO), and here it is above zero.');
       let verdict;
-      if (cp && overlap && R < 3 && W < 3) verdict = '✅ <b>PC/EC:</b> the majority side keeps working, the minority fails fast, and reads always see the latest write. Use for balances, inventory and locks.';
-      else if (cp && (R === 3 || W === 3)) verdict = '⚠ <b>ALL is fragile:</b> a single replica outage stops ' + (W === 3 ? 'writes' : 'reads') + '. Prefer QUORUM.';
-      else if (cp && !overlap) verdict = '❌ <b>Worst of both:</b> labelled CP, yet R + W ≤ N gives stale reads' + (W === 1 ? ' and both sides can write' : '') + '.';
-      else if (!cp && R === 1 && W === 1) verdict = '👍 <b>PA/EL, the Dynamo shopping-cart choice:</b> always writable and fast; you must merge conflicts on heal.';
-      else if (!cp && overlap) verdict = '👍 <b>PA/EC-ish:</b> fresh in normal operation, available in a partition, but expect conflicts to merge afterwards.';
-      else verdict = '👍 <b>PA/EL with some extra latency.</b> Check whether the quorum is buying anything.';
+      if (cp && overlap && R < 3 && W < 3) verdict = '✅ <b>Good for money, stock and locks.</b> The majority side keeps working, the cut-off side refuses, and reads always see the latest write (PACELC label PC/EC). The cost: users on the cut-off side get errors, and every request waits for a second replica.';
+      else if (cp && (R === 3 || W === 3)) verdict = '⚠ <b>Fragile.</b> ALL means one slow or dead replica stops ' + (W === 3 ? 'writes' : 'reads') + ', even on a healthy network. <b>To fix it:</b> change ' + (W === 3 ? 'writes' : 'reads') + ' to the majority option (2).';
+      else if (cp && !overlap) verdict = '❌ <b>Bad: you pay for consistency and do not get it.</b> The cut-off side refuses requests, yet R + W is not more than 3, so reads can still return old values' + (W === 1 ? ', and both sides can accept writes' : '') + '. <b>To fix it:</b> set reads and writes to 2 each.';
+      else if (!cp && R === 1 && W === 1) verdict = '👍 <b>Good for shopping carts, likes and drafts.</b> Always writable and fast (PACELC label PA/EL, the choice Amazon made for its cart). You must merge conflicts after a cut. <b>Wrong for money or stock</b>, because both sides can write.';
+      else if (!cp && overlap) verdict = '👍 <b>Good when errors are unacceptable and normal-day reads should be current.</b> Fresh on a normal day and available in a cut (PACELC label PA/EC). Expect conflicts to merge after a cut. <b>Wrong for money.</b>';
+      else verdict = '⚠ <b>Works, but the extra waiting buys nothing.</b> The system stays available in a cut (PACELC label PA/EL), yet R + W is not more than 3, so reads can still be old. <b>To fix it:</b> lower both to 1 for speed, or raise both to 2 for current reads.';
       const flow = ['cliW>r1'].concat(W >= 2 ? [['r1>r2', 'r1>r3']] : ['r1>r2']).concat(['cliE>r3']);
       return {
         metrics, verdict, notes, flow,
@@ -319,7 +344,7 @@ SD.register({
 
   widget: {
     title: 'Cut the network, write on both sides, then heal',
-    caption: 'Three replicas: <b>A</b> and <b>B</b> in the West, <b>C</b> alone in the East. <b>Cut</b> the link, add items to the cart from either side, and compare <b>CP</b> (minority refuses) with <b>AP</b> (both accept and diverge). <b>Heal</b> to reconcile with last-write-wins or siblings. Below, the PACELC slider shows the price when nothing is broken.'
+    caption: 'A shopping cart stored on three replicas: <b>A</b> and <b>B</b> in the West, <b>C</b> alone in the East. Try this order: press <b>Cut network</b>, then add an item from the East. In <b>CP</b> mode the write is refused (safe, but the user sees an error). Switch to <b>AP</b>, add items on both sides and watch the carts disagree. Press <b>Heal</b> and compare the two repair methods: last-write-wins loses an item, keeping both versions (siblings) loses nothing. The log tells you after each action whether the result is right or wrong, and for what kind of data. The slider at the bottom shows the PACELC cost on a normal day: a fast read that may be old, or a slower read that is always current.'
   },
 
   realWorld: {

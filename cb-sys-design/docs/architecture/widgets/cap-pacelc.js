@@ -198,7 +198,7 @@ SD.widget('cap-pacelc', function (root, ctx) {
     function say(t) { if (my !== gen) return; log.prepend(el('div', { html: t })); while (log.children.length > 40) log.lastChild.remove(); }
 
     // ---- actions ----
-    function setMode(m) { M.mode = m; paint(); say(m === 'cp' ? 'Mode <b>CP</b>: an operation needs 2 of 3 replicas or it fails.' : 'Mode <b>AP</b>: an operation succeeds on any reachable replica (sloppy quorum + hints).'); }
+    function setMode(m) { M.mode = m; paint(); say(m === 'cp' ? 'Mode <b>CP</b> (consistency first): an operation needs 2 of 3 replicas or it is refused. Choose this for money and stock.' : 'Mode <b>AP</b> (availability first): any replica that can be reached accepts the operation, and writes for the others are kept as hints. Choose this for carts and likes.'); }
     function setMerge(m) { M.merge = m; paint(); say('On heal, conflicts resolve by <b>' + (m === 'lww' ? 'last-write-wins (highest timestamp)' : 'keeping siblings and merging them (union)') + '</b>.'); }
     function cut() { M.cut = true; paint(); say('✂ <b>Partition.</b> West {A, B} and East {C} time out on each other. Each side only sees timeouts.'); }
     let busy = false;
@@ -210,7 +210,7 @@ SD.widget('cap-pacelc', function (root, ctx) {
       if (M.mode === 'cp' && rs.length < 2) {
         await Promise.all(others.map((o) => send(coord, o, 'var(--err)', true)));
         M.ref++; paint();
-        say(`❌ ${name} write <b>refused</b>: ${coord} reaches ${rs.length} of 3 replicas, CP needs 2. Client gets an error.`);
+        say(`❌ ${name} write <b>refused</b>: ${coord} reaches ${rs.length} of 3 replicas, CP needs 2. Client gets an error. <b>Right for a balance or stock</b> (no wrong data); <b>annoying for a cart</b>.`);
         busy = false; return;
       }
       const base = M.reps[coord];
@@ -232,12 +232,12 @@ SD.widget('cap-pacelc', function (root, ctx) {
       if (busy) return;
       const name = coord === 'A' ? 'West' : 'East';
       const rs = reach(coord);
-      if (M.mode === 'cp' && rs.length < 2) { M.ref++; paint(); say(`❌ ${name} read <b>refused</b>: cannot reach a read quorum (R = 2).`); return; }
+      if (M.mode === 'cp' && rs.length < 2) { M.ref++; paint(); say(`❌ ${name} read <b>refused</b>: cannot reach the 2 replicas a read needs (R = 2). No answer rather than a possibly old one.`); return; }
       const from = M.mode === 'cp' ? [coord, rs.find((r) => r !== coord)] : [coord];
       const vs = frontier([].concat(...from.map((r) => M.reps[r])));
       const all = frontier([].concat(M.reps.A, M.reps.B, M.reps.C));
       const fresh = vs.length === all.length && vs.every((v) => all.some((x) => same(x.vc, v.vc)));
-      say(`📖 ${name} reads from ${from.join(' + ')}: ` + vs.map((v) => cartText(v.items)).join(' and ') + (vs.length > 1 ? ' (<b>siblings</b>, app must merge)' : '') + (fresh ? '' : ' ⚠ <b>stale</b>: the other side has newer data.'));
+      say(`📖 ${name} reads from ${from.join(' + ')}: ` + vs.map((v) => cartText(v.items)).join(' and ') + (vs.length > 1 ? ' (<b>siblings</b>, app must merge)' : '') + (fresh ? '' : ' ⚠ <b>stale (out of date)</b>: the other side has newer data. Fine for a cart preview, wrong for a balance.'));
     }
     async function heal() {
       if (busy) return; busy = true;
@@ -254,7 +254,7 @@ SD.widget('cap-pacelc', function (root, ctx) {
         const vc = {}; front.forEach((v) => Object.keys(v.vc).forEach((k) => { vc[k] = Math.max(vc[k] || 0, v.vc[k]); }));
         const v = { items: win.items, vc, ts: win.ts };
         ['A', 'B', 'C'].forEach((r) => { M.reps[r] = [v]; });
-        say(`⚖ <b>LWW</b> keeps ts=${win.ts} ${cartText(win.items)}. Silently <b>lost</b>: ${lost.length ? lost.join(', ') : 'nothing'}.`);
+        say(`⚖ <b>LWW</b> keeps ts=${win.ts} ${cartText(win.items)}. Silently <b>lost</b>: ${lost.length ? lost.join(', ') : 'nothing'}.` + (lost.length ? ' <b>This is the wrong repair for a cart</b>: the user is never told. Try the siblings option.' : ''));
       } else if (front.length > 1) {
         ['A', 'B', 'C'].forEach((r) => { M.reps[r] = front.slice(); });
         paint();
@@ -265,7 +265,7 @@ SD.widget('cap-pacelc', function (root, ctx) {
         vc.A = (vc.A || 0) + 1;
         const v = { items: union(front), vc, ts: ++M.clock };
         ['A', 'B', 'C'].forEach((r) => put(r, v));
-        say(`🤝 Client reads both siblings, merges by union → ${cartText(v.items)} ${vcText(v.vc)}, writes it back. Nothing lost (a removed item could come back, though).`);
+        say(`🤝 Client reads both siblings, merges by union → ${cartText(v.items)} ${vcText(v.vc)}, writes it back. Nothing lost: <b>this is the right repair for a cart</b>. (One known flaw: an item removed on one side can come back.)`);
       } else {
         ['A', 'B', 'C'].forEach((r) => { M.reps[r] = front.slice(); });
         say('✅ No conflict: one side never wrote, so the lagging replica just catches up.');

@@ -227,3 +227,8 @@ Rules specific to architecture pages:
 - Numbers that are rules of thumb must say so. Do not invent survey statistics.
 - Keep the tone practical: always end with **how you would decide** and **what you would say in the interview**.
 - Run `node tools/check.js --track arch --fonts <slug>` and look at the screenshots, same as system pages.
+
+---
+
+## Plain-language rules (architecture track)
+Every architecture topic must teach a first-time reader: animations state what is right, what is wrong, the fix and when to choose each option; every control, meter, slider and number has a plain description; abbreviations are expanded at first use. The full rules and the new optional fields (`scenarios[].steps[].status`, `calculator.intro`, `inputs[].help`, `outputs[].help`, control and option `hint`, `knobs.meterHelp` / `metrics[].what`) are in `tools/PLAIN_LANGUAGE.md`. Check with `node tools/check_plain.js <slug>`.
