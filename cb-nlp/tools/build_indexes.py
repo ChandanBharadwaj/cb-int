@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Regenerates cb-nlp/interview-index.html from the lesson pages.
+"""Regenerates cb-nlp/interview-index.html from the lesson pages and
+cb-nlp/glossary.html from the per-module term lists in tools/glossary/.
 
 Every <details><summary>Q</summary><div>A</div></details> inside a
 <div class="interview"> block is collected, grouped by module and page.
@@ -101,3 +102,61 @@ page = '''<!DOCTYPE html>
 
 open(os.path.join(ROOT, 'interview-index.html'), 'w', encoding='utf-8').write(page)
 print('interview-index.html: %d questions' % total)
+
+
+# ---------- glossary ----------
+TERM = re.compile(r'<p><strong>(.*?)</strong>: (.*?) <a href="([^"]+)">(.*?)</a></p>')
+terms = {}
+gdir = os.path.join(ROOT, 'tools', 'glossary')
+for fn in sorted(f for f in os.listdir(gdir) if f.endswith('.txt')):
+    for line in open(os.path.join(gdir, fn), encoding='utf-8'):
+        m = TERM.match(line.strip())
+        if not m:
+            continue
+        term, definition, href, title = m.groups()
+        key = html.unescape(re.sub(r'<[^>]+>', '', term)).lower()
+        terms.setdefault(key, (term, definition, []))[2].append((href, title))
+
+letters = {}
+for key in sorted(terms):
+    first = key[0].upper()
+    letters.setdefault(first if first.isalpha() else '#', []).append(terms[key])
+
+body = []
+for letter in sorted(letters):
+    body.append('  <h2 id="%s">%s</h2>' % (letter.lower() if letter != '#' else 'num', letter))
+    for term, definition, links in letters[letter]:
+        refs = ', '.join('<a href="%s">%s</a>' % l for l in links)
+        body.append('  <p><strong>%s</strong>: %s &rarr; %s</p>' % (term, definition, refs))
+jump = ' · '.join('<a href="#%s">%s</a>' % (l.lower() if l != '#' else 'num', l) for l in sorted(letters))
+
+gpage = '''<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Glossary — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%%22http://www.w3.org/2000/svg%%22 viewBox=%%220 0 100 100%%22><text y=%%22.9em%%22 font-size=%%2290%%22>📝</text></svg>">
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+<main id="content">
+
+  <h1>Glossary</h1>
+  <p>
+    %d terms used in this track, each with a one-sentence definition and the page that teaches it.
+    For transformer internals, see the
+    <a href="../cb-ml-transformers/glossary.html">Missing Middle glossary</a>.
+  </p>
+  <p style="font-size:0.9rem;">%s</p>
+
+%s
+
+</main>
+<script src="assets/js/manifest.js"></script>
+<script src="assets/js/site.js"></script>
+</body>
+</html>
+''' % (len(terms), jump, '\n'.join(body))
+open(os.path.join(ROOT, 'glossary.html'), 'w', encoding='utf-8').write(gpage)
+print('glossary.html: %d terms' % len(terms))

@@ -38,7 +38,7 @@ Static HTML/CSS/vanilla JS, no build step. The scaffold is the same as `cb-ml-tr
 - `assets/js/stepplayer.js`: SVG step-animation engine (optional per page)
 - `assets/css/site.css`: base stylesheet plus `.flow` pipeline diagrams, `.libs` tables and `.xref` callouts
 - `AUTHORING.md`: page template and conventions
-- `tools/build_indexes.py`: regenerates `interview-index.html` from the lesson pages
+- `tools/build_indexes.py`: regenerates `interview-index.html` from the lesson pages and `glossary.html` from the term lists in `tools/glossary/*.txt`
 
 Code on the pages is written to be read. It is syntax-checked but not executed.
 
