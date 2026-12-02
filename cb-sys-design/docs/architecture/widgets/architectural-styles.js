@@ -11,7 +11,7 @@ SD.widget('architectural-styles', function (root, ctx) {
   // comp: [id, label, team, flag] flag: 'n' new, 'c' changed, '' untouched. edge: [from, to, type, newHopOnCheckoutPath]
   const STYLES = {
     layered: {
-      name: 'Layered', note: 'Teams own technical layers, so one feature crosses all of them. The DB is always shared here.',
+      name: 'Layered', note: 'Code is split by technical job, and each layer has its own team. So one feature crosses every layer. The database is always shared in this style.',
       own: {
         units: [
           ['shop.war', 'deploy', [['page', 'Checkout page', 'FE', 'c'], ['ctl', 'Controllers', 'BE', 'c'], ['csv', 'CheckoutService', 'BE', 'c'], ['lsv', 'LoyaltyService', 'BE', 'n'], ['psv', 'PaymentService', 'BE', ''], ['repo', 'OrderRepository', 'DATA', 'c']]],
@@ -22,7 +22,7 @@ SD.widget('architectural-styles', function (root, ctx) {
       }
     },
     hexmono: {
-      name: 'Hexagonal modular monolith', note: 'Change stays inside the loyalty module plus one call from checkout. One artefact ships.',
+      name: 'Hexagonal modular monolith', note: 'Code is split by business area inside one application. The change stays inside the new loyalty module, plus one call from checkout. One file is released.',
       own: {
         units: [
           ['shop.jar', 'deploy', [['cweb', 'checkout web', 'CHK', 'c'], ['ccore', 'checkout core', 'CHK', 'c'], ['lapi', 'loyalty API port', 'LOY', 'n'], ['lcore', 'loyalty core', 'LOY', 'n'], ['ljdbc', 'JDBC adapter', 'LOY', 'n'], ['ordm', 'orders module', 'ORD', '']]],
@@ -41,7 +41,7 @@ SD.widget('architectural-styles', function (root, ctx) {
       }
     },
     micro: {
-      name: 'Microservices', note: 'Three services change and must ship callee-first. Checkout gains a network hop.',
+      name: 'Microservices', note: 'Each business area is its own service. Three services change and must be released in order, the called one first. Checkout gains a network call.',
       own: {
         units: [
           ['web-bff', 'deploy', [['bff', 'BFF: show points', 'WEB', 'c']]],
@@ -67,7 +67,7 @@ SD.widget('architectural-styles', function (root, ctx) {
       }
     },
     faas: {
-      name: 'Serverless', note: 'A new function, a new workflow step, a table and IAM. Each step is a billed invocation and state transition.',
+      name: 'Serverless', note: 'Small cloud functions joined by a workflow. The change is a new function, a new workflow step, a table and access permissions. Every step is billed each time it runs.',
       own: {
         units: [
           ['API Gateway', 'deploy', [['route', 'POST /checkout', 'CHK', '']]],
@@ -94,7 +94,7 @@ SD.widget('architectural-styles', function (root, ctx) {
       }
     },
     event: {
-      name: 'Event-driven', note: 'Loyalty subscribes to an event that already exists. Checkout and orders do not change.',
+      name: 'Event-driven', note: 'Services announce events and others react. Loyalty subscribes to an "order placed" event that already exists. Checkout and orders do not change.',
       own: {
         units: [
           ['checkout-svc', 'deploy', [['clog', 'checkout', 'CHK', '']]],
@@ -147,7 +147,7 @@ SD.widget('architectural-styles', function (root, ctx) {
   });
   const shipBtn = el('button', { class: 'btn primary', text: '▶ Ship the change' });
   shipBtn.addEventListener('click', () => ship());
-  const shareBtn = el('button', { class: 'btn', text: '⛁ Shared database: off' });
+  const shareBtn = el('button', { class: 'btn', text: '⛁ All parts share one database: off' });
   shareBtn.addEventListener('click', () => { shared = !shared; draw(); });
   root.append(el('div', { class: 'w-controls' }, ...styleBtns), el('div', { class: 'w-controls' }, shipBtn, shareBtn));
   const stage = el('div', { class: 'w-stage' });
@@ -162,7 +162,7 @@ SD.widget('architectural-styles', function (root, ctx) {
     running++;
     shipBtn.disabled = false;
     styleBtns.forEach((b, i) => b.classList.toggle('primary', ORDER[i] === style));
-    shareBtn.textContent = '⛁ Shared database: ' + (shared ? 'on' : 'off');
+    shareBtn.textContent = '⛁ All parts share one database: ' + (shared ? 'on' : 'off');
     const v = variant(style, shared);
     const W = narrow ? 360 : 760, COLS = narrow ? 2 : 4, GAP = narrow ? 8 : 14;
     const UW = (W - GAP * (COLS + 1)) / COLS, CH = narrow ? 32 : 30, HD = narrow ? 26 : 26, FS = narrow ? 13.5 : 13, FH = narrow ? 13.5 : 13.5;
@@ -201,23 +201,23 @@ SD.widget('architectural-styles', function (root, ctx) {
     S.append(gUnits, gLines, gComps);
     stage.innerHTML = ''; stage.append(S);
     const teamsHere = [...new Set(v.units.flatMap((u) => u[2].map((c) => c[2])))];
-    legend.innerHTML = 'Stripe = owning team: ' + teamsHere.map((t) => `<b style="color:${TEAM[t][1]}">▌</b>${TEAM[t][0]}`).join(' · ') +
-      '<br>Lines: <b style="color:var(--accent)">━</b> network call · <b style="color:var(--k-queue)">╍</b> async event · <b style="color:var(--k-store)">┈</b> DB access · <b style="color:var(--text-3)">─</b> in-process call. Dashed box = database.';
+    legend.innerHTML = 'Large box = one <b>deploy unit</b>, released as a whole (▣ application or service, ⛁ database, ⇶ event broker). Small box = one part of the code. Stripe = owning team: ' + teamsHere.map((t) => `<b style="color:${TEAM[t][1]}">▌</b>${TEAM[t][0]}`).join(' · ') +
+      '<br>Lines: <b style="color:var(--accent)">━</b> network call (slower, can fail) · <b style="color:var(--k-queue)">╍</b> event, handled later · <b style="color:var(--k-store)">┈</b> database access · <b style="color:var(--text-3)">─</b> call inside one process (fast, safe). After shipping: <b style="color:var(--ok)">green</b> = new part, <b style="color:var(--warn)">amber</b> = existing part that had to change.';
     setStats(null);
     renderTable();
     log.innerHTML = '';
-    say(`<b>${STYLES[style].name}</b>${shared && STYLES[style].shared ? ' + shared DB' : ''}: ${STYLES[style].note}` + (style === 'layered' && shared ? ' (Layered already shares one schema, so the toggle changes nothing here.)' : '') + ' Press ▶ to ship.');
+    say(`<b>${STYLES[style].name}</b>${shared && STYLES[style].shared ? ' + shared database' : ''}: ${STYLES[style].note}` + (style === 'layered' && shared ? ' (Layered already shares one database, so the switch changes nothing here.)' : '') + ' Press <b>▶ Ship the change</b> to see what it costs.');
     if (ctx.reduced) ship();
   }
   function setStats(r) {
     stats.innerHTML = '';
     const c = r || { changed: '?', deployUnits: '?', migrations: '', hops: '?', newCalls: '?', handoffs: '?', order: 'press ▶' };
     const items = {
-      'components changed': c.changed,
-      'deploy units': c.deployUnits + (r && c.migrations ? ' + ' + c.migrations + ' migration' : ''),
-      'new hops on checkout path': c.hops,
-      'new network calls': c.newCalls,
-      'team handoffs': c.handoffs,
+      'parts changed': c.changed,
+      'things to release (deploy units)': c.deployUnits + (r && c.migrations ? ' + ' + c.migrations + ' database change' : ''),
+      'new network calls the shopper waits for': c.hops,
+      'new network calls in total': c.newCalls,
+      'handoffs between teams': c.handoffs,
       'release': c.order
     };
     Object.entries(items).forEach(([k, val]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b${r && r.lockstep && k === 'release' ? ' style="color:var(--err)"' : ''}>${val}</b>` })));
@@ -225,13 +225,20 @@ SD.widget('architectural-styles', function (root, ctx) {
   function renderTable() {
     const TINY = { layered: 'Layered', hexmono: 'Mod. mono', micro: 'Micro', faas: 'FaaS', event: 'Events' };
     const rows = ORDER.map((k) => { const r = count(k, shared); return `<tr${k === style ? ' style="background:var(--surface-2);font-weight:700"' : ''}><td>${narrow ? TINY[k] : SHORT[k]}</td><td>${r.changed}</td><td>${r.deployUnits}${r.lockstep ? ' ⚠' : ''}</td><td>${r.hops}</td><td>${r.handoffs}</td></tr>`; }).join('');
-    table.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><thead><tr style="color:var(--text-3)"><th>${narrow ? 'Style' : 'Same change in…'}</th><th>Changed</th><th>Deploys</th><th>+Hops</th><th>${narrow ? 'Hand-offs' : 'Handoffs'}</th></tr></thead><tbody>${rows}</tbody></table>` +
-      `<p class="muted" style="margin:4px 0 0;font-size:12.5px">Shared database is <b>${shared ? 'on' : 'off'}</b>. ⚠ = services must deploy in lockstep.</p>`;
+    table.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:13px;text-align:left"><thead><tr style="color:var(--text-3)"><th>${narrow ? 'Style' : 'Same change in…'}</th><th>${narrow ? 'Changed' : 'Parts changed'}</th><th>${narrow ? 'Releases' : 'Things to release'}</th><th>${narrow ? '+Calls' : 'New calls shopper waits for'}</th><th>${narrow ? 'Hand-offs' : 'Team handoffs'}</th></tr></thead><tbody>${rows}</tbody></table>` +
+      `<p class="muted" style="margin:4px 0 0;font-size:12.5px">Lower is better in every column. "All parts share one database" is <b>${shared ? 'on' : 'off'}</b>. ⚠ = the services must be released together (lockstep), which is a problem.</p>`;
     table.querySelectorAll('td,th').forEach((c) => { c.style.padding = narrow ? '4px 3px' : '4px 6px'; c.style.borderBottom = '1px solid var(--border)'; });
   }
   function say(t) { log.prepend(el('div', { html: t })); while (log.children.length > 30) log.lastChild.remove(); }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ctx.reduced ? 0 : ms));
-  const KIND = { in: 'in-process call', net: 'network call', async: 'async event', db: 'DB access' };
+  const KIND = { in: 'call inside one process', net: 'network call', async: 'event, handled later', db: 'database access' };
+  const JUDGE = {
+    layered: '⚠ <b>Fine for one small team, a problem for several.</b> One small feature needed every layer team. <b>To fix it:</b> organise code and teams by business area (modular monolith).',
+    hexmono: '✅ <b>Good default.</b> One release, no new network call for the shopper, and only the two teams involved. The cost: every team shares this one release. Choose it for a new product and up to about a dozen teams.',
+    micro: '👍 <b>Right when teams must release independently, wrong for a small team.</b> Several services had to be released in order, and checkout now waits for one more network call that can be slow or fail. Give that call a timeout.',
+    faas: '👍 <b>Right for work that comes in bursts, wrong for steady high load.</b> The shopper waits for one more step, and every step is billed each time it runs.',
+    event: '✅ <b>Best for this change.</b> Checkout was not touched and the shopper waits for nothing new. The cost: points appear a moment after the order (eventual consistency). Wrong only if the points must be exact inside the checkout answer itself.'
+  };
 
   async function ship() {
     const my = ++running;
@@ -250,7 +257,7 @@ SD.widget('architectural-styles', function (root, ctx) {
       ln.setAttribute('opacity', 1);
       mark(e[0]); mark(e[1]);
       const A = compEls[e[0]].c, B = compEls[e[1]].c;
-      say(`${A[1]} → ${B[1]}: ${KIND[e[2]]}${e[3] ? ' <b>(+1 hop on checkout path)</b>' : ''}${A[2] !== B[2] ? ' · crosses team ' + TEAM[A[2]][0] + ' → ' + TEAM[B[2]][0] : ''}`);
+      say(`${A[1]} → ${B[1]}: ${KIND[e[2]]}${e[3] ? ' <b>(+1 network call the shopper waits for)</b>' : ''}${A[2] !== B[2] ? ' · passes from team ' + TEAM[A[2]][0] + ' to team ' + TEAM[B[2]][0] : ''}`);
       await sleep(650);
     }
     if (my !== running) return;
@@ -268,8 +275,10 @@ SD.widget('architectural-styles', function (root, ctx) {
     }
     const r = count(style, shared);
     setStats(r);
-    say(`<b>Result:</b> ${r.changed} components changed, ${r.deployUnits} deploy unit${r.deployUnits === 1 ? '' : 's'}, ${r.hops} new hop${r.hops === 1 ? '' : 's'} on the checkout path, ${r.handoffs} team handoff${r.handoffs === 1 ? '' : 's'} (${r.teams.map((t) => TEAM[t][0]).join(', ')}).`);
-    if (r.lockstep) say('⚠ <b>Distributed monolith:</b> a schema change on a shared table forces services owned by other teams to redeploy together.');
+    say(`<b>Result:</b> ${r.changed} parts changed, ${r.deployUnits} thing${r.deployUnits === 1 ? '' : 's'} to release, ${r.hops} new network call${r.hops === 1 ? '' : 's'} the shopper waits for, ${r.handoffs} handoff${r.handoffs === 1 ? '' : 's'} between teams (${r.teams.map((t) => TEAM[t][0]).join(', ')}).`);
+    if (r.lockstep) say('❌ <b>Wrong: this is a distributed monolith.</b> The change to a shared table forces services owned by other teams to be released at the same moment. You pay for separate services and get no independence. <b>To fix it:</b> switch "All parts share one database" off, so each service owns its data.');
+    else if (shared && style === 'hexmono') say('⚠ <b>Problem:</b> loyalty writes into the orders table, so the orders team must approve and change its own module. <b>To fix it:</b> switch the shared database off, so loyalty gets its own tables.');
+    else say(JUDGE[style]);
     shipBtn.disabled = false;
   }
   draw();

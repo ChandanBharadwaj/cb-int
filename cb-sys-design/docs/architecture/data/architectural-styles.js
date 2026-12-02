@@ -5,29 +5,29 @@ SD.register({
   examples: 'Spring Modulith, Shopify, Prime Video',
   tagline: 'Layered, hexagonal, modular monolith, microservices, serverless, event-driven. Each style <b>buys some quality attributes and charges you for others</b>. Pick by what you must optimise, not by fashion.',
   tldr: {
-    problem: 'Every system needs a shape: where the boundaries are, what runs in one process, and how the parts talk. The wrong shape makes every feature slow to build, slow to run or painful to operate.',
-    idea: 'Choose the style from the <b>quality attributes</b> you must hit (deployability, scalability, team autonomy, latency, operability, cost). Start with <b>strong boundaries inside one deployable</b> (hexagonal modules in a modular monolith). <b>Distribute only the parts</b> where a measured need outweighs the network tax.',
-    insight: 'Boundaries matter more than deployment units. Microservices with a shared database and synchronous chains are a <b>distributed monolith</b>: all of the cost and none of the independence. A well-cut modular monolith is easy to split later. A badly cut set of services is hard to merge back.',
+    problem: 'Every system needs a shape: where the boundaries between its parts are, which parts run together as one program, and how the parts talk to each other. The wrong shape makes every feature slow to build, slow to run or painful to operate.',
+    idea: 'First list the <b>quality attributes</b> you must hit. A quality attribute is a measurable "how well" property: how easily you can release (deployability), how it handles more load (scalability), how freely teams work without waiting for each other (team autonomy), how fast it answers (latency), how easy it is to run (operability), and cost. Then choose the shape that serves the top ones. Start with <b>strong boundaries inside one program</b>: a <b>modular monolith</b>, which is one application split into modules with enforced walls. <b>Split out into separate services only the parts</b> where a measured need is worth the extra network calls.',
+    insight: 'Boundaries matter more than how many programs you run. Separate services (microservices) that share one database and call each other in long waiting chains are a <b>distributed monolith</b>: you pay all the cost of many services and get none of the independence. A well-cut modular monolith is easy to split later. A badly cut set of services is hard to merge back.',
     numbers: [
-      { v: '99.9⁵ ≈ 99.5 %', l: 'five synchronous dependencies at three nines each (arithmetic)' },
-      { v: '> 90 %', l: 'infra cost cut when Prime Video moved a monitoring tool into one process (2023)' },
-      { v: '~2,200', l: 'critical microservices at Uber when it introduced DOMA (2020)' }
+      { v: '99.9⁵ ≈ 99.5 %', l: 'a request that needs five services, each working 99.9% of the time ("three nines"), works only about 99.5% of the time (arithmetic)' },
+      { v: '> 90 %', l: 'infrastructure cost cut when Prime Video moved a monitoring tool from many small functions into one program (2023)' },
+      { v: '~2,200', l: 'critical microservices at Uber when it introduced Domain-Oriented Microservice Architecture (DOMA), a way to group them (2020)' }
     ]
   },
 
   intro: {
-    what: 'An <b>architectural style</b> is the overall shape of a system: how code is split into parts, which parts run together in one process, and how they talk to each other. Examples are a layered app, a modular monolith, microservices, serverless functions and event-driven systems. Each one makes some things easy and other things expensive.',
+    what: 'Some background first. Your code runs as one or more <b>processes</b>: programs running on a machine. Code inside one process calls other code directly, which takes nanoseconds and cannot half-fail. Code in different processes must talk over the <b>network</b>, which takes milliseconds and can be slow, fail, or time out. A <b>deploy unit</b> (or deployable) is one thing you build and release as a whole.<br><br>An <b>architectural style</b> is the overall shape of a system: how the code is split into parts, which parts run together in one process, and how they talk. It is a named, reusable shape with known strengths and costs.<br><br>The styles that run as <b>one deploy unit</b> are called monoliths:<br>• <b>Layered</b>: code is split by technical job, for example screens on top, business rules in the middle, database code at the bottom.<br>• <b>Modular monolith</b>: code is split by business area (checkout, orders, loyalty). Each <b>module</b> owns its data and shows the others only a small public interface.<br>• <b>Hexagonal</b> (also called ports and adapters): a way to build each module. Business rules sit in the centre and reach the outside world (web, database, other systems) only through interfaces called <b>ports</b>, implemented by replaceable <b>adapters</b>.<br><br>The styles that run as <b>many deploy units</b> are distributed:<br>• <b>Microservices</b>: each business area is its own small service, with its own process, its own database and its own release.<br>• <b>Serverless</b>: you upload single functions and the cloud runs one whenever an event arrives. You pay per run.<br>• <b>Event-driven</b>: parts do not call each other. One part announces a fact ("an order was placed") as an <b>event</b>, and any part that cares reacts later.<br><br>The main idea: <b>each style buys some quality attributes and charges you for others</b>. Many deploy units buy independent releases and independent scaling. The price is the <b>network tax</b>: every call between services is slower, can fail, and needs monitoring. One deploy unit is fast, simple and cheap, and the price is that every team shares one release.<br><br>Why it matters: the style is the hardest decision to change later, and the popular choice is often wrong for your size. A common failure is the <b>distributed monolith</b>: services that look separate but must still change together. The usual good answer is to build real boundaries first, in one deploy unit, and distribute only what has proved it needs it.',
     analogy: {
       icon: '🏠',
       title: 'One house with rooms vs a street of separate houses',
       text: 'A <b>modular monolith</b> is one house with well-built rooms: one roof, one front door, one set of pipes, and walls that stop you wandering into the bedroom from the kitchen. <b>Microservices</b> are a street of separate houses: each family can renovate on its own schedule, but every visit means going outside, and each house needs its own roof, boiler and alarm. A house with no inner walls is a <b>big ball of mud</b>. A street where every house shares one boiler is a <b>distributed monolith</b>. The analogy breaks in one place: moving a wall in software is cheap only if the walls were real to begin with.'
     },
-    problem: 'A team of 40 adds "loyalty points at checkout". In a tangled codebase the change touches files owned by five teams, and nobody is sure what else breaks. In a badly split microservice system the same change needs three services deployed in the right order, and checkout now waits on one more network call. <b>Which shape lets this team ship this change quickly, run it reliably and pay a sensible bill?</b>',
+    problem: 'A shop built by <b>40 engineers</b> wants one new feature: "give loyalty points at checkout". Follow that one change through three shapes.<br><br><b>Tangled codebase</b> (no boundaries): the change touches files owned by five teams. Nobody is sure what else breaks, so every team must review and test. A two-day feature takes three weeks.<br><br><b>Badly split microservices</b>: the change needs three services released in the right order. Checkout now makes one more network call and waits for it. If checkout already needs five other services that each work 99.9% of the time, it works only 0.999⁵ ≈ 99.5% of the time: about 3.6 hours of failures a month, where one service alone would give 44 minutes. When Loyalty is slow, Checkout is slow.<br><br><b>Well-cut modules</b>: the loyalty team adds its own module. Checkout announces "order placed", and Loyalty reacts. One team, one release, no new waiting for the shopper.<br><br>The question this topic answers: <b>which shape lets this team ship this change quickly, run it reliably and pay a sensible bill?</b>',
     story: [
       {
         stage: 'naive',
         title: 'One app, no inner walls',
-        text: 'Everything lives in one codebase with one database. Any class may call any other class or read any table. It is fast to start, and every team just "adds a bit" wherever it is convenient.',
+        text: 'Everything lives in one codebase with one database. Any piece of code may call any other piece or read any table. It is fast to start, and every team just "adds a bit" wherever it is convenient. <b>This works until</b> several teams work in it at once: then every change can break someone else, and nobody can tell what depends on what.',
         scene: {
           nodes: [
             { id: 'a', label: 'Cart team', sub: 'edits anything', kind: 'team', at: [70, 0] },
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Split into services, but still tangled',
-        text: 'The team splits the app into services, yet they still <b>share one database</b> and call each other synchronously. A schema change forces every service to deploy together, and when Loyalty is slow, Checkout times out. This is a <b>distributed monolith</b>.',
+        text: 'The team splits the app into services. But the services still <b>share one database</b> and call each other and wait for the answer (synchronous calls). A change to a shared table forces every service to be released together, and when Loyalty is slow, Checkout times out. <b>This is the problem:</b> a <b>distributed monolith</b>. You now pay for networks, pipelines and monitoring, and the teams are still tied together.',
         scene: {
           nodes: [
             { id: 'a', label: 'Cart team', sub: 'waits on others', kind: 'team', at: [70, 0] },
@@ -61,7 +61,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Real walls first, separate houses later',
-        text: 'Cut the code into <b>modules by business capability</b>, each with its own tables and a small public API. Modules talk through that API or through <b>events</b>, and a test fails the build if anyone sneaks past a wall. Extract a module into a service only when it needs its own scaling, release cadence or failure isolation.',
+        text: 'Cut the code into <b>modules by business area</b>, each with its own tables and a small public interface. Modules talk only through that interface or through <b>events</b>, and an automatic test fails the build if anyone goes around a wall. <b>This is the fix because</b> the teams stop breaking each other while you still run and release one simple program. <b>Choose a separate service instead</b> only for a module that has shown it needs its own scaling, its own release rhythm or protection from the failures of others.',
         scene: {
           nodes: [
             { id: 'a', label: 'Cart team', sub: 'owns checkout', kind: 'team', at: [70, 0] },
@@ -92,68 +92,88 @@ SD.register({
     glossary: [
       { term: 'Architectural style', def: 'A named, reusable shape for a whole system, with known strengths and costs (layered, microservices, event-driven…).' },
       { term: 'Quality attribute', def: 'A measurable "how well" property such as latency, availability, deployability or cost. Styles are chosen to hit these.' },
+      { term: 'Process / deploy unit', def: 'A process is one running program. A deploy unit is one thing you build and release as a whole. A monolith is one deploy unit; microservices are many.' },
+      { term: 'Synchronous / asynchronous', def: 'Synchronous: the caller waits for the answer before it continues. Asynchronous: the caller sends a message or event and carries on; the work happens later.' },
+      { term: 'Network hop', def: 'One call from one process to another over the network. Each hop adds delay and one more thing that can fail.' },
+      { term: 'Monolith', def: 'A system built and released as one deploy unit.' },
+      { term: 'Layered architecture', def: 'Code split by technical job: presentation, business logic, data access. Each layer calls only the one below.' },
       { term: 'Modular monolith', def: 'One deployable application split into modules with enforced boundaries, each owning its data and exposing a small API.' },
       { term: 'Hexagonal architecture', def: 'Alistair Cockburn\'s "ports and adapters": business logic in the centre, talking to the outside world only through interfaces (ports) implemented by adapters.' },
+      { term: 'Driving / driven adapter', def: 'A driving adapter calls into the business logic (a web controller). A driven adapter is called by it (database code, a payment client).' },
       { term: 'Microservice', def: 'A small service around one business capability, running in its own process, deployed independently and owning its own data.' },
       { term: 'Distributed monolith', def: 'Services that look separate but must be changed and deployed together, usually because of a shared database or tight synchronous calls.' },
+      { term: 'Big ball of mud', def: 'A system with no enforced boundaries, where everything calls everything.' },
       { term: 'Serverless / FaaS', def: 'Functions as a Service: you upload functions, the cloud runs and scales them per event, and you pay per invocation.' },
-      { term: 'Fitness function', def: 'An automated test of an architectural rule, such as "no module reads another module\'s internals", that runs in CI.' }
+      { term: 'Cold start', def: 'The extra delay when the cloud must first start a serverless function that has not run recently.' },
+      { term: 'Event / event broker', def: 'An event is a message that says something happened ("OrderPlaced"). A broker, such as Kafka, stores events and delivers them to every part that subscribed.' },
+      { term: 'Eventual consistency', def: 'After a change, other parts of the system catch up a little later, so for a short time they show old data.' },
+      { term: 'ACID transaction', def: 'A group of database changes that all succeed or all fail together. ACID stands for atomic, consistent, isolated, durable.' },
+      { term: 'Saga', def: 'A way to do one business action across several databases: a chain of local steps, each with an "undo" step (a compensation) if a later one fails.' },
+      { term: 'Lockstep deploy', def: 'Several deploy units that must be released together, at the same moment, or the system breaks.' },
+      { term: 'CI (continuous integration)', def: 'The automatic build that compiles and tests every code change before it can be released.' },
+      { term: 'Fitness function', def: 'An automated test of an architectural rule, such as "no module reads another module\'s internals", that runs in CI.' },
+      { term: 'ORM (object-relational mapper)', def: 'A library that maps database tables to objects in code. If two services map the same table, a column change breaks both.' },
+      { term: 'JVM (Java Virtual Machine)', def: 'The program that runs Java code. "One JVM" means one process.' },
+      { term: 'BFF (backend for frontend)', def: 'A small server-side layer built for one user interface, which collects data from several services for it.' },
+      { term: 'SLO (service level objective)', def: 'A measurable target you promise to keep, such as "99.9% of requests succeed".' },
+      { term: 'p99 (99th percentile)', def: 'The response time that 99% of requests beat. It describes the slowest 1%.' }
     ]
   },
 
   requirements: {
     functional: [
       'Choose the style from the <b>quality attributes</b> you must hit, ranked, not from what is fashionable',
-      'Draw boundaries around <b>business capabilities</b> (bounded contexts), not technical layers',
-      '<b>Dependencies point inward</b>: domain code knows nothing of web frameworks, ORMs or brokers (hexagonal / clean / onion)',
+      'Draw boundaries around <b>business capabilities</b> (areas of the business, also called bounded contexts), not technical layers',
+      '<b>Dependencies point inward</b>: business code knows nothing of web frameworks, object-relational mappers (ORMs) or message brokers. The hexagonal, clean and onion styles all say this',
       'Each module or service <b>owns its data</b>; others use its API or its events, never its tables',
-      'Make boundaries <b>executable</b>: verify them in CI (Spring Modulith, ArchUnit, Packwerk)',
-      '<b>Distribute on evidence</b>: split a part out only when independent scaling, release cadence, team autonomy or fault isolation clearly pays for the network'
+      'Make boundaries <b>executable</b>: check them automatically in continuous integration (CI) with tools such as Spring Modulith, ArchUnit or Packwerk',
+      '<b>Distribute on evidence</b>: split a part out only when independent scaling, its own release rhythm, team autonomy or protection from failures clearly pays for the network'
     ],
     nonFunctional: [
-      '<b>Deployability</b>: a team ships its change without a cross-team release train (target: most deploys touch one unit)',
-      '<b>Latency</b>: ≤ 2–3 synchronous network hops on the user path, each with a budget (rule of thumb)',
-      '<b>Availability</b>: composite of all sync dependencies ≥ the SLO (5 × 99.9 % ≈ 99.5 %)',
+      '<b>Deployability</b>: a team ships its change without waiting for a shared release with other teams (target: most deploys touch one unit)',
+      '<b>Latency</b>: at most 2–3 synchronous network hops on the path the user waits for, each with a time budget (rule of thumb)',
+      '<b>Availability</b>: all synchronous dependencies multiplied together still meet the service level objective (SLO): 5 × 99.9 % ≈ 99.5 %',
       '<b>Team autonomy</b>: most changes touch one module and one team (track it from commits)',
-      '<b>Operability</b>: on-call can trace any request end to end; one dashboard per deploy unit',
-      '<b>Cost</b>: infra + platform people per request is tracked; steady load is not on per-invocation pricing'
+      '<b>Operability</b>: the engineer on call can follow any request from start to end; one dashboard per deploy unit',
+      '<b>Cost</b>: infrastructure plus platform staff per request is tracked; steady load is not on pay-per-run pricing'
     ],
     outOfScope: [
       '<b>Big ball of mud</b>: no enforced boundaries, everything calls everything',
       '<b>Distributed monolith</b>: services that share a database or deploy in lockstep',
-      '<b>Nano-services</b>: one service or function per CRUD operation, chained synchronously',
+      '<b>Nano-services</b>: one service or function for each create, read, update or delete (CRUD) operation, chained synchronously',
       '<b>Sinkhole layers</b>: layers that only pass calls through without adding logic',
       '<b>Résumé-driven architecture</b>: microservices or Kubernetes for a team of five'
     ]
   },
 
   calculator: {
+    intro: 'This models the price of splitting a system into separate services: the <b>network tax</b>. You say how many services there are, how many of them one user request must call <b>one after another and wait for</b> (synchronous calls), and how slow and how reliable one such call is. The model shows the delay added, how often a request fails because one link in the chain is down, and how much there is to run and keep compatible. Look at what a longer chain does to availability. Try this: set the calls in sequence to <b>0</b>. That is a monolith: no added delay and the best availability. Then raise it to 10 and watch both get worse.',
     inputs: [
-      { id: 'svc', label: 'Deployable services (or functions)', min: 1, max: 300, value: 40, log: true },
-      { id: 'hops', label: 'Synchronous calls in sequence on one request', min: 0, max: 20, value: 6 },
-      { id: 'lat', label: 'Cost per network hop (network + serialise + TLS)', min: 0.5, max: 20, step: 0.5, value: 2, unit: 'ms' },
-      { id: 'bp', label: 'Per-hop unavailability, basis points (10 = 99.9 % up)', min: 1, max: 100, value: 10, unit: 'bp' },
-      { id: 'teams', label: 'Teams', min: 1, max: 60, value: 8 },
-      { id: 'dep', label: 'Avg services each one calls', min: 1, max: 10, value: 3 }
+      { id: 'svc', label: 'Separate services (or functions) you release', help: 'How many deploy units the system has. A monolith is 1. Each one needs its own pipeline, dashboards and on-call.', min: 1, max: 300, value: 40, log: true },
+      { id: 'hops', label: 'Calls made one after another for one user request', help: 'How many services a single request must call and wait for (synchronous network hops). 0 means everything runs in one process. Fewer is better.', min: 0, max: 20, value: 6 },
+      { id: 'lat', label: 'Time cost of one network call', help: 'Travel over the network, turning data into bytes and back (serialising), and encryption with Transport Layer Security (TLS). About 2 ms is typical inside a data centre. Lower is better.', min: 0.5, max: 20, step: 0.5, value: 2, unit: 'ms' },
+      { id: 'bp', label: 'How often one service is down, in basis points (bp)', help: 'A basis point is one hundredth of a percent. 10 bp = down 0.1% of the time = 99.9% available. Lower is better.', min: 1, max: 100, value: 10, unit: 'bp' },
+      { id: 'teams', label: 'Teams', help: 'How many teams share the work of building and running the services.', min: 1, max: 60, value: 8 },
+      { id: 'dep', label: 'Other services each service calls (average)', help: 'Every such link is an agreement about data formats that both sides must keep working. Fewer is better.', min: 1, max: 10, value: 3 }
     ],
     outputs: [
-      { label: 'Added latency from hops (in sequence)', fmt: 'ms', f: (v) => v.hops * v.lat },
-      { label: 'End-to-end availability (product of all hops + entry)', f: (v) => (Math.pow(1 - v.bp / 1e4, v.hops + 1) * 100).toFixed(3) + ' %' },
-      { label: 'Expected downtime per 30 days', fmt: 'ms', f: (v) => (1 - Math.pow(1 - v.bp / 1e4, v.hops + 1)) * 30 * 86400 * 1000 },
-      { label: 'Deploy units per team (each with pipeline, dashboards, on-call)', f: (v) => Math.round(v.svc / v.teams * 10) / 10 },
-      { label: 'Service-to-service contracts to keep green', f: (v) => Math.min(v.svc * (v.svc - 1), v.svc * Math.min(v.dep, Math.max(0, v.svc - 1))) },
-      { label: 'Contracts that cross a team boundary (≈)', f: (v) => Math.round(Math.min(v.svc * (v.svc - 1), v.svc * Math.min(v.dep, Math.max(0, v.svc - 1))) * (v.teams > 1 ? 1 - 1 / v.teams : 0)) }
+      { label: 'Delay added by the network calls', help: 'Calls in sequence × time per call. A monolith pays almost nothing here. Lower is better.', fmt: 'ms', f: (v) => v.hops * v.lat },
+      { label: 'Share of requests that succeed (whole chain)', help: 'The request works only when the entry point and every service in the chain are up, so their availabilities are multiplied. Higher is better.', f: (v) => (Math.pow(1 - v.bp / 1e4, v.hops + 1) * 100).toFixed(3) + ' %' },
+      { label: 'Expected downtime per 30 days', help: 'The same number as time: how long, in a month, some link in the chain is down. Lower is better.', fmt: 'ms', f: (v) => (1 - Math.pow(1 - v.bp / 1e4, v.hops + 1)) * 30 * 86400 * 1000 },
+      { label: 'Services per team', help: 'Each service needs a build pipeline, dashboards and someone on call. More than a few per team is a heavy load. Lower is better.', f: (v) => Math.round(v.svc / v.teams * 10) / 10 },
+      { label: 'Service-to-service agreements (contracts) to keep working', help: 'Number of "A calls B" links. Each one can break when either side changes. Lower is better.', f: (v) => Math.min(v.svc * (v.svc - 1), v.svc * Math.min(v.dep, Math.max(0, v.svc - 1))) },
+      { label: 'Contracts between two different teams (≈)', help: 'These are the expensive ones: changing them needs two teams to agree and coordinate. Lower is better.', f: (v) => Math.round(Math.min(v.svc * (v.svc - 1), v.svc * Math.min(v.dep, Math.max(0, v.svc - 1))) * (v.teams > 1 ? 1 - 1 / v.teams : 0)) }
     ],
-    note: 'Availability multiplies: a request that needs <b>all</b> of N sync hops is up only when every hop is up, so A = a<sup>N</sup>. Set hops to 0 to model a monolith (only the entry point counts). The per-hop cost and "calls per service" are <em>rules of thumb</em>; a modular monolith pays nanoseconds per in-process call, not milliseconds. Cross-team contracts assume callers pick targets at random across teams (<em>estimate</em>); a good domain split keeps most calls inside a team.'
+    note: '<b>How the numbers are worked out.</b> Delay is the number of calls in sequence times the cost of one call. Availability multiplies: a request that needs <b>all</b> of N services is up only when every one is up, so the result is the availability of one, multiplied by itself for each call plus once for the entry point (A = a<sup>N</sup>). Contracts are services × calls per service. The cost per call and "calls per service" are <em>rules of thumb</em>. The share of contracts between teams assumes services call each other at random across teams (an <em>estimate</em>); a good split by business area keeps most calls inside one team. <b>What to notice:</b> with the defaults, six calls in sequence turn 99.9% into about 99.3%, roughly 5 hours of failures a month. A modular monolith pays nanoseconds per call inside the process, not milliseconds, and has only the entry point to fail.'
   },
 
   api: [
     { m: 'ADR', p: 'ADR-007: Modular monolith first, extract on evidence', d: 'Context (team size, load profile, release cadence), the ranked <b>quality attributes</b>, options considered (layered, modular monolith, microservices, serverless), decision, and the <b>revisit triggers</b> that would make you extract a service.' },
     { m: 'POLICY', p: 'Module boundary rules', d: 'Which module may depend on which, what each module exposes (its API package or <i>named interfaces</i>), and "no cycles". Enforced by <code>ApplicationModules.verify()</code>, ArchUnit or Packwerk in CI.' },
-    { m: 'EVENT', p: 'OrderPlaced v1 (orders module API)', d: 'Published contract: <code>{orderId, customerId, total, placedAt}</code>. Additive changes only; a breaking change gets a new version and a deprecation window. Lets loyalty and shipping react without checkout knowing they exist.' },
-    { m: 'YAML', p: 'Service catalogue entry', d: 'Owner team, tier, SLO, sync and async dependencies, data owned, on-call rota, runbook. Required for every deploy unit before it gets production traffic.' },
-    { m: 'DOC', p: 'Extraction checklist', d: 'Evidence the module needs its own deploy unit: different scaling curve, different release cadence, separate team, isolation need. Plus: is its data already separate? Are its callers already using events or its API only?' },
-    { m: 'SLO', p: 'Latency and availability budget per hop', d: 'User-path p99 budget split across hops, e.g. 300 ms total → gateway 20, checkout 80, each dependency ≤ 40, with timeouts set below the budget and retries counted.' }
+    { m: 'EVENT', p: 'OrderPlaced v1 (orders module API)', d: 'An EVENT (a published message that says something happened) with a fixed shape: <code>{orderId, customerId, total, placedAt}</code>. Only additions are allowed; a breaking change gets a new version and a period in which both versions work. Lets loyalty and shipping react without checkout knowing they exist.' },
+    { m: 'YAML', p: 'Service catalogue entry', d: 'Owner team, importance tier, service level objective (SLO), synchronous and asynchronous dependencies, data owned, on-call rota, runbook (the written steps for handling an incident). Required for every deploy unit before it gets production traffic.' },
+    { m: 'DOC', p: 'Extraction checklist', d: 'Evidence the module needs its own deploy unit: it scales differently, it releases at a different rhythm, a separate team owns it, or it must be protected from the failures of others. Plus: is its data already separate? Are its callers already using events or its API only?' },
+    { m: 'SLO', p: 'Latency and availability budget per hop', d: 'The time allowed for the slowest 1% of user requests (the 99th percentile, p99), split across the hops. For example 300 ms total → gateway 20, checkout 80, each dependency ≤ 40, with timeouts set below the budget and retries counted.' }
   ],
 
   dataModel: [
@@ -172,7 +192,7 @@ SD.register({
       { id: 'chk', label: 'Checkout', sub: 'module or service', kind: 'service', wide: [470, 220], tall: [210, 110], tip: 'Orchestrates the order: reserve stock, take payment, create the order. Owned by the checkout team.' },
       { id: 'loy', label: 'Loyalty', sub: 'points ledger', kind: 'service', wide: [850, 330], tall: [70, 110], tip: 'The new capability. Can be called synchronously by checkout or react to OrderPlaced events.' },
       { id: 'ord', label: 'Orders', sub: 'owns order data', kind: 'service', wide: [470, 330], tall: [350, 110], tip: 'Owns the order record and publishes OrderPlaced.' },
-      { id: 'pay', label: 'Payments', sub: 'PSP integration', kind: 'service', wide: [660, 110], tall: [70, 220], tip: 'Talks to the payment provider through a driven adapter.' },
+      { id: 'pay', label: 'Payments', sub: 'PSP integration', kind: 'service', wide: [660, 110], tall: [70, 220], tip: 'Talks to the payment service provider (PSP), the outside company that charges the card, through a driven adapter.' },
       { id: 'inv', label: 'Inventory', sub: 'stock reservations', kind: 'service', wide: [660, 220], tall: [210, 220], tip: 'Reserves stock. Scales very differently from loyalty during a sale.' },
       { id: 'bus', label: 'Event bus', sub: 'in-process or Kafka', kind: 'queue', wide: [660, 440], tall: [350, 220], tip: 'In a modular monolith this can be Spring application events with a publication log; across services it is a broker such as Kafka.' },
       { id: 'db', label: 'Database(s)', sub: 'shared or per owner', kind: 'store', wide: [850, 165], tall: [210, 330], tip: 'One database with a schema per module, or one database per service. Sharing tables across owners is the main cause of distributed monoliths.' },
@@ -197,64 +217,88 @@ SD.register({
 
   scenarios: [
     {
-      id: 'mono', title: 'Checkout in a modular monolith', tone: 'ok',
+      id: 'mono', title: 'One checkout, shape 1: modular monolith', tone: 'ok',
       steps: [
-        { text: 'The shopper places an order. The controller (a <b>driving adapter</b>) calls the checkout module\'s port. Everything below runs in <b>one JVM</b>.', flow: ['user>gw', 'gw>chk'], labels: { chk: { label: 'checkout module', sub: 'same process' } } },
-        { text: 'Checkout calls inventory and payments through their <b>public module APIs</b>. Each call is a method call: nanoseconds, no serialisation, no partial network failure.', flow: [['chk>inv', 'chk>pay']], labels: { chk: { label: 'checkout module', sub: 'same process' } }, badges: { chk: ['0 network hops', 'ok'] } },
-        { text: 'Stock and payment records are written in <b>one local ACID transaction</b>. Each module owns its own schema, but the database is shared infrastructure.', flow: [['inv>db', 'pay>db']], labels: { db: { label: 'One Postgres', sub: 'schema per module' } }, badges: { db: ['1 commit', 'ok'] } },
-        { text: 'Orders publishes <b>OrderPlaced</b> as an application event. Loyalty and shipping listen after commit; the publication is logged so a failed listener can be retried.', flow: ['chk>ord', 'ord>bus', ['bus>loy', 'bus>ship']], labels: { bus: { label: 'App events', sub: 'publication log' } }, tone: 'ok' },
-        { text: 'One artefact ships. CI ran <code>ApplicationModules.verify()</code> first, so nobody reached into another module\'s internals.', flow: [['ci>chk', 'ci>ord']], ok: ['ci'], badges: { ci: ['1 deploy · verified', 'ok'] }, tone: 'ok' }
+        { text: 'The shopper places an order. The web controller receives it and calls the checkout module. In hexagonal terms the controller is a <b>driving adapter</b>: outside code that calls into the business logic through a port (an interface). Everything below runs in <b>one process</b> (one Java Virtual Machine, JVM).', flow: ['user>gw', 'gw>chk'], labels: { chk: { label: 'checkout module', sub: 'same process' } } },
+        { text: 'Checkout calls inventory and payments through their <b>public module interfaces</b>. Each call is an ordinary method call: it takes nanoseconds, nothing is sent over a network, and it cannot half-fail. <b>This is the main benefit of one process.</b>', status: 'correct', flow: [['chk>inv', 'chk>pay']], labels: { chk: { label: 'checkout module', sub: 'same process' } }, badges: { chk: ['0 network hops', 'ok'] } },
+        { text: 'The stock and payment records are saved in <b>one database transaction</b>: either both are saved or neither is (an ACID transaction). Each module owns its own group of tables (its schema), but they live in the same database, so this is easy.', status: 'correct', flow: [['inv>db', 'pay>db']], labels: { db: { label: 'One Postgres', sub: 'schema per module' } }, badges: { db: ['1 commit', 'ok'] } },
+        { text: 'The orders module announces <b>OrderPlaced</b> as an event inside the application. Loyalty and shipping react after the order is saved. Each delivery is written to a log, so a listener that failed can be tried again.', status: 'correct', flow: ['chk>ord', 'ord>bus', ['bus>loy', 'bus>ship']], labels: { bus: { label: 'App events', sub: 'publication log' } }, tone: 'ok' },
+        { text: 'One file is built and released. Before that, the build ran <code>ApplicationModules.verify()</code>, an automatic check that no module reached into the private parts of another. That check is what keeps the walls real.', status: 'correct', flow: [['ci>chk', 'ci>ord']], ok: ['ci'], badges: { ci: ['1 deploy · verified', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a modular monolith</b> for a new product, and for up to roughly a dozen teams: it is the fastest, cheapest and simplest to run. <b>The price:</b> all teams share one release, and the whole application scales together. Move a module out only when that price becomes real for that module.', status: 'choose', nodes: ['chk', 'db', 'ci'], badges: { ci: ['default choice', 'info'] } }
       ]
     },
     {
-      id: 'micro', title: 'Same checkout as microservices', tone: 'info',
+      id: 'micro', title: 'One checkout, shape 2: microservices', tone: 'info',
       steps: [
-        { text: 'Now every box is its own service with its own database and pipeline. The request enters through an <b>API gateway</b>.', flow: ['user>gw', 'gw>chk'], labels: { gw: { label: 'API gateway', sub: 'auth · routing' }, chk: { label: 'checkout-svc', sub: 'own pod + DB' } } },
-        { text: 'Checkout calls inventory, payments and loyalty over HTTP/gRPC. Each hop adds a few ms of network and serialisation, and each can <b>time out</b> independently.', flow: ['chk>inv', 'chk>pay', 'chk>loy'], badges: { inv: '+2 ms', pay: '+2 ms', loy: '+2 ms' }, labels: { chk: { label: 'checkout-svc', sub: 'own pod + DB' } } },
-        { text: 'Availability multiplies: five sync dependencies at 99.9 % each give about <b>99.5 %</b>. You need timeouts, retries with backoff, and circuit breakers on every hop.', nodes: ['chk', 'inv', 'pay', 'loy', 'ord'], warn: ['chk'], badges: { chk: ['≈ 99.5 % composite', 'warn'] }, tone: 'warn' },
-        { text: 'No shared transaction: stock, payment and order commit in <b>different databases</b>. A failure half-way needs a <b>saga</b> with compensations (release stock, refund).', flow: ['chk>ord', 'ord>bus'], labels: { db: { label: 'DB per service', sub: '5 databases' } }, badges: { ord: 'saga step 3/3' } },
-        { text: 'The payoff: the loyalty team deploys 10 times a day without asking anyone, and inventory scales on its own during a sale.', flow: [['ci>chk', 'ci>ord']], ok: ['loy', 'inv'], badges: { ci: ['independent deploys', 'ok'] }, tone: 'ok' }
+        { text: 'Now every box is its own service, with its own database and its own release pipeline. The request enters through an <b>API gateway</b>: one front door that checks who is calling and forwards the request to the right service.', flow: ['user>gw', 'gw>chk'], labels: { gw: { label: 'API gateway', sub: 'auth · routing' }, chk: { label: 'checkout-svc', sub: 'own pod + DB' } } },
+        { text: 'Checkout calls inventory, payments and loyalty over the network (with HTTP or gRPC, two common ways for services to call each other). Each hop adds a few milliseconds, and each can <b>time out</b> on its own while the others work.', status: 'tradeoff', flow: ['chk>inv', 'chk>pay', 'chk>loy'], badges: { inv: '+2 ms', pay: '+2 ms', loy: '+2 ms' }, labels: { chk: { label: 'checkout-svc', sub: 'own pod + DB' } } },
+        { text: 'Availability multiplies. Five services that must all answer, at 99.9 % each, give about <b>99.5 %</b>. <b>This is the problem you must manage:</b> every hop needs a timeout, a limited number of retries with growing pauses (backoff), and a circuit breaker that stops calling a service that is clearly down.', status: 'problem', nodes: ['chk', 'inv', 'pay', 'loy', 'ord'], warn: ['chk'], badges: { chk: ['≈ 99.5 % composite', 'warn'] }, tone: 'warn' },
+        { text: 'There is no shared transaction any more: stock, payment and order are saved in <b>different databases</b>. If step 3 fails, steps 1 and 2 must be undone by hand in code (release the stock, refund the payment). This pattern is called a <b>saga</b>, and the undo steps are compensations.', status: 'tradeoff', flow: ['chk>ord', 'ord>bus'], labels: { db: { label: 'DB per service', sub: '5 databases' } }, badges: { ord: 'saga step 3/3' } },
+        { text: 'What you get for that price: the loyalty team releases 10 times a day without asking anyone, and inventory gets more servers on its own during a sale.', status: 'correct', flow: [['ci>chk', 'ci>ord']], ok: ['loy', 'inv'], badges: { ci: ['independent deploys', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose microservices</b> when many teams must release independently, or when parts need very different scaling, and you have people to run the platform. <b>Wrong choice</b> for a handful of engineers: you pay for all the pipelines, monitoring and network failures and have no independence problem to solve.', status: 'choose', nodes: ['chk', 'loy', 'inv'], badges: { chk: ['many teams only', 'info'] } }
       ]
     },
     {
-      id: 'event', title: 'Event-driven: add loyalty without touching checkout', tone: 'ok',
+      id: 'event', title: 'Shape 3: events. Add loyalty without touching checkout', tone: 'ok',
       steps: [
-        { text: 'Orders already publishes <b>OrderPlaced</b> to the broker. Checkout does not know who listens.', flow: ['chk>ord', 'ord>bus'], labels: { bus: { label: 'Kafka topic', sub: 'orders.placed' } } },
-        { text: 'The loyalty team adds a <b>consumer</b>. Nothing in checkout or orders changes, and no extra hop lands on the shopper\'s request.', flow: ['bus>loy'], ok: ['loy'], badges: { loy: ['new consumer', 'ok'] }, tone: 'ok' },
-        { text: 'Loyalty goes down for 10 minutes. Checkout keeps working; events wait in the topic and are processed when loyalty comes back. Points show as <b>pending</b> meanwhile.', flow: ['ord>bus'], err: ['loy'], ok: ['chk'], badges: { loy: ['down', 'err'], bus: ['lag 10 min', 'warn'] }, tone: 'warn' },
-        { text: 'The cost: the system is <b>eventually consistent</b>, and "what happens when an order is placed?" is now spread across consumers. Keep an event catalogue and trace IDs on every event.', flow: [['bus>loy', 'bus>ship']], ok: ['loy', 'ship'], badges: { bus: ['caught up', 'ok'] } }
+        { text: 'The orders service already announces every order as an <b>OrderPlaced</b> event to a broker (a system such as Kafka that stores events and passes them on). Checkout does not know who listens.', flow: ['chk>ord', 'ord>bus'], labels: { bus: { label: 'Kafka topic', sub: 'orders.placed' } } },
+        { text: 'The loyalty team adds a <b>consumer</b>: code that receives those events and awards points. Nothing in checkout or orders changes, and the shopper does not wait for any extra call. <b>This is the benefit of events.</b>', status: 'correct', flow: ['bus>loy'], ok: ['loy'], badges: { loy: ['new consumer', 'ok'] }, tone: 'ok' },
+        { text: 'Loyalty goes down for 10 minutes. Checkout keeps working. The events wait in the broker and are processed when loyalty is back. Meanwhile the points show as <b>pending</b>. For points this is fine. For a payment it would not be.', status: 'correct', flow: ['ord>bus'], err: ['loy'], ok: ['chk'], badges: { loy: ['down', 'err'], bus: ['lag 10 min', 'warn'] }, tone: 'warn' },
+        { text: 'The price: other parts catch up a moment later, so the system is <b>eventually consistent</b>. And the answer to "what happens when an order is placed?" is now spread over many consumers. Keep a list of all events and who uses them, and put a tracing ID on every event so you can follow one order.', status: 'tradeoff', flow: [['bus>loy', 'bus>ship']], ok: ['loy', 'ship'], badges: { bus: ['caught up', 'ok'] } },
+        { text: '<b>Choose events</b> for follow-up work that may happen a little later: points, emails, shipping, analytics. <b>Choose a direct call</b> when the user needs the answer now, or the step must succeed before you continue, such as taking the payment.', status: 'choose', nodes: ['bus', 'loy', 'pay'], badges: { bus: ['later is fine?', 'info'] } }
       ]
     },
     {
-      id: 'distmono', title: 'Distributed monolith: lockstep deploy', tone: 'err',
+      id: 'distmono', title: 'The trap: services that must be released together', tone: 'err',
       steps: [
-        { text: 'Loyalty needs a <code>points</code> column on the <b>shared orders table</b>. Three services map that table with an ORM.', nodes: ['db', 'chk', 'ord', 'loy'], warn: ['db'], labels: { db: { label: 'Shared DB', sub: 'orders table' } }, badges: { db: ['ALTER TABLE', 'warn'] } },
-        { text: 'The migration ships; checkout and orders, built against the old schema, start failing on insert. Every service touching the table must be <b>released together</b>.', flow: [['ci>chk', 'ci>ord']], err: ['chk', 'ord'], badges: { ci: ['lockstep release', 'err'] }, tone: 'err' },
-        { text: 'At the same time loyalty is slow, and checkout calls it synchronously with no timeout. Threads pile up and checkout goes down: a <b>cascading failure</b>.', flow: ['user>gw', 'gw>chk', 'chk>loy'], err: ['chk', 'loy'], badges: { loy: ['p99 8 s', 'err'], chk: ['threads exhausted', 'err'] }, tone: 'err' },
-        { text: 'Fix: give each service its <b>own data</b>, publish events instead of sharing tables, put timeouts and breakers on sync calls, or <b>merge the services back</b> into one modular deployable.', flow: ['ord>bus', 'bus>loy'], ok: ['chk', 'ord', 'loy'], labels: { db: { label: 'DB per owner', sub: 'no shared tables' } }, badges: { db: ['decoupled', 'ok'] }, tone: 'ok' }
+        { text: 'Loyalty needs a new <code>points</code> column on the <b>orders table</b>. That table is shared: three services read and write it through an object-relational mapper (ORM), a library that maps table columns to fields in code.', status: 'problem', nodes: ['db', 'chk', 'ord', 'loy'], warn: ['db'], labels: { db: { label: 'Shared DB', sub: 'orders table' } }, badges: { db: ['ALTER TABLE', 'warn'] } },
+        { text: 'The table change goes live. Checkout and orders were built for the old table and start failing when they save. Every service that touches the table must be <b>released at the same moment</b>. This is a lockstep deploy, and the system is a <b>distributed monolith</b>.', status: 'wrong', flow: [['ci>chk', 'ci>ord']], err: ['chk', 'ord'], badges: { ci: ['lockstep release', 'err'] }, tone: 'err' },
+        { text: 'At the same time loyalty is slow, and checkout calls it and waits with no timeout. Waiting requests pile up until checkout cannot accept new ones. Checkout is now down because loyalty is slow: a <b>cascading failure</b>.', status: 'wrong', flow: ['user>gw', 'gw>chk', 'chk>loy'], err: ['chk', 'loy'], badges: { loy: ['p99 8 s', 'err'], chk: ['threads exhausted', 'err'] }, tone: 'err' },
+        { text: 'The fix: give each service its <b>own data</b> and share facts through events, not tables. Put a timeout and a circuit breaker on every call that waits. Or go the other way and <b>merge the services back</b> into one modular application.', status: 'fix', flow: ['ord>bus', 'bus>loy'], ok: ['chk', 'ord', 'loy'], labels: { db: { label: 'DB per owner', sub: 'no shared tables' } }, badges: { db: ['decoupled', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never choose this shape</b>: it has the costs of microservices and the coupling of a monolith. If you see shared tables or releases that must go together, <b>choose one of two exits</b>: separate the data properly, or merge back into a modular monolith. Merging back is a valid answer, not a defeat.', status: 'choose', nodes: ['db', 'chk', 'ord', 'loy'], badges: { db: ['own data or merge', 'info'] } }
       ]
     },
     {
-      id: 'scale', title: 'Black Friday: scaling the hot path', tone: 'warn',
+      id: 'scale', title: 'A sale brings 10× traffic: how each shape scales', tone: 'warn',
       steps: [
-        { text: 'Traffic jumps 10×. Inventory reservations are the hot spot; loyalty and shipping barely notice.', flow: [['user>gw', 'user>gw'], 'gw>chk', 'chk>inv'], warn: ['inv'], badges: { inv: ['hot', 'warn'] }, tone: 'warn' },
-        { text: '<b>Modular monolith</b>: add whole replicas. Idle modules ride along and use some memory, but for most shops this is the cheapest answer. The database is usually the real limit.', nodes: ['chk', 'inv', 'db'], labels: { chk: { label: 'shop ×12', sub: 'all modules' } }, badges: { db: ['connection pool?', 'warn'] } },
-        { text: '<b>Microservices</b>: scale only inventory and checkout pods, and give inventory its own database tuned for write contention. This is where independent scaling earns its cost.', nodes: ['inv', 'chk'], ok: ['inv'], labels: { inv: { label: 'inventory ×20', sub: 'own DB' } }, badges: { inv: ['scaled alone', 'ok'] }, tone: 'ok' },
-        { text: '<b>Serverless</b>: functions scale per request with no capacity planning, but cold starts hit p99 and a long chain of functions plus a workflow engine is billed per call and per state transition.', flow: ['gw>chk', 'chk>inv', 'chk>pay'], labels: { chk: { label: 'checkout λ', sub: 'per-request scale' } }, badges: { chk: ['cold start', 'warn'] } }
+        { text: 'Traffic jumps to 10 times normal. Reserving stock in inventory is the busy spot. Loyalty and shipping barely notice.', status: 'problem', flow: [['user>gw', 'user>gw'], 'gw>chk', 'chk>inv'], warn: ['inv'], badges: { inv: ['hot', 'warn'] }, tone: 'warn' },
+        { text: '<b>Modular monolith:</b> start more copies of the whole application. The quiet modules come along and use some memory. For most shops this is still the cheapest answer. The real limit is usually the database, for example the number of connections it accepts.', status: 'tradeoff', nodes: ['chk', 'inv', 'db'], labels: { chk: { label: 'shop ×12', sub: 'all modules' } }, badges: { db: ['connection pool?', 'warn'] } },
+        { text: '<b>Microservices:</b> add copies of inventory and checkout only, and give inventory its own database tuned for many writes at once. <b>This is the case where independent scaling earns its cost.</b>', status: 'correct', nodes: ['inv', 'chk'], ok: ['inv'], labels: { inv: { label: 'inventory ×20', sub: 'own DB' } }, badges: { inv: ['scaled alone', 'ok'] }, tone: 'ok' },
+        { text: '<b>Serverless:</b> functions scale by themselves for each request, with no capacity planning. But a function that has not run recently starts slowly (a cold start), which hurts the slowest 1% of requests. A long chain of functions plus a workflow engine is billed for every call and every step.', status: 'tradeoff', flow: ['gw>chk', 'chk>inv', 'chk>pay'], labels: { chk: { label: 'checkout λ', sub: 'per-request scale' } }, badges: { chk: ['cold start', 'warn'] } },
+        { text: '<b>Choose whole copies of the monolith</b> when the load is fairly even across the application. <b>Choose to extract a service</b> when one part is much busier than the rest. <b>Choose serverless</b> when the load comes in rare bursts. For steady, high load, pay-per-run costs more than servers.', status: 'choose', nodes: ['inv', 'chk'], badges: { inv: ['extract the hot part', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Rank the quality attributes you must hit, then ask: <b>what does this team and this load really need?</b> One system often mixes the choices below: a monolith core, one or two extracted services, and events between them.', status: 'choose', nodes: ['chk', 'ci'], badges: { ci: ['rank needs first', 'info'] } },
+        { text: '<b>New product, or up to about a dozen teams:</b> choose a <b>modular monolith</b> with hexagonal modules. One release, calls inside one process, one transaction, and walls checked by the build. It is also the easiest to split later.', status: 'correct', flow: ['user>gw', 'gw>chk', ['chk>inv', 'chk>pay']], ok: ['chk', 'db'], badges: { chk: ['0 network hops', 'ok'] }, tone: 'ok' },
+        { text: '<b>Many teams that must release on their own, or one part with very different load:</b> extract <b>those parts</b> as microservices, each with its own data. Accept the network tax, and put a timeout on every hop.', status: 'correct', nodes: ['inv', 'loy', 'chk'], ok: ['inv', 'loy'], badges: { inv: ['own DB, own scale', 'ok'] }, tone: 'ok' },
+        { text: '<b>Follow-up work that can happen later:</b> connect it with <b>events</b>. The shopper waits for nothing extra, and a failing consumer does not stop checkout.', status: 'correct', flow: ['ord>bus', ['bus>loy', 'bus>ship']], ok: ['loy', 'ship'], badges: { bus: ['async', 'ok'] }, tone: 'ok' },
+        { text: '<b>Rare bursts of work</b> (uploads, nightly jobs, incoming notifications): choose <b>serverless</b> functions. Do not chain many of them one after another on a path the user waits for.', status: 'correct', nodes: ['gw', 'chk'], badges: { chk: ['bursty only', 'info'] } },
+        { text: '<b>Never:</b> services that share tables (a distributed monolith), microservices for a team of five because big companies use them, or a split by technical layer (a screen service, a logic service, a data service). Each gives you the costs of distribution with none of the benefits.', status: 'wrong', nodes: ['db', 'chk', 'ord', 'loy'], err: ['db'], badges: { db: ['no shared tables', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Pick a style, a team count, how data is owned and how parts talk. The diagram relabels itself and the meters show what you buy and what you pay. Numbers are <em>illustrative</em>; the direction of each change is the point.',
+    intro: 'You are choosing the shape of an online shop. Pick a style, the number of teams, who owns the data and how the parts talk. The diagram relabels itself to show that shape. Each meter is a score: <b>a longer, greener bar is better</b>, and a short red bar is a cost you are paying. The verdict below says whether the combination is a good choice, for whom, and how to fix it. The numbers are <em>illustrative</em>; the direction of each change is the point.',
+    meterHelp: {
+      'Deploy independence': 'Can each team release its own change without waiting for the others? A longer bar is better.',
+      'User-path latency': 'Delay and failure points added to the request the shopper waits for. A longer bar means less delay, which is better. The small text shows the share of requests that succeed.',
+      'Ops simplicity': 'How easy the system is to run, watch and debug. A longer bar means simpler, which is better.',
+      'Consistency ease': 'How easy it is to keep data correct across the parts. A longer bar is better: one database transaction is easy, sagas across services are hard.',
+      'Team autonomy': 'Can a team build a whole feature without handing work to other teams? A longer bar is better.',
+      'Cost (infra + people)': 'Servers plus the engineers needed to run the platform. A longer bar means cheaper, which is better.'
+    },
     controls: [
-      { id: 'style', label: 'Architectural style', type: 'seg', value: 'hexmono', options: [
-        { v: 'layered', l: 'Layered monolith' }, { v: 'hexmono', l: 'Hexagonal modular monolith' }, { v: 'micro', l: 'Microservices' }, { v: 'faas', l: 'Serverless' }, { v: 'event', l: 'Event-driven' }] },
-      { id: 'teams', label: 'Teams working on it', type: 'range', min: 1, max: 40, step: 1, value: 6 },
-      { id: 'data', label: 'Data ownership', type: 'seg', value: 'own', options: [
-        { v: 'shared', l: 'Shared DB / tables' }, { v: 'own', l: 'Owned per module / service' }] },
-      { id: 'comm', label: 'Communication', type: 'seg', value: 'sync', options: [
-        { v: 'sync', l: 'Synchronous calls' }, { v: 'async', l: 'Async events' }] }
+      { id: 'style', label: 'Architectural style', hint: 'The overall shape: how the code is split and how many separate things you release.', type: 'seg', value: 'hexmono', options: [
+        { v: 'layered', l: 'Layered monolith', hint: 'One application split by technical job (screens, logic, data). Simplest to start. A single feature usually touches every layer, and every team that owns one.' }, { v: 'hexmono', l: 'Hexagonal modular monolith', hint: 'One application split by business area, each module behind a small interface (ports and adapters). Fast, cheap and simple to run; all teams share one release.' }, { v: 'micro', l: 'Microservices', hint: 'One small service per business area, each with its own release and database. Teams are independent. You pay with network calls that fail and a platform to run.' }, { v: 'faas', l: 'Serverless', hint: 'Small functions the cloud runs for each event, billed per run. No servers to manage and automatic scaling. Slow first starts, and long chains become costly.' }, { v: 'event', l: 'Event-driven', hint: 'Services announce facts as events and others react later. Very loosely connected and tolerant of failures. Data is briefly out of date, and the flow is harder to follow.' }] },
+      { id: 'teams', label: 'Teams working on it', hint: 'How many teams change this system. More teams means more need for independent releases, and more people to share the cost of a platform.', type: 'range', min: 1, max: 40, step: 1, value: 6 },
+      { id: 'data', label: 'Who owns the data', hint: 'Whether parts may read and write each other\'s tables. This decides whether the parts are truly separate.', type: 'seg', value: 'own', options: [
+        { v: 'shared', l: 'Shared DB / tables', hint: 'Every part uses the same database (DB) tables. Easy queries and one transaction. A change to a table can break every part that uses it.' }, { v: 'own', l: 'Owned per module / service', hint: 'Each part has its own tables; others must ask through its interface or its events. Parts can change freely. Queries across parts need more work.' }] },
+      { id: 'comm', label: 'How the parts talk', hint: 'Whether a caller waits for the answer or sends a message and carries on.', type: 'seg', value: 'sync', options: [
+        { v: 'sync', l: 'Synchronous calls', hint: 'The caller waits for the answer. Simple to follow and the result is immediate. If the other part is slow or down, the caller is too.' }, { v: 'async', l: 'Async events', hint: 'The caller announces an event and continues; others react later (asynchronous). A slow or failed part does not block the caller. Results arrive a little later.' }] }
     ],
     evaluate(s) {
       const mono = s.style === 'layered' || s.style === 'hexmono';
@@ -298,7 +342,7 @@ SD.register({
       const metrics = [
         { k: 'Deploy independence', v: mono ? '1 artefact for ' + T + ' team' + (T > 1 ? 's' : '') : shared ? units + ' units, but lockstep' : units + ' independent units', s: clamp(dep) },
         { k: 'User-path latency', v: latMs, s: clamp(lat), hint: (compA * 100).toFixed(2) + ' % avail.' },
-        { k: 'Ops simplicity', v: { layered: '1 app, 1 pipeline', hexmono: '1 app + module checks', micro: 'K8s, tracing, mesh, ' + units + ' pipelines', faas: 'no servers; IaC + tracing', event: 'brokers, DLQs, replay, tracing' }[s.style], s: clamp(ops) },
+        { k: 'Ops simplicity', v: { layered: '1 app, 1 pipeline', hexmono: '1 app + module checks', micro: 'Kubernetes, tracing, mesh, ' + units + ' pipelines', faas: 'no servers; infrastructure as code + tracing', event: 'brokers, failed-message queues, replay, tracing' }[s.style], s: clamp(ops) },
         { k: 'Consistency ease', v: mono ? (shared ? 'one ACID transaction' : 'local tx + module events') : shared ? 'easy, but coupled' : 'sagas + outbox, eventual', s: clamp(cons) },
         { k: 'Team autonomy', v: s.style === 'layered' && T > 2 ? 'every feature crosses layer teams' : auto >= 0.7 ? 'teams own a slice end to end' : 'frequent cross-team handoffs', s: clamp(auto) },
         { k: 'Cost (infra + people)', v: mono ? 'lowest' : s.style === 'faas' ? (async ? 'pay per use; great when spiky' : 'per-call + state transitions add up') : T < 5 ? 'platform cost on a small team' : 'platform cost shared by ' + T + ' teams', s: clamp(cost) }
@@ -317,16 +361,16 @@ SD.register({
       if (mono && shared && s.style === 'hexmono') notes.push('Shared tables between modules defeat the boundaries. Give each module its own schema, even in one database.');
 
       let verdict;
-      if (dist && shared) verdict = '❌ <b>Distributed monolith.</b> You pay the network tax but still deploy in lockstep. Split the data or merge the services back.';
-      else if (dist && T <= 3) verdict = '⚠ <b>Too much machinery for ' + T + ' team' + (T > 1 ? 's' : '') + '.</b> Start with a hexagonal modular monolith and extract on evidence.';
-      else if (s.style === 'layered' && T > 4) verdict = '⚠ <b>Layered by technology does not scale to ' + T + ' teams.</b> Every feature becomes a cross-team project. Move to modules by capability.';
-      else if (s.style === 'layered') verdict = '👍 <b>Fine for a small team and a simple domain.</b> Watch for sinkhole layers and keep the domain free of framework code.';
-      else if (s.style === 'hexmono' && T <= 12) verdict = '✅ <b>The sensible default.</b> One deployable, real boundaries, cheap to run, and easy to split later because the seams already exist.';
-      else if (s.style === 'hexmono') verdict = '👍 <b>Still workable at ' + T + ' teams</b> with strong tooling, but release coordination grows. Extract the modules with the strongest need.';
-      else if (s.style === 'faas' && !async) verdict = '⚠ <b>Synchronous function chains</b> add cold starts, per-call cost and many failure points. Keep FaaS for spiky, event-shaped work.';
-      else if (s.style === 'faas') verdict = '👍 <b>Good for spiky, event-shaped workloads.</b> Re-check the bill if load becomes steady and high.';
-      else if (s.style === 'micro' && !async) verdict = '👍 <b>Workable with ' + T + ' teams</b> if every sync hop has a timeout, breaker and budget. Move non-critical steps to events.';
-      else verdict = '✅ <b>Fits ' + T + ' autonomous teams</b>: owned data, async integration, independent deploys. Invest in tracing, contracts and an event catalogue.';
+      if (dist && shared) verdict = '❌ <b>Bad for everyone: this is a distributed monolith.</b> You pay for network calls and many pipelines, but the shared tables still force all parts to be released together. <b>To fix it:</b> set data to "Owned per module / service", or go back to "Hexagonal modular monolith".';
+      else if (dist && T <= 3) verdict = '⚠ <b>Bad fit for ' + T + ' team' + (T > 1 ? 's' : '') + ': too much machinery.</b> You run ' + units + ' deploy units and gain little independence, because there are few teams to make independent. <b>To fix it:</b> choose "Hexagonal modular monolith" and extract a service only when you have evidence.';
+      else if (s.style === 'layered' && T > 4) verdict = '⚠ <b>Bad for ' + T + ' teams.</b> Layers split the code by technology, so every feature crosses all layers and becomes a project between teams. <b>To fix it:</b> choose "Hexagonal modular monolith", which splits by business area.';
+      else if (s.style === 'layered') verdict = '👍 <b>Good for a small team and a simple product.</b> Easy to understand and cheap to run. Watch for layers that only pass calls through, and keep business rules free of framework code. It stops working well beyond about 4 teams.';
+      else if (s.style === 'hexmono' && T <= 12) verdict = '✅ <b>Good default for most products and up to about 12 teams.</b> One deploy unit, real boundaries, cheap to run, and easy to split later because the walls already exist. The cost: all teams share one release.';
+      else if (s.style === 'hexmono') verdict = '👍 <b>Still acceptable at ' + T + ' teams, with strong tooling.</b> Coordinating one shared release gets harder as teams are added. <b>To improve it:</b> extract the one or two modules with the strongest need for their own scaling or release rhythm.';
+      else if (s.style === 'faas' && !async) verdict = '⚠ <b>Bad for a path the user waits for.</b> Functions calling functions one after another add slow starts, a charge per call and many points of failure. <b>To fix it:</b> set "How the parts talk" to "Async events", and keep serverless for bursty, event-like work.';
+      else if (s.style === 'faas') verdict = '👍 <b>Good for work that comes in bursts and reacts to events</b> (uploads, notifications, scheduled jobs). You pay only when it runs. <b>Wrong for steady, high load:</b> check the bill again if traffic becomes constant.';
+      else if (s.style === 'micro' && !async) verdict = '👍 <b>Acceptable for ' + T + ' teams that need independent releases</b>, if every call that waits has a timeout, a circuit breaker and a time budget. The chain of calls is the weak point. <b>To improve it:</b> move steps the user need not wait for to "Async events".';
+      else verdict = '✅ <b>Good for ' + T + ' teams that must work independently.</b> Each part owns its data, parts are connected by events, and each team releases on its own. The cost: data is briefly out of date, so invest in tracing, clear contracts and a list of all events.';
 
       const chkLabel = {
         layered: { label: 'Service layer', sub: 'CheckoutService' },
@@ -339,7 +383,7 @@ SD.register({
         chk: chkLabel,
         gw: mono ? { label: 'Controllers', sub: 'driving adapter' } : s.style === 'faas' ? { label: 'API Gateway', sub: 'routes → functions' } : { label: 'API gateway', sub: 'auth · routing' },
         db: shared ? { label: 'Shared DB', sub: 'one schema, all tables' } : mono ? { label: 'One Postgres', sub: 'schema per module' } : { label: 'DB per service', sub: 'owned data' },
-        bus: mono ? { label: 'App events', sub: 'publication log' } : { label: 'Event broker', sub: 'Kafka / SNS+SQS' },
+        bus: mono ? { label: 'App events', sub: 'publication log' } : { label: 'Event broker', sub: 'Kafka or a cloud queue' },
         loy: s.style === 'faas' ? { label: 'award-points λ', sub: 'per event' } : mono ? { label: 'loyalty module', sub: 'points ledger' } : { label: 'loyalty-svc', sub: 'points ledger' }
       };
       const flow = async
@@ -362,7 +406,7 @@ SD.register({
 
   widget: {
     title: 'One feature, five styles: "add loyalty points to checkout"',
-    caption: 'Pick a style and press <b>Ship the change</b>. The ripple walks the real dependency graph of that style: every <b>component touched</b>, every <b>deploy unit</b> that must ship, every <b>network hop</b> added to the shopper\'s request and every <b>team handoff</b>. Toggle <b>shared database</b> to watch services fall back into lockstep.'
+    caption: 'One small feature, "add loyalty points to checkout", built in five different styles. Each large box is a <b>deploy unit</b> (something released as a whole); the small boxes inside are parts of the code, with a coloured stripe for the team that owns them. Try this order: pick <b>Modular monolith</b> and press <b>Ship the change</b>. Watch the change spread: green parts are new, amber parts had to be changed. Then read the result line: how many parts changed, how many things must be released, how many <b>new network calls the shopper waits for</b>, and how many times the work passed from one team to another (handoffs). Lower is better for all four. Repeat for the other styles and compare them in the table. Last, switch <b>All parts share one database</b> on and ship Microservices again: the services must now be released together, which is the distributed monolith. The log says for each run whether the result is good or a problem, and for what kind of team.'
   },
 
   realWorld: {

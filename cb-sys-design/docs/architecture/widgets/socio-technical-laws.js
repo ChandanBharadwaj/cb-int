@@ -28,9 +28,9 @@ SD.widget('socio-technical-laws', function (root, ctx) {
   };
   const playBtn = el('button', { class: 'btn primary', text: '▶ Play', onclick: () => { t = 0; playing = true; if (ctx.reduced) { t = TMAX; playing = false; } render(); } });
   root.append(el('div', { class: 'w-controls' },
-    mk('Add people', 0, 8, hires, (v) => { hires = v; }, ''),
-    mk('at week', 0, 10, start, (v) => { start = v; }, ''),
-    mk('Ramp-up', 2, 16, ramp, (v) => { ramp = v; }, ' wk'),
+    mk('People to add', 0, 8, hires, (v) => { hires = v; }, ''),
+    mk('They join in week', 0, 10, start, (v) => { start = v; }, ''),
+    mk('Weeks to learn the code (ramp-up)', 2, 16, ramp, (v) => { ramp = v; }, ' wk'),
     playBtn));
 
   const chart = svg('svg', { viewBox: '0 0 360 250', role: 'img', 'aria-label': 'Remaining work over time' });
@@ -38,9 +38,9 @@ SD.widget('socio-technical-laws', function (root, ctx) {
   const box = (s) => el('div', { style: { background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '10px', padding: '4px' } }, s);
   const head = (txt) => el('p', { style: { margin: '0 0 4px', fontSize: '13px', fontWeight: '600', color: 'var(--text-2)' }, text: txt });
   const grid = el('div', { style: { display: 'grid', gap: '14px', gridTemplateColumns: ctx.narrow ? '1fr' : '3fr 2fr' } });
-  grid.append(el('div', null, head('Remaining work (person-weeks)'), box(chart)), el('div', null, head('Who must talk to whom'), box(graph)));
+  grid.append(el('div', null, head('Work left (person-weeks). Reaching 0 = finished'), box(chart)), el('div', null, head('Who must talk to whom (one line per pair)'), box(graph)));
   root.append(el('div', { class: 'w-stage' }, grid));
-  root.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: `Team of ${TEAM}, ${WORK} person-weeks left, deadline week ${DEADLINE}. Dashed = no hires; solid = with hires. New people ramp linearly to full speed and each costs <b>half a mentor</b> while ramping; everyone loses 2% of their week per colleague. <em>Illustrative model.</em>` }));
+  root.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: `Team of ${TEAM}, ${WORK} person-weeks left (a person-week is one person working one full week), deadline in week ${DEADLINE}. <b>Dashed line</b> = nobody added. <b>Solid line</b> = with your hires. Whichever line reaches zero first finishes first. In the shaded <b>ramp-up</b> period the new people are still learning: they start at zero output, rise steadily to full speed, and each one uses up <b>half of an experienced person</b> as a mentor. Everyone also loses 2% of their week for each colleague they must coordinate with. <em>Illustrative model.</em>` }));
   const stats = el('div', { class: 'w-stats' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   root.append(stats, log);
@@ -95,15 +95,15 @@ SD.widget('socio-technical-laws', function (root, ctx) {
     const diff = (H.done ?? TMAX) - (B.done ?? TMAX);
     const S = hires > 0 ? H : B, N = TEAM + (hires > 0 && t >= start ? hires : 0);
     stats.innerHTML = '';
-    [['Week', t.toFixed(1)], ['Baseline finish', f(B.done)], ['With +' + hires, hires ? f(H.done) : '–'],
-      ['Effect', hires ? (diff > 0.05 ? '+' + diff.toFixed(1) + ' wk later ❌' : diff < -0.05 ? diff.toFixed(1) + ' wk earlier ✅' : 'no change') : '–'],
-      ['Team output now', S.rateAt(t).toFixed(1) + ' pw/wk'], ['Paths', N * (N - 1) / 2]]
+    [['Week shown', t.toFixed(1)], ['Finish with nobody added', f(B.done)], ['Finish with +' + hires, hires ? f(H.done) : '–'],
+      ['Effect of adding', hires ? (diff > 0.05 ? '+' + diff.toFixed(1) + ' wk later ❌' : diff < -0.05 ? diff.toFixed(1) + ' wk earlier ✅' : 'no change') : '–'],
+      ['Team output now', S.rateAt(t).toFixed(1) + ' person-weeks per week'], ['Communication paths', N * (N - 1) / 2]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     if (!playing || t >= TMAX) {
-      if (!hires) say('No one added: the team finishes at week <b>' + f(B.done) + '</b>, past the week-' + DEADLINE + ' deadline.');
-      else if (diff > 0.05) say(`<b>Brooks wins.</b> Adding ${hires} at week ${start} with a ${ramp}-week ramp finishes <b>${diff.toFixed(1)} weeks later</b>: mentoring and ${(TEAM + hires) * (TEAM + hires - 1) / 2} paths cost more than the hires deliver before the end.`);
-      else if (diff < -0.05) say(`Adding ${hires} at week ${start} helps by <b>${(-diff).toFixed(1)} weeks</b>: early enough, and ramp-up short enough, to repay the mentoring. Try a later week or a longer ramp.`);
-      else say('Roughly a wash: the help arrives just as the work runs out.');
+      if (!hires) say('Nobody added: the team finishes in week <b>' + f(B.done) + '</b>, after the week-' + DEADLINE + ' deadline. <b>This is the problem to solve.</b> More people is one answer to try; cutting scope (less work) is the other.');
+      else if (diff > 0.05) say(`❌ <b>Wrong choice: Brooks's Law wins.</b> Adding ${hires} in week ${start}, with ${ramp} weeks of learning, finishes <b>${diff.toFixed(1)} weeks later</b> than adding nobody. Teaching them and the ${(TEAM + hires) * (TEAM + hires - 1) / 2} communication paths cost more than they deliver before the end. <b>To fix it:</b> add them earlier, shorten the learning time, or add nobody and cut scope.`);
+      else if (diff < -0.05) say(`✅ <b>Right choice here.</b> Adding ${hires} in week ${start} finishes <b>${(-diff).toFixed(1)} weeks earlier</b>: they joined early enough, and learn fast enough, to repay the teaching time.` + ((H.done ?? TMAX) > DEADLINE ? ` The week-${DEADLINE} deadline is still missed, so people alone do not rescue this project.` : '') + ' Now try a later week or a longer learning time and watch it turn bad.');
+      else say('➖ <b>No real difference.</b> The new people become useful just as the work runs out. You paid for hiring and teaching and gained nothing; cutting scope would have been the better choice.');
     }
   }
 
@@ -115,5 +115,5 @@ SD.widget('socio-technical-laws', function (root, ctx) {
   });
   t = ctx.reduced ? TMAX : TMAX;
   render();
-  say('Tip: add 4 people at week 3 (late) and compare with week 0. Then shorten the ramp-up to 3 weeks.');
+  say('Try this: press <b>Play</b> with 4 people joining in week 3 (late) and read the result. Then set the join week to 0 and compare. Then shorten the learning time to 3 weeks.');
 });

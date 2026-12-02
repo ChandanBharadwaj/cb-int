@@ -27,11 +27,11 @@ SD.widget('quality-attributes', function (root, ctx) {
     { id: 'M2', attr: 'modifiability', ref: 'deploy', text: 'One team deploys without others in ≤ 1 h', imp: 'H', dif: 'M' }
   ];
   const DEC = [
-    { id: 'jwt', name: 'Local JWT validation (5-min TTL)', eff: { P1: '+', A2: '+', S1: '-' } },
-    { id: 'mtls', name: 'mTLS on every internal hop', eff: { S2: '+', P1: '-', C1: '-' } },
-    { id: 'sync', name: 'Synchronous DB replication', eff: { A1: '+', P1: '-', C1: '-' } },
-    { id: 'cache', name: 'Cache-aside for catalogue (TTL 60 s)', eff: { P1: '+', C1: '+' } },
-    { id: 'port', name: 'Payment provider behind a port/adapter', eff: { M1: '+' } }
+    { id: 'jwt', name: 'Check login tokens locally (valid 5 min)', eff: { P1: '+', A2: '+', S1: '-' } },
+    { id: 'mtls', name: 'Encrypt every internal call (mutual TLS)', eff: { S2: '+', P1: '-', C1: '-' } },
+    { id: 'sync', name: 'Copy each write to a second database before confirming', eff: { A1: '+', P1: '-', C1: '-' } },
+    { id: 'cache', name: 'Cache the catalogue for 60 s', eff: { P1: '+', C1: '+' } },
+    { id: 'port', name: 'Payment provider behind an interface', eff: { M1: '+' } }
   ];
   let sel = null, gen = 0;
 
@@ -54,7 +54,7 @@ SD.widget('quality-attributes', function (root, ctx) {
     const L = narrow ? 64 : 76, T = 14, B = 46, R = 8;
     const CW = (VW - L - R) / 3, CH = (VH - T - B) / 3;
 
-    const ctl = el('div', { class: 'w-controls' }, el('b', { text: 'Design decision:' }));
+    const ctl = el('div', { class: 'w-controls' }, el('b', { text: 'Pick a design decision to test:' }));
     const dBtns = DEC.map((d) => {
       const b = el('button', { class: 'btn' + (sel === d.id ? ' primary' : ''), text: d.name });
       b.addEventListener('click', () => { sel = sel === d.id ? null : d.id; dBtns.forEach((x, i) => x.classList.toggle('primary', DEC[i].id === sel)); render(); if (sel) explain(d); });
@@ -63,8 +63,8 @@ SD.widget('quality-attributes', function (root, ctx) {
     ctl.append(...dBtns);
     const add = el('button', { class: 'btn', text: '+ Add a scenario' });
     add.addEventListener('click', () => {
-      const n = POOL.shift(); if (!n) { say('No more sample scenarios. Re-rate the existing ones.'); return; }
-      SC.push(n); say(`Added <b>${n.id}</b>: ${n.text} <b>(${n.imp},${n.dif})</b>.`); render();
+      const n = POOL.shift(); if (!n) { say('No more sample scenarios. Change the ratings of the existing ones.'); return; }
+      SC.push(n); say(`Added <b>${n.id}</b>: ${n.text}, rated <b>(${n.imp},${n.dif})</b>` + (n.imp === 'H' && n.dif === 'H' ? ': analysed first.' : n.imp === 'H' || n.dif === 'H' ? ': not in the analyse-first cell.' : '.')); render();
       if (!POOL.length) add.disabled = true;
     });
     if (!POOL.length) add.disabled = true;
@@ -75,6 +75,7 @@ SD.widget('quality-attributes', function (root, ctx) {
     const gGrid = svg('g'), gDots = svg('g');
     S.append(gGrid, gDots);
     root.append(el('div', { class: 'w-stage' }, S));
+    root.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Each dot is one scenario; the letter is its quality (<b>P</b> performance, <b>A</b> availability, <b>S</b> security, <b>M</b> modifiability, <b>C</b> cost). <b>L, M, H</b> = Low, Medium, High. A dot higher up matters more to the business; a dot further right is harder to achieve. In the scenario texts, "p99 ≤ 300 ms" means 99% of requests finish within 300 ms. After you pick a decision: green <b>+</b> = the decision helps this scenario, red <b>−</b> = it hurts it.' }));
     const stats = el('div', { class: 'w-stats' });
     const tree = el('div', { style: { marginTop: '10px', display: 'grid', gap: '8px' } });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
@@ -94,8 +95,8 @@ SD.widget('quality-attributes', function (root, ctx) {
       gGrid.append(txt(cx(v) + CW / 2, VH - B + 20, v));
       gGrid.append(txt(L - 14, cy(v) + CH / 2 + 5, v));
     });
-    gGrid.append(txt(L + (VW - L - R) / 2, VH - 6, 'Difficulty (architect) →'));
-    gGrid.append(txt(18, T + (VH - T - B) / 2, 'Importance →', { transform: `rotate(-90 18 ${T + (VH - T - B) / 2})` }));
+    gGrid.append(txt(L + (VW - L - R) / 2, VH - 6, 'Difficulty to achieve →'));
+    gGrid.append(txt(18, T + (VH - T - B) / 2, 'Importance to business →', { transform: `rotate(-90 18 ${T + (VH - T - B) / 2})` }));
 
     function render() {
       if (my !== gen) return;
@@ -134,7 +135,7 @@ SD.widget('quality-attributes', function (root, ctx) {
           box.append(el('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px 8px', padding: '4px 0', fontSize: '14px', borderBottom: '1px dashed var(--border)', background: e ? (e === '+' ? 'color-mix(in srgb, var(--ok) 12%, transparent)' : 'color-mix(in srgb, var(--err) 12%, transparent)') : '' } },
             el('b', { text: s.id, style: { minWidth: '26px' } }),
             el('span', { style: { flex: '1 1 180px' }, html: `<i>${s.ref}</i>: ${s.text}` + (s.imp === 'H' && s.dif === 'H' ? ' <b style="color:var(--err)">(H,H)</b>' : '') }),
-            chip('imp', 'Imp'), chip('dif', 'Diff')));
+            chip('imp', 'Importance'), chip('dif', 'Difficulty')));
         });
         tree.append(box);
       });
@@ -143,26 +144,29 @@ SD.widget('quality-attributes', function (root, ctx) {
       const hm = SC.filter((s) => (s.imp === 'H') !== (s.dif === 'H') && (s.imp !== 'L' && s.dif !== 'L')).length;
       stats.innerHTML = '';
       const st = (k, v) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` }));
-      st('Scenarios', SC.length); st('(H,H) analyse first', hh); st('(H,M)/(M,H) next', hm);
-      st('Ranking', hh / SC.length > 0.34 ? '⚠ too many (H,H)' : '✓ discriminating');
-      if (cls) st('Decision is a', cls.kind === 'trade-off point' ? '⚖ trade-off point' : '◎ sensitivity point');
+      st('Scenarios', SC.length); st('(H,H): analyse first', hh); st('(H,M) or (M,H): analyse next', hm);
+      st('Ranking', hh / SC.length > 0.34 ? '⚠ too many (H,H): choose fewer' : '✓ good: a short top list');
+      if (cls) st('This decision is a', cls.kind === 'trade-off point' ? '⚖ trade-off point (helps one quality, hurts another)' : '◎ sensitivity point (hurts no other quality)');
     }
 
     function cycle(s, k) {
       s[k] = LV[(LV.indexOf(s[k]) + 1) % 3];
-      say(`<b>${s.id}</b> ${k === 'imp' ? 'importance' : 'difficulty'} → <b>${s[k]}</b>. Now (${s.imp},${s.dif})` + (s.imp === 'H' && s.dif === 'H' ? ': joins the analyse-first cell.' : '.'));
+      const hhN = SC.filter((x) => x.imp === 'H' && x.dif === 'H').length;
+      say(`<b>${s.id}</b> ${k === 'imp' ? 'importance' : 'difficulty'} is now <b>${{ L: 'Low', M: 'Medium', H: 'High' }[s[k]]}</b>, so it is rated (${s.imp},${s.dif})` + (s.imp === 'H' && s.dif === 'H' ? ': it joins the analyse-first cell.' : '.') +
+        (hhN / SC.length > 0.34 ? ` ⚠ <b>Problem:</b> ${hhN} of ${SC.length} scenarios are now (H,H). When more than a third are top priority, the ranking no longer tells you where to start. <b>To fix it:</b> ask "if we could meet only three of these, which three?" and lower the rest.` : ''));
       render();
     }
     function explain(d) {
       const c = classify(d);
       const parts = c.attrs.map((a) => `${a} ${[...c.by[a]].map((x) => x === '+' ? '↑' : '↓').join('')}`).join(', ');
+      const ids = (sign) => Object.keys(d.eff).filter((id) => d.eff[id] === sign && SC.some((x) => x.id === id)).join(', ');
       say(c.kind === 'trade-off point'
-        ? `<b>${d.name}</b> is a <b>trade-off point</b>: ${parts}. Record it in an ADR and say what you gave up.`
-        : `<b>${d.name}</b> is a <b>sensitivity point</b> for ${parts}: the response depends on it, but it does not trade one attribute against another.`);
+        ? `⚖ <b>${d.name}</b> is a <b>trade-off point</b>: ${parts} (↑ better, ↓ worse). It helps ${ids('+')} and hurts ${ids('-')}. <b>This is not a mistake, it is a choice.</b> Choose it when the scenarios it helps matter more to the business than the ones it hurts; look at how each is rated. Then record it in an architecture decision record (ADR) and say what you gave up.`
+        : `◎ <b>${d.name}</b> is a <b>sensitivity point</b> for ${parts}: it helps ${ids('+')} and makes no other quality worse here. <b>Safe to choose</b>, but the result depends on getting this one decision right, so watch it.`);
     }
 
     render();
-    say('Tap a dot to raise its importance, or use the <b>Imp</b>/<b>Diff</b> chips. Then pick a design decision to see which scenarios it helps (+) and hurts (−).');
+    say('Try this: tap a dot to change its importance, or use the <b>Importance</b> and <b>Difficulty</b> buttons in the list. Then pick a design decision above to see which scenarios it helps (+) and hurts (−).');
   }
   build(ctx.narrow);
   ctx.onResize(build);

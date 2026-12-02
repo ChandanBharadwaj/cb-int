@@ -13,7 +13,7 @@ const strip = (h) => String(h).replace(/<code>[\s\S]*?<\/code>/g, ' ').replace(/
 
 for (const slug of slugs) {
   let D = null;
-  global.SD = { register(d) { D = d; }, fmt: { num: String, dur: String, bytes: String } };
+  global.SD = { register(d) { D = d; global.SD.data = d; }, fmt: { num: String, dur: String, bytes: String } };
   const file = path.join(dir, slug + '.js');
   try { delete require.cache[require.resolve(file)]; require(file); } catch (e) { console.log('✗ ' + slug + ' — cannot load: ' + e.message); failed++; continue; }
   const err = []; const warn = [];

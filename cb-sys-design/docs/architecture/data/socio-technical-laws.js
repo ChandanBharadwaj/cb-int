@@ -25,28 +25,28 @@ SD.register({
   examples: 'Conway, Brooks, Hyrum, Goodhart',
   tagline: 'The laws about <b>people and software</b>: why adding engineers to a late project slows it down, why every observable behaviour becomes a contract, and why a metric that becomes a target stops measuring anything.',
   tldr: {
-    problem: `Architects get asked to rescue late projects, to change APIs that thousands of callers use, and to "drive" teams with metrics. The intuitive moves (add people, change the undocumented bit, set a target) keep backfiring in the same ways.`,
-    idea: `A handful of <b>empirical laws</b> describe those failures: <b>Brooks</b> (communication and ramp-up), <b>Hyrum</b> (implicit interfaces), <b>Goodhart / Campbell</b> (gamed measures), <b>Lehman</b> (systems in use must change and grow more complex), <b>Parkinson</b> and <b>Hofstadter</b> (estimates), and <b>Conway</b> (structure copies communication). Use them as checklists before you decide.`,
-    insight: `None of these is a law of physics. Each is a <b>tendency with a mechanism</b>. Name the mechanism (paths, ramp-up, reliance on behaviour, incentive), and you can design around it: cut scope instead of adding people, randomise what you do not promise, measure a balanced set.`,
+    problem: `Software is built by people, for people. So some of the hardest problems are not technical. A project is late and someone offers more engineers. An API (the set of calls other programs make to your system) must change, and thousands of programs use it. A manager wants one number to judge teams by. The obvious moves (add people, change the part nobody documented, set a target) keep failing in the same ways.`,
+    idea: `A <b>socio-technical law</b> is a short rule of thumb about how people and software affect each other. Each is named after the person who described it. <b>Brooks</b>: adding people to a late project makes it later, because newcomers must be taught and everyone has more people to talk to. <b>Hyrum</b>: with enough users, somebody depends on everything your system visibly does, even on things you never promised. <b>Goodhart</b> and <b>Campbell</b>: a number that becomes a target gets gamed, and the work bends to fit it. <b>Lehman</b>: software in use must keep changing, and it grows more complex unless you spend effort against that. <b>Hofstadter</b>: work takes longer than you expect. <b>Parkinson</b>: work expands to fill the time you give it. <b>Conway</b>: a system ends up shaped like the teams that build it.`,
+    insight: `None of these is a law of physics. Each is a <b>tendency with a cause</b>. If you can name the cause, you can design around it. Late project: cut scope instead of adding people. Behaviour you do not want callers to rely on: promise it properly or make it random. A metric: never use one number alone, pair it with a second number that goes bad when the first is gamed.`,
     numbers: [
-      { v: '1975', l: 'Brooks\'s Law in <i>The Mythical Man-Month</i>' },
-      { v: 'n(n−1)/2', l: 'communication paths: 10 people → 45, 20 → 190' },
-      { v: '2019', l: 'RFC 8594: the <code>Sunset</code> HTTP header for retiring APIs' }
+      { v: '1975', l: 'Brooks\'s Law published in the book <i>The Mythical Man-Month</i>' },
+      { v: 'n(n−1)/2', l: 'pairs of people who may need to talk in a team of n: 10 people → 45 pairs, 20 → 190' },
+      { v: '2019', l: 'RFC 8594 (an RFC, "Request for Comments", is an internet standards document): the <code>Sunset</code> HTTP header, which tells callers the date an API will be switched off' }
     ]
   },
 
   intro: {
-    what: `Socio-technical laws are short, well-tested observations about how <b>people, organisations and software affect each other</b>. They are not about CPUs or networks; they are about teams, users, incentives and time. Each one explains a recurring surprise, such as a late project getting later after more people join, or a harmless refactor breaking a customer.`,
+    what: `Most engineering topics are about machines: processors, disks, networks. This topic is about the other half of every software system: the <b>people</b> who build it, the people who use it, and the way they are organised and rewarded. "Socio-technical" means exactly that: the social part and the technical part, treated as one system.<br><br>Over fifty years, engineers noticed that the same surprises kept happening on very different projects. A few of them wrote the pattern down in one sentence. Those sentences are called <b>laws</b>, but they are <b>rules of thumb</b>: they describe what usually happens, and each has a cause you can explain.<br><br>The three you will use most:<br>• <b>Brooks's Law</b> (Fred Brooks, 1975): adding people to a late software project makes it later. A newcomer needs weeks to learn the code. This is called <b>ramp-up</b>. During ramp-up they produce little and take teaching time from the experienced people. A bigger team also has more <b>communication paths</b>: pairs of people who may need to coordinate. A team of n people has n(n−1)/2 pairs, so 6 people have 15 and 10 people have 45.<br>• <b>Hyrum's Law</b> (Hyrum Wright, Google): with enough users, every <b>observable behaviour</b> of your system will be depended on by somebody. Observable behaviour is anything a caller can see: the order of a list, the wording of an error, how long a call takes. It does not matter what your documentation promises.<br>• <b>Goodhart's Law</b>: when a measure becomes a target, it stops being a good measure. People find the cheapest way to move the number, and that is rarely the improvement you wanted. <b>Campbell's law</b> adds that the target also distorts the work itself.<br><br>Four more complete the set. <b>Lehman's laws</b>: a system in real use must keep changing, and its complexity grows unless you do work to reduce it. <b>Hofstadter's Law</b>: it always takes longer than you expect. <b>Parkinson's Law</b>: work expands to fill the time available. <b>Conway's Law</b>: a system copies the communication structure of the organisation that builds it.<br><br>Why it matters: an architect is asked to decide about staffing, deadlines, API changes and metrics, not only about databases. Each law tells you which obvious move will backfire, why, and what to do instead. In an interview, naming the law <i>and its cause</i> shows you have seen real projects.`,
     analogy: {
       icon: '🍳',
       title: 'A busy restaurant kitchen',
       text: `Adding four cooks during the dinner rush does not double output: someone has to show them where things are, and the kitchen gets crowded (<b>Brooks</b>). Regulars learn that table 4 always gets extra bread, and complain loudly when it stops, even though it was never on the menu (<b>Hyrum</b>). Reward the chef for "plates out per hour" and the plates get smaller (<b>Goodhart</b>). The analogy breaks in one place: software is copied for free, so one "regular" can be ten thousand automated callers.`
     },
-    problem: `A project is three weeks late. Management offers four extra engineers. They need a month to learn the code, and the people who could teach them are the ones doing the critical work. Meanwhile, the platform team "only" changed the order of a JSON list and broke two downstream teams. <b>Which of our instincts about people and change are wrong, and what do we do instead?</b>`,
+    problem: `A team of <b>6 engineers</b> has <b>30 person-weeks</b> of work left. A person-week is the work one fully productive person does in one week. At their real pace they will finish in about 5.6 weeks, which is too late. Management offers <b>4 extra engineers</b>, starting Monday.<br><br>It sounds like simple arithmetic: 10 people are faster than 6. Now follow what really happens. The newcomers need about <b>8 weeks</b> to learn the code. Until then, each one takes about half of an experienced engineer's time in questions and reviews. The team goes from <b>15 to 45</b> communication paths, so everyone spends more time in meetings. In the model on this page, the project now finishes in about <b>6.2 weeks: later than if nobody had been added</b>.<br><br>In the same month, the platform team "only" changes the order of a JSON list that the documentation never promised. Two other teams had code that assumed the first item was the newest. Their screens are now wrong. Nobody broke a written rule, and customers still saw a bug.<br><br>So the real questions are: <b>which of our instincts about people and change are wrong, why are they wrong, and what should we do instead?</b>`,
     story: [
       {
         stage: 'naive', title: 'More people, more targets, free refactors',
-        text: 'The obvious playbook: a late project gets more engineers, a slow team gets a target ("deploy daily"), and anything not written in the API docs can change at will.',
+        text: 'The obvious plan. A late project gets <b>more engineers</b>. A slow team gets a <b>target</b> ("deploy every day"). Anything not written in the API documentation can be <b>changed freely</b>. <b>This works until</b> the newcomers need teaching, the target is easier to fake than to reach, and some caller turns out to depend on the part you changed.',
         scene: {
           nodes: [
             { id: 'mgr', label: 'Manager', sub: 'project is late', kind: 'person', at: [210, 0] },
@@ -60,7 +60,7 @@ SD.register({
       },
       {
         stage: 'breaks', title: 'Slower, gamed and broken',
-        text: 'Seniors spend their days onboarding, and 10 people now have <b>45 paths</b> instead of 15. The deploy target is met by splitting commits. A reordered list breaks callers who relied on it.',
+        text: 'The experienced engineers spend their days teaching the newcomers, and 10 people now have <b>45 communication paths</b> instead of 15. The daily-deploy target is met by splitting one change into many tiny deploys. A reordered list breaks callers who relied on the old order. <b>This is the problem:</b> all three moves ignored how people really behave, so the project is later (Brooks), the number is fake (Goodhart) and the callers are broken (Hyrum).',
         scene: {
           nodes: [
             { id: 'mgr', label: 'Manager', sub: 'still late', kind: 'person', at: [210, 0] },
@@ -77,7 +77,7 @@ SD.register({
       },
       {
         stage: 'fix', title: 'Design for the laws',
-        text: 'Cut or <b>sequence scope</b> instead of adding people late. Measure a <b>balanced set</b> of metrics. Treat every observable behaviour as a possible contract: randomise what you do not promise, and <b>announce retirements</b> with dates.',
+        text: 'Cut the work down to the must-haves (<b>cut scope</b>) instead of adding people late. Measure a <b>balanced set</b> of numbers, so faking one makes another look bad. Treat everything callers can see as a possible promise, and <b>announce the switch-off date</b> of anything you retire. <b>This is the fix because</b> each step removes the cause: no ramp-up, no single number to game, no surprise for callers. <b>Choose otherwise</b> when a lot of work remains and it splits into independent parts: then adding people early does pay off.',
         scene: {
           nodes: [
             { id: 'mgr', label: 'Manager', sub: 'scope cut', kind: 'person', at: [210, 0] },
@@ -104,14 +104,29 @@ SD.register({
       'To explain team-shape problems in depth: see <a href="conways-law.html">Conway\'s Law & Team Topologies</a>'
     ],
     glossary: [
+      { term: 'Socio-technical', def: 'About people and technology together: the team, its users and its incentives are treated as part of the system.' },
       { term: 'Brooks\'s Law', def: 'Adding manpower to a late software project makes it later (Fred Brooks, 1975).' },
+      { term: 'Person-week', def: 'The work one fully productive person does in one week. 30 person-weeks is 5 weeks for a team of 6 working at full speed.' },
       { term: 'Ramp-up', def: 'The weeks a new person needs before producing at full speed, during which they also consume mentors\' time.' },
+      { term: 'Mentor', def: 'An experienced team member who teaches a newcomer. Time spent mentoring is time not spent on the project.' },
       { term: 'Communication paths', def: 'The pairs of people who may need to coordinate: n(n−1)/2 for n people.' },
+      { term: 'Scope', def: 'The list of features a release must contain. Cutting scope means shipping fewer features on the date.' },
       { term: 'Hyrum\'s Law', def: 'With enough users, every observable behaviour of a system will be depended on by somebody, whatever the contract says.' },
+      { term: 'Contract / observable behaviour', def: 'The contract is what you promise in the documentation. Observable behaviour is everything a caller can actually see, such as ordering, timing and error text. It is always more than the contract.' },
+      { term: 'Deprecation', def: 'Announcing that a feature will be removed, while it still works, so callers have time to move away.' },
+      { term: 'Sunset header (IETF RFC 8594)', def: 'An HTTP response header giving the date a resource is expected to stop responding. The IETF is the Internet Engineering Task Force, the body that publishes internet standards as numbered documents called RFCs (Requests for Comments).' },
       { term: 'Goodhart\'s Law', def: 'When a measure becomes a target, it ceases to be a good measure (Strathern\'s 1997 phrasing).' },
-      { term: 'Lehman\'s laws', def: 'Laws of software evolution: a system in use must keep changing, and its complexity grows unless work is done to reduce it.' },
+      { term: 'Campbell\'s law', def: 'The more a number is used to make decisions, the more people corrupt it, and the more it distorts the work it was meant to observe.' },
+      { term: 'DORA metrics', def: 'Delivery measures from the DORA research programme (DevOps Research and Assessment): how fast changes ship (lead time, deploy frequency) and how often they go wrong (change fail rate, rework).' },
+      { term: 'Counter-metric', def: 'A second number watched next to the first, chosen so that gaming the first makes the second get worse. Example: deploy frequency next to change fail rate.' },
+      { term: 'Lehman\'s laws (Lehman I and Lehman II)', def: 'Laws of software evolution. Law I: a system in use must keep changing. Law II: its complexity grows unless work is done to reduce it.' },
+      { term: 'Refactoring', def: 'Changing the structure of code without changing what it does, to keep it easy to change later.' },
       { term: 'Second-system effect', def: 'Brooks: the second system an architect designs tends to be over-designed with every idea held back from the first.' },
-      { term: 'Sunset header', def: 'An HTTP response header (RFC 8594) giving the date a resource is expected to stop responding.' }
+      { term: 'Strangler fig', def: 'Replacing an old system piece by piece while it keeps running, instead of one big rewrite.' },
+      { term: 'Hofstadter\'s Law', def: 'It always takes longer than you expect, even when you take Hofstadter\'s Law into account.' },
+      { term: 'Parkinson\'s Law', def: 'Work expands to fill the time available for its completion.' },
+      { term: 'P50 / P90 estimate', def: 'An estimate given as a range. P50 is the date you expect to hit half of the time. P90 is the date you expect to hit nine times out of ten.' },
+      { term: 'Conway\'s Law', def: 'Organisations design systems that copy their own communication structure.' }
     ]
   },
 
@@ -142,31 +157,32 @@ SD.register({
   },
 
   calculator: {
+    intro: 'This models one decision: <b>a project is late, should you add people now?</b> You set the size of the team, how much work is left, how many people join today, how many weeks they need to learn the code (<b>ramp-up</b>) and how much of an experienced person each newcomer uses up while learning (<b>mentor time</b>). The model then gives two finish dates: without the new people and with them. Look at the <b>Difference</b> row: a positive number means the new people made the project <b>later</b>, which is Brooks\'s Law. Try this: keep the defaults (later by about half a week), then raise the remaining work to 120 person-weeks. Now the same hires finish about 5 weeks <b>earlier</b>, because there is enough work left to repay their training.',
     inputs: [
-      { id: 'n', label: 'Current team size', min: 2, max: 30, value: 6, unit: 'people' },
-      { id: 'w', label: 'Remaining work (at full speed)', min: 10, max: 600, value: 30, unit: 'person-weeks', log: true },
-      { id: 'k', label: 'New people added now', min: 0, max: 20, value: 4, unit: 'people' },
-      { id: 'r', label: 'Ramp-up to full productivity', min: 1, max: 26, value: 8, unit: 'weeks' },
-      { id: 'm', label: 'Mentor time lost per new hire while ramping', min: 0, max: 100, step: 5, value: 50, unit: '% of a person' }
+      { id: 'n', label: 'People on the team today', help: 'The experienced engineers already working on the project.', min: 2, max: 30, value: 6, unit: 'people' },
+      { id: 'w', label: 'Work left', help: 'Measured in person-weeks: the work one fully productive person does in one week. The more work is left, the more time new people have to become useful.', min: 10, max: 600, value: 30, unit: 'person-weeks', log: true },
+      { id: 'k', label: 'New people joining today', help: 'How many people you add right now. Set it to 0 to see the plan with no hires.', min: 0, max: 20, value: 4, unit: 'people' },
+      { id: 'r', label: 'Weeks a newcomer needs to reach full speed (ramp-up)', help: 'Time to learn the code and the tools. Shorter is better: experienced hires and good documentation shorten it.', min: 1, max: 26, value: 8, unit: 'weeks' },
+      { id: 'm', label: 'Experienced-person time each newcomer uses while learning', help: 'Questions, code reviews and pairing. 50% means each newcomer costs half of one experienced engineer at the start. Lower is better.', min: 0, max: 100, step: 5, value: 50, unit: '% of a person' }
     ],
     outputs: [
-      { label: 'Finish without adding people', unit: 'weeks', f: (v) => r1(brooks(v.n, 0, v.r, v.m / 100, v.w)) },
-      { label: 'Finish after adding people now', unit: 'weeks', f: (v) => r1(brooks(v.n, v.k, v.r, v.m / 100, v.w)) },
-      { label: 'Difference (positive = later)', unit: 'weeks', f: (v) => r1(brooks(v.n, v.k, v.r, v.m / 100, v.w) - brooks(v.n, 0, v.r, v.m / 100, v.w)) },
-      { label: 'Communication paths before → after', fmt: 'raw', f: (v) => paths(v.n) + ' → ' + paths(v.n + v.k) },
-      { label: 'Steady-state output per person after (overhead 2%/path-partner)', fmt: 'pct', f: (v) => Math.max(0, 1 - 0.02 * (v.n + v.k - 1)) },
-      { label: 'Verdict', fmt: 'raw', f: (v) => { const d = brooks(v.n, v.k, v.r, v.m / 100, v.w) - brooks(v.n, 0, v.r, v.m / 100, v.w); return v.k === 0 ? 'no change' : d > 0.2 ? 'Brooks wins: later' : d < -0.2 ? 'helps: earlier' : 'roughly a wash'; } }
+      { label: 'Finish date if you add nobody', help: 'Weeks from today with the current team only. This is the number to beat.', unit: 'weeks', f: (v) => r1(brooks(v.n, 0, v.r, v.m / 100, v.w)) },
+      { label: 'Finish date if the new people join today', help: 'Weeks from today, counting their learning time and the teaching time they use. Lower is better.', unit: 'weeks', f: (v) => r1(brooks(v.n, v.k, v.r, v.m / 100, v.w)) },
+      { label: 'Difference (positive = later)', help: 'Second row minus first row. Positive is bad: adding people delayed the project. Negative is good: they helped.', unit: 'weeks', f: (v) => r1(brooks(v.n, v.k, v.r, v.m / 100, v.w) - brooks(v.n, 0, v.r, v.m / 100, v.w)) },
+      { label: 'Communication paths before → after', help: 'Pairs of people who may need to coordinate, n(n−1)/2. Fewer is better: every pair costs meeting and message time.', fmt: 'raw', f: (v) => paths(v.n) + ' → ' + paths(v.n + v.k) },
+      { label: 'Output per person once everyone is up to speed', help: 'Share of each person\'s week left for real work after coordination. The model takes away 2% for every colleague. Higher is better.', fmt: 'pct', f: (v) => Math.max(0, 1 - 0.02 * (v.n + v.k - 1)) },
+      { label: 'Verdict', help: 'The judgement in words: do the hires make the project later, earlier, or make no real difference (within 0.2 weeks)?', fmt: 'raw', f: (v) => { const d = brooks(v.n, v.k, v.r, v.m / 100, v.w) - brooks(v.n, 0, v.r, v.m / 100, v.w); return v.k === 0 ? 'no change' : d > 0.2 ? 'Brooks wins: later' : d < -0.2 ? 'helps: earlier' : 'roughly a wash'; } }
     ],
-    note: `An <em>illustrative</em> model, not Brooks\'s own maths. Each new hire ramps <b>linearly</b> from 0 to full speed over the ramp-up period and costs the set share of a mentor until then. Everyone loses <em>2% of their week per colleague</em> to coordination (an assumption), which is why paths n(n−1)/2 matter. With 6 people, 30 person-weeks left and 4 hires the finish moves <b>later</b>; at 40 it is a wash; at 120 or more, hiring clearly helps. Brooks\'s Law bites when the <b>remaining</b> work is short compared with ramp-up, and Brooks himself later called it an "outrageous oversimplification".`
+    note: `<b>How the numbers are worked out.</b> This is an <em>illustrative</em> model, not Brooks\'s own maths. Each newcomer starts at zero output and rises in a straight line to full speed over the ramp-up period. Until then they use up the set share of an experienced person. Everyone also loses <em>2% of their week for each colleague</em> to coordination (an assumption), which is why the number of paths n(n−1)/2 matters. <b>What to notice:</b> with 6 people, 30 person-weeks left and 4 hires, the finish moves <b>later</b>. At 40 person-weeks it makes no real difference. At 120 or more, hiring clearly helps. So Brooks\'s Law applies when the <b>remaining</b> work is short compared with the ramp-up. Brooks himself later called his law an "outrageous oversimplification".`
   },
 
   api: [
     { m: 'POLICY', p: 'API deprecation policy', d: 'What counts as a breaking change (including <b>observable behaviour</b> such as ordering and error text), minimum notice per audience, the <code>Deprecation</code> / <code>Sunset</code> headers and <code>Link rel="sunset"</code>, and who signs off removal.' },
-    { m: 'HTTP', p: 'Sunset: Sat, 31 Oct 2026 23:59:59 GMT', d: 'RFC 8594 header on every response from a retiring resource, plus a <code>Link</code> to the migration guide. Clients treat it as a hint; the date is your promise.' },
+    { m: 'HTTP', p: 'Sunset: Sat, 31 Oct 2026 23:59:59 GMT', d: 'RFC 8594 header on every response from a resource that is being retired, plus a <code>Link</code> to the migration guide. The date is written in GMT (Greenwich Mean Time, the standard time zone for HTTP dates). Clients treat it as a hint; the date is your promise.' },
     { m: 'DOC', p: 'Metrics charter', d: 'For each metric: the question it answers, its <b>counter-metric</b> (deploy frequency ↔ change fail rate), who sees it, and an explicit statement that it is <b>not</b> used to rank individuals or teams.' },
     { m: 'ADR', p: 'Late-project recovery decision', d: 'Options considered (add people, cut scope, move date, split team), the Brooks model inputs (ramp-up, mentors, separable work), the choice and the date you will re-check it.' },
     { m: 'DOC', p: 'Estimate record', d: 'Range (P50 / P90), assumptions, known unknowns and the reference class used. Compared with actuals after delivery to calibrate the next one.' },
-    { m: 'SLO', p: 'Evolution budget', d: 'Share of each quarter reserved for complexity reduction and dependency upgrades (Lehman II), tracked like an error budget.' }
+    { m: 'SLO', p: 'Evolution budget', d: 'A service level objective (SLO) is a measurable target you promise to keep. Here it is the share of each quarter reserved for reducing complexity and upgrading dependencies. This is the work Lehman II (the second law: complexity grows unless you reduce it) asks for. Track it like an error budget: a fixed allowance that you watch being used up.' }
   ],
   dataModel: [
     { name: 'api_deprecation', store: 'API catalog', fields: [['endpoint', 'text', 'pk'], ['deprecated_at', 'timestamptz'], ['sunset_at', 'timestamptz', 'idx'], ['replacement', 'text'], ['migration_doc', 'url'], ['owner_team', 'text', 'fk']], note: 'Source of truth for the <code>Deprecation</code> and <code>Sunset</code> headers.' },
@@ -208,63 +224,87 @@ SD.register({
 
   scenarios: [
     {
-      id: 'brooks', title: 'Brooks: rescuing a late project with people', tone: 'err',
+      id: 'brooks', title: 'Late project: adding people makes it later (Brooks)', tone: 'err',
       steps: [
-        { text: 'Six engineers, 45 person-weeks left, deadline in 7 weeks. Leadership adds <b>four people</b> to "catch up".', flow: ['lead>hires', 'hires>team'], badges: { hires: '+4' } },
-        { text: 'The hires need ~8 weeks to ramp up. Two seniors now spend <b>half their time</b> mentoring, so output drops first.', flow: ['team>hires', 'hires>team'], warn: ['team'], badges: { team: ['−2 people', 'warn'] } },
-        { text: 'The team went from <b>15 to 45</b> communication paths. More meetings, more merge conflicts, more "who owns this?".', nodes: ['team'], labels: { team: { label: 'Team of 10', sub: '45 paths' } }, warn: ['team'] },
-        { text: 'The finish date does not move earlier: the work left was too short to repay the ramp-up. <b>Brooks\'s Law</b> holds.', flow: ['team>code'], err: ['lead'], badges: { lead: ['still late', 'err'] }, tone: 'err' },
-        { text: 'The alternative: cut scope to the must-haves, ship on time, and put new people on <b>separable</b> work for the next release.', nodes: ['est'], ok: ['team', 'code'], badges: { est: ['scope cut', 'ok'] }, tone: 'ok' }
+        { text: 'Six engineers have 45 person-weeks of work left, and the deadline is in 7 weeks. At their pace they will miss it. Leadership adds <b>four people</b> to "catch up".', status: 'problem', flow: ['lead>hires', 'hires>team'], badges: { hires: '+4' } },
+        { text: 'The new people need about 8 weeks to learn the code. This is called <b>ramp-up</b>. Two experienced engineers now spend <b>half their time</b> teaching, so the team produces <b>less</b> than before, not more.', status: 'wrong', flow: ['team>hires', 'hires>team'], warn: ['team'], badges: { team: ['−2 people', 'warn'] } },
+        { text: 'The team went from 6 to 10 people, so from <b>15 to 45</b> communication paths (pairs who may need to coordinate). That means more meetings, more clashing code changes and more "who owns this?".', status: 'problem', nodes: ['team'], labels: { team: { label: 'Team of 10', sub: '45 paths' } }, warn: ['team'] },
+        { text: 'The finish date barely moves and the deadline is still missed. The work left was too short to repay the weeks of learning. <b>This is Brooks\'s Law</b>: adding people to a late project makes it later.', status: 'wrong', flow: ['team>code'], err: ['lead'], badges: { lead: ['still late', 'err'] }, tone: 'err' },
+        { text: 'The fix: <b>cut scope</b>. Agree with the product owner which features are must-haves, ship those on time, and move the rest to the next release. Nobody needs training and no paths are added.', status: 'fix', nodes: ['est'], ok: ['team', 'code'], badges: { est: ['scope cut', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose "cut scope"</b> when the work left is short or tightly connected. <b>Choose "add people"</b> only when a lot of work remains, it splits into independent parts, and newcomers learn fast. Then put them on their own separate part, away from the critical work.', status: 'choose', nodes: ['lead', 'est'], badges: { est: ['scope first', 'info'] } }
       ]
     },
     {
-      id: 'hyrum', title: 'Hyrum: a "harmless" change breaks callers', tone: 'warn',
+      id: 'hyrum', title: 'A "harmless" change breaks callers (Hyrum)', tone: 'warn',
       steps: [
-        { text: 'The API returns orders from a hash map. The docs say <b>"order is unspecified"</b>.', flow: ['code>api', 'api>cons'] },
-        { text: 'A library upgrade changes the hash order. Tests pass; the contract was never broken.', flow: ['code>api'], badges: { api: 'new order' } },
-        { text: 'Two caller teams took "first item = newest" for granted. Their UIs now show the wrong order. <b>Hyrum\'s Law</b>.', flow: ['api>cons'], err: ['cons'], badges: { cons: ['broken', 'err'] }, tone: 'err' },
-        { text: 'Fix: either <b>promise</b> an order (sort, and document it) or <b>randomise</b> it so nobody can depend on it. Contract tests catch the rest.', flow: ['code>api', 'api>cons'], ok: ['api', 'cons'], badges: { api: ['sorted + documented', 'ok'] }, tone: 'ok' }
+        { text: 'The API returns a list of orders straight from a hash map, a data structure with no fixed order. The documentation says <b>"order is unspecified"</b>. In practice the newest order has always come first.', flow: ['code>api', 'api>cons'] },
+        { text: 'A library upgrade changes the order the hash map returns. All tests pass, and the written promise (the <b>contract</b>) was never broken. The team ships it.', status: 'problem', flow: ['code>api'], badges: { api: 'new order' } },
+        { text: 'Two caller teams had assumed "first item = newest". Their screens now show the wrong order. <b>This is Hyrum\'s Law</b>: with enough users, somebody depends on every behaviour they can see, promised or not. Saying "it was not in the docs" does not fix their screens.', status: 'wrong', flow: ['api>cons'], err: ['cons'], badges: { cons: ['broken', 'err'] }, tone: 'err' },
+        { text: 'The fix has two forms. Either <b>promise</b> an order: sort the list, document it, and test it. Or <b>randomise</b> the order on purpose, so no caller can come to rely on it. Tests that check the promises (contract tests) catch the rest.', status: 'fix', flow: ['code>api', 'api>cons'], ok: ['api', 'cons'], badges: { api: ['sorted + documented', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose "promise it"</b> when callers have a real need for the behaviour. <b>Choose "randomise it"</b> when you want to stay free to change it. <b>Never</b> leave it stable by accident. And when you must remove something callers use, announce it with a date (the <code>Sunset</code> header) instead of changing it silently.', status: 'choose', nodes: ['api', 'cons'], badges: { api: ['promise or randomise', 'info'] } }
       ]
     },
     {
-      id: 'goodhart', title: 'Goodhart: deploy frequency becomes the target', tone: 'err',
+      id: 'goodhart', title: 'A number becomes a target and gets gamed (Goodhart)', tone: 'err',
       steps: [
-        { text: 'Leadership sets a target: every team must deploy <b>daily</b>, shown on a league table.', flow: ['lead>metric', 'metric>dash'] },
-        { text: 'Teams split changes into tiny no-op deploys and config toggles. The number climbs.', flow: ['team>dash'], warn: ['dash'], badges: { dash: ['deploys ×3', 'warn'] } },
-        { text: 'Lead time for real features does not improve, and change fail rate rises. The measure stopped measuring (<b>Goodhart</b>) and changed the work (<b>Campbell</b>).', nodes: ['metric', 'dash'], err: ['metric'], badges: { metric: ['gamed', 'err'] }, tone: 'err' },
-        { text: 'Fix: report DORA metrics as a <b>set</b> (throughput and instability), use them per team for learning, and drop the ranking.', flow: ['team>dash'], ok: ['dash'], badges: { dash: ['balanced set', 'ok'] }, tone: 'ok' }
+        { text: 'Leadership sets a target: every team must <b>deploy daily</b> (put new code into production every day). The results are shown on a league table that ranks the teams.', status: 'problem', flow: ['lead>metric', 'metric>dash'] },
+        { text: 'Teams split their changes into tiny deploys that do nothing, and count configuration switches as deploys. The number climbs. Nothing useful ships faster.', status: 'wrong', flow: ['team>dash'], warn: ['dash'], badges: { dash: ['deploys ×3', 'warn'] } },
+        { text: 'The time from idea to shipped feature (lead time) does not improve, and the share of deploys that cause a failure (change fail rate) goes up. The number stopped measuring anything (<b>Goodhart</b>) and it changed how people work for the worse (<b>Campbell</b>).', status: 'wrong', nodes: ['metric', 'dash'], err: ['metric'], badges: { metric: ['gamed', 'err'] }, tone: 'err' },
+        { text: 'The fix: report the DORA metrics as a <b>set</b>. Speed numbers (lead time, deploy frequency) sit next to stability numbers (change fail rate, rework). Faking speed now shows up as worse stability. Each team uses the numbers to learn, and the ranking is dropped.', status: 'fix', flow: ['team>dash'], ok: ['dash'], badges: { dash: ['balanced set', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a balanced set</b> whenever a number is shown to people who are judged by it. <b>A single number is fine</b> only as a short, private diagnostic for one experiment. <b>Never</b> tie one number to bonuses or rankings.', status: 'choose', nodes: ['metric', 'dash'], badges: { metric: ['set, not target', 'info'] } }
       ]
     },
     {
-      id: 'lehman', title: 'At scale: Lehman\'s laws and the rewrite temptation', tone: 'warn',
+      id: 'lehman', title: 'Old system: keep repairing or rewrite? (Lehman)', tone: 'warn',
       steps: [
-        { text: 'The system is in heavy use, so requests never stop: <b>continuing change</b> (Lehman I).', flow: ['team>code', 'code>api', 'api>cons'] },
-        { text: 'Each change adds special cases. Without work against it, <b>complexity grows</b> (Lehman II) and every change gets slower.', nodes: ['code'], warn: ['code'], badges: { code: ['complexity ↑', 'warn'] } },
-        { text: 'The team proposes a grand <b>v2 rewrite</b> with every idea held back from v1: the <b>second-system effect</b>.', flow: ['code>v2'], err: ['v2'], badges: { v2: ['18 months?', 'err'] }, tone: 'err' },
-        { text: 'Better: a standing <b>refactoring budget</b> and incremental replacement (strangler fig), so the system keeps evolving while it serves users.', flow: ['code>refac', 'refac>code'], ok: ['refac', 'code'], hidden: ['v2'], tone: 'ok' }
+        { text: 'The system is used heavily, so requests for changes never stop. Lehman\'s first law calls this <b>continuing change</b>: a system in real use must keep changing or it becomes less useful.', flow: ['team>code', 'code>api', 'api>cons'] },
+        { text: 'Every change adds a special case. If nobody works against that, <b>complexity grows</b> (Lehman\'s second law) and each new change takes longer than the last.', status: 'problem', nodes: ['code'], warn: ['code'], badges: { code: ['complexity ↑', 'warn'] } },
+        { text: 'The team proposes a grand <b>rewrite, version 2</b>, with every idea they held back from version 1. Brooks named this the <b>second-system effect</b>: the second system is over-designed and late, and the old one must still be kept running meanwhile.', status: 'wrong', flow: ['code>v2'], err: ['v2'], badges: { v2: ['18 months?', 'err'] }, tone: 'err' },
+        { text: 'The fix: reserve a fixed share of every quarter for <b>refactoring</b> (cleaning up structure without changing behaviour), and replace the old system <b>piece by piece</b> while it keeps serving users. This step-by-step replacement is called a strangler fig.', status: 'fix', flow: ['code>refac', 'refac>code'], ok: ['refac', 'code'], hidden: ['v2'], tone: 'ok' },
+        { text: '<b>Choose the refactoring budget and step-by-step replacement</b> by default. <b>Choose a rewrite</b> only when the platform itself is obsolete, and then limit version 2 to what version 1 already does. New ideas wait until the switch is complete.', status: 'choose', nodes: ['refac', 'code'], badges: { refac: ['standing budget', 'info'] } }
       ]
     },
     {
-      id: 'estimate', title: 'Hofstadter and Parkinson: estimating well', tone: 'info',
+      id: 'estimate', title: 'Estimates: too short, then too padded (Hofstadter, Parkinson)', tone: 'info',
       steps: [
-        { text: 'A team estimates "3 weeks". Hofstadter: <i>it always takes longer than you expect, even when you take Hofstadter\'s Law into account</i>.', flow: ['lead>est'] },
-        { text: 'Pad it to 6 weeks without clear exit criteria and <b>Parkinson</b> kicks in: work expands to fill the time available.', flow: ['est>team'], warn: ['est'] },
-        { text: 'Better: give a <b>range</b> (P50 4 weeks, P90 7 weeks) from past similar work, and time-box with a defined "done".', nodes: ['est'], ok: ['est'], badges: { est: ['P50 / P90', 'ok'] } },
-        { text: 'Re-estimate as you learn, and compare actuals with estimates to calibrate. Kernighan\'s Law adds: keep code simple, because debugging costs more than writing.', flow: ['est>team', 'team>code'], ok: ['team'], tone: 'ok' }
+        { text: 'A team estimates "3 weeks". <b>Hofstadter\'s Law</b> says: <i>it always takes longer than you expect, even when you take Hofstadter\'s Law into account</i>. A single date like this is almost always too early.', status: 'problem', flow: ['lead>est'] },
+        { text: 'So the team doubles it to 6 weeks, without saying what "done" means. Now <b>Parkinson\'s Law</b> applies: work expands to fill the time available. The task takes all 6 weeks even if 4 were enough.', status: 'wrong', flow: ['est>team'], warn: ['est'] },
+        { text: 'The fix: give a <b>range</b> based on similar past work. For example "P50 4 weeks, P90 7 weeks": a 50% chance of finishing within 4 weeks and a 90% chance within 7. Add a fixed time limit and a written definition of "done".', status: 'fix', nodes: ['est'], ok: ['est'], badges: { est: ['P50 / P90', 'ok'] } },
+        { text: 'Estimate again as you learn more, and compare each estimate with what really happened, so the next one is better. A related rule, Kernighan\'s Law: keep code simple, because finding bugs is harder than writing the code.', status: 'correct', flow: ['est>team', 'team>code'], ok: ['team'], tone: 'ok' },
+        { text: '<b>Choose a range</b> for any plan others depend on. <b>Choose a single fixed date</b> only when the date is set from outside, such as a legal deadline. Then say openly that the date is fixed and the scope will shrink to fit.', status: 'choose', nodes: ['est', 'lead'], badges: { est: ['range + done', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Before you act on instinct, ask one question: <b>what will people really do?</b> Each law answers it for one situation. Here is the choice for each.', status: 'choose', nodes: ['lead'], badges: { lead: ['ask first', 'info'] } },
+        { text: '<b>A project is late:</b> cut scope first. Add people only early, onto work that is long and independent, with named mentors. Never add a crowd in the last weeks (Brooks).', status: 'correct', flow: ['lead>est', 'est>team'], ok: ['est', 'team'], warn: ['hires'], badges: { est: ['cut scope', 'ok'], hires: ['only early', 'warn'] }, tone: 'ok' },
+        { text: '<b>You must change an API with many callers:</b> assume someone depends on everything they can see. Promise it or randomise it, and retire things with a published date and a count of the callers still using them (Hyrum).', status: 'correct', flow: ['code>api', 'api>cons'], ok: ['api', 'cons'], badges: { api: ['Sunset date', 'ok'], cons: ['warned', 'ok'] }, tone: 'ok' },
+        { text: '<b>Leadership wants a metric:</b> give a balanced set, with a counter-metric for every number, used by each team to learn. Never one target tied to rankings or bonuses (Goodhart, Campbell).', status: 'correct', flow: ['team>dash'], ok: ['dash'], err: ['metric'], badges: { dash: ['balanced set', 'ok'], metric: ['no single target', 'err'] }, tone: 'ok' },
+        { text: '<b>The system is old and complex:</b> keep a permanent refactoring budget and replace it piece by piece. Avoid the grand rewrite unless the platform is obsolete (Lehman, second-system effect).', status: 'correct', flow: ['code>refac', 'refac>code'], ok: ['refac', 'code'], err: ['v2'], badges: { v2: ['last resort', 'err'] }, tone: 'ok' },
+        { text: '<b>Never</b> use a law as a slogan. "Brooks says no hiring" is wrong: early, independent work does speed up with more people. "Hyrum says never change the API" is wrong too: change it, with notice. Name the cause, check whether it applies to your case, then decide.', status: 'wrong', nodes: ['lead', 'hires', 'api'], badges: { lead: ['cause, not slogan', 'info'] } }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Three real choices for a 10-person project that is about 4 weeks late, with a public API used by many teams. Meters are <em>illustrative</em>, derived from the Brooks model above and the Goodhart and Hyrum mechanisms.',
+    intro: 'You lead a 10-person project that is about 4 weeks late. It also has a public API used by many other teams. Make three choices: how to react to the delay, how to measure the team, and how to handle API changes. Then read the diagram, the meters and the verdict. A green bar is good and a red bar is bad. The numbers are <em>illustrative</em>: they come from the Brooks model above and from the causes behind Goodhart\'s and Hyrum\'s laws, not from measurements.',
+    meterHelp: {
+      'Delivery (weeks vs deadline)': 'How many weeks after the original deadline the project finishes. Lower is better; 0 or a negative number means on time.',
+      'Quality': 'A rough rating of how well the shipped software works. Higher is better. Rushing, gaming a metric and piling up workarounds lower it.',
+      'Morale': 'A rough rating of how the team feels. Higher is better. Unhappy teams slow down and people leave.',
+      'Breakage risk for callers': 'How likely your API changes are to break the programs that call it. Lower is better.',
+      'Metric gaming risk': 'How likely people are to fake the number instead of improving the work. Lower is better.',
+      'Communication paths': 'Pairs of people who may need to coordinate, n(n−1)/2. Fewer is better: each pair costs meeting and message time.'
+    },
     controls: [
-      { id: 'late', label: 'Response to the late project', type: 'seg', value: 'scope', options: [
-        { v: 'add', l: 'Add people', hint: 'Brooks' }, { v: 'scope', l: 'Cut scope' }, { v: 'date', l: 'Extend date' }, { v: 'split', l: 'Split the team' }] },
-      { id: 'metric', label: 'Metric strategy', type: 'seg', value: 'set', options: [
-        { v: 'single', l: 'Single target metric' }, { v: 'set', l: 'Balanced set' }, { v: 'none', l: 'No metrics' }] },
-      { id: 'api', label: 'API change policy', type: 'seg', value: 'sunset', options: [
-        { v: 'any', l: 'Change anything undocumented' }, { v: 'sunset', l: 'Deprecate + Sunset date' }, { v: 'never', l: 'Never break anything' }] },
-      { id: 'hires', label: 'People added (if adding)', type: 'range', min: 1, max: 10, step: 1, value: 4, unit: 'people' }
+      { id: 'late', label: 'What you do about the delay', hint: 'The decision Brooks\'s Law is about: more people, less work, more time, or smaller teams.', type: 'seg', value: 'scope', options: [
+        { v: 'add', l: 'Add people', hint: 'Bring in new engineers now. They add output later, but first they need about 8 weeks of training from your experienced people, and the bigger team has more paths.' }, { v: 'scope', l: 'Cut scope', hint: 'Ship 30% fewer features on this date and the rest later. The fastest option: no training, no new paths. The cost: product must agree to wait for some features.' }, { v: 'date', l: 'Extend date', hint: 'Keep the team and the features, and admit the later date. Honest and calm, but the project stays 4 weeks late and work can stretch to fill the extra time.' }, { v: 'split', l: 'Split the team', hint: 'Two teams of 5, each on its own half. Paths drop from 45 to 10 per team. It only works if the two halves are truly independent.' }] },
+      { id: 'metric', label: 'How you measure the team', hint: 'The decision Goodhart\'s Law is about: what number, if any, people are judged by.', type: 'seg', value: 'set', options: [
+        { v: 'single', l: 'Single target metric', hint: 'One number to hit, for example "deploy daily". Simple to explain. People will hit it in the cheapest way, so it stops telling you the truth.' }, { v: 'set', l: 'Balanced set', hint: 'Several numbers read together, speed next to stability. Harder to fake, because faking one makes another worse. Needs more effort to explain.' }, { v: 'none', l: 'No metrics', hint: 'Measure nothing. Nobody can game it, but you also cannot tell whether your rescue plan is working.' }] },
+      { id: 'api', label: 'How you change the public API', hint: 'The decision Hyrum\'s Law is about: what you may change without warning callers.', type: 'seg', value: 'sunset', options: [
+        { v: 'any', l: 'Change anything undocumented', hint: 'If the docs did not promise it, change it without notice. Fast for you. Callers who relied on the old behaviour break.' }, { v: 'sunset', l: 'Deprecate + Sunset date', hint: 'Announce the change, keep the old behaviour working until a published switch-off date (the Sunset header), and help callers move. Slower, and callers are not surprised.' }, { v: 'never', l: 'Never break anything', hint: 'Keep every old behaviour for ever. No caller ever breaks. Workarounds pile up, the code gets more complex and delivery slows.' }] },
+      { id: 'hires', label: 'People added (only used with "Add people")', hint: 'How many new engineers join. More people means more teaching and more communication paths. It has no effect on the other three choices.', type: 'range', min: 1, max: 10, step: 1, value: 4, unit: 'people' }
     ],
     evaluate(s) {
       const clamp = (x) => Math.max(0, Math.min(1, x));
@@ -305,12 +345,12 @@ SD.register({
       if (s.api === 'any') notes.push('<b>Hyrum</b>: callers depend on undocumented behaviour. Changing it without notice turns your refactor into their incident.');
       if (s.api === 'never') notes.push('Never breaking anything freezes the design: workarounds pile up and complexity grows (<b>Lehman II</b>).');
       let verdict;
-      if (s.late === 'add' && weeks > base) verdict = '❌ <b>Brooks wins:</b> the new people make the late project later. Cut scope now; add people to the next, separable piece.';
-      else if (s.metric === 'single') verdict = '⚠ <b>The target metric will be gamed.</b> Replace it with a balanced set used for learning.';
-      else if (s.api === 'any') verdict = '⚠ <b>Expect broken callers.</b> Publish a deprecation policy with Sunset dates before the next change.';
-      else if (s.late === 'scope' && s.metric === 'set' && s.api === 'sunset') verdict = '✅ <b>Designed for the laws:</b> scope cut instead of people, balanced metrics, and announced API retirements.';
-      else if (s.late === 'add') verdict = '⚠ <b>Adding people only roughly breaks even here.</b> It pays off only when the work left is long and separable.';
-      else verdict = '👍 <b>Reasonable.</b> Check the notes for the remaining law you are exposed to.';
+      if (s.late === 'add' && weeks > base) verdict = '❌ <b>Bad for a project that is already late.</b> This is Brooks\'s Law: training the new people and the extra communication paths cost more than the new people deliver before the end, so the project finishes even later. <b>To fix it:</b> choose "Cut scope" now, and put new people on the next, independent piece of work.';
+      else if (s.metric === 'single') verdict = '⚠ <b>Bad for any team that is judged by the number.</b> A single target will be gamed (Goodhart\'s Law): the number goes up while quality and morale go down. <b>To fix it:</b> choose "Balanced set" and use it for learning, not for ranking.';
+      else if (s.api === 'any') verdict = '⚠ <b>Bad for an API with many callers.</b> Somebody depends on the undocumented behaviour (Hyrum\'s Law), so expect broken callers. <b>To fix it:</b> choose "Deprecate + Sunset date" before the next change.';
+      else if (s.late === 'scope' && s.metric === 'set' && s.api === 'sunset') verdict = '✅ <b>Good for a late project with a widely used API.</b> You cut scope instead of adding people, you measure a balanced set, and you announce API removals with a date. This is the earliest finish of the four responses, though still about ' + slip.toFixed(1) + ' weeks after the original deadline. The cost: some features ship later.';
+      else if (s.late === 'add') verdict = '⚠ <b>Adding people makes almost no difference here.</b> It only pays off when the work left is long and splits into independent parts. <b>To fix it:</b> choose "Cut scope".';
+      else verdict = '👍 <b>Acceptable, with a cost.</b> No law is working strongly against you, but one choice still has a price. Read the notes below to see which, and compare with "Cut scope" + "Balanced set" + "Deprecate + Sunset date".';
       const flow = (s.late === 'add' ? ['lead>hires', 'hires>team'] : ['lead>est', 'est>team']).concat(['team>dash', 'team>code', 'code>api', 'api>cons']);
       return {
         metrics, verdict, notes, flow,
@@ -332,7 +372,7 @@ SD.register({
 
   widget: {
     title: 'Brooks\'s Law simulator',
-    caption: 'A late project: the team, the work left and a deadline. Choose <b>how many people</b> to add and <b>in which week</b>, then press <b>Play</b>. The chart burns down remaining work with ramp-up and mentoring overhead (solid) against the baseline (dashed); the graph shows every communication path. Model is <em>illustrative</em>.'
+    caption: 'A project that is running late: <b>6 people</b>, <b>45 person-weeks</b> of work left, and a deadline in week 7 (the red dashed line). The left chart shows the work left, falling to zero. The grey dashed line is the team with nobody added. The solid line is the team with your hires. The right picture draws one line for every pair of people who may need to talk. Try this order: press <b>Play</b> with the defaults (4 people join in week 3) and see that the hires finish <b>later</b> than doing nothing. Then set the join week to 0 and play again: early help is better. Then shorten the learning time to 3 weeks. The message under the chart tells you each time whether adding people was the right or the wrong choice, and why. The model is <em>illustrative</em>.'
   },
 
   realWorld: {

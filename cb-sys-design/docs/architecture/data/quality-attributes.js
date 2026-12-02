@@ -3,31 +3,31 @@ SD.register({
   domain: 2,
   title: 'Quality Attributes & ATAM',
   examples: 'ISO 25010, SEI ATAM',
-  tagline: '"Fast, secure, scalable" is not a requirement. A <b>quality-attribute scenario</b> with a number in it is. ATAM is how you find the design decisions that <b>trade one quality for another</b> before production finds them for you.',
+  tagline: '"Fast, secure, scalable" is not a requirement. A <b>quality-attribute scenario</b> with a number in it is. ATAM (the Architecture Tradeoff Analysis Method) is how you find the design decisions that <b>trade one quality for another</b> before production finds them for you.',
   tldr: {
-    problem: 'Stakeholders ask for a system that is "fast", "secure" and "highly available". Nobody can test those words, so every design looks fine on a slide, and the real conflicts (encryption vs latency, caching vs freshness, cost vs redundancy) surface in production.',
-    idea: 'Write each quality as a six-part <b>scenario</b>: source, stimulus, artifact, environment, response, <b>response measure</b>. Rank scenarios in a <b>utility tree</b> by (importance, difficulty). Walk the architecture against the top (H,H) ones and record <b>risks, non-risks, sensitivity points and trade-off points</b>.',
-    insight: 'The output of ATAM is not a grade. It is a list of <b>decisions that several qualities depend on</b> (trade-off points) and the <b>risk themes</b> they create, tied back to business goals. Most of the value comes from the conversation that makes the requirements precise.',
+    problem: 'The people who want the system (stakeholders) ask for it to be "fast", "secure" and "highly available". Nobody can test those words, so every design looks fine on a slide. The real conflicts between them (encryption makes calls slower, caching makes data older, spare servers cost money) only show up in production.',
+    idea: 'A <b>quality attribute</b> is a measurable "how well" property of a system, such as speed or security. Write each one as a six-part <b>scenario</b>: who or what acts (source), what they do (stimulus), which part of the system is hit (artifact), under what conditions (environment), what the system should do (response), and the number that proves it (<b>response measure</b>). Put the scenarios in a <b>utility tree</b> and rate each one High, Medium or Low twice: how important it is to the business, and how hard it is to achieve. Then walk the design through the ones rated High on both, written (H,H). Write down <b>risks</b>, <b>non-risks</b>, <b>sensitivity points</b> and <b>trade-off points</b>. This review is ATAM, the Architecture Tradeoff Analysis Method.',
+    insight: 'ATAM does not give the design a grade. It gives a list of <b>decisions that several qualities depend on</b> (trade-off points: the decision helps one quality and hurts another) and the groups of risks they create (<b>risk themes</b>), each linked to a business goal. Most of the value comes from the conversation that forces vague wishes into precise numbers.',
     numbers: [
-      { v: '9', l: 'product quality characteristics in ISO/IEC 25010:2023 (up from 8 in 2011)' },
+      { v: '9', l: 'product quality characteristics in the international standard ISO/IEC 25010:2023 (up from 8 in the 2011 edition)' },
       { v: '6', l: 'parts of a quality-attribute scenario (Bass, Clements & Kazman)' },
-      { v: '9 steps', l: 'in the ATAM evaluation phases (Kazman, Klein & Clements, SEI 2000)' }
+      { v: '9 steps', l: 'in an ATAM evaluation (Kazman, Klein & Clements, Software Engineering Institute (SEI), 2000)' }
     ]
   },
 
   intro: {
-    what: 'A <b>quality attribute</b> is a measurable "how well" property of a system: how fast, how available, how easy to change, how secure. <b>ATAM</b> (Architecture Tradeoff Analysis Method) is a structured review from the Software Engineering Institute that checks a design against the qualities that matter most and shows where improving one quality hurts another.',
+    what: 'Requirements come in two kinds. A <b>functional requirement</b> says <i>what</i> the system does: "a shopper can pay by card". A <b>quality attribute</b> says <i>how well</i> it does it: how fast, how often it is available, how secure, how easy to change, how cheap to run. Quality attributes are also called non-functional requirements. They shape the architecture far more than features do: two systems with the same features and different quality targets look completely different inside.<br><br>The trouble is that qualities usually arrive as adjectives: "fast", "secure", "scalable". Nobody can test an adjective, and each person means something different by it. The fix is the <b>quality-attribute scenario</b>: one sentence in six parts that turns the adjective into something you can measure. Example for "fast":<br>• <b>Source</b> (who acts): a shopper<br>• <b>Stimulus</b> (what they do): submits a checkout<br>• <b>Artifact</b> (which part is hit): the checkout API<br>• <b>Environment</b> (under what conditions): peak load, 2,000 requests per second<br>• <b>Response</b> (what should happen): the order is accepted<br>• <b>Response measure</b> (the number): 99% of requests finish within 300 ms<br><br>Once qualities have numbers, you can see that they <b>fight each other</b>. Checking every login token at a central server is good for security and bad for speed. A cache is good for speed and bad for freshness. A design decision that helps one quality and hurts another is called a <b>trade-off point</b>. A decision that one quality strongly depends on is a <b>sensitivity point</b>.<br><br>You cannot analyse every scenario, so you rank them in a <b>utility tree</b>. It starts at "utility" (overall usefulness), branches into qualities (performance, security…), then into concrete scenarios. Each scenario gets two ratings of High, Medium or Low (H, M, L): its <b>importance</b> to the business, and the <b>difficulty</b> of achieving it. Scenarios rated (H,H), important and hard, are examined first.<br><br><b>ATAM</b>, the Architecture Tradeoff Analysis Method, is a structured review built on these ideas by the Software Engineering Institute (SEI) at Carnegie Mellon University. In nine steps the business explains its goals, the architect presents the design, the group builds the utility tree, and then they walk the top scenarios through the design. The result is a list of <b>risks</b> (decisions that may cause trouble), <b>non-risks</b> (decisions judged safe, with the reason), sensitivity points and trade-off points.<br><br>Why it matters: a conflict found in a review costs a meeting. The same conflict found in production costs a rebuild. And in an interview, turning "it must be fast" into a number with a load and a condition is the clearest sign of an experienced architect.',
     analogy: {
       icon: '🚗',
       title: 'Buying a car with a real spec sheet',
       text: '"I want a safe, fast, cheap car" does not help a salesperson. "0 to 100 km/h in under 8 seconds, five-star crash rating, under 6 litres per 100 km, under 30,000" does. Now you can see the <b>trade-offs</b>: the bigger engine helps speed but hurts fuel use. That engine is a <b>trade-off point</b>. ATAM is the test drive with your whole family in the car, each person checking the thing they care about. Where the analogy breaks: cars come with spec sheets, while software qualities must be written by you, per system.'
     },
-    problem: 'A payments team is told the new API must be "fast and secure". They add mutual TLS, per-request token introspection and a fraud check, all synchronous. In load testing p99 latency is 900 ms and the business wanted "fast". Nobody wrote down what fast meant, so nobody saw that the security choices spent the latency budget. <b>How do you make qualities precise enough to design against, and find the conflicts before you build?</b>',
+    problem: 'A payments team is told the new API must be "<b>fast and secure</b>". Nobody says what either word means.<br><br>The team takes "secure" seriously and adds three checks to every request, each one waiting for an answer before the next starts. First, both sides of every internal call prove who they are and encrypt the traffic (mutual TLS; TLS stands for Transport Layer Security). Second, every login token is checked by calling the central login server (token introspection). Third, a fraud check runs.<br><br>Then they run a load test. The slowest 1% of requests take <b>900 ms</b> or more. This number is called the 99th percentile (p99). The business, it turns out, meant "about 300 ms" when it said fast. Each security choice was reasonable alone. Together they used up three times the time the business was willing to spend, and nobody saw it, because the time limit was never written down.<br><br>With two scenarios on paper, "at 2,000 payments per second, p99 under 300 ms" and "a stolen token stops working within 5 minutes", the conflict would have been visible on day one. The question this topic answers: <b>how do you make qualities precise enough to design against, and find the conflicts before you build?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Adjectives in a slide deck',
-        text: 'Requirements say "fast, secure, scalable, easy to maintain". The architect presents boxes and arrows, everyone nods, and the design is approved. Each adjective means something different to each person in the room.',
+        text: 'The requirements say "fast, secure, scalable, easy to maintain". The architect presents boxes and arrows, everyone nods, and the design is approved. <b>This works until</b> someone has to build it: each adjective means something different to each person in the room, and no test can check any of them.',
         scene: {
           nodes: [
             { id: 'biz', label: 'Product owner', sub: '"make it fast"', kind: 'person', at: [70, 0] },
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'The conflict shows up in production',
-        text: 'Security adds token checks and encryption on every hop. Each choice is reasonable alone. Together they push p99 latency far past what the business meant by "fast", and the rework happens after launch, when it is most expensive.',
+        text: 'Security adds token checks and encryption to every call between services. Each choice is reasonable alone. Together they push the slowest 1% of requests (p99) to 900 ms, far past what the business meant by "fast". <b>This is the problem:</b> two qualities were in conflict, nobody could see it without numbers, and the rework now happens after launch, when it is most expensive.',
         scene: {
           nodes: [
             { id: 'biz', label: 'Product owner', sub: 'p99 900 ms?!', kind: 'person', at: [70, 0] },
@@ -59,7 +59,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Scenarios, a utility tree, then analysis',
-        text: 'The team writes "<b>at 2,000 payments/s, p99 under 300 ms</b>" and "<b>a stolen token is useless after 5 minutes</b>". Ranked in a utility tree, both are (High, High). Walking the design against them shows token validation is a <b>trade-off point</b>, so they pick short-lived signed tokens validated locally.',
+        text: 'The team writes two scenarios: "<b>at 2,000 payments per second, p99 under 300 ms</b>" and "<b>a stolen token is useless after 5 minutes</b>". In the utility tree both are rated (High, High). Walking the design through them shows that the way tokens are checked is a <b>trade-off point</b>. So they choose signed tokens that expire after 5 minutes and can be checked locally, with no network call. <b>This is the fix because</b> the conflict is found on paper and settled on purpose. <b>Choose a lighter process</b> for a small service that is cheap to change: three scenarios and one hour are enough.',
         scene: {
           nodes: [
             { id: 'biz', label: 'Product owner', sub: 'p99 < 300 ms', kind: 'person', at: [70, 0] },
@@ -74,7 +74,7 @@ SD.register({
         }
       }
     ],
-    usedBy: ['Carnegie Mellon SEI (ATAM)', 'US Department of Defense programmes', 'ISO/IEC 25010 adopters', 'AWS Well-Architected reviews', 'Thoughtworks (fitness functions)', 'arc42 users (quality requirements section)'],
+    usedBy: ['Carnegie Mellon SEI (ATAM)', 'US Department of Defense programmes', 'ISO/IEC 25010 adopters', 'Amazon Web Services (AWS) Well-Architected reviews', 'Thoughtworks (fitness functions)', 'arc42 users (quality requirements section)'],
     whenToUse: [
       'Before committing to an architecture that is <b>expensive to change</b>: a new platform, a re-platforming, a regulated or safety-relevant system',
       'When stakeholders <b>disagree</b> or speak in adjectives: scenarios force them to say what they mean in numbers',
@@ -82,32 +82,47 @@ SD.register({
     ],
     whenNot: [
       'Do not run a full multi-day ATAM on a small, easily reversible service. A one-hour review of three scenarios, or a fitness function, gives most of the value',
-      'Do not treat ATAM as a pass/fail audit. It finds risks; decisions and follow-up live in ADRs (see <a href="rfcs-adrs.html">RFCs & ADRs</a>)',
+      'Do not treat ATAM as a pass/fail audit. It finds risks; the decisions and the follow-up are written in architecture decision records, ADRs (see <a href="rfcs-adrs.html">RFCs & ADRs</a>; RFC stands for request for comments, a written proposal)',
       'Do not stop at the review. Turn the top scenarios into automated checks (see <a href="architecture-governance.html">Architecture Governance</a>)'
     ],
     glossary: [
       { term: 'Quality attribute', def: 'A measurable property that says how well the system does its job, such as latency, availability, modifiability or security.' },
+      { term: 'Functional / non-functional requirement (NFR)', def: 'Functional: what the system does. Non-functional: how well it does it. "NFR" is the common short name for a quality requirement.' },
+      { term: 'Stakeholder', def: 'Anyone with an interest in the system: the business owner, users, developers, operators, security, testers.' },
+      { term: 'Business driver', def: 'A business goal or constraint the system must serve, such as "double checkout volume" or "pass the payment security audit".' },
       { term: 'Quality-attribute scenario', def: 'A six-part statement (source, stimulus, artifact, environment, response, response measure) that makes a quality testable.' },
+      { term: 'Response measure', def: 'The number in a scenario that says whether it was met, such as "p99 ≤ 300 ms" or "recover in ≤ 30 s".' },
+      { term: 'p99 (99th percentile)', def: 'The time that 99% of requests beat. It describes the slowest 1%, which is what unhappy users feel.' },
       { term: 'Architecturally significant requirement (ASR)', def: 'A requirement that has a large effect on the architecture: if it changed, the structure would change.' },
       { term: 'Utility tree', def: 'A tree from "utility" to quality attributes to refinements to concrete scenarios, each rated by importance and difficulty.' },
+      { term: '(H,H), (H,M), (M,L)…', def: 'The two ratings of a scenario: (importance to the business, difficulty to achieve), each High, Medium or Low. (H,H) scenarios are analysed first.' },
+      { term: 'ATAM', def: 'Architecture Tradeoff Analysis Method: a structured, nine-step review of an architecture against its most important quality scenarios.' },
+      { term: 'ISO/IEC 25010', def: 'An international standard that lists product quality characteristics. ISO is the International Organization for Standardization; IEC is the International Electrotechnical Commission.' },
       { term: 'Tactic', def: 'A design decision that influences one quality attribute response, such as caching, redundancy, or limiting access.' },
       { term: 'Sensitivity point', def: 'A property of one or more components that is critical for achieving a particular quality response.' },
       { term: 'Trade-off point', def: 'A property that is a sensitivity point for more than one attribute, improving one while hurting another.' },
-      { term: 'Fitness function', def: 'An automated, objective check of an architectural characteristic that runs continuously, for example in CI.' }
+      { term: 'Risk / non-risk', def: 'A risk is a design decision that may cause a problem for a quality. A non-risk is a decision that was examined and judged safe, with the reason written down.' },
+      { term: 'Risk theme', def: 'A group of related risks summed up in one sentence and linked to the business goal it threatens.' },
+      { term: 'ADR (architecture decision record)', def: 'A short document that records one decision, the options considered and what was given up.' },
+      { term: 'Fitness function', def: 'An automated, objective check of an architectural characteristic that runs continuously, for example in CI.' },
+      { term: 'CI (continuous integration)', def: 'The automatic build that compiles and tests every code change.' },
+      { term: 'JWT (JSON Web Token) and TTL (time to live)', def: 'A JWT is a signed login token that a service can check by itself. Its TTL is how long it stays valid before a new one is needed.' },
+      { term: 'PCI DSS', def: 'Payment Card Industry Data Security Standard: the security rules every company that handles card data must pass an audit against.' },
+      { term: 'RTO / RPO', def: 'Recovery time objective: how long you may be down after a failure. Recovery point objective: how much recent data you may lose.' }
     ]
   },
 
   requirements: {
     functional: [
       '<b>Qualities are scenarios, not adjectives</b>: every important quality has at least one six-part scenario with a response measure',
-      '<b>Rank before you analyse</b>: rate scenarios by business importance and architectural difficulty, and analyse the (H,H) ones first',
+      '<b>Rank before you analyse</b>: rate scenarios by business importance and by how hard they are to achieve, and analyse the (H,H) ones first',
       '<b>Trace to business goals</b>: each scenario says which business driver it serves, so trade-offs can be argued in business terms',
       '<b>Name the tactic</b>: for each top scenario, say which design decision (tactic) achieves the response, and what it costs elsewhere',
       '<b>Record sensitivity and trade-off points explicitly</b>, with the attributes they touch and the direction of each effect',
-      '<b>Close the loop</b>: risks become backlog items or ADRs; top scenarios become fitness functions or SLOs'
+      '<b>Close the loop</b>: risks become work items or architecture decision records (ADRs); top scenarios become fitness functions or service level objectives (SLOs), which are measurable targets you promise to keep'
     ],
     nonFunctional: [
-      '<b>Testability of requirements</b>: 100 % of (H,·) scenarios have a numeric response measure',
+      '<b>Testability of requirements</b>: 100 % of scenarios rated High importance have a numeric response measure',
       '<b>Coverage</b>: every business driver maps to ≥ 1 scenario; every scenario to a driver',
       '<b>Review cost</b>: lightweight review in hours, full ATAM in days (SEI describes phase 1 and phase 2 as on-site meetings over several days)',
       '<b>Risk yield</b>: findings arrive before the design is frozen, when a change costs a meeting rather than a migration',
@@ -115,7 +130,7 @@ SD.register({
       '<b>Continuous verification</b>: top scenarios run as automated checks on every build or in production monitoring'
     ],
     outOfScope: [
-      '<b>Adjective NFRs</b>: "fast", "scalable", "user-friendly" with no number and no condition',
+      '<b>Adjective non-functional requirements (NFRs)</b>: "fast", "scalable", "user-friendly" with no number and no condition',
       '<b>Everything is High</b>: a utility tree where every scenario is (H,H) ranks nothing',
       '<b>Audit theatre</b>: an evaluation that grades the architect instead of finding risks',
       '<b>One-off review</b>: scenarios analysed once, never re-checked as the system evolves',
@@ -124,32 +139,33 @@ SD.register({
   },
 
   calculator: {
+    intro: 'This models the <b>size and cost of a review</b>. A group has written scenarios and rated each one twice, High, Medium or Low: importance to the business first, difficulty second. (H,H) means important <i>and</i> hard. You set how many scenarios there are, what share landed in the top groups, how long the group spends on each, and who is in the room. The model shows how many scenarios you will really analyse and what that costs. Look at the last row, <b>Ranking health</b>: it tells you whether the group has truly prioritised. Try this: raise the (H,H) share above 30% and watch it turn into a warning. If everything is top priority, nothing is.',
     inputs: [
-      { id: 'n', label: 'Scenarios in the utility tree', min: 5, max: 120, value: 40 },
-      { id: 'hh', label: 'Share rated (H,H)', min: 0, max: 60, value: 15, unit: '%' },
-      { id: 'hm', label: 'Share rated (H,M) or (M,H)', min: 0, max: 60, value: 25, unit: '%' },
-      { id: 'min', label: 'Analysis time per scenario', min: 10, max: 90, step: 5, value: 30, unit: 'min' },
-      { id: 'ppl', label: 'People in the room', min: 3, max: 25, value: 10 },
-      { id: 'rate', label: 'Loaded cost per person-hour', min: 50, max: 250, step: 10, value: 120, unit: '$' }
+      { id: 'n', label: 'Scenarios in the utility tree', help: 'How many quality scenarios the group has written down in total.', min: 5, max: 120, value: 40 },
+      { id: 'hh', label: 'Share rated (H,H): important and hard', help: 'High importance, High difficulty. These are always analysed. A small share (roughly 10–30%) means real priorities were set.', min: 0, max: 60, value: 15, unit: '%' },
+      { id: 'hm', label: 'Share rated (H,M) or (M,H): next in line', help: 'High on one rating and Medium on the other. Analysed after the (H,H) ones, if time allows.', min: 0, max: 60, value: 25, unit: '%' },
+      { id: 'min', label: 'Minutes spent analysing one scenario', help: 'Time for the group to walk one scenario through the design and note risks. 30 minutes is a rule of thumb.', min: 10, max: 90, step: 5, value: 30, unit: 'min' },
+      { id: 'ppl', label: 'People in the room', help: 'Architects, developers, operators, business. More people see more risks and cost more hours.', min: 3, max: 25, value: 10 },
+      { id: 'rate', label: 'Cost of one person for one hour', help: 'Salary plus overheads (the "loaded" cost). Used only to turn hours into money.', min: 50, max: 250, step: 10, value: 120, unit: '$' }
     ],
     outputs: [
-      { label: '(H,H) scenarios: analyse all', f: (v) => Math.round(v.n * v.hh / 100) },
-      { label: '(H,M)/(M,H) scenarios: analyse if time allows', f: (v) => Math.round(v.n * v.hm / 100) },
-      { label: 'Analysis hours for (H,H) + (H,M)', f: (v) => (Math.round((Math.round(v.n * v.hh / 100) + Math.round(v.n * v.hm / 100)) * v.min / 6) / 10) + ' h' },
-      { label: 'Person-hours of analysis', f: (v) => Math.round((Math.round(v.n * v.hh / 100) + Math.round(v.n * v.hm / 100)) * v.min / 60 * v.ppl) },
-      { label: 'Cost of the analysis sessions', f: (v) => '$' + Math.round((Math.round(v.n * v.hh / 100) + Math.round(v.n * v.hm / 100)) * v.min / 60 * v.ppl * v.rate).toLocaleString('en-US') },
-      { label: 'Ranking health', f: (v) => v.hh > 30 ? '⚠ too many (H,H): ranking is not discriminating' : v.hh + v.hm === 0 ? '⚠ nothing is important?' : '✓ a short, sharp top of the list' }
+      { label: '(H,H) scenarios: analyse all of these', help: 'Total scenarios × the (H,H) share. This is the must-do list.', f: (v) => Math.round(v.n * v.hh / 100) },
+      { label: '(H,M)/(M,H) scenarios: analyse if time allows', help: 'Total scenarios × the second share. This is the next-in-line list.', f: (v) => Math.round(v.n * v.hm / 100) },
+      { label: 'Meeting hours to analyse both groups', help: 'Scenarios in both lists × minutes per scenario. This is how long the room is booked.', f: (v) => (Math.round((Math.round(v.n * v.hh / 100) + Math.round(v.n * v.hm / 100)) * v.min / 6) / 10) + ' h' },
+      { label: 'Person-hours of analysis', help: 'Meeting hours × people in the room: the total working time used.', f: (v) => Math.round((Math.round(v.n * v.hh / 100) + Math.round(v.n * v.hm / 100)) * v.min / 60 * v.ppl) },
+      { label: 'Cost of the analysis sessions', help: 'Person-hours × cost per hour. Compare it with the cost of rebuilding after a missed risk.', f: (v) => '$' + Math.round((Math.round(v.n * v.hh / 100) + Math.round(v.n * v.hm / 100)) * v.min / 60 * v.ppl * v.rate).toLocaleString('en-US') },
+      { label: 'Ranking health', help: 'A check on the ratings themselves. ✓ is good: a short top list. ⚠ is bad: more than 30% rated (H,H) means the group avoided choosing.', f: (v) => v.hh > 30 ? '⚠ too many (H,H): ranking is not discriminating' : v.hh + v.hm === 0 ? '⚠ nothing is important?' : '✓ a short, sharp top of the list' }
     ],
-    note: 'Utility-tree ratings are ordinal (H/M/L). Analyse every (H,H), then (H,M) and (M,H) while time allows; low-importance scenarios are usually only recorded. The 30-minute analysis slot and the cost per person-hour are <em>rules of thumb / estimates</em>, not SEI figures. If more than about a third of scenarios are (H,H), the group has not really prioritised: ask "if we could only meet five of these, which five?"'
+    note: '<b>How the numbers are worked out.</b> The two shares are applied to the total to get the two lists. Their sum, times the minutes per scenario, gives the meeting hours. Hours times people gives person-hours, and that times the hourly cost gives money. The ratings are ordered labels (High, Medium, Low), not measurements. The 30 minutes per scenario and the cost per hour are <em>rules of thumb / estimates</em>, not SEI figures. <b>What to notice:</b> with the defaults, 16 scenarios take one 8-hour day for 10 people, about $9,600. That is small next to the cost of rebuilding. Analyse every (H,H), then (H,M) and (M,H) while time allows; scenarios of low importance are usually only recorded. If more than about a third are (H,H), ask the group: "if we could only meet five of these, which five?"'
   },
 
   api: [
-    { m: 'YAML', p: 'QAS-PERF-01: checkout latency under peak', d: 'The six parts: <b>source</b> (shoppers), <b>stimulus</b> (2,000 checkout requests/s), <b>artifact</b> (checkout API + payment adapter), <b>environment</b> (normal operation, Black Friday peak), <b>response</b> (order accepted), <b>response measure</b> (p99 ≤ 300 ms, errors ≤ 0.1 %). Plus business driver, importance and difficulty.' },
+    { m: 'YAML', p: 'QAS-PERF-01: checkout latency under peak', d: 'The id reads: QAS (quality-attribute scenario), PERF (performance), number 01. The six parts: <b>source</b> (shoppers), <b>stimulus</b> (2,000 checkout requests per second), <b>artifact</b> (checkout API + payment adapter), <b>environment</b> (normal operation, at the Black Friday peak), <b>response</b> (order accepted), <b>response measure</b> (99% of requests within 300 ms, written p99 ≤ 300 ms; errors ≤ 0.1 %). Plus the business driver, importance and difficulty.' },
     { m: 'DOC', p: 'Utility tree', d: 'Root "utility" → quality attributes (performance, availability, security, modifiability…) → refinements (latency, throughput, data confidentiality…) → concrete scenarios, each tagged <b>(importance, difficulty)</b> as H/M/L.' },
     { m: 'DOC', p: 'Business-drivers presentation (ATAM step 2)', d: 'Goals, constraints, stakeholders, and the qualities that matter most, presented by the project or business lead. Every scenario must trace back to something said here.' },
     { m: 'DOC', p: 'Analysis of architectural approaches', d: 'Per (H,H) scenario: the approaches and tactics used, the <b>risks</b>, <b>non-risks</b>, <b>sensitivity points</b> and <b>trade-off points</b>, and the reasoning or measurement behind each.' },
     { m: 'DOC', p: 'ATAM outputs and risk themes', d: 'The final report: the ranked scenarios, the analysis, and <b>risk themes</b> (groups of related risks) each linked to the business drivers they threaten.' },
-    { m: 'ADR', p: 'ADR-031: local JWT validation over token introspection', d: 'Records a trade-off point: latency and availability improve, revocation is delayed up to the token TTL. Names the scenarios affected and what would make you revisit.' }
+    { m: 'ADR', p: 'ADR-031: local JWT validation over token introspection', d: 'Records a trade-off point. Services check the signed login token (JWT) themselves and no longer call the login server on every request. Latency and availability improve. The cost: a cancelled token keeps working until it expires, up to its time to live (TTL). The record names the scenarios affected and what would make you revisit the decision.' }
   ],
 
   dataModel: [
@@ -194,62 +210,86 @@ SD.register({
 
   scenarios: [
     {
-      id: 'phase1', title: 'ATAM phase 1: build the utility tree', tone: 'info',
+      id: 'phase1', title: 'The review, part 1: from business goals to the first risk', tone: 'info',
       steps: [
-        { text: 'Step 2: the business lead says the goal is to <b>double checkout volume</b> by next year and pass a <b>PCI DSS</b> audit. Those are the drivers everything else must trace to.', flow: ['biz>tree'], badges: { biz: '2 drivers' } },
-        { text: 'Step 3–4: the architect presents the design; evaluators list the approaches: <b>cache-aside</b> for the catalogue, <b>JWT</b> auth, <b>async</b> order events, active-passive database.', flow: ['arc>appr'], badges: { appr: '4 approaches' } },
-        { text: 'Step 5: the utility tree. Performance → latency → "p99 ≤ 300 ms at 2,000 rps" rated <b>(H,H)</b>. Modifiability → "add a payment provider in ≤ 2 weeks" rated (M,L).', nodes: ['tree'], badges: { tree: ['12 scenarios · 3 (H,H)', 'info'] } },
-        { text: 'Step 6: analyse each (H,H) scenario against the approaches. The active-passive database fails over in about a minute: a <b>risk</b> for the 99.95 % availability scenario.', flow: ['tree>ana', 'appr>ana', 'ana>risk'], warn: ['risk'], badges: { risk: ['failover ≈ 60 s', 'warn'] } }
+        { text: 'ATAM step 2. The business lead states the goals: <b>double checkout volume</b> by next year, and pass the audit against the card-industry security standard (<b>PCI DSS</b>). These are the <b>business drivers</b>. Every quality scenario must trace back to one of them.', flow: ['biz>tree'], badges: { biz: '2 drivers' } },
+        { text: 'Steps 3 and 4. The architect presents the design, and the reviewers list the main design choices without judging them yet: a <b>cache</b> for the product catalogue, signed login tokens (<b>JWT</b>), order events sent <b>asynchronously</b> (handled later, not waited for), and a database with one active copy and one standby.', flow: ['arc>appr'], badges: { appr: '4 approaches' } },
+        { text: 'Step 5, the utility tree. Performance → latency → "the slowest 1% of requests within 300 ms (p99 ≤ 300 ms) at 2,000 requests per second" is rated <b>(H,H)</b>: important and hard. Modifiability → "add a payment provider in ≤ 2 weeks" is rated (M,L): fairly important, easy. <b>This is the right way to state qualities:</b> a number, a load and a rank.', status: 'correct', nodes: ['tree'], badges: { tree: ['12 scenarios · 3 (H,H)', 'info'] } },
+        { text: 'Step 6. Walk each (H,H) scenario through the design. The standby database needs about a minute to take over. But one scenario demands 99.95 % availability, which allows only about 22 minutes of downtime a month. So every database failure uses a visible part of that allowance, and a switch-over that goes badly can use all of it. This is recorded as a <b>risk</b>.', status: 'problem', flow: ['tree>ana', 'appr>ana', 'ana>risk'], warn: ['risk'], badges: { risk: ['failover ≈ 60 s', 'warn'] } },
+        { text: 'The result of part 1: a ranked list of scenarios and the first risks, found <b>on paper</b>. <b>Choose this small-group pass</b> (architect, leads and reviewers) for any design that is costly to change. For a small service, do the same in one hour with three scenarios.', status: 'choose', nodes: ['tree', 'risk'], badges: { tree: ['rank, then analyse', 'info'] } }
       ]
     },
     {
-      id: 'vague', title: 'Turning "it must be fast" into a scenario', tone: 'ok',
+      id: 'vague', title: 'Turning "it must be fast" into something testable', tone: 'ok',
       steps: [
-        { text: 'The requirement says "<b>fast</b>". Ask: fast <i>for whom</i>, doing <i>what</i>, under <i>which load</i>, and <i>measured how</i>?', nodes: ['biz'], labels: { biz: { label: 'Requirement', sub: '"must be fast"' } }, warn: ['biz'] },
-        { text: 'Source: a shopper. Stimulus: submits checkout. Artifact: checkout API. Environment: <b>peak</b>, 2,000 req/s. Response: order accepted. Measure: <b>p99 ≤ 300 ms</b>.', flow: ['biz>tree'], labels: { biz: { label: 'Requirement', sub: 'six parts' } }, badges: { tree: 'QAS-PERF-01' } },
-        { text: 'Add the environment you forgot: during a <b>database failover</b>, p99 ≤ 2 s and no order lost. Same quality, different condition, different design pressure.', nodes: ['tree'], badges: { tree: ['+ degraded mode', 'info'] } },
-        { text: 'Rate it (H,H) and hand it to analysis. Later it becomes a load-test <b>fitness function</b> in CI, so the number stays true after the review.', flow: ['tree>ana'], ok: ['tree'], badges: { ff: ['Gatling p99 check', 'ok'] }, nodes: ['ff'], tone: 'ok' }
+        { text: 'The requirement says "<b>fast</b>". <b>This is the problem:</b> nobody can test it. Ask four questions: fast <i>for whom</i>, doing <i>what</i>, under <i>which load</i>, and <i>measured how</i>?', status: 'problem', nodes: ['biz'], labels: { biz: { label: 'Requirement', sub: '"must be fast"' } }, warn: ['biz'] },
+        { text: 'The six parts. Source: a shopper. Stimulus: submits a checkout. Artifact: the checkout API. Environment: <b>peak load</b>, 2,000 requests per second. Response: the order is accepted. Response measure: <b>p99 ≤ 300 ms</b>. Now a load test can pass or fail it.', status: 'fix', flow: ['biz>tree'], labels: { biz: { label: 'Requirement', sub: 'six parts' } }, badges: { tree: 'QAS-PERF-01' } },
+        { text: 'Add the condition people forget: a bad day. During a <b>database switch-over</b>, p99 ≤ 2 s and no order lost. It is the same quality under a different condition, and it pushes the design in a different direction.', status: 'fix', nodes: ['tree'], badges: { tree: ['+ degraded mode', 'info'] } },
+        { text: 'Rate it (H,H) and pass it to the analysis. Later it becomes a <b>fitness function</b>: an automatic load test in the build (continuous integration, CI) that fails when p99 goes above 300 ms. The number stays true long after the review.', status: 'correct', flow: ['tree>ana'], ok: ['tree'], badges: { ff: ['Gatling p99 check', 'ok'] }, nodes: ['ff'], tone: 'ok' },
+        { text: '<b>Always choose a six-part scenario</b> for a quality the business cares about. <b>An adjective is acceptable</b> only for things nobody will ever check. If you cannot name the number, you have found the first question to ask the business.', status: 'choose', nodes: ['biz', 'tree'], badges: { tree: ['number + condition', 'info'] } }
       ]
     },
     {
-      id: 'tradeoff', title: 'Finding a trade-off point: token validation', tone: 'warn',
+      id: 'tradeoff', title: 'Two qualities collide: how login tokens are checked', tone: 'warn',
       steps: [
-        { text: 'Two (H,H) scenarios: "p99 ≤ 300 ms at peak" and "a revoked credential stops working within <b>60 s</b>".', nodes: ['tree'], badges: { tree: '2 × (H,H)' } },
-        { text: 'The approach: every call introspects the token at the identity provider. Good for revocation (instant), but adds a network hop and makes the IdP a <b>dependency of every request</b>.', flow: ['appr>ana'], labels: { appr: { label: 'Token introspect', sub: 'per request' } }, warn: ['ana'] },
-        { text: 'The analysis shows the same decision moves <b>security up</b> and <b>latency and availability down</b>. That is a <b>trade-off point</b>, not just a sensitivity point.', flow: ['ana>trade'], warn: ['trade'], badges: { trade: ['security ↑ latency ↓', 'warn'] }, tone: 'warn' },
-        { text: 'Options: local JWT validation with a short TTL (revocation delayed up to the TTL), or a cached introspection result. The team picks a <b>5-minute JWT</b> and writes an ADR naming what it gave up.', flow: ['trade>theme', 'theme>ff'], ok: ['ff'], badges: { ff: ['ADR-031', 'ok'] }, tone: 'ok' }
+        { text: 'Two scenarios are both rated (H,H): "p99 ≤ 300 ms at peak" (speed) and "a cancelled login stops working within <b>60 s</b>" (security).', nodes: ['tree'], badges: { tree: '2 × (H,H)' } },
+        { text: 'The current design: on every request, the service asks the central login server whether the token is still valid (token introspection). A cancelled token stops working at once, which is good. But every request now makes one more network call, and <b>if the login server is down, everything is down</b>.', status: 'problem', flow: ['appr>ana'], labels: { appr: { label: 'Token introspect', sub: 'per request' } }, warn: ['ana'] },
+        { text: 'The analysis shows one decision moving <b>security up</b> and <b>speed and availability down</b>. A decision that pulls qualities in opposite directions is a <b>trade-off point</b>. It is not a mistake. It is a choice that someone must make on purpose.', status: 'tradeoff', flow: ['ana>trade'], warn: ['trade'], badges: { trade: ['security ↑ latency ↓', 'warn'] }, tone: 'warn' },
+        { text: 'The options: check signed tokens (JWT) locally and let them expire quickly, so a cancelled token works until it expires. Or keep the central check and remember each answer for a short time. The team picks a <b>JWT valid for 5 minutes</b> and writes an architecture decision record (ADR) that names what it gave up: the 60-second target is now 5 minutes, agreed with security.', status: 'fix', flow: ['trade>theme', 'theme>ff'], ok: ['ff'], badges: { ff: ['ADR-031', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose the local check</b> when speed and availability matter more and a few minutes of delay in cancelling access is acceptable, as for shopping. <b>Choose the central check on every request</b> when access must stop at once, as for bank administration, and accept the slower, more fragile path. Either way, write the choice down.', status: 'choose', nodes: ['trade', 'ff'], badges: { trade: ['decide on purpose', 'info'] } }
       ]
     },
     {
-      id: 'skipped', title: 'No evaluation: the risk is found in production', tone: 'err',
+      id: 'skipped', title: 'No review at all: production finds the risk', tone: 'err',
       steps: [
-        { text: 'Under schedule pressure the team <b>skips the review</b>. Requirements say "highly available". The design uses one primary database with asynchronous replication.', nodes: ['arc', 'appr'], labels: { appr: { label: 'Async replica', sub: 'manual failover' } }, hidden: ['tree', 'brain'] },
-        { text: 'Nobody wrote the scenario "primary fails during peak: recover in ≤ 30 s, lose ≤ 0 orders". So nobody checked <b>failover time</b> or <b>replication lag</b>.', nodes: ['ana'], err: ['ana'], badges: { ana: ['never analysed', 'err'] }, hidden: ['tree', 'brain'], tone: 'err' },
-        { text: 'Peak day: the primary dies. Manual failover takes <b>40 minutes</b>, and orders written in the last seconds before the crash are lost because replication was asynchronous.', nodes: ['risk'], err: ['risk', 'biz'], badges: { risk: ['RTO 40 min · data loss', 'err'] }, hidden: ['tree', 'brain'], tone: 'err' },
-        { text: 'The fix costs a migration instead of a meeting. A one-hour scenario review would have turned "highly available" into an RTO/RPO pair and exposed the <b>risk</b> on paper.', flow: ['ana>risk', 'risk>theme'], ok: ['theme'], badges: { theme: ['post-mortem theme', 'ok'] } }
+        { text: 'Under schedule pressure the team <b>skips the review</b>. The requirements say "highly available". The design has one main database that copies its data to a second one a moment <i>after</i> confirming each write (asynchronous replication), and a person must switch over by hand.', status: 'wrong', nodes: ['arc', 'appr'], labels: { appr: { label: 'Async replica', sub: 'manual failover' } }, hidden: ['tree', 'brain'] },
+        { text: 'Nobody wrote the scenario "the main database fails at peak: recover in ≤ 30 s and lose 0 orders". So nobody checked how long the switch-over takes or how far the copy lags behind.', status: 'wrong', nodes: ['ana'], err: ['ana'], badges: { ana: ['never analysed', 'err'] }, hidden: ['tree', 'brain'], tone: 'err' },
+        { text: 'On the busiest day the main database dies. The manual switch-over takes <b>40 minutes</b>. Orders confirmed in the last seconds before the crash had not been copied yet, so they are lost.', status: 'wrong', nodes: ['risk'], err: ['risk', 'biz'], badges: { risk: ['RTO 40 min · data loss', 'err'] }, hidden: ['tree', 'brain'], tone: 'err' },
+        { text: 'The repair now costs a migration, not a meeting. A one-hour scenario review would have turned "highly available" into two numbers: the recovery time objective (RTO, how long you may be down) and the recovery point objective (RPO, how much data you may lose). The <b>risk</b> would have been visible on paper.', status: 'fix', flow: ['ana>risk', 'risk>theme'], ok: ['theme'], badges: { theme: ['post-mortem theme', 'ok'] } },
+        { text: '<b>Skipping the review is acceptable</b> only for a throwaway experiment. <b>For anything customers will depend on</b>, choose at least a one-hour review of the top three scenarios. It is the cheapest insurance in the project.', status: 'choose', nodes: ['ana', 'risk'], badges: { ana: ['1 hour minimum', 'info'] } }
       ]
     },
     {
-      id: 'scale', title: 'Phase 2 at scale: 20 stakeholders, 60 scenarios', tone: 'warn',
+      id: 'scale', title: 'The review, part 2: 20 people and 60 scenarios', tone: 'warn',
       steps: [
-        { text: 'Step 7: operators, testers, support and security brainstorm. <b>60 scenarios</b> arrive, many duplicates, many vague.', flow: ['stk>brain'], warn: ['brain'], badges: { brain: ['60 raw', 'warn'] }, tone: 'warn' },
-        { text: 'Merge duplicates, then <b>vote</b>: each participant gets a few votes (often about 30 % of the scenario count, rounded). The top scenarios are compared with the utility tree.', flow: ['brain>tree'], badges: { tree: '7 new (H,·)' } },
-        { text: 'New high-priority scenarios that were not in the tree are a finding in themselves: the architect and the business saw the system differently. Add them as <b>new leaves</b>.', nodes: ['tree'], ok: ['tree'], badges: { tree: ['tree updated', 'ok'] } },
-        { text: 'Step 8: analyse only the newly important ones; step 9: present <b>risk themes</b> such as "single points of failure in the data tier threaten the growth goal".', flow: ['tree>ana', ['ana>trade', 'ana>risk'], 'risk>theme'], badges: { theme: ['3 risk themes', 'info'] } }
+        { text: 'ATAM step 7. A wider group joins: operators, testers, support, security. They brainstorm scenarios. <b>60 arrive</b>, many of them duplicates and many vague. Too many to analyse.', status: 'problem', flow: ['stk>brain'], warn: ['brain'], badges: { brain: ['60 raw', 'warn'] }, tone: 'warn' },
+        { text: 'Merge the duplicates, then <b>vote</b>. Each person gets a limited number of votes (often about 30 % of the number of scenarios, rounded), so they must choose. The winners are compared with the utility tree from part 1.', status: 'fix', flow: ['brain>tree'], badges: { tree: '7 new (H,·)' } },
+        { text: 'Some winners were not in the tree. That is a finding in itself: the architect and the wider group saw the system differently. Add them to the tree as <b>new scenarios</b>.', status: 'correct', nodes: ['tree'], ok: ['tree'], badges: { tree: ['tree updated', 'ok'] } },
+        { text: 'Step 8: analyse only the newly important scenarios. Step 9: present the <b>risk themes</b>, each one a group of related risks tied to a business goal. For example: "single points of failure in the data layer threaten the growth goal".', status: 'correct', flow: ['tree>ana', ['ana>trade', 'ana>risk'], 'risk>theme'], badges: { theme: ['3 risk themes', 'info'] } },
+        { text: '<b>Choose the full two-part ATAM</b>, with the wide group, for a platform, a regulated system or anything very costly to reverse: it takes days and many people. <b>Choose the small review</b> for everything else. Running the full method on a small service is wasted effort.', status: 'choose', nodes: ['stk', 'theme'], badges: { theme: ['match effort to stakes', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Two things are not optional at any size: write the top qualities as <b>scenarios with numbers</b>, and <b>rank</b> them. What you choose is how much review to put on top. Ask: <b>how expensive is this design to change later?</b>', status: 'choose', flow: ['biz>tree'], badges: { tree: ['always: numbers + rank', 'info'] } },
+        { text: '<b>Cheap to change</b> (one small service): choose a <b>one-hour review</b> of the three most important scenarios. A full ATAM here costs more than the risks it removes.', status: 'correct', flow: ['tree>ana', 'appr>ana'], ok: ['ana'], labels: { ana: { label: 'Mini-ATAM', sub: '1–2 h, (H,H) only' } }, tone: 'ok' },
+        { text: '<b>Expensive to change</b> (a platform, a regulated system, a core data store): choose the <b>full ATAM</b> with the wider group. Days of review are small next to a rebuild.', status: 'correct', flow: ['stk>brain', 'brain>ana', ['ana>trade', 'ana>risk'], 'risk>theme'], ok: ['theme'], badges: { theme: ['risk themes', 'ok'] }, tone: 'ok' },
+        { text: '<b>A system that keeps changing</b>: add <b>fitness functions</b>. Turn each (H,H) scenario into an automatic check, so the result of the review stays true after the next hundred changes.', status: 'correct', flow: ['theme>ff'], ok: ['ff'], badges: { ff: ['checked on every build', 'ok'] }, tone: 'ok' },
+        { text: '<b>When two qualities collide</b>: do not hunt for a design with no trade-off. Name the trade-off point, let the business driver decide which quality wins, and record what you gave up in an ADR.', status: 'tradeoff', nodes: ['trade', 'biz'], warn: ['trade'], badges: { trade: ['name it, own it', 'warn'] } },
+        { text: '<b>Never:</b> approve a design on adjectives, rate every scenario (H,H), or use the review to grade the architect. Each of these keeps the meeting and removes its value.', status: 'wrong', nodes: ['tree', 'ana'], err: ['tree'], badges: { tree: ['no adjectives', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Pick the dominant business driver, how much evaluation you do and how risky the system is. Meters show outcomes; values are <em>illustrative</em> estimates and the direction is the point.',
+    intro: 'You are deciding <b>how much architecture review</b> a new design should get. Set what the business cares about most, how thorough the review is, how expensive the design would be to change later, and how many of your quality scenarios have a real number in them. Then read the meters and the verdict. <b>A longer, greener bar is better</b> on every meter. The values are <em>illustrative</em> estimates; the direction of each change is the point.',
+    meterHelp: {
+      'Risks found before build': 'Share of the serious design risks that the review finds while they are still cheap to fix. Higher is better.',
+      'Cost of review': 'Working days the review uses, counted over everyone taking part. A longer bar means a cheaper review, which is better.',
+      'Schedule impact': 'Calendar time the review adds before building starts. A longer bar means less delay, which is better.',
+      'Decision confidence': 'How sure you can be that the design meets its quality targets and that its trade-offs were chosen on purpose. Higher is better.',
+      'Late-rework exposure': 'How much expensive rebuilding you risk after launch because of risks nobody found. A longer bar means less exposure, which is better.',
+      'Fit to driver': 'How well this amount of review suits what the business cares about most. Higher is better.'
+    },
     controls: [
-      { id: 'driver', label: 'Dominant driver', type: 'seg', value: 'scale', options: [
-        { v: 'ttm', l: 'Time to market' }, { v: 'scale', l: 'Scalability' }, { v: 'sec', l: 'Security' }, { v: 'cost', l: 'Cost' }] },
-      { id: 'rigor', label: 'Evaluation rigor', type: 'seg', value: 'light', options: [
-        { v: 'none', l: 'None' }, { v: 'light', l: 'Lightweight review' }, { v: 'atam', l: 'Full ATAM' }, { v: 'ff', l: 'Review + fitness functions' }] },
-      { id: 'reversible', label: 'Cost to reverse the design', type: 'seg', value: 'mid', options: [
-        { v: 'low', l: 'Low (one service)' }, { v: 'mid', l: 'Medium' }, { v: 'high', l: 'High (platform / regulated)' }] },
-      { id: 'measured', label: 'Scenarios with a numeric measure', type: 'range', min: 0, max: 100, step: 10, value: 50, fmt: (v) => v + ' %' }
+      { id: 'driver', label: 'What the business cares about most', hint: 'The dominant business driver. It decides which qualities matter and how much review time is worth spending.', type: 'seg', value: 'scale', options: [
+        { v: 'ttm', l: 'Time to market', hint: 'Shipping soon matters most. A heavy review costs calendar time you do not have, so keep it short.' }, { v: 'scale', l: 'Scalability', hint: 'Handling growth and peak load matters most. Scenarios need a load number and must be analysed, or the peak will find the limits.' }, { v: 'sec', l: 'Security', hint: 'Protecting data matters most. Needs a thorough review, because security choices often cost speed and ease of use.' }, { v: 'cost', l: 'Cost', hint: 'A low running cost matters most. A modest review pays for itself; a very large one may not.' }] },
+      { id: 'rigor', label: 'How thorough the review is', hint: 'How much effort you spend checking the design against its quality scenarios before building.', type: 'seg', value: 'light', options: [
+        { v: 'none', l: 'None', hint: 'Build straight from the diagram. Costs nothing now. Almost every risk is found later, in production.' }, { v: 'light', l: 'Lightweight review', hint: 'One or two hours on the few (H,H) scenarios with the key people. Cheap and quick; finds the big risks and misses some.' }, { v: 'atam', l: 'Full ATAM', hint: 'The complete nine-step method over several days with a wide group. Finds the most risks. Costs the most time and people.' }, { v: 'ff', l: 'Review + fitness functions', hint: 'A lightweight review, plus automatic checks that keep testing the top scenarios on every build. Finds a little less up front; the results stay true as the system changes.' }] },
+      { id: 'reversible', label: 'Cost to change the design later', hint: 'If the design turns out wrong, how expensive is it to fix? The more expensive, the more review is worth it.', type: 'seg', value: 'mid', options: [
+        { v: 'low', l: 'Low (one service)', hint: 'One small service that one team can rewrite in weeks. A mistake is cheap.' }, { v: 'mid', l: 'Medium', hint: 'Several services or a shared data model. A mistake costs months.' }, { v: 'high', l: 'High (platform / regulated)', hint: 'A platform many teams build on, or a system under legal rules. A mistake costs a migration or a failed audit.' }] },
+      { id: 'measured', label: 'Scenarios that have a number in them', hint: 'Share of your quality scenarios with a response measure such as "p99 ≤ 300 ms", as opposed to an adjective such as "fast". Higher is better: a review cannot check an adjective.', type: 'range', min: 0, max: 100, step: 10, value: 50, fmt: (v) => v + ' %' }
     ],
     evaluate(s) {
       const clamp = (x) => Math.max(0.05, Math.min(1, x));
@@ -279,18 +319,18 @@ SD.register({
       if (m < 0.5) notes.push('Fewer than half the scenarios have a number. Analysis on adjectives finds fewer risks: a review cannot check "fast".');
       if (s.rigor === 'ff') notes.push('Fitness functions keep the top scenarios true <b>after</b> the review: a load test asserting p99, an ArchUnit rule, a cost budget in CI.');
       if (s.rigor === 'atam') notes.push('SEI ATAM: phase 1 with the architect and leads, phase 2 with the wider stakeholder group, then a written report of risks, sensitivity and trade-off points, and risk themes.');
-      if (s.driver === 'sec') notes.push('For security, pair scenarios with a <b>threat model</b> (e.g. STRIDE). Many security risks are trade-off points against latency and usability.');
+      if (s.driver === 'sec') notes.push('For security, pair scenarios with a <b>threat model</b> (for example STRIDE (a checklist of six kinds of threat)). Many security risks are trade-off points against latency and usability.');
       if (s.driver === 'ttm' && s.rigor === 'atam') notes.push('A full ATAM on a time-to-market product may cost more calendar time than the risks it removes. A mini-ATAM over the 3–5 (H,H) scenarios is usually enough.');
       if (s.driver === 'scale') notes.push('Scalability scenarios need an <b>environment</b> (normal, peak, degraded) and a load number, or they cannot be tested.');
       if (s.driver === 'cost') notes.push('Treat run cost as a quality attribute: write a scenario ("cost per 1,000 orders ≤ $0.40 at 2× load") and track it as a fitness function.');
 
       let verdict;
-      if (under && rev === 2) verdict = '❌ <b>Under-reviewed for a hard-to-reverse design.</b> The rework from one missed (H,H) risk dwarfs a few days of evaluation.';
-      else if (s.rigor === 'none') verdict = '⚠ <b>No evaluation.</b> Fine for a throwaway spike; for anything else, at least review the top three scenarios.';
-      else if (over) verdict = '⚠ <b>Over-engineered process.</b> A multi-day ATAM on a cheap-to-reverse service: use a one-hour review and a fitness function.';
-      else if (m < 0.3) verdict = '⚠ <b>Process without precision.</b> Raise the share of measurable scenarios before spending more on reviews.';
-      else if (s.rigor === 'ff' || (s.rigor === 'atam' && rev === 2)) verdict = '✅ <b>Rigor matches the stakes.</b> Trade-offs are named, recorded and checked continuously.';
-      else verdict = '👍 <b>Proportionate.</b> Add fitness functions for the (H,H) scenarios so the review does not decay.';
+      if (under && rev === 2) verdict = '❌ <b>Bad for a design that is expensive to change.</b> With this little review, most serious risks stay hidden until production, and fixing one there costs far more than a few days of evaluation. <b>To fix it:</b> choose "Full ATAM" or "Review + fitness functions".';
+      else if (s.rigor === 'none') verdict = '⚠ <b>Bad for anything customers will depend on.</b> No review is acceptable only for a throwaway experiment. <b>To fix it:</b> choose "Lightweight review" and go through at least the top three scenarios.';
+      else if (over) verdict = '⚠ <b>Too much process for a design that is cheap to change.</b> A multi-day ATAM costs more than rewriting the service would. <b>To fix it:</b> choose "Lightweight review" or "Review + fitness functions".';
+      else if (m < 0.3) verdict = '⚠ <b>The review has little to work with.</b> Fewer than 30% of the scenarios have a number, and nobody can check an adjective. <b>To fix it:</b> raise "Scenarios that have a number in them" before spending more on reviews.';
+      else if (s.rigor === 'ff' || (s.rigor === 'atam' && rev === 2)) verdict = '✅ <b>Good: the effort matches what is at stake.</b> The trade-offs are named and recorded' + (s.rigor === 'ff' ? ', and automatic checks keep the top scenarios true as the system changes. Right for a system that will keep evolving.' : ', and the wide review suits a design this expensive to change. Add fitness functions afterwards so the result does not go out of date.');
+      else verdict = '👍 <b>Reasonable for this design.</b> The amount of review is in proportion to the cost of a mistake. <b>To make it last:</b> choose "Review + fitness functions", so the (H,H) scenarios are checked automatically after the review.';
 
       const lbl = { none: { label: 'No review', sub: 'skipped' }, light: { label: 'Mini-ATAM', sub: '1–2 h, (H,H) only' }, atam: { label: 'Analysis', sub: 'full ATAM, 2 phases' }, ff: { label: 'Analysis', sub: 'review + CI checks' } }[s.rigor];
       const flow = s.rigor === 'none' ? ['arc>appr'] : s.rigor === 'atam' ? ['biz>tree', 'stk>brain', ['tree>ana', 'appr>ana', 'brain>ana'], ['ana>trade', 'ana>risk'], 'risk>theme'] : ['biz>tree', ['tree>ana', 'appr>ana'], ['ana>trade', 'ana>risk'], 'risk>theme', 'theme>ff'];
@@ -308,7 +348,7 @@ SD.register({
 
   widget: {
     title: 'Build a utility tree and find the trade-off points',
-    caption: 'Tap a scenario to cycle its <b>importance</b> and <b>difficulty</b> (H/M/L); its dot moves on the 3×3 grid and the ranked list updates. The <b>(H,H)</b> cell is what ATAM analyses first. Then pick a <b>design decision</b>: if it affects one attribute it is a <b>sensitivity point</b>; if it helps one attribute and hurts another it is a <b>trade-off point</b>, and every scenario it touches lights up.'
+    caption: 'A utility tree for an online shop. Each coloured dot is one quality scenario (P = performance, A = availability, S = security, M = modifiability, C = cost). Its place on the 3 × 3 grid shows its two ratings: <b>importance</b> to the business (up) and <b>difficulty</b> to achieve (right), each Low, Medium or High (L, M, H). The red top-right cell, <b>(H,H)</b>, holds what a review analyses first. Try this order: read the list below the grid, then tap a dot or the Importance and Difficulty buttons to change a rating and watch the dot move. Rate too many as (H,H) and the ranking warns you. Then pick a <b>design decision</b>. Scenarios it helps get a green +, scenarios it hurts get a red −. If it helps one quality and hurts another, it is a <b>trade-off point</b>: a choice you must make on purpose. If it makes nothing worse, it is only a <b>sensitivity point</b>. The log explains each result and says what to do about it.'
   },
 
   realWorld: {
