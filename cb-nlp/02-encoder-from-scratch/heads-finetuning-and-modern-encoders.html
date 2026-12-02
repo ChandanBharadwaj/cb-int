@@ -219,10 +219,9 @@ def sst2_loaders(tokenizer, batch_size: int = 32, max_length: int = 128):
     return train, val
 
 
-tokenizer = PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer")
-train_dl, val_dl = sst2_loaders(tokenizer)
-print({k: tuple(v.shape) for k, v in next(iter(train_dl)).items()})
-# {'input_ids': (32, 32), 'attention_mask': (32, 32), 'labels': (32,)}   padded per batch</code></pre>
+# train_dl, val_dl = sst2_loaders(PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer"))
+# one training batch: {'input_ids': (32, 32), 'attention_mask': (32, 32), 'labels': (32,)}
+#                     (L is the longest sentence in the batch, rounded up to a multiple of 8)</code></pre>
 
   <h3>Layer-wise learning-rate decay and freezing</h3>
 
@@ -325,8 +324,11 @@ def finetune(model, train_dl, val_dl, param_groups=None, epochs: int = 3, lr: fl
     return best
 
 
-model = build_classifier(num_labels=2, pretrained=True, pooling="mean")
-best = finetune(model, train_dl, val_dl, param_groups=llrd_param_groups(model, base_lr=1e-4))</code></pre>
+if __name__ == "__main__":
+    tokenizer = PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer")
+    train_dl, val_dl = sst2_loaders(tokenizer)
+    model = build_classifier(num_labels=2, pretrained=True, pooling="mean")
+    best = finetune(model, train_dl, val_dl, param_groups=llrd_param_groups(model, base_lr=1e-4))</code></pre>
 
   <h2>Evaluate &amp; compare</h2>
 
@@ -342,7 +344,9 @@ best = finetune(model, train_dl, val_dl, param_groups=llrd_param_groups(model, b
 import torch.nn as nn
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from finetune import build_classifier, finetune, llrd_param_groups, sst2_loaders, train_dl, val_dl
+from transformers import PreTrainedTokenizerFast
+
+from finetune import build_classifier, finetune, llrd_param_groups, sst2_loaders
 
 
 class HubClassifier(nn.Module):
@@ -357,6 +361,7 @@ class HubClassifier(nn.Module):
 
 
 results = {}
+train_dl, val_dl = sst2_loaders(PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer"))
 for label, pretrained in [("scratch: random init", False), ("scratch: our MLM pretraining", True)]:
     m = build_classifier(2, pretrained=pretrained)
     results[label] = finetune(m, train_dl, val_dl, param_groups=llrd_param_groups(m), out=f"/tmp/{pretrained}.pt")
@@ -483,21 +488,25 @@ AutoModelForSequenceClassification.register(ScratchBertConfig, ScratchBertForSeq
 import torch
 from transformers import PreTrainedTokenizerFast, pipeline
 
-ours = torch.load("artifacts/sst2_best.pt", map_location="cpu")      # EncoderForSequenceClassification
-cfg = ScratchBertConfig(pooling="mean", num_labels=2,
-                        id2label={0: "negative", 1: "positive"}, label2id={"negative": 0, "positive": 1})
-hf = ScratchBertForSequenceClassification(cfg)
-hf.scratchbert.encoder.load_state_dict({k.removeprefix("encoder."): v
-                                        for k, v in ours.items() if k.startswith("encoder.")})
-hf.classifier.load_state_dict({"weight": ours["classifier.weight"], "bias": ours["classifier.bias"]})
 
-hf.save_pretrained("artifacts/scratchbert-sst2")                     # config.json + model.safetensors
-PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer").save_pretrained("artifacts/scratchbert-sst2")
+def convert_and_save(src: str = "artifacts/sst2_best.pt", dst: str = "artifacts/scratchbert-sst2"):
+    ours = torch.load(src, map_location="cpu")                       # EncoderForSequenceClassification
+    cfg = ScratchBertConfig(pooling="mean", num_labels=2, id2label={0: "negative", 1: "positive"},
+                            label2id={"negative": 0, "positive": 1})
+    hf = ScratchBertForSequenceClassification(cfg)
+    hf.scratchbert.encoder.load_state_dict({k.removeprefix("encoder."): v
+                                            for k, v in ours.items() if k.startswith("encoder.")})
+    hf.classifier.load_state_dict({"weight": ours["classifier.weight"], "bias": ours["classifier.bias"]})
+    hf.save_pretrained(dst)                                           # config.json + model.safetensors
+    PreTrainedTokenizerFast.from_pretrained("artifacts/tokenizer").save_pretrained(dst)
 
-body = AutoModel.from_pretrained("artifacts/scratchbert-sst2")       # ScratchBertModel, head weights ignored
-clf = pipeline("text-classification", model="artifacts/scratchbert-sst2")
-print(clf("a gripping, beautifully acted film"))
-# [{'label': 'positive', 'score': 0.97}]   illustrative
+
+if __name__ == "__main__":
+    convert_and_save()
+    body = AutoModel.from_pretrained("artifacts/scratchbert-sst2")   # ScratchBertModel, head weights ignored
+    clf = pipeline("text-classification", model="artifacts/scratchbert-sst2")
+    print(clf("a gripping, beautifully acted film"))
+    # [{'label': 'positive', 'score': 0.97}]   illustrative
 
 # Sharing on the Hub needs the code too: put the classes in modeling_scratchbert.py, call
 # ScratchBertConfig.register_for_auto_class() and
