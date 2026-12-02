@@ -193,6 +193,20 @@ ASPECTS = ["delivery", "price", "product quality", "size and fit", "customer ser
            "packaging", "returns and refunds", "app or website"]
 OUT_SCHEMA = "doc_id string, ds string, lang string, aspect string, mention string, sentiment string, score float"
 
+def absa_batch(extractor, clf, pdf: pd.DataFrame) -&gt; pd.DataFrame:
+    texts = pdf["text"].tolist()
+    # batched GLiNER call; check the method name for your gliner version
+    spans = extractor.batch_predict_entities(texts, ASPECTS, threshold=0.4)
+    pairs, meta = [], []
+    for (_, r), ents in zip(pdf.iterrows(), spans):
+        found = {(e["label"], e["text"]) for e in ents} or {("overall", "")}
+        for aspect, mention in found:
+            pairs.append({"text": r["text"], "text_pair": mention or aspect})
+            meta.append((r["doc_id"], r["ds"], r["lang"], aspect, mention))
+    preds = clf(pairs, batch_size=128)
+    rows = [(*m, p["label"].lower(), float(p["score"])) for m, p in zip(meta, preds)]
+    return pd.DataFrame(rows, columns=["doc_id", "ds", "lang", "aspect", "mention", "sentiment", "score"])
+
 def absa_partition(batches: Iterator[pd.DataFrame]) -&gt; Iterator[pd.DataFrame]:
     import torch
     from gliner import GLiNER
@@ -201,20 +215,8 @@ def absa_partition(batches: Iterator[pd.DataFrame]) -&gt; Iterator[pd.DataFrame]
     extractor = GLiNER.from_pretrained("/models/gliner-aspects-v3").to(dev)        # loaded once per task
     clf = pipeline("text-classification", model="/models/absa-pair-mmbert-v3", device=dev,
                    truncation=True, max_length=256)
-    for pdf in batches:
-        rows = []
-        texts = pdf["text"].tolist()
-        spans = extractor.batch_predict_entities(texts, ASPECTS, threshold=0.4)    # one GPU call per batch
-        pairs, meta = [], []
-        for (_, r), ents in zip(pdf.iterrows(), spans):
-            found = {(e["label"], e["text"]) for e in ents} or {("overall", "")}
-            for aspect, mention in found:
-                pairs.append({"text": r["text"], "text_pair": mention or aspect})
-                meta.append((r["doc_id"], r["ds"], r["lang"], aspect, mention))
-        preds = clf(pairs, batch_size=128)
-        for m, p in zip(meta, preds):
-            rows.append((*m, p["label"].lower(), float(p["score"])))
-        yield pd.DataFrame(rows, columns=["doc_id", "ds", "lang", "aspect", "mention", "sentiment", "score"])
+    for pdf in batches:                                  # Arrow batches of up to 10,000 rows by default
+        yield absa_batch(extractor, clf, pdf)
 
 aspects = (spark.read.table("silver.feedback").where(F.col("ds") == DS)
            .repartition(64)                       # enough tasks to keep every GPU busy, not thousands
@@ -244,7 +246,7 @@ class ABSAPredictor:
         self.clf = pipeline("text-classification", model="/models/absa-pair-mmbert-v3", device="cuda")
 
     def __call__(self, batch: pd.DataFrame) -&gt; pd.DataFrame:
-        return next(absa_partition_with(self.extractor, self.clf, iter([batch])))   # same logic as above
+        return absa_batch(self.extractor, self.clf, batch)          # same function as the Spark job
 
 ds = ray.data.read_parquet(f"s3://lake/silver/feedback/ds={DS}/")
 out = ds.map_batches(ABSAPredictor, batch_format="pandas", batch_size=512, num_gpus=1,
@@ -302,13 +304,15 @@ def emerging_themes(neg_docs: list[str], known_centroids: np.ndarray, min_size: 
     night on noise.
   </p>
 
-<pre data-lang="sql"><code>CREATE OR REPLACE TABLE gold.aspect_daily AS
+<pre data-lang="sql"><code>-- tonight's partition only; written to gold.aspect_daily with replaceWhere on ds
+CREATE OR REPLACE TEMP VIEW aspect_daily_today AS
 SELECT f.ds, f.product_id, f.region, a.aspect,
        count(*)                                         AS mentions,
        avg(CASE a.sentiment WHEN 'positive' THEN 1 WHEN 'negative' THEN -1 ELSE 0 END) AS net_sentiment,
        avg(CASE WHEN a.sentiment = 'negative' THEN 1.0 ELSE 0.0 END)                    AS neg_share,
        'absa-pair-mmbert-v3'                            AS model_version
 FROM silver.aspect_sentiment a JOIN silver.feedback f USING (doc_id, ds)
+WHERE a.ds = '2026-12-01'
 GROUP BY f.ds, f.product_id, f.region, a.aspect;</code></pre>
 
 <pre><code>def spike_alerts(daily: pd.DataFrame, today: str, min_mentions: int = 30, z_min: float = 3.0) -&gt; pd.DataFrame:
@@ -383,7 +387,7 @@ def process(batch_df, batch_id: int) -&gt; None:
     <tr><td>Spark CPU (dedup, language ID, joins)</td><td>Roughly comparable to the GPU cost at this scale; ≈ $1 to $2 all in</td></tr>
     <tr><td>LLM per document instead</td><td>1M × (350 input + 60 output tokens) = 350M + 60M tokens; at $0.15/M and $0.60/M ≈ $53 + $36 ≈ <strong>$89</strong></td></tr>
     <tr><td>Nightly run (3M documents)</td><td>Encoders ≈ $3 to $6 and under two hours on one GPU; LLM ≈ $265</td></tr>
-    <tr><td>Backfill (1B documents)</td><td>Encoders ≈ 650 GPU-hours: a few hours on a 100-GPU job or a weekend on 8 GPUs; LLM ≈ $89,000</td></tr>
+    <tr><td>Backfill (1B documents)</td><td>Encoders ≈ 650 GPU-hours: about 6.5 hours on 100 GPUs or 3.5 days on 8; LLM ≈ $89,000</td></tr>
   </table>
 
   <p>
