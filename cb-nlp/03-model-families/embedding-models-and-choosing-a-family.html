@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Embedding Models &amp; Choosing a Family — Applied NLP</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+</head>
+<body data-page="03-model-families/embedding-models-and-choosing-a-family">
+<main id="content">
+
+  <h1>Embedding Models &amp; Choosing a Family</h1>
+
+  <p>
+    An <strong>embedding model</strong> (bi-encoder) maps a text to a fixed-length vector so that texts
+    with similar meaning land close together; it powers search, deduplication, clustering, matching and
+    the retrieval half of RAG. Around it sit two relatives: <strong>sparse learned</strong> models
+    (SPLADE) that output weighted vocabulary terms, and <strong>multi-vector</strong> models (ColBERT) that
+    keep one vector per token. A <strong>cross-encoder reranker</strong> then rescores the best candidates
+    by reading query and document together. The first half of this page maps those families as of late
+    2026. The second half is the capstone of M3: a task → family decision table for every task in this
+    track, and a decision flow you can apply to a new one.
+  </p>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Embedding retrieval pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Prefix / instruct</span>
+      <span class="st-lib">prompt_name · "query: " · Instruct:</span>
+      <span class="st-note">queries and documents marked differently</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Encode</span>
+      <span class="st-lib">sentence-transformers · TEI</span>
+      <span class="st-note">bi-encoder: each text on its own</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Pool + normalise</span>
+      <span class="st-lib">mean · CLS · last-token · L2</span>
+      <span class="st-note">tokens → one unit vector</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Truncate (Matryoshka)</span>
+      <span class="st-lib">truncate_dim · int8 / binary</span>
+      <span class="st-note">1024 → 256 dims, less storage</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Index + retrieve</span>
+      <span class="st-lib">pgvector · FAISS · Qdrant · OpenSearch</span>
+      <span class="st-note">ANN top-100, often hybrid with BM25</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Rerank</span>
+      <span class="st-lib">CrossEncoder · bge-reranker · Cohere Rerank</span>
+      <span class="st-note">top-100 → top-10 by pair score</span>
+    </div>
+  </div>
+
+  <p>
+    Recap: a bi-encoder encodes each text separately, so document vectors are precomputed and searched
+    with an index, but query and document never attend to each other; a cross-encoder reads the pair
+    jointly, which is more accurate and too slow to run over a whole corpus
+    (<a href="../../cb-ml-transformers/09-sentence-embeddings/siamese-networks-sbert.html">Siamese Networks &amp; SBERT</a>,
+    <a href="../../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; Retrieval Quality</a>).
+    Retrieval engineering is in <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>.
+  </p>
+
+  <h2>Dense embedding families</h2>
+
+  <table class="libs">
+    <tr><th>Model</th><th>Year</th><th>Params</th><th>Dims (Matryoshka?)</th><th>Max tokens</th><th>Languages</th><th>Prefix / instruction</th><th>Licence</th></tr>
+    <tr><td>all-MiniLM-L6-v2</td><td>2021</td><td>22M</td><td>384</td><td>256</td><td>English</td><td>none</td><td>Apache 2.0</td></tr>
+    <tr><td>all-mpnet-base-v2</td><td>2021</td><td>110M</td><td>768</td><td>384</td><td>English</td><td>none</td><td>Apache 2.0</td></tr>
+    <tr><td>bge-small / base / large-en-v1.5 (BAAI)</td><td>2023</td><td>33M / 109M / 335M</td><td>384 / 768 / 1024</td><td>512</td><td>English</td><td>Optional query instruction "Represent this sentence for searching relevant passages: "</td><td>MIT</td></tr>
+    <tr><td>bge-m3 (BAAI)</td><td>2024</td><td>568M (XLM-R large)</td><td>1024 dense, plus sparse and multi-vector outputs</td><td>8,192</td><td>100+</td><td>none</td><td>MIT</td></tr>
+    <tr><td>multilingual-e5-large / -instruct</td><td>2023 / 2024</td><td>560M</td><td>1024</td><td>512</td><td>~100</td><td><code>"query: "</code> / <code>"passage: "</code>; instruct: <code>"Instruct: {task}\nQuery: "</code></td><td>MIT</td></tr>
+    <tr><td>gte-modernbert-base / gte-multilingual-base (Alibaba)</td><td>2025 / 2024</td><td>149M / 305M</td><td>768</td><td>8,192</td><td>English / 70+</td><td>none</td><td>Apache 2.0</td></tr>
+    <tr><td>nomic-embed-text-v1.5 / v2-moe</td><td>2024 / 2025</td><td>137M / 475M (MoE)</td><td>768, MRL to 64 / to 256</td><td>8,192 / 512</td><td>English / ~100</td><td><code>"search_query: "</code> / <code>"search_document: "</code></td><td>Apache 2.0</td></tr>
+    <tr><td>jina-embeddings-v3</td><td>2024</td><td>570M</td><td>1024, MRL to 32</td><td>8,192</td><td>multilingual</td><td>Task LoRA adapters (<code>retrieval.query</code>, <code>retrieval.passage</code>, …)</td><td>CC-BY-NC 4.0 (commercial via API or licence)</td></tr>
+    <tr><td>jina-embeddings-v4 / v5-text</td><td>2025 / 2026</td><td>3.8B (v4); smaller v5-text small and nano</td><td>v4: 2048, MRL to 128; v5-text: 1024 / 768</td><td>long</td><td>multilingual</td><td>task-specific</td><td>check card</td></tr>
+    <tr><td>Qwen3-Embedding 0.6B / 4B / 8B</td><td>Jun 2025</td><td>0.6B / 4B / 8B (decoder backbone)</td><td>1024 / 2560 / 4096, user-defined smaller dims</td><td>32K</td><td>100+ plus code</td><td>Queries: <code>"Instruct: {task}\nQuery:{q}"</code>; documents plain</td><td>Apache 2.0</td></tr>
+    <tr><td>EmbeddingGemma (Google)</td><td>Sep 2025</td><td>~308M</td><td>768, MRL 512 / 256 / 128</td><td>2,048</td><td>100+</td><td><code>"task: search result | query: "</code> / <code>"title: none | text: "</code></td><td>Gemma Terms of Use</td></tr>
+  </table>
+
+  <h3>Hosted embedding APIs</h3>
+
+  <table class="libs">
+    <tr><th>Provider / model</th><th>Dims</th><th>Max tokens</th><th>Query vs document</th><th>Notes</th></tr>
+    <tr><td>OpenAI text-embedding-3-small / -large (2024)</td><td>1536 / 3072, shortened via <code>dimensions</code></td><td>8,191</td><td>Symmetric, no input type</td><td>Very widely deployed default; older than most open competitors</td></tr>
+    <tr><td>Cohere embed-v4.0 (2025)</td><td>1536 default; 256 / 512 / 1024</td><td>128K</td><td><code>input_type="search_query"</code> / <code>"search_document"</code></td><td>Text and images in one space; int8 and binary output types</td></tr>
+    <tr><td>Voyage AI (voyage-3.5, voyage-4 family)</td><td>1024 default; 256 to 2048</td><td>32K</td><td><code>input_type="query"</code> / <code>"document"</code></td><td>Domain variants (code, finance, law); now part of MongoDB</td></tr>
+    <tr><td>Google gemini-embedding-001 (2025)</td><td>3072, MRL to 1536 / 768</td><td>2,048</td><td><code>task_type</code> (RETRIEVAL_QUERY, RETRIEVAL_DOCUMENT, …)</td><td>Gemini API and Vertex AI</td></tr>
+  </table>
+
+  <div class="keypoint callout">
+    <div class="co-head">Three numbers that decide cost</div>
+    <p>
+      <strong>Dimensions</strong> set storage and search cost: 10M documents × 1024 dims × 4 bytes is
+      about 41 GB of float32 before index overhead; at 256 dims int8 it is about 2.6 GB.
+      <strong>Max tokens</strong> set how you chunk. <strong>Parameters</strong> set encode latency, which
+      matters for queries (online) far more than documents (batch). A 600M model with 1024 dims can cost
+      several times a 100M model with 384 dims at every stage, so it must earn that on your eval.
+    </p>
+  </div>
+
+  <h3>Prefixes, instructions and Matryoshka truncation</h3>
+
+  <p>
+    Most retrieval-trained models are <em>asymmetric</em>: queries and documents were marked differently
+    in training, and leaving the marker off quietly loses several points of recall. sentence-transformers
+    v5 stores the prompts in the model config and applies them via <code>encode_query</code> and
+    <code>encode_document</code>. <strong>Matryoshka representation learning</strong> (MRL) trains the
+    first <em>k</em> dimensions to work on their own, so you can truncate a 1024-d vector to 256 and keep
+    most of the quality.
+  </p>
+
+<pre><code>from sentence_transformers import SentenceTransformer
+
+# Prefix / instruct + Encode + Truncate: Qwen3-Embedding with a task instruction, 256-d vectors
+model = SentenceTransformer("Qwen/Qwen3-Embedding-0.6B", truncate_dim=256)
+
+task = "Given a customer question, retrieve the help-centre article that answers it"
+queries = ["I was charged twice, how do I get my money back?"]
+docs = ["Duplicate charges: refunds for double payments are issued within 5 days.",
+        "Tracking your parcel: use the link in your dispatch email."]
+
+q = model.encode_query(queries, prompt=f"Instruct: {task}\nQuery:")   # queries get the instruction
+d = model.encode_document(docs)                                     # documents stay plain
+print(q.shape, d.shape)                    # (1, 256) (2, 256)
+print(model.similarity(q, d))              # tensor([[0.71, 0.18]])   illustrative
+
+# Models that ship named prompts need no manual strings:
+e5 = SentenceTransformer("intfloat/multilingual-e5-large")
+v = e5.encode(["passage: Refunds take 5 days."], normalize_embeddings=True)   # explicit prefix
+gemma = SentenceTransformer("google/embeddinggemma-300m")
+qv = gemma.encode_query("refund for a double charge")   # applies "task: search result | query: "</code></pre>
+
+  <h2>Sparse learned retrieval: SPLADE</h2>
+
+  <p>
+    SPLADE models put an MLM head on an encoder and output a weight for every vocabulary term, most of
+    them zero, so a document becomes a sparse bag of weighted terms <em>including related terms that do
+    not appear in the text</em> ("refund" also activates "reimbursement"). They are served from an
+    inverted index like BM25 (OpenSearch and Elasticsearch neural sparse, Qdrant sparse vectors), keep
+    exact-match strength for IDs and rare words, and are interpretable. Models: <code>naver/splade-v3</code>
+    (research licence: check), OpenSearch's <code>opensearch-neural-sparse-encoding</code> models
+    (Apache 2.0), and bge-m3's sparse output.
+  </p>
+
+<pre><code>from sentence_transformers import SparseEncoder
+
+# Sparse: sentence-transformers v5+ SparseEncoder
+splade = SparseEncoder("naver/splade-v3")
+q = splade.encode_query(["double charge refund"])
+d = splade.encode_document(["Duplicate payments are reimbursed within five days."])
+print(splade.similarity(q, d))                       # tensor([[17.3]])  dot product, illustrative
+
+# Inspect what the model expanded the query into
+for token, weight in splade.decode(q[0], top_k=6):
+    print(f"{token:&gt;12} {weight:.2f}")
+#       refund 2.41
+#       double 2.10
+#       charge 1.95
+#     duplicate 1.02     # expansion term not in the query
+#      payment 0.88
+#    reimburse 0.61</code></pre>
+
+  <h2>Multi-vector late interaction: ColBERT</h2>
+
+  <p>
+    ColBERT keeps one small vector (often 128-d) per token and scores a pair by <em>MaxSim</em>: for each
+    query token, take its best-matching document token, then sum. This "late interaction" captures
+    token-level matching that a single pooled vector loses, at the cost of storing tens to hundreds of
+    vectors per document. ColBERTv2 (2021) added residual compression; PLAID (2022) is the engine that
+    made it fast. Today you meet it as <code>answerdotai/answerai-colbert-small-v1</code>,
+    <code>jina-colbert-v2</code>, bge-m3's multi-vector output, the PyLate library, and multi-vector
+    support in Qdrant and Vespa. Use it as a strong first-stage retriever on hard domains, or as a cheaper
+    reranker than a cross-encoder.
+  </p>
+
+<pre><code>from FlagEmbedding import BGEM3FlagModel
+
+# bge-m3: one forward pass, three representations
+m3 = BGEM3FlagModel("BAAI/bge-m3", use_fp16=True)
+docs = ["Duplicate payments are reimbursed within five days.",
+        "Parcels are tracked with the link in the dispatch email."]
+out = m3.encode(docs, return_dense=True, return_sparse=True, return_colbert_vecs=True,
+                max_length=8192)
+
+print(out["dense_vecs"].shape)              # (2, 1024)       dense
+print(list(out["lexical_weights"][0])[:3])  # sparse: {token_id: weight, ...}
+print(out["colbert_vecs"][0].shape)         # (n_tokens, 1024) multi-vector
+
+q = m3.encode(["refund for a double charge"], return_dense=True, return_sparse=True,
+              return_colbert_vecs=True)
+dense = q["dense_vecs"][0] @ out["dense_vecs"][0]
+colbert = m3.colbert_score(q["colbert_vecs"][0], out["colbert_vecs"][0])
+sparse = m3.compute_lexical_matching_score(q["lexical_weights"][0], out["lexical_weights"][0])
+print(round(float(dense), 3), round(float(colbert), 3), round(float(sparse), 3))
+# hybrid score = w1*dense + w2*sparse + w3*colbert, weights tuned on your eval set</code></pre>
+
+  <h2>Cross-encoder rerankers</h2>
+
+  <table class="libs">
+    <tr><th>Reranker</th><th>Year</th><th>Size</th><th>Languages</th><th>Licence / access</th><th>Notes</th></tr>
+    <tr><td>cross-encoder/ms-marco-MiniLM-L6-v2</td><td>2021</td><td>22M</td><td>English</td><td>Apache 2.0</td><td>Fast CPU baseline; rerank 100 pairs in tens of ms on GPU</td></tr>
+    <tr><td>BAAI/bge-reranker-v2-m3</td><td>2024</td><td>568M</td><td>100+</td><td>Apache 2.0</td><td>Common open multilingual default; pairs with bge-m3</td></tr>
+    <tr><td>mixedbread mxbai-rerank-base-v2 / large-v2</td><td>2025</td><td>0.5B / 1.5B</td><td>multilingual</td><td>Apache 2.0</td><td>Decoder (Qwen2.5) backbone trained for reranking</td></tr>
+    <tr><td>Qwen3-Reranker 0.6B / 4B / 8B</td><td>Jun 2025</td><td>0.6B to 8B</td><td>100+</td><td>Apache 2.0</td><td>LLM-based: scores the probability of "yes" for a relevance prompt</td></tr>
+    <tr><td>Jina reranker v2 / v3</td><td>2024 / 2025</td><td>278M / 0.6B</td><td>multilingual</td><td>v2: CC-BY-NC; check v3</td><td>v3 is listwise: scores many documents in one pass</td></tr>
+    <tr><td>Cohere Rerank 4 (Pro, Fast)</td><td>Dec 2025</td><td>undisclosed</td><td>100+</td><td>API</td><td>32K context per document; Fast for latency, Pro for quality</td></tr>
+    <tr><td>Voyage rerank models</td><td>2025</td><td>undisclosed</td><td>multilingual</td><td>API</td><td>Instruction-following variants</td></tr>
+    <tr><td>General LLM as reranker</td><td>n/a</td><td>any</td><td>any</td><td>any</td><td>Pointwise (yes/no logprob) or listwise (rank these 20); most flexible, most expensive</td></tr>
+  </table>
+
+<pre><code>from sentence_transformers import CrossEncoder
+
+# Rerank: score (query, doc) pairs jointly, keep the best few
+reranker = CrossEncoder("BAAI/bge-reranker-v2-m3", max_length=512)
+
+query = "how long does a refund for a double charge take?"
+candidates = [                                   # top-k from the bi-encoder / hybrid stage
+    "Duplicate payments are reimbursed within five working days.",
+    "You can change your delivery address before dispatch.",
+    "Refund policy: unused items can be returned within 30 days.",
+]
+for hit in reranker.rank(query, candidates, top_k=2, return_documents=True):
+    print(round(float(hit["score"]), 3), hit["text"])
+# 0.962 Duplicate payments are reimbursed within five working days.
+# 0.214 Refund policy: unused items can be returned within 30 days.</code></pre>
+
+  <h2>Reading MTEB and MMTEB sensibly</h2>
+
+  <p>
+    MTEB (Massive Text Embedding Benchmark, 2022) scores embedding models across task types: retrieval,
+    reranking, classification, clustering, pair classification, semantic textual similarity and more.
+    MMTEB (2025) extended it to over 500 tasks in more than 250 languages, and the leaderboard now offers
+    separate benchmark slices (English, multilingual, per-language, code, domain-specific).
+  </p>
+
+  <ul>
+    <li><strong>Pick the right slice and column.</strong> For search, look at the Retrieval score of the benchmark for your language, not the overall mean, which mixes in classification and clustering.</li>
+    <li><strong>Filter by constraints first:</strong> parameters (latency), dimensions (storage), max tokens (chunking), licence. A top model at 8B parameters and 4096 dims may be unusable for your query path.</li>
+    <li><strong>Check the zero-shot indicator.</strong> Models trained on the training splits of MTEB tasks score higher on those tasks than they will on your data.</li>
+    <li><strong>Treat small gaps as ties.</strong> A one-point difference in the mean is smaller than the shift you will see on your own domain. Mean rank across tasks is often more robust than mean score.</li>
+    <li><strong>Then run your own eval:</strong> 50 to 200 real queries with judged relevant documents beats any leaderboard (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).</li>
+  </ul>
+
+<pre><code>from sentence_transformers import SentenceTransformer
+from sentence_transformers.evaluation import InformationRetrievalEvaluator
+
+# Your own mini-benchmark: ids → text, and which docs are relevant for each query
+queries = {"q1": "charged twice refund", "q2": "parcel not arrived"}
+corpus = {"d1": "Duplicate payments are reimbursed within five days.",
+          "d2": "If your parcel is late, check the tracking link first.",
+          "d3": "Change your password from the account page."}
+relevant = {"q1": {"d1"}, "q2": {"d2"}}
+
+for name in ["BAAI/bge-small-en-v1.5", "Alibaba-NLP/gte-modernbert-base",
+             "Qwen/Qwen3-Embedding-0.6B"]:
+    model = SentenceTransformer(name)
+    ev = InformationRetrievalEvaluator(queries, corpus, relevant, name="support",
+                                       ndcg_at_k=[10], mrr_at_k=[10], accuracy_at_k=[1, 5])
+    res = ev(model)
+    print(f'{name:&gt;34}  nDCG@10={res["support_cosine_ndcg@10"]:.3f}')
+# Use hundreds of real queries; three toy ones only show the mechanics.</code></pre>
+
+  <h2>Choosing a family: the task → family decision table</h2>
+
+  <p>
+    This is the summary of M3, covering every task in this track. "First choice" is the default to try
+    first when the constraints are ordinary; "Fallback" is what to try when the first choice misses the
+    bar or a constraint rules it out. Encoder means a fine-tuned encoder-only model
+    (<a href="encoder-only-models.html">M3.1</a>), seq2seq an encoder-decoder
+    (<a href="encoder-decoder-models.html">M3.2</a>), LLM/SLM a decoder (<a href="decoder-only-llms-and-slms.html">M3.3</a>).
+  </p>
+
+  <table class="libs">
+    <tr><th>Task</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
+    <tr><td>Binary / multi-class classification, labels available</td><td>Fine-tuned encoder (ModernBERT, DeBERTa-v3, XLM-R)</td><td>TF-IDF + LogReg if it already clears the bar; LLM if labels are scarce</td><td>Closed output, ms latency, calibratable (<a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>)</td></tr>
+    <tr><td>Classification, 8 to 100 labels per class</td><td>SetFit or embeddings + LogReg</td><td>LLM few-shot with enum output</td><td>Contrastive tuning needs few labels (<a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>)</td></tr>
+    <tr><td>Classification, no labels or labels change weekly</td><td>LLM/SLM with enum structured output</td><td>NLI zero-shot encoder (DeBERTa-v3 zero-shot)</td><td>Label set lives in config (<a href="../04-classification/zero-shot-nli-and-llm.html">M4.5</a>)</td></tr>
+    <tr><td>Multi-label (tags)</td><td>Encoder with sigmoid head, per-label thresholds</td><td>LLM returning a list of enums</td><td>Independent probabilities per label (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>)</td></tr>
+    <tr><td>Hundreds to thousands of labels (taxonomy)</td><td>Embedding similarity to label descriptions, then encoder or LLM to pick among top-k</td><td>Hierarchical encoders per level</td><td>Too many classes for one softmax with sparse data</td></tr>
+    <tr><td>Sentiment / aspect-based sentiment</td><td>Fine-tuned encoder (aspects: token or pair classification)</td><td>LLM extraction of (aspect, polarity) JSON</td><td>High volume analytics (<a href="../11-pipelines/batch-sentiment-analytics.html">M11.6</a>)</td></tr>
+    <tr><td>Intent with out-of-scope</td><td>Encoder + confidence threshold</td><td>LLM fallback for low confidence</td><td>Cascade keeps cost low (<a href="../11-pipelines/intent-router-with-llm-fallback.html">M11.7</a>)</td></tr>
+    <tr><td>NER, fixed entity types</td><td>Encoder + token classification head</td><td>GLiNER; spaCy pipeline</td><td>Span F1 0.85 to 0.92 typical with clean data (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>)</td></tr>
+    <tr><td>NER, open or changing types</td><td>GLiNER (zero-shot encoder)</td><td>LLM with JSON schema</td><td>Types are inference-time strings</td></tr>
+    <tr><td>Structured extraction (forms, invoices, many fields)</td><td>LLM/SLM with JSON schema + pydantic</td><td>GLiNER + rules; fine-tuned SLM at volume</td><td>Nested fields and normalisation (<a href="../05-extraction/structured-extraction-with-llms.html">M5.2</a>)</td></tr>
+    <tr><td>PII detection and redaction</td><td>Presidio: rules/regex + NER encoder or GLiNER-PII</td><td>LLM second pass on low-confidence spans (self-hosted)</td><td>Must run in-network, high recall (<a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>)</td></tr>
+    <tr><td>Relations, entity linking, topics</td><td>Encoder pair classifier; embeddings + BERTopic</td><td>LLM extraction of triples / topic labels</td><td><a href="../05-extraction/relations-linking-and-topics.html">M5.4</a></td></tr>
+    <tr><td>Summarisation, fixed format, high volume</td><td>Fine-tuned seq2seq (FLAN-T5, BART) or fine-tuned SLM</td><td>Mid-size instruct LLM</td><td>Stable format, low cost (<a href="../06-text-to-text/summarisation.html">M6.1</a>)</td></tr>
+    <tr><td>Summarisation, long or open-ended</td><td>Instruct LLM (mid or API tier)</td><td>Map-reduce over chunks with an SLM</td><td>Long context and instructions</td></tr>
+    <tr><td>Translation, sentence-level, known pairs</td><td>OPUS-MT / MADLAD seq2seq (NLLB if non-commercial)</td><td>LLM or translation API</td><td>Cheap and fast at volume (<a href="../06-text-to-text/translation.html">M6.2</a>)</td></tr>
+    <tr><td>Translation, document-level with terminology and tone</td><td>Instruct LLM with glossary in prompt</td><td>Seq2seq + placeholder masking</td><td>Needs context and instructions</td></tr>
+    <tr><td>Rewriting, grammar correction, style</td><td>Correction: fine-tuned T5/ByT5. Style: instruct LLM</td><td>SLM fine-tuned on pairs</td><td>Near-copy tasks suit seq2seq (<a href="../06-text-to-text/rewriting-and-correction.html">M6.3</a>)</td></tr>
+    <tr><td>Question answering over documents</td><td>Embeddings + reranker + instruct LLM (RAG)</td><td>Extractive QA encoder for short factoid spans</td><td>Grounded, cited answers (<a href="../06-text-to-text/question-answering.html">M6.4</a>)</td></tr>
+    <tr><td>Text-to-SQL</td><td>Instruct or reasoning LLM with schema, validation, read-only execution</td><td>Fine-tuned SLM on your schema</td><td>Multi-step, needs syntax control (<a href="../06-text-to-text/text-to-sql-and-decoding-control.html">M6.5</a>)</td></tr>
+    <tr><td>Semantic similarity, dedup</td><td>Bi-encoder embeddings + threshold</td><td>Cross-encoder on candidate pairs; MinHash for near-exact</td><td><a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a></td></tr>
+    <tr><td>Search / retrieval</td><td>Hybrid: BM25 or SPLADE + dense bi-encoder</td><td>ColBERT / bge-m3 multi-vector on hard domains</td><td>Exact terms and meaning both matter (<a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>)</td></tr>
+    <tr><td>Reranking</td><td>Cross-encoder (bge-reranker-v2-m3, mxbai, Cohere Rerank)</td><td>LLM reranker on top 20</td><td>Pair attention is the accuracy step</td></tr>
+    <tr><td>Clustering, topic discovery</td><td>Embeddings + UMAP/HDBSCAN (BERTopic)</td><td>LLM to name clusters</td><td><a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a></td></tr>
+    <tr><td>Moderation / toxicity</td><td>Fine-tuned multi-label encoder (plus a safety classifier model where licensed)</td><td>LLM with policy prompt for appeals and edge cases</td><td>Volume and latency; LLM explains (<a href="../11-pipelines/content-moderation.html">M11.2</a>)</td></tr>
+    <tr><td>Language identification</td><td>fastText lid.176 / lingua</td><td>Encoder classifier</td><td>Microseconds, 170+ languages</td></tr>
+  </table>
+
+  <h3>Decision flow for a new task</h3>
+
+  <div class="flow-title">Task → family</div>
+  <div class="flow" role="list" aria-label="Decision flow from task to model family">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Name the output shape</span>
+      <span class="st-lib">label · structure · text · vector/score</span>
+      <span class="st-note">M0.1</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Vector or score?</span>
+      <span class="st-lib">bi-encoder · sparse · ColBERT · cross-encoder</span>
+      <span class="st-note">this page</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Label or span with data?</span>
+      <span class="st-lib">fine-tuned encoder · SetFit · GLiNER</span>
+      <span class="st-note">M3.1</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Narrow text → text at volume?</span>
+      <span class="st-lib">seq2seq · fine-tuned SLM</span>
+      <span class="st-note">M3.2</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Open, no data, or reasoning?</span>
+      <span class="st-lib">instruct LLM / SLM + JSON schema</span>
+      <span class="st-note">M3.3</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Apply constraints</span>
+      <span class="st-lib">licence · privacy · latency · cost</span>
+      <span class="st-note">may move you down a tier or on-prem</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Evaluate 2 or 3 candidates</span>
+      <span class="st-lib">gold set · M9</span>
+      <span class="st-note">smallest that clears the bar wins</span>
+    </div>
+  </div>
+
+  <p>The same flow as a function, which is how it ends up in a design document or a review checklist:</p>
+
+<pre><code>from dataclasses import dataclass
+from typing import Literal
+
+Shape = Literal["label", "structure", "text", "vector"]
+
+@dataclass
+class Task:
+    shape: Shape
+    labelled_examples: int = 0
+    labels_change_often: bool = False
+    open_ended: bool = False          # varied instructions, long inputs, reasoning
+    high_volume: bool = False         # e.g. &gt; 100k requests/day
+    data_must_stay_onprem: bool = False
+
+def choose_family(t: Task) -&gt; str:
+    # Name the output shape → Vector or score?
+    if t.shape == "vector":
+        return "bi-encoder (+ BM25/SPLADE hybrid) → cross-encoder rerank"
+    # Label or span with data?
+    if t.shape in ("label", "structure") and not t.labels_change_often:
+        if t.labelled_examples &gt;= 1000:
+            return "fine-tuned encoder (token head for spans)"
+        if t.labelled_examples &gt;= 8 and t.shape == "label":
+            return "SetFit / embeddings + head"
+        if t.shape == "structure" and not t.open_ended:
+            return "GLiNER, LLM JSON-schema fallback"
+    # Narrow text → text at volume?
+    if t.shape == "text" and t.high_volume and not t.open_ended:
+        return "fine-tuned seq2seq or SLM"
+    # Open, no data, or reasoning → decoder; Apply constraints
+    tier = "self-hosted open-weights" if t.data_must_stay_onprem else "API or self-hosted"
+    return f"instruct LLM/SLM with structured output ({tier}); log to distil later"
+
+print(choose_family(Task(shape="label", labelled_examples=5000, high_volume=True)))
+# fine-tuned encoder (token head for spans)</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>sentence-transformers</td><td><code>SentenceTransformer</code>, <code>SparseEncoder</code>, <code>CrossEncoder</code>, IR evaluator, prompts, <code>truncate_dim</code></td><td>Raw transformers + pooling; TEI for serving</td></tr>
+    <tr><td>FlagEmbedding</td><td>bge-m3 dense + sparse + multi-vector in one pass</td><td>sentence-transformers (dense only for bge-m3)</td></tr>
+    <tr><td>PyLate</td><td>Train and serve ColBERT-style multi-vector models</td><td>RAGatouille (older), Vespa, Qdrant multi-vector</td></tr>
+    <tr><td>mteb</td><td>Run MTEB/MMTEB tasks locally on a candidate model</td><td>Your own IR evaluator</td></tr>
+    <tr><td>text-embeddings-inference (TEI)</td><td>Serve embedders, SPLADE and rerankers over HTTP with batching</td><td>Infinity, ONNX Runtime behind FastAPI, vLLM (pooling models)</td></tr>
+    <tr><td>pgvector, FAISS, Qdrant, OpenSearch</td><td>Store and search the vectors (M7)</td><td>Milvus, Weaviate, Vespa</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Re-embedding is a migration.</strong> Vectors from different models (or different prefixes, or a different <code>truncate_dim</code>) are not comparable. Changing models means re-encoding the corpus and swapping the index atomically; store the model ID and version next to every vector.</li>
+    <li><strong>Query latency budget:</strong> a 100M to 300M embedder encodes a short query in a few ms on GPU or roughly 5 to 30 ms on CPU; a cross-encoder over 50 to 100 candidates adds tens of ms on GPU and can be hundreds on CPU. Size the rerank depth to the budget.</li>
+    <li><strong>Quantise vectors:</strong> int8 scalar quantisation cuts storage 4× with small recall loss; binary quantisation cuts it 32× and is usually paired with a float rescoring step.</li>
+    <li><strong>Hybrid beats either alone</strong> on most enterprise corpora with product codes, names and jargon; fuse BM25/SPLADE and dense with reciprocal rank fusion before reranking.</li>
+    <li><strong>Typical gains</strong> (illustrative): adding a cross-encoder reranker to dense retrieval often improves nDCG@10 by several points; domain fine-tuning an embedder on a few thousand in-domain pairs often matters more than switching to a larger general model.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Missing or swapped prefixes.</strong> Encoding documents with the query prompt, or forgetting <code>"query: "</code> for E5, costs recall silently. Use <code>encode_query</code> / <code>encode_document</code> and test.</p>
+    <p><strong>Chunks longer than the model's max tokens.</strong> Text past the limit is truncated and never embedded. Chunk to the model's limit, not your wish.</p>
+    <p><strong>Picking the MTEB leader.</strong> The top entry may be 8B parameters, non-commercial, trained on the benchmark, or weak in your language. Filter, then test on your data.</p>
+    <p><strong>Using cosine similarity thresholds across models.</strong> 0.8 means different things for different models. Calibrate dedup and match thresholds per model on labelled pairs.</p>
+    <p><strong>Licence blind spots.</strong> Several popular embedders and rerankers are CC-BY-NC; using them in a commercial product needs a licence or the vendor's API.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/siamese-networks-sbert.html">Siamese Networks &amp; SBERT</a>: bi-encoders, symmetric vs asymmetric search.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/contrastive-training-mnr.html">Contrastive training (MNR loss)</a>: how embedders are trained and fine-tuned.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; tuning embeddings</a>: beyond the leaderboard.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; Retrieval Quality</a>: two-stage retrieval and rank fusion.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/the-model-zoo-map.html">The Model Zoo Map</a>: the family tree this decision table navigates.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p2-vector-db-embeddings.html">Vector DBs &amp; embeddings</a>: index types and storage.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    Choose the family from the output shape, then let constraints and your own eval pick the model:
+    vectors and scores come from bi-encoders, sparse or multi-vector retrievers and cross-encoder
+    rerankers; labels and spans with data from fine-tuned encoders; narrow transforms from seq2seq; and
+    open, unlabelled or reasoning-heavy work from instruct LLMs. For embeddings, use the right prefixes,
+    the smallest dimensions that hold recall, and measure on your queries, not the leaderboard.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Compare dense, sparse learned and late-interaction retrieval.</summary>
+      <div>
+        <p>Dense bi-encoders map each text to one vector; they capture paraphrase well, are cheap to store and search with ANN indexes, but can miss exact terms such as IDs and rare names. Sparse learned models like SPLADE output weighted vocabulary terms with expansion, run on inverted indexes, keep exact-match strength and are interpretable, at some cost in index size and query latency. Late interaction (ColBERT) keeps a vector per token and scores with MaxSim, which is usually more accurate on hard queries but stores many more vectors per document. In practice I combine dense with BM25 or SPLADE in a hybrid and add a cross-encoder reranker.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What is Matryoshka representation learning and how would you use it?</summary>
+      <div>
+        <p>It is a training method that makes the first k dimensions of an embedding a good embedding on their own for several values of k, by adding the loss at each truncation size. It lets you store 256 dimensions instead of 1024 with a small recall loss, cutting storage and search cost about 4×. I would evaluate recall at several truncation sizes on my own queries, pick the smallest that holds the target, and possibly do a two-pass search: shortlist with short vectors, rescore with full ones. Truncated vectors must be re-normalised before cosine similarity.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you choose an embedding model for a new search product?</summary>
+      <div>
+        <p>I start from constraints: languages, document length, query latency budget, storage budget, whether data may go to an API, and licence. That gives a shortlist from the MTEB retrieval slice for the right language plus one or two hosted options. I build an eval set of 100 to 200 real queries with judged relevant documents, measure nDCG@10 and recall@100 for each candidate with correct prefixes, and include a BM25 baseline and a hybrid. Then I choose the smallest model that meets the bar, and consider fine-tuning it on in-domain pairs before moving to a larger one.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why use a cross-encoder reranker instead of a better embedding model?</summary>
+      <div>
+        <p>A bi-encoder compresses each text into one vector before it sees the other text, so it cannot model fine interactions such as negation, which entity a number refers to, or whether the document actually answers the question. A cross-encoder reads query and document together with full attention and is consistently more accurate for ranking. It is too slow for the whole corpus, so it only rescores the top 50 to 100 candidates, which keeps cost bounded. A better embedder improves recall of the first stage; a reranker improves precision at the top, and you usually want both.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>A colleague wants to use an LLM for every text task in a new product. How do you respond?</summary>
+      <div>
+        <p>I would map each feature to its output shape. Vector and score tasks such as search and dedup need embedders and rerankers, which an LLM does not replace. High-volume label and span tasks with available data are cheaper, faster and more testable with fine-tuned encoders. Narrow transforms at volume suit seq2seq or a fine-tuned SLM. The LLM is the right choice for open-ended generation, zero-shot tasks with changing labels, complex extraction and reasoning, and as a teacher and judge. Starting with an LLM where there is no data is fine, as long as we log everything and plan to distil.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you read the MTEB leaderboard without being misled?</summary>
+      <div>
+        <p>I select the benchmark slice for my language and look at the task type I care about, usually retrieval, rather than the overall average. I filter by model size, embedding dimensions, max tokens and licence before looking at scores, check whether the model was trained on the benchmark's training data, and treat differences of a point or so as ties. I also note whether reported results used specific instructions or prefixes that I must replicate. The leaderboard only produces a shortlist; the decision comes from my own labelled queries.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>
