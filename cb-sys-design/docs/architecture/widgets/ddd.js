@@ -24,7 +24,7 @@ SD.widget('ddd', function (root, ctx) {
   const LINKS = [['pl', 'pc'], ['pc', 'ia'], ['cr', 'ia'], ['ia', 'op'], ['op', 'sr'], ['pl', 'sr'], ['sr', 'sd'],
     ['op', 'pa'], ['op', 'pf'], ['pa', 'ii'], ['pa', 'ri'], ['cr', 'as'], ['as', 'os'], ['pa', 'os'], ['os', 'pd']];
   const PRESETS = {
-    entity: { name: 'By entity', groups: ['Product', 'Order', 'Customer', 'Payment'], of: (e) => e[3] },
+    entity: { name: 'By entity (one per table)', groups: ['Product', 'Order', 'Customer', 'Payment'], of: (e) => e[3] },
     bc: { name: 'By bounded context', groups: ['Catalog', 'Sales', 'Inventory', 'Billing', 'Shipping'], of: (e) => e[2] },
     one: { name: 'One big model', groups: ['Shop', 'Spare A', 'Spare B'], of: () => 'Shop' }
   };
@@ -55,11 +55,11 @@ SD.widget('ddd', function (root, ctx) {
   }
   function pattern(a, b, n) {
     const names = [groups[a], groups[b]];
-    if (n >= 3) return ['Chatty: partnership, or merge these', 'warn'];
-    if (names.includes('Billing')) return ['Events in, ACL to the ERP', 'ok'];
-    if (names.includes('Catalog')) return ['Open host service (query API)', 'ok'];
-    if (n === 2) return ['Customer–supplier + published events', 'info'];
-    return ['Domain event (published language)', 'ok'];
+    if (n >= 3) return ['Problem: they talk too much. Merge them, or have the two teams plan together (partnership)', 'warn'];
+    if (names.includes('Billing')) return ['Good: events in, and a translation layer (anti-corruption layer, ACL) toward the old finance system', 'ok'];
+    if (names.includes('Catalog')) return ['Good: one documented query interface for all consumers (open host service)', 'ok'];
+    if (n === 2) return ['Fine: the supplying team plans with its consumer (customer–supplier), plus published events', 'info'];
+    return ['Good: one domain event in an agreed format (published language)', 'ok'];
   }
 
   const presetBtns = Object.keys(PRESETS).map((k) => {
@@ -68,10 +68,10 @@ SD.widget('ddd', function (root, ctx) {
     return b;
   });
   root.append(el('div', { class: 'w-controls' }, ...presetBtns));
-  const hint = el('p', { class: 'muted', style: { margin: '4px 0 6px', fontSize: '13px' }, html: 'Tap a sticky to move it to the next context. Red dashed arrows cross a boundary.' });
+  const hint = el('p', { class: 'muted', style: { margin: '4px 0 6px', fontSize: '13px' }, html: 'Each orange note is a domain event. Tap a note to move it to the next frame. A <b>red dashed line</b> crosses a boundary: two parts must cooperate there. A grey line stays inside one part.' });
   const board = el('div', { class: 'w-stage' });
   const stats = el('div', { class: 'w-stats' });
-  const mapTitle = el('p', { style: { margin: '10px 0 2px', fontWeight: '700', fontSize: '14px' }, text: 'Resulting context map' });
+  const mapTitle = el('p', { style: { margin: '10px 0 2px', fontWeight: '700', fontSize: '14px' }, text: 'Resulting context map: which parts must talk, and how to connect them' });
   const mapStage = el('div', { class: 'w-stage' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   root.append(hint, board, stats, mapTitle, mapStage, log);
@@ -110,16 +110,16 @@ SD.widget('ddd', function (root, ctx) {
     board.innerHTML = ''; board.append(S);
     const r = analyse();
     stats.innerHTML = '';
-    [['cross-context links', r.cross + ' / ' + LINKS.length, r.cross > 8 ? 'err' : r.cross > 0 ? 'warn' : 'ok'],
-      ['language conflicts', r.conflicts, r.conflicts ? 'err' : 'ok'],
-      ['largest context', r.biggest + ' events', r.biggest > 7 ? 'warn' : 'ok'],
-      ['coupling score', r.score + ' / 100', r.score > 45 ? 'err' : r.score > 30 ? 'warn' : 'ok']
+    [['links crossing a boundary', r.cross + ' / ' + LINKS.length, r.cross > 8 ? 'err' : r.cross > 0 ? 'warn' : 'ok'],
+      ['mixed meanings in one part', r.conflicts, r.conflicts ? 'err' : 'ok'],
+      ['largest part', r.biggest + ' events', r.biggest > 7 ? 'warn' : 'ok'],
+      ['coupling score (lower is better)', r.score + ' / 100', r.score > 45 ? 'err' : r.score > 30 ? 'warn' : 'ok']
     ].forEach(([k, v, t]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b style="color:var(--${t})">${v}</b>` })));
     drawMap(r);
     let msg;
-    if (r.conflicts === 0 && r.biggest <= 4) msg = '✅ Each context speaks one language. The remaining cross links are real business hand-offs: integrate them with events and explicit patterns.';
-    else if (r.cross === 0) msg = '⚠ Zero cross links, but ' + r.conflicts + ' language conflicts: one model for everything is a big ball of mud waiting to happen.';
-    else msg = '⚠ ' + r.mixed.join('; ') + '. One word now carries several meanings and every team edits the same context.';
+    if (r.conflicts === 0 && r.biggest <= 4) msg = '✅ <b>Good cut.</b> Each part uses its words with one meaning, so one team can own it. The ' + r.cross + ' links that still cross a boundary are real business hand-offs. That is normal: connect them with events, as the context map below suggests.';
+    else if (r.cross === 0) msg = '❌ <b>Problem: no boundaries at all.</b> No link crosses a boundary, but ' + r.conflicts + ' different meanings are mixed in one model. Every team edits the same code, and one word means several things. <b>To fix it:</b> press "By bounded context".';
+    else msg = '⚠ <b>Problem: ' + r.mixed.join('; ') + '.</b> A part that mixes meanings is edited by several teams, and one word in it means several things. <b>To fix it:</b> move notes until each frame holds one meaning, or press "By bounded context".';
     say(`<b>${PRESETS[preset].name}</b>${Object.keys(asg).some((k) => groups[asg[k]] !== PRESETS[preset].of(byId[k])) ? ' (edited)' : ''}: ${msg}`);
   }
 
@@ -149,7 +149,7 @@ SD.widget('ddd', function (root, ctx) {
       S.append(svg('text', { x: p[gi].x, y: p[gi].y + 5, 'text-anchor': 'middle', fill: 'var(--text)', style: `font:700 ${FS}px var(--sans)`, text: groups[gi] }));
     });
     mapStage.innerHTML = ''; mapStage.append(S);
-    mapStage.append(el('div', { style: { fontSize: '13px', marginTop: '4px', lineHeight: '1.5' }, html: lines.length ? lines.join('<br>') : 'No cross-context links: nothing to map (and nothing separated).' }));
+    mapStage.append(el('div', { style: { fontSize: '13px', marginTop: '4px', lineHeight: '1.5' }, html: lines.length ? 'The number on each line counts the links between two parts. A thick line means they depend on each other a lot.<br>' + lines.join('<br>') : 'No links cross a boundary, so there is nothing to map. This is not good news: nothing has been separated.' }));
   }
   function say(t) { log.prepend(el('div', { html: t })); while (log.children.length > 20) log.lastChild.remove(); }
   load('bc');

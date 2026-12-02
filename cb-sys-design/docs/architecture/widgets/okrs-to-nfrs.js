@@ -3,36 +3,43 @@
    jitter (or served from the edge on a cache hit); the empirical p95 is compared with the target. */
 SD.widget('okrs-to-nfrs', function (root, ctx) {
   const { el, svg } = ctx;
-  const STEPS = ['Objective', 'Key result', 'User journey', 'NFR scenario', 'Tactic', 'SLO / check'];
+  const STEPS = ['Objective', 'Key result', 'User journey', 'Quality target (NFR)', 'Tactic', 'Check (SLO)'];
+  const WHY = [
+    'The goal in words. It has no number yet, so it cannot be checked.',
+    'Right: a number for an outcome. Wrong would be a task such as "ship X".',
+    'The thing users do that limits the number. This link is a guess you must test.',
+    'Right: a quality with a number and a user group. Wrong would be "make it fast".',
+    'One design choice that improves exactly this quality.',
+    'The proof. Without this link nobody can tell whether the work paid off.'];
   const OKRS = {
     retention: { name: 'Retention', chain: [
-      ['Grow retention', 'Customers come back more often. Qualitative, set by leadership.'],
-      ['Return 38→42%', 'Seven-day return rate. An outcome with baseline, target and data source, not "ship X".'],
-      ['Open app → feed', 'Hypothesis: users who wait for the feed come back less often.'],
-      ['p95 load < 200 ms', 'On 4G at peak, 95% of feed loads (RUM LCP) finish within 200 ms.'],
-      ['Edge cache + CDN', 'Serve the shell and assets near the user; only misses cross every tier.'],
-      ['95% < 200 ms · 28 d', 'Journey SLO from real users, plus a CI load test as a fitness function.']] },
+      ['Grow retention', 'Customers come back more often. Leadership sets this, in words.'],
+      ['Return 38→42%', 'Share of users who return within seven days. An outcome with a start value, a target and a data source.'],
+      ['Open app → feed', 'The guess: users who wait for the feed come back less often.'],
+      ['p95 load < 200 ms', 'On a 4G phone at the busiest hour, 95% of feed loads finish within 200 ms, measured at real users.'],
+      ['Edge cache + CDN', 'Keep copies of the page on servers near the user (a content delivery network, CDN). Only requests the cache cannot answer cross every tier.'],
+      ['95% < 200 ms · 28 d', 'A service level objective (SLO) measured at real users over 28 days, plus a load test on every build.']] },
     conversion: { name: 'Conversion', chain: [
-      ['Grow revenue', 'More online sales from the same traffic.'],
-      ['Conversion 3.1→3.4%', 'Funnel shows failures and timeouts at the payment step.'],
-      ['Pay for basket', 'The checkout journey, including the payment provider call.'],
-      ['Checkout 99.95%', 'Availability over 28 days, and zero double charges on retry.'],
-      ['Multi-AZ + idem. key', 'Survive a zone loss; Idempotency-Key per order makes retries safe.'],
-      ['SLO 99.95% · 28 d', 'Burn-rate alerts on the checkout SLO; lost conversion shown in the KR review.']] },
+      ['Grow revenue', 'More online sales from the same number of visitors.'],
+      ['Conversion 3.1→3.4%', 'Share of visitors who buy. The data shows failures and timeouts at the payment step.'],
+      ['Pay for basket', 'The checkout journey, including the call to the payment provider.'],
+      ['Checkout 99.95%', 'Checkout works 99.95% of the time over 28 days, and a retry never charges twice.'],
+      ['Multi-AZ + idem. key', 'Run in several availability zones (AZs, separate data centres) to survive the loss of one. A unique key per order makes retries safe (idempotent).'],
+      ['SLO 99.95% · 28 d', 'An alert fires when failures use up the allowed 0.05% too fast. Lost sales are shown in the key result review.']] },
     cost: { name: 'Cost', chain: [
       ['Profitable growth', 'Grow orders without the bill growing as fast.'],
-      ['$/order 0.12→0.09', 'Unit economics: allocated cloud cost ÷ orders. The total bill may rise.'],
-      ['Browse + order', 'The journeys that drive most of the compute and storage cost.'],
-      ['Cost/order ≤ $0.09', 'With p95 latency unchanged as a guard metric.'],
-      ['Cache + rightsize', 'Edge cache absorbs reads; rightsize and autoscale the origin.'],
-      ['Daily unit-cost check', 'Cost per order from tagged billing data, alert on regression.']] },
+      ['$/order 0.12→0.09', 'Cloud cost divided by orders. The total bill may rise; the cost of one order must fall.'],
+      ['Browse + order', 'The journeys that cause most of the computing and storage cost.'],
+      ['Cost/order ≤ $0.09', 'With p95 load time unchanged, as a guard metric: saving money must not make pages slow.'],
+      ['Cache + rightsize', 'The cache answers most reads. Fit server sizes to the real load and scale them automatically.'],
+      ['Daily unit-cost check', 'Cost per order from labelled billing data every day, with an alert when it gets worse.']] },
     compliance: { name: 'Compliance', chain: [
-      ['Pass the audit', 'Win enterprise deals that require a clean security audit.'],
-      ['0 major findings', 'And evidence for any control produced within 1 day.'],
+      ['Pass the audit', 'Win large customers who require a clean security audit.'],
+      ['0 major findings', 'And evidence for any security control produced within 1 day.'],
       ['Admin changes data', 'Every privileged action on customer data.'],
-      ['100% actions audited', 'Tamper-evident log, encrypted at rest, retained 1 year.'],
-      ['Audit log + KMS', 'Append-only audit events; keys in a managed KMS with rotation.'],
-      ['CI policy check', 'Fitness function: build fails if a service lacks audit or encryption config.']] }
+      ['100% actions audited', 'A log that cannot be altered unnoticed, encrypted when stored, kept for 1 year.'],
+      ['Audit log + KMS', 'Audit events that can only be added, never changed. Encryption keys held in a key management service (KMS) and replaced regularly.'],
+      ['Build policy check', 'An automated check (fitness function): the build fails if a service lacks audit or encryption settings.']] }
   };
   let okr = 'retention', lit = 0, acc = 0;
 
@@ -85,7 +92,7 @@ SD.widget('okrs-to-nfrs', function (root, ctx) {
     });
     C.arrows.forEach((a, i) => a.setAttribute('stroke', i < lit ? 'var(--ok)' : 'var(--border)'));
     const i = Math.min(lit, STEPS.length - 1), c = OKRS[okr].chain[i];
-    chainNote.innerHTML = `<b>${i + 1}. ${STEPS[i]}: ${c[0]}</b><br>${c[1]}`;
+    chainNote.innerHTML = '<b>' + (i + 1) + '. ' + STEPS[i] + ': ' + c[0] + '</b><br>' + c[1] + '<br><i>' + WHY[i] + '</i>';
   }
 
   // ---------- part 2: latency budget waterfall ----------
@@ -96,7 +103,7 @@ SD.widget('okrs-to-nfrs', function (root, ctx) {
   const tSel = el('select', { 'aria-label': 'Target p95' });
   [100, 200, 300, 500].forEach((v) => { const o = el('option', { value: v, text: 'Target p95 ' + v + ' ms' }); if (v === target) o.selected = true; tSel.append(o); });
   tSel.addEventListener('change', () => { target = +tSel.value; wf(); });
-  const add = el('button', { class: 'btn', text: '+ tier' }), rem = el('button', { class: 'btn', text: '− tier' });
+  const add = el('button', { class: 'btn', text: 'Add a tier' }), rem = el('button', { class: 'btn', text: 'Remove a tier' });
   add.addEventListener('click', () => { nT = Math.min(POOL.length, nT + 1); wf(); });
   rem.addEventListener('click', () => { nT = Math.max(1, nT - 1); wf(); });
   const mkRange = (lab, min, max, step, val, on) => {
@@ -104,8 +111,8 @@ SD.widget('okrs-to-nfrs', function (root, ctx) {
     inp.addEventListener('input', () => on(+inp.value, out)); on(val, out, true);
     return el('label', { style: { display: 'flex', gap: '6px', alignItems: 'center', fontSize: '14px' } }, lab + ' ', inp, out);
   };
-  const hitCtl = mkRange('Cache hit', 0, 99, 1, 80, (v, o, init) => { hit = v / 100; o.textContent = v + '%'; if (!init) wf(); });
-  const srvCtl = mkRange('Server time ×', 0.5, 2, 0.1, 1, (v, o, init) => { srvScale = v; o.textContent = v.toFixed(1); if (!init) wf(); });
+  const hitCtl = mkRange('Cache hit ratio', 0, 99, 1, 80, (v, o, init) => { hit = v / 100; o.textContent = v + '%'; if (!init) wf(); });
+  const srvCtl = mkRange('Processing time ×', 0.5, 2, 0.1, 1, (v, o, init) => { srvScale = v; o.textContent = v.toFixed(1); if (!init) wf(); });
   root.append(el('div', { class: 'w-controls' }, tSel, add, rem, hitCtl, srvCtl));
   const wfStage = el('div', { class: 'w-stage' });
   const stats = el('div', { class: 'w-stats' });
@@ -135,7 +142,7 @@ SD.widget('okrs-to-nfrs', function (root, ctx) {
     const X = (v) => L + (W - L - R) * v / maxV;
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Latency budget waterfall' });
     const txt = (x, y, t, o) => svg('text', Object.assign({ x, y, fill: 'var(--text-3)', style: `font:600 ${F}px var(--sans)`, text: t }, o || {}));
-    S.append(txt(4, 16, 'Miss path, per tier (ms)', { fill: 'var(--text)', style: `font:700 ${F}px var(--sans)` }));
+    S.append(txt(4, 16, narrow ? 'Cache miss: time per tier (ms)' : 'A cache miss crosses every tier: pale = network, solid = processing (ms)', { fill: 'var(--text)', style: 'font:700 ' + F + 'px var(--sans)' }));
     let cum = 0;
     tiers.forEach((t, i) => {
       const y = top + i * rowH;
@@ -144,7 +151,7 @@ SD.widget('okrs-to-nfrs', function (root, ctx) {
       S.append(svg('rect', { x: X(cum + t.rtt), y: y + 5, width: Math.max(1, X(cum + t.rtt + t.srv) - X(cum + t.rtt)), height: rowH - 10, fill: 'var(--accent)', rx: 2 }));
       cum += t.rtt + t.srv;
     });
-    const sumRows = [['Hit (edge)', EDGE_HIT, 'var(--ok)'], ['Mean', sim.mean, 'var(--text-3)'], ['p95', sim.p95, sim.p95 <= target ? 'var(--ok)' : 'var(--err)']];
+    const sumRows = [['Cache hit', EDGE_HIT, 'var(--ok)'], ['Average', sim.mean, 'var(--text-3)'], ['p95', sim.p95, sim.p95 <= target ? 'var(--ok)' : 'var(--err)']];
     sumRows.forEach(([l, v, c], j) => {
       const y = top + (tiers.length + j) * rowH + 6;
       S.append(txt(L - 6, y + rowH * 0.62, l, { 'text-anchor': 'end' }));
@@ -158,12 +165,12 @@ SD.widget('okrs-to-nfrs', function (root, ctx) {
 
     const need = miss <= target ? '0% (misses fit)' : EDGE_HIT > target ? 'impossible' : '≥ 95%';
     stats.innerHTML = '';
-    [['miss path', Math.round(miss) + ' ms'], ['budget/tier', Math.round(target / nT) + ' ms'], ['mean', Math.round(sim.mean) + ' ms'], ['p95', Math.round(sim.p95) + ' ms'], ['hit ratio needed', need]]
+    [['cache miss takes', Math.round(miss) + ' ms'], ['even budget per tier', Math.round(target / nT) + ' ms'], ['average', Math.round(sim.mean) + ' ms'], ['p95 (95% of loads are faster)', Math.round(sim.p95) + ' ms'], ['hit ratio needed', need]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     const ok = sim.p95 <= target;
     verdict.innerHTML = ok
-      ? `✅ <b>p95 ${Math.round(sim.p95)} ms fits under ${target} ms</b> with ${Math.round(target - sim.p95)} ms of slack. ${miss > target ? 'Only because misses are under 5% of requests: watch the hit ratio.' : 'Even a miss fits, so a cache outage will not break the NFR.'}`
-      : `❌ <b>p95 ${Math.round(sim.p95)} ms misses ${target} ms</b>${sim.mean <= target ? ` although the mean (${Math.round(sim.mean)} ms) looks fine` : ''}. ${miss > target && hit < 0.95 ? 'More than 5% of requests take the slow path; raise the hit ratio past 95%,' : 'Jitter pushes the tail over;'} or remove a tier, parallelise calls, or cut server time.`;
+      ? '✅ <b>Target met: p95 is ' + Math.round(sim.p95) + ' ms, under ' + target + ' ms</b>, with ' + Math.round(target - sim.p95) + ' ms to spare. ' + (miss > target ? 'This holds only because fewer than 5% of requests miss the cache. It is fragile: if the hit ratio drops below 95%, the target fails. Watch the hit ratio, or make the miss path faster.' : 'Even a cache miss fits, so this design is safe: a cache outage will not break the target.')
+      : '❌ <b>Target missed: p95 is ' + Math.round(sim.p95) + ' ms, over ' + target + ' ms</b>' + (sim.mean <= target ? ', although the average (' + Math.round(sim.mean) + ' ms) looks fine. This is why an average is the wrong target' : '') + '. ' + (miss > target && hit < 0.95 ? '<b>To fix it:</b> more than 5% of requests take the slow path, so raise the cache hit ratio past 95%,' : '<b>To fix it:</b> random variation pushes the slowest requests over, so leave more spare time,') + ' or remove a tier, run calls in parallel, or cut the processing time.';
   }
 
   ctx.loop((dt) => {

@@ -35,38 +35,39 @@ SD.widget('strangler-fig', function (root, ctx) {
     st.routes.forEach((r, i) => sel.append(el('option', { value: i, text: r.path })));
     sel.value = st.sel;
     sel.addEventListener('change', () => { st.sel = +sel.value; paint(); });
-    const bBuild = el('button', { class: 'btn primary', text: '① Build service' });
-    const bShadow = el('button', { class: 'btn', text: '② Shadow: off' });
-    const bFix = el('button', { class: 'btn', text: '🔧 Fix diffs' });
-    const bRamp = el('button', { class: 'btn primary', text: '③ Ramp ▲' });
-    const bBack = el('button', { class: 'btn', text: '⟲ Rollback' });
-    const bGuard = el('button', { class: 'btn', text: '🛡 Guard: on' });
+    const bBuild = el('button', { class: 'btn primary', text: '① Build new service' });
+    const bShadow = el('button', { class: 'btn', text: '② Shadow test: off' });
+    const bFix = el('button', { class: 'btn', text: '🔧 Fix differences' });
+    const bRamp = el('button', { class: 'btn primary', text: '③ Move more users ▲' });
+    const bBack = el('button', { class: 'btn', text: '⟲ Roll back to 0%' });
+    const bGuard = el('button', { class: 'btn', text: '🛡 Auto-rollback: on' });
     const cur = () => st.routes[st.sel];
-    bBuild.onclick = () => { const r = cur(); if (r.state !== 'legacy') return; r.state = 'built'; say(`Built the new <b>${r.path}</b> service. Facade still sends 0% to it.`); paint(); };
-    bShadow.onclick = () => { const r = cur(); if (r.state === 'legacy') return; r.shadow = !r.shadow; say(`${r.path}: shadow ${r.shadow ? '<b>on</b>: every legacy request is copied to the new service and the responses are compared' : 'off'}.`); paint(); };
+    bBuild.onclick = () => { const r = cur(); if (r.state !== 'legacy') return; r.state = 'built'; say(`Built the new <b>${r.path}</b> service. The facade still sends 0% of users to it, so nothing can go wrong yet. <b>Next:</b> turn on the shadow test before moving anyone.`); paint(); };
+    bShadow.onclick = () => { const r = cur(); if (r.state === 'legacy') return; r.shadow = !r.shadow; say(`${r.path}: shadow test ${r.shadow ? '<b>on</b>. Every request the old system answers is also copied to the new service, and the two answers are compared. Users still get the old answer, so this is safe. Watch the Δ count: each Δ is a difference you found before a user did' : 'off. Differences are no longer measured'}.`); paint(); };
     bFix.onclick = () => {
       const r = cur(); if (r.state === 'legacy') return;
-      if (!r.shadowN && !r.newN) { say('Nothing measured yet. Turn on shadow first to find the differences.'); return; }
+      if (!r.shadowN && !r.newN) { say('Nothing measured yet. Turn on the shadow test first to find the differences.'); return; }
       r.bug = r.bug > 0.002 ? r.bug * 0.08 : 0; r.mism = 0; r.shadowN = 0; r.err = 0; r.newN = 0; r.recent = [];
-      say(`Fixed the cause of ${r.path} diffs (${DIFFS[r.path]}). Counters reset; watch the rate again.`); paint();
+      say(`✅ Fixed the cause of the ${r.path} differences (${DIFFS[r.path]}). This is the right move: a hidden rule was found and fixed before users met it. The counters are reset; let the shadow test run again and check that Δ stays near 0.`); paint();
     };
     bRamp.onclick = () => {
-      const r = cur(); if (r.state === 'legacy') { say('Build the service first.'); return; }
+      const r = cur(); if (r.state === 'legacy') { say('Build the new service first (step ①).'); return; }
       const i = RAMP.indexOf(r.pct); if (i >= RAMP.length - 1) return;
       const rate = r.shadowN ? r.mism / r.shadowN : null;
-      if (r.pct === 0 && (rate === null || r.shadowN < 150)) say(`⚠ Ramping <b>${r.path}</b> without enough shadow data. Users may hit differences you never saw.`);
-      else if (r.pct === 0 && rate > 0.005) say(`⚠ ${r.path} mismatch rate is ${(rate * 100).toFixed(1)}%. Ramping anyway: users will see it.`);
+      if (r.pct === 0 && (rate === null || r.shadowN < 150)) say(`⚠ <b>Risky:</b> you are moving users of <b>${r.path}</b> without enough shadow data. Users may hit differences you never saw. The safe order is ① build, ② shadow, 🔧 fix, then ③ move.`);
+      else if (r.pct === 0 && rate > 0.005) say(`⚠ <b>Wrong order:</b> ${r.path} still differs from the old system on ${(rate * 100).toFixed(1)}% of requests, and you are moving users anyway. They will see those differences. Press 🔧 Fix differences first.`);
+      else if (r.pct === 0) say(`✅ <b>Right order:</b> ${r.path} was shadow-tested and its answers match. It is safe to start with a small share of users.`);
       r.pct = RAMP[i + 1]; r.state = r.pct === 100 ? 'new' : 'canary'; r.recent = [];
-      say(`${r.path} → <b>${r.pct}%</b> on the new service.`); paint();
+      say(`${r.path} → <b>${r.pct}%</b> of its users are now on the new service` + (r.pct === 100 ? '. The route is fully moved. Keep the old path for a while in case you must go back.' : '. Watch ✖ (errors users see) before the next step.')); paint();
     };
     bBack.onclick = () => { const r = cur(); if (!r.pct) return; rollback(r, 'manual'); };
-    bGuard.onclick = () => { st.guard = !st.guard; bGuard.textContent = '🛡 Guard: ' + (st.guard ? 'on' : 'off'); };
+    bGuard.onclick = () => { st.guard = !st.guard; bGuard.textContent = '🛡 Auto-rollback: ' + (st.guard ? 'on' : 'off'); say(st.guard ? '🛡 Auto-rollback <b>on</b>: a route goes back to 0% by itself when more than 2% of its requests on new code fail. This is the safe setting.' : '⚠ Auto-rollback <b>off</b>: a failing route now stays on the new code until you press Roll back. Users keep seeing errors meanwhile.'); };
     root.append(el('div', { class: 'w-controls' }, el('label', null, 'Route ', sel), bBuild, bShadow, bFix, bRamp, bBack, bGuard));
 
     const stage = el('div', { class: 'w-stage' });
     const S_ = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Facade routing table' });
     stage.append(S_); root.append(stage);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Bar: <b style="color:var(--text-3)">■</b> legacy share · <b style="color:var(--accent)">■</b> new share. A dashed amber outline means <b>shadow on</b>. Right column: <b>Δ</b> shadow mismatches, <b>✖</b> user-facing errors on new code.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Each row is one route. Bar: <b style="color:var(--text-3)">■</b> share of its users on the old (legacy) system · <b style="color:var(--accent)">■</b> share on the new service. A dashed amber outline means the <b>shadow test is on</b>. Right column: <b>Δ</b> = differences found by the shadow test (no user saw them, good to find) · <b>✖</b> = errors real users saw on new code (bad; should stay at 0).' }));
     const stats = el('div', { class: 'w-stats' });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stats, log);
@@ -109,21 +110,21 @@ SD.widget('strangler-fig', function (root, ctx) {
       });
       const r = cur();
       bBuild.disabled = r.state !== 'legacy';
-      bShadow.disabled = r.state === 'legacy'; bShadow.textContent = '② Shadow: ' + (r.shadow ? 'on' : 'off');
+      bShadow.disabled = r.state === 'legacy'; bShadow.textContent = '② Shadow test: ' + (r.shadow ? 'on' : 'off');
       bFix.disabled = r.state === 'legacy'; bRamp.disabled = r.state === 'legacy' || r.pct === 100; bBack.disabled = !r.pct;
       const tot = st.window.length || 1, nu = st.window.filter((x) => x).length;
       const moved = st.routes.filter((x) => x.pct === 100).length;
       stats.innerHTML = '';
-      [['traffic → legacy', Math.round(100 * (tot - nu) / tot) + '%'], ['traffic → new', Math.round(100 * nu / tot) + '%'],
-        ['routes fully on new', moved + ' / ' + N], ['shadow mismatches', st.diffs], ['user-facing errors (new)', st.errs]]
+      [['traffic on old system', Math.round(100 * (tot - nu) / tot) + '%'], ['traffic on new services', Math.round(100 * nu / tot) + '%'],
+        ['routes fully moved', moved + ' / ' + N], ['differences found in shadow (harmless)', st.diffs], ['errors users saw on new code (keep at 0)', st.errs]]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     }
 
     function say(t) { if (my !== gen) return; log.prepend(el('div', { html: t })); while (log.children.length > 30) log.lastChild.remove(); }
     function rollback(r, why) {
       r.pct = 0; r.state = 'rolled'; r.recent = [];
-      say(why === 'guard' ? `🛡 <b>Auto-rollback</b>: ${r.path} error rate on new code crossed 2%. Facade set to 0% (a config change, no deploy).`
-        : `⟲ ${r.path} rolled back to 0%. Legacy still owns the data, so nothing is lost.`);
+      say(why === 'guard' ? `🛡 <b>Auto-rollback saved you:</b> more than 2% of ${r.path} requests on new code failed, so the facade set the route back to 0%. This is a settings change, not a deploy, so it took seconds. <b>To fix it:</b> turn on the shadow test, press 🔧 Fix differences, then move users again.`
+        : `⟲ ${r.path} rolled back to 0%. The old system still owns the data, so nothing is lost. This is why the old path is kept alive during a migration.`);
       paint();
     }
 
@@ -144,7 +145,7 @@ SD.widget('strangler-fig', function (root, ctx) {
           r.shadowN++;
           if (Math.random() < r.bug) {
             r.mism++; st.diffs++;
-            if (r.mism === 1 || Date.now() - lastDiffSay > 6000) { lastDiffSay = Date.now(); say(`Δ ${r.path}: ${DIFFS[r.path]} (user got the legacy answer)`); }
+            if (r.mism === 1 || Date.now() - lastDiffSay > 6000) { lastDiffSay = Date.now(); say(`Δ Difference found on ${r.path}: ${DIFFS[r.path]}. The user got the old answer, so no harm was done. Press 🔧 Fix differences before moving users.`); }
           }
         }
         if (k % 8 === 0) { rows[i].flash = 1; rows[i].flashNew = toNew; }
@@ -168,7 +169,7 @@ SD.widget('strangler-fig', function (root, ctx) {
     });
 
     paint();
-    say('Start with <b>/orders</b>: ① build, ② shadow and watch Δ climb, 🔧 fix, then ③ ramp. Try ramping <b>/payments</b> without shadow to meet the guard.');
+    say('Try the safe order on <b>/orders</b>: ① build, ② turn on the shadow test and watch Δ climb, 🔧 fix, then ③ move users step by step. Then try the wrong order: pick <b>/payments</b>, build it and move users with no shadow test, and watch ✖ and the auto-rollback.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

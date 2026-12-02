@@ -3,31 +3,31 @@ SD.register({
   domain: 4,
   title: 'Domain-Driven Design',
   examples: 'Evans, Event Storming',
-  tagline: 'Model the business, not the database. <b>Bounded contexts</b> give each model a clear edge and a shared language; <b>aggregates</b> guard the rules that must hold in one transaction. Together they tell you where your service boundaries are.',
+  tagline: 'Model the business, not the database. A <b>bounded context</b> is one part of the system where each word has exactly one meaning. An <b>aggregate</b> is a small group of objects saved together so that a business rule always holds. Together they tell you where to draw your service boundaries.',
   tldr: {
-    problem: 'Large systems drift into one giant model where "Order", "Customer" and "Product" mean five different things to five teams. Every change ripples everywhere, and services cut by entity or by layer end up calling each other for every request.',
-    idea: 'Split the domain into <b>bounded contexts</b>, each with its own model and <b>ubiquitous language</b>, owned by one team. Map how contexts relate (<b>context map</b>). Inside a context, group objects into small <b>aggregates</b> that enforce invariants in one transaction and talk to each other by ID and <b>domain events</b>.',
-    insight: 'DDD is first a <b>boundary-finding</b> tool. A microservice should be no smaller than an aggregate and no larger than a bounded context. Splitting by entity ("Order service", "Customer service") puts one word with many meanings in one place and scatters each business flow across many services.',
+    problem: 'A large system drifts into one giant model, where "Order", "Customer" and "Product" mean five different things to five teams. Every change spreads everywhere. If you split it into services by table name ("Order service") or by technical layer, the services end up calling each other for every request.',
+    idea: '<b>Domain-Driven Design (DDD)</b> means designing software around the business area it serves, the <b>domain</b>. Split the domain into <b>bounded contexts</b>: parts that each have their own model and their own agreed vocabulary (the <b>ubiquitous language</b>), owned by one team. Draw how the contexts relate (a <b>context map</b>). Inside a context, group objects into small <b>aggregates</b>. Each aggregate is saved in one database transaction and keeps its business rules (its <b>invariants</b>) true. Aggregates point to each other by ID and tell each other what happened with <b>domain events</b>.',
+    insight: 'DDD is first a tool for <b>finding boundaries</b>. A microservice should be no smaller than an aggregate and no larger than a bounded context. Splitting by table name ("Order service", "Customer service") puts one word with many meanings in one place and spreads each business flow across many services.',
     numbers: [
       { v: '2003', l: 'Eric Evans publishes "Domain-Driven Design" (the blue book; Addison-Wesley, dated 2004)' },
-      { v: '1 aggregate / tx', l: 'Vernon\'s rule: modify one aggregate instance per transaction (2011)' },
+      { v: '1 aggregate / tx', l: 'Vernon\'s rule: change one aggregate per database transaction (tx) (2011)' },
       { v: '≥ aggregate, ≤ context', l: 'size of a microservice (Microsoft Azure Architecture Center guidance)' }
     ]
   },
 
   intro: {
-    what: '<b>Domain-Driven Design</b> (DDD) is a way to design software by modelling the business it serves. Developers and domain experts agree on words and rules, then write code that uses exactly those words. It also tells you where to draw the lines between parts of a large system, so each part has one clear model and one owning team.',
+    what: 'Every piece of business software copies some part of the real world into code: orders, invoices, parcels. That part of the real world is called the <b>domain</b>, and the picture of it in the code is the <b>model</b>. <b>Domain-Driven Design (DDD)</b> is a way to design software that puts this model first. Eric Evans described it in a 2003 book.<br><br>The first step is language. Developers and the people who know the business (<b>domain experts</b>) agree on the words and rules, and the code uses exactly those words. This shared vocabulary is the <b>ubiquitous language</b>. "Ubiquitous" means it is used everywhere: in talk, in tests and in class names.<br><br>In a large company one word does not have one meaning. To sales, an "order" is a basket of goods. To billing it is an invoice to be paid. To shipping it is a parcel. DDD does not force one definition on all of them. It splits the system into <b>bounded contexts</b>. A bounded context is a part of the system with a clear edge, inside which every word has exactly one meaning. Each context has its own model and is usually owned by one team. A <b>context map</b> is a drawing of the contexts and of how they are connected.<br><br>Inside a context, objects are grouped into <b>aggregates</b>. An aggregate is a small group of objects that is loaded and saved as one unit, in one database <b>transaction</b> (an all-or-nothing save). It exists to protect an <b>invariant</b>: a business rule that must never be broken, such as "the order total equals the sum of its lines". One object, the <b>aggregate root</b>, is the only way in. Other aggregates refer to it only by its ID.<br><br>When something important happens, the aggregate records a <b>domain event</b>, named in the past tense, such as <code>OrderPlaced</code>. Other aggregates and other contexts react to the event a moment later, each in its own transaction. Between them the data is briefly out of step. This is called <b>eventual consistency</b>.<br><br>Why this matters: these two ideas tell you where to cut a large system. A bounded context is the largest sensible size for a service or module, and an aggregate is the smallest. With the cuts in the right places, most changes stay inside one team and two users rarely block each other.',
     analogy: {
       icon: '🏥',
       title: 'The word "patient" in a hospital',
       text: 'At reception a <b>patient</b> is a name, an address and an insurance number. In the operating theatre a patient is a body with allergies and a blood type. In billing a patient is an account with unpaid invoices. Each department keeps its own file with its own words, and they pass a <b>patient number</b> between them rather than one giant shared folder. Those departments are <b>bounded contexts</b>. The analogy breaks in one place: hospitals grew their departments over decades, while in software you must choose the borders on purpose.'
     },
-    problem: 'An online shop has one <code>Order</code> class with 60 fields, used by checkout, warehouse, billing and delivery. The billing team adds a "tax-exempt" flag and the warehouse screen breaks. Two teams edit the same order at the same time and one save is lost. Nobody can say which rule belongs to whom. <b>Where should one model end and the next begin, and which rules must hold together in one transaction?</b>',
+    problem: 'An online shop has one <code>Order</code> class with <b>60 fields</b>. Checkout, warehouse, billing and delivery all use it, and all save it to one row in one table.<br><br>The billing team adds a "tax-exempt" flag, and the warehouse screen breaks, because it shares the class. A checkout user and a billing clerk edit order 4711 at the same moment, and one of the two saves is lost. Three teams must approve every change, and nobody can say which rule belongs to whom.<br><br>The code is not badly written. It has one model where the business has four. The questions DDD answers are: <b>where should one model end and the next begin, and which rules must really hold together in one transaction?</b>',
     story: [
       {
         stage: 'naive',
         title: 'One model for the whole shop',
-        text: 'One big <code>Order</code> entity and one database. Every team adds its fields and rules to it. Splitting into services by entity gives an "Order service" that everyone calls.',
+        text: 'One big <code>Order</code> class and one database. Every team adds its own fields and rules to it. If the system is split into services by table name, there is one "Order service" that everyone calls. <b>This works until several teams need the word "order" to mean different things</b>, and for a small product with one team it is fine.',
         scene: {
           nodes: [
             { id: 'a', label: 'Checkout team', sub: 'edits Order', kind: 'team', at: [70, 0] },
@@ -43,7 +43,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'One word, three meanings',
-        text: '"Order" means a cart to checkout, an invoice to billing and a parcel to shipping. Their rules clash, every change needs three teams to agree, and concurrent edits to the same row <b>conflict</b> and get lost.',
+        text: '"Order" means a basket to checkout, an invoice to billing and a parcel to shipping. Their rules clash, every change needs three teams to agree, and two edits to the same row at the same time <b>conflict</b>, so one is lost. <b>This is the problem:</b> one model is being asked to serve several meanings and several owners.',
         scene: {
           nodes: [
             { id: 'a', label: 'Checkout team', sub: 'blocked', kind: 'team', at: [70, 0] },
@@ -61,7 +61,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'A model per context, linked by events',
-        text: 'Each team gets a <b>bounded context</b> with its own small model and words. Sales owns the order until it is placed, then publishes <b>OrderPlaced</b>. Billing and Shipping keep their own records keyed by the order ID.',
+        text: 'Each team gets a <b>bounded context</b> with its own small model and its own words. Sales owns the order until it is placed, then publishes the event <b>OrderPlaced</b>. Billing and Shipping keep their own records, linked only by the order ID. <b>This is the fix because</b> each word now has one meaning and one owner, and teams no longer edit the same row. The cost: Billing learns of the order a moment later. <b>Choose otherwise</b> for simple data-entry screens or a team of three: one model is enough there.',
         scene: {
           nodes: [
             { id: 'a', label: 'Sales', sub: 'Order = cart', kind: 'service', at: [70, 0] },
@@ -83,19 +83,29 @@ SD.register({
       'You are splitting a monolith or planning microservices and need <b>boundaries that follow the business</b>'
     ],
     whenNot: [
-      'Thin CRUD over a database, admin forms, reports: tactical DDD (aggregates, repositories, events) adds ceremony for nothing',
+      'Thin screens over a database that only create, read, update and delete records (CRUD), such as admin forms and reports: the tactical DDD patterns (aggregates, repositories, events) add ceremony for nothing',
       'A team of three on a young product: use the language and a few contexts as modules, skip the heavy patterns. See <a href="architectural-styles.html">Architectural Styles</a>',
       'Do not treat DDD as "one microservice per aggregate". Split later and gradually: see <a href="strangler-fig.html">Strangler Fig</a>'
     ],
     glossary: [
+      { term: 'DDD (Domain-Driven Design)', def: 'Designing software around a model of the business. <b>Strategic</b> DDD is about the big cuts (contexts and their relations). <b>Tactical</b> DDD is about the code inside one context (aggregates, value objects, events).' },
+      { term: 'Domain / model', def: 'The domain is the part of the real world the software is about. The model is the simplified picture of it in the code.' },
       { term: 'Ubiquitous language', def: 'The shared words of developers and domain experts inside one context, used in talk, tests and code alike.' },
-      { term: 'Bounded context', def: 'An explicit boundary inside which one model and one language apply consistently; usually owned by one team.' },
-      { term: 'Subdomain', def: 'A part of the business problem: core (your advantage), supporting (needed, specific) or generic (buy it).' },
-      { term: 'Context map', def: 'A drawing of the bounded contexts and the relationships between them (customer–supplier, conformist, ACL…).' },
-      { term: 'Aggregate', def: 'A cluster of entities and value objects with one root, changed as a unit in one transaction to keep its invariants true.' },
-      { term: 'Value object', def: 'An immutable object defined only by its values, such as Money or Address; two with equal values are the same.' },
+      { term: 'Bounded context', def: 'A part of the system with a clear edge, inside which one model applies and every word has one meaning. Usually owned by one team.' },
+      { term: 'Subdomain', def: 'A part of the business problem. <b>Core</b>: what makes the company better than its rivals. <b>Supporting</b>: needed and specific to you, but not an advantage. <b>Generic</b>: the same everywhere, so buy it.' },
+      { term: 'Context map', def: 'A drawing of the bounded contexts and how each pair is connected. In each pair the <b>upstream</b> context supplies data and the <b>downstream</b> one depends on it.' },
+      { term: 'Aggregate / aggregate root', def: 'A small group of objects changed as one unit in one transaction, so its rules stay true. The root is the one object through which all changes go.' },
+      { term: 'Invariant', def: 'A business rule that must be true after every save, such as "never sell more units than are in stock".' },
+      { term: 'Transaction (tx)', def: 'A group of database (DB) changes that either all happen or none happen. A proper transaction is atomic, consistent, isolated and durable (ACID).' },
+      { term: 'Optimistic locking', def: 'Each row carries a version number. A save succeeds only if the version is unchanged since you read it. Otherwise it is rejected (a conflict) and must be retried.' },
+      { term: 'Entity / value object', def: 'An entity has an identity that stays the same while its data changes (order 4711). A value object has no identity and is defined only by its values, such as Money or Address. It is never changed, only replaced.' },
       { term: 'Domain event', def: 'A record of something that happened that domain experts care about, named in the past tense: OrderPlaced.' },
-      { term: 'Anti-corruption layer', def: 'A translation layer that keeps another system\'s model from leaking into yours.' }
+      { term: 'Eventual consistency', def: 'Two parts are briefly out of step after a change and agree again shortly after, once the event has been handled.' },
+      { term: 'Anti-corruption layer (ACL)', def: 'A translation layer at your edge that turns another system\'s words and codes into your own model, so their model does not leak into yours.' },
+      { term: 'Open host service (OHS) / published language', def: 'An open host service is one documented interface that a context offers to every consumer. The published language is the documented data format it uses.' },
+      { term: 'Event Storming', def: 'A workshop where experts and developers write domain events on sticky notes and order them in time, to find where the contexts are.' },
+      { term: 'Anaemic domain model', def: 'Classes that only hold data, with all the rules in separate "service" classes. Fowler named it as a mistake in 2003.' },
+      { term: 'CRUD, ERP, SKU', def: 'CRUD is create, read, update, delete: plain data entry. An ERP (enterprise resource planning system) is a large business system for finance and stock. A SKU (stock keeping unit) is the code for one sellable product.' }
     ]
   },
 
@@ -104,53 +114,54 @@ SD.register({
       'Build a <b>ubiquitous language</b> with domain experts and use it everywhere: in conversation, tests, class and method names',
       'Split the domain into <b>bounded contexts</b>; one model, one language and ideally one team per context',
       'Classify subdomains as <b>core, supporting or generic</b>; spend design effort on the core, buy or simplify the rest',
-      'Draw a <b>context map</b> and pick an explicit integration pattern for every relationship (ACL, OHS, conformist…)',
-      'Design <b>small aggregates</b> around true invariants; reference other aggregates <b>by ID</b>; change one aggregate per transaction',
-      'Communicate across aggregates and contexts with <b>domain events</b>, accepting eventual consistency where the business does'
+      'Draw a <b>context map</b> and pick an explicit way to connect every pair of contexts, such as an anti-corruption layer (ACL), an open host service (OHS) or conformist (accept the other model as it is)',
+      'Design <b>small aggregates</b> around true invariants (rules that must never break); reference other aggregates <b>by ID</b>; change one aggregate per transaction',
+      'Communicate across aggregates and contexts with <b>domain events</b>, and accept eventual consistency (a short delay) where the business does',
     ],
     nonFunctional: [
-      '<b>Low coupling</b>: most business changes touch one context (target: > 80 % of PRs, a <em>rule of thumb</em>)',
+      '<b>Low coupling</b>: most business changes touch one context (target: > 80 % of pull requests, the units in which code changes are reviewed; a <em>rule of thumb</em>)',
       '<b>Team autonomy</b>: one team per context; no cross-team approval for internal model changes',
-      '<b>Low contention</b>: optimistic-lock conflicts on any aggregate below ~1 % of writes (<em>rule of thumb</em>)',
+      '<b>Low contention</b>: saves rejected by the optimistic-lock version check stay below ~1 % of writes on any aggregate (<em>rule of thumb</em>)',
       '<b>Explicit contracts</b>: every cross-context event or API is versioned and has an owner',
-      '<b>Testability</b>: domain logic unit-tested without Spring, database or broker',
+      '<b>Testability</b>: the business logic can be unit-tested without the framework (Spring), a database or a message broker',
       '<b>Changeability</b>: model refactors inside a context ship without coordinating other teams'
     ],
     outOfScope: [
-      '<b>Anaemic domain model</b> (Fowler, 2003): entities with getters and setters, all rules in "service" classes',
-      '<b>One enterprise model</b>: a single canonical <code>Customer</code> shared by every system',
-      '<b>Services per entity</b>: Order service, Customer service, Product service, each a CRUD wrapper',
-      '<b>Large-cluster aggregates</b>: loading a whole object graph to change one field, with lock contention to match',
+      '<b>Anaemic domain model</b> (Fowler, 2003): classes with only getters and setters, and all rules in "service" classes',
+      '<b>One enterprise model</b>: a single official <code>Customer</code> definition shared by every system',
+      '<b>Services per entity</b>: Order service, Customer service, Product service, each a thin wrapper that only creates, reads, updates and deletes rows (CRUD)',
+      '<b>Large-cluster aggregates</b>: loading hundreds of linked objects to change one field, so that writers keep blocking each other',
       '<b>Pattern-first DDD</b>: repositories and factories everywhere, but no conversation with domain experts'
     ]
   },
 
   calculator: {
+    intro: 'This models many users saving changes to <b>the same aggregate</b> at the same moment. An aggregate is saved as a whole, and each save checks a version number: if someone else saved first, your save is rejected and must be retried. This check is called <b>optimistic locking</b>, and a rejected save is a <b>conflict</b>. The bigger the aggregate, the longer each save takes, and the more often two saves overlap. Watch <b>Chance that a save is rejected</b> and the last output, which says whether to split. Try this: with the defaults the chance is about 4%. Lower <b>Objects loaded with the aggregate</b> from 400 to 10 and it falls to about 2%. Then raise the users to 100 and watch it climb.',
     inputs: [
-      { id: 'w', label: 'Users editing the same aggregate at once', min: 1, max: 200, value: 20, log: true },
-      { id: 'r', label: 'Writes per user per minute', min: 0.1, max: 60, step: 0.1, value: 2, log: true },
-      { id: 'n', label: 'Entities loaded per aggregate (lines, items…)', min: 1, max: 5000, value: 400, log: true },
-      { id: 'base', label: 'Base transaction time (load + save)', min: 1, max: 200, value: 15, unit: 'ms' },
-      { id: 'per', label: 'Extra time per loaded entity', min: 0.005, max: 1, step: 0.005, value: 0.05, unit: 'ms' }
+      { id: 'w', label: 'Users changing the same aggregate at the same time', help: 'How many people or processes save changes to this one aggregate (for example one campaign or one order). More users means more clashes.', min: 1, max: 200, value: 20, log: true },
+      { id: 'r', label: 'Saves per user per minute', help: 'How often each of them saves a change. Higher means more clashes.', min: 0.1, max: 60, step: 0.1, value: 2, log: true },
+      { id: 'n', label: 'Objects loaded with the aggregate (lines, items…)', help: 'How many objects are read and written together on every save. This is the size of the aggregate. Smaller is better.', min: 1, max: 5000, value: 400, log: true },
+      { id: 'base', label: 'Fixed time for one save (load + write)', help: 'A transaction (tx) is one all-or-nothing save. This is the part of its time that does not depend on the aggregate size. Lower is better.', min: 1, max: 200, value: 15, unit: 'ms' },
+      { id: 'per', label: 'Extra time for each loaded object', help: 'Each object in the aggregate adds this much to every save.', min: 0.005, max: 1, step: 0.005, value: 0.05, unit: 'ms' }
     ],
     outputs: [
-      { label: 'Transaction time on this aggregate', fmt: 'ms', f: (v) => v.base + v.n * v.per },
-      { label: 'Write rate hitting this one aggregate', f: (v) => (v.w * v.r / 60).toFixed(2) + ' tx/s' },
-      { label: 'Conflict probability per write (optimistic lock)', f: (v) => { const d = (v.base + v.n * v.per) / 1000; const lam = (v.w - 1) * v.r / 60; return ((1 - Math.exp(-2 * lam * d)) * 100).toFixed(2) + ' %'; } },
-      { label: 'Expected retries per successful write', f: (v) => { const d = (v.base + v.n * v.per) / 1000; const p = 1 - Math.exp(-2 * (v.w - 1) * v.r / 60 * d); return p >= 0.999 ? '∞ (saturated)' : (p / (1 - p)).toFixed(3); } },
-      { label: 'Lock busy share (utilisation if writes serialise)', f: (v) => Math.min(100, v.w * v.r / 60 * (v.base + v.n * v.per) / 10).toFixed(1) + ' %' },
-      { label: 'Recommended split to keep conflicts < 1 %', f: (v) => { const d = (v.base + v.n * v.per) / 1000; const x = 2 * (v.w - 1) * v.r / 60 * d; const need = Math.ceil(x / 0.01005); return need <= 1 ? 'keep as one aggregate' : 'split into ≥ ' + need + ' aggregates (e.g. by ' + (v.n > 50 ? 'line / item' : 'user') + ')'; } }
+      { label: 'Time for one save of this aggregate', help: 'Fixed time plus the time for all loaded objects. Lower is better: a shorter save leaves less room for another save to overlap.', fmt: 'ms', f: (v) => v.base + v.n * v.per },
+      { label: 'Saves per second on this one aggregate', help: 'All users together, in transactions per second (tx/s). Higher means more clashes.', f: (v) => (v.w * v.r / 60).toFixed(2) + ' tx/s' },
+      { label: 'Chance that a save is rejected (conflict)', help: 'How often another user saves first, so that your version check fails. Lower is better; keep it under about 1%.', f: (v) => { const d = (v.base + v.n * v.per) / 1000; const lam = (v.w - 1) * v.r / 60; return ((1 - Math.exp(-2 * lam * d)) * 100).toFixed(2) + ' %'; } },
+      { label: 'Retries needed for each save that succeeds', help: 'Extra attempts caused by conflicts. 0 is best. "∞" means the aggregate is overloaded and saves almost never get through.', f: (v) => { const d = (v.base + v.n * v.per) / 1000; const p = 1 - Math.exp(-2 * (v.w - 1) * v.r / 60 * d); return p >= 0.999 ? '∞ (saturated)' : (p / (1 - p)).toFixed(3); } },
+      { label: 'Share of time the aggregate is busy saving', help: 'If saves had to run one after another, the share of each second they would fill. Near 100% means writers queue up. Lower is better.', f: (v) => Math.min(100, v.w * v.r / 60 * (v.base + v.n * v.per) / 10).toFixed(1) + ' %' },
+      { label: 'Should you split it? (to keep conflicts under 1%)', help: 'Into how many smaller aggregates to split so that fewer than 1 in 100 saves is rejected. "Keep as one" means the size is fine.', f: (v) => { const d = (v.base + v.n * v.per) / 1000; const x = 2 * (v.w - 1) * v.r / 60 * d; const need = Math.ceil(x / 0.01005); return need <= 1 ? 'keep as one aggregate' : 'split into ≥ ' + need + ' aggregates (e.g. by ' + (v.n > 50 ? 'line / item' : 'user') + ')'; } }
     ],
-    note: 'Model: writes from the other users arrive as a Poisson stream at λ = (W − 1) · r / 60 per second. A write with optimistic locking (<code>@Version</code>) fails if another write commits inside its window, roughly 2 × the transaction time, so p ≈ 1 − e<sup>−2λd</sup>. Transaction time grows with the number of entities loaded: that is how a <b>large-cluster aggregate</b> hurts twice. The per-entity cost and the 2d window are <em>estimates</em>; measure yours. Splitting by k divides λ by about k (each aggregate sees fewer writers) and usually shrinks d too. This is Vernon\'s "design small aggregates" argument in numbers.'
+    note: '<b>How the numbers are worked out.</b> Saves from the other users are assumed to arrive at random moments, at a rate of λ = (users − 1) × saves per minute ÷ 60 per second. A save fails its version check (<code>@Version</code>) if another save commits inside its window, which is roughly twice the save time d. The chance of that is p ≈ 1 − e<sup>−2λd</sup>. The save time grows with the number of objects loaded. The per-object cost and the 2d window are <em>estimates</em>; measure yours. <b>What to notice:</b> a large aggregate hurts twice: more users meet on it, and each save stays open longer. Splitting it into k parts divides λ by about k, because each part sees fewer writers, and usually shortens d too. This is Vernon\'s "design small aggregates" argument in numbers.',
   },
 
   api: [
-    { m: 'DOC', p: 'Context map (context-map.md / Context Mapper DSL)', d: 'Every bounded context, its owning team and subdomain type, and each relationship labelled with its pattern: <b>U/D</b> (upstream/downstream), customer–supplier, conformist, ACL, OHS + published language, shared kernel, partnership, separate ways.' },
-    { m: 'DOC', p: 'Ubiquitous language glossary (per context)', d: 'Term, definition, examples, and <b>what it is not</b>. "Order (Sales): a customer\'s confirmed basket. Not a shipment." Lives next to the code; terms appear in class names and tests.' },
-    { m: 'ADR', p: 'ADR-012: Service boundaries follow bounded contexts', d: 'Context: Event Storming results. Decision: one deployable per context (modules first). Rejected: per-entity services, per-layer services. Revisit when a context needs its own scaling or cadence.' },
-    { m: 'EVENT', p: 'sales.OrderPlaced v2 (published language)', d: '<code>{eventId, orderId, customerId, lines[{sku, qty}], total{amount, currency}, occurredAt}</code>. Integration event, separate from the internal domain event; additive changes only; consumers translate it in their own ACL.' },
-    { m: 'DOC', p: 'Aggregate design canvas', d: 'Name, invariants enforced, commands handled, events emitted, throughput and concurrent-writer estimate, size (entities loaded), references by ID. From the DDD Crew canvas.' },
-    { m: 'POLICY', p: 'Architecture rules (Spring Modulith / jMolecules / ArchUnit)', d: 'Contexts may not import each other\'s internals; aggregates reference others by ID only; repositories only for aggregate roots. Fails the build on violation.' }
+    { m: 'DOC', p: 'Context map (context-map.md / Context Mapper DSL)', d: 'Every bounded context, its owning team and subdomain type, and each relationship labelled with its pattern: which side is upstream (supplies) and which is downstream (depends), then customer–supplier, conformist, anti-corruption layer (ACL), open host service (OHS) with a published language, shared kernel, partnership or separate ways. It can be written in the Context Mapper domain-specific language (DSL), a small text format for such maps.' },
+    { m: 'DOC', p: 'Ubiquitous language glossary (per context)', d: 'Term, definition, examples, and <b>what it is not</b>. "Order (Sales): a customer\'s confirmed basket. Not a shipment." It lives next to the code; the terms appear in class names and tests.' },
+    { m: 'ADR', p: 'ADR-012: Service boundaries follow bounded contexts', d: 'An architecture decision record (ADR) is a short note on one design decision. Context: the Event Storming results. Decision: one deployable unit per context (start as modules). Rejected: services per entity, services per layer. Revisit when a context needs its own scaling or release rhythm.' },
+    { m: 'EVENT', p: 'sales.OrderPlaced v2 (published language)', d: '<code>{eventId, orderId, customerId, lines[{sku, qty}], total{amount, currency}, occurredAt}</code>. This is the event other contexts see (an integration event). It is kept separate from the event used inside Sales. Fields are only ever added, never changed, and each consumer translates it in its own ACL.' },
+    { m: 'DOC', p: 'Aggregate design canvas', d: 'A one-page form per aggregate: name, invariants it enforces, commands it handles, events it emits, expected saves per second and number of users writing at once, size (objects loaded), references by ID. From the DDD Crew canvas.' },
+    { m: 'POLICY', p: 'Architecture rules (Spring Modulith / jMolecules / ArchUnit)', d: 'Automated rules: contexts may not import each other\'s internal classes; aggregates reference others by ID only; a repository (the class that loads and saves) exists only for aggregate roots. The build fails when a rule is broken.' }
   ],
 
   dataModel: [
@@ -193,60 +204,84 @@ SD.register({
 
   scenarios: [
     {
-      id: 'storm', title: 'Event Storming finds the contexts', tone: 'ok',
+      id: 'storm', title: 'Finding the contexts with sticky notes (Event Storming)', tone: 'ok',
       steps: [
-        { text: 'Domain experts and developers write <b>domain events</b> on orange stickies (OrderPlaced, StockReserved, InvoiceIssued) and place them on a long wall in time order.', flow: ['team>es'], ok: ['es'], badges: { es: '40+ events' } },
-        { text: 'Language shifts mark borders: Sales says "order", Billing says "invoice", Shipping says "consignment" for the same deal. Each cluster becomes a candidate <b>bounded context</b>.', nodes: ['sales', 'inv', 'ship', 'bill', 'cat'], badges: { sales: 'Order', bill: 'Invoice', ship: 'Shipment' } },
-        { text: 'Classify: Sales pricing and promotions are the <b>core subdomain</b>; Catalog and Shipping are <b>supporting</b>; invoicing on the ERP is <b>generic</b>. Put the best people on the core.', nodes: ['sales', 'cat', 'bill'], ok: ['sales'], badges: { sales: ['core', 'ok'], cat: 'supporting', bill: 'generic' } },
-        { text: 'Draw the <b>context map</b>: Catalog is upstream with an Open Host Service, contexts integrate by published events, Billing protects itself with an ACL.', flow: ['cat>sales', 'sales>bus', ['bus>inv', 'bus>ship', 'bus>bill'], 'bill>acl'], tone: 'ok' }
+        { text: 'Domain experts and developers stand at a long wall. They write <b>domain events</b>, things that happen in the business, on orange sticky notes (OrderPlaced, StockReserved, InvoiceIssued) and put them in time order. This workshop is called <b>Event Storming</b>.', flow: ['team>es'], ok: ['es'], badges: { es: '40+ events' } },
+        { text: 'Listen for the place where the words change. For the same deal, Sales says "order", Billing says "invoice" and Shipping says "consignment". Each group of notes with its own words is a candidate <b>bounded context</b>. This is the right signal: the border follows the language, not the database tables.', status: 'correct', nodes: ['sales', 'inv', 'ship', 'bill', 'cat'], badges: { sales: 'Order', bill: 'Invoice', ship: 'Shipment' } },
+        { text: 'Rank the parts. Pricing and promotions in Sales are the <b>core subdomain</b>: they make this shop better than its rivals. Catalog and Shipping are <b>supporting</b>. Invoicing on the bought finance system is <b>generic</b>. Put the best people and the careful modelling on the core.', status: 'choose', nodes: ['sales', 'cat', 'bill'], ok: ['sales'], badges: { sales: ['core', 'ok'], cat: 'supporting', bill: 'generic' } },
+        { text: 'Draw the <b>context map</b>. Catalog supplies product data to everyone through one documented interface (an open host service, OHS). The contexts tell each other what happened with published events. Billing shields itself from the old finance system with a translation layer (an anti-corruption layer, ACL).', status: 'correct', flow: ['cat>sales', 'sales>bus', ['bus>inv', 'bus>ship', 'bus>bill'], 'bill>acl'], tone: 'ok' },
+        { text: '<b>Run an Event Storming workshop</b> when several teams share one system or before you split a monolith: it is the fastest way to find borders that follow the business. <b>Skip it</b> for a small data-entry application with one team.', status: 'choose', nodes: ['es', 'team'], badges: { es: ['start here', 'info'] } }
       ]
     },
     {
-      id: 'order', title: 'Placing an order across contexts', tone: 'info',
+      id: 'order', title: 'One order, four contexts, no shared transaction', tone: 'info',
       steps: [
-        { text: 'The storefront sends <code>PlaceOrder</code>. Sales loads <b>one Order aggregate</b> by ID; product data comes from Catalog\'s open host API, copied into value objects.', flow: ['web>sales', 'cat>sales'], badges: { sales: '1 aggregate' } },
-        { text: '<code>order.place()</code> checks the invariants (lines present, total matches, limit not exceeded), changes state and <b>records OrderPlaced</b>. One local transaction with an optimistic lock.', flow: ['sales>sdb'], ok: ['sales'], badges: { sdb: ['commit v7', 'ok'] } },
-        { text: 'The event is published after commit. Inventory, Billing and Shipping each react in <b>their own transaction</b>, on their own aggregates, keyed by <code>orderId</code>.', flow: ['sales>bus', ['bus>inv', 'bus>bill', 'bus>ship']], badges: { bus: 'OrderPlaced' } },
-        { text: 'Stock is out? Inventory publishes <code>StockReservationFailed</code> and Sales cancels the order: a <b>compensation</b>, not a rollback. The business accepts seconds of inconsistency.', flow: ['bus>inv'], warn: ['inv'], badges: { inv: ['out of stock', 'warn'] }, tone: 'warn' }
+        { text: 'The storefront sends the command <code>PlaceOrder</code>. Sales loads <b>one Order aggregate</b> by its ID. Product names and prices come from the Catalog interface and are copied into the order as plain values.', flow: ['web>sales', 'cat>sales'], badges: { sales: '1 aggregate' } },
+        { text: '<code>order.place()</code> checks the rules (the order has lines, the total matches, the limit is not exceeded), changes the state and <b>records the event OrderPlaced</b>. All of this is one local transaction. A version number guards against two saves at once (optimistic locking). This is correct: one aggregate, one transaction.', status: 'correct', flow: ['sales>sdb'], ok: ['sales'], badges: { sdb: ['commit v7', 'ok'] } },
+        { text: 'The event is published after the save. Inventory, Billing and Shipping each react in <b>their own transaction</b>, on their own aggregates, linked by <code>orderId</code>. For a moment the order exists and the invoice does not yet. That short delay is the price of keeping the contexts independent.', status: 'tradeoff', flow: ['sales>bus', ['bus>inv', 'bus>bill', 'bus>ship']], badges: { bus: 'OrderPlaced' } },
+        { text: 'What if the stock is gone? Inventory publishes <code>StockReservationFailed</code>, and Sales cancels the order. This is a <b>compensation</b>: a new action that undoes the first one. It is not a database rollback, because the first transaction is long finished.', status: 'fix', flow: ['bus>inv'], warn: ['inv'], badges: { inv: ['out of stock', 'warn'] }, tone: 'warn' },
+        { text: '<b>Use events between contexts</b> when the business accepts a delay of seconds, which is true for most flows: the shop keeps taking orders while Billing is down. <b>Keep things in one aggregate and one transaction</b> only when a rule must hold at every instant.', status: 'choose', nodes: ['sales', 'bus'], badges: { bus: ['seconds of delay', 'info'] } }
       ]
     },
     {
-      id: 'acl', title: 'Anti-corruption layer over a legacy ERP', tone: 'ok',
+      id: 'acl', title: 'Shielding your model from an old system', tone: 'ok',
       steps: [
-        { text: 'Billing must issue invoices through a 20-year-old ERP with codes like <code>STAT_CD=\'H3\'</code> and a customer record with 140 columns.', nodes: ['erp'], warn: ['erp'], badges: { erp: ['legacy model', 'warn'] } },
-        { text: 'Billing does not conform. Its <b>ACL</b> translates <code>OrderPlaced</code> into an ERP posting, and ERP replies into Billing\'s own <code>Invoice</code> and <code>AccountStatus</code> value objects.', flow: ['bus>bill', 'bill>acl', 'acl>erp'], ok: ['acl'], badges: { acl: ['translate', 'ok'] } },
-        { text: 'When the ERP is replaced, only the ACL changes. The Billing model and every consumer of Billing events stay the same. This is also how a <a href="strangler-fig.html">strangler fig</a> migration keeps its seams.', flow: ['acl>erp'], ok: ['bill'], labels: { erp: { label: 'New ERP', sub: 'swap behind ACL' } }, tone: 'ok' }
+        { text: 'Billing must issue invoices through a 20-year-old ERP (enterprise resource planning system, the company\'s finance software). It uses codes like <code>STAT_CD=\'H3\'</code> and a customer record with 140 columns. If Billing copies those names into its own code, the old design spreads into the new one.', status: 'problem', nodes: ['erp'], warn: ['erp'], badges: { erp: ['legacy model', 'warn'] } },
+        { text: 'So Billing does not adopt the ERP model. It puts an <b>anti-corruption layer (ACL)</b> at its edge. The ACL translates <code>OrderPlaced</code> into an ERP posting, and translates ERP replies into Billing\'s own clean <code>Invoice</code> and <code>AccountStatus</code> objects.', status: 'fix', flow: ['bus>bill', 'bill>acl', 'acl>erp'], ok: ['acl'], badges: { acl: ['translate', 'ok'] } },
+        { text: 'When the ERP is replaced, only the ACL changes. The Billing model and every consumer of Billing events stay the same. A <a href="strangler-fig.html">strangler fig</a> migration relies on the same idea.', status: 'correct', flow: ['acl>erp'], ok: ['bill'], labels: { erp: { label: 'New ERP', sub: 'swap behind ACL' } }, tone: 'ok' },
+        { text: '<b>Build an ACL</b> when the other system is old or bought, or when your context is core and must stay clean. The cost is mapping code to write and test. <b>Skip it and accept their model</b> (called conformist) when their model is good enough and the part is not important to you.', status: 'choose', nodes: ['acl', 'bill'], badges: { acl: ['for legacy or core', 'info'] } }
       ]
     },
     {
-      id: 'entity', title: 'Failure: services split by entity', tone: 'err',
+      id: 'entity', title: 'The common mistake: one service per table', tone: 'err',
       steps: [
-        { text: 'The team split by noun: Order service, Customer service, Product service. Each wraps a table with CRUD endpoints.', nodes: ['sales', 'cat', 'inv'], labels: { sales: { label: 'Order service', sub: 'CRUD' }, cat: { label: 'Product service', sub: 'CRUD' }, inv: { label: 'Customer svc', sub: 'CRUD' } } },
-        { text: 'Placing one order now calls Product, Customer and Order synchronously, then billing and shipping logic <b>reach into the Order service</b> to add their fields. Every flow crosses every service.', flow: ['web>sales', 'cat>sales', 'sales>bus', ['bus>inv', 'bus>bill', 'bus>ship']], err: ['sales'], labels: { sales: { label: 'Order service', sub: 'everyone edits it' } }, badges: { sales: ['3 teams, 1 model', 'err'] }, tone: 'err' },
-        { text: 'The shared <code>Order</code> grows to 60 fields, with rules from three teams. A billing change breaks shipping; releases need all teams. A <b>distributed monolith</b> with an <b>anaemic</b> core.', nodes: ['sdb', 'sales'], err: ['sdb', 'sales'], badges: { sdb: ['shared schema', 'err'] }, tone: 'err' },
-        { text: 'Fix: re-cut by <b>bounded context</b>. Each context keeps only the order data it needs and owns its rules. Event Storming the order flow is the fastest way to find the cut.', flow: ['sales>bus', ['bus>bill', 'bus>ship']], ok: ['sales', 'bill', 'ship'], tone: 'ok' }
+        { text: 'The team split by noun: Order service, Customer service, Product service. Each one wraps a table and offers create, read, update and delete (CRUD). It looks tidy on a diagram.', status: 'wrong', nodes: ['sales', 'cat', 'inv'], labels: { sales: { label: 'Order service', sub: 'CRUD' }, cat: { label: 'Product service', sub: 'CRUD' }, inv: { label: 'Customer svc', sub: 'CRUD' } } },
+        { text: 'Placing one order now calls Product, Customer and Order one after another, each waiting for the reply. Then the billing and shipping code <b>reach into the Order service</b> to add their own fields. Every business flow crosses every service.', status: 'problem', flow: ['web>sales', 'cat>sales', 'sales>bus', ['bus>inv', 'bus>bill', 'bus>ship']], err: ['sales'], labels: { sales: { label: 'Order service', sub: 'everyone edits it' } }, badges: { sales: ['3 teams, 1 model', 'err'] }, tone: 'err' },
+        { text: 'The shared <code>Order</code> grows to 60 fields with rules from three teams. A billing change breaks shipping, and a release needs all teams. This is a <b>distributed monolith</b>: services that must still be changed and released together. The model is also <b>anaemic</b>: the services only store data, and the rules live in whoever calls them.', status: 'problem', nodes: ['sdb', 'sales'], err: ['sdb', 'sales'], badges: { sdb: ['shared schema', 'err'] }, tone: 'err' },
+        { text: 'The fix: cut again, this time by <b>bounded context</b>. Each context keeps only the order data it needs and owns its own rules. An Event Storming session on the order flow is the fastest way to find the cut.', status: 'fix', flow: ['sales>bus', ['bus>bill', 'bus>ship']], ok: ['sales', 'bill', 'ship'], tone: 'ok' },
+        { text: '<b>A service per table is wrong</b> whenever several teams or several business flows share the data. <b>It is acceptable</b> only for plain reference data with no rules of its own, such as a list of countries.', status: 'choose', nodes: ['sales', 'cat', 'inv'], badges: { sales: ['cut by context', 'ok'] } }
       ]
     },
     {
-      id: 'hot', title: 'Flash sale: one aggregate becomes a hot spot', tone: 'warn',
+      id: 'hot', title: 'Flash sale: one aggregate that everyone must save', tone: 'warn',
       steps: [
-        { text: 'A <code>Campaign</code> aggregate holds the campaign <b>and all 5,000 reserved units</b>. During a flash sale 300 shoppers per second try to reserve.', flow: [['web>sales', 'web>sales'], 'sales>bus', 'bus>inv'], warn: ['inv'], labels: { inv: { label: 'Campaign aggr.', sub: '5,000 units inside' } } },
-        { text: 'Every reservation loads and saves the same aggregate. Optimistic-lock conflicts climb toward 100 %; retries make it worse. The <b>large-cluster aggregate</b> is the bottleneck, not the database.', nodes: ['inv'], err: ['inv'], badges: { inv: ['version conflicts', 'err'] }, tone: 'err' },
-        { text: 'Ask the business which rule is truly <b>transactional</b>. "Never sell more than 5,000" can be enforced per stock bucket or by a counter; "campaign title" does not need the units at all.', nodes: ['inv', 'team'], badges: { team: 'which invariant?' } },
-        { text: 'Split: <code>Campaign</code> (small) plus <code>StockBucket</code> aggregates (e.g. 50 buckets of 100). Each write touches one bucket; contention falls ~50×. See the <b>Model it</b> calculator.', nodes: ['inv'], ok: ['inv'], labels: { inv: { label: 'StockBucket ×50', sub: 'small aggregates' } }, badges: { inv: ['conflicts < 1 %', 'ok'] }, tone: 'ok' }
+        { text: 'A <code>Campaign</code> aggregate holds the campaign <b>and all 5,000 units reserved for it</b>. During a flash sale, 300 shoppers per second try to reserve a unit.', flow: [['web>sales', 'web>sales'], 'sales>bus', 'bus>inv'], warn: ['inv'], labels: { inv: { label: 'Campaign aggr.', sub: '5,000 units inside' } } },
+        { text: 'Every reservation loads and saves the same aggregate and bumps the same version number. Almost every save finds that someone else saved first and is rejected. The retries add even more load. The bottleneck is the <b>oversized aggregate</b>, not the database.', status: 'problem', nodes: ['inv'], err: ['inv'], badges: { inv: ['version conflicts', 'err'] }, tone: 'err' },
+        { text: 'Ask the business which rule truly needs one transaction. "Never sell more than 5,000" can be enforced on smaller pools of stock or with a counter. "Change the campaign title" does not need the units at all.', status: 'choose', nodes: ['inv', 'team'], badges: { team: 'which rule?' } },
+        { text: 'Split it: one small <code>Campaign</code> aggregate plus <code>StockBucket</code> aggregates, for example 50 buckets of 100 units. Each reservation touches one bucket, so clashes fall about 50 times. The <b>Model it</b> calculator shows the numbers.', status: 'fix', nodes: ['inv'], ok: ['inv'], labels: { inv: { label: 'StockBucket ×50', sub: 'small aggregates' } }, badges: { inv: ['conflicts < 1 %', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose small aggregates by default.</b> Keep objects together in one aggregate only when a rule spans them and must hold at every instant, and only a few users write to it at once. The cost of small aggregates: rules that span several of them are checked a moment later, through events.', status: 'choose', nodes: ['inv', 'bus'] }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'There are three separate decisions: <b>where to cut the system</b>, <b>how big each aggregate is</b>, and <b>how the parts talk</b>. First ask whether the business rules are complex at all. If they are not, plain data-entry code is the right choice and DDD is too much.', status: 'choose', nodes: ['team', 'es'], badges: { team: ['complex rules?', 'info'] } },
+        { text: '<b>Where to cut:</b> by bounded context, following the places where the language changes. One model and one team per context. Start with modules in one deployable unit, and make a context a separate service only when it needs its own scaling or release rhythm.', status: 'correct', nodes: ['cat', 'sales', 'inv', 'ship', 'bill'], ok: ['cat', 'sales', 'inv', 'ship', 'bill'], tone: 'ok' },
+        { text: '<b>Aggregate size:</b> small, around one rule that must always hold. Refer to other aggregates by ID. Change one aggregate per transaction.', status: 'correct', flow: ['sales>sdb'], ok: ['sales', 'sdb'], badges: { sales: ['1 aggregate / tx', 'ok'] }, tone: 'ok' },
+        { text: '<b>How the parts talk:</b> publish an event for "something happened", so the sender does not wait and does not fail when a receiver is down. Use a direct call for "I need this data now". Add an anti-corruption layer in front of old or bought systems.', status: 'correct', flow: ['sales>bus', ['bus>inv', 'bus>ship', 'bus>bill'], 'bill>acl', 'acl>erp'], ok: ['bus', 'acl'], tone: 'ok' },
+        { text: '<b>Where to spend the effort:</b> full DDD modelling on the core subdomain only. Keep supporting parts simple. Buy the generic ones.', status: 'choose', nodes: ['sales', 'cat', 'bill'], badges: { sales: ['core: model it', 'ok'], bill: ['generic: buy', 'info'] } },
+        { text: '<b>Never</b>: one service per table; one shared database that every team writes to; one company-wide definition of "Customer"; or an aggregate that loads thousands of objects to change one field.', status: 'wrong', nodes: ['sdb', 'sales'], err: ['sdb'], badges: { sdb: ['no shared tables', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Choose how you cut the system, how big your aggregates are and how the parts integrate. The meters show coupling, consistency, autonomy, contention and the cost of change. Numbers are <em>illustrative</em>; the direction of each change is the point.',
+    intro: 'You are designing an online shop with several teams. Make three choices: where to cut the system, how big the aggregates are, and how the parts exchange data. Then read the diagram, the meters and the verdict below it. On every meter a long green bar is good and a short red bar is bad. The numbers are <em>illustrative</em>; the direction of each change is the point.',
+    meterHelp: {
+      'Coupling (low is good)': 'How much the parts depend on each other, counted as links that cross a boundary in one business flow. A long green bar means low coupling, which is good.',
+      'Consistency ease': 'How easy it is to keep related data correct at the same instant. A long bar means easy. Note that the easiest option (one shared database) is also the one that ties every team together.',
+      'Team autonomy': 'How far one team can change its part without asking other teams. Higher is better.',
+      'Write contention': 'How often two saves to the same aggregate clash. A long green bar means clashes are rare, which is good.',
+      'Change cost': 'How far a typical business change spreads. A long green bar means most changes stay inside one part, which is good.',
+      'Request-path resilience': 'Whether one failing part breaks a user request. A long green bar means a request survives a slow or failed neighbour, which is good.'
+    },
     controls: [
-      { id: 'cut', label: 'Boundary choice', type: 'seg', value: 'bc', options: [
-        { v: 'entity', l: 'By entity (CRUD)' }, { v: 'layer', l: 'By layer' }, { v: 'bc', l: 'By bounded context' }] },
-      { id: 'agg', label: 'Aggregate size', type: 'seg', value: 'small', options: [
-        { v: 'large', l: 'Large cluster' }, { v: 'small', l: 'Small, ref by ID' }] },
-      { id: 'int', label: 'Integration between parts', type: 'seg', value: 'events', options: [
-        { v: 'db', l: 'Shared database' }, { v: 'sync', l: 'Sync API calls' }, { v: 'events', l: 'Domain events + ACL' }] }
+      { id: 'cut', label: 'Where you draw the boundaries', hint: 'How you split the system into parts (modules or services) and teams.', type: 'seg', value: 'bc', options: [
+        { v: 'entity', l: 'By entity (one per table)', hint: 'One part per noun: Order service, Customer service, Product service, each doing plain create, read, update, delete (CRUD). Easy to start. Every business flow then crosses several parts, and several teams edit the same one.' }, { v: 'layer', l: 'By layer', hint: 'One team for screens, one for business logic, one for data. Each team is a specialist, but every feature needs all three teams.' }, { v: 'bc', l: 'By bounded context', hint: 'One part per area of the business where the words have one meaning: Sales, Billing, Shipping. Most changes stay inside one team. It takes work with domain experts to find the borders.' }] },
+      { id: 'agg', label: 'Aggregate size', hint: 'How many objects are loaded and saved together in one transaction.', type: 'seg', value: 'small', options: [
+        { v: 'large', l: 'Large cluster', hint: 'Many linked objects saved as one unit, for example a campaign with all its 5,000 units. Rules across them are easy to check. Under load, writers keep rejecting each other and saves are slow.' }, { v: 'small', l: 'Small, linked by ID', hint: 'Each aggregate holds only what one rule needs and points to others by ID. Saves are fast and rarely clash. Rules that span aggregates are checked a moment later, through events.' }] },
+      { id: 'int', label: 'How the parts exchange data', hint: 'The way one part learns what happened in another.', type: 'seg', value: 'events', options: [
+        { v: 'db', l: 'Shared database', hint: 'Every part reads and writes the same tables. Data is always in step, in one transaction. But any table change needs every team, and one database failure stops everything.' }, { v: 'sync', l: 'Direct calls that wait', hint: 'One part calls another over the network and waits for the reply (a synchronous call, usually an HTTP request in the common web style called representational state transfer (REST)). Simple to follow. If the called part is slow or down, the caller is too.' }, { v: 'events', l: 'Domain events + ACL', hint: 'A part publishes "this happened" and the others react later. An anti-corruption layer (ACL) translates foreign data at the edge. Parts stay independent and survive each other\'s outages. Data is briefly out of step.' }] }
     ],
     evaluate(s) {
       const c = (x) => Math.max(0.05, Math.min(1, x));
@@ -277,19 +312,19 @@ SD.register({
         { k: 'Request-path resilience', v: s.int === 'sync' ? 'availability multiplies per hop' : s.int === 'db' ? 'one DB = one failure domain' : 'consumers can lag safely', s: c(lat) }
       ];
       const notes = [];
-      if (ent) notes.push('Per-entity services put one noun with many meanings (Order as cart, invoice, parcel) in one place and scatter each flow across services. Fowler calls the result an <b>anaemic</b> model when the rules move into callers.');
-      if (lay) notes.push('Teams per layer (UI, logic, data) turn every feature into a cross-team project. Conway\'s law then hard-wires that layering into the system.');
-      if (big) notes.push('Large-cluster aggregates load whole graphs and serialise every writer on one version number. Vernon: <b>design small aggregates</b>, reference others <b>by identity</b>.');
-      if (s.int === 'db') notes.push('A shared database is a <b>shared kernel</b> nobody agreed to: any schema change needs every team. Keep a schema per context.');
-      if (s.int === 'sync' && bc) notes.push('Sync calls are fine for queries (Open Host Service). For "something happened", publish a domain event so the caller does not wait or fail.');
-      if (s.int === 'events') notes.push('Publish integration events with an <b>outbox</b> or Spring Modulith\'s publication registry; consumers translate them in an <b>ACL</b> and must be idempotent.');
+      if (ent) notes.push('Services per entity put one noun with many meanings (Order as basket, invoice, parcel) in one place and spread each flow across services. Fowler calls the result an <b>anaemic</b> model when the rules move into the callers.');
+      if (lay) notes.push('Teams per layer (screens, logic, data) turn every feature into a cross-team project. Conway\'s law (a system ends up shaped like the organisation that builds it) then fixes that layering into the system.');
+      if (big) notes.push('Large-cluster aggregates load many linked objects and make every writer compete for one version number. Vernon: <b>design small aggregates</b>, reference others <b>by identity</b>.');
+      if (s.int === 'db') notes.push('A shared database is a <b>shared kernel</b> (a jointly owned piece of model) that nobody agreed to: any table change needs every team. Keep a separate schema per context.');
+      if (s.int === 'sync' && bc) notes.push('Direct calls are fine for questions ("give me this product"), through an open host service (OHS). For "something happened", publish a domain event so the caller does not wait or fail.');
+      if (s.int === 'events') notes.push('Publish events reliably with an <b>outbox</b> (the event is stored in the same transaction as the data, then sent) or with Spring Modulith\'s publication registry. Consumers translate them in an <b>ACL</b> and must be idempotent: handling the same event twice must do no harm.');
       let verdict;
-      if (bc && !big && s.int === 'events') verdict = '✅ <b>Textbook strategic + tactical DDD.</b> Boundaries follow the language, aggregates are small, contexts integrate by events.';
-      else if (bc && !big) verdict = '👍 <b>Good boundaries</b>; ' + (s.int === 'db' ? 'but the shared database undoes them. Split schemas.' : 'move "something happened" calls to events to remove runtime coupling.');
-      else if (bc) verdict = '⚠ <b>Right contexts, wrong aggregates.</b> Split the large cluster around its true invariants before load finds it for you.';
-      else if (ent && s.int === 'db') verdict = '❌ <b>Distributed monolith by noun.</b> Shared tables plus per-entity services: all the cost of distribution, none of the independence.';
-      else if (ent) verdict = '⚠ <b>Entity services look tidy but couple every flow.</b> Re-cut by bounded context using Event Storming.';
-      else verdict = '❌ <b>Layer split</b> maximises cross-team handoffs. Slice vertically by business capability.';
+      if (bc && !big && s.int === 'events') verdict = '✅ <b>Good for a system with complex business rules and several teams.</b> The borders follow the language, aggregates are small, and contexts talk through events. The cost: data in other contexts is a moment behind, and you need reliable event delivery. For a simple data-entry application this is more than you need.';
+      else if (bc && !big) verdict = s.int === 'db' ? '⚠ <b>Good borders, undone by the shared database.</b> The teams are separate on paper, but every table change still needs all of them. <b>To fix it:</b> give each context its own schema and exchange domain events.' : '👍 <b>Good borders and small aggregates.</b> Direct calls are fine for questions. The weak point: a slow or failed neighbour now breaks the caller. <b>To improve it:</b> publish "something happened" as events.';
+      else if (bc) verdict = '⚠ <b>Right contexts, wrong aggregates.</b> Fine while few users write. Under load, saves to the large aggregate keep rejecting each other. <b>To fix it:</b> find the one rule that must hold at every instant and split the aggregate around it.';
+      else if (ent && s.int === 'db') verdict = '❌ <b>Bad for any multi-team system: a distributed monolith.</b> Services per table on shared tables give you all the cost of separate services and none of the independence. <b>To fix it:</b> cut by bounded context and give each context its own schema.';
+      else if (ent) verdict = '⚠ <b>Looks tidy, but every flow crosses every service.</b> Acceptable only for plain reference data. <b>To fix it:</b> cut again by bounded context, using Event Storming to find the borders.';
+      else verdict = '❌ <b>Bad for delivery speed.</b> A split by layer means every feature must pass through every team. <b>To fix it:</b> cut vertically by business area (bounded context), so one team owns screens, logic and data for its area.';
       const name = (bcName, entName, layName) => (bc ? bcName : ent ? entName : layName);
       return {
         metrics, verdict, notes,
@@ -315,7 +350,7 @@ SD.register({
 
   widget: {
     title: 'Event Storming board: group the stickies into contexts',
-    caption: 'Fourteen <b>domain events</b> from an online shop, with arrows for "this leads to that". Pick a preset, or tap a sticky to move it to the next context. The board counts <b>cross-context links</b>, <b>language conflicts</b> (one context holding two meanings of a word) and a <b>coupling score</b>, then draws the resulting <b>context map</b> with a suggested integration pattern for every pair.'
+    caption: 'This is an <b>Event Storming</b> board for an online shop. Each orange note is a <b>domain event</b>, something that happened in the business. A line between two notes means "this leads to that". The coloured frames are the parts you cut the system into. Try this order: start with <b>By bounded context</b> and read the verdict in the log. Press <b>By entity</b> and watch the red dashed lines multiply: each one is a link that crosses a boundary. Press <b>One big model</b>: no red lines, but every meaning is mixed in one place. Then tap a note to move it and see the numbers change. Lower is better for all four numbers. Below the board, the <b>context map</b> shows which parts must talk and suggests how to connect each pair. The log says after every change whether the cut is good or a problem, and why.'
   },
 
   realWorld: {

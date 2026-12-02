@@ -3,31 +3,31 @@ SD.register({
   domain: 3,
   title: 'Translating OKRs to Tech',
   examples: 'Impact mapping, latency budgets',
-  tagline: 'Turn "grow retention" into <b>p95 page load &lt; 200 ms</b>, then into an <b>architecture tactic</b> and an <b>SLO</b> that proves it, so every technical decision can be traced back to a business result.',
+  tagline: 'Turn a business goal such as "grow retention" into a number the system must hit, such as <b>95% of page loads under 200 ms</b>. Then pick the <b>design choice</b> that reaches it and the <b>measurement</b> that proves it, so every technical decision can be traced back to a business result.',
   tldr: {
-    problem: 'Leadership sets goals in business words ("lift conversion", "cut cost to serve"). Engineering hears "build feature X" or "make it fast". Nobody can say which architecture work moves which goal, so the roadmap fills with outputs and the goals are graded by gut feel.',
-    idea: 'Build an explicit <b>traceability chain</b>: objective → key result → user journey → <b>non-functional requirement</b> written as a measurable quality scenario → <b>architecture tactic</b> → <b>SLO or fitness function</b> that is measured continuously. Split a latency target into a <b>budget per tier</b>.',
-    insight: 'A key result describes an <b>outcome</b> (behaviour or business number changes), not an output (we shipped a cache). The architect\'s job is the middle of the chain: a falsifiable hypothesis that "this tactic moves this NFR, and this NFR moves that KR", checked with real measurements, ideally an experiment.',
+    problem: 'Leadership sets goals in business words ("lift conversion", "cut cost to serve"). Engineering hears "build feature X" or "make it fast". Nobody can say which technical work moves which goal. The roadmap fills with things that were shipped, and the goals are graded by gut feel.',
+    idea: '<b>OKR</b> stands for <b>O</b>bjectives and <b>K</b>ey <b>R</b>esults: a goal in words plus the numbers that show it was reached. <b>NFR</b> stands for <b>n</b>on-<b>f</b>unctional <b>r</b>equirement: how well the system must work (speed, uptime, cost), not what it does. Link the two with an explicit <b>chain</b>: objective → key result (KR) → user journey → NFR with a number → <b>architecture tactic</b> (the design choice that reaches the number) → a check that runs all the time. That check is a <b>service level objective (SLO)</b>, a target measured in production, or a <b>fitness function</b>, an automated test in the build. A speed target for a whole journey is then split into a <b>time budget per tier</b>.',
+    insight: 'A key result describes an <b>outcome</b> (user behaviour or a business number changes), not an <b>output</b> (we shipped a cache). The architect owns the middle of the chain. It is a guess that can be proved wrong: "this tactic moves this quality number, and this quality number moves that key result". Check it with real measurements, ideally an experiment.',
     numbers: [
       { v: '0.1 s', l: 'mobile speed gain linked to +8.4% retail and +10.1% travel conversion (Deloitte for Google, "Milliseconds Make Millions", 2020)' },
-      { v: '+8%', l: 'sales from a Vodafone landing page with 31% better LCP in an A/B test (web.dev case study, 2021)' },
+      { v: '+8%', l: 'sales from a Vodafone landing page with 31% better Largest Contentful Paint (LCP: the time until the main content of the page is visible) in an A/B test, where two versions are shown to two random groups of users (web.dev case study, 2021)' },
       { v: '≈ 70%', l: 'Google\'s "success" score for stretch OKRs; committed OKRs should hit 100% (Google re:Work guide)' }
     ]
   },
 
   intro: {
-    what: 'An <b>OKR</b> is a goal written as an <b>Objective</b> (what we want, in words) plus 2–5 <b>Key Results</b> (numbers that show we got there). Translating OKRs to tech means finding which <b>quality of the system</b> (speed, availability, cost, auditability) drives each key result, writing it down as a measurable requirement, and choosing the architecture that meets it.',
+    what: 'Most companies set goals for each quarter or year. A common format is the <b>OKR</b>: Objectives and Key Results. The <b>objective</b> is a sentence that says what you want, for example "customers come back more often". A <b>key result (KR)</b> is a number that shows you got there, with a start value and a target, for example "share of users who return within 7 days goes from 38% to 42%".<br><br>A key result should be an <b>outcome</b>, not an <b>output</b>. An output is something the team shipped ("we added a cache"). An outcome is a change in what users do or in a business number ("more users return"). Shipping is easy to tick off. It does not prove that anything got better.<br><br>Software moves business numbers through its qualities: how fast it is, how often it is up, what it costs to run. A <b>non-functional requirement (NFR)</b> states one of these qualities. It says <i>how well</i> the system must work, not <i>what</i> it does. A useful NFR has a number and says who it is for: "on a 4G phone at the busiest hour, 95% of feed loads finish within 200 ms". The short form is <b>p95 &lt; 200 ms</b>. The <b>p95</b> (95th percentile) is the time that 95% of requests stay under, so only the slowest 5% take longer.<br><br>Translating OKRs to tech means building a <b>chain</b> from the goal down to the system:<br>• <b>Objective</b> and <b>key result</b>: the business goal and its number.<br>• <b>User journey</b>: the thing users do that limits the number, such as "open the app and see the feed".<br>• <b>NFR</b>: the quality that journey needs, with a number.<br>• <b>Architecture tactic</b>: one design choice that improves that quality, such as caching for speed or spare servers for uptime.<br>• <b>Service level objective (SLO)</b> or <b>fitness function</b>: a check that keeps measuring the NFR. An SLO measures it in production. A fitness function is an automated test in the build.<br><br>A request passes through several layers, called <b>tiers</b>: a cache near the user, the application, the database. A 200 ms target for the whole journey is therefore split into a <b>latency budget</b>: a time allowance for each tier, each with an owner. Latency is the time a request takes.<br><br>Why this matters: every link in the chain is a guess that can be tested. If pages get faster and users still do not return, you learn that speed was not the cause and you change the plan. Without the chain, technical work cannot be defended and is the first thing cut.',
     analogy: {
       icon: '🏃',
       title: 'Training for a marathon time',
       text: 'The goal "finish a marathon in under 4 hours" is the objective and key result. A coach turns it into a <b>pace budget</b>: 5:41 per km, split over 42 km. That pace drives the training tactics (long runs, intervals), and a watch measures every run against it. Architects do the same: a business goal becomes a latency or availability budget split across tiers, tactics are chosen to meet it, and dashboards measure it. The analogy breaks in one place: running faster always helps the runner, but past a point a faster page no longer moves the business number.'
     },
-    problem: 'The company objective is "customers come back more often". The engineering roadmap says "migrate to Kubernetes" and "add GraphQL". Six months later retention is flat, nobody knows whether the platform work helped, and the next budget review cuts it. The question this answers is: <b>which measurable property of the system moves this business goal, how much is enough, and how will we know?</b>',
+    problem: 'The company objective is "customers come back more often". The key result is "7-day return rate from 38% to 42%". The engineering roadmap says "migrate to Kubernetes" and "add GraphQL". Both ship on time, so the key result is marked "on track".<br><br>Six months later the return rate is still <b>38%</b>. On mobile, the slowest 5% of page loads take <b>3.1 seconds</b> or more. Nobody measured that, and neither project changed it. At the next budget review nobody can show that the platform work helped, so it is cut.<br><br>Nothing was wrong with the engineering. What was missing is the link between the goal and the system. The question this topic answers is: <b>which measurable quality of the system moves this business number, how much of it is enough, and how will we know?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Goals in slides, features in Jira',
-        text: 'Leadership publishes objectives. Teams translate them into a list of features and technical projects, ship them, and mark the key results "on track" because the work is done.',
+        text: 'Leadership publishes objectives. Teams turn them into a list of features and technical projects, ship them, and mark the key results "on track" because the work is done. <b>This works until someone asks whether the business number moved</b>: nothing connects the shipped work to it.',
         scene: {
           nodes: [
             { id: 'obj', label: 'Objective', sub: 'grow retention', kind: 'policy', at: [70, 0] },
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Outputs shipped, outcome unchanged',
-        text: 'Everything shipped, yet returning users did not move. Pages still take 3 seconds on mobile, which nobody measured. The key result was graded on <b>output</b> (we built it), not <b>outcome</b> (users behaved differently).',
+        text: 'Everything shipped, yet the share of returning users did not move. On mobile, the slowest 5% of page loads still take 3.1 seconds or more (p95 = 3.1 s), and nobody measured it. <b>This is the problem:</b> the key result was graded on <b>output</b> (we built it), not on <b>outcome</b> (users behaved differently), so six months went to work that could not move the goal.',
         scene: {
           nodes: [
             { id: 'obj', label: 'Objective', sub: 'grow retention', kind: 'policy', at: [70, 0] },
@@ -60,7 +60,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'A chain you can measure',
-        text: 'Map the goal to a journey ("open the app and see my feed") and a <b>quality target</b> (p95 load under 200 ms). Pick a <b>tactic</b> (edge caching) and an <b>SLO</b> that watches it. Now the team can test whether faster pages really bring people back.',
+        text: 'Map the goal to a user journey ("open the app and see my feed") and a <b>quality target</b>, the non-functional requirement (NFR): 95% of loads under 200 ms. Pick a <b>tactic</b> that reaches it (keep copies of the page near the user, called edge caching). Add a <b>service level objective (SLO)</b> that measures it all the time. <b>This is the fix because</b> every link can now be checked, including whether faster pages really bring people back. Skip the full chain only for early prototypes, where you do not yet know which user behaviour matters: run small experiments first.',
         scene: {
           nodes: [
             { id: 'obj', label: 'Objective', sub: 'grow retention', kind: 'policy', at: [70, 0] },
@@ -89,31 +89,43 @@ SD.register({
       'You need to rank quality attributes against each other, not trace one goal: use <a href="quality-attributes.html">Quality Attributes &amp; ATAM</a>'
     ],
     glossary: [
-      { term: 'Objective', def: 'A qualitative, inspiring statement of what you want to achieve this period.' },
-      { term: 'Key result', def: 'A number that shows progress toward the objective; it measures an outcome, not a task.' },
-      { term: 'Outcome vs output', def: 'An output is something you shipped; an outcome is a change in user behaviour or a business number.' },
-      { term: 'NFR', def: 'Non-functional requirement: a quality the system must have, such as speed, availability or cost, ideally with a number.' },
-      { term: 'Quality attribute scenario', def: 'A testable NFR: source, stimulus, environment, artefact, response and response measure (SEI).' },
-      { term: 'Architecture tactic', def: 'A design decision that improves one quality attribute, such as caching for latency or redundancy for availability.' },
-      { term: 'Latency budget', def: 'An end-to-end latency target split into an allowance for each tier and network hop.' },
-      { term: 'Fitness function', def: 'An automated check that an architectural characteristic still meets its target (Ford, Parsons, Kua).' }
+      { term: 'OKR (Objectives and Key Results)', def: 'A way to write goals: one objective in words plus 2–5 key results, which are numbers that show the objective was reached.' },
+      { term: 'Objective', def: 'A sentence that says what you want to achieve this period. It has no number.' },
+      { term: 'Key result (KR)', def: 'A number that shows progress toward the objective, with a start value and a target. It measures an outcome, not a task.' },
+      { term: 'Outcome vs output', def: 'An output is something you shipped. An outcome is a change in user behaviour or in a business number.' },
+      { term: 'NFR (non-functional requirement)', def: 'A quality the system must have, such as speed, availability or cost, ideally with a number. It says how well the system works, not what it does.' },
+      { term: 'p95 (95th percentile)', def: 'The value that 95% of requests stay under. "p95 load &lt; 200 ms" means at most 5 in 100 loads take longer than 200 ms. p99 is the same idea for 99%.' },
+      { term: 'Quality attribute scenario', def: 'An NFR written so it can be tested: who causes it (source), what happens (stimulus), under which conditions (environment), which part responds (artefact), what it does (response) and the number that counts as success (response measure). The format comes from the Software Engineering Institute (SEI).' },
+      { term: 'Architecture tactic', def: 'A design decision that improves one quality, such as caching for speed or redundancy (spare copies) for availability.' },
+      { term: 'Latency budget', def: 'Latency is the time a request takes. A budget splits the target for a whole journey into an allowance for each tier and each network hop.' },
+      { term: 'SLO (service level objective)', def: 'A target for a measured quality over a time window, for example "95% of feed loads under 200 ms over 28 days". The measurement behind it is the service level indicator (SLI).' },
+      { term: 'Fitness function', def: 'An automated check that an architectural quality still meets its target, for example a load test that runs on every build (Ford, Parsons, Kua).' },
+      { term: 'RUM (real-user monitoring)', def: 'Measuring speed in the browsers and apps of real users, not on the servers. It includes the network and the time to draw the page.' },
+      { term: 'LCP (Largest Contentful Paint)', def: 'The time from opening a page until its main content is visible. A standard measure of how fast a page feels.' },
+      { term: 'CDN / edge cache', def: 'A content delivery network (CDN) is a set of servers near users, called the edge, that keep copies of pages and files. A request answered from a copy is a cache hit. One that must go to the origin servers is a miss.' },
+      { term: 'Goodhart\'s law', def: 'When a measure becomes a target, people improve the number and not the thing it stood for.' },
+      { term: 'Guard metric', def: 'A second number you watch so that improving the first one does not quietly harm something else.' },
+      { term: 'Unit economics', def: 'Cost divided by a unit of business, such as cost per order. It stays meaningful when the business grows.' },
+      { term: 'AZ (availability zone)', def: 'One of several separate data centres in the same cloud region. Multi-AZ means running in more than one, so the loss of one does not stop the service.' },
+      { term: 'Idempotent', def: 'An operation that gives the same result when repeated. An idempotent payment call can be retried after a timeout without charging twice.' },
+      { term: 'ATAM, SRE, CI', def: 'ATAM is the Architecture Tradeoff Analysis Method, a way to rank qualities against each other. SRE is site reliability engineering, the practice of running production systems with SLOs. CI is continuous integration: every change is built and tested automatically.' }
     ]
   },
 
   requirements: {
     functional: [
-      'Every architecture initiative names the <b>objective and key result</b> it serves, or is labelled "hygiene" honestly',
+      'Every architecture initiative names the <b>objective and key result (KR)</b> it serves, or is honestly labelled "hygiene" (upkeep work)',
       'Key results measure <b>outcomes</b> (behaviour, revenue, cost per unit), never outputs ("ship X")',
       'Each KR maps to one or more <b>user journeys</b> and the system quality that limits them',
-      'Write the quality as a <b>measurable scenario</b>: stimulus, environment, response measure (p95, %, $)',
-      'Split end-to-end targets into <b>budgets per tier</b> with an owner for each',
-      'Close the loop: an <b>SLO or fitness function</b> measures the NFR, and an experiment checks the NFR really moves the KR'
+      'Write the quality as a <b>measurable scenario</b>: what happens, under which conditions, and the number that counts as success (a p95, a percentage, a cost)',
+      'Split targets for a whole journey into <b>budgets per tier</b> with an owner for each',
+      'Close the loop: a <b>service level objective (SLO) or fitness function</b> measures the non-functional requirement (NFR), and an experiment checks that the NFR really moves the KR'
     ],
     nonFunctional: [
       'Traceability: 100% of funded tech initiatives link to a KR or a named risk',
-      'Latency NFRs stated as percentiles (p95/p99) from real users (RUM), not averages from servers',
-      'Latency budget slack ≥ 10–20% of the target per journey (<em>rule of thumb</em>) for variance and new features',
-      'Availability NFRs as SLOs per journey, e.g. checkout 99.95% over 28 days',
+      'Latency NFRs stated as percentiles (p95, or p99 for the slowest 1%) measured at real users with real-user monitoring (RUM), not as averages from servers',
+      'Latency budget slack (spare time) ≥ 10–20% of the target per journey (<em>rule of thumb</em>), to absorb variation and new features',
+      'Availability NFRs as SLOs per journey, e.g. checkout succeeds 99.95% of the time over 28 days',
       'Cost KRs as <b>unit economics</b> (cost per order, per active user), not total cloud bill',
       'KR progress visible weekly from automated data, not quarterly from slides'
     ],
@@ -121,43 +133,44 @@ SD.register({
       '<b>Output KRs</b>: "launch the new cache" is a task, not a result',
       '<b>Vanity NFRs</b>: "the system must be fast and scalable" with no number',
       '<b>Average latency</b> targets that hide the slow tail users actually feel',
-      '<b>Goodhart traps</b>: optimising the proxy (server p95) while the real goal (retention) does not move',
+      '<b>Goodhart traps</b>: improving the stand-in number (p95 measured on the server) while the real goal (retention) does not move',
       '<b>One giant budget</b>: an end-to-end target with no per-tier owner, so every team assumes another will fix it'
     ]
   },
 
   calculator: {
+    intro: 'This models one page load and asks: does it meet the speed target? A request takes one of two paths. On a <b>hit</b>, a cache near the user answers and the load is fast. On a <b>miss</b>, the request crosses every <b>tier</b> (layer) of the system, and each tier adds a network round trip plus its own processing time. The target is a <b>p95</b>: 95% of loads must finish within it. Look at the last three outputs: the hit ratio you need, the p95 you get, and the average. Start with the defaults: the average is under 200 ms, yet p95 fails. Then raise the hit ratio to 95% and watch p95 pass.',
     inputs: [
-      { id: 'target', label: 'Target p95 page load (end to end)', min: 50, max: 2000, value: 200, step: 10, unit: 'ms' },
-      { id: 'tiers', label: 'Tiers on the miss path (edge, gateway, app, DB…)', min: 1, max: 8, value: 4, step: 1 },
-      { id: 'rtt', label: 'Network round trip per hop', min: 1, max: 150, value: 25, step: 1, unit: 'ms' },
-      { id: 'srv', label: 'Server time per tier (p95)', min: 1, max: 300, value: 30, step: 1, unit: 'ms' },
-      { id: 'hit', label: 'Edge (CDN) latency on a cache hit', min: 5, max: 200, value: 40, step: 5, unit: 'ms' },
-      { id: 'ratio', label: 'Current cache hit ratio', min: 0, max: 100, value: 80, step: 1, unit: '%' }
+      { id: 'target', label: 'Target page load time for 95% of requests (p95)', help: 'The goal for the whole journey: 95 of every 100 page loads must finish within this time. Lower is harder to reach.', min: 50, max: 2000, value: 200, step: 10, unit: 'ms' },
+      { id: 'tiers', label: 'Tiers a request crosses when the cache cannot answer', help: 'A tier is one layer a request passes through: edge, gateway, application, database (DB). Each extra tier adds time. Fewer is faster.', min: 1, max: 8, value: 4, step: 1 },
+      { id: 'rtt', label: 'Network round trip per tier', help: 'Round-trip time (RTT): the time for a message to reach the next tier and for the reply to come back. Lower is better.', min: 1, max: 150, value: 25, step: 1, unit: 'ms' },
+      { id: 'srv', label: 'Processing time inside each tier', help: 'How long each tier works on the request before it answers, for its slowest 5% of requests. Lower is better.', min: 1, max: 300, value: 30, step: 1, unit: 'ms' },
+      { id: 'hit', label: 'Page load time when the cache answers', help: 'A content delivery network (CDN) keeps copies of pages on servers near the user. This is the load time when such a copy is used (a cache hit). Lower is better.', min: 5, max: 200, value: 40, step: 5, unit: 'ms' },
+      { id: 'ratio', label: 'Share of requests the cache answers (hit ratio)', help: 'Out of 100 requests, how many are answered from the cache and skip the slow path. Higher is better.', min: 0, max: 100, value: 80, step: 1, unit: '%' }
     ],
     outputs: [
-      { label: 'Even budget per tier (target ÷ tiers)', fmt: 'ms', f: (v) => v.target / v.tiers },
-      { label: 'Miss path latency = tiers × (RTT + server)', fmt: 'ms', f: (v) => v.tiers * (v.rtt + v.srv) },
-      { label: 'Slack on the miss path (target − miss)', f: (v) => { const s = v.target - v.tiers * (v.rtt + v.srv); return (s >= 0 ? '+' : '') + Math.round(s) + ' ms' + (s < 0 ? ' (over budget)' : ''); } },
-      { label: 'Required cache hit ratio for p95 ≤ target', f: (v) => {
+      { label: 'Time allowance per tier if split evenly (target ÷ tiers)', help: 'The target divided equally between the tiers. A first rough budget: compare it with what each tier really needs.', fmt: 'ms', f: (v) => v.target / v.tiers },
+      { label: 'Load time when the cache cannot answer (a miss)', help: 'Tiers × (network round trip + processing time). This is the slow path. Lower is better.', fmt: 'ms', f: (v) => v.tiers * (v.rtt + v.srv) },
+      { label: 'Spare time on the slow path (target − miss)', help: 'Positive means even a cache miss meets the target, which is the safe case. Negative means a miss is over budget.', f: (v) => { const s = v.target - v.tiers * (v.rtt + v.srv); return (s >= 0 ? '+' : '') + Math.round(s) + ' ms' + (s < 0 ? ' (over budget)' : ''); } },
+      { label: 'Hit ratio needed to meet the target', help: 'How large a share of requests the cache must answer so that 95% of loads meet the target. 0% is best: the target holds without the cache.', f: (v) => {
         const miss = v.tiers * (v.rtt + v.srv);
         if (miss <= v.target) return '0% (misses already fit)';
         if (v.hit > v.target) return 'impossible: even hits are too slow';
         return '≥ 95% (≤ 5% of requests may miss)';
       } },
-      { label: 'p95 at the current hit ratio', f: (v) => { const miss = v.tiers * (v.rtt + v.srv); const slow = Math.max(miss, v.hit), fast = Math.min(miss, v.hit); const fracSlow = miss >= v.hit ? 1 - v.ratio / 100 : v.ratio / 100; const p = fracSlow > 0.05 ? slow : fast; return Math.round(p) + ' ms ' + (p <= v.target ? '✅' : '❌'); } },
-      { label: 'Mean latency (looks fine, hides the tail)', fmt: 'ms', f: (v) => (v.ratio / 100) * v.hit + (1 - v.ratio / 100) * v.tiers * (v.rtt + v.srv) }
+      { label: 'p95 load time with your current hit ratio', help: 'The load time that 95% of requests stay under with your settings. ✅ means it meets the target, ❌ means it does not.', f: (v) => { const miss = v.tiers * (v.rtt + v.srv); const slow = Math.max(miss, v.hit), fast = Math.min(miss, v.hit); const fracSlow = miss >= v.hit ? 1 - v.ratio / 100 : v.ratio / 100; const p = fracSlow > 0.05 ? slow : fast; return Math.round(p) + ' ms ' + (p <= v.target ? '✅' : '❌'); } },
+      { label: 'Average load time (can look fine while p95 fails)', help: 'The plain average over all requests. It mixes fast hits with slow misses, so it hides the slow requests. Do not use it as the target.', fmt: 'ms', f: (v) => (v.ratio / 100) * v.hit + (1 - v.ratio / 100) * v.tiers * (v.rtt + v.srv) }
     ],
-    note: 'Model: a request is either a <b>hit</b> served at the edge or a <b>miss</b> that crosses every tier (one RTT + server time each). With two latencies, the p95 is the slow one whenever more than 5% of requests take the slow path, so meeting a p95 with caching alone needs a <b>≥ 95% hit ratio</b>, whatever the mean says. Real tiers have jitter and parallel calls; the widget below samples that. Per-tier numbers are <em>illustrative</em>.'
+    note: '<b>How the numbers are worked out.</b> A request is either a <b>hit</b>, answered by the cache at the edge, or a <b>miss</b>, which crosses every tier and pays one network round trip plus the processing time in each. So there are only two load times: a fast one and a slow one. The p95 is the slow one whenever more than 5% of requests take the slow path. Real tiers vary from request to request and can run calls in parallel; the widget below samples that. The per-tier numbers are <em>illustrative</em>. <b>What to notice:</b> if a miss is over the target, caching meets a p95 target only with a <b>hit ratio of 95% or more</b>, whatever the average says. The average can sit well under the target while p95 fails.',
   },
 
   api: [
-    { m: 'DOC', p: 'OKR sheet (per quarter)', d: 'Objective in words; 2–5 KRs with baseline, target, owner and data source. Mark each as <b>committed</b> (must hit 100%) or <b>aspirational</b> (≈ 70% is success), as in Google\'s guide.' },
-    { m: 'DOC', p: 'Impact map', d: 'Adzic\'s four levels: <b>Why</b> (goal = the KR), <b>Who</b> (actors who can help or hinder), <b>How</b> (behaviour change we want), <b>What</b> (deliverables, including architecture work). Each branch is a hypothesis.' },
-    { m: 'YAML', p: 'okr-trace.yaml', d: 'Machine-readable chain: KR → journey → NFR scenario → tactic → SLO id. Reviewed in Git, rendered into a dashboard, and checked in CI so no SLO is orphaned.' },
-    { m: 'SLO', p: 'Journey SLO', d: 'E.g. "95% of feed page loads (RUM, LCP) &lt; 200 ms over 28 days". Owns the per-tier latency budget table and links back to the KR it serves.' },
-    { m: 'ADR', p: 'ADR: "Edge-cache the feed"', d: 'Context cites the KR and NFR; decision names the tactic; consequences state the expected NFR change, cost and how the experiment will prove it.' },
-    { m: 'DOC', p: 'KR review (monthly)', d: 'KR trend next to its NFRs and SLOs, experiment results, and a call: keep investing, change tactic, or drop the hypothesis.' }
+    { m: 'DOC', p: 'OKR sheet (per quarter)', d: 'The objective in words, and 2–5 key results (KRs), each with a start value (baseline), target, owner and data source. Mark each as <b>committed</b> (must hit 100%) or <b>aspirational</b> (a stretch goal where ≈ 70% is success), as in Google\'s guide.' },
+    { m: 'DOC', p: 'Impact map', d: 'Adzic\'s four levels: <b>Why</b> (the goal, which is the KR), <b>Who</b> (the people who can help or hinder), <b>How</b> (the behaviour change we want), <b>What</b> (the things we deliver, including architecture work). Each branch is a guess to test.' },
+    { m: 'YAML', p: 'okr-trace.yaml', d: 'The chain in a file a program can read: KR → journey → NFR scenario → tactic → SLO id. It is reviewed in Git, shown on a dashboard, and checked by continuous integration (CI), the automatic build, so no SLO is left without a KR.' },
+    { m: 'SLO', p: 'Journey SLO', d: 'For example "95% of feed page loads &lt; 200 ms over 28 days", measured as Largest Contentful Paint (LCP) at real users. It owns the latency budget table per tier and links back to the KR it serves.' },
+    { m: 'ADR', p: 'ADR: "Edge-cache the feed"', d: 'An architecture decision record (ADR) is a short note on one design decision. The context cites the KR and NFR. The decision names the tactic. The consequences state the expected NFR change, the cost and how the experiment will prove it.' },
+    { m: 'DOC', p: 'KR review (monthly)', d: 'The KR trend next to its NFRs and SLOs, the experiment results, and a decision: keep investing, change the tactic, or drop the guess.' }
   ],
   dataModel: [
     { name: 'okr_key_result', store: 'Postgres', fields: [['kr_id', 'text', 'pk'], ['objective', 'text'], ['metric_query', 'text'], ['baseline', 'numeric'], ['target', 'numeric'], ['kind', 'enum(committed, aspirational)'], ['owner', 'text'], ['quarter', 'text', 'idx']], note: 'The KR is an outcome metric with a query behind it, so progress comes from data.' },
@@ -204,72 +217,96 @@ SD.register({
 
   scenarios: [
     {
-      id: 'trace', title: 'Retention → p95 < 200 ms → edge cache', tone: 'info',
+      id: 'trace', title: 'From "grow retention" to a cache near the user', tone: 'info',
       steps: [
-        { text: 'Objective: <b>"customers come back more often"</b>. Key result: 7-day return rate from 38% to 42%. That is an outcome, so it needs a hypothesis about <i>why</i> people do not return.', flow: ['obj>kr'], badges: { kr: '38% → 42%' } },
-        { text: 'Data shows users who wait more than ~1 s for the feed return less often. The journey "open app → see feed" becomes the target. The NFR: <b>95% of feed loads &lt; 200 ms</b> on 4G at peak.', flow: ['kr>journey', 'journey>nfr'], badges: { nfr: 'p95 < 200 ms' } },
-        { text: 'Tactic: <b>cache the feed shell and assets at the edge</b>. A hit skips three tiers; only misses pay the full path.', flow: ['nfr>cdn', 'user>cdn'], ok: ['cdn'], badges: { cdn: ['hit 40 ms', 'ok'] } },
-        { text: 'An <b>SLO</b> watches the NFR from real users, and a monthly review checks the KR. If p95 drops but returns do not rise, the hypothesis was wrong: change the bet, not the dashboard.', flow: ['user>rum', 'rum>review', 'review>kr'], nodes: ['slo'], ok: ['slo'], tone: 'ok' }
+        { text: 'The objective is <b>"customers come back more often"</b>. The key result (KR) is a number: the share of users who return within 7 days goes from 38% to 42%. That is an outcome, so you first need a guess about <i>why</i> people do not return.', flow: ['obj>kr'], badges: { kr: '38% → 42%' } },
+        { text: 'The data shows that users who wait more than about 1 second for the feed return less often. So the journey "open app → see feed" is the one to improve. The quality target, the non-functional requirement (NFR), is: <b>95% of feed loads under 200 ms</b> on a 4G phone at the busiest hour. This is the right kind of target: it has a number and says who it is for.', status: 'correct', flow: ['kr>journey', 'journey>nfr'], badges: { nfr: 'p95 < 200 ms' } },
+        { text: 'The tactic: <b>keep a copy of the feed page and its files on servers near the user</b>. This is an edge cache, run on a content delivery network (CDN). A request answered from the copy (a hit) skips three tiers and takes about 40 ms. Only a miss pays for the full path.', status: 'fix', flow: ['nfr>cdn', 'user>cdn'], ok: ['cdn'], badges: { cdn: ['hit 40 ms', 'ok'] } },
+        { text: 'A <b>service level objective (SLO)</b> measures the NFR at real users all the time, and a monthly review checks the key result. Both numbers are needed: the SLO shows the pages got faster, the review shows whether users came back.', status: 'correct', flow: ['user>rum', 'rum>review', 'review>kr'], nodes: ['slo'], ok: ['slo'], tone: 'ok' },
+        { text: '<b>The chain is right when every link has a number.</b> If load time drops and returns do not rise, the guess was wrong: change the bet, not the dashboard. <b>Use the full chain</b> for any investment you must defend. For a first prototype, run small experiments first to learn which behaviour matters.', status: 'choose', nodes: ['review', 'kr'], badges: { review: ['judge by the KR', 'info'] } }
       ]
     },
     {
-      id: 'budget', title: 'Splitting the latency budget across tiers', tone: 'info',
+      id: 'budget', title: 'Splitting 200 ms between the tiers', tone: 'info',
       steps: [
-        { text: 'End-to-end target 200 ms. The network is not free: on 4G one round trip can cost <b>tens of milliseconds</b>, and the miss path has several.', flow: ['user>cdn', 'cdn>api', 'api>db'], badges: { cdn: 'edge 40', api: 'app 60', db: 'db 30' } },
-        { text: 'Budget table: edge 40 ms, network 50 ms, app 60 ms, DB 30 ms, slack 20 ms = 200 ms. Each tier has an <b>owner</b> and its own p95 dashboard.', nodes: ['cdn', 'api', 'db'], labels: { api: { label: 'Feed API', sub: '60 ms · team Feed' }, db: { label: 'Feed store', sub: '30 ms · team Data' } } },
-        { text: 'Careful: p95s do not add. The sum of per-tier p95s is a <b>pessimistic</b> bound; the real end-to-end p95 is lower unless tiers are slow together. Measure end to end; use tier budgets to find who is over.', nodes: ['rum'], badges: { rum: 'measure e2e' } },
-        { text: 'A new feature adds a call to a recommendations service (+45 ms). It does not fit. The budget makes the trade-off explicit: <b>parallelise it, cache it, or drop it</b>.', flow: ['cdn>api', 'api>db'], warn: ['api'], badges: { api: ['+45 ms', 'warn'] }, tone: 'warn' }
+        { text: 'The target for the whole journey is 200 ms. When the cache has no copy, the request crosses every tier. The network is not free: on 4G one round trip can cost <b>tens of milliseconds</b>, and this path has several.', status: 'problem', flow: ['user>cdn', 'cdn>api', 'api>db'], badges: { cdn: 'edge 40', api: 'app 60', db: 'db 30' } },
+        { text: 'Write a budget table: edge 40 ms, network 50 ms, application 60 ms, database 30 ms, spare (slack) 20 ms. The total is 200 ms. Each tier has an <b>owner</b> and its own dashboard. This is the fix for "the site is slow and nobody knows whose problem it is".', status: 'fix', nodes: ['cdn', 'api', 'db'], labels: { api: { label: 'Feed API', sub: '60 ms · team Feed' }, db: { label: 'Feed store', sub: '30 ms · team Data' } } },
+        { text: 'A common mistake: adding up the p95 of each tier and calling the sum the p95 of the journey. The tiers are rarely all slow on the same request, so that sum is <b>too pessimistic</b>. Measure the whole journey at the user. Use the tier budgets only to find which tier is over.', status: 'wrong', nodes: ['rum'], badges: { rum: 'measure the whole journey' } },
+        { text: 'A new feature adds a call to a recommendations service that takes 45 ms. Only 20 ms is spare, so it does not fit. The budget makes the choice visible: <b>run the call in parallel with another, cache its result, or drop the feature</b>.', status: 'tradeoff', flow: ['cdn>api', 'api>db'], warn: ['api'], badges: { api: ['+45 ms', 'warn'] }, tone: 'warn' },
+        { text: '<b>Split a budget per tier</b> when several teams own parts of one journey: it gives each team a number and shows the cost of every new feature. <b>Do not bother</b> for a single service owned by one team: one end-to-end target is enough there.', status: 'choose', nodes: ['cdn', 'api', 'db', 'rum'] }
       ]
     },
     {
-      id: 'conversion', title: 'Conversion KR → checkout 99.95% → multi-AZ + idempotency', tone: 'info',
+      id: 'conversion', title: 'From "more sales" to a checkout that stays up', tone: 'info',
       steps: [
-        { text: 'Objective: grow online revenue. KR: <b>checkout conversion 3.1% → 3.4%</b>. Funnel analysis shows failed payments and timeouts at the last step.', flow: ['obj>kr', 'kr>journey'], labels: { journey: { label: 'User journey', sub: 'pay for basket' } } },
-        { text: 'NFR: <b>checkout availability 99.95%</b> over 28 days, and a double charge rate of zero.', flow: ['journey>nfr'], labels: { nfr: { label: 'NFR scenario', sub: 'checkout 99.95%' }, slo: { label: 'SLO', sub: '99.95% · 28 d' } } },
-        { text: 'Tactics: run the checkout API <b>multi-AZ</b>; make payment calls <b>idempotent</b> (idempotency key per order) so a retry after a timeout never charges twice.', flow: ['api>pay'], ok: ['api'], badges: { api: ['multi-AZ', 'ok'], pay: ['Idempotency-Key', 'ok'] } },
-        { text: 'The SLO now guards the KR: a checkout outage burns budget and also shows up as lost conversion in the review.', flow: ['api>rum', 'rum>review'], nodes: ['slo'], ok: ['slo'], tone: 'ok' }
+        { text: 'The objective is to grow online revenue. The key result is <b>checkout conversion from 3.1% to 3.4%</b>: of 1,000 visitors, 34 buy and not 31. The data shows where buyers are lost: failed payments and timeouts at the last step.', status: 'problem', flow: ['obj>kr', 'kr>journey'], labels: { journey: { label: 'User journey', sub: 'pay for basket' } } },
+        { text: 'So the quality that limits this goal is not speed. It is availability. The NFR: <b>checkout works 99.95% of the time</b> over 28 days, and no customer is ever charged twice.', status: 'correct', flow: ['journey>nfr'], labels: { nfr: { label: 'NFR scenario', sub: 'checkout 99.95%' }, slo: { label: 'SLO', sub: '99.95% · 28 d' } } },
+        { text: 'Two tactics. Run the checkout service in several availability zones (AZs: separate data centres in one region), called <b>multi-AZ</b>, so the loss of one does not stop sales. Make the payment call <b>idempotent</b>: each order sends a unique key, so a retry after a timeout is recognised and never charges twice.', status: 'fix', flow: ['api>pay'], ok: ['api'], badges: { api: ['multi-AZ', 'ok'], pay: ['Idempotency-Key', 'ok'] } },
+        { text: 'The SLO now protects the key result. A checkout outage uses up the allowed 0.05% of failures, and it also shows up as lost sales in the review. Product and engineering look at the same event.', status: 'correct', flow: ['api>rum', 'rum>review'], nodes: ['slo'], ok: ['slo'], tone: 'ok' },
+        { text: '<b>Choose the tactic that fits the quality behind the goal.</b> Here the goal depends on availability, so redundancy and safe retries are right. A cache would make pages faster and would not fix a single failed payment.', status: 'choose', nodes: ['nfr', 'api', 'pay'], badges: { nfr: ['availability, not speed', 'info'] } }
       ]
     },
     {
-      id: 'goodhart', title: 'Goodhart: the proxy improves, the goal does not', tone: 'err',
+      id: 'goodhart', title: 'The number improves and users are worse off', tone: 'err',
       steps: [
-        { text: 'The team is rewarded for <b>server p95 &lt; 200 ms</b>. They move slow work to the client, where the server timer does not see it.', flow: ['cdn>api', 'api>db'], ok: ['api'], badges: { api: ['p95 120 ms ✓', 'ok'] } },
-        { text: 'Users now wait for a spinner while JavaScript fetches the real data. The page <b>looks</b> fast on the dashboard and <b>feels</b> slower.', flow: ['user>cdn'], err: ['user'], badges: { user: ['LCP 2.8 s', 'err'] }, tone: 'err' },
-        { text: 'The KR review shows the 7-day return rate <b>fell</b>. "When a measure becomes a target, it ceases to be a good measure" (Strathern\'s 1997 phrasing of Goodhart).', flow: ['rum>review', 'review>kr'], err: ['kr'], badges: { kr: ['38% → 37%', 'err'] } },
-        { text: 'Fix: measure the NFR <b>as users feel it</b> (RUM LCP), pair it with a guard metric, and keep the KR itself as the final judge.', nodes: ['rum', 'slo'], ok: ['rum', 'slo'], tone: 'ok' }
+        { text: 'The team is rewarded for one number: <b>p95 under 200 ms, measured on the server</b>. They move the slow work into the browser, where the server timer cannot see it. The dashboard shows 120 ms.', status: 'wrong', flow: ['cdn>api', 'api>db'], warn: ['api'], badges: { api: ['p95 120 ms ✓', 'warn'] } },
+        { text: 'Users now look at a loading spinner while JavaScript fetches the real data. The main content appears after 2.8 seconds (this time is the Largest Contentful Paint, LCP). The page <b>looks</b> fast on the dashboard and <b>feels</b> slower.', status: 'problem', flow: ['user>cdn'], err: ['user'], badges: { user: ['LCP 2.8 s', 'err'] }, tone: 'err' },
+        { text: 'The review shows that the 7-day return rate <b>fell</b> from 38% to 37%. This is Goodhart\'s law: "When a measure becomes a target, it ceases to be a good measure" (Strathern\'s 1997 phrasing of Goodhart).', status: 'problem', flow: ['rum>review', 'review>kr'], err: ['kr'], badges: { kr: ['38% → 37%', 'err'] } },
+        { text: 'The fix: measure the NFR <b>where users feel it</b>, with real-user monitoring (RUM) of LCP. Add a guard metric, a second number that would show harm, such as session length. Keep the key result as the final judge.', status: 'fix', nodes: ['rum', 'slo'], ok: ['rum', 'slo'], tone: 'ok' },
+        { text: '<b>A server-side number is right</b> for the budget of one tier and for finding faults. <b>It is wrong as the target</b> for a goal about users, because work can be moved to places it does not measure.', status: 'choose', nodes: ['rum', 'api'], badges: { rum: ['target: user side', 'ok'], api: ['server side: per tier', 'info'] } }
       ]
     },
     {
-      id: 'cost', title: 'At scale: a cost KR as cost per order', tone: 'warn',
+      id: 'cost', title: 'A cost goal: measure cost per order, not the total bill', tone: 'warn',
       steps: [
-        { text: 'Objective: profitable growth. KR: <b>cloud cost per order from $0.12 to $0.09</b> while orders grow 40%. The total bill may still rise, and that is fine.', flow: ['obj>kr'], labels: { kr: { label: 'Key result', sub: '$/order 0.12→0.09' } } },
-        { text: 'Tag every resource by service; divide the allocated bill by orders. The <b>feed store</b> turns out to be the biggest cost per order.', flow: ['db>cost'], warn: ['db'], badges: { cost: ['$0.12/order', 'warn'] }, tone: 'warn' },
-        { text: 'Tactics: the edge cache absorbs reads (fewer DB replicas), rightsize instances, move batch work to cheaper capacity. Check each against the latency NFR, so cost cuts do not break retention.', flow: ['user>cdn', 'cdn>api'], ok: ['cdn'], badges: { cdn: ['hit 92%', 'ok'] } },
-        { text: 'The review tracks both: cost per order down to $0.095, p95 unchanged. One KR, one guard metric.', flow: ['cost>review', 'rum>review'], ok: ['review'], badges: { review: ['$0.095 · p95 ok', 'ok'] }, tone: 'ok' }
+        { text: 'The objective is profitable growth. The key result: <b>cloud cost per order from $0.12 to $0.09</b> while orders grow 40%. The total bill may still rise, and that is fine. A target on the total bill would make growth look like failure.', status: 'correct', flow: ['obj>kr'], labels: { kr: { label: 'Key result', sub: '$/order 0.12→0.09' } } },
+        { text: 'Label (tag) every cloud resource with the service it belongs to. Divide each service\'s share of the bill by the number of orders. The <b>feed store</b> turns out to be the biggest cost per order.', status: 'problem', flow: ['db>cost'], warn: ['db'], badges: { cost: ['$0.12/order', 'warn'] }, tone: 'warn' },
+        { text: 'Tactics: let the edge cache answer most reads, so the database needs fewer copies. Shrink servers that are larger than their load needs (rightsizing). Move background jobs to cheaper machines. Check each change against the latency NFR, so that saving money does not make pages slow and hurt retention.', status: 'fix', flow: ['user>cdn', 'cdn>api'], ok: ['cdn'], badges: { cdn: ['hit 92%', 'ok'] } },
+        { text: 'The review tracks both numbers: cost per order is down to $0.095 and p95 is unchanged. One key result, one guard metric.', status: 'correct', flow: ['cost>review', 'rum>review'], ok: ['review'], badges: { review: ['$0.095 · p95 ok', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose cost per unit</b> (per order, per active user) for almost every cost goal. <b>Use the total bill</b> only for a fixed spending limit. <b>Always pair a cost goal with a guard metric</b> for speed or availability.', status: 'choose', nodes: ['cost', 'rum'], badges: { cost: ['per order', 'ok'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Start from the key result and ask: <b>which quality of the system limits this number?</b> The answer picks the tactic. Do not start from a technology you want to use.', status: 'choose', flow: ['obj>kr', 'kr>journey', 'journey>nfr'], badges: { nfr: ['which quality?', 'info'] } },
+        { text: '<b>The goal depends on speed</b> (retention, engagement): set a p95 load time measured at real users, and choose caching near the user, fewer network hops or calls in parallel.', status: 'correct', flow: ['user>cdn'], ok: ['cdn'], badges: { cdn: ['speed → cache', 'ok'] }, tone: 'ok' },
+        { text: '<b>The goal depends on requests succeeding</b> (checkout conversion): set an availability SLO, and choose several availability zones plus idempotent retries.', status: 'correct', flow: ['api>pay'], ok: ['api', 'pay'], badges: { api: ['uptime → multi-AZ', 'ok'] }, tone: 'ok' },
+        { text: '<b>The goal is cost</b>: measure cost per order, and choose caching, rightsizing and cheaper capacity, with latency as the guard metric.', status: 'correct', flow: ['db>cost', 'cost>review'], ok: ['cost'], badges: { cost: ['$ per order', 'ok'] }, tone: 'ok' },
+        { text: '<b>For the measurement</b>: choose a user-facing SLO for every goal. Add an A/B test (two versions shown to two random groups) when the investment is large, because only an experiment shows that the quality change <i>caused</i> the business change.', status: 'choose', flow: ['user>rum', 'rum>review'], nodes: ['slo'], ok: ['slo', 'rum'] },
+        { text: '<b>Never</b>: a key result that says "ship X"; a target with no number ("fast and scalable"); an average where a percentile is needed; or a server-side number as the only proof that users are better off.', status: 'wrong', nodes: ['kr', 'nfr', 'slo'], err: ['slo'], badges: { slo: ['"shipped" is not proof', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Pick an objective, a tactic and how you will measure it. Meters are <em>illustrative</em> scores based on how directly the tactic moves the NFR behind that objective, what it typically costs, and how trustworthy the measurement is.',
+    intro: 'You are an architect who must link one business goal to one piece of technical work. Pick the objective, the tactic (the design choice) and the way you will measure success. Then read the diagram, the meters and the verdict below it. A long green bar is good and a short red bar is bad. The scores are <em>illustrative</em>. They are based on how directly the tactic improves the quality behind that objective, what it typically costs, and how far the measurement can be trusted.',
     diagram: null,
+    meterHelp: {
+      'KR impact': 'How strongly this choice is expected to move the key result (KR), the business number. Higher is better.',
+      'Run + build cost': 'Money and effort to build the tactic and keep it running. A longer bar means cheaper, so longer is better.',
+      'Time to first evidence': 'Weeks until you have data that shows whether it worked. Fewer weeks is better.',
+      'Measurability': 'How well your measurement shows that the work really helped users. Higher is better.',
+      'Goodhart risk': 'Risk that the team improves the measured number while the real goal does not move (Goodhart\'s law). Lower risk is better; a long bar means low risk.',
+      'Traceability': 'How clear the link is from the key result to the quality target to the tactic. Higher is better.'
+    },
     controls: [
-      { id: 'obj', label: 'Objective', type: 'seg', value: 'retention', options: [
-        { v: 'retention', l: 'Retention', hint: 'KR: 7-day return rate' },
-        { v: 'revenue', l: 'Revenue / conversion', hint: 'KR: checkout conversion' },
-        { v: 'cost', l: 'Cost to serve', hint: 'KR: cost per order' },
-        { v: 'compliance', l: 'Compliance', hint: 'KR: audit findings, time to evidence' }] },
-      { id: 'tactic', label: 'Architecture tactic', type: 'seg', value: 'cache', options: [
-        { v: 'cache', l: 'Edge caching / CDN', hint: 'latency' },
-        { v: 'redundancy', l: 'Multi-AZ + idempotent retries', hint: 'availability' },
-        { v: 'efficiency', l: 'Rightsize + autoscale', hint: 'cost' },
-        { v: 'controls', l: 'Audit log + encryption', hint: 'security / compliance' },
-        { v: 'rewrite', l: 'Big re-platform', hint: 'everything, eventually' }] },
-      { id: 'measure', label: 'How you measure success', type: 'seg', value: 'slo', options: [
-        { v: 'output', l: 'Output: "shipped"', hint: 'task done' },
-        { v: 'server', l: 'Server metric', hint: 'server p95 / uptime' },
-        { v: 'slo', l: 'User-facing SLO', hint: 'RUM / journey SLO' },
-        { v: 'experiment', l: 'SLO + A/B test', hint: 'proves NFR → KR' }] }
+      { id: 'obj', label: 'Business objective', hint: 'The goal leadership set. Each one depends on a different quality of the system.', type: 'seg', value: 'retention', options: [
+        { v: 'retention', l: 'Retention', hint: 'Users come back more often. Key result: share of users who return within 7 days. It depends mostly on <b>speed</b>.' },
+        { v: 'revenue', l: 'Revenue / conversion', hint: 'More visitors finish a purchase. Key result: checkout conversion. It depends mostly on the checkout <b>staying up</b>.' },
+        { v: 'cost', l: 'Cost to serve', hint: 'Each order costs less to process. Key result: cloud cost per order. It depends on <b>efficiency</b>.' },
+        { v: 'compliance', l: 'Compliance', hint: 'Pass a security audit. Key result: number of audit findings and time to produce evidence. It depends on <b>security controls</b>.' }] },
+      { id: 'tactic', label: 'Architecture tactic (the design choice)', hint: 'A tactic improves one quality of the system. It helps a goal only if that goal depends on that quality.', type: 'seg', value: 'cache', options: [
+        { v: 'cache', l: 'Edge caching / CDN', hint: 'Keep copies of pages on servers near the user (a content delivery network, CDN). Improves <b>speed</b> and cuts load on your own servers. Cost: low to medium, and copies can be slightly out of date.' },
+        { v: 'redundancy', l: 'Multi-AZ + idempotent retries', hint: 'Run in several availability zones (AZs, separate data centres) and make retries safe to repeat. Improves <b>availability</b>. Cost: about twice the capacity.' },
+        { v: 'efficiency', l: 'Rightsize + autoscale', hint: 'Fit server sizes to the real load and add or remove servers automatically. Lowers <b>cost</b>. It does little for speed or uptime.' },
+        { v: 'controls', l: 'Audit log + encryption', hint: 'Record every privileged action and encrypt stored data. Improves <b>security and compliance</b>. It does nothing for speed or sales.' },
+        { v: 'rewrite', l: 'Big re-platform', hint: 'Move the whole system to a new platform. It touches every quality a little, costs the most and shows no result for about a year.' }] },
+      { id: 'measure', label: 'How you measure success', hint: 'What you look at to decide that the work paid off. The closer to the user and the business number, the more you can trust it.', type: 'seg', value: 'slo', options: [
+        { v: 'output', l: 'Output: "shipped"', hint: 'Success means the task is done. Free and quick, but it says nothing about whether users noticed.' },
+        { v: 'server', l: 'Server metric', hint: 'A number measured on your servers, such as server-side p95 or uptime. Cheap and precise, but it misses the network and the time to draw the page, so it can improve while users get slower.' },
+        { v: 'slo', l: 'User-facing SLO', hint: 'A service level objective (SLO) on a number measured at real users for one journey (real-user monitoring, RUM). It shows what users experience. It does not prove that it moved the business number.' },
+        { v: 'experiment', l: 'SLO + A/B test', hint: 'The SLO plus an experiment: two random groups of users get two versions. This is the only option that proves the quality change <b>caused</b> the business change. Cost: about 4 more weeks.' }] }
     ],
     evaluate(s) {
       const clamp = (x) => Math.max(0, Math.min(1, x));
@@ -301,20 +338,21 @@ SD.register({
       ];
 
       const notes = ['Chain: <b>' + kr + '</b> → NFR <b>' + nfr + '</b> → ' + tLabel[0] + ' → ' + sloSub + '.'];
-      if (fit < 0.3) notes.push('This tactic does not plausibly move the NFR behind this objective. It may still be worth doing, but fund it under its own goal.');
-      if (s.tactic === 'rewrite') notes.push('A re-platform touches every attribute a little and none soon. Executives hear "a year with no KR movement"; slice it into strangler steps that each move one NFR.');
-      if (s.measure === 'output') notes.push('"Shipped" is an output. The KR can be graded green while users notice nothing.');
-      if (s.measure === 'server') notes.push('Server-side p95 misses DNS, TLS, network and client rendering. Users can get slower while the server number improves.');
-      if (s.measure === 'experiment') notes.push('A holdout or slowdown experiment shows whether the NFR change <b>causes</b> the KR change; worth it for big bets.');
-      if (s.obj === 'cost' && s.tactic === 'cache') notes.push('Caching cuts origin load and egress from the origin, so it helps cost per order too: one tactic serving two KRs.');
+      if (fit < 0.3) notes.push('This tactic does not plausibly improve the quality behind this objective. It may still be worth doing, but fund it under its own goal.');
+      if (s.tactic === 'rewrite') notes.push('A re-platform touches every quality a little and none soon. Executives hear "a year with no movement in the key result". Cut it into small migration steps that each move one quality number (see the Strangler Fig topic).');
+      if (s.measure === 'output') notes.push('"Shipped" is an output. The key result can be graded green while users notice nothing.');
+      if (s.measure === 'server') notes.push('A server-side p95 misses the name lookup (DNS), the secure connection setup (TLS), the network and the time the browser needs to draw the page. Users can get slower while the server number improves.');
+      if (s.measure === 'experiment') notes.push('An experiment that keeps the old version for one group (a holdout), or deliberately slows one group down, shows whether the quality change <b>causes</b> the change in the key result. Worth it for big bets.');
+      if (s.obj === 'cost' && s.tactic === 'cache') notes.push('Caching reduces the load on your own servers (the origin) and the data they send out, so it lowers cost per order too: one tactic serving two key results.');
 
       let verdict;
-      if (fit < 0.3) verdict = '❌ <b>Wrong lever.</b> No credible path from this tactic to this key result.';
-      else if (s.measure === 'output') verdict = '⚠ <b>Right idea, unmeasured.</b> Without an NFR measurement you cannot tell whether it moved the KR.';
-      else if (s.tactic === 'rewrite') verdict = '⚠ <b>Too slow to show impact this quarter.</b> Break it into tactics that each move one NFR.';
-      else if (fit >= 0.75 && s.measure === 'experiment') verdict = '✅ <b>Full chain:</b> direct tactic, user-facing SLO and causal evidence that it moves the KR.';
-      else if (fit >= 0.75) verdict = '👍 <b>Good trace.</b> Add an experiment for large investments to prove the NFR really moves the KR.';
-      else verdict = '👍 <b>Plausible but indirect.</b> Write the hypothesis down and look for a more direct tactic.';
+      if (fit < 0.3) verdict = '❌ <b>Bad: wrong lever.</b> This tactic does not improve the quality that this objective depends on, so the key result will not move. <b>To fix it:</b> pick the tactic that matches the goal: caching for retention, multi-AZ for conversion, rightsizing for cost, audit log for compliance.';
+      else if (s.measure === 'output') verdict = '⚠ <b>Risky: a sensible tactic with no proof.</b> "Shipped" only says the work is done. You cannot tell whether it moved the key result. <b>To fix it:</b> measure with a user-facing SLO at least.';
+      else if (s.tactic === 'rewrite') verdict = '⚠ <b>Too slow for a quarterly goal.</b> A re-platform shows no result for about 40 weeks, and its effect on this one goal is indirect. <b>To fix it:</b> break it into smaller tactics that each move one quality number.';
+      else if (fit >= 0.75 && s.measure === 'experiment') verdict = '✅ <b>Good: the full chain.</b> The tactic improves the right quality, an SLO measures it at real users, and the experiment proves that it moves the key result. Right for large investments. The cost: a few more weeks before you have the evidence.';
+      else if (fit >= 0.75 && s.measure === 'server') verdict = '👍 <b>Right tactic, weak measurement.</b> The tactic fits the goal, but a server-side number can improve while users see no change. <b>To fix it:</b> measure with a user-facing SLO.';
+      else if (fit >= 0.75) verdict = '👍 <b>Good for most investments.</b> The tactic fits the goal and the SLO shows what users experience. For a large investment, add an A/B test to prove that the quality change really moves the key result.';
+      else verdict = '👍 <b>Acceptable, but indirect.</b> This tactic helps this goal only partly. Write down why you expect it to work, and <b>look for a more direct tactic</b> for this objective.';
 
       return {
         metrics, verdict, notes,
@@ -330,7 +368,7 @@ SD.register({
 
   widget: {
     title: 'Trace an OKR, then fit the latency budget',
-    caption: 'Pick an OKR and watch the chain light up from objective to SLO. Below, the <b>latency budget waterfall</b> samples 2,000 real requests through your tiers (with jitter): add or remove tiers, change per-tier time and the <b>cache hit ratio</b>, and see whether the measured <b>p95</b> fits under the target. Watch the mean: it often looks fine while p95 fails.'
+    caption: 'There are two parts. <b>Top:</b> pick a goal (Retention, Conversion, Cost or Compliance) and follow the six links of the chain, from the objective down to the check that proves it. The text under the chain explains the highlighted link. <b>Bottom:</b> a latency budget. 2,000 simulated requests pass through the tiers, each with small random variation. Try this order: read the verdict line first, then lower <b>Cache hit ratio</b> below 95% and watch the p95 bar turn red while the average still looks fine. Raise it again, press <b>Add a tier</b>, then change the target. A green p95 bar left of the dashed red line means the target is met. A red bar past the line means it is missed, and the message says what to change.'
   },
 
   realWorld: {
@@ -373,20 +411,20 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['KR type', '<b>Outcome</b> (return rate, conversion): what the business wants', '<b>Output</b> (ship cache by Q3): easy to grade', 'Outcomes for KRs; outputs belong in the plan underneath them'],
-      ['Latency metric', '<b>Server p95</b>: cheap, precise, per tier', '<b>RUM p75/p95 (LCP, INP)</b>: what users feel, noisier', 'RUM for the NFR and SLO; server metrics for per-tier budgets and debugging'],
-      ['Budget split', '<b>Even split</b> per tier: simple', '<b>Weighted by physics</b>: network first, then what each tier really needs', 'Weighted, with explicit slack; revisit when a tier changes'],
-      ['Evidence', '<b>Correlation</b> from dashboards', '<b>Experiment</b> (A/B, holdout, deliberate slowdown)', 'Experiments for large bets or when the KR has many drivers'],
+      ['Type of key result (KR)', '<b>Outcome</b> (return rate, conversion): what the business wants', '<b>Output</b> (ship the cache by the third quarter): easy to grade', 'Outcomes for KRs; outputs belong in the plan underneath them'],
+      ['Latency metric', '<b>Server p95</b>: cheap, precise, per tier', '<b>Real-user (RUM) p75 or p95</b> of Largest Contentful Paint (LCP) and Interaction to Next Paint (INP, the delay after a tap or click): what users feel, noisier', 'RUM for the NFR and SLO; server metrics for per-tier budgets and debugging'],
+      ['Budget split', '<b>Even split</b> per tier: simple', '<b>Weighted by physics</b>: network first, then what each tier really needs', 'Weighted, with explicit spare time; revisit when a tier changes'],
+      ['Evidence', '<b>Correlation</b> from dashboards: two numbers move together', '<b>Experiment</b> (A/B test, holdout group, deliberate slowdown)', 'Experiments for large bets or when the KR has many causes'],
       ['Commitment', '<b>Committed KR</b>: must hit 100%', '<b>Aspirational KR</b>: ≈ 70% is success', 'Committed for SLOs and compliance; aspirational for growth bets'],
       ['Cost KR', '<b>Total cloud bill</b>', '<b>Unit cost</b> (per order, per user)', 'Unit cost almost always: growth should not look like failure']
     ]
   },
   failures: [
-    { f: 'Output KRs ("launch X")', detect: 'All KRs green, business numbers flat; KRs read like a task list', fix: 'Rewrite each KR as a behaviour or business change; move tasks into the plan under it.' },
-    { f: 'Unmeasurable NFRs ("fast", "scalable")', detect: 'No percentile, population or window; arguments about whether it is met', fix: 'Write a quality attribute scenario with a response measure; add an SLO or fitness function.' },
-    { f: 'Averages instead of percentiles', detect: 'Mean latency fine, support tickets about slowness; bimodal latency (cache hit vs miss)', fix: 'Set p95/p99 targets from RUM; look at the histogram, not the mean.' },
-    { f: 'Budget with no owners', detect: 'End-to-end target missed; every team\'s own dashboard is green', fix: 'Per-tier budget table with owners; alert a tier when it exceeds its slice.' },
-    { f: 'Goodhart: gaming the proxy', detect: 'Proxy improves, KR flat or worse; work shifted to unmeasured places', fix: 'Measure as close to the user as possible, add guard metrics, judge by the KR.' },
+    { f: 'Key results that are outputs ("launch X")', detect: 'All key results (KRs) green, business numbers flat; KRs read like a task list', fix: 'Rewrite each KR as a change in behaviour or in a business number; move tasks into the plan under it.' },
+    { f: 'NFRs that cannot be measured ("fast", "scalable")', detect: 'No percentile, no user group, no time window; arguments about whether it is met', fix: 'Write a quality attribute scenario with a number for success; add an SLO or fitness function.' },
+    { f: 'Averages instead of percentiles', detect: 'Average latency fine, support tickets about slowness; two clusters of latency (cache hit vs miss)', fix: 'Set p95 or p99 targets from real-user monitoring (RUM); look at the full distribution, not the average.' },
+    { f: 'Budget with no owners', detect: 'Target for the whole journey missed; every team\'s own dashboard is green', fix: 'Per-tier budget table with owners; alert a tier when it exceeds its slice.' },
+    { f: 'Goodhart: gaming the stand-in number', detect: 'The measured number improves, the KR is flat or worse; work moved to unmeasured places', fix: 'Measure as close to the user as possible, add guard metrics, judge by the KR.' },
     { f: 'Speed past the point of value', detect: 'Further latency cuts show no KR movement in experiments', fix: 'Stop: the NFR is met. Move investment to the next limiting attribute.' },
     { f: 'Borrowed numbers as promises', detect: 'Business case quotes "+7% per 100 ms" as a forecast for your product', fix: 'Treat industry studies as motivation; size your own effect with a slowdown or speed-up experiment.' }
   ],

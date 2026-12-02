@@ -45,11 +45,11 @@ SD.widget('data-architecture', function (root, ctx) {
   }
   function command(kind, cents) {
     let cur;
-    try { cur = load(); } catch (err) { say('❌ Cannot load the account: ' + err.message + '. Turn the upcaster on.'); return false; }
-    if (kind !== 'open' && cur.s.closed) { say('Rejected: account is <b>closed</b>. No event appended.'); return false; }
+    try { cur = load(); } catch (err) { say('❌ <b>Problem:</b> the account cannot be loaded: ' + err.message + '. An old-format event cannot be read. <b>To fix it:</b> turn the upcaster on.'); return false; }
+    if (kind !== 'open' && cur.s.closed) { say('✅ Correctly refused: the account is <b>closed</b>. No event was appended, so the history stays true.'); return false; }
     if (kind === 'dep') append('Deposited', { amountCents: cents, currency: 'EUR' });
     if (kind === 'wd') {
-      if (cents > cur.s.balance) { say(`Rejected <b>Withdraw ${money(cents)}</b>: balance is ${money(cur.s.balance)} (state rebuilt from ${cur.read} events).`); return false; }
+      if (cents > cur.s.balance) { say(`✅ Correctly refused <b>Withdraw ${money(cents)}</b>: the balance is only ${money(cur.s.balance)}. The balance was worked out from ${cur.read} events${cur.from ? ' and 1 snapshot' : ''}; it is not stored anywhere. No event was appended.`); return false; }
       append('Withdrawn', { amountCents: cents, currency: 'EUR' });
     }
     if (kind === 'close') append('Closed', {});
@@ -87,23 +87,23 @@ SD.widget('data-architecture', function (root, ctx) {
     const btn = (t, cls, fn) => { const b = el('button', { class: 'btn' + (cls ? ' ' + cls : ''), text: t }); b.onclick = fn; return b; };
     const amt = el('input', { type: 'number', min: 1, max: 5000, value: 120, step: 10, 'aria-label': 'Amount in euros', style: { width: '80px' } });
     const cents = () => Math.max(1, Math.round(+amt.value * 100) || 100);
-    const bSnap = btn('', '', () => { st.snapOn = !st.snapOn; paint(); say('Snapshots ' + (st.snapOn ? '<b>on</b>: one every ' + SNAP_EVERY + ' events.' : '<b>off</b>: every load folds the whole stream.')); });
-    const bUp = btn('', '', () => { st.upcast = !st.upcast; paint(); say('Upcaster ' + (st.upcast ? '<b>on</b>: v1 deposits are converted to v2 on read.' : '<b>off</b>: handlers only understand v2.')); });
+    const bSnap = btn('', '', () => { st.snapOn = !st.snapOn; paint(); say('Snapshots ' + (st.snapOn ? '<b>on</b>: the state is saved every ' + SNAP_EVERY + ' events, so loading the account reads only the events after the last snapshot. Good for long histories.' : '<b>off</b>: every load reads the whole history from the first event. Fine for short histories, slow for long ones.')); });
+    const bUp = btn('', '', () => { st.upcast = !st.upcast; paint(); say('Upcaster ' + (st.upcast ? '<b>on</b>: old-format (v1) deposits are converted to the current format (v2) as they are read. This is the right setting.' : '<b>off</b>: the code only understands the current format (v2). Any old-format event will now break loading and rebuilding.')); });
     root.append(el('div', { class: 'w-controls' },
       el('label', null, '€ ', amt),
       btn('+ Deposit', 'primary', () => { if (command('dep', cents())) after('Deposited ' + money(cents())); }),
       btn('− Withdraw', '', () => { if (command('wd', cents())) after('Withdrawn ' + money(cents())); }),
       btn('Close', '', () => { if (command('close')) after('Closed'); }),
-      btn('+ v1 legacy deposit', '', () => { if (!st.events.length || load().s.closed) { say('Open account first.'); return; } append('Deposited', { amount: (Math.random() * 90 + 10).toFixed(2) }, 1); after('Appended a <b>Deposited v1</b> event (amount stored as a string, as in an old release)'); }),
-      btn('+20 random', '', () => { for (let i = 0; i < 20; i++) { const r = Math.random(); try { command(r < 0.6 ? 'dep' : 'wd', Math.round((Math.random() * 150 + 5)) * 100); } catch (e) { break; } } after('Appended a batch'); })));
+      btn('+ Old-format (v1) deposit', '', () => { if (!st.events.length || load().s.closed) { say('The account is closed or empty. Press Reset first.'); return; } append('Deposited', { amount: (Math.random() * 90 + 10).toFixed(2) }, 1); after('Appended a <b>Deposited v1</b> event: the amount is stored as text, as an old release wrote it. It can never be rewritten, so readers must cope with it'); }),
+      btn('+20 random events', '', () => { for (let i = 0; i < 20; i++) { const r = Math.random(); try { command(r < 0.6 ? 'dep' : 'wd', Math.round((Math.random() * 150 + 5)) * 100); } catch (e) { break; } } after('Appended a batch'); })));
     root.append(el('div', { class: 'w-controls' },
-      btn('⟳ Rehydrate account', 'primary', rehydrate), btn('▶ Rebuild projections', 'primary', rebuild), bSnap, bUp,
-      btn('Reset', '', () => { st.events = []; st.day = 0; seed(); paint(); say('New stream with 6 events.'); })));
+      btn('⟳ Load the account', 'primary', rehydrate), btn('▶ Rebuild read tables', 'primary', rebuild), bSnap, bUp,
+      btn('Reset', '', () => { st.events = []; st.day = 0; seed(); paint(); say('Started again with a new history of 6 events.'); })));
 
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Event stream' });
     stage.append(S); root.append(stage);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b>D</b> deposit · <b>W</b> withdraw · <b>C</b> close · number = stream version. Dashed cell = <b>v1</b> schema. Accent bar after a cell = <b>snapshot</b>. Older events scroll off the top; the counts below include them.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Each cell is one stored event: <b>D</b> deposit · <b>W</b> withdrawal · <b>C</b> account closed. The number (v1, v2, …) is its position in the history of this account. A dashed cell is an event in the <b>old format</b>. A coloured bar after a cell marks a <b>snapshot</b>: the state saved at that point. Older events scroll off the top; the counts below still include them.' }));
     const head = svg('text', { x: 4, y: 17, style: `font:600 ${F - 1}px var(--sans)`, fill: 'var(--text-3)' });
     S.append(head);
     const cells = [];
@@ -149,14 +149,14 @@ SD.widget('data-architecture', function (root, ctx) {
     let L = null; try { L = load(); } catch (e) { /* shown in log */ }
     const nAll = st.events.length;
     parts.stats.innerHTML = '';
-    [['events in stream', nAll], ['load reads (no snapshot)', nAll], ['load reads (with snapshot)', L ? L.read + (L.from ? ' + 1 snap' : '') : '—'],
-      ['aggregate balance', L ? money(L.s.balance) : '⚠ load fails'], ['state', L ? (L.s.closed ? 'closed' : 'open') : '—']]
+    [['events in the history', nAll], ['events read to load, no snapshot', nAll], ['events read to load, with snapshot (fewer is better)', L ? L.read + (L.from ? ' + 1 snapshot' : '') : '—'],
+      ['balance (computed from events)', L ? money(L.s.balance) : '⚠ cannot load'], ['account', L ? (L.s.closed ? 'closed' : 'open') : '—']]
       .forEach(([k, v]) => parts.stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
   }
   function paintProj(p, upto) {
     parts.proj.innerHTML = '';
     const ms = Object.keys(p.months).slice(-3).map((m) => `${m} +${money(p.months[m].in)} −${money(p.months[m].out)}`).join(' · ') || '—';
-    [['balance view', money(p.bal)], ['monthly statement', ms], ['fraud score', p.fraud + ' / 100' + (p.fraud >= 50 ? ' ⚠' : '')], ['replayed', upto + ' / ' + st.events.length]]
+    [['read table: balance', money(p.bal)], ['read table: monthly statement', ms], ['read table: fraud score', p.fraud + ' / 100' + (p.fraud >= 50 ? ' ⚠' : '')], ['events replayed', upto + ' / ' + st.events.length]]
       .forEach(([k, v]) => parts.proj.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
   }
   function say(t) { if (!parts) return; parts.log.prepend(el('div', { html: t })); while (parts.log.children.length > 30) parts.log.lastChild.remove(); }
@@ -164,7 +164,7 @@ SD.widget('data-architecture', function (root, ctx) {
     const n = st.events.length;
     parts.flash = { [n - 1]: 1 }; parts.err = -1; paint();
     setTimeout(() => { if (parts) { parts.flash = {}; paint(); } }, 500);
-    say(`${msg} → appended as <b>v${n}</b> with expected version ${n - 1}.` + (st.snapOn && n % SNAP_EVERY === 0 ? ' 📸 Snapshot taken.' : ''));
+    say(`${msg} → stored as event <b>v${n}</b>. The write said "I expect the history to end at v${n - 1}", so two writers cannot both add the same number.` + (st.snapOn && n % SNAP_EVERY === 0 ? ' 📸 Snapshot taken.' : ''));
   }
 
   // replay animation: walk a cursor over events from index a to b
@@ -185,19 +185,19 @@ SD.widget('data-architecture', function (root, ctx) {
     });
   }
   function stepCheck(i) {
-    try { upcastEv(st.events[i]); return true; } catch (err) { parts.err = i; paint(); say(`❌ Replay stopped at <b>v${i + 1}</b>: ${err.message}. Stored events are immutable, so fix the reader: turn the upcaster on.`); return false; }
+    try { upcastEv(st.events[i]); return true; } catch (err) { parts.err = i; paint(); say(`❌ <b>Problem: the replay stopped at v${i + 1}</b>: ${err.message}. The code no longer understands this old-format event. Stored events can never be edited, so the fix is in the reader: <b>turn the upcaster on</b> and try again.`); return false; }
   }
   function rehydrate() {
     parts.err = -1;
     const snap = snapshotFor(st.events.length), from = snap ? snap.version : 0;
-    say(snap ? `Loading: snapshot at <b>v${from}</b>, then fold ${st.events.length - from} newer events.` : `Loading: no snapshot, fold all <b>${st.events.length}</b> events.`);
-    animate(from, st.events.length, stepCheck, () => { const L = load(); say(`✓ Account rehydrated: ${money(L.s.balance)}, ${L.s.closed ? 'closed' : 'open'}, version ${L.s.version}. Read <b>${L.read}</b> events${from ? ' + 1 snapshot' : ''}.`); });
+    say(snap ? `Loading the account: start from the snapshot at <b>v${from}</b>, then apply only the ${st.events.length - from} newer events.` : `Loading the account: no snapshot, so apply all <b>${st.events.length}</b> events from the first one.`);
+    animate(from, st.events.length, stepCheck, () => { const L = load(); say(`✅ Account loaded: balance ${money(L.s.balance)}, ${L.s.closed ? 'closed' : 'open'}, at version ${L.s.version}. Read <b>${L.read}</b> events${from ? ' + 1 snapshot. The snapshot saved reading ' + from + ' events, and the result is the same' : '. With snapshots on, a long history would need far fewer reads'}.`); });
   }
   function rebuild() {
     parts.err = -1;
-    say(`Rebuilding 3 projections from position 0. Snapshots do <b>not</b> help: read models need every event.`);
+    say(`Rebuilding the 3 read tables from the first event. Snapshots do <b>not</b> help here: a read table needs every event. This is why rebuilds get slower as the history grows.`);
     animate(0, st.events.length, (i) => { if (!stepCheck(i)) return false; paintProj(project(i + 1), i + 1); return true; },
-      () => { const p = project(st.events.length); paintProj(p, st.events.length); say(`✓ Projections rebuilt from ${st.events.length} events. Fraud score ${p.fraud}.`); });
+      () => { const p = project(st.events.length); paintProj(p, st.events.length); say(`✅ Read tables rebuilt from all ${st.events.length} events. Fraud score ${p.fraud}. This is the benefit of keeping every event: a wrong or new read table can always be computed again.`); });
   }
   function seed() {
     append('Deposited', { amount: '250.00' }, 1);
@@ -208,6 +208,6 @@ SD.widget('data-architecture', function (root, ctx) {
   seed();
   build(ctx.narrow);
   paintProj(project(st.events.length), st.events.length);
-  say('Stream seeded with 6 events; the first is an old <b>v1</b> deposit. Try: <b>+20 random</b>, toggle snapshots, ⟳ rehydrate, then turn the upcaster off and ▶ rebuild.');
+  say('The history starts with 6 events; the first is an old-format (<b>v1</b>) deposit. Try: <b>+20 random events</b>, switch snapshots on and off, <b>⟳ Load the account</b> and compare the events read. Then turn the upcaster off and press <b>▶ Rebuild read tables</b> to see a replay break.');
   ctx.onResize((n) => { build(n); paintProj(project(st.events.length), st.events.length); });
 });

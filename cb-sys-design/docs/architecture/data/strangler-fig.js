@@ -22,36 +22,36 @@
     return s;
   }
 
-  SD.register({
+  const TOPIC = {
     slug: 'strangler-fig',
     domain: 4,
     title: 'Evolutionary Architecture & Strangler Fig',
     examples: 'Fowler, Shopify, fitness functions',
-    tagline: 'Replace a legacy system <b>one route at a time</b> behind a facade. Prove each slice with shadow traffic, shift users with a dial, and keep a one-click way back. No big-bang rewrite and no cut-over weekend.',
+    tagline: 'Replace an old (legacy) system <b>one piece at a time</b>. A routing layer in front, the <b>facade</b>, decides for each request whether old or new code answers. Check each new piece against the old one with copied traffic, move users over gradually, and keep a quick way back. No big-bang rewrite and no all-or-nothing switch-over weekend.',
     tldr: {
-      problem: 'The legacy system earns the money, nobody fully understands it, and it keeps changing. A <b>big-bang rewrite</b> must copy years of hidden behaviour, chase a moving target, and then bet the business on one cut-over day.',
-      idea: 'Put a <b>facade</b> (proxy, gateway or event router) in front of the old system. Extract one capability, verify it with a <b>parallel run</b>, then move traffic to it route by route with <b>toggles</b>. Repeat until the old system is gone or small enough to keep.',
-      insight: 'The goal is not "microservices". It is <b>reducing risk per step</b>: every step ships value, is observable and can be undone. <b>Fitness functions</b> keep the new architecture from decaying while you change it.',
+      problem: 'The old system earns the money, nobody fully understands it, and it keeps changing. A <b>big-bang rewrite</b> builds a complete replacement and then moves everyone at once. It must copy years of undocumented behaviour, chase a target that keeps moving, and then bet the business on one switch-over day.',
+      idea: 'Put a <b>facade</b> in front of the old system: a proxy or gateway that every request passes through. Rebuild one function as a new service. Verify it with a <b>parallel run</b>: send it copies of real requests and compare its answers with the old ones. Then move traffic to it route by route with <b>toggles</b>, which are settings you can change without a deploy. Repeat until the old system is gone or small enough to keep. The name comes from the strangler fig, a plant that grows around a tree and slowly replaces it.',
+      insight: 'The goal is not "microservices". It is <b>less risk per step</b>: every step delivers something, can be observed and can be undone. <b>Fitness functions</b>, automated checks of the architecture that run on every build, stop the new design from decaying while you change it.',
       numbers: [
         { v: '2004', l: 'Fowler names the Strangler Application (bliki, revised 2024)' },
-        { v: '3 phases', l: 'transform · coexist · eliminate (AWS Prescriptive Guidance)' },
-        { v: '10×', l: 'merge speed-up GitHub verified with a Scientist parallel run (2023)' }
+        { v: '3 phases', l: 'transform · coexist · eliminate (Prescriptive Guidance from Amazon Web Services (AWS))' },
+        { v: '10×', l: 'faster merges, verified by GitHub with a parallel run using its Scientist library (2023)' }
       ]
     },
 
     intro: {
-      what: 'The <b>strangler fig</b> is a way to replace an old software system <b>gradually</b>. You put a routing layer in front of it, build new pieces next to it, and send more and more requests to the new pieces until the old system can be switched off. <b>Evolutionary architecture</b> is the wider idea behind it: design systems so they can keep changing safely, in small steps, with automated checks.',
+      what: 'Every successful company has old software that still does important work. Such a system is called <b>legacy</b>. It is usually one large application, a <b>monolith</b>, that has grown for years. It is hard to change, and its exact rules exist only in its code.<br><br>The obvious way to replace it is a <b>big-bang rewrite</b>: build a complete new system next to it, then move all users in one night. This usually goes badly. The old system keeps changing while you rebuild it, its hidden rules are found only when real data hits the new code, and if the launch fails there is no easy way back.<br><br>The <b>strangler fig</b> pattern replaces the system gradually. The name is from a fig that grows around a host tree until it can stand alone. It works like this:<br>• Put a <b>facade</b> in front of the old system. This is a routing layer (a proxy or gateway) that every request passes through. At first it sends everything to the old system.<br>• Rebuild <b>one piece</b>, for example everything under <code>/orders</code>, as a new service.<br>• Tell the facade to send that one <b>route</b> to the new service. All other routes still go to the old system.<br>• Repeat, piece by piece, until the old system is empty or small enough to keep.<br><br>Three safety tools make each step low-risk. A <b>parallel run</b> (also called <b>shadow traffic</b>) sends a copy of each real request to the new code and compares the two answers, while the user still gets the old answer. A <b>canary</b> release then sends a small share of real users, such as 1%, to the new code before everyone. A <b>toggle</b> is a setting that changes that share without a deploy, so going back takes seconds.<br><br>Data is the hard part. The new service needs the data that the old database owns. The usual bridge is <b>change data capture (CDC)</b>: a tool reads the old database\'s log and copies every change to the new service\'s own database, in order.<br><br><b>Evolutionary architecture</b> is the wider idea: design a system so it can keep changing in small, safe steps. Its main tool is the <b>fitness function</b>, an automated check that the design still meets a goal, such as "no new code reads the old tables". Why this matters: every step delivers something, a mistake hits few users, and you can stop at any point with a working system.',
       analogy: {
         icon: '🌳',
         title: 'A fig vine that slowly replaces its host tree',
         text: 'A strangler fig starts as a seed high in a host tree. Its roots grow down around the trunk, a little each year, until the fig stands on its own and the host is gone. The forest canopy never has a gap. Your users likewise keep getting answers while the old system is replaced underneath them. Unlike the tree, you choose the pace, and you can stop halfway on purpose.'
       },
-      problem: 'A bank has a 15-year-old order system. Every change is slow and risky, so the team proposes a rewrite. Two years later the rewrite still lacks features the old system gained in the meantime, and the launch weekend fails on data nobody knew about. The question this page answers is <b>how do you replace a system that must keep running, without one giant risky switch?</b>',
+      problem: 'A bank has a 15-year-old order system. Every change is slow and risky, so the team proposes a rewrite and estimates 18 months.<br><br>Two years later the rewrite still lacks features that the old system gained in the meantime. On launch weekend all users are switched to the new system at once. It fails on data nobody knew about, for example orders whose tax was rounded per line by a rule no one had documented. <b>Every user is affected.</b> Going back means undoing a whole night of new orders.<br><br>With a gradual migration, the same rounding rule would have shown up as a mismatch on copied traffic, weeks before any user saw the new code. The question this page answers is: <b>how do you replace a system that must keep running, without one giant risky switch?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Rewrite it all, then switch over',
-          text: 'The team freezes the old system and builds <b>v2 from scratch</b> in parallel. The plan is one big cut-over night when every user moves to v2. It feels clean: no messy coexistence and no legacy code in the new design.',
+          text: 'The team stops adding features to the old system (a feature freeze) and builds <b>version 2 from scratch</b> next to it. The plan is one switch-over night, when every user moves to version 2. It feels clean: the two systems never run together, and no old code enters the new design. <b>This works only for a small system</b> that you can rebuild and swap back within days.',
           scene: {
             nodes: [
               { id: 'u', label: 'Users', sub: 'all traffic', kind: 'client', at: [70, 0] },
@@ -67,7 +67,7 @@
         {
           stage: 'breaks',
           title: 'The target moves and cut-over day fails',
-          text: 'The business cannot wait, so the old system keeps getting features. v2 chases it. On cut-over night, hidden rules and odd data break v2 for <b>every user at once</b>, and rolling back means undoing a whole night of writes.',
+          text: 'The business cannot wait, so the old system keeps getting features, and version 2 chases it. On switch-over night, hidden rules and odd data break version 2 for <b>every user at once</b>. Going back means undoing a whole night of saved data. <b>This is the problem:</b> all the risk is packed into one step that nobody could test with real traffic.',
           scene: {
             nodes: [
               { id: 'u', label: 'Users', sub: '100% switched', kind: 'client', at: [70, 0] },
@@ -84,7 +84,7 @@
         {
           stage: 'fix',
           title: 'Route one slice at a time through a facade',
-          text: 'Put a <b>facade</b> in front. Move one capability (say <code>/orders</code>) to a new service, compare its answers with the old ones, then shift users with a <b>dial</b>, not a switch. Everything else still goes to the old system, and you can turn the dial back.',
+          text: 'Put a <b>facade</b> in front. Move one piece (say <code>/orders</code>) to a new service, compare its answers with the old ones, then move users with a <b>dial</b> (1%, 5%, 25%, 100%), not a switch. Everything else still goes to the old system. <b>This is the fix because</b> each step is small, is tested on real traffic, and can be undone by turning the dial back. <b>Choose a plain rewrite instead</b> only when the system is small enough to replace and swap back in about a week.',
           scene: {
             nodes: [
               { id: 'u', label: 'Users', sub: 'unchanged URLs', kind: 'client', at: [210, 0] },
@@ -111,70 +111,83 @@
         'The real problem is tangled code inside one deployable: try a <a href="architectural-styles.html">modular monolith</a> first'
       ],
       glossary: [
-        { term: 'Facade (strangler proxy)', def: 'A routing layer in front of the old system that decides, per request, whether the old or the new code answers.' },
-        { term: 'Event interception', def: 'Catching the messages or calls that flow into the old system so you can redirect or copy them to new code.' },
-        { term: 'Branch by abstraction', def: 'Putting an interface in front of a component inside the codebase, building a new implementation behind it, then switching over on trunk.' },
+        { term: 'Legacy system / monolith', def: 'Legacy means old software that still does important work. A monolith is one large application that is built and released as a single unit.' },
+        { term: 'Big-bang rewrite', def: 'Building a complete replacement and moving all users to it in one step.' },
+        { term: 'Facade (strangler proxy)', def: 'A routing layer in front of the old system that decides, for each request, whether the old or the new code answers.' },
+        { term: 'Route', def: 'One address pattern, such as <code>/orders</code>, that stands for one function of the system. Routes are the pieces you move one at a time.' },
+        { term: 'Cut-over', def: 'The moment a route, or a whole system, switches from old code to new code.' },
+        { term: 'Seam', def: 'A place where you can intercept calls and send them somewhere else without changing the callers.' },
+        { term: 'Event interception', def: 'Catching the messages or calls that flow into the old system, so you can redirect or copy them to new code.' },
+        { term: 'Branch by abstraction', def: 'A way to replace a component inside one codebase: put an interface in front of it, build a new implementation behind the interface, then switch over. All of it happens on the main branch.' },
         { term: 'Parallel run (shadow traffic)', def: 'Sending the same request to old and new code, returning the old answer, and logging any differences.' },
-        { term: 'Anti-corruption layer', def: 'A translator that keeps the old system\'s data model from leaking into the new service\'s model.' },
-        { term: 'Change data capture (CDC)', def: 'Streaming every committed row change from a database log to other systems, in order.' },
+        { term: 'Canary release', def: 'Sending a small share of real users (such as 1%) to the new code first, and watching errors and speed before moving everyone.' },
+        { term: 'Toggle (feature flag)', def: 'A setting that turns a behaviour on, off or to a percentage while the system runs, with no new deploy.' },
+        { term: 'Rollback', def: 'Going back to the previous working state after a bad change.' },
+        { term: 'Anti-corruption layer (ACL)', def: 'A translator that keeps the old system\'s data model from leaking into the new service\'s model.' },
+        { term: 'Change data capture (CDC)', def: 'Reading every saved row change from a database\'s log and sending it to other systems, in order.' },
+        { term: 'Dual write', def: 'The application writes the same change to two databases itself. The two writes are not one transaction, so a crash between them leaves the databases different.' },
+        { term: 'Outbox', def: 'A table in which a service stores "message to send" in the same transaction as its data change. A separate process then sends it, so the data and the message cannot disagree.' },
+        { term: 'Distributed monolith', def: 'Separate services that still share one database or must be released together. It has the costs of both designs.' },
         { term: 'Fitness function', def: 'An automated check that measures how close the architecture is to a goal, such as "no service reads another\'s tables".' },
-        { term: 'Transitional architecture', def: 'Temporary components (proxies, sync jobs, diff tools) that exist only during the migration and are removed after.' }
+        { term: 'Transitional architecture', def: 'Temporary parts (proxies, sync jobs, comparison tools) that exist only during the migration and are removed after it.' },
+        { term: 'SLO, p99, CI', def: 'A service level objective (SLO) is a measured target such as "99.9% of requests succeed". The 99th percentile (p99) is the time that 99% of requests stay under. Continuous integration (CI) is the automatic build and test of every change.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Incremental change</b>: every step is small, shippable and reversible',
-        '<b>Intercept first</b>: one facade or event router owns where each request goes',
-        '<b>Verify before you shift</b>: shadow or parallel-run new code against the old',
-        '<b>Move ownership, not just code</b>: each extracted capability ends up owning its data',
-        '<b>Guided by fitness functions</b>: automated checks for coupling, latency and contracts',
+        '<b>Incremental change</b>: every step is small, can be released by itself and can be undone',
+        '<b>Intercept first</b>: one facade or event router owns the decision of where each request goes',
+        '<b>Verify before you shift</b>: run the new code on copied traffic (a shadow or parallel run) and compare it with the old',
+        '<b>Move ownership, not just code</b>: each piece you move out ends up owning its own data',
+        '<b>Guided by fitness functions</b>: automated checks for coupling (how much parts depend on each other), latency (response time) and contracts (the agreed shape of each interface)',
         '<b>Appropriate coupling</b>: split along business capabilities, not technical layers'
       ],
       nonFunctional: [
         'Zero planned downtime for any cut-over',
-        'Rollback of a route in &lt; 1 minute (toggle flip)',
-        'First extracted capability live within ~1 quarter (<em>rule of thumb</em>)',
-        'Parallel-run mismatch rate below an agreed bar (e.g. &lt; 0.1%) before ramping',
-        'Facade adds &lt; 5 ms p99 and is not a single point of failure',
+        'Rollback of a route in &lt; 1 minute (change a toggle)',
+        'First piece moved and live within ~1 quarter (<em>rule of thumb</em>)',
+        'Parallel-run mismatch rate below an agreed bar (e.g. &lt; 0.1%) before any user is moved',
+        'The facade adds &lt; 5 ms for 99% of requests (p99, the 99th percentile) and is not a single point of failure',
         'Legacy footprint and cost shrink every quarter (tracked, visible)'
       ],
       outOfScope: [
-        '<b>Big-bang rewrite</b> with feature freeze and one cut-over night',
-        '<b>Distributed monolith</b>: new services that still share the old schema',
-        '<b>Dual writes without reconciliation</b>, so two stores drift silently',
-        '<b>Never-ending strangle</b>: transitional parts that become permanent',
-        '<b>Lift-and-shift labelled as modernisation</b>: same coupling, new hosting'
+        '<b>Big-bang rewrite</b> with a feature freeze and one switch-over night',
+        '<b>Distributed monolith</b>: new services that still share the old database tables',
+        '<b>Dual writes without reconciliation</b>: the application writes to two databases and nobody compares them, so they drift apart unnoticed',
+        '<b>Never-ending strangle</b>: temporary parts that become permanent',
+        '<b>Lift-and-shift labelled as modernisation</b>: the same system moved to new servers, with the same coupling'
       ]
     },
 
     calculator: {
+      intro: 'This models a gradual migration. The old system has a number of <b>routes</b> (separate functions such as /orders or /search). Each quarter the team moves a few of them to the new system. A few busy routes carry most of the traffic, so the order matters. Set how many routes there are, how fast you move them, and where you plan to stop. Then read how long it takes, what it costs to run both systems side by side, and how large the riskiest single step is. Try this: lower <b>Stop when this share of routes has moved</b> from 90% to 70% and see how much time you save for a small loss of traffic. Compare <b>Largest single switch</b> with a big-bang rewrite, where it is always 100%.',
       inputs: [
-        { id: 'caps', label: 'Capabilities / routes to move', min: 10, max: 400, value: 60, log: true },
-        { id: 'rate', label: 'Routes extracted per quarter', min: 1, max: 40, value: 6 },
-        { id: 'top', label: 'Traffic carried by the busiest 20% of routes', min: 30, max: 95, value: 80, unit: '%' },
-        { id: 'stop', label: 'Stop strangling at (routes moved)', min: 50, max: 100, value: 90, unit: '%' },
-        { id: 'legacy', label: 'Legacy run cost per month', min: 20, max: 2000, value: 250, unit: '$k', log: true },
-        { id: 'dual', label: 'Dual-run overhead while both systems live', min: 5, max: 100, value: 30, unit: '% of legacy' }
+        { id: 'caps', label: 'Routes (functions) to move', help: 'How many separate pieces the old system has, for example /orders, /search, /cart. More pieces means a longer migration.', min: 10, max: 400, value: 60, log: true },
+        { id: 'rate', label: 'Routes moved per quarter', help: 'How many pieces the team can rebuild, verify and switch over every three months. Higher is faster.', min: 1, max: 40, value: 6 },
+        { id: 'top', label: 'Traffic carried by the busiest 20% of routes', help: 'How unevenly requests are spread. At 80%, a fifth of the routes handle four fifths of all requests, so moving those first moves most users early.', min: 30, max: 95, value: 80, unit: '%' },
+        { id: 'stop', label: 'Stop when this share of routes has moved', help: 'You may decide not to move the last, rarely used routes. 100% means the old system is switched off completely.', min: 50, max: 100, value: 90, unit: '%' },
+        { id: 'legacy', label: 'Cost to run the old system per month', help: 'Servers, licences and support for the old (legacy) system, in thousands of dollars.', min: 20, max: 2000, value: 250, unit: '$k', log: true },
+        { id: 'dual', label: 'Extra cost while both systems run', help: 'During the migration you pay for the old system plus the new parts and the tools that link them. This is that extra, as a share of the old system\'s cost. Lower is better.', min: 5, max: 100, value: 30, unit: '% of legacy' }
       ],
       outputs: [
-        { label: 'Months to reach the stop line', fmt: 'raw', f: (v) => { const m = Math.ceil(Math.round(v.caps * v.stop / 100) / v.rate) * 3; return m + ' months (≈ ' + (m / 12).toFixed(1) + ' yr)'; } },
-        { label: 'Dual-running cost over the migration', fmt: 'raw', f: (v) => { const m = Math.ceil(Math.round(v.caps * v.stop / 100) / v.rate) * 3; return money(m * v.legacy * v.dual / 100); } },
-        { label: 'Traffic on the new system at 6 · 12 · 24 months', fmt: 'raw', f: (v) => [6, 12, 24].map((m) => Math.round(shareAfter(v, m) * 100) + '%').join(' · ') },
-        { label: 'Largest single cut-over (share of all traffic)', fmt: 'pct', f: (v) => routeShares(v.caps, v.top / 100)[0] },
-        { label: 'Legacy cost left after the stop line', fmt: 'raw', f: (v) => (v.stop >= 100 ? '$0 (retired)' : money(v.legacy * Math.max(0.15, 1 - v.stop / 100)) + ' / month') },
-        { label: 'Cut-overs per month (each: shadow → canary → 100%)', fmt: 'raw', f: (v) => (v.rate / 3).toFixed(1) }
+        { label: 'Months until you reach the stopping point', help: 'Routes to move ÷ routes per quarter × 3 months. Lower is better.', fmt: 'raw', f: (v) => { const m = Math.ceil(Math.round(v.caps * v.stop / 100) / v.rate) * 3; return m + ' months (≈ ' + (m / 12).toFixed(1) + ' yr)'; } },
+        { label: 'Total extra cost of running both systems', help: 'Months × monthly old-system cost × the extra share. This is the price of migrating gradually. Lower is better.', fmt: 'raw', f: (v) => { const m = Math.ceil(Math.round(v.caps * v.stop / 100) / v.rate) * 3; return money(m * v.legacy * v.dual / 100); } },
+        { label: 'Share of traffic on the new system after 6 · 12 · 24 months', help: 'How quickly users benefit. Higher and earlier is better. A big-bang rewrite shows 0% until its launch day.', fmt: 'raw', f: (v) => [6, 12, 24].map((m) => Math.round(shareAfter(v, m) * 100) + '%').join(' · ') },
+        { label: 'Largest single switch (share of all traffic)', help: 'The most traffic that moves in one step: the busiest route. This is the most that one bad step can affect. Lower is safer. A big-bang rewrite is 100%.', fmt: 'pct', f: (v) => routeShares(v.caps, v.top / 100)[0] },
+        { label: 'Old-system cost that remains after you stop', help: 'What you keep paying each month for the part you chose not to move. $0 means the old system is retired.', fmt: 'raw', f: (v) => (v.stop >= 100 ? '$0 (retired)' : money(v.legacy * Math.max(0.15, 1 - v.stop / 100)) + ' / month') },
+        { label: 'Switch-overs per month', help: 'How many routes go through the full sequence each month: compare silently (shadow), try on a few users (canary), then move everyone. More means more work for the team at one time.', fmt: 'raw', f: (v) => (v.rate / 3).toFixed(1) }
       ],
-      note: 'Route popularity follows a Zipf-like curve fitted so the busiest 20% carry the share you set, and routes are assumed to move <b>busiest first after a pilot</b>; start with cold routes and the traffic curve lags. Costs, the 15% legacy floor and the rates are <em>estimates</em>. Compare the largest single cut-over with a big-bang rewrite, where it is <b>100%</b> on one night. Notice how a long tail of cold routes makes the last 10% expensive: that is the "when to stop" question.'
+      note: '<b>How the numbers are worked out.</b> A few routes get most of the traffic. The model uses a curve of that shape (a Zipf-like curve), fitted so that the busiest 20% of routes carry the share you set. Routes are assumed to move <b>busiest first, after one pilot</b>; if you start with quiet routes, the traffic numbers lag. The costs, the 15% minimum cost of a kept old system and the rates are <em>estimates</em>. <b>What to notice:</b> the largest single switch moves only the busiest route (about a third of all traffic with the default values, and you can raise it in small percentage steps), while a big-bang rewrite moves <b>100%</b> on one night. Also notice the long tail: the last, rarely used routes cost as much to move as busy ones and carry almost no traffic. That is the "when do we stop?" question.',
     },
 
     api: [
-      { m: 'ADR', p: 'ADR-031: Strangle Orders out of the monolith', d: 'Context, the seam you will intercept, chosen data strategy (CDC then service-owned), verification bar, rollback plan, and the <b>exit criteria</b> for the transitional parts.' },
-      { m: 'YAML', p: 'facade routes (gateway config)', d: 'Path predicates and <b>weights</b> per route, e.g. <code>/orders/**</code> 20% new / 80% legacy. Lives in Git; changes are reviewed and auditable.' },
-      { m: 'POLICY', p: 'Cut-over runbook per route', d: 'Shadow ≥ 7 days with mismatch &lt; 0.1%, then canary 1% → 5% → 25% → 100% with automatic rollback on error-rate or latency SLO burn (<em>example thresholds</em>).' },
-      { m: 'EVENT', p: 'orders.v1 (CDC topic)', d: 'Row changes from the legacy <code>orders</code> table, mapped through the anti-corruption layer into the new service\'s model. Keyed by order id so changes stay in order.' },
-      { m: 'SLO', p: 'Fitness functions (CI + prod)', d: 'No new code reads legacy tables; facade p99 &lt; 5 ms; contract tests green; legacy LOC and route count trend down every sprint.' },
-      { m: 'SQL', p: 'route_migration status table', d: 'One row per route (and tenant): state, % on new, owner, last mismatch rate. The single source of truth for "how far along are we?".' }
+      { m: 'ADR', p: 'ADR-031: Strangle Orders out of the monolith', d: 'An architecture decision record (ADR) is a short note on one design decision. This one states the context, the seam where you will intercept calls, the data plan (change data capture first, then data owned by the service), the bar the verification must pass, the rollback plan, and the <b>exit criteria</b>: when the temporary parts are removed.' },
+      { m: 'YAML', p: 'facade routes (gateway config)', d: 'Path rules and <b>weights</b> per route, e.g. <code>/orders/**</code> 20% new / 80% legacy. It lives in Git, so every change is reviewed and recorded.' },
+      { m: 'POLICY', p: 'Cut-over runbook per route', d: 'The written steps for moving one route. Shadow for ≥ 7 days with mismatches &lt; 0.1%. Then canary: 1% → 5% → 25% → 100% of users, with automatic rollback when errors or slow responses use up the allowance of the service level objective (SLO) too fast (<em>example thresholds</em>).' },
+      { m: 'EVENT', p: 'orders.v1 (CDC topic)', d: 'Row changes from the legacy <code>orders</code> table, captured by change data capture (CDC) and translated by the anti-corruption layer (ACL) into the new service\'s model. Each message carries the order id as its key, so changes to one order stay in order.' },
+      { m: 'SLO', p: 'Fitness functions (CI + prod)', d: 'Checks that run in continuous integration (CI) and in production: no new code reads legacy tables; the facade adds &lt; 5 ms at p99; contract tests pass; the old system\'s lines of code (LOC) and route count go down every sprint.' },
+      { m: 'SQL', p: 'route_migration status table', d: 'One row per route (and per tenant, meaning per customer organisation): state, % on new, owner, last mismatch rate. The single source of truth for "how far along are we?".' }
     ],
     dataModel: [
       { name: 'route_migration', store: 'Postgres (control plane)', fields: [['route', 'text', 'pk'], ['tenant_id', 'text', 'pk'], ['state', 'LEGACY|SHADOW|CANARY|NEW|ROLLED_BACK|RETIRED'], ['new_pct', 'smallint 0–100'], ['owner_team', 'text', 'idx'], ['version', 'int']], note: 'The facade reads this (cached) to decide routing. A version column makes concurrent ramp/rollback edits safe.' },
@@ -216,67 +229,92 @@
 
     scenarios: [
       {
-        id: 'extract', title: 'Extract the first route', tone: 'info',
+        id: 'extract', title: 'Moving the first piece out', tone: 'info',
         steps: [
-          { text: 'Day 0: a facade goes in front of the monolith and passes <b>100%</b> of traffic straight through. Nothing changes for users, but you now own the seam.', flow: ['users>facade', 'facade>mono', 'mono>mdb'], badges: { facade: 'pass-through' } },
-          { text: 'Pick the first capability: <b>valuable, well bounded, low risk</b>. Here, <code>/orders</code>. Build the Orders service around the business domain, not the old classes.', nodes: ['svc'], badges: { svc: 'v0.1' } },
-          { text: 'The new service still needs customer data the monolith owns. It calls it through an <b>anti-corruption layer</b> that translates legacy codes into the new model.', flow: ['svc>acl', 'acl>mono'], badges: { acl: 'CUST_TYP=3 → Business' } },
-          { text: 'Fitness functions run in CI on every change: no direct reads of legacy tables, contract tests pass, p99 within budget.', flow: ['fit>svc'], ok: ['svc'], badges: { fit: ['green', 'ok'] } },
-          { text: 'The toggle store sets <code>/orders</code> to <b>1%</b>. The facade starts sending a sliver of real users to the new service. The other 99% and all other routes still hit the monolith.', flow: ['flags>facade', ['facade>svc', 'facade>mono']], badges: { flags: '/orders: 1%' }, tone: 'ok' }
+          { text: 'Day 0: a facade goes in front of the monolith and passes <b>100%</b> of traffic straight through. Nothing changes for users. But you now control the one place where every request can be redirected. This is the right first step: it changes no behaviour and carries almost no risk.', status: 'correct', flow: ['users>facade', 'facade>mono', 'mono>mdb'], badges: { facade: 'pass-through' } },
+          { text: 'Pick the first piece. It should be <b>valuable, clearly separable and low risk</b>. Here it is <code>/orders</code>. Build the Orders service around the business meaning of an order, not around the old classes.', status: 'choose', nodes: ['svc'], badges: { svc: 'v0.1' } },
+          { text: 'The new service still needs customer data that the monolith owns. It asks for it through an <b>anti-corruption layer (ACL)</b>: a translator that turns old codes such as <code>CUST_TYP=3</code> into clear terms such as "Business". Without it, the old codes would spread into the new code.', status: 'fix', flow: ['svc>acl', 'acl>mono'], badges: { acl: 'CUST_TYP=3 → Business' } },
+          { text: 'Fitness functions run on every change in continuous integration (CI), the automatic build: no direct reads of legacy tables, interface tests pass, and 99% of requests finish within the time limit (p99).', status: 'correct', flow: ['fit>svc'], ok: ['svc'], badges: { fit: ['green', 'ok'] } },
+          { text: 'The toggle store sets <code>/orders</code> to <b>1%</b>. The facade now sends 1 in 100 real users to the new service. The other 99% and all other routes still go to the monolith.', status: 'correct', flow: ['flags>facade', ['facade>svc', 'facade>mono']], badges: { flags: '/orders: 1%' }, tone: 'ok' },
+          { text: '<b>Start with a facade and one small, valuable route</b> whenever the old system must keep running. <b>Do not start with the hardest or most tangled piece</b>: the first move is where the team learns the method.', status: 'choose', nodes: ['facade', 'svc'], badges: { facade: ['first step', 'info'] } }
         ]
       },
       {
-        id: 'shadow', title: 'Parallel run: shadow & diff', tone: 'ok',
+        id: 'shadow', title: 'Testing new code on real traffic without risk (shadow run)', tone: 'ok',
         steps: [
-          { text: 'Before any user sees the new code, run it in <b>shadow</b>. The facade sends each <code>GET /orders/42</code> to the monolith <i>and</i> to the new service.', flow: ['users>facade', ['facade>mono', 'facade>svc']] },
-          { text: 'Both responses go to the <b>diff</b> step. The user always gets the <b>legacy</b> answer, so a bug in the new code cannot hurt anyone yet.', flow: [['mono>diff', 'svc>diff']], badges: { diff: 'compare' } },
-          { text: 'Mismatch: the legacy system rounds tax per line, the new one per order. <b>0.8%</b> of responses differ. This is the hidden rule a rewrite would have missed.', nodes: ['diff', 'svc'], warn: ['svc'], badges: { diff: ['0.8% differ', 'warn'] }, tone: 'warn' },
-          { text: 'Normalise noise (timestamps, ordering, random ids), fix the real bug, redeploy. A week of shadow traffic later the mismatch rate is under the bar.', nodes: ['diff', 'svc'], ok: ['svc'], badges: { diff: ['0.004%', 'ok'] }, tone: 'ok' },
-          { text: 'Only <b>reads</b> are shadowed by default. A shadowed <code>POST</code> would create a second order, so writes need a sandbox, an idempotency key or a dry-run mode.', nodes: ['svc', 'sdb'], badges: { svc: ['reads only', 'info'] } }
+          { text: 'Before any user sees the new code, run it in <b>shadow</b>. The facade sends each <code>GET /orders/42</code> to the monolith <i>and</i> a copy to the new service.', flow: ['users>facade', ['facade>mono', 'facade>svc']] },
+          { text: 'Both responses go to a <b>compare</b> step (the diff). The user always gets the <b>old</b> answer, so a bug in the new code cannot hurt anyone yet. This is the safe way to test against real data.', status: 'correct', flow: [['mono>diff', 'svc>diff']], badges: { diff: 'compare' } },
+          { text: 'A mismatch appears: the old system rounds tax on each order line, the new one on the order total. <b>0.8%</b> of responses differ. This is exactly the kind of hidden rule that a big-bang rewrite meets on launch night.', status: 'problem', nodes: ['diff', 'svc'], warn: ['svc'], badges: { diff: ['0.8% differ', 'warn'] }, tone: 'warn' },
+          { text: 'First remove harmless differences from the comparison (timestamps, the order of list items, random ids). Then fix the real bug and deploy again. After a week of shadow traffic the mismatch rate is 0.004%, under the agreed bar.', status: 'fix', nodes: ['diff', 'svc'], ok: ['svc'], badges: { diff: ['0.004%', 'ok'] }, tone: 'ok' },
+          { text: 'A limit: shadow only <b>reads</b> by default. A copied <code>POST</code> would create a second order or charge a card twice. To shadow writes you need a test area, a dry-run mode, or a key that marks the copy as a repeat (an idempotency key).', status: 'tradeoff', nodes: ['svc', 'sdb'], badges: { svc: ['reads only', 'info'] } },
+          { text: '<b>Use a shadow run</b> before moving any route where a wrong answer costs money or trust. It is the only check that finds answers that look fine but are wrong. <b>A canary alone is enough</b> for simple pages, where errors and slow responses are the only things that can go wrong.', status: 'choose', nodes: ['diff'], badges: { diff: ['before users', 'ok'] } }
         ]
       },
       {
-        id: 'data', title: 'Moving the data out', tone: 'warn',
+        id: 'data', title: 'Moving the data: the hard part', tone: 'warn',
         steps: [
-          { text: 'At first the Orders service reads the <b>shared legacy schema</b>. That is fast to start, but every legacy column is now part of its contract: a distributed monolith.', flow: ['svc>acl', 'acl>mono', 'mono>mdb'], warn: ['mdb'], badges: { mdb: ['shared', 'warn'] }, tone: 'warn' },
-          { text: 'Step two: <b>CDC</b>. Debezium reads the legacy DB\'s commit log and streams every orders row change, in commit order, into the service\'s own store. Legacy is still the only writer.', flow: ['mdb>cdc', 'cdc>sdb'], badges: { cdc: 'lag ~1 s' } },
-          { text: 'Tempting shortcut: the service <b>dual-writes</b> to both DBs. Two writes are not atomic, so a crash between them leaves the stores different. Prefer one writer plus CDC or an outbox.', nodes: ['svc', 'sdb', 'mdb'], warn: ['sdb', 'mdb'], badges: { svc: ['dual write?', 'warn'] }, tone: 'warn' },
-          { text: 'Cut-over of ownership: the new service becomes the writer, and a <b>reverse sync</b> keeps the legacy tables fed for the modules that still read them, until they are gone too.', flow: ['svc>sdb'], ok: ['sdb'], badges: { sdb: ['owner', 'ok'] }, tone: 'ok' },
-          { text: 'Reconcile nightly: count and checksum rows on both sides. A mismatch blocks the next step instead of surfacing months later as a finance query.', nodes: ['sdb', 'mdb'], badges: { mdb: 'checksum ✓', sdb: 'checksum ✓' }, tone: 'ok' }
+          { text: 'At first the Orders service reads the <b>old database directly</b>, through the monolith\'s tables. It is quick to start. But every old column is now something the new service depends on. Services that share tables like this are called a <b>distributed monolith</b>. Fine as a first step, wrong as the end state.', status: 'tradeoff', flow: ['svc>acl', 'acl>mono', 'mono>mdb'], warn: ['mdb'], badges: { mdb: ['shared', 'warn'] }, tone: 'warn' },
+          { text: 'Step two: <b>change data capture (CDC)</b>. A tool (here Debezium) reads the old database\'s log and copies every change to an order row, in the same order, into the service\'s own database. The old system is still the only writer, so there is one source of truth.', status: 'fix', flow: ['mdb>cdc', 'cdc>sdb'], badges: { cdc: 'lag ~1 s' } },
+          { text: 'A tempting shortcut: the service writes to <b>both databases itself</b> (a dual write). The two writes are not one transaction. If the service crashes between them, one database has the order and the other does not, and nobody notices.', status: 'wrong', nodes: ['svc', 'sdb', 'mdb'], warn: ['sdb', 'mdb'], badges: { svc: ['dual write?', 'warn'] }, tone: 'warn' },
+          { text: 'Later, ownership moves: the new service becomes the writer. A <b>reverse sync</b> copies its changes back into the old tables for the old modules that still read them, until those are gone too.', status: 'correct', flow: ['svc>sdb'], ok: ['sdb'], badges: { sdb: ['owner', 'ok'] }, tone: 'ok' },
+          { text: 'Compare both sides every night: count the rows and compare checksums (a short fingerprint of the data). A difference blocks the next step. Otherwise it would surface months later in a finance report.', status: 'correct', nodes: ['sdb', 'mdb'], badges: { mdb: 'checksum ✓', sdb: 'checksum ✓' }, tone: 'ok' },
+          { text: '<b>Choose CDC with the old system as the only writer</b> while you may still need to go back. <b>Move ownership to the new service</b> once the route has been stable at 100%. <b>Avoid dual writes</b>; if you cannot, add an outbox and the nightly comparison.', status: 'choose', nodes: ['cdc', 'sdb', 'mdb'], badges: { cdc: ['one writer', 'ok'] } }
         ]
       },
       {
-        id: 'rollback', title: 'Canary goes bad → rollback', tone: 'err',
+        id: 'rollback', title: 'A release goes wrong: going back in seconds', tone: 'err',
         steps: [
-          { text: '<code>/orders</code> is ramped to <b>25%</b>. A new release of the Orders service ships with a timeout bug against the payment provider.', flow: ['users>facade', 'facade>svc'], badges: { flags: '/orders: 25%' } },
-          { text: 'Error rate on the new path jumps to <b>4%</b>. Because only a quarter of one route is on new code, about 3% of orders traffic is affected, not the whole site.', nodes: ['svc'], err: ['svc'], badges: { svc: ['5xx 4%', 'err'] }, tone: 'err' },
-          { text: 'The SLO burn alert fires. Automation (or the on-call engineer) sets <code>/orders</code> back to <b>0%</b>. No deploy, no database restore: a config change.', flow: ['flags>facade', 'facade>mono'], badges: { flags: ['/orders: 0%', 'warn'] }, tone: 'warn' },
-          { text: 'Users are back on the legacy path within seconds. This only worked because legacy still had the data (CDC, legacy still the writer). <b>Do not retire the old path until rollback is no longer needed.</b>', flow: ['users>facade', 'facade>mono', 'mono>mdb'], ok: ['mono'], tone: 'ok' }
+          { text: '<code>/orders</code> has been raised to <b>25%</b> of users. A new release of the Orders service has a bug: its calls to the payment provider time out.', status: 'problem', flow: ['users>facade', 'facade>svc'], badges: { flags: '/orders: 25%' } },
+          { text: 'The error rate on the new path jumps to <b>4%</b> (shown as 5xx, the HTTP codes for server errors). Only a quarter of one route is on new code, so about 1 in 100 order requests fails (4% of 25%). The rest of the site is untouched.', status: 'problem', nodes: ['svc'], err: ['svc'], badges: { svc: ['5xx 4%', 'err'] }, tone: 'err' },
+          { text: 'An alert fires because errors are using up the allowance of the service level objective (SLO) too fast. Automation, or the engineer on call, sets <code>/orders</code> back to <b>0%</b>. No deploy and no database restore: one setting changes.', status: 'fix', flow: ['flags>facade', 'facade>mono'], badges: { flags: ['/orders: 0%', 'warn'] }, tone: 'warn' },
+          { text: 'Users are back on the old path within seconds. This worked only because the old system still had all the data: it was still the writer, and CDC only copied from it.', status: 'correct', flow: ['users>facade', 'facade>mono', 'mono>mdb'], ok: ['mono'], tone: 'ok' },
+          { text: '<b>Raise the share in steps</b> (1 → 5 → 25 → 100%) for anything users depend on, and <b>keep the old path and its data alive</b> until the route has run at 100% for an agreed time. Deleting the old path early is the mistake that makes rollback impossible.', status: 'choose', nodes: ['flags', 'mono'], badges: { flags: ['dial, not switch', 'ok'] } }
         ]
       },
       {
-        id: 'tail', title: 'At scale: the long tail', tone: 'warn',
+        id: 'tail', title: 'Two years in: when do you stop?', tone: 'warn',
         steps: [
-          { text: 'Two years in: <b>45 of 60</b> routes are on new services and carry ~95% of traffic. The facade handles every request, so it is now critical infrastructure: run it redundant and watch its p99.', flow: ['users>facade', 'facade>svc'], hot: ['facade'], badges: { facade: ['critical path', 'warn'] } },
-          { text: 'The remaining 15 routes are rarely used admin screens and batch jobs. Each costs as much to extract as a busy one but saves little.', nodes: ['mono'], warn: ['mono'], badges: { mono: ['15 cold routes', 'warn'] }, tone: 'warn' },
-          { text: 'Decide explicitly: <b>retire</b> unused features, <b>freeze</b> the rest in a small, well-fenced legacy core, or finish. Do not leave it to drift.', nodes: ['mono', 'fit'], badges: { fit: 'legacy LOC ↓' } },
-          { text: 'Then delete the transitional parts: shadow diffing, reverse sync, old routes in the facade. Transitional architecture that stays forever is just more legacy.', nodes: ['cdc', 'svc'], hidden: ['diff'], ok: ['svc'], badges: { cdc: ['decommission', 'info'] }, tone: 'ok' }
+          { text: 'Two years in, <b>45 of 60</b> routes are on new services and carry about 95% of the traffic. Every request passes through the facade, so it is now critical: run several copies of it and watch its response time.', status: 'tradeoff', flow: ['users>facade', 'facade>svc'], hot: ['facade'], badges: { facade: ['critical path', 'warn'] } },
+          { text: 'The remaining 15 routes are rarely used admin screens and batch jobs. Each costs as much to move as a busy one and saves little.', status: 'problem', nodes: ['mono'], warn: ['mono'], badges: { mono: ['15 cold routes', 'warn'] }, tone: 'warn' },
+          { text: 'Decide on purpose. <b>Retire</b> the features nobody uses. <b>Freeze</b> the rest as a small, clearly fenced old core. Or <b>finish</b> the migration. The wrong choice is no decision: the old system then drifts on, half alive.', status: 'choose', nodes: ['mono', 'fit'], badges: { fit: 'legacy LOC ↓' } },
+          { text: 'Then delete the temporary parts: the shadow comparison, the reverse sync, the old routes in the facade. Temporary parts that stay forever are just more legacy.', status: 'fix', nodes: ['cdc', 'svc'], hidden: ['diff'], ok: ['svc'], badges: { cdc: ['decommission', 'info'] }, tone: 'ok' },
+          { text: '<b>Finish completely</b> when the last routes are cheap to move or the old platform is costly or unsupported. <b>Keep a frozen old core</b> when the last routes are stable, rarely used and cheap to run.', status: 'choose', nodes: ['mono'], badges: { mono: ['retire or fence', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'First question: <b>can you replace the whole system and swap back within about a week?</b> If yes, a plain rewrite is fine. If no, which is the usual case for a system that earns money, migrate gradually behind a facade.', status: 'choose', flow: ['users>facade'], nodes: ['facade'], badges: { facade: ['gradual by default', 'ok'] } },
+          { text: '<b>Where to intercept:</b> a facade at the edge when you are splitting out separate services. Branch by abstraction, an interface inside the code, when you are replacing a component within one application. Large migrations use both.', status: 'correct', flow: ['flags>facade', ['facade>svc', 'facade>mono']], ok: ['facade'], tone: 'ok' },
+          { text: '<b>How to verify:</b> a shadow run first, to find answers that look fine but are wrong. Then a canary on a small share of users, to find errors and slow responses.', status: 'correct', flow: [['mono>diff', 'svc>diff']], ok: ['diff'], badges: { diff: ['shadow, then canary', 'ok'] }, tone: 'ok' },
+          { text: '<b>What to do with the data:</b> change data capture with the old system as the only writer while rollback may be needed. Hand ownership to the new service after the route is stable.', status: 'correct', flow: ['mdb>cdc', 'cdc>sdb'], ok: ['cdc', 'sdb'], tone: 'ok' },
+          { text: '<b>How to move users:</b> by percentage for reads that keep no state. By tenant (one customer organisation at a time) when all of a customer\'s data must be in one system at a time.', status: 'choose', nodes: ['flags'], badges: { flags: ['% or per tenant', 'info'] } },
+          { text: '<b>Never</b>: a big-bang switch for a system the business depends on; writes to two databases with no comparison; deleting the old path before rollback is no longer needed; or temporary parts with no removal date.', status: 'wrong', nodes: ['mono', 'mdb', 'sdb'], err: ['mdb', 'sdb'], badges: { sdb: ['no unchecked dual writes', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real migration decision. Watch the facade, the data path and the meters. Durations are <em>illustrative</em> for a mid-size monolith (~60 capabilities, a few teams).',
+      intro: 'You are planning how to replace a mid-size monolith (about 60 pieces, a few teams). Each row is a real decision in such a migration. Pick one option per row, then read the diagram, the meters and the verdict below it. On every meter a long green bar is good and a short red bar is bad. Durations are <em>illustrative</em>.',
       diagram: null, // filled below: architecture + edges for shared-DB and dual-write paths
+      meterHelp: {
+        'Downtime risk': 'How likely a switch-over is to cause an outage for users. A long green bar means low risk, which is good.',
+        'Time to first value': 'How long until real users are served by new code. Shorter is better; a long bar means soon.',
+        'Rollback ease': 'How quickly and safely you can go back to the old system when a step goes wrong. Higher is better.',
+        'Data consistency risk': 'Risk that the old and the new database hold different data. A long green bar means low risk, which is good.',
+        'Team load': 'How much extra work the team carries during the migration. A long green bar means the load is manageable.',
+        'Total duration': 'Rough length of the whole migration in months. Shorter is better; a long bar means short.',
+        'Coupling left behind': 'How much the new parts still depend on the old database when you finish. A long green bar means little dependence, which is good.'
+      },
       controls: [
-        { id: 'approach', label: 'Migration approach', type: 'seg', value: 'route', options: [
-          { v: 'bigbang', l: 'Big-bang rewrite' }, { v: 'route', l: 'Strangler by route' }, { v: 'domain', l: 'Strangler by domain + ACL' }, { v: 'bba', l: 'Branch by abstraction' }] },
-        { id: 'data', label: 'Data strategy', type: 'seg', value: 'cdc', options: [
-          { v: 'shared', l: 'Shared legacy DB' }, { v: 'cdc', l: 'CDC sync' }, { v: 'dual', l: 'Dual write' }, { v: 'owned', l: 'Service-owned from day 1' }] },
-        { id: 'verify', label: 'Verification', type: 'seg', value: 'shadow', options: [
-          { v: 'none', l: 'None (tests only)' }, { v: 'shadow', l: 'Shadow + diff' }, { v: 'canary', l: 'Canary only' }] },
-        { id: 'gran', label: 'Cut-over granularity', type: 'seg', value: 'ramp', options: [
-          { v: 'flip', l: 'One flag flip (0 → 100%)' }, { v: 'ramp', l: '% ramp (1 → 5 → 25 → 100)' }, { v: 'tenant', l: 'Tenant by tenant' }] }
+        { id: 'approach', label: 'How you replace the old system', hint: 'The overall plan: all at once, or piece by piece.', type: 'seg', value: 'route', options: [
+          { v: 'bigbang', l: 'Big-bang rewrite', hint: 'Build a complete new system, then move everyone in one night. A clean design with no mixing of old and new. Nothing is delivered for years, and the switch is all or nothing.' }, { v: 'route', l: 'Strangler by route', hint: 'A facade in front; move one address (route) at a time, such as /orders. First results in about a quarter. You run two systems side by side for a long time.' }, { v: 'domain', l: 'Strangler by domain + ACL', hint: 'Like "by route", but the pieces follow business areas, and an anti-corruption layer (ACL) translates the old data model. A cleaner result. It needs about a quarter of modelling work first.' }, { v: 'bba', l: 'Branch by abstraction', hint: 'Inside one codebase: put an interface in front of a component, build a new implementation behind it, then switch. Fast and safe for a library or a data-access layer. It does not split the application into services.' }] },
+        { id: 'data', label: 'Where the new code keeps its data', hint: 'Code is easy to move. Data is the hard part: who writes it, and how the old and new stores stay equal.', type: 'seg', value: 'cdc', options: [
+          { v: 'shared', l: 'Shared legacy DB', hint: 'The new code reads and writes the old database (DB). Fastest start, and the data cannot drift. But the new code now depends on every old table, so you have not really separated anything.' }, { v: 'cdc', l: 'CDC sync', hint: 'Change data capture (CDC): the old system stays the only writer, and a tool copies every change into the new service\'s own database. Easy rollback. The copy is about a second behind.' }, { v: 'dual', l: 'Dual write', hint: 'The application writes to both databases itself. It looks simple. But the two writes are not one transaction, so a crash between them leaves the databases different, with no warning.' }, { v: 'owned', l: 'Service-owned from day 1', hint: 'The new service has its own database and is the only writer from the start. The cleanest ownership. It needs a one-time data migration first, and going back needs a copy job in the other direction (reverse sync).' }] },
+        { id: 'verify', label: 'How you check the new code before users rely on it', hint: 'The old system has rules nobody wrote down. This is how you find them.', type: 'seg', value: 'shadow', options: [
+          { v: 'none', l: 'None (tests only)', hint: 'Rely on the test suite. Cheapest. But tests cover only the rules you know about, so users find the hidden ones.' }, { v: 'shadow', l: 'Shadow + diff', hint: 'Copy real requests to the new code and compare its answers with the old ones (the diff). Users still get the old answer. It finds answers that look fine but are wrong. Cost: extra tooling and about two more months.' }, { v: 'canary', l: 'Canary only', hint: 'Send a small share of real users to the new code and watch errors and response time. It catches crashes and slowness. It does not catch a wrong answer that looks normal.' }] },
+        { id: 'gran', label: 'How you move users over', hint: 'The size of each step. Smaller steps mean fewer users are hit when something is wrong.', type: 'seg', value: 'ramp', options: [
+          { v: 'flip', l: 'One flag flip (0 → 100%)', hint: 'Each route moves from all-old to all-new in one step. Simple. If the new code is wrong, every user of that route is hit at once.' }, { v: 'ramp', l: '% ramp (1 → 5 → 25 → 100)', hint: 'Raise the share of users in steps and watch each step. A problem hits few users, and you turn the dial back in seconds.' }, { v: 'tenant', l: 'Tenant by tenant', hint: 'Move one customer organisation (tenant) at a time, starting with internal or friendly ones. Each customer\'s data stays in one system. It takes a few months longer.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -313,26 +351,26 @@
         ];
 
         const notes = [];
-        if (big) notes.push('A rewrite has to rediscover <b>every implicit rule</b> before it can launch, while the old system keeps changing. Fowler\'s bliki calls such rewrites far more complex than they seem and full of risk.');
-        if (A === 'domain') notes.push('Splitting by <b>bounded context</b> (see DDD) costs a quarter of modelling up front, but the <b>anti-corruption layer</b> stops legacy codes and flags leaking into the new model.');
-        if (A === 'bba') notes.push('Branch by abstraction works <b>inside one codebase</b>: add an interface, move callers to it, build the new implementation behind it, switch on trunk. Ideal for a library or persistence layer; it does not split deployables by itself.');
-        if (D === 'shared') notes.push('Reading the legacy schema gets you live fast, but you have moved <b>code, not ownership</b>. Any legacy column change can now break the new service.');
-        if (D === 'dual') notes.push('Dual writes fail half-way (crash, timeout, retry). Without an outbox or CDC plus nightly reconciliation, the two stores <b>drift silently</b>.');
-        if (D === 'cdc') notes.push('Legacy stays the single writer while CDC fills the new store. Rollback stays easy because the old path never lost any data.');
-        if (D === 'owned' && !big) notes.push('Owning data from day 1 means a one-time migration before the first cut-over, and rollback needs a <b>reverse sync</b> to the legacy tables.');
-        if (V === 'none') notes.push('Without a parallel run you find behaviour differences <b>in production, from users</b>. Tests only cover the rules you already know about.');
-        if (V === 'canary') notes.push('A canary catches errors and latency, but not <b>wrong-but-plausible</b> answers (a tax rounded differently). Shadow diffing catches those.');
-        if (G === 'flip' && !big) notes.push('One flag flip per route is still far safer than a big bang, but a % ramp limits the blast radius of each step.');
-        if (G === 'tenant') notes.push('Tenant-by-tenant cut-over lets you start with internal or friendly customers and keeps each tenant\'s data in one system at a time.');
+        if (big) notes.push('A rewrite has to rediscover <b>every undocumented rule</b> before it can launch, while the old system keeps changing. Fowler\'s bliki calls such rewrites far more complex than they seem and full of risk.');
+        if (A === 'domain') notes.push('Splitting by <b>bounded context</b> (a business area with its own model; see the topic on Domain-Driven Design (DDD)) costs about a quarter of modelling up front. In return the <b>anti-corruption layer</b> stops old codes and flags leaking into the new model.');
+        if (A === 'bba') notes.push('Branch by abstraction works <b>inside one codebase</b>: add an interface, move the callers to it, build the new implementation behind it, and switch on the main branch. Ideal for a library or a data-access layer. It does not split the application into separately deployed services by itself.');
+        if (D === 'shared') notes.push('Reading the old tables gets you live fast, but you have moved <b>code, not ownership</b>. Any change to an old column can now break the new service.');
+        if (D === 'dual') notes.push('A dual write can fail half-way (a crash, a timeout, a retry). Without an outbox or CDC, plus a nightly comparison, the two databases <b>drift apart unnoticed</b>.');
+        if (D === 'cdc') notes.push('The old system stays the single writer while CDC fills the new database. Rollback stays easy because the old path never lost any data.');
+        if (D === 'owned' && !big) notes.push('Owning the data from day 1 means a one-time migration before the first switch, and rollback needs a <b>reverse sync</b> back to the old tables.');
+        if (V === 'none') notes.push('Without a parallel run you find differences in behaviour <b>in production, from users</b>. Tests only cover the rules you already know about.');
+        if (V === 'canary') notes.push('A canary catches errors and slow responses, but not answers that are <b>wrong but look normal</b> (a tax rounded differently). A shadow comparison catches those.');
+        if (G === 'flip' && !big) notes.push('One flip per route is still far safer than a big bang, but raising a percentage in steps limits how many users one bad step can hit.');
+        if (G === 'tenant') notes.push('Moving tenant by tenant lets you start with internal or friendly customers and keeps each customer\'s data in one system at a time.');
 
         let verdict;
-        if (big && V === 'none') verdict = '❌ <b>Big-bang rewrite with no parallel run:</b> every hidden rule surfaces on cut-over night, for all users, with no easy way back.';
-        else if (big) verdict = '⚠ <b>Still a big bang.</b> Verification helps, but you deliver nothing for years and the switch is all or nothing. Strangle instead unless the system is tiny.';
-        else if (D === 'dual' && V === 'none') verdict = '⚠ <b>Dual writes with no verification</b> will drift unnoticed. Add CDC or an outbox, reconciliation and shadow diffs.';
-        else if (D === 'shared') verdict = '👍 <b>Fast start, but not finished:</b> you have new code on an old schema. Plan the CDC → service-owned step or you build a distributed monolith.';
-        else if ((A === 'route' || A === 'domain') && (D === 'cdc' || D === 'owned') && V === 'shadow' && G !== 'flip') verdict = '✅ <b>The textbook strangler:</b> facade, verified slices, gradual ramp, one writer per table and a toggle to go back. Say this in the interview.';
-        else if (A === 'bba') verdict = '👍 <b>Good for a component inside the codebase</b> (ORM, payment client, search). Combine with a facade when you split out a deployable service.';
-        else verdict = '👍 <b>Workable strangler.</b> Check the meters: the weakest one is where the next incident will come from.';
+        if (big && V === 'none') verdict = '❌ <b>Bad for any system the business depends on.</b> A big-bang rewrite with no check on real traffic: every hidden rule shows up on switch-over night, for all users, with no easy way back. <b>To fix it:</b> choose a strangler approach, or at the very least add a shadow run.';
+        else if (big) verdict = '⚠ <b>Still a big bang.</b> The verification helps, but nothing is delivered for years and the switch is all or nothing. Acceptable only for a small system you can swap back in days. <b>To fix it:</b> change the approach to "Strangler by route".';
+        else if (D === 'dual' && V === 'none') verdict = '⚠ <b>Risky: two databases that nobody compares.</b> Dual writes with no verification will drift apart unnoticed. <b>To fix it:</b> switch the data option to "CDC sync", or add an outbox and a nightly comparison, and turn on "Shadow + diff".';
+        else if (D === 'shared') verdict = '👍 <b>Good as a first step, bad as the end state.</b> You are live quickly, but it is new code on the old tables. <b>Next:</b> plan the move to "CDC sync" and then to data owned by the service, or you end up with a distributed monolith.';
+        else if ((A === 'route' || A === 'domain') && (D === 'cdc' || D === 'owned') && V === 'shadow' && G !== 'flip') verdict = '✅ <b>Good for replacing a business-critical system.</b> A facade, pieces verified on real traffic, a gradual move of users, one writer per table and a toggle to go back. The cost: months of running two systems, and tooling to build and later remove. This is the answer to give in an interview.';
+        else if (A === 'bba') verdict = '👍 <b>Good for replacing a component inside one codebase</b> (the data-access layer, a payment client, search). Not enough by itself to split out a separately deployed service: combine it with a facade for that.';
+        else verdict = '👍 <b>Workable, with a weak spot.</b> Look for the shortest bar: that is where the next incident will come from. The safest full set is shadow comparison, a percentage ramp and CDC.';
 
         const labels = {
           facade: { bigbang: { label: 'Cut-over switch', sub: 'all or nothing' }, route: { label: 'Strangler facade', sub: 'routes by path' }, domain: { label: 'Strangler facade', sub: 'routes by bounded ctx' }, bba: { label: 'Abstraction seam', sub: 'interface in the code' } }[A],
@@ -370,7 +408,7 @@
 
     widget: {
       title: 'Strangler facade: migrate, shadow, ramp, roll back',
-      caption: 'Live routing table of a facade. <b>Pick a route</b> (tap a row), <b>build</b> its new service, turn on <b>shadow</b> to count mismatches, <b>fix</b> them, then <b>ramp</b> traffic. Users only see new-code errors once the route is ramped. Turn the guard on and a bad canary rolls itself back.'
+      caption: 'This is the routing table of a facade, with simulated requests flowing through it. Each row is one route, and its bar shows how many of its users are on the old system and how many on the new service. <b>Try the safe order first:</b> tap <b>/orders</b>, press <b>① Build new service</b>, then <b>② Shadow test</b> and watch the Δ count rise: each Δ is a difference between old and new answers that no user saw. Press <b>🔧 Fix differences</b>, then <b>③ Move more users</b> several times (1%, 5%, 25%, 50%, 100%). <b>Then try the wrong order:</b> pick <b>/payments</b>, build it and move users without a shadow test. Real users now get errors (✖), and the auto-rollback sends the route back to 0%. Notice that a mistake on one route at 5% touches a tiny share of all traffic. The log says after each action whether it was the right move.'
     },
 
     realWorld: {
@@ -577,13 +615,14 @@ RETURNING route, state, new_pct;`
     ],
 
     related: ['architectural-styles', 'ddd', 'cdc-pipelines', 'zero-downtime-migrations', 'deployment-strategies', 'sd:api-gateway']
-  });
+  };
 
   /* knobs diagram = architecture + the extra data paths used by the shared-DB and dual-write choices */
-  const a = SD.data.architecture;
-  SD.data.knobs.diagram = {
+  const a = TOPIC.architecture;
+  TOPIC.knobs.diagram = {
     title: a.title,
     nodes: a.nodes,
     edges: a.edges.concat([{ from: 'svc', to: 'mdb', dashed: true, bend: -0.35 }])
   };
+  SD.register(TOPIC);
 })();

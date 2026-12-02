@@ -9,31 +9,31 @@
     domain: 4,
     title: 'Data Architecture: Mesh, Lake, CQRS, ES',
     examples: 'Data mesh, lakehouse, Axon',
-    tagline: 'Two questions, often confused: <b>where does analytical data live and who owns it</b> (warehouse, lake, lakehouse, mesh), and <b>how does the operational side store truth</b> (CRUD rows, CQRS read models, or an append-only log of events). Pick each on its own merits.',
+    tagline: 'Two questions that are often mixed up. <b>Where does the data for reports and analysis live, and who owns it?</b> (a warehouse, a lake, a lakehouse or a mesh). And <b>how does the running application store its own data?</b> (rows that are updated in place, separate read tables, or a log of every change). Decide each one separately.',
     tldr: {
-      problem: 'One database cannot serve every need. The order service wants fast, consistent writes; finance wants five years of history joined across ten systems; data science wants raw files. A central data team becomes the bottleneck, and the operational model is too shaped by writes to answer the questions people ask.',
-      idea: '<b>Separate operational from analytical data</b> and move data between them with events or CDC. Analytically, land raw data cheaply and refine it in layers (bronze, silver, gold) on open table formats, and decide whether a central team or the <b>domains themselves</b> own the data products. Operationally, use <b>CQRS</b> when reads and writes need different models, and <b>event sourcing</b> only where the history itself is the business value.',
-      insight: 'These are <b>organisational and consistency decisions</b> wearing technology names. Data mesh fails without domain teams able to own data; event sourcing fails when nobody needs the history but everybody pays for versioning, projections and eventual consistency.',
+      problem: 'One database cannot serve every need. The order service wants fast, correct writes. Finance wants five years of history joined across ten systems. Data scientists want the raw files. A central data team becomes the bottleneck, and the tables behind the application are shaped for saving data, not for the questions people ask.',
+      idea: '<b>Separate operational data</b> (what runs the business now) <b>from analytical data</b> (history for reports). Move data from one to the other with events or with <b>change data capture (CDC)</b>, which copies every database change as it happens. For analytics: store the raw data cheaply and clean it in layers (called bronze, silver and gold), and decide whether a central team or the <b>business teams themselves</b> own the datasets (the second is a <b>data mesh</b>). For the application: use <b>Command Query Responsibility Segregation (CQRS)</b>, separate models for writing and reading, when the two need different shapes. Use <b>event sourcing (ES)</b>, storing every change as an event, only where the history itself has business value.',
+      insight: 'These are decisions about <b>organisation and consistency</b> that carry technology names. A data mesh fails when business teams cannot own data. Event sourcing fails when nobody needs the history, yet everybody pays for event versions, rebuilt read tables and reads that lag behind writes.',
       numbers: [
-        { v: '2005', l: 'Fowler describes Event Sourcing (eaaDev); CQRS bliki follows in 2011' },
+        { v: '2005', l: 'Fowler describes Event Sourcing (in his "eaaDev" notes); his bliki article on CQRS follows in 2011' },
         { v: '4', l: 'data mesh principles (Dehghani, martinfowler.com, Dec 2020)' },
-        { v: '3 layers', l: 'bronze · silver · gold medallion (Databricks docs; best practice, not a rule)' }
+        { v: '3 layers', l: 'bronze · silver · gold: raw, cleaned, ready for reports. Called the medallion layout (Databricks docs; best practice, not a rule)' }
       ]
     },
 
     intro: {
-      what: '<b>Data architecture</b> decides where data is stored, in what shape, who owns it and how it flows. It has two halves. The <b>operational</b> side runs the business right now (accounts, orders). The <b>analytical</b> side answers questions over history (revenue by region, fraud models). This page covers the main patterns on each side and when each one pays off.',
+      what: '<b>Data architecture</b> decides where data is stored, in what shape, who owns it and how it moves. Every company has two kinds of data work. <b>Operational</b> data runs the business right now: place this order, withdraw 50 euros. It needs many small, fast, correct reads and writes. This kind of work is called online transaction processing (OLTP). <b>Analytical</b> data answers questions over history: revenue by region, which accounts look like fraud. It needs a few very large reads over years of data.<br><br>If both run on one database, they get in each other\'s way. So the first rule is to <b>separate them</b> and copy data from the operational side to the analytical side. Two common ways to copy: the application publishes <b>events</b> (records of what happened), or a tool reads the database\'s log of changes. The second is <b>change data capture (CDC)</b>.<br><br>On the analytical side there are four options:<br>• A <b>data warehouse</b> is a database built for reports. Data is cleaned and given a fixed structure before it is loaded. A central team runs it.<br>• A <b>data lake</b> is cheap file storage that holds raw files in any format. Structure is applied only when you read.<br>• A <b>lakehouse</b> is a lake plus a <b>table format</b> (Delta Lake, Iceberg, Hudi): software that makes the files behave like database tables, with safe all-or-nothing updates and a fixed structure.<br>• A <b>data mesh</b> is not a storage technology. It is a way to organise ownership: each business team publishes its own data as a <b>data product</b>, and a platform team gives them the tools.<br><br>On the operational side there are three options:<br>• <b>CRUD</b> (create, read, update, delete): one row per thing, updated in place. The old value is gone.<br>• <b>CQRS</b> (Command Query Responsibility Segregation): one model for changing data and separate <b>read models</b>, tables shaped for each screen.<br>• <b>Event sourcing (ES)</b>: never update. Store every change as an event that cannot be altered ("50 withdrawn"), and work out the current state by replaying the events. A read table built from events is a <b>projection</b>.<br><br>Why this matters: each step to the right gives you more (history, speed for reads, team independence) and costs more (delay between a write and what readers see, more parts to run). The skill is to choose the simplest option that meets the need, separately for each side.',
       analogy: {
         icon: '🏦',
         title: 'A bank ledger and the monthly reports',
         text: 'A bank never overwrites your balance: it writes every deposit and withdrawal into a ledger, and the balance is just the sum. That is <b>event sourcing</b>. The statement, the fraud dashboard and the branch report are different views computed from that ledger: <b>projections</b>, separated from writes as in <b>CQRS</b>. Head office gathers all branch ledgers into one archive for analysts: the warehouse or lake. The analogy stops at speed: a real bank batch runs nightly, while software projections update in milliseconds to seconds.'
       },
-      problem: 'A fintech keeps one Postgres database for everything. Analysts run month-end queries on the primary and slow down payments. The fraud team needs "what did this account look like on 3 March?", but rows were overwritten. A central data team of six owns 400 pipelines and has a 3-month backlog. The question this page answers is <b>how do you shape and own data so the operational system stays fast and correct while analytics stays fresh and trusted?</b>',
+      problem: 'A financial technology company keeps one Postgres database for everything.<br><br>• At month-end, analysts run large report queries on it. Payments slow down: the slowest 1% of requests (the 99th percentile, p99) take five times longer.<br>• The fraud team asks "what did this account look like on 3 March?". Nobody can answer, because each row was overwritten with its latest value.<br>• A central data team of six people owns 400 data pipelines and has a 3-month backlog. Every new report waits in their queue.<br><br>These are three different problems: one database doing two kinds of work, history being thrown away, and one team owning all the data. The question this page answers is: <b>how do you shape and own data so that the application stays fast and correct, while reports stay fresh and trusted?</b>',
       story: [
         {
           stage: 'naive',
           title: 'One database for everything',
-          text: 'The app writes rows and updates them in place. Reports, dashboards and ML extracts all query the same <b>production database</b>. It is simple and always consistent.',
+          text: 'The application writes rows and updates them in place. Reports, dashboards and machine-learning (ML) jobs all read the same <b>production database</b>. It is simple, and every reader sees the latest data. <b>This works until the reports get heavy or the company grows beyond a few teams</b>, and for a small product it is the right choice.',
           scene: {
             nodes: [
               { id: 'app', label: 'App', sub: 'UPDATE in place', kind: 'service', at: [70, 0] },
@@ -48,7 +48,7 @@
         {
           stage: 'breaks',
           title: 'Scans hurt writes, history is gone, one team is the bottleneck',
-          text: 'Month-end scans lock and slow payments. Overwritten rows cannot answer "what was true then?". Every new report waits in the <b>central data team</b> queue, and they do not understand the domain data they move.',
+          text: 'Month-end report queries slow down payments. Rows that were overwritten cannot answer "what was true then?". Every new report waits in the queue of the <b>central data team</b>, who move data they do not understand. <b>This is the problem:</b> one database does two jobs, history is lost, and one team is the bottleneck for everyone.',
           scene: {
             nodes: [
               { id: 'app', label: 'App', sub: 'p99 x5', kind: 'service', at: [70, 0] },
@@ -65,7 +65,7 @@
         {
           stage: 'fix',
           title: 'Events out, layered analytics, owned products',
-          text: 'The app appends <b>events</b> (or streams changes with CDC). Read models answer app queries. A <b>lakehouse</b> lands the same events as bronze, cleans them into silver and models gold, and the <b>domain team</b> owns its data product end to end.',
+          text: 'The application records <b>events</b> (or a tool streams its database changes, called change data capture, CDC). Read models answer the application\'s own queries. A <b>lakehouse</b> stores the same events raw (bronze), cleans them (silver) and shapes them for reports (gold), and the <b>team that knows the data</b> owns it from end to end. <b>This is the fix because</b> reports no longer touch the production database, history is kept, and no central queue is in the way. The cost: reports are slightly behind, and there is more to run. <b>Choose less</b> for a small product: a read-only copy of the database plus a managed warehouse is enough.',
           scene: {
             nodes: [
               { id: 'app', label: 'App', sub: 'append events', kind: 'service', at: [70, 0] },
@@ -89,74 +89,90 @@
       ],
       whenNot: [
         'A small product with one team: a read replica plus a managed warehouse is enough',
-        'Plain CRUD forms with no audit need: event sourcing adds versioning, projections and lag for nothing',
+        'Plain forms that only create, read, update and delete records (CRUD), with no need for an audit trail: event sourcing adds event versions, projections and delay for nothing',
         'Domain teams lack data skills and platform support: a mesh then becomes many small swamps (see <a href="conways-law.html">Conway\'s Law</a>)'
       ],
       glossary: [
-        { term: 'Data warehouse', def: 'A curated, schema-on-write store for analytics, modelled either as a normalised enterprise core (Inmon) or as star schemas of facts and dimensions (Kimball).' },
-        { term: 'Data lake', def: 'Cheap object storage holding raw files of any format, read with a schema applied at query time.' },
-        { term: 'Lakehouse', def: 'A lake whose files are managed by an open table format (Delta Lake, Iceberg, Hudi) that adds transactions, schema and time travel.' },
-        { term: 'Data product', def: 'A dataset a domain team publishes with an owner, a schema contract, quality guarantees and documentation, so others can use it without asking.' },
-        { term: 'CQRS', def: 'Command Query Responsibility Segregation: use one model to change data and a different model to read it.' },
-        { term: 'Event sourcing', def: 'Storing every state change as an immutable event and deriving current state by replaying them.' },
-        { term: 'Projection', def: 'A read model built by folding events in order, such as a balance table or a monthly statement.' },
-        { term: 'Upcasting', def: 'Converting an old event version to the current shape as it is read, without rewriting stored events.' }
+        { term: 'Operational vs analytical data', def: 'Operational data runs the business now, with many small reads and writes (online transaction processing, OLTP). Analytical data is history used for reports, with few very large reads.' },
+        { term: 'Data warehouse', def: 'A database built for reports. Data is cleaned and given a fixed structure before loading (schema-on-write). Two classic designs: one tidy company-wide core (Inmon), or star schemas (Kimball). A company-wide one is an enterprise data warehouse (EDW).' },
+        { term: 'Star schema', def: 'A report-friendly layout: one central table of events to count, called facts (transactions), surrounded by tables that describe them, called dimensions (account, date, merchant).' },
+        { term: 'Data lake', def: 'Cheap file storage holding raw files of any format. A structure is applied only when the data is read (schema-on-read).' },
+        { term: 'Data swamp', def: 'A data lake that nobody owns or documents, so nobody can find or trust anything in it.' },
+        { term: 'Lakehouse', def: 'A lake whose files are managed by an open table format (Delta Lake, Iceberg, Hudi). The format adds all-or-nothing updates, a fixed structure and the ability to read the data as it was at an earlier time (time travel).' },
+        { term: 'Medallion layers (bronze, silver, gold)', def: 'Three stages of cleaning. Bronze: raw data exactly as received. Silver: cleaned, de-duplicated, with proper types. Gold: shaped for a specific report or use.' },
+        { term: 'Data mesh', def: 'A way to organise data ownership, with four principles: each business area owns its data, data is treated as a product, a shared self-service platform, and common rules agreed by all and enforced automatically (federated governance).' },
+        { term: 'Data product', def: 'A dataset that a team publishes with an owner, a documented structure, quality guarantees and documentation, so others can use it without asking.' },
+        { term: 'Change data capture (CDC)', def: 'Reading every saved change from a database\'s log and sending it to other systems, in order.' },
+        { term: 'ETL (extract, transform, load)', def: 'The classic pipeline: take data out of a source, reshape it, and load it into the warehouse.' },
+        { term: 'CRUD', def: 'Create, read, update, delete: storing one row per thing and overwriting it when it changes.' },
+        { term: 'CQRS', def: 'Command Query Responsibility Segregation: use one model to change data and a different model to read it. A command is a request to change something; a query only reads.' },
+        { term: 'Event sourcing (ES)', def: 'Storing every state change as an event that is never altered, and working out the current state by replaying the events.' },
+        { term: 'Aggregate / stream', def: 'An aggregate is one object whose rules are checked as a unit, such as one bank account. Its stream is the ordered list of all its events.' },
+        { term: 'Projection (read model)', def: 'A read table built by applying events in order, such as a balance table or a monthly statement. The program that builds it is a projector.' },
+        { term: 'Snapshot', def: 'A saved copy of an aggregate\'s state at some event number, so that loading it reads only the events after that point.' },
+        { term: 'Rehydrate', def: 'To rebuild the current state of an aggregate by reading its snapshot and events.' },
+        { term: 'Eventual consistency', def: 'Readers may see a slightly old value for a short time after a write, and catch up soon after.' },
+        { term: 'Optimistic concurrency', def: 'No lock is taken. Each write says which version it expects; if someone else wrote first, the write is rejected and retried.' },
+        { term: 'Upcasting', def: 'Converting an old event version to the current shape as it is read, without rewriting the stored events.' },
+        { term: 'PII, GDPR, crypto-shredding', def: 'Personally identifiable information (PII) is data about a person. The General Data Protection Regulation (GDPR) is the European law that lets a person demand its deletion. Crypto-shredding meets that demand in a log that cannot be changed: encrypt each person\'s data with its own key and delete the key.' },
+        { term: 'ACID, BI, ACL', def: 'ACID (atomic, consistent, isolated, durable) names the guarantees of a database transaction. Business intelligence (BI) means reports and dashboards. An access control list (ACL) says who may read what.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Separate operational and analytical data</b>: different workloads, different stores, explicit flows between them',
+        '<b>Separate operational and analytical data</b>: different kinds of work, different stores, and explicit flows between them',
         '<b>One writer per fact</b>: each piece of data has exactly one owning system; everything else is a copy',
-        '<b>Immutable raw landing</b>: keep the raw input (bronze or the event log) so you can recompute anything downstream',
-        '<b>Data as a product</b>: owned, documented, versioned, with quality and freshness SLOs',
-        '<b>Models fit the question</b>: write model for invariants, read models and star schemas for queries',
-        '<b>Governance as code</b>: access, classification and retention enforced by the platform, not by wiki pages'
+        '<b>Keep the raw input unchanged</b>: keep what arrived (the bronze layer or the event log), so anything built from it can be computed again',
+        '<b>Data as a product</b>: owned, documented, versioned, with measured targets for quality and freshness called service level objectives (SLOs)',
+        '<b>Models fit the question</b>: a write model that protects the business rules, and read models and star schemas for queries',
+        '<b>Governance as code</b>: who may access data, how it is classified and how long it is kept are enforced by the platform, not by wiki pages'
       ],
       nonFunctional: [
-        'Analytical queries never touch the OLTP primary (0 report queries on the write path)',
-        'Read-model / silver freshness: seconds for operational projections, &lt; 1 h for most analytics (<em>typical targets</em>)',
-        'Any projection or gold table can be rebuilt from raw data within an agreed window (e.g. &lt; 4 h)',
+        'Analytical queries never touch the primary database of the application, the online transaction processing (OLTP) database (DB): 0 report queries on the write path',
+        'Freshness: read models are seconds behind for the application, and cleaned (silver) data is &lt; 1 h behind for most analytics (<em>typical targets</em>)',
+        'Any projection or gold table can be rebuilt from the raw data within an agreed time (e.g. &lt; 4 h)',
         'Time to a new trusted dataset: days, not a quarter in a central queue',
         'Every dataset has a named owner and lineage back to its source',
-        'Personal data erasable within the legal deadline, even from immutable logs'
+        'Personal data can be erased within the legal deadline, even from logs that cannot be changed',
       ],
       outOfScope: [
-        '<b>Data swamp</b>: a lake with no owners, schemas or catalog',
-        '<b>Event sourcing everywhere</b>: applied to every CRUD screen instead of the few domains that need history',
-        '<b>Mesh as a rename</b>: the central team still does all the work, now called "platform"',
-        '<b>Events as a shared database</b>: other services reading your internal event schema as their API',
-        '<b>Reports on the primary</b>: analytics scanning the operational database'
+        '<b>Data swamp</b>: a lake with no owners, no defined structure and no catalog (a searchable list of what data exists)',
+        '<b>Event sourcing everywhere</b>: applied to every data-entry screen, not only the few areas that need history',
+        '<b>Mesh as a rename</b>: the central team still does all the work, and is now called "platform"',
+        '<b>Events as a shared database</b>: other services read your internal event format as if it were your public interface',
+        '<b>Reports on the primary</b>: analytics queries that scan the application\'s own database'
       ]
     },
 
     calculator: {
+      intro: 'This models the cost of <b>event sourcing</b>: storing every change as an event and never deleting any. You set how many events arrive, how big they are and how long you keep them. The outputs show how much storage that needs and how long two operations take. <b>Loading one aggregate</b> means reading the events of one object, such as one account, to work out its current state. <b>Rebuilding a projection</b> means reading <i>every</i> event of the whole system to refill one read table. A <b>snapshot</b> is a saved copy of an object\'s state, so a load reads only the events after it. With the defaults a load drops from about 41 ms to 6 ms with snapshots, but rebuilding one projection still takes about 2 days. Try this: change <b>Take a snapshot every N events</b> and see that the rebuild time does not move at all.',
       inputs: [
-        { id: 'perDay', label: 'Events per day', min: 10000, max: 500000000, value: 5000000, log: true, fmt: 'num' },
-        { id: 'size', label: 'Average event size (payload + metadata)', min: 100, max: 10000, value: 600, unit: 'B', log: true },
-        { id: 'years', label: 'Retention (event sourcing usually keeps all)', min: 1, max: 10, value: 5, unit: 'yr' },
-        { id: 'stream', label: 'Events per aggregate stream (lifetime)', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' },
-        { id: 'snap', label: 'Snapshot every N events', min: 10, max: 10000, value: 200, log: true, fmt: 'num' },
-        { id: 'proj', label: 'Projections (read models)', min: 1, max: 30, value: 6 }
+        { id: 'perDay', label: 'Events stored per day', help: 'How many state changes (deposits, orders, clicks) the system records each day. More events means more storage and longer rebuilds.', min: 10000, max: 500000000, value: 5000000, log: true, fmt: 'num' },
+        { id: 'size', label: 'Average size of one event', help: 'The data of the event plus its technical details (id, time, version), in bytes (B). Smaller is cheaper.', min: 100, max: 10000, value: 600, unit: 'B', log: true },
+        { id: 'years', label: 'Years of events you keep', help: 'Event sourcing normally keeps everything, because the events are the source of truth. Longer history means more storage and slower rebuilds.', min: 1, max: 10, value: 5, unit: 'yr' },
+        { id: 'stream', label: 'Events per object over its lifetime', help: 'How many events one object collects, for example one bank account. The list of events for one object is its stream. Shorter streams load faster.', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' },
+        { id: 'snap', label: 'Take a snapshot every N events', help: 'How often the current state of an object is saved, so a load can start there and read only newer events. A smaller N gives faster loads and stores more snapshots.', min: 10, max: 10000, value: 200, log: true, fmt: 'num' },
+        { id: 'proj', label: 'Read tables built from events (projections)', help: 'How many separate read tables are filled from the events, such as a balance table and a monthly statement.', min: 1, max: 30, value: 6 }
       ],
       outputs: [
-        { label: 'Events stored', fmt: 'num', f: (v) => total(v) },
-        { label: 'Event store size (×1.5 for indexes, estimate)', fmt: 'bytes', f: (v) => total(v) * v.size * 1.5 },
-        { label: 'Load one aggregate: no snapshot vs snapshot', fmt: 'raw', f: (v) => { const a = v.stream * PER_EVENT_MS + RTT_MS, b = Math.min(v.stream, v.snap) * PER_EVENT_MS + 2 * RTT_MS; return v.stream.toLocaleString() + ' ev ≈ ' + dur(a / 1000) + ' vs ≤ ' + Math.min(v.stream, v.snap).toLocaleString() + ' ev ≈ ' + dur(b / 1000); } },
-        { label: 'Rebuild one projection from event 0', fmt: 'raw', f: (v) => dur(total(v) / PROJ_RATE) },
-        { label: 'Rebuild all projections (one at a time · in parallel)', fmt: 'raw', f: (v) => dur(total(v) * v.proj / PROJ_RATE) + ' · ' + dur(total(v) / PROJ_RATE) },
-        { label: 'Snapshot store (latest per stream, ~4× event size)', fmt: 'bytes', f: (v) => (v.stream >= v.snap ? total(v) / v.stream * v.size * 4 : 0) }
+        { label: 'Total events stored', help: 'Events per day × 365 × years kept.', fmt: 'num', f: (v) => total(v) },
+        { label: 'Storage needed for the events (with indexes)', help: 'Total events × event size × 1.5, where the extra half is an estimate for indexes. Lower is cheaper.', fmt: 'bytes', f: (v) => total(v) * v.size * 1.5 },
+        { label: 'Time to load one object: without vs with snapshots', help: 'How many events are read (ev) and how long it takes to rebuild the state of one object. Lower is better. This is where snapshots help.', fmt: 'raw', f: (v) => { const a = v.stream * PER_EVENT_MS + RTT_MS, b = Math.min(v.stream, v.snap) * PER_EVENT_MS + 2 * RTT_MS; return v.stream.toLocaleString() + ' ev ≈ ' + dur(a / 1000) + ' vs ≤ ' + Math.min(v.stream, v.snap).toLocaleString() + ' ev ≈ ' + dur(b / 1000); } },
+        { label: 'Time to rebuild one read table from the first event', help: 'Needed when you add a new read table or fix a bug in one. Every stored event is read again. Lower is better; snapshots do not shorten it.', fmt: 'raw', f: (v) => dur(total(v) / PROJ_RATE) },
+        { label: 'Time to rebuild all read tables (one after another · all at once)', help: 'The first value rebuilds them in turn, the second runs them side by side. Running them in parallel is the simple way to save time.', fmt: 'raw', f: (v) => dur(total(v) * v.proj / PROJ_RATE) + ' · ' + dur(total(v) / PROJ_RATE) },
+        { label: 'Storage for snapshots (latest one per object)', help: 'One snapshot per object, estimated at about 4 times the size of an event. Small compared with the events themselves.', fmt: 'bytes', f: (v) => (v.stream >= v.snap ? total(v) / v.stream * v.size * 4 : 0) }
       ],
-      note: 'Throughputs are <em>estimates</em>: ~50k events/s for one projector applying simple updates, ~20 µs per event when rehydrating an aggregate, 1 ms per round trip. Measure your own. The key lesson: <b>snapshots shorten aggregate loads, not projection rebuilds</b>. A new or fixed projection must fold every event since event 0 (or since its own checkpoint), so rebuild time grows with total history. That is why teams keep projections cheap, rebuild in parallel or from a lakehouse copy, and keep streams short (close the books and start a new stream each period).'
+      note: '<b>How the numbers are worked out.</b> The speeds are <em>estimates</em>: one projector applies about 50,000 simple events per second, reading one event while loading an aggregate takes about 20 microseconds (µs), and one network round trip takes 1 ms. Measure your own. <b>What to notice:</b> snapshots shorten the loading of one aggregate, not the rebuilding of a projection. A new or repaired projection must read every event since the first one (or since its own saved position), so its rebuild time grows with the total history. That is why teams keep projections cheap, rebuild them in parallel or from a lakehouse copy, and keep streams short, for example by closing the books and starting a new stream each period.',
     },
 
     api: [
-      { m: 'ADR', p: 'ADR-014: Event-source the Ledger, CRUD elsewhere', d: 'Which bounded contexts use event sourcing and why (audit, temporal queries), which stay CRUD, how events reach analytics (outbox or CDC), and the erasure strategy for personal data.' },
-      { m: 'EVENT', p: 'ledger.MoneyWithdrawn v2', d: 'Domain event schema: <code>accountId</code>, <code>amountCents</code>, <code>currency</code>, <code>occurredAt</code>, metadata (causation, correlation, schemaVersion). Past tense, business language, additive changes only.' },
-      { m: 'SQL', p: 'events (stream_id, version) UNIQUE', d: 'Append-only table. The unique key gives <b>optimistic concurrency</b>: two writers with the same expected version cannot both append.' },
-      { m: 'YAML', p: 'Data product contract: ledger.daily_balances', d: 'Owner team, schema, freshness SLO (e.g. by 06:00 UTC), quality checks, classification (PII), access policy and deprecation window. Lives in Git with the code that produces it.' },
-      { m: 'POLICY', p: 'Federated governance rules', d: 'Global rules every product must satisfy, enforced by the platform: naming, PII tagging, encryption, retention, interoperable IDs. Domains decide everything else.' },
-      { m: 'DOC', p: 'Medallion layer conventions', d: 'Bronze: raw, append-only, as received. Silver: deduplicated, typed, conformed keys, merged to current state. Gold: business aggregates and star schemas per use case.' }
+      { m: 'ADR', p: 'ADR-014: Event-source the Ledger, CRUD elsewhere', d: 'An architecture decision record (ADR) is a short note on one design decision. This one says which parts of the business use event sourcing and why (audit, questions about the past), which stay CRUD, how events reach analytics (an outbox table or change data capture), and how personal data is erased.' },
+      { m: 'EVENT', p: 'ledger.MoneyWithdrawn v2', d: 'The format of one event: <code>accountId</code>, <code>amountCents</code>, <code>currency</code>, <code>occurredAt</code>, plus technical details (what caused it, which request it belongs to, its format version). Named in the past tense, in business words. Fields are only ever added.' },
+      { m: 'SQL', p: 'events (stream_id, version) UNIQUE', d: 'A table that is only ever appended to. The unique key gives <b>optimistic concurrency</b>: two writers that both expect the same version cannot both append.' },
+      { m: 'YAML', p: 'Data product contract: ledger.daily_balances', d: 'Owning team, structure, freshness target (e.g. ready by 06:00 Coordinated Universal Time (UTC)), quality checks, classification (personally identifiable information, PII), access rules and how long an old version stays available. It lives in Git with the code that produces the data.' },
+      { m: 'POLICY', p: 'Federated governance rules', d: 'Global rules that every data product must meet, enforced by the platform: naming, PII tagging, encryption, retention, and ids that match across products. The business teams decide everything else.' },
+      { m: 'DOC', p: 'Medallion layer conventions', d: 'Bronze: raw, append-only, as received. Silver: de-duplicated, properly typed, with matching keys, merged into the current state. Gold: business totals and star schemas for each use.' }
     ],
     dataModel: [
       { name: 'events', store: 'Postgres (event store)', fields: [['global_position', 'bigint identity', 'pk'], ['stream_id', 'uuid', 'idx'], ['version', 'int'], ['event_type', 'text'], ['schema_version', 'smallint'], ['payload', 'jsonb'], ['recorded_at', 'timestamptz']], note: 'UNIQUE (stream_id, version) is the concurrency guard. Never UPDATE or DELETE rows (except erasure tooling).' },
@@ -202,63 +218,87 @@
 
     scenarios: [
       {
-        id: 'write', title: 'Command → events (write side)', tone: 'info',
+        id: 'write', title: 'Saving a change as an event (write side)', tone: 'info',
         steps: [
-          { text: 'A client sends <code>Withdraw(acct-7, 50.00)</code> to the <b>Command API</b>. Commands are intents in the imperative; they may be rejected.', flow: ['client>cmd'], badges: { cmd: 'Withdraw 50' } },
-          { text: 'The aggregate loads its latest <b>snapshot</b> (version 400) plus the 12 events after it, and folds them into current state: balance 120.00, open.', flow: ['cmd>agg', 'agg>es'], badges: { agg: 'v412 · 120.00' } },
-          { text: 'Invariants pass (enough funds, not closed). The aggregate emits <code>MoneyWithdrawn v2</code>, a fact in the past tense.', nodes: ['agg'], ok: ['agg'], badges: { agg: ['MoneyWithdrawn', 'ok'] } },
-          { text: 'Append with <b>expected version 412</b>. The row gets version 413; the unique (stream_id, version) key makes the check atomic. No UPDATE ever happens.', flow: ['agg>es'], ok: ['es'], badges: { es: ['v413 appended', 'ok'] }, tone: 'ok' }
+          { text: 'A client sends the command <code>Withdraw(acct-7, 50.00)</code> to the <b>Command API</b>. A command is a request to change something. It may be refused.', flow: ['client>cmd'], badges: { cmd: 'Withdraw 50' } },
+          { text: 'The account object (the aggregate) must first know its current state. It loads its latest <b>snapshot</b>, a saved state at version 400, plus the 12 events after it, and applies them: balance 120.00, account open. Without the snapshot it would read all 412 events.', status: 'correct', flow: ['cmd>agg', 'agg>es'], badges: { agg: 'v412 · 120.00' } },
+          { text: 'The business rules pass: there is enough money and the account is not closed. The aggregate produces the event <code>MoneyWithdrawn v2</code>. An event is a fact in the past tense. It can no longer be refused.', status: 'correct', nodes: ['agg'], ok: ['agg'], badges: { agg: ['MoneyWithdrawn', 'ok'] } },
+          { text: 'The event is appended with <b>expected version 412</b> and becomes version 413. A unique key on (stream_id, version) guarantees that only one writer can add version 413. No row is ever updated, so nothing is lost.', status: 'correct', flow: ['agg>es'], ok: ['es'], badges: { es: ['v413 appended', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose event sourcing</b> where the history is itself valuable: ledgers, audit trails, insurance claims, anything where "what was true on 3 March?" must be answered. <b>Choose plain rows (CRUD)</b> for everything else: it is simpler, and readers see each write at once.', status: 'choose', nodes: ['es', 'agg'], badges: { es: ['history = value?', 'info'] } }
         ]
       },
       {
-        id: 'read', title: 'Projections & eventual consistency', tone: 'warn',
+        id: 'read', title: 'Reading: fast tables that are a moment behind', tone: 'warn',
         steps: [
-          { text: 'Projectors tail the log by global position. The balance projector updates its row <b>and</b> its checkpoint in one transaction.', flow: ['es>bus', 'bus>proj', 'proj>read'], badges: { proj: 'pos 9,812,331' } },
-          { text: 'The same event feeds a monthly-statement view and a fraud-score view. Each read model has its own shape and can live in a different store.', flow: ['bus>proj', 'proj>read'], badges: { read: '3 views' } },
-          { text: 'The client immediately queries the balance and sees <b>120.00</b>, not 70.00: the projector is 300 ms behind. This is the cost of separating the models.', flow: ['client>query', 'query>read'], warn: ['read'], badges: { read: ['stale 300 ms', 'warn'] }, tone: 'warn' },
-          { text: 'Fixes: return the new version from the command and let the query wait until the read model reaches it, or show the result optimistically in the UI. Do not read the event store for screens.', flow: ['client>query', 'query>read'], ok: ['read'], badges: { query: ['wait ≥ v413', 'ok'] }, tone: 'ok' }
+          { text: 'Programs called <b>projectors</b> follow the event log in order. The balance projector updates its row <b>and</b> saves its position in the log in one transaction, so after a restart it continues exactly where it stopped.', status: 'correct', flow: ['es>bus', 'bus>proj', 'proj>read'], badges: { proj: 'pos 9,812,331' } },
+          { text: 'The same event also feeds a monthly-statement table and a fraud-score table. Each read model has the shape its screen needs and can live in a different store. This is the benefit of separating reads from writes (CQRS).', status: 'correct', flow: ['bus>proj', 'proj>read'], badges: { read: '3 views' } },
+          { text: 'Right after the withdrawal, the client asks for the balance and sees <b>120.00</b>, not 70.00. The projector is 300 ms behind. This is <b>eventual consistency</b>, and it is the price of the separation.', status: 'problem', flow: ['client>query', 'query>read'], warn: ['read'], badges: { read: ['stale 300 ms', 'warn'] }, tone: 'warn' },
+          { text: 'Two fixes. The command returns the new version (413), and the query waits until the read model has reached it. Or the screen shows the expected result at once and confirms it later. Do not read the event log directly to draw screens: it is not shaped for that.', status: 'fix', flow: ['client>query', 'query>read'], ok: ['read'], badges: { query: ['wait ≥ v413', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose separate read models (CQRS)</b> when reads and writes need very different shapes or volumes, and a short delay is acceptable. <b>Stay with one model</b> when users must always see their own write at once and the queries are simple.', status: 'choose', nodes: ['read', 'query'], badges: { read: ['a moment behind', 'info'] } }
         ]
       },
       {
-        id: 'conflict', title: 'Concurrent writes: optimistic concurrency', tone: 'warn',
+        id: 'conflict', title: 'Two withdrawals at the same moment', tone: 'warn',
         steps: [
-          { text: 'Two requests withdraw 100.00 from the same account at the same moment. Both load version 413 with balance 120.00.', flow: [['client>cmd', 'cmd>agg']], badges: { agg: '2 × v413' } },
-          { text: 'Both decide the withdrawal is valid. Both try to append version 414.', flow: ['agg>es'], warn: ['agg'], badges: { agg: ['both OK?', 'warn'] } },
-          { text: 'The first insert wins. The second violates <b>UNIQUE (stream_id, version)</b> and fails: no overdraft, no lock held while deciding.', nodes: ['es'], err: ['agg'], ok: ['es'], badges: { es: ['23505 conflict', 'err'] }, tone: 'warn' },
-          { text: 'The loser reloads (version 414, balance 20.00), re-runs the command and now rejects it with <b>InsufficientFunds</b>. Retries are safe because commands are re-decided on fresh state.', flow: ['cmd>agg', 'agg>es'], ok: ['agg'], badges: { agg: ['rejected', 'ok'] }, tone: 'ok' }
+          { text: 'Two requests withdraw 100.00 from the same account at the same moment. Both load version 413 with a balance of 120.00.', flow: [['client>cmd', 'cmd>agg']], badges: { agg: '2 × v413' } },
+          { text: 'Each one checks the rule alone and decides that 100.00 can be paid out. Both try to append version 414. If both succeeded, 200.00 would leave an account that held 120.00.', status: 'problem', flow: ['agg>es'], warn: ['agg'], badges: { agg: ['both OK?', 'warn'] } },
+          { text: 'The first insert wins. The second breaks the rule <b>UNIQUE (stream_id, version)</b> and fails with database error 23505. The account is not overdrawn, and no lock was held while deciding. This is <b>optimistic concurrency</b>.', status: 'fix', nodes: ['es'], err: ['agg'], ok: ['es'], badges: { es: ['23505 conflict', 'err'] }, tone: 'warn' },
+          { text: 'The losing request loads again (version 414, balance 20.00), runs the command again and now refuses it with <b>InsufficientFunds</b>. The retry is safe because the decision is made again on fresh state.', status: 'correct', flow: ['cmd>agg', 'agg>es'], ok: ['agg'], badges: { agg: ['rejected', 'ok'] }, tone: 'ok' },
+          { text: '<b>Optimistic concurrency is the right choice</b> when conflicts on one object are rare, as for a bank account. <b>It is the wrong choice</b> for one object that hundreds of writers hit every second: split that object into smaller ones, or queue the writes.', status: 'choose', nodes: ['es'], badges: { es: ['version check', 'ok'] } }
         ]
       },
       {
-        id: 'bug', title: 'Projection bug → rebuild from history', tone: 'err',
+        id: 'bug', title: 'A bug in a read table: rebuild it from history', tone: 'err',
         steps: [
-          { text: 'A release changes the statement projector and it starts counting reversals twice. Statements for 40k accounts are wrong.', nodes: ['proj', 'read'], err: ['proj', 'read'], badges: { read: ['wrong totals', 'err'] }, tone: 'err' },
-          { text: 'With CRUD the overwritten rows would be lost. Here the <b>events are untouched</b>: the bug only lives in a derived view.', nodes: ['es'], ok: ['es'], badges: { es: ['truth intact', 'ok'] } },
-          { text: 'Deploy the fix as a <b>new projection</b> (statement_v2) that replays from position 0 next to the old one. Snapshots do not help here: every event is read.', flow: ['es>bus', 'bus>proj', 'proj>read'], badges: { proj: ['replay 2.4 h', 'warn'] }, tone: 'warn' },
-          { text: 'When v2 catches up, switch the Query API to it and drop v1. Blue-green for read models.', flow: ['query>read'], ok: ['read', 'proj'], badges: { query: ['→ statement_v2', 'ok'] }, tone: 'ok' },
-          { text: 'An old event shape (<code>Deposited v1</code>, amount as a string) appears in the replay. An <b>upcaster</b> converts it to v2 on read, so projectors only know the current schema.', nodes: ['bus'], badges: { bus: 'upcast v1→v2' } }
+          { text: 'A release changes the statement projector, and it starts counting reversed payments twice. The statements of 40,000 accounts are wrong.', status: 'problem', nodes: ['proj', 'read'], err: ['proj', 'read'], badges: { read: ['wrong totals', 'err'] }, tone: 'err' },
+          { text: 'With rows updated in place, the correct values would now be overwritten and lost. Here the <b>events are untouched</b>. The bug lives only in a table that was computed from them.', status: 'correct', nodes: ['es'], ok: ['es'], badges: { es: ['truth intact', 'ok'] } },
+          { text: 'Deploy the fix as a <b>new projection</b> (statement_v2) that reads the log again from position 0, next to the old one. This takes 2.4 hours, because every event is read. Snapshots do not help here.', status: 'tradeoff', flow: ['es>bus', 'bus>proj', 'proj>read'], badges: { proj: ['replay 2.4 h', 'warn'] }, tone: 'warn' },
+          { text: 'An old event format appears during the replay: <code>Deposited v1</code>, with the amount stored as text. An <b>upcaster</b> converts it to version 2 as it is read, so the projectors only need to know the current format. Stored events are never rewritten.', status: 'fix', nodes: ['bus'], badges: { bus: 'upcast v1→v2' } },
+          { text: 'When statement_v2 has caught up, point the Query API at it and delete the old table. Users see correct statements, and there was no downtime.', status: 'fix', flow: ['query>read'], ok: ['read', 'proj'], badges: { query: ['→ statement_v2', 'ok'] }, tone: 'ok' },
+          { text: '<b>Being able to rebuild is the main payoff of keeping every event.</b> The cost: rebuild time grows with history, and every old event format must stay readable forever. Accept that cost only where wrong derived data must be repairable.', status: 'choose', nodes: ['es', 'proj'], badges: { proj: ['rebuildable', 'ok'] } }
         ]
       },
       {
-        id: 'lake', title: 'At scale: events into the lakehouse', tone: 'info',
+        id: 'lake', title: 'Feeding the reports: raw, cleaned, ready', tone: 'info',
         steps: [
-          { text: 'Every event is also landed raw into <b>bronze</b> (append-only, partitioned by date). It is cheap and lets you recompute anything later.', flow: ['es>bus', 'bus>bronze'], badges: { bronze: '5M ev/day' } },
-          { text: 'A streaming job deduplicates, types and <b>MERGEs</b> current account state into <b>silver</b>. A version column makes replays and late events safe.', flow: ['bronze>silver'], badges: { silver: 'MERGE by version' } },
-          { text: 'Gold builds a Kimball <b>star schema</b>: fact_transactions with dim_account, dim_date, dim_merchant. Analysts and ML read here, never the event store.', flow: ['silver>gold', 'gold>bi'], ok: ['gold'], badges: { gold: 'star schema' } },
-          { text: 'Governance tags <code>iban</code> as PII and masks it in gold for most roles. Policies are applied by the platform, so every domain gets them for free.', flow: ['gov>silver', 'gov>gold'], badges: { gov: ['PII masked', 'ok'] }, tone: 'ok' },
-          { text: 'An erasure request arrives. Silver and gold can be rewritten with DELETE + VACUUM, but the event log is immutable: use <b>crypto-shredding</b> (delete the per-customer key) or keep PII out of events.', nodes: ['es', 'bronze'], warn: ['es', 'bronze'], badges: { es: ['GDPR vs immutable', 'warn'] }, tone: 'warn' }
+          { text: 'Every event is also copied, unchanged, into the <b>bronze</b> layer of the lakehouse. It is only ever appended to and is split into folders by date. Storage is cheap, and keeping the raw data means anything can be computed again later.', status: 'correct', flow: ['es>bus', 'bus>bronze'], badges: { bronze: '5M ev/day' } },
+          { text: 'A continuous job removes duplicates, fixes the types and merges the current state of each account into the <b>silver</b> layer, using the table command <code>MERGE</code> (insert or update in one step). A version column makes repeated or late events harmless.', status: 'correct', flow: ['bronze>silver'], badges: { silver: 'MERGE by version' } },
+          { text: 'The <b>gold</b> layer holds a <b>star schema</b> (the Kimball design): a table of transactions surrounded by tables for account, date and merchant. Analysts and machine-learning jobs read here. They never touch the event store, so reports cannot slow down payments.', status: 'fix', flow: ['silver>gold', 'gold>bi'], ok: ['gold'], badges: { gold: 'star schema' } },
+          { text: 'Governance marks the bank account number (<code>iban</code>) as personally identifiable information (PII) and hides it in gold for most roles. The platform applies the rule, so every team gets it without extra work.', status: 'correct', flow: ['gov>silver', 'gov>gold'], badges: { gov: ['PII masked', 'ok'] }, tone: 'ok' },
+          { text: 'A customer demands that their data be erased, a right under the General Data Protection Regulation (GDPR). Silver and gold can be rewritten (<code>DELETE</code>, then <code>VACUUM</code> to remove the old files). The event log cannot be changed. The answer is <b>crypto-shredding</b>: encrypt each customer\'s data with its own key and delete the key. Or keep personal data out of events from the start.', status: 'tradeoff', nodes: ['es', 'bronze'], warn: ['es', 'bronze'], badges: { es: ['GDPR vs immutable', 'warn'] }, tone: 'warn' },
+          { text: '<b>Choose a lakehouse with these three layers</b> as the default for analytics. <b>A managed warehouse alone is enough</b> for a small company with a few sources. <b>Never let reports query the production database</b> once they are heavy enough to slow it down.', status: 'choose', nodes: ['bronze', 'silver', 'gold'], badges: { gold: ['reports read here', 'ok'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Make <b>two separate decisions</b>: how the application stores its data, and where analytical data lives. Start each one with the simplest option and move up only when you can name the problem that forces you to.', status: 'choose', nodes: ['es', 'silver'], badges: { es: ['decision 1', 'info'], silver: ['decision 2', 'info'] } },
+          { text: '<b>Application data, default:</b> plain rows updated in place (CRUD), with change data capture to send changes to analytics. Simple, and readers see every write at once.', status: 'correct', flow: ['client>cmd', 'cmd>agg', 'agg>es', 'es>bus'], ok: ['es'], badges: { es: ['rows + CDC', 'ok'] }, tone: 'ok' },
+          { text: '<b>Add separate read models (CQRS)</b> for the parts where reads and writes need different shapes or volumes. <b>Add event sourcing</b> only for the parts where the history is the product: ledgers, audit, claims.', status: 'correct', flow: ['bus>proj', 'proj>read', 'query>read'], ok: ['read'], tone: 'ok' },
+          { text: '<b>Analytical data, small company (1–3 teams):</b> a read-only copy of the database plus a managed warehouse. <b>Most others:</b> a lakehouse with bronze, silver and gold layers, run by a central team.', status: 'correct', flow: ['bus>bronze', 'bronze>silver', 'silver>gold', 'gold>bi'], ok: ['bronze', 'silver', 'gold'], tone: 'ok' },
+          { text: '<b>Many teams (about 50 or more)</b>, and the central data team is the bottleneck: move to a <b>data mesh</b>. Each business team owns its data products, on a shared platform, with rules enforced automatically.', status: 'choose', flow: [['gov>silver', 'gov>gold']], nodes: ['gov'], ok: ['gov'], badges: { gov: ['rules as code', 'ok'] } },
+          { text: '<b>Never</b>: heavy reports on the production database; a lake with no owners or catalog; event sourcing for every screen; or a data mesh for three teams.', status: 'wrong', nodes: ['bi', 'es', 'gov'], err: ['bi'], badges: { bi: ['not on prod', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Three decisions that are often bundled but should be made separately. Meters are <em>illustrative</em>, based on the trade-offs described by Dehghani, the CIDR 2021 lakehouse paper and Fowler\'s CQRS warnings.',
+      intro: 'Three decisions that are often bundled together and should be made separately: where analytical data lives, how the application stores its own data, and how large the organisation is. Pick one option per row, then read the diagram, the meters and the verdict below it. On every meter a long green bar is good and a short red bar is bad. The scores are <em>illustrative</em>. They follow the trade-offs described by Dehghani, by the lakehouse paper from the Conference on Innovative Data Systems Research (CIDR) in 2021, and by Fowler\'s warnings about CQRS.',
+      meterHelp: {
+        'Time to insight': 'How long it takes from "we need a new trusted dataset" to analysts being able to use it. Shorter is better; a long green bar means days, not months.',
+        'Governance & trust': 'How well the data is owned, documented, protected and checked, so people can rely on it. Higher is better.',
+        'Cost efficiency': 'How much value you get for the money spent on storage, platforms and people. A long green bar means cheap, which is good.',
+        'Team autonomy': 'How far a product team can publish and change its own data without waiting for a central team. Higher is better.',
+        'Complexity (inverse)': 'How hard the whole setup is to build and run. The bar is inverted: a long green bar means it is manageable, a short red bar means very complex.',
+        'Consistency lag': 'How far reads are behind the latest write, first inside the application and then in analytics. A long green bar means a short delay, which is good.'
+      },
       controls: [
-        { id: 'ana', label: 'Analytical architecture', type: 'seg', value: 'lakehouse', options: [
-          { v: 'dw', l: 'Central warehouse' }, { v: 'lake', l: 'Data lake' }, { v: 'lakehouse', l: 'Lakehouse' }, { v: 'mesh', l: 'Data mesh' }] },
-        { id: 'write', label: 'Operational write model', type: 'seg', value: 'cqrs', options: [
-          { v: 'crud', l: 'CRUD + CDC' }, { v: 'cqrs', l: 'CQRS (read models)' }, { v: 'es', l: 'CQRS + event sourcing' }] },
-        { id: 'org', label: 'Organisation size', type: 'seg', value: 'mid', options: [
-          { v: 'small', l: '1–3 teams' }, { v: 'mid', l: '10–30 teams' }, { v: 'large', l: '50+ teams' }] }
+        { id: 'ana', label: 'Where analytical data lives and who owns it', hint: 'Analytical data is the history used for reports, dashboards and machine learning.', type: 'seg', value: 'lakehouse', options: [
+          { v: 'dw', l: 'Central warehouse', hint: 'A database built for reports, run by one central team. Data is cleaned and structured before loading (extract, transform, load: ETL). Highly trusted. Every new source waits in that team\'s queue, and data arrives in nightly or hourly batches.' }, { v: 'lake', l: 'Data lake', hint: 'Cheap storage for raw files in any format. Fast and cheap to fill. Without owners, a fixed structure and a catalog, nobody can trust or find anything: a "data swamp".' }, { v: 'lakehouse', l: 'Lakehouse', hint: 'A lake plus a table format (Delta, Iceberg, Hudi) that adds safe updates and a fixed structure. One copy serves reports and machine learning. Still run by a central team unless you add team ownership.' }, { v: 'mesh', l: 'Data mesh', hint: 'Each business team owns and publishes its own data products, on a shared platform with common rules. It removes the central bottleneck. It needs skilled teams and a platform, which is too much for a small company.' }] },
+        { id: 'write', label: 'How the application stores its own data', hint: 'The operational side: the database behind the running application.', type: 'seg', value: 'cqrs', options: [
+          { v: 'crud', l: 'CRUD + CDC', hint: 'Rows updated in place (create, read, update, delete), with change data capture (CDC) streaming every change to analytics. The simplest option, and readers see each write at once. Old values are overwritten.' }, { v: 'cqrs', l: 'CQRS (read models)', hint: 'Command Query Responsibility Segregation: a normal write database plus separate read tables shaped for each screen. Fast, simple queries. Read tables are a moment behind, and there is more to run.' }, { v: 'es', l: 'CQRS + event sourcing', hint: 'Every change is stored as an event that is never altered; state and read tables are computed from the events. Full history, an audit trail and rebuildable tables. The most complex option: event versions, snapshots, long rebuilds, and erasing personal data is hard.' }] },
+        { id: 'org', label: 'Organisation size', hint: 'How many teams produce and use data. The best answer changes with size, because a central team does not scale with the number of teams.', type: 'seg', value: 'mid', options: [
+          { v: 'small', l: '1–3 teams', hint: 'One team can know all the data. Central ownership works well, and anything heavier is overhead.' }, { v: 'mid', l: '10–30 teams', hint: 'A central data team starts to queue requests. A lakehouse still works, and the wait is growing.' }, { v: 'large', l: '50+ teams', hint: 'No central team can understand every dataset. Ownership has to move to the teams that produce the data.' }] }
       ],
       evaluate(s) {
         const c = (x) => Math.max(0.04, Math.min(0.96, x));
@@ -285,21 +325,21 @@
           { k: 'Consistency lag', v: lag[1] + ' · ' + anaLag, s: c(lag[0] - (A === 'dw' ? 0.15 : 0)) }
         ];
         const notes = [];
-        if (A === 'dw') notes.push('Inmon (normalised enterprise core, marts on top) or Kimball (conformed star schemas, bus matrix). Strong trust, but every new source waits for the <b>central team</b>' + (big ? ', which at 50+ teams becomes the bottleneck.' : '.'));
-        if (A === 'lake') notes.push('Schema-on-read and cheap storage, but without transactions, owners and a catalog the lake drifts into a <b>swamp</b>. The CIDR 2021 paper lists staleness and reliability as the classic two-tier pain.');
-        if (A === 'lakehouse') notes.push('Open table formats (Delta, Iceberg, Hudi) add ACID, schema enforcement and time travel to files, so one copy serves BI and ML. Organisationally it is still <b>central</b> unless you add domain ownership.');
-        if (A === 'mesh') notes.push(small ? 'Data mesh at 1–3 teams is overhead: four principles, a platform and federated governance for a handful of datasets. <b>Dehghani herself frames it for scale and complexity.</b>' : 'Mesh is an <b>operating model</b>: domains own data products, a platform team makes that cheap, and global rules are enforced as code. It usually runs <i>on</i> a lakehouse.');
-        if (W === 'cqrs') notes.push('CQRS without event sourcing: the write DB stays normal, and read models are fed by an outbox or CDC. Fowler warns CQRS adds risky complexity for most systems: use it per bounded context.');
-        if (W === 'es') notes.push('Event sourcing buys audit, temporal queries and rebuildable views, and costs <b>event versioning</b>, snapshots, projection rebuilds and GDPR work. Greg Young advised against building a whole system this way.');
-        if (W === 'crud') notes.push('CRUD plus CDC (or an outbox) is the default: simple, strongly consistent writes, with changes streamed to analytics. See <a href="cdc-pipelines.html">CDC pipelines</a>.');
+        if (A === 'dw') notes.push('Two classic designs: Inmon (one tidy company-wide core with smaller report databases, called marts, on top) or Kimball (star schemas that share common dimension tables). Strong trust, but every new source waits for the <b>central team</b>' + (big ? ', which at 50+ teams becomes the bottleneck.' : '.'));
+        if (A === 'lake') notes.push('Cheap storage, with structure applied only at read time. But without safe updates, owners and a catalog the lake drifts into a <b>swamp</b>. The CIDR 2021 paper lists stale and unreliable data as the classic pain of running a lake and a warehouse side by side.');
+        if (A === 'lakehouse') notes.push('Open table formats (Delta, Iceberg, Hudi) add all-or-nothing updates (the ACID guarantees of a database), an enforced structure and time travel to plain files, so one copy serves reports and machine learning. Organisationally it is still <b>central</b> unless you add ownership by the business teams.');
+        if (A === 'mesh') notes.push(small ? 'A data mesh for 1–3 teams is overhead: four principles, a platform and shared governance for a handful of datasets. <b>Dehghani herself frames it for scale and complexity.</b>' : 'A mesh is a <b>way of working</b>, not a product: business teams own data products, a platform team makes that cheap, and global rules are enforced as code. It usually runs <i>on</i> a lakehouse.');
+        if (W === 'cqrs') notes.push('CQRS without event sourcing: the write database stays normal, and read models are fed by an outbox table or by CDC. Fowler warns that CQRS adds risky complexity for most systems: use it only in the parts that need it.');
+        if (W === 'es') notes.push('Event sourcing buys an audit trail, questions about the past and rebuildable views. It costs <b>event versioning</b>, snapshots, projection rebuilds and extra work to erase personal data. Greg Young advised against building a whole system this way.');
+        if (W === 'crud') notes.push('CRUD plus CDC (or an outbox table) is the default: simple writes that readers see at once, with changes streamed to analytics. See <a href="cdc-pipelines.html">CDC pipelines</a>.');
         let verdict;
-        if (A === 'mesh' && small) verdict = '❌ <b>Mesh for a small org</b> buys coordination overhead without the scale problem it solves. Use a lakehouse with one team.';
-        else if (A === 'lake' && !small) verdict = '⚠ <b>A raw lake at this size</b> becomes a swamp. Add an open table format, medallion layers and a catalog: a lakehouse.';
-        else if (A === 'dw' && big) verdict = '⚠ <b>Central warehouse at 50+ teams</b>: trusted, but the central queue sets your time to insight. Consider mesh-style ownership on top.';
-        else if (W === 'es' && small) verdict = '⚠ <b>Event sourcing with a small team</b> is justified only if history is the product (ledger, audit). Otherwise CRUD + CDC.';
-        else if (A === 'mesh' && big) verdict = '✅ <b>Mesh at scale</b>: domain-owned products on a shared lakehouse platform with governance as code. Say why the org, not the tech, demanded it.';
-        else if (A === 'lakehouse') verdict = '✅ <b>Lakehouse with a sensible write model</b>: the common default today. Keep ES and CQRS to the bounded contexts that need them.';
-        else verdict = '👍 <b>Workable.</b> Check the weakest meter: that is the argument you will need to defend in the review.';
+        if (A === 'mesh' && small) verdict = '❌ <b>Bad for a small organisation.</b> A data mesh solves the problem of a central team that cannot keep up with many teams. With 1–3 teams you do not have that problem, and you pay for a platform and coordination anyway. <b>To fix it:</b> choose "Lakehouse" with one team.';
+        else if (A === 'lake' && !small) verdict = '⚠ <b>Risky at this size.</b> A raw lake shared by many teams, with no owners and no fixed structure, becomes a swamp that nobody trusts. <b>To fix it:</b> choose "Lakehouse": the same cheap storage plus a table format, cleaning layers and a catalog.';
+        else if (A === 'dw' && big) verdict = '⚠ <b>Trusted but slow for 50+ teams.</b> The data is reliable, but every request waits in the central team\'s queue, so new datasets take months. <b>To fix it:</b> move ownership to the business teams ("Data mesh").';
+        else if (W === 'es' && small) verdict = '⚠ <b>Heavy for a small team.</b> Event sourcing is justified only if the history is the product (a ledger, an audit trail). <b>Otherwise, to fix it:</b> choose "CRUD + CDC".';
+        else if (A === 'mesh' && big) verdict = '✅ <b>Good for a large organisation with many data-producing teams.</b> Each team owns its data products on a shared lakehouse platform, with rules enforced as code. The cost: every team needs data skills, and a platform team is required. In an interview, say that the organisation demanded it, not the technology.';
+        else if (A === 'lakehouse') verdict = '✅ <b>Good for most companies: the common default today.</b> Cheap storage, trusted tables, one copy for reports and machine learning.' + (W === 'crud' ? '' : ' Keep CQRS and event sourcing to the parts of the system that really need them.') + (big ? ' At 50+ teams, expect the central team to become a queue: plan for ownership by the business teams.' : '');
+        else verdict = '👍 <b>Workable, with a weak spot.</b> Look for the shortest bar: that is the point you will have to defend in a design review. The usual safe default is "Lakehouse" with "CRUD + CDC".';
         const labels = {
           bronze: A === 'dw' ? { label: 'Staging', sub: 'ETL landing' } : A === 'mesh' ? { label: 'Domain raw', sub: 'owned by Ledger team' } : { label: 'Bronze', sub: A === 'lake' ? 'raw files · Parquet' : 'raw events · Delta' },
           silver: A === 'dw' ? { label: 'EDW core', sub: A === 'dw' ? 'Inmon 3NF / Kimball' : '' } : A === 'lake' ? { label: 'Curated zone', sub: 'schema-on-read' } : A === 'mesh' ? { label: 'Data product', sub: 'contract · SLO' } : { label: 'Silver', sub: 'clean · MERGE state' },
@@ -329,7 +369,7 @@
 
     widget: {
       title: 'Event-sourced bank account: append, replay, snapshot, upcast',
-      caption: 'Each cell is one immutable event. <b>Deposit</b>, <b>withdraw</b> or <b>close</b> to append (the aggregate rejects overdrafts using state rebuilt from events). <b>Rehydrate</b> to load the account and see how many events it reads with and without snapshots. <b>Rebuild projections</b> replays every event into three read models. Add a legacy <b>v1 event</b> and turn the upcaster off to see a replay break.'
+      caption: 'This is one bank account stored with <b>event sourcing</b>. Each cell is one event that can never be changed: <b>D</b> for a deposit, <b>W</b> for a withdrawal. The balance is not stored anywhere; it is worked out from the events. Try this order: press <b>+ Deposit</b> and <b>− Withdraw</b>, then try to withdraw more than the balance and see it refused. Press <b>+20 random events</b>, then <b>Load the account</b> with snapshots on and off, and compare how many events are read. Press <b>Rebuild read tables</b> and notice that it always reads every event. Last, turn the <b>upcaster</b> off and rebuild: the replay breaks at the old-format event (the dashed cell), and turning the upcaster back on fixes it. The log says after each action whether the result is right or a problem, and why.'
     },
 
     realWorld: {
