@@ -23,7 +23,7 @@ SD.widget('deployment-strategies', function (root, ctx) {
   function reset() {
     hist = []; fails = 0; aborted = null; failed = 0; canaryReq = 0; done = false; t = 0; acc = 0; seed = 11; injAt = inj || lat ? 0 : null;
     log.innerHTML = '';
-    say(mode === 'canary' ? 'Canary plan: 5% → 25% → 50% → 100%, ' + STEP_MIN + ' min per step. Inject a fault while it runs.' : 'Blue-green: green is smoke-tested with no users for ' + STEP_MIN + ' min, then the router switches 100%.');
+    say(mode === 'canary' ? 'Canary plan: v2 gets 5% → 25% → 50% → 100% of traffic, ' + STEP_MIN + ' min per step. Pick a fault for v2 in the menus while it runs, and watch whether the check catches it.' : 'Blue-green: green (v2) is tested with no users for ' + STEP_MIN + ' min, then the router switches 100% of traffic to it. Pick a fault for v2 and compare the damage with the canary.');
   }
 
   function tick() {                         // one simulated minute
@@ -43,14 +43,14 @@ SD.widget('deployment-strategies', function (root, ctx) {
       say(`<b>min ${t + 1}</b> weight ${Math.round(w * 100)}% · v2 errors ${(eC * 100).toFixed(2)}% (limit ${(errThr * 100).toFixed(2)}%) · p99 ${Math.round(pC)} ms (limit ${Math.round(latThr)}) → ${bad ? '❌ fail ' + fails + '/2' : '✅ pass'}`);
       if (fails >= 2) {
         aborted = t + 1;
-        say(`<b>⛔ Abort at min ${t + 1}:</b> weight → 0%. v1 serves everything. Failed requests on v2: <b>${Math.round(failed).toLocaleString()}</b>.`);
+        say(`<b>⛔ Abort at min ${t + 1}:</b> two failed checks in a row, so the share for v2 goes to 0% and v1 serves everything. Failed requests on v2: <b>${Math.round(failed).toLocaleString()}</b>. ` + (w >= 1 ? '<b>The rollback was right and fast, but this is the cost of switching 100% at once:</b> every request reached the fault until it was detected. A canary would have exposed only its first step.' : `<b>This is the right outcome:</b> the automated check caught the fault while v2 had only ${Math.round(w * 100)}% of traffic. Compare with "same fault at 100%" below.`));
       }
     }
     hist.push({ eS, eC, w: Math.round(w * 100), verdict });
     t++;
     if (t >= T) {
       done = true; playing = false;
-      if (aborted === null) say(`<b>✅ Promoted.</b> v2 is the new stable. Failed v2 requests during rollout: ${Math.round(failed).toLocaleString()}.`);
+      if (aborted === null) say(inj || lat ? `<b>⚠ Promoted with a fault still in v2.</b> The fault stayed under the limits (errors under max(1%, 2× baseline), p99 under baseline + 100 ms), so no check failed. <b>This is a problem:</b> a slightly broken version is now serving everyone. The fix is tighter limits or more measurements, not more people watching. Failed v2 requests during rollout: ${Math.round(failed).toLocaleString()}.` : `<b>✅ Promoted.</b> Every check passed, so v2 is the new stable version. <b>This is the right outcome for a healthy version.</b> Failed v2 requests during rollout: ${Math.round(failed).toLocaleString()} (the normal background error rate).`);
     }
     paint(); setPlay();
   }
@@ -71,19 +71,19 @@ SD.widget('deployment-strategies', function (root, ctx) {
     return s;
   };
   const errSel = mk('Inject error rate into v2', [['0', 'v2 errors: +0%'], ['0.005', 'v2 errors: +0.5%'], ['0.02', 'v2 errors: +2%'], ['0.05', 'v2 errors: +5%'], ['0.2', 'v2 errors: +20%']], '0', (v) => {
-    inj = +v; if (injAt === null && (inj || lat)) injAt = t; say(`<b>min ${t}</b> 💉 v2 error rate now baseline + ${(inj * 100).toFixed(1)}%.`);
+    inj = +v; if (injAt === null && (inj || lat)) injAt = t; say(`<b>min ${t}</b> 💉 v2 now fails ${(inj * 100).toFixed(1)}% more requests than v1 (the baseline).` + (inj >= 0.02 ? ' This is above the limit: the next two checks should fail and roll back.' : inj > 0 ? ' This is under the 1% limit: watch whether any check notices.' : ' The fault is removed.'));
   });
   const latSel = mk('Inject latency into v2', [['0', 'v2 latency: +0 ms'], ['60', 'v2 latency: +60 ms'], ['250', 'v2 latency: +250 ms']], '0', (v) => {
-    lat = +v; if (injAt === null && (inj || lat)) injAt = t; say(`<b>min ${t}</b> 🐢 v2 p99 now baseline + ${lat} ms.`);
+    lat = +v; if (injAt === null && (inj || lat)) injAt = t; say(`<b>min ${t}</b> 🐢 The slowest 1% of v2 requests (its p99) are now ${lat} ms slower than v1.` + (lat > 100 ? ' This is above the +100 ms limit: the checks should fail and roll back.' : lat > 0 ? ' This is under the +100 ms limit: the checks will pass and the slower version ships.' : ' The fault is removed.'));
   });
-  const modeSel = mk('Strategy', [['canary', 'Canary 5→25→50→100'], ['bluegreen', 'Blue-green switch']], 'canary', (v) => { mode = v; reset(); playing = !ctx.reduced; paint(); setPlay(); });
+  const modeSel = mk('Strategy', [['canary', 'Canary: 5→25→50→100%'], ['bluegreen', 'Blue-green: switch 100% at once']], 'canary', (v) => { mode = v; reset(); playing = !ctx.reduced; paint(); setPlay(); });
   const resetBtn = el('button', { class: 'btn', text: '↺ Restart' });
   resetBtn.addEventListener('click', () => { reset(); playing = !ctx.reduced; paint(); setPlay(); });
   root.append(el('div', { class: 'w-controls' }, playBtn, modeSel, errSel, latSel, resetBtn));
 
   const stage = el('div', { class: 'w-stage' });
   const stats = el('div', { class: 'w-stats' });
-  const legend = el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--accent)">v2 error rate</b> vs <b style="color:var(--ok)">v1 baseline</b>; dashed <b style="color:var(--err)">limit</b> = max(1%, 2× baseline). Bars on top show the traffic weight on v2 each minute; red ticks are failed checks.' });
+  const legend = el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--accent)">v2 error rate</b> vs <b style="color:var(--ok)">v1 baseline</b>; dashed <b style="color:var(--err)">limit</b> = max(1%, 2× baseline). Bars on top show the share of traffic on v2 each minute; red dots and red bars are failed checks. v2 below the limit is good; v2 above it for two checks in a row means rollback. p99 is the response time that 99% of requests beat.' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   root.append(stage, legend, stats, log);
   function say(txt) { log.prepend(el('div', { html: txt })); while (log.children.length > 30) log.lastChild.remove(); }
@@ -159,7 +159,7 @@ SD.widget('deployment-strategies', function (root, ctx) {
      ['requests to v2', Math.round(canaryReq).toLocaleString()],
      ['failed on v2', Math.round(failed).toLocaleString()],
      ['same fault at 100%', inj ? '≈ ' + Math.round(bg).toLocaleString() : '—'],
-     ['checks failed in a row', fails + ' / 2']]
+     ['checks failed in a row', fails + ' / 2 (2 = rollback)']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
   }
 

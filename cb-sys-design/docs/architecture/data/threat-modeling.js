@@ -5,29 +5,29 @@ SD.register({
   examples: 'STRIDE, OWASP, attack trees',
   tagline: 'Draw what you are building, mark where <b>trust changes</b>, ask <b>what can go wrong</b> at every element, and turn the answers into <b>tracked mitigations</b> before the code ships.',
   tldr: {
-    problem: 'Most serious security bugs are design bugs: a missing authorisation check, a trusted webhook nobody verifies, an admin path straight to the database. Scanners and pen tests find them late, when the fix means rework.',
-    idea: 'Model the system as a <b>data-flow diagram</b> (external entities, processes, data stores, data flows) with <b>trust boundaries</b>. Walk each element with <b>STRIDE</b> (Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege), score what you find, and put each threat with its <b>mitigation</b> in the backlog.',
-    insight: 'Threat modeling is <b>Shostack\'s four questions</b>, not a tool: what are we working on, what can go wrong, what are we going to do about it, did we do a good enough job? Say "lightweight, per feature, owned by the developers with a security champion, focused on flows that cross trust boundaries, and kept in the repo next to the code".',
+    problem: 'Most serious security bugs are <b>design</b> bugs, not typing mistakes: a missing permission check, an incoming call from another company (a webhook) that nobody verifies, an admin path straight to the database. Code scanners and penetration tests (pen tests: hired attackers who probe the finished system) find them late, when the fix means rebuilding.',
+    idea: 'Draw the system as a <b>data-flow diagram</b> (DFD): the outside parties, your processes, your data stores, and the arrows of data between them. Mark the <b>trust boundaries</b>: the lines where data passes from a part you trust less to a part you trust more. Then walk each element with <b>STRIDE</b>, a checklist of six kinds of threat: <b>S</b>poofing (pretending to be someone else), <b>T</b>ampering (changing data), <b>R</b>epudiation (denying an action), <b>I</b>nformation disclosure (leaking data), <b>D</b>enial of service (making it unavailable), <b>E</b>levation of privilege (gaining rights you should not have). Rate what you find, and put each threat with its <b>mitigation</b> (the control that reduces it) in the backlog.',
+    insight: 'Threat modeling is <b>four questions</b> (from Adam Shostack), not a tool: what are we working on, what can go wrong, what are we going to do about it, did we do a good enough job? In an interview say: "lightweight, once per feature, owned by the developers with a security champion (a developer trained to lead the session), focused on flows that cross trust boundaries, and kept in the repository next to the code".',
     numbers: [
       { v: '4 questions', l: 'Shostack\'s framework, adopted by the Threat Modeling Manifesto (2020)' },
-      { v: '6 letters', l: 'STRIDE, Kohnfelder &amp; Garg, Microsoft, Apr 1999' },
-      { v: '2–4 h', l: 'a per-feature session for a small change (<em>rule of thumb</em>)' }
+      { v: '6 letters', l: 'STRIDE, the six threat categories, by Kohnfelder &amp; Garg, Microsoft, Apr 1999' },
+      { v: '2–4 h', l: 'length of one session for a small feature (<em>rule of thumb</em>)' }
     ]
   },
 
   intro: {
-    what: 'Threat modeling is a structured way to <b>find how a design can be attacked before you build it</b>. You draw how data moves through the system, mark where it crosses from less-trusted to more-trusted parts, and systematically ask what an attacker could do at each place. The output is a list of threats, each with a decision: fix, mitigate, accept or transfer.',
+    what: 'Security problems come in two kinds. A <b>coding bug</b> is a mistake in how something was written, and tools can often find it. A <b>design flaw</b> is different: the code does exactly what the design says, and the design itself is unsafe. No scanner finds that, because nothing is "wrong" in the code.<br><br>A <b>threat</b> is something bad that could happen to the system: someone reads data they should not, fakes a message, or takes the service down. <b>Threat modeling</b> is a structured way to <b>find the threats in a design before you build it</b>.<br><br>First you draw. The drawing is a <b>data-flow diagram (DFD)</b> with four kinds of element: <b>external entities</b> (people and systems you do not control, such as a browser or a payment company), <b>processes</b> (your running code), <b>data stores</b> (databases, files), and <b>data flows</b> (the arrows that carry data between them). Then you mark each <b>trust boundary</b>: a line where the level of trust changes, such as between the internet and your API. Data that crosses such a line comes from a place you trust less, so it must be checked.<br><br>Then you ask what can go wrong at each element. The usual checklist is <b>STRIDE</b>, one letter per kind of threat:<br>• <b>S</b>poofing: pretending to be someone or something else.<br>• <b>T</b>ampering: changing data or code without permission.<br>• <b>R</b>epudiation: doing something and later denying it, when you have no proof.<br>• <b>I</b>nformation disclosure: data reaching someone who should not see it.<br>• <b>D</b>enial of service: making the system slow or unavailable.<br>• <b>E</b>levation of privilege: getting rights you were not given.<br><br>Last, every threat gets a <b>decision</b>: <b>mitigate</b> it (add a control that reduces it), <b>eliminate</b> it (remove the risky feature), <b>transfer</b> it (another party carries the risk), or <b>accept</b> it (a named owner signs off). Each decision gets an owner and a ticket.<br><br>Why it matters: on a whiteboard, changing a design costs minutes. After launch the same change costs weeks. Threat modeling moves the finding to the cheap moment.',
     analogy: {
       icon: '🏠',
       title: 'Walking a house plan with a burglar\'s eyes',
       text: 'Before building a house you look at the <b>floor plan</b> (the data-flow diagram) and ask: where are the doors and windows (entry points), which doors lead from the street into private rooms (trust boundaries), where are the valuables kept (data stores)? For each door you ask the same checklist: can someone fake a key, break the lock, sneak out unseen? Then you decide on locks, alarms and safes. The analogy breaks in one way: software doors change every sprint, so the walk-through has to be repeated, not done once.'
     },
-    problem: 'A team ships a checkout service. It accepts payment-provider webhooks to mark orders as paid, and nobody asked who else could call that URL. Six months later an attacker posts fake "payment succeeded" webhooks and walks off with goods. No scanner flagged it, because the code did exactly what it was designed to do. <b>How do you find flaws in the design itself, early, while they are cheap to fix?</b>',
+    problem: 'A team ships a checkout service. When a customer pays, the payment provider calls a URL on the service to say so. Such a call from another company is a <b>webhook</b>. The service receives "payment succeeded for this order" and marks the order as paid.<br><br>Nobody asked: <b>who else can call that URL?</b> The answer is anyone on the internet. Six months later an attacker sends fake "payment succeeded" webhooks for their own orders and walks off with the goods.<br><br>No scanner flagged it, because the code did exactly what it was designed to do. The flaw was in the design: a message from outside was trusted without proof of who sent it. In STRIDE terms this is <b>spoofing</b>. One question in a design meeting would have found it.<br><br><b>How do you find flaws in the design itself, early, while they are cheap to fix?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Security review at the end',
-        text: 'The team designs and builds the feature, then asks the security team for a <b>pen test</b> the week before launch. It feels efficient: experts look at the real thing.',
+        text: 'The team designs and builds the feature, then asks the security team for a <b>pen test</b> (a penetration test: experts attack the finished system) the week before launch. It feels efficient, because experts look at the real thing. <b>This works until</b> the test finds a flaw in the design, not just in the code. By then the design is already built.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Dev team', sub: 'design + build', kind: 'team', at: [70, 0] },
@@ -41,7 +41,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Design flaws found too late, or never',
-        text: 'The pen test finds the unauthenticated webhook, but fixing it needs signature keys, a new contract with the provider and a schema change. Launch slips, or the risk is "accepted" in a hurry. Flaws outside the tester\'s time box are never found.',
+        text: 'The pen test finds that the webhook accepts calls from anyone. Fixing it needs signing keys, a new agreement with the provider and a database change. The launch slips, or the risk is "accepted" in a hurry. And the tester had only a few days, so flaws outside that time are never found. <b>This is the problem:</b> a design flaw found after the build is expensive, and a test at the end finds only what it has time for.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Dev team', sub: 'rework', kind: 'team', at: [70, 0] },
@@ -59,7 +59,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Model the design, per feature',
-        text: 'Before coding, the team draws the <b>data-flow diagram</b>, sees the webhook crosses a <b>trust boundary</b>, and asks STRIDE questions. "Spoofing: who can send this?" leads to signed webhooks in the design. The pen test later confirms rather than discovers.',
+        text: 'Before coding, the team draws the <b>data-flow diagram</b> and sees that the webhook crosses a <b>trust boundary</b>. They ask the STRIDE questions. "Spoofing: who can send this?" leads to signed webhooks in the design: each message carries a keyed checksum, a hash-based message authentication code (HMAC), that only the real provider can produce. The pen test later confirms the design instead of discovering the flaw. <b>This is the fix because</b> the flaw is found when changing the design costs minutes. For a change that adds no new data flow, a one-line checklist question is enough.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Dev team', sub: '+ champion', kind: 'team', at: [70, 0] },
@@ -74,82 +74,93 @@ SD.register({
         }
       }
     ],
-    usedBy: ['Microsoft Security Development Lifecycle (SDL)', 'OWASP (Threat Dragon, pytm, Threat Modeling Cheat Sheet)', 'NIST SSDF (SP 800-218) design practices', 'AWS and Azure well-architected security guidance', 'PCI DSS and medical-device (FDA) security submissions'],
+    usedBy: ['Microsoft Security Development Lifecycle (SDL)', 'OWASP, the Open Worldwide Application Security Project (Threat Dragon, pytm, Threat Modeling Cheat Sheet)', 'Secure Software Development Framework (SSDF) of the US National Institute of Standards and Technology (NIST), publication SP 800-218', 'AWS and Azure well-architected security guidance', 'Card-payment rules (PCI DSS: Payment Card Industry Data Security Standard) and medical-device security submissions to the US Food and Drug Administration (FDA)'],
     whenToUse: [
       'A new feature adds a data flow that crosses a trust boundary (new API, webhook, third party, admin path)',
       'The system handles money, personal data, credentials or safety-relevant actions',
-      'A design review or ADR is about to fix the shape of something hard to change later'
+      'A design review or an architecture decision record (ADR) is about to fix the shape of something hard to change later'
     ],
     whenNot: [
-      'Pure refactors and copy changes with no new flows: a checklist question in the PR template is enough',
-      'Finding bugs in existing code: use SAST, dependency scanning and tests (see <a href="devsecops.html">DevSecOps &amp; Supply Chain</a>)',
+      'Pure refactors and text changes with no new flows: a checklist question in the pull request (PR) template is enough',
+      'Finding bugs in existing code: use static application security testing (SAST, a scanner that reads source code), dependency scanning and tests (see <a href="devsecops.html">DevSecOps &amp; Supply Chain</a>)',
       'Deciding network-level trust between workloads: that is <a href="zero-trust.html">Zero Trust Architecture</a>, which a threat model then checks'
     ],
     glossary: [
+      { term: 'Threat', def: 'Something bad that could happen to the system, described as what an attacker could do: "send a fake payment message".' },
       { term: 'DFD', def: 'Data-flow diagram: external entities, processes, data stores and the data flows between them.' },
+      { term: 'External entity / process / data store / data flow', def: 'The four kinds of DFD element. An external entity is a person or system you do not control. A process is your running code. A data store holds data. A data flow is an arrow that carries data.' },
       { term: 'Trust boundary', def: 'A line where the level of trust changes, for example internet to your API, or your service to a third party.' },
       { term: 'STRIDE', def: 'Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege: six threat categories.' },
-      { term: 'Attack tree', def: 'A tree with an attacker goal at the root and alternative (OR) or combined (AND) ways to reach it below.' },
+      { term: 'Webhook', def: 'An HTTP call that another company\'s system makes to your URL to tell you that something happened, such as "payment succeeded".' },
+      { term: 'HMAC', def: 'Hash-based message authentication code: a checksum computed from a message and a shared secret key. Only someone with the key can produce it, so it proves who sent the message and that it was not changed.' },
+      { term: 'Attack tree', def: 'A tree with an attacker goal at the root. Below it are the ways to reach the goal: alternatives (OR) or steps that are all needed (AND).' },
       { term: 'Mitigation', def: 'A control that removes or reduces a threat, such as authentication, signing, encryption or rate limiting.' },
       { term: 'Residual risk', def: 'The risk that remains after mitigations, which someone with authority must accept explicitly.' },
       { term: 'Security champion', def: 'A developer in the team trained to lead threat-model sessions and pull in security experts when needed.' },
-      { term: 'CVSS', def: 'Common Vulnerability Scoring System from FIRST: a 0–10 severity score for vulnerabilities; v4.0 since Nov 2023.' }
+      { term: 'Pen test', def: 'Penetration test: security experts attack the finished system, within a fixed time, to find weaknesses.' },
+      { term: 'Bug bar', def: 'A short fixed table that says which kinds of finding count as critical, high, medium or low, with examples. It replaces arguing about scores.' },
+      { term: 'CVSS', def: 'Common Vulnerability Scoring System from FIRST (the Forum of Incident Response and Security Teams): a 0–10 severity score for vulnerabilities; v4.0 since Nov 2023.' },
+      { term: 'DREAD', def: 'An older Microsoft scoring method: Damage, Reproducibility, Exploitability, Affected users, Discoverability. Quick, but two people rarely give the same score.' },
+      { term: 'LINDDUN', def: 'A checklist like STRIDE, but for privacy threats: ways the system can harm the person the data is about.' },
+      { term: 'MFA', def: 'Multi-factor authentication: logging in needs a second proof, such as a phone prompt, on top of the password.' },
+      { term: 'IDOR / BOLA', def: 'Insecure direct object reference (IDOR), which the OWASP API list calls broken object level authorization (BOLA): changing an id in a request shows you another user\'s record, because nobody checks that the record is yours.' }
     ]
   },
 
   requirements: {
     functional: [
-      'Answer the <b>four questions</b> every time: what are we working on, what can go wrong, what will we do about it, did we do a good enough job',
-      'Start from a <b>DFD with trust boundaries</b>; every flow that crosses one gets explicit attention',
-      'Enumerate systematically: <b>STRIDE per element</b> (or per interaction), attack trees for high-value goals, LINDDUN for personal data',
-      'Every threat ends with a <b>decision</b>: mitigate, eliminate, transfer or accept, with an owner and a ticket',
-      'Prioritise with a <b>consistent bar</b> (CVSS-style severity or a bug bar), not gut feeling in the room',
-      'Keep the model <b>alive</b>: in the repo or ADR, updated when flows change, checked when incidents happen'
+    'Answer the <b>four questions</b> every time: what are we working on, what can go wrong, what will we do about it, did we do a good enough job',
+    'Start from a <b>DFD with trust boundaries</b>; every flow that crosses one gets explicit attention',
+    'List threats in a fixed order, not from memory: <b>STRIDE per element</b> (or per interaction), attack trees for the most valuable targets, LINDDUN for personal data',
+    'Every threat ends with a <b>decision</b>: mitigate, eliminate, transfer or accept, with an owner and a ticket',
+    'Rate threats with a <b>consistent bar</b> (CVSS-style severity or a bug bar), not by the feeling in the room',
+    'Keep the model <b>alive</b>: in the repository or the ADR, updated when flows change, checked when incidents happen'
     ],
     nonFunctional: [
-      '<b>Coverage</b>: 100% of boundary-crossing flows reviewed for each feature that adds or changes one',
-      '<b>Effort</b>: a per-feature session fits in <b>2–4 hours</b> (<em>rule of thumb</em>)',
-      '<b>Closure</b>: high-severity threats mitigated before release; the rest tracked with due dates',
-      '<b>Ownership</b>: developers lead most models; security reviews, not writes, them',
-      '<b>Traceability</b>: threat → mitigation → test or control → evidence (useful for audits)',
-      '<b>Freshness</b>: model reviewed at least once per release, or flagged stale (<em>rule of thumb</em>)'
+    '<b>Coverage</b>: 100% of flows that cross a boundary are reviewed, for each feature that adds or changes one',
+    '<b>Effort</b>: a session for one feature fits in <b>2–4 hours</b> (<em>rule of thumb</em>)',
+    '<b>Closure</b>: high-severity threats mitigated before release; the rest tracked with due dates',
+    '<b>Ownership</b>: developers lead most models; the security team reviews them and does not write them',
+    '<b>Traceability</b>: threat → mitigation → test or control → evidence (useful for audits)',
+    '<b>Freshness</b>: model reviewed at least once per release, or marked as out of date (<em>rule of thumb</em>)'
     ],
     outOfScope: [
-      '<b>Shelfware</b>: a 60-page model written once for an audit and never opened again',
-      '<b>Admiring the problem</b>: long threat lists with no decisions or owners',
-      '<b>Tool-first</b>: arguing about notation or tools instead of asking what can go wrong',
-      '<b>Security-team-only</b> models that the people building the system never see',
-      '<b>Scoring theatre</b>: decimal DREAD scores debated for an hour'
+    '<b>Shelfware</b>: a 60-page model written once for an audit and never opened again',
+    '<b>Admiring the problem</b>: long threat lists with no decisions or owners',
+    '<b>Tool-first</b>: arguing about notation or tools instead of asking what can go wrong',
+    '<b>Security-team-only</b> models that the people building the system never see',
+    '<b>Scoring theatre</b>: debating decimal DREAD scores for an hour'
     ]
   },
 
   calculator: {
+    intro: 'This estimates how much work one threat-modeling session is, and what is left open afterwards. The size of the job is the number of <b>elements</b> in your diagram (every box, store and arrow) × the threats you expect to find per element. Each threat takes some minutes to discuss, and everyone in the room spends that time. Look at the session length: above about 4 hours, the scope is too big for one sitting. <b>Try this:</b> lower the elements from 24 to 8, the size of one feature, and watch a 10-hour session become about 3 hours. That is why you model per feature.',
     inputs: [
-      { id: 'el', label: 'DFD elements (entities, processes, stores, flows)', min: 4, max: 120, value: 24 },
-      { id: 'tpe', label: 'Threats per element (STRIDE rule of thumb)', min: 1, max: 6, value: 2.5, step: 0.5 },
-      { id: 'cross', label: 'Share of elements on a trust boundary', min: 0, max: 100, value: 40, unit: '%' },
-      { id: 'mins', label: 'Review time per threat', min: 2, max: 45, value: 10, unit: 'min' },
-      { id: 'people', label: 'People in the session', min: 1, max: 10, value: 4 },
-      { id: 'mit', label: 'Mitigations implemented', min: 0, max: 100, value: 70, unit: '%' }
+      { id: 'el', label: 'Elements in the diagram (entities, processes, stores, flows)', help: 'Count every box, data store and arrow in the data-flow diagram. A single feature has few; a whole system has many.', min: 4, max: 120, value: 24 },
+      { id: 'tpe', label: 'Threats found per element (rule of thumb)', help: 'How many real threats you expect on each element. With STRIDE, 2 to 3 is typical.', min: 1, max: 6, value: 2.5, step: 0.5 },
+      { id: 'cross', label: 'Share of elements on a trust boundary', help: 'How much of the diagram touches a line where trust changes. Threats here matter most.', min: 0, max: 100, value: 40, unit: '%' },
+      { id: 'mins', label: 'Minutes to discuss one threat', help: 'Time to understand one threat and decide what to do about it. Lower makes a shorter session.', min: 2, max: 45, value: 10, unit: 'min' },
+      { id: 'people', label: 'People in the session', help: 'Everyone in the room spends the whole session, so more people cost more hours.', min: 1, max: 10, value: 4 },
+      { id: 'mit', label: 'Share of mitigations actually built', help: 'How many of the agreed fixes get done. Higher is better.', min: 0, max: 100, value: 70, unit: '%' }
     ],
     outputs: [
-      { label: 'Threats identified', f: (v) => Math.round(v.el * v.tpe) },
-      { label: 'Of which on boundary-crossing elements', f: (v) => Math.round(v.el * v.tpe * v.cross / 100) },
-      { label: 'Session length (wall clock)', fmt: 'raw', f: (v) => { const h = v.el * v.tpe * v.mins / 60; return h.toFixed(1) + ' h' + (h > 4 ? ' (split it)' : ''); } },
-      { label: 'Review effort (person-hours)', fmt: 'raw', f: (v) => (v.el * v.tpe * v.mins / 60 * v.people).toFixed(1) + ' p-h' },
-      { label: 'Residual open threats', f: (v) => Math.round(v.el * v.tpe * (1 - v.mit / 100)) },
-      { label: 'Open threats on trust boundaries (fix first)', f: (v) => Math.round(v.el * v.tpe * v.cross / 100 * (1 - v.mit / 100)) }
+      { label: 'Threats found', help: 'Elements × threats per element. More is not worse: it means the session found them before an attacker did.', f: (v) => Math.round(v.el * v.tpe) },
+      { label: 'Of these, on elements that cross a trust boundary', help: 'The threats to look at first, because data arriving from a less trusted place is where most real attacks start.', f: (v) => Math.round(v.el * v.tpe * v.cross / 100) },
+      { label: 'Length of the session', help: 'Clock time for the meeting. Lower is better; above 4 hours, split the scope into smaller sessions.', fmt: 'raw', f: (v) => { const h = v.el * v.tpe * v.mins / 60; return h.toFixed(1) + ' h' + (h > 4 ? ' (split it)' : ''); } },
+      { label: 'Total effort (person-hours)', help: 'Session length × people. Shown as p-h. Lower is cheaper.', fmt: 'raw', f: (v) => (v.el * v.tpe * v.mins / 60 * v.people).toFixed(1) + ' p-h' },
+      { label: 'Threats still open after the fixes', help: 'Threats whose mitigation was not built. Lower is better. Each one needs an owner who accepts it.', f: (v) => Math.round(v.el * v.tpe * (1 - v.mit / 100)) },
+      { label: 'Open threats on trust boundaries (fix these first)', help: 'The most dangerous part of what is left. Lower is better; aim for 0 before release.', f: (v) => Math.round(v.el * v.tpe * v.cross / 100 * (1 - v.mit / 100)) }
     ],
-    note: 'Threats ≈ elements × threats per element. STRIDE-per-element gives at most 2 categories for an external entity, 6 for a process, 4 for a store and 3 for a flow, and many do not apply, so <b>2–3 real threats per element</b> is a <em>rule of thumb</em>, not a law. The model shows why big systems are modelled <b>per feature</b>: 24 elements already take a 4-person team a working day. Spend the time on <b>boundary-crossing</b> elements first; that is where most real threats live.'
+    note: '<b>How the numbers are worked out.</b> Threats ≈ elements × threats per element. Session length = threats × minutes per threat. Effort = session length × people. The STRIDE-per-element method allows at most 2 categories for an external entity, 6 for a process, 4 for a store and 3 for a flow, and many do not apply, so <b>2–3 real threats per element</b> is a <em>rule of thumb</em>, not a law. <b>What to notice:</b> 24 elements already take a 4-person team a full working day. That is why big systems are modelled <b>one feature at a time</b>. Spend the time on elements that <b>cross a boundary</b> first; that is where most real threats are.'
   },
 
   api: [
-    { m: 'DOC', p: 'Threat model (per feature)', d: 'Scope and assumptions, the DFD with trust boundaries, the threat table (STRIDE category, element, scenario, severity, decision, ticket), and open questions. One page per feature is enough.' },
-    { m: 'ADR', p: 'ADR "Security considerations"', d: 'Each architecture decision record gets a section: which flows it adds, which boundaries they cross, top threats and chosen mitigations, accepted residual risk and who accepted it.' },
-    { m: 'YAML', p: 'threats/*.yaml', d: 'Machine-readable threat entries next to the code (template below). CI can fail the build when a high-severity threat has no mitigation or test reference.' },
-    { m: 'RFC', p: 'tm.py (pytm model)', d: 'Threat model as code: elements, boundaries and flows in Python. Generates the DFD (Graphviz), a sequence diagram and a findings report; diffed in pull requests.' },
-    { m: 'POLICY', p: 'Bug bar / severity policy', d: 'How findings are rated (for example CVSS v4.0 base plus environmental, or a fixed bug bar), and the SLA per severity: critical before release, high in 30 days.' },
-    { m: 'DOC', p: 'Risk acceptance record', d: 'Threat, why it is not mitigated now, compensating controls, expiry date, and the name of the business owner who accepts it. Feeds the risk register.' }
+    { m: 'DOC', p: 'Threat model (per feature)', d: 'What is in scope and what is assumed, the DFD with trust boundaries, the threat table (STRIDE category, element, what could happen, severity, decision, ticket), and open questions. One page per feature is enough.' },
+    { m: 'ADR', p: 'ADR "Security considerations"', d: 'Each architecture decision record (ADR) gets a section: which flows it adds, which boundaries they cross, the top threats and chosen mitigations, the residual risk that was accepted and who accepted it.' },
+    { m: 'YAML', p: 'threats/*.yaml', d: 'Threat entries that a program can read, stored next to the code (template below). The build pipeline, called continuous integration (CI), can fail the build when a high-severity threat has no mitigation or test.' },
+    { m: 'RFC', p: 'tm.py (pytm model)', d: 'Threat model as code: elements, boundaries and flows written in Python. It generates the DFD picture, a sequence diagram and a report of findings, and changes show up in pull requests.' },
+    { m: 'POLICY', p: 'Bug bar / severity policy', d: 'How findings are rated (for example the CVSS v4.0 base score adjusted for your environment, or a fixed bug bar), and the fix deadline per severity, often called a service level agreement (SLA): critical before release, high in 30 days.' },
+    { m: 'DOC', p: 'Risk acceptance record', d: 'The threat, why it is not mitigated now, what other controls limit the damage (compensating controls), an expiry date, and the name of the business owner who accepts it. It goes into the risk register, the company list of known risks.' }
   ],
   dataModel: [
     { name: 'threat', store: 'Repo YAML / tracker', fields: [['id', 'TM-ORD-012', 'pk'], ['model_id', 'feature model', 'fk'], ['element', 'flow or node id', 'idx'], ['stride', 'S|T|R|I|D|E', 'idx'], ['scenario', 'text'], ['severity', 'crit|high|med|low'], ['status', 'open|mitigated|accepted', 'idx']], note: 'One row per threat. Severity comes from the bug bar, not from a debate.' },
@@ -197,63 +208,87 @@ SD.register({
 
   scenarios: [
     {
-      id: 'feature', title: 'Per-feature model: "pay by webhook"', tone: 'ok',
+      id: 'feature', title: 'One feature, modelled before coding: "pay by webhook"', tone: 'ok',
       steps: [
-        { text: '<b>Q1, what are we working on?</b> The team writes an ADR: the order service will accept payment-provider <b>webhooks</b> to mark orders paid.', flow: ['dev>adr'], badges: { adr: 'ADR-042' } },
-        { text: 'They add one flow to the DFD: <code>Payment provider → Order service</code>. It <b>crosses a trust boundary</b> (third party → internal), so it gets full attention.', flow: ['adr>dfd', 'dfd>tmcode'], badges: { dfd: ['crosses boundary', 'warn'] } },
-        { text: '<b>Q2, what can go wrong?</b> STRIDE on the flow and the receiving process: <b>S</b>poofed webhook, <b>T</b>ampered amount, <b>R</b>"we never sent that", <b>D</b> replay flood.', flow: ['tmcode>stride', 'sec>stride'], badges: { stride: '4 threats' } },
-        { text: '<b>Q3, what will we do?</b> HMAC signature with timestamp, amount re-fetched from the provider API, idempotency key against replay, signed audit log. Four tickets.', flow: ['stride>backlog'], badges: { backlog: '4 tickets' } },
-        { text: 'Each mitigation gets a test: an unsigned or 6-minute-old webhook must be rejected. CI keeps it from regressing.', flow: ['backlog>ci', 'ci>prod'], ok: ['ci', 'prod'], tone: 'ok' }
+        { text: '<b>Question 1, what are we working on?</b> The team writes a short design note (an ADR): the order service will accept <b>webhooks</b>, calls from the payment provider, to mark orders as paid.', status: 'correct', flow: ['dev>adr'], badges: { adr: 'ADR-042' } },
+        { text: 'They add one arrow to the data-flow diagram (DFD): <code>Payment provider → Order service</code>. It <b>crosses a trust boundary</b>, from another company into the internal system. Flows like this get full attention, because the sender is outside your control.', status: 'correct', flow: ['adr>dfd', 'dfd>tmcode'], badges: { dfd: ['crosses boundary', 'warn'] } },
+        { text: '<b>Question 2, what can go wrong?</b> They go through STRIDE for the flow and the process that receives it. <b>S</b>poofing: anyone can send a fake webhook. <b>T</b>ampering: the amount is changed. <b>R</b>epudiation: the provider says "we never sent that". <b>D</b>enial of service: the same webhook is replayed in a flood. Four threats, found on paper.', status: 'problem', flow: ['tmcode>stride', 'sec>stride'], badges: { stride: '4 threats' } },
+        { text: '<b>Question 3, what will we do?</b> One mitigation per threat. A signature (HMAC) with a timestamp proves who sent the webhook. The amount is fetched again from the provider API. An idempotency key (a unique id per event) makes a replay harmless. A signed audit log keeps proof. Four tickets.', status: 'fix', flow: ['stride>backlog'], badges: { backlog: '4 tickets' } },
+        { text: 'Each mitigation gets a test: a webhook with no signature, or one that is 6 minutes old, must be rejected. The build pipeline (CI) runs the tests on every change, so the protection cannot be removed by accident.', status: 'correct', flow: ['backlog>ci', 'ci>prod'], ok: ['ci', 'prod'], tone: 'ok' },
+        { text: '<b>This is the right way:</b> four design flaws were fixed before any code existed. <b>Choose a session per feature</b> whenever a change adds a data flow or crosses a trust boundary. For a change with no new flow, one checklist question in the pull request is enough.', status: 'choose', nodes: ['stride', 'backlog'], ok: ['stride', 'backlog'], badges: { stride: ['per feature', 'ok'] } }
       ]
     },
     {
-      id: 'crown', title: 'Crown jewels: an attack tree for card data', tone: 'info',
+      id: 'crown', title: 'The most valuable target: an attack tree for card data', tone: 'info',
       steps: [
-        { text: 'For the highest-value goal, "read stored card data", the team builds an <b>attack tree</b> (Schneier, 1999): the goal at the root, OR/AND children below.', flow: ['stride>trees'], badges: { trees: 'goal: card data' } },
-        { text: 'OR branches: SQL injection in the order API; stolen DB backup; admin account takeover; malicious dependency. AND node: takeover needs <b>phished password AND no MFA</b>.', nodes: ['trees'], badges: { trees: '4 OR · 1 AND' } },
-        { text: 'Each leaf gets a <b>cost or feasibility</b>. The cheapest path decides the risk: here the unencrypted backup in a shared bucket, not the exotic exploit.', flow: ['trees>score'], warn: ['score'], badges: { score: ['cheapest: backup', 'warn'] }, tone: 'warn' },
-        { text: 'Mitigations target the cheapest leaves first: tokenise cards (do not store them), encrypt backups with KMS, enforce MFA for admins.', flow: ['score>backlog'], ok: ['backlog'], tone: 'ok' }
+        { text: 'For the most valuable target, "read stored card data", a flat list is not deep enough. The team builds an <b>attack tree</b> (Schneier, 1999): the attacker goal at the top, and below it every way to reach it.', flow: ['stride>trees'], badges: { trees: 'goal: card data' } },
+        { text: 'Four alternative paths (OR branches): SQL injection in the order API; a stolen database backup; taking over an admin account; a malicious library. One path needs two things together (an AND node): the takeover needs a <b>phished password AND no multi-factor authentication (MFA)</b>.', status: 'problem', nodes: ['trees'], badges: { trees: '4 OR · 1 AND' } },
+        { text: 'Each end point of the tree gets a <b>cost or difficulty</b> for the attacker. The cheapest path sets the real risk. Here it is the unencrypted backup in a shared storage bucket, not the clever exploit that people worry about.', status: 'problem', flow: ['trees>score'], warn: ['score'], badges: { score: ['cheapest: backup', 'warn'] }, tone: 'warn' },
+        { text: 'Mitigations go to the cheapest paths first. Tokenise cards (store a stand-in, not the card number). Encrypt backups with a key from a key management service (KMS). Require MFA for admins.', status: 'fix', flow: ['score>backlog'], ok: ['backlog'], tone: 'ok' },
+        { text: '<b>Choose an attack tree</b> for the few targets that would be a disaster to lose: card data, admin access, signing keys. It takes time, so <b>do not use it for every feature</b>; a STRIDE list is enough there.', status: 'choose', nodes: ['trees', 'stride'], ok: ['trees'], badges: { trees: ['top targets only', 'info'] } }
       ]
     },
     {
-      id: 'scale', title: 'At scale: 40 teams, one security team of 5', tone: 'warn',
+      id: 'scale', title: 'Busy company: 40 teams, one security team of 5', tone: 'warn',
       steps: [
-        { text: 'The central security team reviews every design. With 40 teams shipping weekly, the queue is <b>three weeks</b> long (illustrative).', nodes: ['sec', 'stride'], warn: ['stride'], badges: { stride: ['3-week queue', 'warn'] }, tone: 'warn' },
-        { text: 'Teams start skipping the review, or schedule it after launch. Coverage collapses exactly as delivery speeds up.', nodes: ['dev', 'adr'], err: ['adr'], badges: { adr: ['review skipped', 'err'] }, tone: 'err' },
-        { text: 'Fix: <b>security champions</b> in each team run lightweight STRIDE sessions themselves; the model lives as code and drafts threats automatically.', flow: ['dev>adr', 'adr>dfd', 'dfd>tmcode', 'tmcode>stride'], ok: ['sec'], badges: { sec: ['1 per team', 'ok'] } },
-        { text: 'The central team <b>triages by risk</b>: it joins only for new boundaries, payments, crypto and auth changes, and samples the rest.', flow: ['stride>trees', 'trees>score'], ok: ['stride'], tone: 'ok' }
+        { text: 'The central security team reviews every design itself. With 40 teams shipping every week, the waiting line is <b>three weeks</b> long (illustrative).', status: 'problem', nodes: ['sec', 'stride'], warn: ['stride'], badges: { stride: ['3-week queue', 'warn'] }, tone: 'warn' },
+        { text: 'Teams start to skip the review, or book it for after the launch. <b>This is the wrong outcome:</b> the faster the company ships, the less gets reviewed.', status: 'wrong', nodes: ['dev', 'adr'], err: ['adr'], badges: { adr: ['review skipped', 'err'] }, tone: 'err' },
+        { text: '<b>The fix:</b> one <b>security champion</b> in each team, a developer trained to run a short STRIDE session. The model is kept as code, and a tool drafts a first list of threats from it.', status: 'fix', flow: ['dev>adr', 'adr>dfd', 'dfd>tmcode', 'tmcode>stride'], ok: ['sec'], badges: { sec: ['1 per team', 'ok'] } },
+        { text: 'The central team now <b>picks by risk</b>. It joins only for new trust boundaries, payments, cryptography and login changes, and checks a sample of the rest.', status: 'fix', flow: ['stride>trees', 'trees>score'], ok: ['stride'], tone: 'ok' },
+        { text: '<b>Choose developers plus a champion</b> as the default: it grows with the number of teams, and the people who own the design own the fix. <b>Choose the central security team</b> only for the highest-risk designs, and as coaches.', status: 'choose', nodes: ['sec', 'stride'], ok: ['sec'], badges: { sec: ['teams run it', 'ok'] } }
       ]
     },
     {
-      id: 'drift', title: 'Failure: the model rotted, the breach used a new path', tone: 'err',
+      id: 'drift', title: 'Failure: the model was out of date, and the breach used a new path', tone: 'err',
       steps: [
-        { text: 'A careful threat model was written at launch two years ago. Since then, a <b>support admin tool</b> was added with direct read access to the orders database.', nodes: ['prod', 'dfd'], warn: ['dfd'], badges: { dfd: ['2 years stale', 'warn'] }, tone: 'warn' },
-        { text: 'A support agent\'s laptop is phished. The attacker uses the admin tool to export customer data. The tool has no MFA and no per-record audit.', flow: ['prod>incident'], err: ['prod', 'incident'], badges: { incident: ['data exported', 'err'] }, tone: 'err' },
-        { text: 'Post-incident question: <b>was this threat in the model?</b> No: the admin flow never existed in the DFD. The model described a system that no longer existed.', flow: ['incident>backlog'], err: ['dfd'], tone: 'err' },
-        { text: 'Fixes: model as code in the repo, a PR template question "does this add a flow or cross a boundary?", <code>--stale_days</code> checks in CI, and a model review per release.', flow: ['backlog>ci', 'dfd>tmcode'], ok: ['tmcode', 'ci'], tone: 'ok' }
+        { text: 'A careful threat model was written at launch two years ago. Since then, a <b>support admin tool</b> was added, with direct read access to the orders database. Nobody updated the diagram.', status: 'problem', nodes: ['prod', 'dfd'], warn: ['dfd'], badges: { dfd: ['2 years stale', 'warn'] }, tone: 'warn' },
+        { text: 'A support agent is tricked by a fake login page (phishing), and the attacker gets into the laptop. The attacker uses the admin tool to export customer data. The tool has no MFA and keeps no record of which customer records were read.', status: 'wrong', flow: ['prod>incident'], err: ['prod', 'incident'], badges: { incident: ['data exported', 'err'] }, tone: 'err' },
+        { text: 'The question after the incident: <b>was this threat in the model?</b> No. The admin flow was never in the DFD. The model described a system that no longer existed.', status: 'wrong', flow: ['incident>backlog'], err: ['dfd'], tone: 'err' },
+        { text: '<b>The fixes:</b> keep the model as code in the repository. Add a question to the pull request template: "does this add a flow or cross a boundary?". Let CI warn when the model has not been touched for too long (the pytm option <code>--stale_days</code>). Review the model once per release.', status: 'fix', flow: ['backlog>ci', 'dfd>tmcode'], ok: ['tmcode', 'ci'], tone: 'ok' },
+        { text: '<b>A model made once at launch is the wrong choice</b> for any system that keeps changing, which is nearly all of them. <b>Choose to update it</b> with every feature that adds a flow, or at least every release.', status: 'choose', nodes: ['dfd', 'tmcode'], ok: ['tmcode'], badges: { dfd: ['keep it current', 'info'] } }
       ]
     },
     {
-      id: 'validate', title: 'Q4: did we do a good enough job?', tone: 'info',
+      id: 'validate', title: 'Question 4: did we do a good enough job?', tone: 'info',
       steps: [
-        { text: 'Before release, the team checks the model itself: every boundary-crossing flow has threats, every threat has a decision, every "mitigated" has a test.', nodes: ['backlog', 'ci'], badges: { backlog: '22/24 closed' } },
-        { text: 'Two medium threats are <b>accepted</b>: a business owner signs, with compensating controls and an <b>expiry date</b>.', nodes: ['score'], warn: ['score'], badges: { score: ['2 accepted', 'warn'] } },
-        { text: 'An external pen test finds one issue: an IDOR (OWASP API1:2023, Broken Object Level Authorization) in a list endpoint. It was <b>not</b> in the model.', flow: ['prod>pentest', 'pentest>backlog'], err: ['pentest'], badges: { pentest: ['1 miss', 'err'] } },
-        { text: 'The fix goes in, and so does a <b>process fix</b>: "object-level authorisation on every ID parameter" joins the team\'s STRIDE-E checklist.', nodes: ['stride', 'backlog'], ok: ['stride', 'backlog'], tone: 'ok' }
+        { text: 'Before release, the team checks the model itself. Does every flow that crosses a boundary have threats listed? Does every threat have a decision? Does every "mitigated" have a test?', status: 'correct', nodes: ['backlog', 'ci'], badges: { backlog: '22/24 closed' } },
+        { text: 'Two medium threats are <b>accepted</b> instead of fixed. A business owner signs for them, other controls that limit the damage are written down, and the acceptance has an <b>expiry date</b>. Accepting a risk is a valid decision when it is open and has a time limit.', status: 'tradeoff', nodes: ['score'], warn: ['score'], badges: { score: ['2 accepted', 'warn'] } },
+        { text: 'An outside pen test finds one issue: changing an id in a list request shows another user\'s data. This is an insecure direct object reference (IDOR), listed by OWASP as API1:2023, Broken Object Level Authorization. It was <b>not</b> in the model, so the model missed something.', status: 'problem', flow: ['prod>pentest', 'pentest>backlog'], err: ['pentest'], badges: { pentest: ['1 miss', 'err'] } },
+        { text: 'The bug is fixed, and so is the <b>process</b>: "check that the record belongs to the caller, for every id in a request" is added to the team\'s checklist for the E in STRIDE.', status: 'fix', nodes: ['stride', 'backlog'], ok: ['stride', 'backlog'], tone: 'ok' },
+        { text: 'A model is never complete. <b>The right approach</b> is to check it against an independent test, and to treat every miss as a lesson for the next session. <b>Never</b> treat the model as proof that the system is safe.', status: 'choose', nodes: ['pentest', 'stride'], ok: ['stride'], badges: { pentest: ['second opinion', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Three decisions shape a threat-modeling practice: <b>how deep</b> you go, <b>how often</b> you do it, and <b>who</b> does it. One question helps with all three: does this change add a data flow or cross a trust boundary?', status: 'choose', nodes: ['adr', 'dfd'], badges: { dfd: ['new flow or boundary?', 'info'] } },
+        { text: '<b>How deep.</b> No new flow: a checklist question is enough. A new flow or boundary: <b>choose STRIDE per element</b>. One of the few targets you cannot afford to lose (card data, admin access, signing keys): add an <b>attack tree</b> and scoring.', status: 'correct', flow: ['dfd>stride', 'stride>trees', 'trees>score'], ok: ['stride'], badges: { stride: ['default', 'ok'], trees: ['top targets', 'info'] }, tone: 'ok' },
+        { text: '<b>How often.</b> <b>Choose per feature</b> when teams ship continuously. Per release is acceptable when releases are slow and planned. <b>Never only once at launch:</b> the diagram goes out of date and the next breach uses a path it does not show.', status: 'correct', flow: ['dev>adr', 'adr>dfd'], ok: ['dfd'], badges: { dfd: ['per feature', 'ok'] }, tone: 'ok' },
+        { text: '<b>Who.</b> <b>Choose developers with a security champion</b> by default. Bring in the central security team for new boundaries, payments, cryptography and login, and as coaches. A security team that models everything alone becomes a waiting line.', status: 'correct', nodes: ['dev', 'sec', 'stride'], ok: ['sec'], badges: { sec: ['champion', 'ok'] }, tone: 'ok' },
+        { text: '<b>How to rate.</b> Use a small fixed bug bar. The cost of going deeper is time: full trees and scoring on every feature slow delivery and add little.', status: 'tradeoff', nodes: ['score'], badges: { score: ['bug bar', 'info'] } },
+        { text: '<b>Never:</b> a threat list with no decisions or owners; a mitigation marked done with no test; or a model that only the security team has seen.', status: 'wrong', nodes: ['backlog'], err: ['backlog'], badges: { backlog: ['no owner = not done', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Pick how you model, how often, and who takes part. Meters are illustrative judgements from the practice literature (Shostack, the Manifesto, OWASP), not measurements.',
+    intro: 'You are setting up threat modeling for a product team. Choose how deep each session goes, how often you hold one, and who takes part. Then read the diagram, the meters and the verdict. A green bar is good and a red bar is bad. The meters are illustrative judgements from the practice literature (Shostack, the Threat Modeling Manifesto, OWASP), not measurements.',
+    meterHelp: {
+      'Coverage of real threats': 'Roughly what share of the real threats this way of working finds before attackers do. Higher is better.',
+      'Effort': 'People-hours spent on threat modeling each quarter. A greener bar means less effort.',
+      'Findings quality': 'How useful the findings are: specific to your design and ranked, or generic. Higher is better.',
+      'Developer ownership': 'Whether the team that builds the system feels responsible for its security. Higher is better: owned threats get fixed.',
+      'Time to market': 'How much the practice delays shipping. A greener bar means less delay.',
+      'Model freshness': 'Whether the diagram still matches the running system. Higher is better; an old model misses new attack paths.'
+    },
     diagram: null,
     controls: [
-      { id: 'approach', label: 'Approach', type: 'seg', value: 'stride', options: [
-        { v: 'none', l: 'None' }, { v: 'check', l: 'Ad-hoc checklist' }, { v: 'stride', l: 'STRIDE per element' }, { v: 'full', l: 'STRIDE + trees + scoring' }] },
-      { id: 'cadence', label: 'Cadence', type: 'seg', value: 'feature', options: [
-        { v: 'once', l: 'Once (at launch)' }, { v: 'release', l: 'Per release' }, { v: 'feature', l: 'Per feature' }] },
-      { id: 'who', label: 'Participants', type: 'seg', value: 'mixed', options: [
-        { v: 'sec', l: 'Security team only' }, { v: 'mixed', l: 'Devs + security' }] }
+      { id: 'approach', label: 'How deep each session goes', hint: 'The method used to find threats.', type: 'seg', value: 'stride', options: [
+        { v: 'none', l: 'None', hint: 'No threat modeling. Costs nothing now. Design flaws are found by attackers or testers after the build.' }, { v: 'check', l: 'Ad-hoc checklist', hint: 'Tick a list of well-known problems. Quick. Misses flaws that are specific to your design.' }, { v: 'stride', l: 'STRIDE per element', hint: 'Ask the six STRIDE questions for every box and arrow in the diagram. Systematic, and takes a few hours per feature.' }, { v: 'full', l: 'STRIDE + trees + scoring', hint: 'STRIDE, plus attack trees for the top targets and a score per threat. Deepest findings and the most hours.' }] },
+      { id: 'cadence', label: 'How often you do it', hint: 'When the model is made and updated.', type: 'seg', value: 'feature', options: [
+        { v: 'once', l: 'Once (at launch)', hint: 'One model when the system first ships. Cheapest. Goes out of date as soon as the system changes.' }, { v: 'release', l: 'Per release', hint: 'Update the model for each release. Fine for slow, planned releases. Flows added between reviews are missed for a while.' }, { v: 'feature', l: 'Per feature', hint: 'A short session for each feature that adds a flow. Always current. Costs the most sessions.' }] },
+      { id: 'who', label: 'Who takes part', hint: 'Who runs the session and owns the result.', type: 'seg', value: 'mixed', options: [
+        { v: 'sec', l: 'Security team only', hint: 'Experts do it alone. Expert quality, but they become a waiting line and the developers do not feel it is theirs.' }, { v: 'mixed', l: 'Devs + security', hint: 'Developers run it with a security champion; experts coach. Grows with the number of teams. Needs training.' }] }
     ],
     evaluate(s) {
       const c01 = (x) => Math.max(0, Math.min(1, x));
@@ -279,20 +314,20 @@ SD.register({
         { k: 'Model freshness', v: none ? 'no model' : s.cadence === 'once' ? 'stale within months' : s.cadence === 'release' ? 'per release' : 'current', s: c01(fresh) }
       ];
       const notes = [];
-      if (none) notes.push('No model means design flaws surface in pen tests, bug bounties or incidents, when the fix is rework. OWASP A04:2021 <b>Insecure Design</b> exists as a category for exactly this.');
-      if (s.approach === 'check') notes.push('A checklist catches known classes (OWASP Top 10) but not design-specific flaws such as an unsigned webhook. Good as a <b>floor</b> for tiny changes.');
-      if (s.approach === 'full') notes.push('Attack trees and scoring pay off for crown jewels (payments, auth, PII). For every feature they are heavy; use them selectively.');
-      if (s.cadence === 'once') notes.push('A launch-time model rots: new flows (admin tools, webhooks, integrations) appear and nobody models them. Most breaches use paths the old diagram never had.');
-      if (!devs && s.cadence === 'feature' && !none) notes.push('A central security team modelling every feature becomes a <b>queue</b>. Teams route around it. Train champions instead.');
-      if (devs && !none) notes.push('Developers know the real flows; security brings attacker thinking. The Manifesto\'s value: <b>people and collaboration over processes, methodologies and tools</b>.');
+      if (none) notes.push('With no model, design flaws show up in pen tests, bug bounties (rewards paid to outsiders who report flaws) or incidents, when the fix means rebuilding. The OWASP Top 10 has a category for exactly this: A04:2021 <b>Insecure Design</b>.');
+      if (s.approach === 'check') notes.push('A checklist catches well-known kinds of flaw (the OWASP Top 10) but not flaws specific to your design, such as an unsigned webhook. It is a good <b>minimum</b> for tiny changes.');
+      if (s.approach === 'full') notes.push('Attack trees and scoring pay off for the most valuable targets (payments, login, personal data). For every feature they are too heavy; use them selectively.');
+      if (s.cadence === 'once') notes.push('A model made at launch goes out of date: new flows (admin tools, webhooks, integrations) appear and nobody models them. Most breaches use paths the old diagram never had.');
+      if (!devs && s.cadence === 'feature' && !none) notes.push('A central security team that models every feature becomes a <b>waiting line</b>. Teams go around it. Train champions instead.');
+      if (devs && !none) notes.push('Developers know the real flows; security people bring the attacker\'s way of thinking. The Threat Modeling Manifesto values <b>people and collaboration over processes, methodologies and tools</b>.');
       let verdict;
-      if (none) verdict = '❌ <b>No threat modeling.</b> You find design flaws in production. Start with lightweight STRIDE per feature.';
-      else if (s.cadence === 'once') verdict = '⚠ <b>A one-off model goes stale.</b> Tie updates to releases or, better, to every feature that adds a flow.';
-      else if (!devs && s.cadence === 'feature') verdict = '⚠ <b>Thorough but a bottleneck.</b> Push sessions into teams with champions; keep security for high-risk reviews.';
-      else if (s.approach === 'check') verdict = '👍 <b>Better than nothing</b>, but checklists miss design-specific threats. Use STRIDE where flows cross boundaries.';
-      else if (s.approach === 'full' && s.cadence === 'feature') verdict = '👍 <b>Very thorough, expensive.</b> Keep the full treatment for crown jewels; STRIDE-only for ordinary features.';
-      else if (devs && s.cadence === 'feature') verdict = '✅ <b>Recommended default:</b> lightweight STRIDE per feature, developer-owned, security as coach.';
-      else verdict = '👍 <b>Solid.</b> Per-release modelling works for slower release trains; watch for flows added mid-release.';
+      if (none) verdict = '❌ <b>Bad for any system that handles money, personal data or logins.</b> With no threat modeling you find design flaws in production. <b>To fix it:</b> start with STRIDE per element, once per feature.';
+      else if (s.cadence === 'once') verdict = '⚠ <b>Bad for a system that keeps changing.</b> A model made once at launch goes out of date, and new attack paths are never looked at. <b>To fix it:</b> update it per release or, better, per feature.';
+      else if (!devs && s.cadence === 'feature') verdict = '⚠ <b>Thorough, but a bottleneck.</b> Fine for one small team; bad for many teams, because every feature waits for the security team. <b>To fix it:</b> choose Devs + security, and keep the security team for high-risk reviews.';
+      else if (s.approach === 'check') verdict = '👍 <b>Acceptable for small changes with no new data flow.</b> A checklist misses design-specific threats. <b>To improve it:</b> choose STRIDE per element where a flow crosses a boundary.';
+      else if (s.approach === 'full' && s.cadence === 'feature') verdict = '👍 <b>Good for payment, login and other top-value systems.</b> Very thorough, and expensive. For ordinary features this is more than you need: <b>choose STRIDE per element</b> there.';
+      else if (devs && s.cadence === 'feature') verdict = '✅ <b>Good default for most product teams.</b> A short STRIDE session per feature, owned by the developers, with security people as coaches. It finds design flaws early at a cost the team can keep paying.';
+      else verdict = '👍 <b>Good for teams with slow, planned releases.</b> Modelling per release works there. The risk: a flow added in the middle of a release is not looked at until the next review. Choose per feature if you ship continuously.';
       const labels = {
         stride: { label: { none: 'No session', check: 'Checklist', stride: 'STRIDE session', full: 'STRIDE + trees' }[s.approach], sub: devs ? 'devs + champion' : 'security team' },
         dfd: { label: 'DFD + boundaries', sub: { once: 'drawn at launch', release: 'updated per release', feature: 'updated per feature' }[s.cadence] },
@@ -318,7 +353,7 @@ SD.register({
 
   widget: {
     title: 'Interactive DFD: STRIDE per element on a web shop',
-    caption: 'A sample shop with four <b>trust boundaries</b>. Click any element or data flow to list the STRIDE categories that apply to its type, with concrete threats and mitigations. Tick a mitigation when it is done and watch the residual risk drop. <b>Highlight crossings</b> shows the flows that cross a boundary, where threats are weighted ×1.5.'
+    caption: 'This is a data-flow diagram of a small web shop. The dashed red boxes are zones of trust; an arrow that goes from one box to another <b>crosses a trust boundary</b>. Each element shows how many threats are still open: red = an open high-severity threat (bad), amber = only lower ones open, green = all mitigated (good). <b>Try this order:</b> click <b>Order service</b> and read its six STRIDE threats and the fix for each. Tick a fix and watch the remaining risk drop. Press <b>Highlight crossings</b> to see the flows that cross a boundary; their threats count ×1.5 because the sender is less trusted. Then press <b>Fix all high severity</b> and see how much risk is left. <b>What to notice:</b> the kind of element decides which letters apply. An external entity only gets S and R; a process gets all six.'
   },
 
   realWorld: {
@@ -363,22 +398,22 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['Enumeration method', '<b>STRIDE</b>: six categories, per element or per interaction; easy to teach', '<b>PASTA</b>: seven risk-centric stages from business objectives to attack simulation (UcedaVélez &amp; Morana, 2015)', 'STRIDE for engineering teams and per-feature work; PASTA when the organisation wants business-impact-driven analysis and has security analysts to run it'],
-      ['Depth for high-value goals', '<b>STRIDE list</b>: broad, one row per threat', '<b>Attack trees</b>: deep, AND/OR paths with cost per leaf', 'Attack trees for crown jewels (card data, admin takeover, signing keys); STRIDE everywhere else'],
-      ['Security vs privacy', '<b>STRIDE</b>: attacker harms the system', '<b>LINDDUN</b>: the system (even working correctly) harms the person', 'Add LINDDUN when the feature processes personal data; both run on the same DFD'],
-      ['Scoring', '<b>DREAD</b>: 5 factors, quick, subjective', '<b>CVSS v4.0</b> or a <b>bug bar</b>: defined metrics, consistent', 'A fixed bug bar for design threats; CVSS-BTE for concrete vulnerabilities; avoid debating DREAD decimals'],
-      ['Tooling', '<b>Whiteboard / diagram tool</b>: fast, zero setup', '<b>Model as code</b> (pytm, Threat Dragon JSON, MS TMT files) in the repo', 'Whiteboard for the first session; commit the result as code so it is diffed, reviewed and kept current'],
-      ['Who runs it', '<b>Central security team</b>: expert, scarce', '<b>Developers + champion</b>: scalable, owns the fix', 'Teams by default; central security for new boundaries, crypto, auth, payments, and to coach']
+      ['Method for listing threats', '<b>STRIDE</b>: six categories, asked per element or per interaction; easy to teach', '<b>PASTA</b> (Process for Attack Simulation and Threat Analysis): seven stages that start from business goals and end with simulated attacks (UcedaVélez &amp; Morana, 2015)', 'STRIDE for engineering teams and per-feature work. PASTA when the organisation wants the analysis driven by business impact and has security analysts to run it'],
+      ['Depth for the most valuable targets', '<b>STRIDE list</b>: broad, one row per threat', '<b>Attack trees</b>: deep; paths joined by AND/OR, with a cost at each end point', 'Attack trees for the few targets you cannot afford to lose (card data, admin takeover, signing keys). STRIDE everywhere else'],
+      ['Security or privacy', '<b>STRIDE</b>: an attacker harms the system', '<b>LINDDUN</b>: the system, even when it works correctly, harms the person', 'Add LINDDUN when the feature handles personal data. Both use the same DFD'],
+      ['Scoring', '<b>DREAD</b>: 5 factors, quick, depends on opinion', '<b>CVSS v4.0</b> or a <b>bug bar</b>: defined measures, consistent', 'A fixed bug bar for design threats. For concrete vulnerabilities, the CVSS score with its Base, Threat and Environmental parts (written CVSS-BTE). Do not debate DREAD decimals'],
+      ['Tooling', '<b>Whiteboard or diagram tool</b>: fast, no setup', '<b>Model as code</b> in the repository (pytm, Threat Dragon JSON, or files of the Microsoft Threat Modeling Tool)', 'Whiteboard for the first session. Then commit the result as code, so changes are reviewed and it stays current'],
+      ['Who runs it', '<b>Central security team</b>: expert, and few of them', '<b>Developers + champion</b>: grows with the teams, and they own the fix', 'Teams by default. Central security for new boundaries, cryptography, login, payments, and to coach']
     ]
   },
   failures: [
-    { f: '<b>Shelfware</b>: model written once for an audit, never updated', detect: 'Last-modified date older than the last three releases; DFD missing services that exist in production', fix: 'Model as code in the repo, PR-template trigger question, pytm <code>--stale_days</code> in CI, review per release.' },
-    { f: '<b>Boundary blindness</b>: everything inside the VPC treated as trusted', detect: 'DFD has one boundary (internet); no threats on service-to-service or third-party flows', fix: 'Draw a boundary wherever privilege or ownership changes: third parties, admin paths, tenants, data stores. Apply zero-trust assumptions.' },
-    { f: '<b>Threat list with no decisions</b>', detect: 'Threats without owner, ticket or status; same threats reappear each review', fix: 'No threat leaves the session without mitigate / eliminate / transfer / accept, an owner and a ticket. Acceptances expire.' },
-    { f: '<b>Mitigations never verified</b>', detect: 'Tickets closed with no test; pen test finds "mitigated" threats exploitable', fix: 'Each mitigation names its evidence: a security unit test, config check or DAST rule. CI blocks closing without it.' },
-    { f: '<b>Security team bottleneck</b>', detect: 'Review queue in weeks; teams launch before review; models done after the fact', fix: 'Security champions per team, risk-based triage of what central security reviews, templates and model-as-code drafts.' },
-    { f: '<b>Scoring theatre</b>', detect: 'Long debates over a DREAD 6.4 vs 7.2; the same threat rated differently by two teams', fix: 'A small fixed bug bar (critical / high / medium / low with examples); CVSS v4.0 for concrete vulnerabilities.' },
-    { f: '<b>Checklist only</b>: OWASP Top 10 ticked, design flaw missed', detect: 'Incidents that abuse business logic (unsigned webhook, refund loop) rather than injection', fix: 'Use the checklist as a floor, then ask STRIDE questions about the specific flows of this feature.' }
+    { f: '<b>Shelfware</b>: a model written once for an audit and never updated', detect: 'Last change is older than the last three releases; the DFD lacks services that exist in production', fix: 'Model as code in the repository, a trigger question in the PR template, pytm <code>--stale_days</code> in CI, a review per release.' },
+    { f: '<b>Boundary blindness</b>: everything inside the private network (the virtual private cloud, VPC) is treated as trusted', detect: 'The DFD has only one boundary (the internet); no threats are listed on flows between services or to third parties', fix: 'Draw a boundary wherever rights or ownership change: third parties, admin paths, tenants, data stores. Assume the internal network is not safe (zero trust).' },
+    { f: '<b>Threat list with no decisions</b>', detect: 'Threats without owner, ticket or status; the same threats come up again at each review', fix: 'No threat leaves the session without a decision (mitigate, eliminate, transfer or accept), an owner and a ticket. Acceptances expire.' },
+    { f: '<b>Mitigations never checked</b>', detect: 'Tickets closed with no test; a pen test can still exploit threats marked "mitigated"', fix: 'Each mitigation names its evidence: a security unit test, a configuration check, or a rule in dynamic application security testing (DAST, a scanner that attacks the running app). CI blocks closing without it.' },
+    { f: '<b>Security team bottleneck</b>', detect: 'Reviews wait for weeks; teams launch before review; models are written after the fact', fix: 'A security champion per team, central security reviews chosen by risk, templates, and drafts generated from the model as code.' },
+    { f: '<b>Scoring theatre</b>', detect: 'Long debates over a DREAD score of 6.4 or 7.2; two teams rate the same threat differently', fix: 'A small fixed bug bar (critical / high / medium / low, with examples); CVSS v4.0 for concrete vulnerabilities.' },
+    { f: '<b>Checklist only</b>: the OWASP Top 10 is ticked, and the design flaw is missed', detect: 'Incidents that abuse the business logic (an unsigned webhook, a refund loop) and not a classic injection bug', fix: 'Use the checklist as a minimum, then ask the STRIDE questions about the specific flows of this feature.' }
   ],
 
   interview: [

@@ -27,11 +27,11 @@ SD.widget('gitops', function (root, ctx) {
     const PH = 58, TOP = PH + 26, RH = narrow ? 46 : 38, H = TOP + RH * 5 + 30;
     const C = narrow ? { name: 6, git: 140, live: 232, st: 352 } : { name: 10, git: 250, live: 400, st: 628 };
 
-    const bEdit = el('button', { class: 'btn', text: '✋ kubectl edit' });
-    const bCommit = el('button', { class: 'btn primary', text: '⬆ Commit to dev' });
+    const bEdit = el('button', { class: 'btn', text: '✋ Edit by hand (kubectl edit)' });
+    const bCommit = el('button', { class: 'btn primary', text: '⬆ New version to dev' });
     const bProm = el('button', { class: 'btn', text: '⇢ Open PR: promote' });
-    const bMerge = el('button', { class: 'btn primary', text: '✓ Merge PR' });
-    const bRevert = el('button', { class: 'btn', text: '↶ git revert' });
+    const bMerge = el('button', { class: 'btn primary', text: '✓ Approve and merge PR' });
+    const bRevert = el('button', { class: 'btn', text: '↶ Roll back (git revert)' });
     const bSync = el('button', { class: 'btn', text: '⟳ Sync now' });
     const bHeal = el('button', { class: 'btn', text: '' });
     root.append(el('div', { class: 'w-controls' }, bEdit, bCommit, bProm, bMerge, bRevert, bSync, bHeal));
@@ -55,7 +55,7 @@ SD.widget('gitops', function (root, ctx) {
       g.append(r, t1, t2); g.addEventListener('click', () => { st.sel = i; paint(); });
       S_.append(g); return { r, t2 };
     });
-    S_.append(T(C.name, TOP - 6, 'field', { f: F2, fill: 'var(--text-3)' }), T(C.git, TOP - 6, 'Git', { f: F2, fill: 'var(--text-3)' }), T(C.live, TOP - 6, 'Live', { f: F2, fill: 'var(--text-3)' }), T(C.st, TOP - 6, 'sync', { f: F2, fill: 'var(--text-3)', a: 'end' }));
+    S_.append(T(C.name, TOP - 6, 'setting', { f: F2, fill: 'var(--text-3)' }), T(C.git, TOP - 6, 'Git (desired)', { f: F2, fill: 'var(--text-3)' }), T(C.live, TOP - 6, 'Live (cluster)', { f: F2, fill: 'var(--text-3)' }), T(C.st, TOP - 6, 'match', { f: F2, fill: 'var(--text-3)', a: 'end' }));
     const rows = FIELDS.map((f, i) => {
       const y = TOP + i * RH;
       const bg = svg('rect', { x: 2, y: y + 2, width: W - 4, height: RH - 4, rx: 6, fill: 'transparent' });
@@ -81,9 +81,9 @@ SD.widget('gitops', function (root, ctx) {
         if (newCommit || (d.length && (st.heal || manual))) {
           d.forEach((k) => { E.flash[k] = 1; });
           E.live = Object.assign({}, h.vals); E.synced = h.sha;
-          if (newCommit) say(`⟳ <b>${e}</b>: new commit <code>${h.sha}</code> (${h.msg}) applied → Synced.`);
-          else say(`🩹 <b>${e}</b>: drift on <code>${d.join(', ')}</code> ${manual ? 'overwritten by manual sync' : '<b>self-healed</b>'} from Git.`);
-        } else if (d.length) say(`⚠ <b>${e}</b>: OutOfSync on <code>${d.join(', ')}</code>. Self-heal is off, so the drift stays.`);
+          if (newCommit) say(`⟳ <b>${e}</b>: new commit <code>${h.sha}</code> (${h.msg}) applied → Synced. <b>Right:</b> the cluster now runs exactly what Git says.`);
+          else say(`🩹 <b>${e}</b>: the hand edit on <code>${d.join(', ')}</code> was ${manual ? 'overwritten by your manual sync' : '<b>undone by self-heal</b>'}; the value from Git is back. <b>Right:</b> Git stays the truth. If the edit was needed, commit it to Git.`);
+        } else if (d.length) say(`⚠ <b>${e}</b>: OutOfSync on <code>${d.join(', ')}</code>. Self-heal is off, so the difference stays. <b>This is the problem:</b> the cluster no longer matches what was reviewed. Fix: turn self-heal on, or press Sync now.`);
       });
       st.next = SYNC_MS; paint();
     }
@@ -91,30 +91,30 @@ SD.widget('gitops', function (root, ctx) {
     bEdit.onclick = () => {
       const e = env(), E = st.envs[e];
       const cand = FIELDS.filter((f) => E.live[f.k] === head(e).vals[f.k]);
-      if (!cand.length) { say('Every field already drifted here.'); return; }
+      if (!cand.length) { say('Every setting here has already been edited by hand.'); return; }
       const f = cand[Math.floor(Math.random() * cand.length)];
       E.live[f.k] = f.k === 'image' ? DRIFT.image : DRIFT[f.k];
-      say(`✋ On-call ran <code>kubectl edit</code> on <b>${e}</b>: ${f.k} → <code>${E.live[f.k]}</code>. Git did not change.`);
+      say(`✋ The on-call engineer ran <code>kubectl edit</code> on <b>${e}</b>: ${f.k} → <code>${E.live[f.k]}</code>. Git did not change, so this is <b>drift</b>. ${st.heal ? 'Wait for the bar: self-heal will undo it.' : 'Self-heal is off, so it will stay.'}`);
       paint();
     };
-    bCommit.onclick = () => { st.ver++; commit('dev', 'bump image 1.7.' + st.ver, { image: '1.7.' + st.ver }); say(`⬆ CI built <code>1.7.${st.ver}</code>; image updater committed it to <code>overlays/dev</code>.`); paint(); };
+    bCommit.onclick = () => { st.ver++; commit('dev', 'bump image 1.7.' + st.ver, { image: '1.7.' + st.ver }); say(`⬆ The build pipeline produced <code>1.7.${st.ver}</code> and the image updater committed it to <code>overlays/dev</code>. Nothing was pushed into the cluster: the agent will apply it at the next sync. Fine for dev.`); paint(); };
     bProm.onclick = () => {
-      if (st.pr) { say('A PR is already open. Merge it first.'); return; }
+      if (st.pr) { say('A pull request is already open. Merge it first.'); return; }
       const i = st.sel === 2 ? 1 : st.sel, from = ENVS[i], to = ENVS[i + 1];
       const img = head(from).vals.image;
-      if (head(to).vals.image === img) { say(`${to} already runs ${img}. Commit something new to dev first.`); return; }
-      st.pr = { from, to, img }; say(`⇢ PR opened: <code>overlays/${to}</code> newTag ${head(to).vals.image} → <b>${img}</b>. Checks green; waiting for approval.`); paint();
+      if (head(to).vals.image === img) { say(`${to} already runs ${img}. Press "New version to dev" first.`); return; }
+      st.pr = { from, to, img }; say(`⇢ Pull request opened: <code>overlays/${to}</code> newTag ${head(to).vals.image} → <b>${img}</b>. A one-line diff that a reviewer can read. Checks passed; waiting for approval.`); paint();
     };
-    bMerge.onclick = () => { const p = st.pr; if (!p) return; commit(p.to, `promote ${p.img} from ${p.from}`, { image: p.img }); st.pr = null; st.sel = ENVS.indexOf(p.to); say(`✓ Merged. Git for <b>${p.to}</b> now says ${p.img}; the agent will pick it up on the next sync.`); paint(); };
+    bMerge.onclick = () => { const p = st.pr; if (!p) return; commit(p.to, `promote ${p.img} from ${p.from}`, { image: p.img }); st.pr = null; st.sel = ENVS.indexOf(p.to); say(`✓ Approved and merged. Git for <b>${p.to}</b> now says ${p.img}, with author and approver recorded. The agent applies it at the next sync. <b>This is the right way to change ${p.to}.</b>`); paint(); };
     bRevert.onclick = () => {
       const e = env(), E = st.envs[e];
-      if (E.commits.length < 2) { say(`Nothing to revert on ${e}.`); return; }
+      if (E.commits.length < 2) { say(`Nothing to roll back on ${e}.`); return; }
       const last = head(e), prev = E.commits[E.commits.length - 2];
       E.commits.push({ sha: sha(), msg: 'revert ' + last.sha, vals: Object.assign({}, prev.vals) });
-      say(`↶ <code>git revert ${last.sha}</code> on <b>${e}</b>: a new commit restoring ${prev.vals.image}. History keeps both.`); paint();
+      say(`↶ <code>git revert ${last.sha}</code> on <b>${e}</b>: a new commit that restores ${prev.vals.image}. The history keeps both the change and the undo. <b>Right way to roll back code and config</b> (it does not undo data changes).`); paint();
     };
     bSync.onclick = () => reconcile(true);
-    bHeal.onclick = () => { st.heal = !st.heal; say(`Self-heal <b>${st.heal ? 'on' : 'off'}</b>. New commits still auto-sync either way.`); paint(); };
+    bHeal.onclick = () => { st.heal = !st.heal; say(st.heal ? 'Self-heal <b>on</b>: hand edits are undone at the next sync. <b>The recommended setting.</b>' : 'Self-heal <b>off</b>: hand edits are reported (≠) but stay. Use this only for a short time, for example during a migration. New commits are still applied.'); paint(); };
 
     function paint() {
       const e = env(), E = st.envs[e], h = head(e);
@@ -134,10 +134,10 @@ SD.widget('gitops', function (root, ctx) {
       });
       bHeal.textContent = '🩹 Self-heal: ' + (st.heal ? 'on' : 'off');
       bMerge.disabled = !st.pr; bProm.disabled = !!st.pr;
-      bProm.textContent = st.sel === 2 ? '⇢ PR: staging → prod' : `⇢ PR: ${ENVS[st.sel]} → ${ENVS[st.sel + 1]}`;
+      bProm.textContent = st.sel === 2 ? '⇢ Open PR: staging → prod' : `⇢ Open PR: ${ENVS[st.sel]} → ${ENVS[st.sel + 1]}`;
       const drifted = ENVS.reduce((a, x) => a + diffs(x).length, 0);
       stats.innerHTML = '';
-      [['env', e], ['Git HEAD', h.sha], ['synced rev', E.synced], ['drifted fields (all envs)', drifted], ['next sync', Math.ceil(st.next / 1000) + ' s (≈ 3 min)'], ['open PR', st.pr ? st.pr.from + '→' + st.pr.to : 'none']]
+      [['environment', e], ['latest Git commit', h.sha], ['commit applied to cluster', E.synced], ['settings that differ from Git (all environments)', drifted], ['next sync in', Math.ceil(st.next / 1000) + ' s (stands for ≈ 3 min)'], ['open pull request', st.pr ? st.pr.from + ' → ' + st.pr.to : 'none']]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
       bar.setAttribute('width', (W - 16) * (1 - st.next / SYNC_MS));
     }
@@ -152,7 +152,7 @@ SD.widget('gitops', function (root, ctx) {
       if (st.next <= 0) reconcile(false); else paint();
     }, ctx.reduced ? 1000 : 250);
     paint();
-    say('Try: <b>✋ kubectl edit</b> on prod, wait for the sync bar. Then turn self-heal off and repeat. Then <b>⬆ commit</b>, open a PR to staging, merge, and promote to prod.');
+    say('Try: click <b>prod</b>, press <b>✋ Edit by hand</b> and wait for the bar to fill. Then turn self-heal off and repeat. Then press <b>⬆ New version to dev</b>, open a pull request (PR) to staging, merge it, and promote to prod.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

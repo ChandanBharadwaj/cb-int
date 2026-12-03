@@ -23,9 +23,9 @@ SD.widget('api-design', function (root, ctx) {
   const CHANGES = [
     { id: 'add', l: '+ optional field discount', apply: (s) => { if (!s.fields.find((f) => f.n === 'discount')) s.fields.push({ n: 'discount', t: 'integer', num: 7, req: false }); } },
     { id: 'rename', l: 'Rename customer_name → customerName', apply: (s) => { const f = s.fields.find((x) => x.n === 'customer_name'); if (f) { f.n = 'customerName'; f.renamed = 'customer_name'; } } },
-    { id: 'type', l: 'amount: integer → string', apply: (s) => { const f = s.fields.find((x) => x.n === 'amount'); if (f) f.t = 'string'; } },
-    { id: 'enumrm', l: 'Remove enum REFUNDED', apply: (s) => { s.enumVals = s.enumVals.filter((v) => v !== 'REFUNDED'); } },
-    { id: 'enumadd', l: 'Add enum DISPUTED', apply: (s) => { if (!s.enumVals.includes('DISPUTED')) s.enumVals.push('DISPUTED'); } },
+    { id: 'type', l: 'Change type of amount: integer → string', apply: (s) => { const f = s.fields.find((x) => x.n === 'amount'); if (f) f.t = 'string'; } },
+    { id: 'enumrm', l: 'Remove enum value REFUNDED', apply: (s) => { s.enumVals = s.enumVals.filter((v) => v !== 'REFUNDED'); } },
+    { id: 'enumadd', l: 'Add enum value DISPUTED', apply: (s) => { if (!s.enumVals.includes('DISPUTED')) s.enumVals.push('DISPUTED'); } },
     { id: 'req', l: 'Make currency required', apply: (s) => { const f = s.fields.find((x) => x.n === 'currency'); if (f) f.req = true; } },
     { id: 'remove', l: 'Remove field note', apply: (s) => { s.fields = s.fields.filter((x) => x.n !== 'note'); } },
     { id: 'path', l: '+ endpoint GET /orders/{id}/refunds', apply: (s) => { if (!s.paths.includes('GET /refunds')) s.paths.push('GET /refunds'); } }
@@ -75,11 +75,11 @@ SD.widget('api-design', function (root, ctx) {
   const stage = el('div', { class: 'w-stage' });
   const stats = el('div', { class: 'w-stats' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite', style: { maxHeight: 'none', fontFamily: 'var(--sans)', fontSize: '14px', lineHeight: '1.5' } });
-  root.append(el('div', { class: 'w-controls' }, fmtSeg, el('button', { class: 'btn', text: '↺ Reset', onclick: () => { applied = []; render(); } })), btns, stage, stats, log);
+  root.append(el('div', { class: 'w-controls' }, fmtSeg, el('button', { class: 'btn', text: '↺ Undo all changes', onclick: () => { applied = []; render(); } })), btns, stage, stats, log);
 
   function controls() {
     fmtSeg.innerHTML = '';
-    [['openapi', 'OpenAPI / JSON'], ['proto', 'Protobuf']].forEach(([v, l]) => fmtSeg.append(el('button', { class: fmt === v ? 'on' : '', text: l, onclick: () => { fmt = v; render(); } })));
+    [['openapi', 'View as OpenAPI / JSON'], ['proto', 'View as Protobuf']].forEach(([v, l]) => fmtSeg.append(el('button', { class: fmt === v ? 'on' : '', text: l, onclick: () => { fmt = v; render(); } })));
     btns.innerHTML = '';
     CHANGES.forEach((c) => {
       const on = applied.includes(c.id);
@@ -125,7 +125,7 @@ SD.widget('api-design', function (root, ctx) {
       });
       S.append(svg('rect', { x, y, width: consW, height: 52, rx: 10, fill: 'var(--surface)', stroke: tone, 'stroke-width': 2 }));
       S.append(svg('text', { x: x + consW / 2, y: y + 22, 'text-anchor': 'middle', fill: 'var(--text)', style: `font:700 ${F}px var(--sans)`, text: narrow ? c.name.split(' ')[0] : c.name }));
-      S.append(svg('text', { x: x + consW / 2, y: y + 42, 'text-anchor': 'middle', fill: tone, style: `font:700 ${F}px var(--sans)`, text: fails.length ? `✗ ${fails.length} fail` : '✓ pass' }));
+      S.append(svg('text', { x: x + consW / 2, y: y + 42, 'text-anchor': 'middle', fill: tone, style: `font:700 ${F}px var(--sans)`, text: fails.length ? `✗ ${fails.length} broken` : '✓ still works' }));
     });
     if (narrow) S.append(svg('text', { x: cx, y: schemaH + 12, fill: 'var(--text-3)', style: `font:500 13px var(--sans)`, text: 'Letters = which consumer reads the field' }));
     if (removed.length && !narrow) S.append(svg('text', { x: cx, y: H - 4, fill: 'var(--err)', style: `font:600 ${F - 1}px var(--sans)`, text: 'removed: ' + removed.map((r) => r.n).join(', ') }));
@@ -139,14 +139,21 @@ SD.widget('api-design', function (root, ctx) {
     draw(n, results);
     const nb = d.filter((x) => x[0] === 'breaking').length, nr = d.filter((x) => x[0] === 'risky').length, broken = CONSUMERS.filter((c) => results[c.id].length).length;
     stats.innerHTML = '';
-    [['Changes', applied.length], ['Breaking (diff)', nb], ['Risky', nr], ['Consumers failing', broken + ' / 3'], ['Release', nb || broken ? 'needs v2 or rework' : 'minor, ship it']].forEach(([l, v]) =>
+    [['Changes applied', applied.length], ['Breaking changes found by the diff', nb], ['Risky changes', nr], ['Consumers that would break', broken + ' / 3'], ['Release', nb || broken ? 'do not release: rework it or make a new version' : applied.length ? 'safe: release as a minor change' : 'nothing to release']].forEach(([l, v]) =>
       stats.append(el('span', { class: 'w-stat', html: `${l}: <b style="color:${l === 'Release' ? (nb || broken ? 'var(--err)' : 'var(--ok)') : 'var(--text)'}">${v}</b>` })));
     const tag = { safe: ['SAFE', 'var(--ok)'], breaking: ['BREAKING', 'var(--err)'], risky: ['RISKY', 'var(--warn)'] };
-    let h = '<b>Schema diff</b> (' + (fmt === 'proto' ? 'buf breaking rules: identity is the field number' : 'oasdiff rules: identity is the JSON name') + ')<br>';
-    h += d.length ? d.map(([k, t]) => `<span style="color:${tag[k][1]};font-weight:700">${tag[k][0]}</span> ${t}`).join('<br>') : '<span class="muted">No changes yet. Click a change above.</span>';
-    h += '<br><br><b>Consumer contract tests</b><br>' + CONSUMERS.map((c) => `<b>${c.name}</b>: ` + (results[c.id].length ? `<span style="color:var(--err)">${results[c.id].join('; ')}</span>` : '<span style="color:var(--ok)">all interactions pass</span>')).join('<br>');
-    if (applied.includes('enumadd') && !applied.includes('enumrm')) h += '<br><br><span class="muted">Note: the diff calls a new enum value risky, but only the contract test shows <i>who</i> it breaks: the mobile app parses status strictly.</span>';
-    if (applied.includes('rename') && fmt === 'openapi') h += '<br><br><span class="muted">Safe alternative: add <code>customerName</code>, keep <code>customer_name</code> marked deprecated, remove it in the next major.</span>';
+    let h = !applied.length ? '' : (nb || broken)
+      ? '<span style="color:var(--err);font-weight:700">❌ Wrong to release as it is.</span> ' + (broken ? broken + ' of 3 consumers would break. ' : 'No recorded consumer breaks, but the diff shows a break for callers that have no contract test. ') + 'Fix: make the change additive (add the new thing, keep the old one and mark it deprecated), or publish it as a new major version with a sunset date for the old one.<br><br>'
+      : '<span style="color:var(--ok);font-weight:700">✅ Right: safe to release.</span> Every change is additive, so old consumers keep working without doing anything.' + (nr ? ' One change is only risky, not safe: see below.' : '') + '<br><br>';
+    h += '<b>Schema diff</b>: what changed between the old and the new contract (' + (fmt === 'proto' ? 'rules of the tool buf: Protobuf identifies a field by its number' : 'rules of the tool oasdiff: JSON identifies a field by its name') + ')<br>';
+    h += d.length ? d.map(([k, t]) => `<span style="color:${tag[k][1]};font-weight:700">${tag[k][0]}</span> ${t}`).join('<br>') : '<span class="muted">No changes yet. Press a change button above. Start with "+ optional field discount", then try a rename.</span>';
+    h += '<br><br><b>Consumer contract tests</b>: does each consumer still get what it reads and sends?<br>' + CONSUMERS.map((c) => `<b>${c.name}</b>: ` + (results[c.id].length ? `<span style="color:var(--err)">${results[c.id].join('; ')}</span>` : '<span style="color:var(--ok)">still works, every recorded request passes</span>')).join('<br>');
+    if (applied.includes('enumadd') && !applied.includes('enumrm')) h += '<br><br><span class="muted">What to notice: the diff only calls a new enum value risky. The contract test shows <i>who</i> it breaks: the mobile app accepts only the status values it already knows. Fix: tell consumers that the list is open (new values may appear and must be ignored), and release the value only after the strict consumers have updated.</span>';
+    if (applied.includes('rename') && fmt === 'openapi') h += '<br><br><span class="muted">The safe way to rename: add <code>customerName</code>, keep <code>customer_name</code> and mark it deprecated, and remove it only in the next major version.</span>';
+    if (applied.includes('rename') && fmt === 'proto') h += '<br><br><span class="muted">In Protobuf the rename keeps field number 4, so the binary messages are unchanged and old readers still work. It still breaks generated code and the JSON form, so treat it with care.</span>';
+    if (applied.includes('type')) h += '<br><br><span class="muted">A type change is never safe. The safe way: add a new field with the new type (for example <code>amount_text</code>) and deprecate the old one.</span>';
+    if (applied.includes('req')) h += '<br><br><span class="muted">A new required input breaks every caller that does not send it yet. The safe way: keep it optional and fill in a default on the server.</span>';
+    if (applied.includes('remove') || applied.includes('enumrm')) h += '<br><br><span class="muted">Removing a field or a value is a breaking change even when few consumers use it. The safe way: mark it deprecated, watch who still uses it, and remove it in the next major version after the sunset date.</span>';
     log.innerHTML = h;
   }
   render();

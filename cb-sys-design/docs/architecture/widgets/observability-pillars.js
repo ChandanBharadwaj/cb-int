@@ -49,7 +49,7 @@ SD.widget('observability-pillars', function (root, ctx) {
   // ---------- DOM ----------
   const modeBtns = {};
   const ctr = el('div', { class: 'w-controls' });
-  [['head', 'Head 10%'], ['tail', 'Tail: errors + slow + 5%']].forEach(([m, l]) => {
+  [['head', 'Head: keep 10%, decided at the start'], ['tail', 'Tail: keep errors + slow + 5%, decided at the end']].forEach(([m, l]) => {
     const b = el('button', { class: 'btn' + (m === mode ? ' primary' : ''), text: l });
     b.addEventListener('click', () => { mode = m; Object.keys(modeBtns).forEach((k) => modeBtns[k].className = 'btn' + (k === mode ? ' primary' : '')); sel = null; selSpan = null; paintAll(); });
     modeBtns[m] = b; ctr.append(b);
@@ -103,7 +103,7 @@ SD.widget('observability-pillars', function (root, ctx) {
         const d = svg('circle', { cx: x + bw / 2, cy, r: 8, fill: 'var(--err)', stroke: 'var(--surface)', 'stroke-width': 2, style: { cursor: 'pointer' } });
         d.addEventListener('click', () => {
           if (kept(r)) sel_(r);
-          else { sel = null; paintAll(); hint.innerHTML = `Exemplar <code>${r.tid.slice(0, 12)}…</code> (${Math.round(r.total)} ms${r.err ? ', ERROR' : ''}): <b>trace not found</b>, it was dropped by ${mode} sampling. The metric saw it; the trace store did not.`; }
+          else { sel = null; paintAll(); hint.innerHTML = `Exemplar <code>${r.tid.slice(0, 12)}…</code> (${Math.round(r.total)} ms${r.err ? ', ERROR' : ''}): <b>trace not found</b>, it was dropped by ${mode} sampling. The metric saw it; the trace store did not. ` + (r.err || r.total > SLOW_MS ? '<b>This is the problem with head sampling:</b> the graph shows a bad request and you cannot open it. Switch to tail sampling.' : 'That is acceptable here: it was a normal, fast request, and tail sampling only keeps 5% of those.'); }
         });
         S.append(d);
       }
@@ -135,6 +135,8 @@ SD.widget('observability-pillars', function (root, ctx) {
     wfBox.append(S);
     const sp = selSpan;
     log.append(el('div', { html: sp ? `<b>Logs where trace_id=${r.tid.slice(0, 12)}… span ${sp.svc}/${sp.name}</b> (span_id ${sp.id.slice(0, 8)}…)` : '<b>Tap a span</b> to filter its log lines. All lines for this trace:' }));
+    const worst = r.spans[3];
+    log.append(el('div', { html: r.err ? '❌ <b>What this trace shows:</b> the red spans failed. The failure starts in <b>payments</b>; read its ERROR log line for the reason.' + (r.slow ? ' It was also slow: the postgres span took ' + Math.round(worst.d) + ' ms.' : '') : r.slow ? `⚠ <b>What this trace shows:</b> the amber <b>postgres</b> span took ${Math.round(worst.d)} of ${Math.round(r.total)} ms. That one step is the cause; every other span is fast.` : '✅ <b>What this trace shows:</b> a healthy request. No span stands out. Storing many of these adds cost and teaches little.' }));
     logsFor(r, sp).forEach((l) => log.append(el('div', { html: `<span style="color:${l.lvl === 'ERROR' ? 'var(--err)' : l.lvl === 'WARN' ? 'var(--warn)' : 'var(--text-3)'}">${l.lvl}</span> {"svc":"${l.svc}","trace_id":"${r.tid.slice(0, 8)}…","span_id":"${l.span.id.slice(0, 6)}…","msg":"${l.msg}"}` })));
   }
 
@@ -147,12 +149,12 @@ SD.widget('observability-pillars', function (root, ctx) {
       .forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: `${a}: <b>${b}</b>` })));
   }
   function paintHint() {
-    if (!reqs.length) { hint.innerHTML = 'Press <b>Run</b>. Red = error, amber = slow (&gt; 500 ms), blue = normal. Solid dots are traces the sampler kept; tap one.'; return; }
+    if (!reqs.length) { hint.innerHTML = 'Press <b>Run 200 requests</b>. Red = failed, amber = slow (&gt; 500 ms), blue = normal. Solid dots are traces that were stored; hollow dots were thrown away. Tap a solid dot.'; return; }
     if (shown < N) { hint.innerHTML = 'Running…'; return; }
     const missed = reqs.filter((r) => (r.err || r.total > SLOW_MS) && !kept(r)).length;
     hint.innerHTML = mode === 'head'
-      ? `Head sampling decided <b>before</b> each request finished: <b>${missed}</b> problematic traces were lost. Tap a red exemplar dot: it may point to a trace that no longer exists.`
-      : `Tail sampling buffered each trace and decided <b>after</b> it completed: every error and slow trace was kept (${missed} lost). Tap a solid red or amber dot, or an exemplar.`;
+      ? `❌ <b>Problem.</b> Head sampling decided <b>before</b> each request finished, so <b>${missed}</b> failed or slow traces were thrown away. Those are the ones you need in an incident. Acceptable only when cost matters more than debugging rare failures. Tap a red exemplar dot on the histogram: it may point to a trace that no longer exists.`
+      : `✅ <b>Right for production.</b> Tail sampling held each trace and decided <b>after</b> it completed, so every failed and slow trace was kept (${missed} lost), at a similar storage cost. The price is memory in the Collector. Tap a solid red or amber dot, or an exemplar.`;
   }
   function paintAll() { paintStats(); paintGrid(); paintHist(); paintHint(); paintWaterfall(); }
 

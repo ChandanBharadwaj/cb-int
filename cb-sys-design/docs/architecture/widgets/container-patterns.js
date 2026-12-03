@@ -6,10 +6,10 @@ SD.widget('container-patterns', function (root, ctx) {
   const { el, svg } = ctx;
   // name, kind, cpu (m), mem (MiB), seconds to start (init: run time)
   const C = {
-    init: { n: 'init: db-migrate', short: 'init', kind: 'init', cpu: 100, mem: 128, t: 4, col: 'var(--k-compute)' },
-    amb: { n: 'ambassador (Envoy)', short: 'proxy', kind: 'side', cpu: 100, mem: 128, t: 1.5, col: 'var(--k-edge)' },
-    log: { n: 'log adapter (Fluent Bit)', short: 'logs', kind: 'side', cpu: 50, mem: 64, t: 1, col: 'var(--k-service)' },
-    ml: { n: 'inference sidecar (Python)', short: 'model', kind: 'side', cpu: 1000, mem: 2048, t: 20, col: 'var(--k-ml)' },
+    init: { n: 'init: db-migrate', short: 'init container (database update)', kind: 'init', cpu: 100, mem: 128, t: 4, col: 'var(--k-compute)' },
+    amb: { n: 'ambassador (Envoy)', short: 'proxy for outgoing calls (ambassador)', kind: 'side', cpu: 100, mem: 128, t: 1.5, col: 'var(--k-edge)' },
+    log: { n: 'log adapter (Fluent Bit)', short: 'log shipper (adapter)', kind: 'side', cpu: 50, mem: 64, t: 1, col: 'var(--k-service)' },
+    ml: { n: 'inference sidecar (Python)', short: 'fraud model', kind: 'side', cpu: 1000, mem: 2048, t: 20, col: 'var(--k-ml)' },
     app: { n: 'app (Spring Boot)', short: 'app', kind: 'main', cpu: 500, mem: 768, t: 10, col: 'var(--accent)' }
   };
   const ORDER = ['init', 'amb', 'log', 'ml', 'app'];
@@ -22,7 +22,7 @@ SD.widget('container-patterns', function (root, ctx) {
     b.addEventListener('click', () => { on[k] = !on[k]; render(); });
     return [k, b];
   });
-  const modeBtns = [['lib', 'Model as library'], ['sidecar', 'Model as sidecar'], ['remote', 'Model as service']].map(([v, l]) => {
+  const modeBtns = [['lib', 'Model inside the app (library)'], ['sidecar', 'Model next to the app (sidecar)'], ['remote', 'Model as its own service']].map(([v, l]) => {
     const b = el('button', { class: 'btn', text: l });
     b.addEventListener('click', () => { mode = v; render(); });
     return [v, b];
@@ -36,7 +36,7 @@ SD.widget('container-patterns', function (root, ctx) {
   root.append(
     el('div', { class: 'w-controls' }, ...addBtns.map((x) => x[1])),
     el('div', { class: 'w-controls' }, ...modeBtns.map((x) => x[1]), natBtn),
-    el('div', { class: 'w-controls', style: { alignItems: 'center' } }, el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'Load' }), slider, rpsLab)
+    el('div', { class: 'w-controls', style: { alignItems: 'center' } }, el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'Traffic' }), slider, rpsLab)
   );
   const stage = el('div', { class: 'w-stage' });
   const stats = el('div', { class: 'w-stats' });
@@ -97,7 +97,7 @@ SD.widget('container-patterns', function (root, ctx) {
   function render() {
     addBtns.forEach(([k, b]) => { b.textContent = (on[k] ? '✓ ' : '+ ') + C[k].short; b.classList.toggle('primary', on[k]); });
     modeBtns.forEach(([v, b]) => { b.classList.toggle('primary', v === mode); b.disabled = !on.ml; });
-    natBtn.textContent = native ? 'Sidecars: native' : 'Sidecars: legacy';
+    natBtn.textContent = native ? 'Helpers start first (native sidecars)' : 'Helpers start with the app (old style)';
     natBtn.classList.toggle('primary', native);
     rpsLab.textContent = rps + ' req/s';
     const list = podContainers(), tl = timeline(list), cap = capacity(list);
@@ -105,7 +105,7 @@ SD.widget('container-patterns', function (root, ctx) {
     const tMax = Math.max(tl.ready, ...tl.rows.map((r) => r.r)) + 6;
     const sx = (t) => X0 + (t / tMax) * (X1 - X0);
     const g = svg('g');
-    g.append(svg('text', { x: 10, y: 18, fill: 'var(--text-2)', style: `font:700 ${FS}px var(--sans)`, text: 'Pod startup (seconds)' }));
+    g.append(svg('text', { x: 10, y: 18, fill: 'var(--text-2)', style: `font:700 ${FS}px var(--sans)`, text: 'One Pod starting, left to right (seconds)' }));
     let y = 32;
     tl.rows.forEach((r) => {
       const ly = narrow ? y + 14 : y + RH / 2 + 5, by = narrow ? y + 20 : y + 6, bh = narrow ? 18 : 20;
@@ -116,15 +116,15 @@ SD.widget('container-patterns', function (root, ctx) {
     });
     if (tl.race) {
       g.append(svg('rect', { x: sx(tl.race[0]), y: 28, width: sx(tl.race[1]) - sx(tl.race[0]), height: y - 28, fill: 'var(--err)', opacity: 0.15 }));
-      g.append(svg('text', { x: sx(tl.race[0]) + 3, y: y + 14, fill: 'var(--err)', style: `font:700 ${FS}px var(--sans)`, text: 'app Ready, model not: errors' }));
+      g.append(svg('text', { x: sx(tl.race[0]) + 3, y: y + 14, fill: 'var(--err)', style: `font:700 ${FS}px var(--sans)`, text: 'app ready, model not: requests fail' }));
       y += 14;
     }
     const rx = sx(tl.ready);
     g.append(svg('line', { x1: rx, y1: 26, x2: rx, y2: y + 2, stroke: 'var(--ok)', 'stroke-width': 2, 'stroke-dasharray': '4 3' }));
-    g.append(svg('text', { x: Math.min(rx + 4, X1 - 90), y: y + 18 + (tl.race ? 4 : 0), fill: 'var(--ok)', style: `font:700 ${FS}px var(--sans)`, text: 'Ready at ' + tl.ready.toFixed(1) + ' s' }));
+    g.append(svg('text', { x: Math.min(rx + 4, X1 - 90), y: y + 18 + (tl.race ? 4 : 0), fill: 'var(--ok)', style: `font:700 ${FS}px var(--sans)`, text: 'Pod takes traffic at ' + tl.ready.toFixed(1) + ' s' }));
     y += 40;
     // node packing
-    g.append(svg('text', { x: 10, y, fill: 'var(--text-2)', style: `font:700 ${FS}px var(--sans)`, text: 'Nodes (8 vCPU / 32 GiB): ' + cap.nodes.length }));
+    g.append(svg('text', { x: 10, y, fill: 'var(--text-2)', style: `font:700 ${FS}px var(--sans)`, text: 'Machines needed (nodes, 8 vCPU / 32 GiB each): ' + cap.nodes.length }));
     y += 10;
     const cols = narrow ? 6 : 12, NW = (W - 20 - (cols - 1) * 6) / cols, NH = narrow ? 44 : 40;
     const shown = cap.nodes.slice(0, cols * 2);
@@ -146,23 +146,23 @@ SD.widget('container-patterns', function (root, ctx) {
 
     stats.innerHTML = '';
     const items = {
-      'Pod requests': (cap.pod.cpu / 1000).toFixed(2) + ' vCPU · ' + (cap.pod.mem / 1024).toFixed(1) + ' GiB',
-      'App Pods': cap.appPods + ' (' + cap.perPod + ' req/s each)',
-      'Model replicas': on.ml ? cap.copies + (mode === 'remote' ? ' (own Deployment)' : ' (one per app Pod)') : 'none',
-      'Total requests': (cap.cpu / 1000).toFixed(1) + ' vCPU · ' + (cap.mem / 1024).toFixed(0) + ' GiB',
-      'Request latency': '≈ ' + cap.lat.toFixed(1) + ' ms' + (on.ml ? ' (model hop ' + cap.hop + ' ms)' : ''),
-      'Pod ready after': tl.ready.toFixed(1) + ' s'
+      'One Pod reserves': (cap.pod.cpu / 1000).toFixed(2) + ' vCPU · ' + (cap.pod.mem / 1024).toFixed(1) + ' GiB',
+      'Copies of the app (Pods)': cap.appPods + ' (' + cap.perPod + ' req/s each)',
+      'Copies of the model': on.ml ? cap.copies + (mode === 'remote' ? ' (its own Pods)' : ' (one in every app Pod)') : 'none',
+      'Reserved in total': (cap.cpu / 1000).toFixed(1) + ' vCPU · ' + (cap.mem / 1024).toFixed(0) + ' GiB',
+      'Time per request (lower is better)': '≈ ' + cap.lat.toFixed(1) + ' ms' + (on.ml ? ' (of which ' + cap.hop + ' ms to reach the model)' : ''),
+      'A new Pod takes traffic after': tl.ready.toFixed(1) + ' s'
     };
     Object.entries(items).forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     log.innerHTML = '';
     const say = (t) => log.append(el('div', { html: t }));
-    say('Bars: light = starting / running to completion, solid = running. Node squares: number of Pods; fill = memory requested (<b style="color:var(--accent)">app Pods</b>, <b style="color:var(--k-ml)">model service</b>).');
-    if (tl.race) say('⚠ <b>Startup race</b>: legacy sidecars start alongside the app. The app is Ready ' + (tl.race[1] - tl.race[0]).toFixed(1) + ' s before the model, so scoring calls fail. Native sidecars gate the app on the model\'s startup probe.');
-    else if (on.ml && mode === 'sidecar') say('✓ Native sidecar: the app starts only after the model\'s startup probe passes. Slower start, no failed first requests, and sidecars stop after the app.');
-    if (on.ml && mode !== 'remote') say('Scaling is <b>coupled</b>: each Pod handles min(app ' + APP_RPS + ', model ' + ML_RPS + ') = ' + cap.perPod + ' req/s, so ' + cap.appPods + ' Pods carry ' + cap.copies + ' model copies.' + (mode === 'lib' ? ' Model memory lives in the JVM process; a model update is an app release.' : ''));
-    if (on.ml && mode === 'remote') say('Scaling is <b>independent</b>: ' + cap.appPods + ' light app Pods + ' + cap.mlPods + ' model Pods, each scaled on its own signal. Cost: a ~3 ms network hop, a timeout and a breaker (estimate).');
+    say('How to read it: a pale bar means the container is starting (or, for the init container, doing its one task). A solid bar means it is running. Each square is one machine: the number is how many Pods it holds, and the fill is the memory they reserve (<b style="color:var(--accent)">app Pods</b>, <b style="color:var(--k-ml)">model service</b>).');
+    if (tl.race) say('❌ <b>Wrong: a startup race.</b> Old-style sidecars start at the same time as the app. The app is ready ' + (tl.race[1] - tl.race[0]).toFixed(1) + ' s before the model, so every scoring call in that time fails. Fix: switch back to <b>Helpers start first</b> (native sidecars), where the app waits for the model\'s startup check.');
+    else if (on.ml && mode === 'sidecar') say(native ? '✅ <b>Correct start order.</b> The app starts only after the model\'s startup check passes, so no first requests fail, and the helpers are stopped after the app. The cost is a slower start.' : '⚠ Old-style sidecars: no failure is visible with this mix, but nothing makes the app wait for its helpers. Prefer <b>Helpers start first</b>.');
+    if (on.ml && mode !== 'remote') say('The app and the model <b>scale together</b>: one Pod handles the smaller of what the app can do (' + APP_RPS + ' requests per second) and what the model can do (' + ML_RPS + '), which is ' + cap.perPod + '. So ' + cap.appPods + ' Pods carry ' + cap.copies + ' copies of the model. <b>Right when every request needs the model. Wasteful when only a few do</b>: then choose "Model as its own service".' + (mode === 'lib' ? ' As a library, the model\'s memory is inside the app\'s process, and a model update is an app release.' : ''));
+    if (on.ml && mode === 'remote') say('The app and the model <b>scale separately</b>: ' + cap.appPods + ' light app Pods and ' + cap.mlPods + ' model Pods, each with the number of copies it needs. <b>Right when the model is heavy or its load differs from the app\'s.</b> The cost: about 3 ms per call over the network, and the app needs a timeout and a circuit breaker for when the model service is down (estimate).');
     if (cap.hop === 0 && on.ml) say('Library: zero transport, but a Python model in a JVM needs ONNX export or a native binding.');
-    if (!on.ml) say('No model: each Pod handles ' + APP_RPS + ' req/s.');
+    if (!on.ml) say('No model in use: each Pod handles ' + APP_RPS + ' requests per second. Turn on <b>fraud model</b> to compare the three places it can run.');
   }
   render();
   ctx.onResize((nw) => { narrow = nw; render(); });

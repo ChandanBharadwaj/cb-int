@@ -3,6 +3,7 @@ SD.widget('threat-modeling', function (root, ctx) {
   const { el, svg } = ctx;
   // STRIDE per element: which categories apply to each DFD element type (Microsoft SDL)
   const APPLIES = { entity: 'SR', process: 'STRIDE', store: 'TRID', flow: 'TID' };
+  const NAME = { S: 'Spoofing (faking who you are)', T: 'Tampering (changing data)', R: 'Repudiation (denying an action)', I: 'Information disclosure (leaking data)', D: 'Denial of service (making it unavailable)', E: 'Elevation of privilege (gaining rights)' };
   const PROP = { S: 'authentication', T: 'integrity', R: 'non-repudiation', I: 'confidentiality', D: 'availability', E: 'authorisation' };
   const ZONES = { internet: 'Internet', corp: 'Corp network', dmz: 'DMZ', internal: 'Internal', psp: 'Payment provider' };
   const NODES = [
@@ -25,18 +26,18 @@ SD.widget('threat-modeling', function (root, ctx) {
   FLOWS.forEach((f) => { f.t = 'flow'; f.cross = byId[f.a].z !== byId[f.b].z; byId[f.id] = f; });
   // [category, threat, mitigation, severity 1..3]
   const T = {
-    browser: [['S', 'Attacker logs in as a customer with stuffed credentials', 'MFA / passkeys, breached-password check, login rate limit', 3], ['R', 'Customer denies placing an order', 'Signed order confirmation + audit log with session id', 1]],
-    admin: [['S', 'Phished admin password used from anywhere', 'SSO with phishing-resistant MFA, device posture check', 3], ['R', 'Admin denies refunding an order', 'Per-action audit log, append-only, user id from token', 2]],
-    gw: [['S', 'Forged or expired JWT accepted', 'Verify signature, iss, aud, exp; alg allow-list', 3], ['T', 'Request smuggling alters routed request', 'Normalise headers, reject ambiguous Content-Length', 2], ['R', 'No record of who called what', 'Structured access logs with subject and request id', 1], ['I', 'Stack traces in error responses', 'Generic errors, details only in logs', 1], ['D', 'Bot floods checkout', 'Per-client rate limits, WAF, autoscaling caps', 2], ['E', 'Admin routes reachable from public listener', 'Separate admin listener, role check at the edge', 3]],
-    order: [['S', 'Webhook handler trusts any caller', 'Verify HMAC signature + timestamp on webhooks', 3], ['T', 'Price or amount taken from client body', 'Recompute totals server-side; re-fetch payment', 3], ['R', 'Order state changes untraceable', 'Event log of state transitions with actor', 1], ['I', 'Another user\'s order by changing the id (BOLA)', 'Object-level authz: owner or tenant check per id', 3], ['D', 'Huge cart or slow query exhausts pool', 'Input limits, timeouts, bulkheads', 2], ['E', 'Service runs with DB owner rights', 'Least-privilege DB role; no DDL at runtime', 2]],
-    db: [['T', 'SQL injection modifies orders', 'Parameterised queries / ORM only', 3], ['R', 'Audit table can be edited', 'Append-only audit, separate writer role', 1], ['I', 'Backup or snapshot readable', 'Encrypt at rest with KMS; tokenise card data', 3], ['D', 'Disk fills or connections exhausted', 'Quotas, connection pool limits, alerts', 2]],
+    browser: [['S', 'Attacker logs in as a customer with stuffed credentials', 'Multi-factor login (MFA) or passkeys, breached-password check, login rate limit', 3], ['R', 'Customer denies placing an order', 'Signed order confirmation + audit log with session id', 1]],
+    admin: [['S', 'Phished admin password used from anywhere', 'Single sign-on (SSO) with phishing-resistant MFA, device health check', 3], ['R', 'Admin denies refunding an order', 'Per-action audit log, append-only, user id from token', 2]],
+    gw: [['S', 'Forged or expired login token (JWT) accepted', 'Verify the token signature, issuer, audience and expiry; allow only listed algorithms', 3], ['T', 'Request smuggling alters routed request', 'Normalise headers, reject ambiguous Content-Length', 2], ['R', 'No record of who called what', 'Structured access logs with subject and request id', 1], ['I', 'Stack traces in error responses', 'Generic errors, details only in logs', 1], ['D', 'Bot floods checkout', 'Per-client rate limits, a web application firewall (WAF), autoscaling caps', 2], ['E', 'Admin routes reachable from public listener', 'Separate admin listener, role check at the edge', 3]],
+    order: [['S', 'Webhook handler trusts any caller', 'Verify HMAC signature + timestamp on webhooks', 3], ['T', 'Price or amount taken from client body', 'Recompute totals server-side; re-fetch payment', 3], ['R', 'Order state changes untraceable', 'Event log of state transitions with actor', 1], ['I', 'Another user\'s order shown by changing the id in the request', 'Check for every id that the record belongs to the caller (object-level authorisation)', 3], ['D', 'Huge cart or slow query exhausts pool', 'Input limits, timeouts, bulkheads', 2], ['E', 'Service runs with DB owner rights', 'A DB role with only the rights it needs; no schema changes at runtime', 2]],
+    db: [['T', 'SQL injection modifies orders', 'Parameterised queries only (never build SQL from input text)', 3], ['R', 'Audit table can be edited', 'Append-only audit, separate writer role', 1], ['I', 'Backup or snapshot readable', 'Encrypt at rest with KMS; tokenise card data', 3], ['D', 'Disk fills or connections exhausted', 'Quotas, connection pool limits, alerts', 2]],
     pay: [['S', 'Fake provider endpoint (DNS or config tampering)', 'Pinned provider host, TLS verification, config review', 2], ['R', 'Provider disputes a charge result', 'Store raw signed provider responses', 1]],
-    f1: [['T', 'Request modified in transit', 'TLS 1.2+ with HSTS', 2], ['I', 'Session cookie sniffed', 'Secure, HttpOnly, SameSite cookies', 2], ['D', 'TLS handshake flood', 'CDN / edge DDoS protection', 2]],
-    f2: [['T', 'Admin action replayed', 'CSRF tokens, short sessions', 2], ['I', 'Admin API exposed on internet', 'Reach only via corp network / ZTNA', 3], ['D', 'Admin API rate-limit bypass', 'Separate, strict limits for admin', 1]],
-    f3: [['T', 'Internal hop modified', 'mTLS between gateway and services', 2], ['I', 'Token logged in plain text', 'Redact Authorization header in logs', 2], ['D', 'Retry storm from gateway', 'Retry budgets, circuit breaker', 1]],
+    f1: [['T', 'Request modified in transit', 'TLS 1.2+ and a header that forces HTTPS (HSTS)', 2], ['I', 'Session cookie sniffed', 'Secure, HttpOnly, SameSite cookies', 2], ['D', 'TLS handshake flood', 'Flood (DDoS) protection at the network edge', 2]],
+    f2: [['T', 'Admin action replayed', 'Anti-forgery (CSRF) tokens, short sessions', 2], ['I', 'Admin API exposed on internet', 'Reachable only from the corp network or through an identity-checking proxy', 3], ['D', 'Admin API rate-limit bypass', 'Separate, strict limits for admin', 1]],
+    f3: [['T', 'Internal hop modified', 'Mutual TLS (both sides prove who they are) between gateway and services', 2], ['I', 'Token logged in plain text', 'Redact Authorization header in logs', 2], ['D', 'Retry storm from gateway', 'Retry budgets, circuit breaker', 1]],
     f4: [['T', 'Unencrypted DB connection altered', 'TLS to DB, verify server cert', 1], ['I', 'Query results cached in shared logs', 'No row data in logs', 1], ['D', 'N+1 queries saturate DB', 'Query review, pool limits', 1]],
-    f5: [['T', 'Charge amount modified', 'Signed API requests, idempotency keys', 3], ['I', 'Raw card number sent', 'Send only provider tokens (PCI scope)', 3], ['D', 'Provider slow, threads blocked', 'Timeouts, async checkout, breaker', 2]],
-    f6: [['T', 'Webhook body altered', 'HMAC over body; re-fetch status', 3], ['I', 'Webhook URL leaks order ids', 'Opaque ids, no PII in URL', 1], ['D', 'Webhook replay flood', 'Timestamp window + dedupe by event id', 2]]
+    f5: [['T', 'Charge amount modified', 'Signed API requests, idempotency keys', 3], ['I', 'Raw card number sent', 'Send only provider tokens, never the card number', 3], ['D', 'Provider slow, threads blocked', 'Timeouts, async checkout, breaker', 2]],
+    f6: [['T', 'Webhook body altered', 'Keyed signature (HMAC) over the body; fetch the status again from the provider', 3], ['I', 'Webhook URL leaks order ids', 'Random ids, no personal data in the URL', 1], ['D', 'Webhook replay flood', 'Timestamp window + dedupe by event id', 2]]
   };
   const done = {};
   let sel = 'order', showCross = false;
@@ -44,7 +45,7 @@ SD.widget('threat-modeling', function (root, ctx) {
   const ctrls = el('div', { class: 'w-controls' });
   const crossBtn = el('button', { class: 'btn', text: '⚡ Highlight crossings', onclick: () => { showCross = !showCross; paint(); } });
   const resetBtn = el('button', { class: 'btn', text: '↺ Reset', onclick: () => { Object.keys(done).forEach((k) => delete done[k]); paint(); } });
-  const quickBtn = el('button', { class: 'btn primary', text: '✓ Fix all severity 3', onclick: () => { Object.keys(T).forEach((id) => T[id].forEach((t, i) => { if (t[3] === 3) done[id + i] = true; })); paint(); } });
+  const quickBtn = el('button', { class: 'btn primary', text: '✓ Fix all high severity', onclick: () => { Object.keys(T).forEach((id) => T[id].forEach((t, i) => { if (t[3] === 3) done[id + i] = true; })); paint(); } });
   ctrls.append(crossBtn, quickBtn, resetBtn);
   const stage = el('div', { class: 'w-stage' });
   const stats = el('div', { class: 'w-stats' });
@@ -120,20 +121,25 @@ SD.widget('threat-modeling', function (root, ctx) {
       if (isDone(id, i)) closed++; else { risk += r; per[t[0]]++; if (byId[id].cross) crossOpen++; }
     }));
     stats.innerHTML = '';
-    [['threats', total], ['mitigated', closed + ' (' + Math.round(closed / total * 100) + '%)'], ['residual risk', risk.toFixed(1) + ' / ' + max.toFixed(1)], ['open on crossings', crossOpen],
-      ['open by STRIDE', Object.entries(per).map(([k, v]) => k + v).join(' ')]]
+    [['threats', total], ['mitigated', closed + ' (' + Math.round(closed / total * 100) + '%)'], ['risk left (lower is better)', risk.toFixed(1) + ' / ' + max.toFixed(1)], ['open on boundary crossings', crossOpen],
+      ['open per STRIDE letter', Object.entries(per).map(([k, v]) => k + v).join(' ')]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     const e = byId[sel];
     const kind = e.t === 'flow' ? 'data flow ' + byId[e.a].l + ' → ' + byId[e.b].l : { entity: 'external entity', process: 'process', store: 'data store' }[e.t];
     panel.innerHTML = `<b>${e.l}</b> · ${kind}${e.t === 'flow' ? (e.cross ? ' · <b style="color:var(--err)">crosses a trust boundary (×1.5)</b>' : ' · inside one boundary') : ' · zone: ' + ZONES[e.z]}<br>` +
-      `STRIDE per element for a ${e.t === 'entity' ? 'external entity' : e.t}: <b>${APPLIES[e.t].split('').join(' ')}</b> (${APPLIES[e.t].split('').map((c) => PROP[c]).join(', ')}).`;
+      `For ${e.t === 'entity' ? 'an external entity' : 'a ' + (e.t === 'store' ? 'data store' : e.t === 'flow' ? 'data flow' : e.t)}, these STRIDE letters apply: <b>${APPLIES[e.t].split('').join(' ')}</b>. Each letter attacks one thing you want to keep: ${APPLIES[e.t].split('').map((c) => PROP[c]).join(', ')}.`;
+    const openHere = openOf(sel), highHere = openHere.filter((t) => t[3] === 3).length;
+    panel.append(el('div', { style: { marginTop: '6px' }, html: highHere
+      ? `❌ <b>Problem:</b> ${highHere} high-severity threat${highHere > 1 ? 's are' : ' is'} still open here. Do not ship like this. Tick each fix below once it is built.`
+      : openHere.length ? `⚠ <b>Nearly right:</b> only lower-severity threats are open here. Fix them, or let a named owner accept them.`
+        : `✅ <b>Right:</b> every threat on this element has a fix in place.` }));
     const list = el('div', { style: { marginTop: '8px', display: 'grid', gap: '6px' } });
     T[sel].forEach((t, i) => {
       const cb = el('input', { type: 'checkbox' }); cb.checked = isDone(sel, i);
       cb.addEventListener('change', () => { done[sel + i] = cb.checked; paint(); });
       const sev = ['', 'low', 'med', 'high'][t[3]], col = ['', 'var(--text-3)', 'var(--warn)', 'var(--err)'][t[3]];
       list.append(el('label', { style: { display: 'flex', gap: '8px', alignItems: 'flex-start', cursor: 'pointer', opacity: cb.checked ? 0.6 : 1 } }, cb,
-        el('span', { html: `<b style="color:var(--accent)">${t[0]}</b> <span style="color:${col}">[${sev}]</span> ${t[1]}<br><span style="color:var(--text-3)">Mitigation:</span> ${cb.checked ? '<s>' + t[2] + '</s> ✓' : t[2]}` })));
+        el('span', { html: `<b style="color:var(--accent)">${t[0]} · ${NAME[t[0]]}</b> <span style="color:${col}">[${sev}]</span><br><span style="color:var(--text-3)">Threat:</span> ${t[1]}<br><span style="color:var(--text-3)">Fix:</span> ${cb.checked ? '<s>' + t[2] + '</s> ✓' : t[2]}` })));
     });
     panel.append(list);
   }

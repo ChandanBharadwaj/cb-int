@@ -59,17 +59,17 @@ SD.widget('multi-tenancy', function (root, ctx) {
       b.addEventListener('click', () => { st[key] = !st[key]; b.textContent = (st[key] ? '✓ ' : '+ ') + l; b.classList.toggle('primary', st[key]); update(); });
       return b;
     };
-    ctl.append(el('b', { text: 'Model:' }), ...seg('model', [['pool', 'Pool'], ['bridge', 'Bridge (T1–T2 silo)'], ['silo', 'Silo all']]));
+    ctl.append(el('b', { text: 'What tenants share:' }), ...seg('model', [['pool', 'Pool: all share'], ['bridge', 'Bridge: T1–T2 get a silo'], ['silo', 'Silo for all']]));
     const ctl2 = el('div', { class: 'w-controls' });
-    ctl2.append(tog('limits', 'Per-tenant limits'), tog('shuffle', 'Shuffle sharding'));
-    const reset = el('button', { class: 'btn', text: 'Calm all' });
+    ctl2.append(tog('limits', 'Limit per tenant'), tog('shuffle', 'Shuffle sharding'));
+    const reset = el('button', { class: 'btn', text: 'Make all tenants quiet' });
     reset.addEventListener('click', () => { st.noisy.clear(); update(); });
     ctl2.append(reset);
     root.append(ctl, ctl2);
 
     const S = svg('svg', { viewBox: `0 0 ${VW} ${VH}`, role: 'img', 'aria-label': 'Tenants and shared workers with latency', style: narrow ? '' : 'max-width:760px;display:block;margin:0 auto' });
-    S.append(svg('text', { x: 4, y: 16, fill: 'var(--text-3)', style: `font:700 ${FS}px var(--sans)`, text: 'Tenants (tap = noisy 10×)' }));
-    S.append(svg('text', { x: 4, y: wTop - 12, fill: 'var(--text-3)', style: `font:700 ${FS}px var(--sans)`, text: 'Shared workers (utilisation)' }));
+    S.append(svg('text', { x: 4, y: 16, fill: 'var(--text-3)', style: `font:700 ${FS}px var(--sans)`, text: 'Tenants: request time (tap one = 10× traffic)' }));
+    S.append(svg('text', { x: 4, y: wTop - 12, fill: 'var(--text-3)', style: `font:700 ${FS}px var(--sans)`, text: 'Shared workers (how busy, 100% = full)' }));
     const tiles = [];
     for (let i = 0; i < N; i++) {
       const c = i % COLS, r = Math.floor(i / COLS);
@@ -93,7 +93,7 @@ SD.widget('multi-tenancy', function (root, ctx) {
       const lb = svg('text', { x: x + WW / 2, y: y + WH + 17, 'text-anchor': 'middle', fill: 'var(--text-3)', style: `font:600 ${FS}px var(--sans)`, text: 'w' + (w + 1) });
       S.append(bg, fill, tx, lb); wks.push({ bg, fill, tx, y });
     }
-    const silonote = svg('text', { x: VW / 2, y: wTop + WH, 'text-anchor': 'middle', fill: 'var(--text)', style: `font:700 ${FS + 1}px var(--sans);paint-order:stroke;stroke:var(--surface);stroke-width:5px`, text: 'Every tenant has its own stack' });
+    const silonote = svg('text', { x: VW / 2, y: wTop + WH, 'text-anchor': 'middle', fill: 'var(--text)', style: `font:700 ${FS + 1}px var(--sans);paint-order:stroke;stroke:var(--surface);stroke-width:5px`, text: 'Every tenant has its own stack (no sharing)' });
     S.append(silonote);
     root.append(el('div', { class: 'w-stage' }, S));
 
@@ -106,7 +106,7 @@ SD.widget('multi-tenancy', function (root, ctx) {
         el('div', { style: { flex: '1', height: '14px', background: 'var(--surface-2)', borderRadius: '4px', overflow: 'hidden' } }, fill), val));
       return { fill, val };
     };
-    const mCost = mk('Infra cost'), mIso = mk('Isolation');
+    const mCost = mk('Cost (lower is better)'), mIso = mk('Isolation (higher is better)');
     const stats = el('div', { class: 'w-stats' });
     root.append(meters, stats);
 
@@ -114,14 +114,14 @@ SD.widget('multi-tenancy', function (root, ctx) {
     const ROWS = [['acme', 'INV-101', 1200], ['bigco', 'INV-102', 98000], ['acme', 'INV-103', 450], ['tiny', 'INV-104', 49], ['bigco', 'INV-105', 15500], ['acme', 'INV-106', 3100], ['tiny', 'INV-107', 49], ['bigco', 'INV-108', 7200]];
     const rls = { tenant: 'acme', bypass: false };
     const box = el('div', { style: { marginTop: '14px', borderTop: '1px solid var(--border)', paddingTop: '10px' } });
-    const rc = el('div', { class: 'w-controls' }, el('b', { text: 'RLS demo · current tenant:' }));
+    const rc = el('div', { class: 'w-controls' }, el('b', { text: 'Row-level security demo · tenant of this request:' }));
     const tb = ['acme', 'bigco', 'tiny', '(unset)'].map((t) => {
       const b = el('button', { class: 'btn' + (rls.tenant === t ? ' primary' : ''), text: t });
       b.addEventListener('click', () => { rls.tenant = t; tb.forEach((x) => x.classList.toggle('primary', x === b)); drawRls(); });
       rc.append(b); return b;
     });
-    const byp = el('button', { class: 'btn', text: '+ Connect as owner, no FORCE' });
-    byp.addEventListener('click', () => { rls.bypass = !rls.bypass; byp.textContent = (rls.bypass ? '✓ ' : '+ ') + 'Connect as owner, no FORCE'; byp.classList.toggle('primary', rls.bypass); drawRls(); });
+    const byp = el('button', { class: 'btn', text: '+ Connect as table owner (no FORCE)' });
+    byp.addEventListener('click', () => { rls.bypass = !rls.bypass; byp.textContent = (rls.bypass ? '✓ ' : '+ ') + 'Connect as table owner (no FORCE)'; byp.classList.toggle('primary', rls.bypass); drawRls(); });
     rc.append(byp);
     const sql = el('pre', { style: { fontSize: '13px', whiteSpace: 'pre-wrap', margin: '6px 0', background: 'var(--surface-2)', padding: '8px', borderRadius: '6px' } });
     const tbl = el('div', { style: { display: 'grid', gap: '3px', fontFamily: 'var(--mono)', fontSize: '13px' } });
@@ -147,9 +147,9 @@ SD.widget('multi-tenancy', function (root, ctx) {
           el('span', { text: t, style: { width: '56px' } }), el('span', { text: id, style: { width: '76px' } }), el('span', { text: '$' + amt.toLocaleString('en-US') })));
       });
       rmsg.innerHTML = rls.bypass
-        ? `❌ <b>${shown} rows, ${leaked} belong to other tenants.</b> The table owner bypasses RLS unless the table has <code>FORCE ROW LEVEL SECURITY</code>.`
-        : rls.tenant === '(unset)' ? '✅ <b>0 rows.</b> With no tenant set, <code>current_setting(..., true)</code> is NULL and the policy matches nothing: fail closed.'
-          : `✅ <b>${shown} rows, all ${rls.tenant}.</b> Same SQL, filtered by the database, not by the developer.`;
+        ? `❌ <b>Wrong: ${shown} rows returned, ${leaked} belong to other tenants.</b> This is a data leak. The app logged in as the owner of the table, and Postgres does not apply row-level security to the owner. Fix: add <code>FORCE ROW LEVEL SECURITY</code> to the table and let the app log in with a separate role that does not own it.`
+        : rls.tenant === '(unset)' ? '✅ <b>Correct: 0 rows.</b> No tenant was set for this request, so <code>current_setting(..., true)</code> is NULL and the policy matches no row. A mistake returns nothing, not everything. This is called failing closed.'
+          : `✅ <b>Correct: ${shown} rows, all of them ${rls.tenant}.</b> The SQL has no <code>WHERE</code> clause, yet only this tenant's rows come back. The database did the filtering, so a developer who forgets the filter cannot leak data.`;
     }
 
     let prevHurt = -1;
@@ -169,13 +169,13 @@ SD.widget('multi-tenancy', function (root, ctx) {
       mIso.val.textContent = (iso * 100).toFixed(0) + '%';
       stats.innerHTML = '';
       const add = (k, v) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` }));
-      add('Noisy tenants', st.noisy.size);
-      add('Quiet tenants hurt (> 1.5× latency)', r.hurt + ' / ' + r.quiet);
-      add('Cost per tenant', (r.cost / N).toFixed(2) + ' workers');
-      add('Throttled (429)', r.shed.reduce((a, b) => a + b, 0).toFixed(1) + ' units');
+      add('Tenants sending 10× traffic', st.noisy.size);
+      add('Quiet tenants slowed down (over 1.5× normal, should be 0)', r.hurt + ' / ' + r.quiet);
+      add('Cost per tenant (lower is better)', (r.cost / N).toFixed(2) + ' workers');
+      add('Traffic refused by limits (answer 429)', r.shed.reduce((a, b) => a + b, 0).toFixed(1) + ' units');
       if (r.hurt !== prevHurt && prevHurt !== -1) {
-        if (r.hurt === 0 && st.noisy.size) say('✅ Noisy tenant contained: no quiet tenant is above 1.5× its normal latency.');
-        else if (r.hurt > 0) say(`⚠ <b>${r.hurt}</b> quiet tenant${r.hurt > 1 ? 's' : ''} slowed down. ${st.limits ? '' : 'Try <b>per-tenant limits</b>. '}${st.shuffle ? '' : 'Try <b>shuffle sharding</b>.'}`);
+        if (r.hurt === 0 && st.noisy.size) say('✅ <b>Good: the noisy tenant is contained.</b> No quiet tenant is more than 1.5× slower than normal.' + (st.model === 'silo' ? ' Every tenant has its own stack, which is the strongest and the most expensive answer: check the cost bar. Choose it only for a few large customers.' : st.model === 'bridge' && !st.limits && !st.shuffle ? ' The noisy tenant sits in its own silo, so the shared pool never sees its traffic.' : ' This is what limits and shuffle sharding are for, and the workers stay shared and cheap.'));
+        else if (r.hurt > 0) say(`❌ <b>Problem: ${r.hurt}</b> quiet tenant${r.hurt > 1 ? 's are' : ' is'} slow because of another tenant's traffic. This is the noisy-neighbour problem. ${st.limits ? '' : 'Fix: turn on <b>Limit per tenant</b>. '}${st.shuffle ? '' : 'To shrink the damage further, turn on <b>Shuffle sharding</b>.'}`);
       }
       prevHurt = r.hurt;
     }
@@ -205,7 +205,7 @@ SD.widget('multi-tenancy', function (root, ctx) {
       paint();
     });
     update(); paint(); drawRls();
-    say('Tap <b>T5</b> to make it noisy, then add per-tenant limits and shuffle sharding.');
+    say('Try: tap <b>T5</b> to make it send 10× traffic and watch the other tiles turn red. Then turn on <b>Limit per tenant</b>, then <b>Shuffle sharding</b>.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

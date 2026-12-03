@@ -7,10 +7,10 @@ SD.widget('disaster-recovery', function (root, ctx) {
   const LAG = 2;                    // async replication lag, seconds (estimate)
   const BACKUP_MIN = 15;            // WAL push / snapshot interval for backup & restore (estimate)
   const STRATS = {
-    backup: { name: 'Backup & restore', cost: 1.1, phases: [['Detect', 5], ['Declare DR', 15], ['Provision infra', 30], ['Restore + replay', 90], ['DNS switch', 1]] },
-    pilot: { name: 'Pilot light', cost: 1.3, phases: [['Detect', 5], ['Declare DR', 15], ['Start app servers', 20], ['Promote standby', 1], ['DNS switch', 1]] },
-    warm: { name: 'Warm standby', cost: 1.6, phases: [['Detect', 2], ['Declare DR', 10], ['Scale 25→100%', 5], ['Promote standby', 1], ['DNS switch', 1]] },
-    active: { name: 'Active/active', cost: 2.1, phases: [['Detect (health checks)', 1], ['Drain region A', 0.5], ['DNS / GLB removes A', 1]] }
+    backup: { name: 'Backup & restore', cost: 1.1, phases: [['Detect', 5], ['Declare disaster', 15], ['Create servers', 30], ['Restore + replay', 90], ['DNS switch', 1]] },
+    pilot: { name: 'Pilot light', cost: 1.3, phases: [['Detect', 5], ['Declare disaster', 15], ['Start app servers', 20], ['Promote standby', 1], ['DNS switch', 1]] },
+    warm: { name: 'Warm standby', cost: 1.6, phases: [['Detect', 2], ['Declare disaster', 10], ['Scale 25→100%', 5], ['Promote standby', 1], ['DNS switch', 1]] },
+    active: { name: 'Active/active', cost: 2.1, phases: [['Detect (health checks)', 1], ['Drain region A', 0.5], ['DNS / load balancer removes A', 1]] }
   };
   let strat = 'warm', repl = 'async', state = 'normal', phaseIdx = 0, phaseT = 0, simMin = 0, lost = 0, dots = [], spawn = 0, fbStep = 0;
   const PHASE_WALL = ctx.reduced ? 0 : 1600;
@@ -18,7 +18,7 @@ SD.widget('disaster-recovery', function (root, ctx) {
   // ---------- controls ----------
   const stratBtns = Object.keys(STRATS).map((k) => { const b = el('button', { class: 'btn', text: STRATS[k].name }); b.addEventListener('click', () => { strat = k; reset(); }); return b; });
   const replSel = el('select', { 'aria-label': 'Replication mode' });
-  [['async', 'Async replication (lag 2 s)'], ['sync', 'Sync replication (RPO 0)']].forEach(([v, l]) => replSel.append(el('option', { value: v, text: l })));
+  [['async', 'Asynchronous replication (standby 2 s behind)'], ['sync', 'Synchronous replication (no data lost)']].forEach(([v, l]) => replSel.append(el('option', { value: v, text: l })));
   replSel.addEventListener('change', () => { repl = replSel.value; reset(); });
   const failBtn = el('button', { class: 'btn primary', text: '💥 Fail region A' });
   failBtn.addEventListener('click', fail);
@@ -116,7 +116,7 @@ SD.widget('disaster-recovery', function (root, ctx) {
     // stats
     stats.innerHTML = '';
     const phaseName = state === 'failing' ? `${phaseIdx + 1}. ${ph[phaseIdx][0]}` : state === 'over' ? 'serving from B' : state === 'back' ? 'failing back' : 'normal';
-    [['strategy', STRATS[strat].name], ['phase', phaseName], ['RTO estimate', clock(totalMin())], ['RPO', rpoText()], ['commit latency', strat !== 'backup' && repl === 'sync' ? '+ cross-region RTT' : 'local only']]
+    [['strategy', STRATS[strat].name], ['phase', phaseName], ['downtime (RTO) estimate', clock(totalMin())], ['data lost (RPO)', rpoText()], ['commit latency', strat !== 'backup' && repl === 'sync' ? '+ one round trip to region B' : 'local only']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     failBtn.disabled = state !== 'normal'; backBtn.disabled = state !== 'over';
     stratBtns.forEach((b, i) => b.classList.toggle('primary', Object.keys(STRATS)[i] === strat));
@@ -139,14 +139,14 @@ SD.widget('disaster-recovery', function (root, ctx) {
     state = 'normal'; phaseIdx = 0; phaseT = 0; simMin = 0; lost = 0; dots = []; fbStep = 0;
     replSel.disabled = strat === 'backup';
     costBars(); paint();
-    say(`<b>${STRATS[strat].name}</b>${strat === 'backup' ? '' : ', ' + repl + ' replication'}. RPO if region A dies now: ${rpoText()}.`);
+    say(`<b>${STRATS[strat].name}</b>${strat === 'backup' ? '' : ', ' + (repl === 'sync' ? 'synchronous' : 'asynchronous') + ' replication'}. Data lost if region A dies now (RPO): ${rpoText()}. Expected downtime (RTO): ${clock(totalMin())}.`);
   }
   function fail() {
     if (state !== 'normal') return;
     state = 'failing'; phaseIdx = 0; phaseT = 0; simMin = 0;
     lost = strat === 'backup' ? RATE * BACKUP_MIN * 60 : repl === 'sync' ? 0 : RATE * LAG;
     dots.forEach((d) => { d.lost = repl !== 'sync'; });
-    say(`💥 <b>Region A fails.</b> ${lost ? `<span style="color:var(--err)">${lost.toLocaleString('en-US')} committed transactions</span> had not reached region B: they are lost (RPO).` : 'Sync replication: every acknowledged commit is already in region B. RPO = 0.'}`);
+    say(`💥 <b>Region A fails.</b> ${lost ? `<span style="color:var(--err)">${lost.toLocaleString('en-US')} committed transactions</span> had not reached region B: they are lost (RPO). ` + (strat === 'backup' ? '<b>Acceptable only for data you can re-create</b>, such as reports. A problem for orders or payments.' : '<b>Acceptable for most data</b>; a problem for money, where synchronous replication is the fix.') : 'Synchronous replication: every confirmed commit is already in region B. RPO = 0. <b>Right for money and ledgers</b>; the price is a slower commit on every normal day.'}`);
     if (ctx.reduced) { while (state === 'failing') nextPhase(); }
     paint();
   }
@@ -155,12 +155,12 @@ SD.widget('disaster-recovery', function (root, ctx) {
     simMin = ph.slice(0, phaseIdx + 1).reduce((a, p) => a + p[1], 0);
     say(`✓ ${ph[phaseIdx][0]} done at <b>${clock(simMin)}</b>.`);
     phaseIdx++; phaseT = 0;
-    if (phaseIdx >= ph.length) { state = 'over'; dots = []; say(`✅ <b>Serving from region B.</b> Measured RTO <b>${clock(simMin)}</b>; data lost: ${lost.toLocaleString('en-US')} tx.`); }
+    if (phaseIdx >= ph.length) { state = 'over'; dots = []; say(`✅ <b>Serving from region B.</b> Measured RTO <b>${clock(simMin)}</b>; data lost: ${lost.toLocaleString('en-US')} tx. ` + { backup: '<b>Verdict:</b> acceptable for internal tools and analytics, far too slow for checkout or login. Most of the time went on creating servers and restoring.', pilot: '<b>Verdict:</b> acceptable for core features that may be down for most of an hour. Starting the application servers was the slow step; warm standby removes most of it.', warm: '<b>Verdict:</b> right for core features. Most of the time went on the human decision, not on the technology.', active: '<b>Verdict:</b> right for services that cannot be down for minutes. You pay about twice the cost of one region for it.' }[strat]); }
   }
   const FB = () => [
-    'Region A is back. Its old primary still holds the ' + (lost && strat !== 'backup' ? lost.toLocaleString('en-US') + ' orphaned writes' : 'pre-failure state') + '; do <b>not</b> restart it as a writer.',
+    'Region A is back. Its old primary still holds the ' + (lost && strat !== 'backup' ? lost.toLocaleString('en-US') + ' orphaned writes' : 'pre-failure state') + '; do <b>not</b> restart it as a writer: that would leave two primaries with different data (split brain).',
     (lost ? 'Orphaned rows exported to a <b>reconciliation table</b>; the business owner replays, merges or refunds each one. ' : '') + 'Old primary rebuilt as a standby of B with <code>pg_rewind</code>.',
-    '<b>Planned switchover</b>: drain writes, wait for lag 0, promote A, flip DNS. A planned switchover loses nothing (RPO 0).'
+    '<b>Planned switchover</b>: drain writes, wait for lag 0, promote A, flip DNS. A planned switchover loses nothing (RPO 0), because you wait for the copy to catch up before you switch. This is the right way to move back.'
   ];
   function failback() {
     if (state !== 'over') return;

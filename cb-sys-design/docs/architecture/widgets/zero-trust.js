@@ -27,10 +27,10 @@ SD.widget('zero-trust', function (root, ctx) {
     return { wrap, btns, opts, key };
   };
   const ctrls = [
-    seg('Foothold', 'foot', [['report', 'Compromised report-job'], ['web', 'Compromised web'], ['rogue', 'Rogue pod (no identity)']]),
-    seg('Network', 'net', [['flat', 'Flat'], ['micro', 'Micro-segmented']]),
-    seg('mTLS', 'mtls', [[false, 'Off'], [true, 'On']]),
-    seg('Authz policy', 'authz', [[false, 'Off'], [true, 'Default-deny']])
+    seg('Attacker starts from', 'foot', [['report', 'Compromised report-job'], ['web', 'Compromised web'], ['rogue', 'Rogue pod (no certificate)']]),
+    seg('Network', 'net', [['flat', 'Flat (all can connect)'], ['micro', 'Micro-segmented (deny by default)']]),
+    seg('mTLS (certificates)', 'mtls', [[false, 'Off'], [true, 'On']]),
+    seg('Permission check (authz policy)', 'authz', [[false, 'Off'], [true, 'On: deny by default']])
   ];
   function sync() {
     if (st.authz && !st.mtls) st.mtls = true;   // authz by principal needs mTLS identities
@@ -48,9 +48,9 @@ SD.widget('zero-trust', function (root, ctx) {
   // ---- mechanism
   function attempt(from, to) {
     const rogue = from === 'rogue';
-    if (st.net === 'micro' && (rogue || !allowed(from, to))) return { ok: false, layer: 'net', why: `NetworkPolicy: no ingress rule ${rogue ? 'for unlabelled pod' : from + ' → ' + to}; SYN dropped` };
-    if (st.mtls && rogue) return { ok: false, layer: 'mtls', why: 'mTLS handshake failed: no client certificate (no SVID)' };
-    if (st.authz && !allowed(from, to)) return { ok: false, layer: 'authz', why: `403 RBAC: access denied. principal ${sp(from)} not in allowed principals of ${to}` };
+    if (st.net === 'micro' && (rogue || !allowed(from, to))) return { ok: false, layer: 'net', why: `network rule (NetworkPolicy): no rule allows ${rogue ? 'a pod without the right label' : from + ' → ' + to}, so the connection is dropped` };
+    if (st.mtls && rogue) return { ok: false, layer: 'mtls', why: 'the mTLS handshake failed: the caller has no certificate (no SVID), so it cannot prove any identity' };
+    if (st.authz && !allowed(from, to)) return { ok: false, layer: 'authz', why: `403 RBAC: access denied. The caller ${sp(from)} is not on the list of callers allowed for ${to}` };
     return { ok: true, pivot: !st.authz, api: st.authz ? PATH[to] : 'any port / any path' };
   }
   function compute() {
@@ -107,9 +107,9 @@ SD.widget('zero-trust', function (root, ctx) {
     const total = SVC.length - (st.foot === 'rogue' ? 0 : 1);
     const nDeny = (l) => tries.filter((t) => !t.ok && t.layer === l).length;
     stats.innerHTML = '';
-    [['Blast radius', `<b>${reached.size}</b> of ${total} services`], ['Attempts', tries.length],
-      ['Stopped by network', nDeny('net')], ['Stopped by mTLS', nDeny('mtls')], ['Stopped by authz (PEP)', nDeny('authz')],
-      ['Reach per service', st.authz ? 'one declared API' : 'any port, any path']]
+    [['Services reached (blast radius)', `<b>${reached.size}</b> of ${total}`], ['Attempts', tries.length],
+      ['Stopped by network rules', nDeny('net')], ['Stopped by mTLS', nDeny('mtls')], ['Stopped by permission check', nDeny('authz')],
+      ['What the attacker can do at a reached service', st.authz ? 'one allowed API call' : 'anything (any port, any path)']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
   }
 
@@ -118,16 +118,16 @@ SD.widget('zero-trust', function (root, ctx) {
   function summary() {
     const n = result.reached.size;
     const deny = result.tries.find((t) => !t.ok && t.layer === 'authz') || result.tries.find((t) => !t.ok);
-    if (deny) say(`⛔ PEP at <b>${deny.to}</b>: ${deny.why}`);
-    if (st.mtls && !st.authz && st.foot !== 'rogue') say('⚠ mTLS is on, but the compromised service still holds a <b>valid certificate</b>, so every handshake succeeds. Authentication is not authorisation.');
-    if (st.authz) say(`✅ Authz limits the foothold to its declared calls (e.g. <code>${PATH[(CALLS[st.foot] || [])[0]] || '—'}</code>) and no pivot: the attacker gets an API, not a shell.`);
-    say(`${n === 0 ? '✅' : n > 6 ? '❌' : '⚠'} Blast radius: <b>${n}</b> service${n === 1 ? '' : 's'} reachable${result.reached.has('vault') ? ', <b>including card-vault</b>' : ''}.`);
+    if (deny) say(`⛔ Blocked at <b>${deny.to}</b>: ${deny.why}. <b>This is the control working.</b>`);
+    if (st.mtls && !st.authz && st.foot !== 'rogue') say('⚠ <b>Problem:</b> mTLS is on, but the compromised service still holds a <b>valid certificate</b>, so every handshake succeeds. Proving who you are (authentication) is not the same as being allowed (authorisation). Fix: turn the permission check on.');
+    if (st.authz) say(`✅ <b>Right:</b> the permission check limits the attacker to the calls the foothold was allowed to make (for example <code>${PATH[(CALLS[st.foot] || [])[0]] || '—'}</code>), and they cannot continue from there. The attacker gets one API, not control of the next service.`);
+    say(`${n === 0 ? '✅' : n > 6 ? '❌' : '⚠'} Result: the attacker reached <b>${n}</b> service${n === 1 ? '' : 's'}${result.reached.has('vault') ? ', <b>including the card vault</b>' : ''}. ${n === 0 ? 'Nothing was reached: this is the goal.' : n > 6 ? 'This is bad: one break-in reached most of the system. Turn on the permission check, and segment the network.' : st.authz ? 'A small blast radius: only what the foothold was allowed to call.' : 'Better, but each reached service can still be used in any way. Turn on the permission check.'}`);
   }
 
   function run() {
     if (busy) return;
     compute();
-    say(`▶ Foothold <b>${st.foot === 'rogue' ? 'rogue pod' : st.foot}</b>; network ${st.net}, mTLS ${st.mtls ? 'on' : 'off'}, authz ${st.authz ? 'default-deny' : 'off'}.`);
+    say(`▶ Attack from <b>${st.foot === 'rogue' ? 'rogue pod' : st.foot}</b>; network ${st.net === 'flat' ? 'flat' : 'micro-segmented'}, mTLS ${st.mtls ? 'on' : 'off'}, permission check ${st.authz ? 'on' : 'off'}.`);
     if (ctx.reduced) { shown = result.tries.length; paint(); summary(); return; }
     busy = true; runBtn.disabled = true; shown = 0;
     let acc = 0;
@@ -141,5 +141,5 @@ SD.widget('zero-trust', function (root, ctx) {
   layout(ctx.narrow);
   ctx.onResize((n) => { layout(n); paint(); });
   sync(); compute(); paint();
-  say('Tip: start Flat + mTLS on and press Attack, then switch Authz to Default-deny. Try the rogue pod with mTLS on.');
+  say('Try: press <b>Attack</b> with everything off. Then turn mTLS on and attack again (nothing improves). Then turn the permission check on. Last, try the rogue pod with mTLS on.');
 });

@@ -4,22 +4,31 @@ SD.widget('devsecops', function (root, ctx) {
   const STAGES = [
     { id: 'commit', l: 'Commit', s: 'secrets scan' },
     { id: 'resolve', l: 'Resolve deps', s: 'registry' },
-    { id: 'build', l: 'Build', s: 'SAST · SCA' },
+    { id: 'build', l: 'Build', s: 'code + dep scan' },
     { id: 'image', l: 'Image', s: 'image scan' },
-    { id: 'sign', l: 'Sign', s: 'cosign + SLSA' },
-    { id: 'admit', l: 'Admit', s: 'Kyverno' },
+    { id: 'sign', l: 'Sign', s: 'sign + provenance' },
+    { id: 'admit', l: 'Admit', s: 'verify signature' },
     { id: 'prod', l: 'Production', s: '' }
   ];
   const POPULAR = ['requests', 'lodash', 'express', 'react', 'jackson-databind', 'urllib3', 'colors'];
   const INTERNAL = { 'acme-auth': '1.4.2' };
   const THREATS = [
-    { id: 'cve', l: 'Vulnerable lib (CVE)', sev: 3, pkg: 'jackson-databind', ver: '2.9.8' },
+    { id: 'cve', l: 'Library with known flaw (CVE)', sev: 3, pkg: 'jackson-databind', ver: '2.9.8' },
     { id: 'secret', l: 'Leaked secret', sev: 3, text: 'aws_secret = "AKIAIOSFODNN7EXAMPLE"' },
     { id: 'typo', l: 'Typosquat package', sev: 4, pkg: 'reqeusts' },
     { id: 'conf', l: 'Dependency confusion', sev: 4, pkg: 'acme-auth', pubVer: '99.0.0' },
     { id: 'unsigned', l: 'Unsigned image', sev: 3 },
     { id: 'tamper', l: 'Tampered artefact', sev: 4 }
   ];
+  // which setting catches each threat (used in the log when a threat gets through)
+  const FIXES = {
+    cve: 'turn on a dependency scan (any Checks option except None)',
+    secret: 'set Checks to <b>All scans</b>, which includes secret scanning',
+    typo: 'use the <b>Private proxy</b>, or turn on a dependency scan',
+    conf: 'use the <b>Private proxy</b>. No scanner can catch this, because the package has no known flaw',
+    unsigned: 'set Checks to <b>+ Signing</b>, so production verifies signatures',
+    tamper: 'set Checks to <b>+ Signing</b>, so production compares the image with its build record'
+  };
   const ADVISORIES = { 'jackson-databind': { below: '2.9.10.8', sev: 'HIGH' } };
   let gates = 'sca', policy = 'warn', proxy = false, loopH = null, gen = 0;
   const results = {};
@@ -74,7 +83,7 @@ SD.widget('devsecops', function (root, ctx) {
       return { at: 5, v: 'blocked', why: `provenance subject ${built} ≠ deployed ${pushed}` };
     }
     if (t.id === 'conf' || (t.id === 'typo' && g < 1)) info.push('package has no CVE: an advisory match finds nothing');
-    if (warns.length) return { at: 6, v: 'warned', why: warns.concat(info).join('; ') + ' (policy: warn only, shipped)' };
+    if (warns.length) return { at: 6, v: 'warned', why: warns.concat(info).join('; ') + ' (the policy does not block this severity, so it shipped)' };
     return { at: 6, v: 'missed', why: info.join('; ') || 'no active gate checks this' };
   }
 
@@ -90,12 +99,12 @@ SD.widget('devsecops', function (root, ctx) {
       return el('label', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' } }, el('span', { class: 'muted', text: label + ' ' }), wrap);
     };
     root.append(el('div', { class: 'w-controls' },
-      seg('Gates', [['none', 'None'], ['sca', 'SCA'], ['full', 'Full scan'], ['signed', '+ Signing']], () => gates, (v) => { gates = v; }),
-      seg('Policy', [['warn', 'Warn'], ['crit', 'Block crit'], ['high', 'Block high+']], () => policy, (v) => { policy = v; }),
-      seg('Registry', [[false, 'Public direct'], [true, 'Private proxy']], () => proxy, (v) => { proxy = v; })));
+      seg('Checks', [['none', 'None'], ['sca', 'Dependency scan (SCA)'], ['full', 'All scans'], ['signed', '+ Signing']], () => gates, (v) => { gates = v; }),
+      seg('On a finding', [['warn', 'Warn only'], ['crit', 'Block critical'], ['high', 'Block high+']], () => policy, (v) => { policy = v; }),
+      seg('Packages from', [[false, 'Public registry'], [true, 'Private proxy']], () => proxy, (v) => { proxy = v; })));
     const inj = el('div', { class: 'w-controls' });
     THREATS.forEach((t) => { const b = el('button', { class: 'btn', text: '＋ ' + t.l }); b.addEventListener('click', () => run([t])); inj.append(b); });
-    const all = el('button', { class: 'btn primary', text: '▶ Inject all 6' }); all.addEventListener('click', () => run(THREATS));
+    const all = el('button', { class: 'btn primary', text: '▶ Run all 6 threats' }); all.addEventListener('click', () => run(THREATS));
     inj.append(all); root.append(inj);
 
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Pipeline stages with gates' });
@@ -128,7 +137,7 @@ SD.widget('devsecops', function (root, ctx) {
       stats.innerHTML = '';
       const vals = Object.values(results);
       const c = (v) => vals.filter((x) => x === v).length;
-      [['blocked', c('blocked'), 'ok'], ['warned, shipped', c('warned'), 'warn'], ['missed', c('missed'), 'err']].forEach(([k, n, tone]) =>
+      [['blocked (good)', c('blocked'), 'ok'], ['warned but shipped', c('warned'), 'warn'], ['missed (bad)', c('missed'), 'err']].forEach(([k, n, tone]) =>
         stats.append(el('span', { class: 'w-stat', html: `${k}: <b style="color:var(--${tone})">${n}</b>` })));
       THREATS.forEach((t) => { if (results[t.id]) stats.append(el('span', { class: 'w-stat', html: `${t.l}: <b style="color:var(--${results[t.id] === 'blocked' ? 'ok' : results[t.id] === 'warned' ? 'warn' : 'err'})">${results[t.id]}</b>` })); });
       const mins = [0, 1.5, 5, 6][g] - (proxy ? 0.5 : 0);
@@ -148,7 +157,10 @@ SD.widget('devsecops', function (root, ctx) {
           boxes[r.at].setAttribute('stroke', `var(--${tone})`);
           mark.setAttribute('x', pos[r.at][0] + (narrow ? BW / 2 + 16 : 0)); mark.setAttribute('y', pos[r.at][1] + (narrow ? 6 : -BH / 2 - 8));
           mark.textContent = r.v === 'blocked' ? '✕' : '!'; mark.setAttribute('fill', `var(--${tone})`); mark.setAttribute('opacity', 1);
-          say(`<b style="color:var(--${tone})">${r.v.toUpperCase()}</b> · ${t.l} at <b>${STAGES[r.at].l}</b>: ${r.why}`);
+          const judge = r.v === 'blocked' ? ' ✅ <b>Right result:</b> it was stopped before production.'
+            : r.v === 'warned' ? ` ⚠ <b>Problem:</b> the check saw it, but the policy does not block a finding of this severity, so it runs in production. <b>Fix:</b> set "On a finding" to <b>${t.sev >= 4 ? 'Block critical' : 'Block high+'}</b>.`
+              : ` ❌ <b>Problem:</b> it runs in production and nobody was told. <b>Fix:</b> ${FIXES[t.id]}.`;
+          say(`<b style="color:var(--${tone})">${r.v.toUpperCase()}</b> · ${t.l} at <b>${STAGES[r.at].l}</b>: ${r.why}.${judge}`);
           score();
           setTimeout(() => { boxes.forEach((b, i) => b.setAttribute('stroke', i === 6 ? 'var(--accent)' : active[i] ? 'var(--ok)' : 'var(--border)')); next(); }, ctx.reduced ? 0 : 500);
         };
@@ -165,7 +177,7 @@ SD.widget('devsecops', function (root, ctx) {
       next();
     }
     score();
-    say('Inject a threat, or press <b>Inject all 6</b>. Dashed stages are off. Then change gates, policy or registry and inject again.');
+    say('Press one threat, or <b>Run all 6 threats</b>. Dashed stages are switched off. Green = blocked (good), amber = warned but shipped, red = missed (bad). Then change one setting and run again to see which setting stops which threat.');
   }
   function rebuildKeepScore() { Object.keys(results).forEach((k) => delete results[k]); build(ctx.narrow); }
   build(ctx.narrow);

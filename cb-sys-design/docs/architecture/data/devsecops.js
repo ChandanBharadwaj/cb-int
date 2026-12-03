@@ -17,31 +17,31 @@ SD.register({
   domain: 7,
   title: 'DevSecOps & Supply Chain Security',
   examples: 'SLSA, Sigstore, CycloneDX',
-  tagline: 'Your code is a few percent of what you ship. <b>Scan</b> what you write, <b>inventory</b> what you import (SBOM), <b>sign and attest</b> what you build, and <b>verify</b> it all before it runs.',
+  tagline: 'Your own code is a few percent of what you ship. <b>Scan</b> what you write, <b>list</b> what you import in a software bill of materials (SBOM), <b>sign</b> what you build and record how it was built, and <b>verify</b> it all before it runs.',
   tldr: {
-    problem: 'Modern services are mostly third-party code, pulled from public registries and built by CI systems that hold production secrets. Attackers stopped breaking in through the front door and started poisoning the <b>supply chain</b>: a dependency, a build server, an uploader script.',
-    idea: 'Put <b>automated gates</b> at each stage (secrets and SAST at commit, SCA on dependencies, image scanning, IaC scanning, DAST in staging), keep an <b>SBOM</b> per artefact, produce <b>signed provenance</b> (SLSA, in-toto, Sigstore) in CI, and let the cluster <b>admit only signed images</b> built by your pipeline.',
-    insight: 'Scanners find <i>known bad</i> code; they do nothing against a trusted maintainer who ships a backdoor (xz) or a hacked build server (SolarWinds). Defence needs both <b>detection</b> (scan, SBOM) and <b>integrity</b> (pinning, private proxy, provenance, signature verification), and it fails if developers drown in false positives.',
+    problem: 'Most of the code in a modern service was written by strangers. It is downloaded from public package stores, called <b>registries</b> (npm, Maven Central), and built by automated build servers that hold the passwords to production. Attackers no longer need to break into your running app. They poison the <b>supply chain</b>: a library you import, the build server, or a script the build downloads.',
+    idea: 'Put <b>automated checks (gates)</b> at each stage of the pipeline. At commit: secret scanning and static application security testing (<b>SAST</b>: a tool reads your source code for risky patterns). On imported libraries: software composition analysis (<b>SCA</b>: compare them against lists of known vulnerabilities). Later: container image scanning, scanning of infrastructure as code (<b>IaC</b>), and dynamic application security testing (<b>DAST</b>: attack the running app in staging). Keep a software bill of materials (<b>SBOM</b>: the list of every component) for each build output. Let the continuous integration (<b>CI</b>) system, the service that builds your code, <b>sign</b> each build and record how it was made (<b>provenance</b>) using the SLSA (Supply-chain Levels for Software Artifacts), in-toto and Sigstore standards. Finally, let the cluster <b>run only signed images</b> built by your pipeline.',
+    insight: 'Scanners find <i>known bad</i> code: code with a published flaw, listed as a CVE (Common Vulnerabilities and Exposures) entry. They do nothing against a trusted maintainer who ships a backdoor (xz) or a hacked build server (SolarWinds). So you need both <b>detection</b> (scans, SBOM) and <b>integrity</b>, which means proof that nothing was swapped on the way (pinned versions, a private proxy, provenance, signature checks). And all of it fails if developers drown in false alarms.',
     numbers: [
       { v: '35+', l: 'organisations Alex Birsan reached with dependency confusion in 2021 (his write-up)' },
-      { v: 'CVSS 10.0', l: 'xz-utils backdoor CVE-2024-3094, in releases 5.6.0 and 5.6.1 (2024)' },
-      { v: 'L1–L3', l: 'SLSA v1.0 Build track levels (OpenSSF, April 2023)' }
+      { v: 'CVSS 10.0', l: 'the highest score on the Common Vulnerability Scoring System (CVSS), given to the xz-utils backdoor CVE-2024-3094, in releases 5.6.0 and 5.6.1 (2024)' },
+      { v: 'L1–L3', l: 'the three Build levels of SLSA v1.0, from L1 (a build record exists) to L3 (a hardened build platform), published by the Open Source Security Foundation (OpenSSF), April 2023' }
     ]
   },
 
   intro: {
-    what: '<b>DevSecOps</b> means building security checks into the same automated pipeline that builds and deploys software, instead of a security review at the end. <b>Supply chain security</b> is the part that protects everything your software is made from: open-source libraries, base images, build tools and the build system itself. Together they answer: <b>is what we are about to run exactly what we meant to build, from parts we trust?</b>',
+    what: 'When you write a service, you write only a small part of what runs. The rest is <b>dependencies</b>: open-source libraries you import, plus the libraries those import (called <b>transitive</b> dependencies). They are downloaded from public <b>registries</b>, which are package stores such as npm (JavaScript) and Maven Central (Java). Anyone can publish a package there.<br><br>Your code becomes something you can run through a <b>pipeline</b>: an automated sequence of build, test and deploy steps. The service that runs it is called continuous integration (<b>CI</b>). The output is an <b>artefact</b>, usually a container image. The CI system holds powerful credentials, because it must push images and deploy to production.<br><br>The <b>software supply chain</b> is everything on that path: your source code, the dependencies, the build tools, the CI system and the place images are stored. An attacker who changes any one link changes what runs in production, without touching your code or your servers.<br><br><b>DevSecOps</b> (development, security and operations done together) means building security checks <i>into</i> that pipeline, so they run on every change, instead of one security review at the end. The checks are of two kinds:<br>• <b>Detection</b> looks for known problems. Scanners read your code, compare your dependencies with lists of published vulnerabilities, and look for passwords committed by mistake. A software bill of materials (<b>SBOM</b>) lists every component inside each artefact, so you can later answer "where do we run library X?".<br>• <b>Integrity</b> proves that nothing was swapped along the way. You pin exact versions, fetch packages through a registry you control, <b>sign</b> each image, record how it was built (<b>provenance</b>), and let production refuse any image whose signature does not check out.<br><br>You need both kinds. A scanner cannot flag malicious code that nobody has reported yet. A signature cannot tell you that the signed code is safe. Together they answer one question: <b>is what we are about to run exactly what we meant to build, from parts we trust?</b>',
     analogy: {
       icon: '🥫',
       title: 'A food factory with labels and seals',
       text: 'A food factory checks every delivery of ingredients (<b>dependency scanning</b>), keeps an ingredient list on every package (<b>SBOM</b>), records which line and batch made it (<b>provenance</b>), and puts a tamper-evident seal on the lid (<b>signature</b>). The shop refuses any jar with a broken seal (<b>admission control</b>). Where it breaks down: a seal proves who packed the jar, not that the recipe was safe. A signed build of a backdoored library is still backdoored.'
     },
-    problem: 'Your team installs <code>acme-auth</code>, an internal package from your company registry. An attacker publishes <code>acme-auth</code> version 99.0.0 on the public npm registry. Your build tool looks in both places, sees a higher version in public, and installs the attacker\'s code on a CI runner that holds your cloud credentials. No scanner flags it, because it has no known CVE. The question this topic answers is: <b>how do you trust code you did not write, built on machines you do not watch?</b>',
+    problem: 'Your team uses <code>acme-auth</code> version 1.4.2, an internal package stored in your company registry. An attacker learns the name and publishes a package with the same name, <code>acme-auth</code> version <b>99.0.0</b>, on the public npm registry.<br><br>Your build tool is set up to look in both places. It finds 1.4.2 inside and 99.0.0 outside, and follows its normal rule: <b>take the highest version</b>. It installs the attacker\'s package. An npm package can run a script while it is being installed, so the attacker\'s code now runs on a CI machine that holds your cloud credentials.<br><br>No scanner raises an alarm. A vulnerability scanner looks for packages with a published flaw, listed as a CVE (Common Vulnerabilities and Exposures) entry. This package has none. It is not a flawed copy of your library; it is simply not yours. This attack is called <b>dependency confusion</b>.<br><br>The question this topic answers is: <b>how do you trust code you did not write, built on machines you do not watch?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Install from the internet, build, ship',
-        text: 'The obvious pipeline: <code>npm install</code> or <code>mvn package</code> straight from public registries, build the image on a long-lived CI server, push it, deploy it. A security team runs a scan before each quarterly release.',
+        text: 'The obvious pipeline: run <code>npm install</code> or <code>mvn package</code> straight from the public registries, build the image on a CI server that runs for months, push the image, deploy it. A security team runs a scan before each quarterly release. <b>This works until</b> someone publishes a bad package or reaches the build server. Nothing checks where a package came from, and nothing checks that the image in production is the one you built.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Developer', sub: 'git push', kind: 'client', at: [70, 0] },
@@ -57,7 +57,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Poisoned parts, no way to tell',
-        text: 'A look-alike package and an internal name on the public registry both get installed. The CI server leaks its tokens. Months later a critical CVE lands in a logging library and nobody can say <b>which services contain it</b>, because there is no inventory.',
+        text: 'A look-alike package gets installed, and so does a public package that copies an internal name. The CI server leaks its access tokens. Months later a critical vulnerability is published for a logging library, and nobody can say <b>which services contain it</b>, because there is no list of what is inside each image. <b>This is the problem:</b> the pipeline trusts every input, and you have no record of what you shipped.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Developer', sub: 'git push', kind: 'client', at: [70, 0] },
@@ -76,7 +76,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Gate, inventory, sign, verify',
-        text: 'Dependencies come only through a <b>private proxy</b> that owns internal names. Each build runs on a <b>fresh runner</b>, scans code and dependencies, writes an <b>SBOM</b>, and signs the image with a <b>provenance record</b>. The cluster runs only images whose signature it can verify.',
+        text: 'Dependencies come only through a <b>private proxy</b>: a registry you run, which serves internal names itself and never looks for them outside. Each build runs on a <b>fresh runner</b> (a build machine that is created for one job and then deleted), scans code and dependencies, writes an <b>SBOM</b>, and signs the image together with a <b>provenance record</b>. The cluster runs only images whose signature it can verify. <b>This is the fix because</b> every attack now meets a check: a package from the wrong source is refused, a known flaw is found by a scan, a swapped image fails the signature check, and the SBOM tells you where to patch. If you cannot yet say what is deployed, <b>start smaller</b>: scanning and an SBOM first, signing afterwards.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Developer', sub: 'git push', kind: 'client', at: [70, 0] },
@@ -93,7 +93,7 @@ SD.register({
         }
       }
     ],
-    usedBy: ['Google (SLSA, Binary Authorization)', 'Kubernetes (signed releases, SBOMs)', 'npm and PyPI (Sigstore-based provenance)', 'GitHub (Dependabot, artifact attestations)', 'US federal software suppliers (EO 14028)', 'Linux distributions (reproducible builds)'],
+    usedBy: ['Google (SLSA, Binary Authorization)', 'Kubernetes (signed releases, SBOMs)', 'npm and PyPI (Sigstore-based provenance)', 'GitHub (Dependabot, artifact attestations)', 'US federal software suppliers, under Executive Order (EO) 14028', 'Linux distributions (reproducible builds)'],
     whenToUse: [
       'Any team that ships software built from <b>open-source dependencies</b>, which is nearly every team',
       'You sell to <b>regulated or government customers</b> who ask for SBOMs, attestations or SLSA levels',
@@ -101,74 +101,89 @@ SD.register({
     ],
     whenNot: [
       'Do not start with signing everything if you cannot yet say <b>what is deployed</b>: inventory (SBOM) and patching come first',
-      'Do not use gates as a substitute for design review: logic flaws and missing authorisation are found by <a href="threat-modeling.html">Threat Modeling</a>, not scanners',
-      'Do not block every build on every "high" finding on day one: a gate that fails all the time gets switched off; start with warn, then ratchet'
+      'Do not use gates as a substitute for design review: logic flaws and missing permission checks are found by <a href="threat-modeling.html">Threat Modeling</a>, not scanners',
+      'Do not block every build on every "high" finding on day one: a gate that fails all the time gets switched off. Start by warning only, then tighten step by step'
     ],
     glossary: [
-      { term: 'SAST / DAST / IAST', def: 'Static analysis of source code; dynamic testing of a running app from outside; instrumented testing from inside the running app.' },
+      { term: 'Dependency (direct, transitive)', def: 'A library your code imports. A direct dependency is one you chose. A transitive dependency is one that your dependencies import, often without you knowing.' },
+      { term: 'Registry', def: 'A store that packages or images are downloaded from. Public: npm, Maven Central, PyPI. Private: one your company runs.' },
+      { term: 'CI / pipeline / runner', def: 'Continuous integration (CI) is the service that builds and tests every change. The pipeline is its list of steps. A runner is the machine that executes one job; an ephemeral runner is created for one job and deleted after it.' },
+      { term: 'Artefact / image / digest', def: 'An artefact is a build output, usually a container image. Its digest is a hash of its exact bytes: change one byte and the digest changes. A tag such as <code>api:1.4</code> is only a movable name.' },
+      { term: 'CVE / CVSS', def: 'CVE (Common Vulnerabilities and Exposures) is the public catalogue that gives each known vulnerability an id such as CVE-2021-44228. CVSS (Common Vulnerability Scoring System) scores severity from 0 to 10.' },
+      { term: 'KEV / EPSS', def: 'Two ways to rank findings by real danger. KEV (Known Exploited Vulnerabilities) is the catalogue of flaws that attackers are already using, kept by the US Cybersecurity and Infrastructure Security Agency (CISA). EPSS (Exploit Prediction Scoring System) estimates how likely a flaw is to be exploited soon.' },
+      { term: 'SAST / DAST / IAST', def: 'Three ways to test your own code. SAST (static application security testing) reads the source without running it. DAST (dynamic application security testing) attacks the running app from outside. IAST (interactive application security testing) watches from inside the running app during tests.' },
       { term: 'SCA', def: 'Software composition analysis: matching your dependency tree against vulnerability and malware databases.' },
-      { term: 'SBOM', def: 'Software bill of materials: a machine-readable list of every component in an artefact, in SPDX or CycloneDX format.' },
-      { term: 'VEX', def: 'Vulnerability Exploitability eXchange: a statement that a product is or is not affected by a given CVE, and why.' },
-      { term: 'Provenance', def: 'A signed record of how an artefact was built: source commit, builder, inputs and output digest.' },
-      { term: 'SLSA', def: 'Supply-chain Levels for Software Artifacts: an OpenSSF framework of levels for build integrity.' },
-      { term: 'Keyless signing', def: 'Sigstore signing with a short-lived certificate tied to an OIDC identity (e.g. a CI workflow), logged in a public transparency log.' },
-      { term: 'Dependency confusion', def: 'Tricking a build into installing a public package that has the same name as a private, internal one.' }
+      { term: 'IaC', def: 'Infrastructure as code: servers, networks and permissions described in files (Terraform, Kubernetes YAML). IaC scanning looks for unsafe settings in those files.' },
+      { term: 'SBOM', def: 'Software bill of materials: a machine-readable list of every component in an artefact. The two formats are SPDX (Software Package Data Exchange) and CycloneDX.' },
+      { term: 'VEX', def: 'Vulnerability Exploitability eXchange: a statement that a product is or is not affected by a given CVE, and why. It stops the same false alarm from being investigated again.' },
+      { term: 'Signature', def: 'A cryptographic stamp on an artefact. It proves who produced it and that it has not changed since. It does not prove the content is safe.' },
+      { term: 'Provenance / attestation', def: 'Provenance is a signed record of how an artefact was built: source commit, builder, inputs and output digest. An attestation is any signed statement about an artefact (its provenance, its SBOM, its scan result).' },
+      { term: 'SLSA', def: 'Supply-chain Levels for Software Artifacts: a framework from the Open Source Security Foundation (OpenSSF) with levels for how trustworthy a build process is.' },
+      { term: 'OIDC', def: 'OpenID Connect: a standard for proving identity with a short-lived signed token. A CI job uses it to get temporary cloud access, so no long-lived password is stored in CI.' },
+      { term: 'Keyless signing', def: 'Sigstore signing with a short-lived certificate tied to an OIDC identity (for example a CI workflow), recorded in a public log. There is no long-lived private key to steal.' },
+      { term: 'Admission control', def: 'A check that Kubernetes runs before it starts a workload. Here it verifies the image signature and refuses the image if the check fails.' },
+      { term: 'Dependency confusion', def: 'Tricking a build into installing a public package that has the same name as a private, internal one.' },
+      { term: 'Typosquat', def: 'A malicious package whose name is a small misspelling of a popular one, such as <code>reqeusts</code> for <code>requests</code>.' },
+      { term: 'Lockfile / pinning', def: 'A file that records the exact version and hash of every dependency, so each build installs the same bytes. Pinning means fixing an exact version instead of "latest".' },
+      { term: 'False positive / triage', def: 'A false positive is a finding that is not a real risk for you. Triage is the work of deciding, for each finding, whether it is real and how urgent it is.' },
+      { term: 'MTTR', def: 'Mean time to remediate: the average time from a finding being reported to its fix being deployed. Lower is better.' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Shift left and shift everywhere</b>: fast checks in the IDE and on every PR, deeper checks in CI, and continuous monitoring in production',
+      '<b>Shift left and shift everywhere</b>. "Shift left" means checking earlier: fast checks in the editor, the integrated development environment (IDE), and on every pull request (PR). "Shift everywhere" adds deeper checks in CI and continuous monitoring in production',
       'Every artefact has an <b>SBOM</b> stored next to it, and you can answer "where is library X version Y running?" in minutes',
-      'Dependencies come from <b>one controlled path</b> (private proxy, scoped internal names, lockfiles with hashes)',
-      'Builds run on <b>ephemeral, isolated runners</b> with <b>least-privilege, short-lived</b> tokens (OIDC, not stored secrets)',
-      'Every image is <b>signed</b> and carries <b>provenance</b>; the cluster <b>verifies</b> both before admitting it',
-      'Findings are <b>triaged once</b>: deduplicated, ranked by exploitability (KEV, EPSS, reachability), and suppressed with a VEX statement and an expiry'
+      'Dependencies come from <b>one controlled path</b>: a private proxy, internal names in a reserved namespace (a scope), and lockfiles with hashes',
+      'Builds run on <b>ephemeral, isolated runners</b> with tokens that expire quickly and allow only what the job needs (issued through OIDC, not stored secrets)',
+      'Every image is <b>signed</b> and carries <b>provenance</b>; the cluster <b>verifies</b> both before it runs the image',
+      'Findings are <b>triaged once</b>: duplicates are merged, findings are ranked by how exploitable they are (KEV, EPSS, and reachability: whether your code can reach the vulnerable part), and false alarms are suppressed with a VEX statement and an expiry date'
     ],
     nonFunctional: [
       'Security gates add ≤ <b>5 minutes</b> to a PR build (<em>rule of thumb</em>); deep scans run in parallel or nightly',
-      'False-positive rate developers see ≤ <b>20%</b>, or they stop reading alerts (<em>rule of thumb</em>)',
-      'Mean time to remediate: critical, internet-facing ≤ <b>7 days</b>; high ≤ 30 days (typical policy, set your own)',
-      'SBOM query "which services ship log4j-core &lt; 2.17.1?" answered in ≤ <b>1 hour</b>',
-      '100% of production images signed and admitted by policy; exceptions are time-boxed and logged',
-      'Build level: <b>SLSA Build L2</b> as a baseline, L3 for externally shipped artefacts'
+      'Share of findings shown to developers that are false positives ≤ <b>20%</b>, or they stop reading alerts (<em>rule of thumb</em>)',
+      'Mean time to remediate (MTTR): critical and reachable from the internet ≤ <b>7 days</b>; high ≤ 30 days (typical policy, set your own)',
+      'The SBOM query "which services ship log4j-core &lt; 2.17.1?" is answered in ≤ <b>1 hour</b>',
+      '100% of production images are signed and admitted by policy; exceptions have an end date and are logged',
+      'Build level: <b>SLSA Build L2</b> (level 2: built and signed by a hosted build service) as a baseline, L3 (level 3: a hardened, isolated builder) for artefacts shipped to customers'
     ],
     outOfScope: [
-      '<b>Scan-and-dump</b>: a 4,000-row PDF of findings thrown over the wall to developers',
+      '<b>Scan-and-dump</b>: a 4,000-row PDF of findings handed to developers with no ranking and no help',
       '<b>Gate everything to block</b> on day one, so the gate is bypassed or disabled within a month',
       '<b>Signing without verifying</b>: signatures nobody checks at deploy time prove nothing',
-      '<b>Floating versions</b> (<code>^1.2</code>, <code>latest</code>) resolved fresh from public registries on every build',
-      'A <b>long-lived CI server</b> with admin cloud keys in environment variables'
+      '<b>Floating versions</b> (<code>^1.2</code>, <code>latest</code>) that are looked up fresh from public registries on every build',
+      'A <b>long-lived CI server</b> with administrator cloud keys in environment variables'
     ]
   },
 
   calculator: {
+    intro: 'This models the monthly work that security scanners create for a team. Scanners report <b>findings</b>: possible problems in your dependencies. Some findings are closed with no human work, because an update bot raises the version and the tests pass. Every other finding needs a person to <b>triage</b> it (decide whether it is real and urgent), and the real ones also need a fix. Compare the hours of work with the hours your team has. If the work needs more hours than you have, the backlog grows every month and the time to fix has no limit. <b>Try this:</b> raise the dependencies to 10,000 and watch the backlog start growing. Then raise "closed automatically" to 60% and watch it become stable again.',
     inputs: [
-      { id: 'deps', label: 'Dependencies across services (direct + transitive)', min: 100, max: 20000, value: 3000, step: 100, log: true, fmt: 'num' },
-      { id: 'rate', label: 'New scanner findings per 1,000 deps per month', min: 1, max: 60, value: 12 },
-      { id: 'tri', label: 'Triage time per finding', min: 5, max: 120, value: 25, unit: 'min' },
-      { id: 'af', label: 'Closed by auto-merged update (Renovate / Dependabot)', min: 0, max: 90, value: 30, unit: '%' },
-      { id: 'fp', label: 'False positives / not affected', min: 0, max: 95, value: 60, unit: '%' },
-      { id: 'cap', label: 'Engineer-hours per month for security fixes', min: 10, max: 600, value: 80, unit: 'h' }
+      { id: 'deps', label: 'Dependencies across all services (direct + transitive)', help: 'How many libraries your services import in total, counting the libraries those libraries import. More dependencies mean more findings.', min: 100, max: 20000, value: 3000, step: 100, log: true, fmt: 'num' },
+      { id: 'rate', label: 'New scanner findings per 1,000 dependencies per month', help: 'How many new problems the scanners report each month for every 1,000 dependencies. Measure your own; this is an example value.', min: 1, max: 60, value: 12 },
+      { id: 'tri', label: 'Time to triage one finding', help: 'Minutes a person needs to decide whether one finding is real and urgent. Lower is better.', min: 5, max: 120, value: 25, unit: 'min' },
+      { id: 'af', label: 'Closed automatically by an update bot (Renovate / Dependabot)', help: 'Share of findings fixed by an automatic version update that passes the tests and merges with no human. Higher is better.', min: 0, max: 90, value: 30, unit: '%' },
+      { id: 'fp', label: 'False positives (finding does not affect you)', help: 'Share of the remaining findings that turn out to be no real risk. They still cost triage time. Lower is better.', min: 0, max: 95, value: 60, unit: '%' },
+      { id: 'cap', label: 'Engineer-hours per month available for security fixes', help: 'The time your team can actually spend on this work each month. Higher gives more room.', min: 10, max: 600, value: 80, unit: 'h' }
     ],
     outputs: [
-      { label: 'New findings per month', f: (v) => Math.round(calc(v).alerts) },
-      { label: 'Need a human (not auto-fixed)', f: (v) => Math.round(calc(v).manual) },
-      { label: 'Engineer-hours per month on triage alone', f: (v) => Math.round(calc(v).triageH) + ' h' },
-      { label: 'Total hours: triage + real fixes (3 h each, estimate)', f: (v) => Math.round(calc(v).load) + ' h (' + Math.round(calc(v).rho * 100) + '% of capacity)' },
-      { label: 'Mean time to remediate (queueing estimate)', f: (v) => { const r = calc(v).rho; return r >= 1 ? 'unbounded: backlog grows' : '≈ ' + Math.round(3 / (1 - r)) + ' days'; } },
-      { label: 'Backlog growth per month', f: (v) => { const b = calc(v).backlog; return b > 0 ? '+' + Math.round(b) + ' findings' : 'stable (0)'; } }
+      { label: 'New findings per month', help: 'Everything the scanners report in a month. Lower is less work.', f: (v) => Math.round(calc(v).alerts) },
+      { label: 'Findings that need a person (not closed automatically)', help: 'What is left after the update bot has closed its share. Lower is better.', f: (v) => Math.round(calc(v).manual) },
+      { label: 'Engineer-hours per month spent on triage alone', help: 'Time spent only on deciding what is real, before any fix. Lower is better.', f: (v) => Math.round(calc(v).triageH) + ' h' },
+      { label: 'Total hours: triage + real fixes (3 h each, estimate)', help: 'All the work, and its share of the hours you have. Above 100% the team can never catch up.', f: (v) => Math.round(calc(v).load) + ' h (' + Math.round(calc(v).rho * 100) + '% of capacity)' },
+      { label: 'Average time to fix a finding (estimate)', help: 'The mean time to remediate (MTTR). Lower is better. It rises steeply as the team gets close to 100% busy.', f: (v) => { const r = calc(v).rho; return r >= 1 ? 'unbounded: backlog grows' : '≈ ' + Math.round(3 / (1 - r)) + ' days'; } },
+      { label: 'Backlog growth per month', help: 'Findings left unhandled each month. "Stable" is good; any plus number means the pile keeps growing.', f: (v) => { const b = calc(v).backlog; return b > 0 ? '+' + Math.round(b) + ' findings' : 'stable (0)'; } }
     ],
-    note: 'Model: findings = deps/1000 × rate; auto-merged updates close a share before anyone looks; every remaining finding costs triage time; the true positives also cost a fix (3 h, <em>estimate</em>). MTTR uses a simple queueing approximation, 3 days × 1/(1 − utilisation): at 80% utilisation it is 15 days, at 95% it is 60. The levers that actually move it: <b>auto-fix %</b> (good update automation) and <b>false-positive %</b> (reachability analysis, VEX, de-duplication). The finding rate is an <em>illustrative input</em>; measure your own from the scanner.'
+    note: '<b>How the numbers are worked out.</b> Findings = dependencies ÷ 1,000 × the finding rate. The update bot closes its share before anyone looks. Every remaining finding costs triage time, and the real ones (not false positives) also cost a fix of 3 hours (<em>estimate</em>). The time to fix uses a simple waiting-line estimate: 3 days × 1 ÷ (1 − the share of your hours that is used). At 80% used it is 15 days; at 95% it is 60. The finding rate is an <em>example input</em>; measure your own from the scanner. <b>What to notice:</b> two inputs move the result most. One is the share <b>closed automatically</b> (good update automation). The other is the share of <b>false positives</b>, which you lower with reachability analysis, VEX statements and merging duplicates.'
   },
 
   api: [
-    { m: 'YAML', p: '.github/workflows/release.yml', d: 'The pipeline as code: scan jobs, SBOM generation, <code>id-token: write</code> for keyless signing, and minimal <code>permissions</code> for every other job.' },
-    { m: 'DOC', p: 'bom.cdx.json / *.spdx.json', d: 'The <b>SBOM</b> for one artefact: components with name, version, supplier, PURL and hashes, plus the dependency graph, author and timestamp (the NTIA minimum elements).' },
+    { m: 'YAML', p: '.github/workflows/release.yml', d: 'The pipeline as code: scan jobs, SBOM generation, <code>id-token: write</code> so the job can get an identity token for keyless signing, and the smallest possible <code>permissions</code> for every other job.' },
+    { m: 'DOC', p: 'bom.cdx.json / *.spdx.json', d: 'The <b>SBOM</b> for one artefact: components with name, version, supplier, package URL (PURL), a standard id for a package, and hashes, plus the dependency graph, author and timestamp. These are the minimum elements set by the US National Telecommunications and Information Administration (NTIA).' },
     { m: 'DOC', p: 'VEX statement (OpenVEX / CycloneDX)', d: 'Per CVE and product: <code>not_affected</code> + justification (e.g. vulnerable code not reachable), <code>affected</code> + action, <code>fixed</code>, or <code>under_investigation</code>.' },
-    { m: 'EVENT', p: 'in-toto attestation (SLSA provenance)', d: 'Subject = image digest; predicate = builder id, source repo and commit, build parameters, resolved dependencies. Signed and stored next to the image in the OCI registry.' },
+    { m: 'EVENT', p: 'in-toto attestation (SLSA provenance)', d: 'A signed statement about one image. Subject = the image digest. Content = builder id, source repo and commit, build parameters, resolved dependencies. Stored next to the image in the image registry, which follows the Open Container Initiative (OCI) format.' },
     { m: 'POLICY', p: 'Kyverno ClusterPolicy verifyImages', d: 'Which image references must be signed, by which <b>identity</b> (workflow URL) and <b>issuer</b> (OIDC provider), and which attestations must be present.' },
-    { m: 'POLICY', p: 'Vulnerability SLA & exception policy', d: 'Severity × exposure → fix deadline; who may accept a risk, for how long, recorded where. Gate thresholds per stage (warn vs block).' }
+    { m: 'POLICY', p: 'Vulnerability SLA & exception policy', d: 'The fix deadline you promise, called a service level agreement (SLA): severity × exposure → deadline. Also who may accept a risk, for how long, and where that is recorded. Gate thresholds per stage (warn or block).' }
   ],
   dataModel: [
     { name: 'sbom_component', store: 'Postgres / Dependency-Track', fields: [['artifact_digest', 'text', 'pk'], ['purl', 'text', 'pk'], ['name', 'text', 'idx'], ['version', 'text'], ['supplier', 'text'], ['sha256', 'text'], ['direct', 'bool'], ['service', 'text', 'idx']], note: 'One row per component per artefact. The Log4Shell question is <code>WHERE name = \'log4j-core\' AND version &lt; \'2.17.1\'</code> joined to what is deployed.' },
@@ -181,13 +196,13 @@ SD.register({
     nodes: [
       { id: 'dev', label: 'Developer', sub: 'IDE · pre-commit', kind: 'client', wide: [90, 50], tall: [70, 0], tip: 'Fast feedback: secrets scanning in a pre-commit hook, SAST and SCA hints in the IDE.' },
       { id: 'repo', label: 'Git repo / PR', sub: 'review · branch rules', kind: 'service', wide: [280, 50], tall: [210, 0], tip: 'Protected branches, required reviews, signed commits optional. PR checks run SAST, secrets and SCA on the diff.' },
-      { id: 'ci', label: 'CI runner', sub: 'ephemeral · OIDC', kind: 'compute', wide: [480, 50], tall: [350, 105], tip: 'A fresh VM or container per job, destroyed after. Gets short-lived cloud credentials through OIDC instead of stored secrets.' },
+      { id: 'ci', label: 'CI runner', sub: 'ephemeral · OIDC', kind: 'compute', wide: [480, 50], tall: [350, 105], tip: 'A fresh virtual machine (VM) or container per job, destroyed after. Gets short-lived cloud credentials through OIDC instead of stored secrets.' },
       { id: 'scan', label: 'Scanners', sub: 'SAST · SCA · image', kind: 'policy', wide: [680, 50], tall: [350, 210], tip: 'Semgrep/CodeQL (SAST), Trivy/Grype (SCA and image), Checkov/tfsec (IaC), gitleaks (secrets). Gate policy: warn or block by severity.' },
       { id: 'sbom', label: 'SBOM + VEX store', sub: 'Dependency-Track', kind: 'store', wide: [880, 50], tall: [350, 315], tip: 'CycloneDX or SPDX per artefact, continuously re-matched against new CVEs. VEX records which CVEs do not apply.' },
       { id: 'pub', label: 'Public registries', sub: 'npm · Maven Central', kind: 'external', wide: [90, 170], tall: [70, 105], tip: 'Where typosquats, protestware and dependency-confusion packages live.' },
       { id: 'reg', label: 'Private proxy', sub: 'scoped internal names', kind: 'store', wide: [280, 170], tall: [210, 105], tip: 'Artifactory/Nexus/CodeArtifact. Internal names resolve only internally; public packages are cached, scanned and can be quarantined.' },
       { id: 'sign', label: 'Sigstore', sub: 'Fulcio · Rekor', kind: 'external', wide: [680, 170], tall: [210, 210], tip: 'Fulcio issues a short-lived certificate for the CI workflow identity; Rekor records the signature in a transparency log.' },
-      { id: 'dast', label: 'Staging + DAST', sub: 'ZAP · IAST agent', kind: 'service', wide: [880, 170], tall: [210, 315], tip: 'Dynamic scanning against a running build: finds misconfigurations and injection that static tools miss.' },
+      { id: 'dast', label: 'Staging + DAST', sub: 'DAST scanner · IAST agent', kind: 'service', wide: [880, 170], tall: [210, 315], tip: 'Dynamic scanning against a running build, for example with ZAP (Zed Attack Proxy, an open-source scanner): finds misconfigurations and injection that static tools miss.' },
       { id: 'oci', label: 'OCI registry', sub: 'image + attestations', kind: 'store', wide: [480, 290], tall: [70, 210], tip: 'Stores the image by digest, plus its signature, SBOM attestation and SLSA provenance.' },
       { id: 'adm', label: 'Admission control', sub: 'Kyverno verifyImages', kind: 'policy', wide: [680, 290], tall: [70, 315], tip: 'A Kubernetes admission webhook that checks the signature, signer identity and attestations before a pod is created.' },
       { id: 'k8s', label: 'Production', sub: 'Kubernetes', kind: 'service', wide: [880, 290], tall: [70, 420], tip: 'Only verified images run. Runtime monitoring and continuous SBOM matching catch what slipped through.' }
@@ -210,65 +225,89 @@ SD.register({
 
   scenarios: [
     {
-      id: 'happy', title: 'A clean, signed release', tone: 'info',
+      id: 'happy', title: 'Normal day: a clean release passes every check', tone: 'info',
       steps: [
-        { text: 'A developer pushes. The <b>pre-commit hook</b> finds no secrets; the PR runs SAST and SCA on the diff in about two minutes.', flow: ['dev>repo', 'repo>ci', 'ci>scan'], badges: { scan: ['0 new high', 'ok'] } },
-        { text: 'The fresh runner resolves dependencies <b>only through the private proxy</b>, using the lockfile and its hashes.', flow: ['ci>reg'], ok: ['reg'], badges: { reg: 'hashes match' } },
-        { text: 'The build writes a <b>CycloneDX SBOM</b>, scans the image with Trivy, and stores the SBOM for continuous matching.', flow: ['ci>scan', 'scan>sbom'], badges: { sbom: '412 components' } },
-        { text: 'cosign signs the image <b>keyless</b>: Fulcio issues a certificate for the workflow identity, Rekor logs it. SBOM and provenance are attached as attestations.', flow: ['ci>sign', 'ci>oci'], ok: ['sign', 'oci'], badges: { oci: 'sig + 2 attestations' } },
-        { text: 'On deploy, <b>Kyverno</b> checks the signature, the signer identity and the provenance before admitting the pod.', flow: ['oci>adm', 'adm>sign', 'adm>k8s'], ok: ['adm', 'k8s'], badges: { adm: ['verified', 'ok'] }, tone: 'ok' }
+        { text: 'A developer pushes a change. A <b>pre-commit hook</b> (a script that runs before the commit is accepted) finds no passwords or keys. The pull request (PR) runs static analysis (SAST) on the changed code and a dependency check (SCA) in about two minutes. Nothing new is found.', status: 'correct', flow: ['dev>repo', 'repo>ci', 'ci>scan'], badges: { scan: ['0 new high', 'ok'] } },
+        { text: 'A fresh build machine (runner) downloads dependencies <b>only through the private proxy</b>. It uses the lockfile, which lists the exact version and hash of every package. The hashes match, so the build gets the same bytes as last time.', status: 'correct', flow: ['ci>reg'], ok: ['reg'], badges: { reg: 'hashes match' } },
+        { text: 'The build writes an <b>SBOM</b> in CycloneDX format: the list of every component in the image. It scans the image with Trivy, and stores the SBOM so it can be re-checked each time a new vulnerability is published.', status: 'correct', flow: ['ci>scan', 'scan>sbom'], badges: { sbom: '412 components' } },
+        { text: 'The tool cosign signs the image with <b>keyless signing</b>. Fulcio (the Sigstore certificate service) issues a short-lived certificate that names this CI workflow. Rekor (the Sigstore public log) records the signature. The SBOM and the provenance are attached to the image as signed statements (attestations).', status: 'correct', flow: ['ci>sign', 'ci>oci'], ok: ['sign', 'oci'], badges: { oci: 'sig + 2 attestations' } },
+        { text: 'On deploy, <b>Kyverno</b> (the admission controller) checks three things before it lets the pod start: the signature is valid, the signer is our release workflow, and the provenance is present. All pass, so the image runs.', status: 'correct', flow: ['oci>adm', 'adm>sign', 'adm>k8s'], ok: ['adm', 'k8s'], badges: { adm: ['verified', 'ok'] }, tone: 'ok' },
+        { text: '<b>This is the result you want</b>: every stage added evidence, and production checked it. <b>Choose this full chain</b> for anything that runs in production or is shipped to customers. For a prototype that never leaves a laptop, scanning alone is enough.', status: 'choose', nodes: ['adm', 'k8s'], ok: ['adm', 'k8s'], badges: { adm: ['verified', 'ok'] } }
       ]
     },
     {
-      id: 'confusion', title: 'Dependency confusion attack', tone: 'err',
+      id: 'confusion', title: 'Attack: a public package copies an internal name', tone: 'err',
       steps: [
-        { text: 'An attacker sees <code>acme-auth</code> in a leaked <code>package.json</code> and publishes <code>acme-auth@99.0.0</code> on public npm, with an install script that phones home.', nodes: ['pub'], err: ['pub'], badges: { pub: ['acme-auth 99.0', 'err'] } },
-        { text: 'A legacy job resolves from <b>both</b> the internal and public registries. The resolver picks the <b>highest version</b>: the attacker\'s.', flow: ['ci>pub'], err: ['ci'], badges: { ci: ['postinstall runs', 'err'] }, labels: { reg: { label: 'Bypassed', sub: 'job uses both' } } },
-        { text: 'The install script runs on the runner with its environment. SCA sees nothing: the package has <b>no CVE</b>, it is simply not ours.', nodes: ['scan'], warn: ['scan'], badges: { scan: ['no CVE → pass', 'warn'] }, tone: 'err' },
-        { text: 'The fix: internal names live in a <b>scope</b> (<code>@acme/*</code>) that <code>.npmrc</code> maps to the private registry only, and the proxy refuses to fetch that scope from upstream.', flow: ['ci>reg'], ok: ['reg'], badges: { reg: ['@acme → internal only', 'ok'] } },
-        { text: 'Defence in depth: ephemeral runner (nothing persists), OIDC tokens scoped to one job, and egress allow-lists so a postinstall script cannot reach the internet.', nodes: ['ci'], ok: ['ci'], badges: { ci: ['ephemeral · no egress', 'ok'] }, tone: 'ok' }
+        { text: 'An attacker sees the internal package name <code>acme-auth</code> in a leaked <code>package.json</code>. They publish <code>acme-auth@99.0.0</code> on public npm, with an install script that sends data to their server.', status: 'problem', nodes: ['pub'], err: ['pub'], badges: { pub: ['acme-auth 99.0', 'err'] } },
+        { text: 'An old build job looks for packages in <b>both</b> the internal and the public registry. The tool picks the <b>highest version</b> it can see, and that is the attacker\'s. This is <b>dependency confusion</b>.', status: 'wrong', flow: ['ci>pub'], err: ['ci'], badges: { ci: ['postinstall runs', 'err'] }, labels: { reg: { label: 'Bypassed', sub: 'job uses both' } } },
+        { text: 'The install script runs on the build machine and can read its environment, including tokens. The dependency scanner (SCA) reports nothing, because the package has <b>no CVE</b>. It is not a vulnerable copy of our library. It is simply not ours. <b>A scanner cannot fix this.</b>', status: 'wrong', nodes: ['scan'], warn: ['scan'], badges: { scan: ['no CVE → pass', 'warn'] }, tone: 'err' },
+        { text: '<b>The fix</b> is a rule about where names come from. Internal packages live in a <b>scope</b>, a reserved name prefix such as <code>@acme/*</code>. The file <code>.npmrc</code> maps that scope to the private registry only, and the proxy refuses to fetch that scope from outside.', status: 'fix', flow: ['ci>reg'], ok: ['reg'], badges: { reg: ['@acme → internal only', 'ok'] } },
+        { text: 'Add a second layer in case a bad package still gets in. Use an ephemeral runner, so nothing survives the job. Give each job an OpenID Connect (OIDC) token that works for that job only. Allow outbound network traffic only to listed hosts, so an install script cannot reach the internet.', status: 'fix', nodes: ['ci'], ok: ['ci'], badges: { ci: ['ephemeral · no egress', 'ok'] }, tone: 'ok' },
+        { text: '<b>Wrong:</b> relying on a vulnerability scanner for this attack. <b>Right:</b> a private proxy with scoped internal names. <b>Choose the proxy</b> as soon as you have even one internal package.', status: 'choose', nodes: ['reg', 'pub'], ok: ['reg'], err: ['pub'], badges: { reg: ['owns internal names', 'ok'] } }
       ]
     },
     {
-      id: 'log4shell', title: 'Log4Shell day: find it everywhere', tone: 'warn',
+      id: 'log4shell', title: 'A critical flaw is published: where do we run it?', tone: 'warn',
       steps: [
-        { text: 'December 2021: CVE-2021-44228 in log4j-core 2.0-beta9 to 2.14.1. The first question from leadership: <b>which of our 600 services are affected?</b>', nodes: ['sbom'], warn: ['sbom'], badges: { sbom: ['CVE published', 'warn'] } },
-        { text: 'With SBOMs stored per artefact, it is one query: components named <code>log4j-core</code> below the fixed version, joined to what is deployed. Answer in minutes, including <b>transitive</b> copies.', nodes: ['sbom', 'k8s'], ok: ['sbom'], badges: { sbom: ['38 artefacts', 'ok'] } },
-        { text: 'Renovate opens upgrade PRs across repos; each one rebuilds, rescans and re-signs. Teams publish <b>VEX</b> "not_affected" for services that ship the jar but never log user input through it.', flow: ['repo>ci', 'ci>scan', 'ci>sign', 'ci>oci'], badges: { repo: '38 PRs' } },
-        { text: 'An admission policy can temporarily <b>deny images whose SBOM attestation lists the vulnerable version</b>, so nobody redeploys an old build by accident.', flow: ['oci>adm', 'adm>k8s'], warn: ['adm'], badges: { adm: ['deny log4j < 2.17.1', 'warn'] }, tone: 'ok' }
+        { text: 'December 2021: CVE-2021-44228, known as Log4Shell, is published for the Java logging library log4j-core, versions 2.0-beta9 to 2.14.1. The first question from leadership: <b>which of our 600 services are affected?</b> Without a list of components, answering means searching every repository by hand.', status: 'problem', nodes: ['sbom'], warn: ['sbom'], badges: { sbom: ['CVE published', 'warn'] } },
+        { text: 'With an SBOM stored for every artefact, it is one query: find components named <code>log4j-core</code> below the fixed version, and join that to what is deployed. The answer comes in minutes and includes <b>transitive</b> copies, the ones pulled in by other libraries.', status: 'correct', nodes: ['sbom', 'k8s'], ok: ['sbom'], badges: { sbom: ['38 artefacts', 'ok'] } },
+        { text: 'The update bot Renovate opens upgrade PRs across the repositories. Each one rebuilds, rescans and re-signs. Some services ship the library file but never pass user input to it. Those teams publish a <b>VEX</b> statement saying "not_affected", with the reason, so the finding stops coming back.', status: 'fix', flow: ['repo>ci', 'ci>scan', 'ci>sign', 'ci>oci'], badges: { repo: '38 PRs' } },
+        { text: 'An admission policy can temporarily <b>refuse any image whose SBOM lists the vulnerable version</b>, so nobody redeploys an old build by accident.', status: 'fix', flow: ['oci>adm', 'adm>k8s'], warn: ['adm'], badges: { adm: ['deny log4j < 2.17.1', 'warn'] }, tone: 'ok' },
+        { text: 'An SBOM does not prevent the flaw. <b>It is the right tool for fast response</b>: it turns weeks of searching into one query. <b>Choose to keep one per artefact</b>, built from the final image, before you invest in anything more advanced.', status: 'choose', nodes: ['sbom'], ok: ['sbom'], badges: { sbom: ['inventory first', 'ok'] } }
       ]
     },
     {
-      id: 'tamper', title: 'Tampered artefact and a backdoored upstream', tone: 'err',
+      id: 'tamper', title: 'A swapped image, and a backdoor from a trusted source', tone: 'err',
       steps: [
-        { text: 'An attacker with registry write access replaces <code>api:1.4</code> with a modified image. The tag now points to a new digest.', nodes: ['oci'], err: ['oci'], badges: { oci: ['tag swapped', 'err'] } },
-        { text: 'Admission control looks for a signature on that digest from <b>our release workflow identity</b>. There is none, so the pod is <b>rejected</b>.', flow: ['oci>adm', 'adm>sign'], ok: ['adm'], err: ['oci'], badges: { adm: ['no valid signature', 'ok'] } },
-        { text: 'Now the harder case, like <b>xz-utils 2024</b>: a trusted maintainer ships a backdoor in a signed, properly built upstream release. Our provenance is valid, our SBOM lists it, and scanners have no CVE yet.', nodes: ['pub', 'reg', 'sbom'], err: ['pub'], warn: ['reg', 'sbom'], badges: { pub: ['backdoored release', 'err'] }, tone: 'err' },
-        { text: 'What still helps: <b>pinning</b> plus a cool-down before adopting new versions, a proxy that can <b>quarantine</b> a release, and an SBOM that lets you find and roll back every copy within hours once it is disclosed.', nodes: ['reg', 'sbom'], ok: ['reg', 'sbom'], badges: { reg: ['quarantine', 'ok'], sbom: ['find all copies', 'ok'] }, tone: 'warn' }
+        { text: 'An attacker who can write to the image registry replaces <code>api:1.4</code> with a modified image. The tag (the name) is the same, but it now points to a different <b>digest</b>, the hash of the image contents.', status: 'problem', nodes: ['oci'], err: ['oci'], badges: { oci: ['tag swapped', 'err'] } },
+        { text: 'Admission control looks for a signature on that digest made by <b>our release workflow</b>. There is none, so the pod is <b>rejected</b>. <b>This is the right result:</b> signing plus verification stops a swapped image.', status: 'correct', flow: ['oci>adm', 'adm>sign'], ok: ['adm'], err: ['oci'], badges: { adm: ['no valid signature', 'ok'] } },
+        { text: 'Now the harder case, like <b>xz-utils in 2024</b>. A trusted maintainer of an outside project ships a backdoor in a signed, properly built release. Our build is honest, so our provenance is valid. Our SBOM lists the library. Scanners have no CVE for it yet. <b>Every check passes and the backdoor is inside.</b>', status: 'problem', nodes: ['pub', 'reg', 'sbom'], err: ['pub'], warn: ['reg', 'sbom'], badges: { pub: ['backdoored release', 'err'] }, tone: 'err' },
+        { text: 'Nothing blocks this completely. What reduces the damage: <b>pin</b> versions and wait some days before adopting a new release (a cool-down); use a proxy that can <b>quarantine</b> (hold back) a release; and keep an SBOM, so that once the backdoor is disclosed you can find and roll back every copy within hours.', status: 'tradeoff', nodes: ['reg', 'sbom'], ok: ['reg', 'sbom'], badges: { reg: ['quarantine', 'ok'], sbom: ['find all copies', 'ok'] }, tone: 'warn' },
+        { text: '<b>Signatures are the right defence</b> against an artefact changed after the build. <b>They are the wrong defence</b> against bad code from a trusted source, because that code is signed too. For that case, choose slow adoption of new versions and fast rollback.', status: 'choose', nodes: ['adm', 'reg'], ok: ['adm'], badges: { adm: ['stops swaps only', 'info'] } }
       ]
     },
     {
-      id: 'scale', title: 'Alert fatigue at 400 repos', tone: 'warn',
+      id: 'scale', title: '400 repositories: too many alerts', tone: 'warn',
       steps: [
-        { text: 'Scanners are turned on everywhere in block-high mode. Week one: <b>thousands of findings</b>, most in test or unreachable code, many duplicates across SAST and SCA tools.', flow: ['repo>ci', 'ci>scan'], err: ['scan'], badges: { scan: ['builds red', 'err'] } },
-        { text: 'Teams add <code>--skip</code> flags and mark everything "won\'t fix". Real issues hide in the noise; the gate has become theatre.', nodes: ['repo'], err: ['repo'], badges: { repo: ['gate bypassed', 'err'] } },
-        { text: 'Reset: block only on <b>new</b> findings in the diff, on critical + known-exploited (CISA KEV), and on secrets. Everything else is a ticket with an SLA.', nodes: ['scan'], ok: ['scan'], badges: { scan: ['block: new crit / KEV', 'ok'] } },
-        { text: 'Grouped, auto-merged patch updates and reachability analysis cut the human queue; VEX statements stop the same false positive reappearing. Ratchet thresholds up each quarter.', flow: ['scan>sbom'], ok: ['sbom', 'repo'], badges: { sbom: ['VEX suppressions', 'ok'] }, tone: 'ok' }
+        { text: 'Scanners are switched on in all 400 repositories, set to block every "high" finding. Week one brings <b>thousands of findings</b>. Most are in test code or in code that can never be reached, and many are the same issue reported by two tools.', status: 'problem', flow: ['repo>ci', 'ci>scan'], err: ['scan'], badges: { scan: ['builds red', 'err'] } },
+        { text: 'Teams add <code>--skip</code> flags and mark everything "won\'t fix". Real issues hide in the noise. <b>This is the wrong outcome:</b> the gate still exists, but it no longer stops anything. This state is called alert fatigue.', status: 'wrong', nodes: ['repo'], err: ['repo'], badges: { repo: ['gate bypassed', 'err'] } },
+        { text: '<b>The fix:</b> block only on three things. <b>New</b> findings in the changed code. Critical findings that attackers are known to exploit, listed in the Known Exploited Vulnerabilities (KEV) catalogue kept by CISA. And committed secrets. Everything else becomes a ticket with a deadline.', status: 'fix', nodes: ['scan'], ok: ['scan'], badges: { scan: ['block: new crit / KEV', 'ok'] } },
+        { text: 'Shrink the queue that people must handle. The update bot groups small patch updates and merges them automatically when tests pass. Reachability analysis removes findings in code that is never called. VEX statements stop the same false positive from coming back. Tighten the thresholds a little each quarter.', status: 'fix', flow: ['scan>sbom'], ok: ['sbom', 'repo'], badges: { sbom: ['VEX suppressions', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose warn-only</b> for the first weeks, while you measure the noise. <b>Choose to block</b> only on findings that are new, serious and real. <b>Never</b> block on everything from day one: a gate that is usually wrong gets switched off.', status: 'choose', nodes: ['scan'], ok: ['scan'], badges: { scan: ['few, correct blocks', 'ok'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'No single control covers every attack. Ask for each threat: <b>is it known bad code, code from the wrong place, or code changed after the build?</b> Each answer needs a different control. A mature pipeline uses all of them, added in the order below.', status: 'choose', nodes: ['ci'], badges: { ci: ['one control per threat', 'info'] } },
+        { text: '<b>Known vulnerabilities and leaked secrets:</b> choose <b>scanners</b> (SAST, SCA, secret and image scans) plus an <b>SBOM</b> per artefact. Do this first. It is cheap, and the SBOM is what you need on the day a flaw like Log4Shell is published.', status: 'correct', flow: ['ci>scan', 'scan>sbom'], ok: ['scan', 'sbom'], badges: { sbom: ['what do we run?', 'ok'] }, tone: 'ok' },
+        { text: '<b>Packages from the wrong place</b> (dependency confusion, typosquats): choose a <b>private proxy</b> with scoped internal names, lockfiles with hashes, and build machines with no general internet access. A scanner cannot do this job.', status: 'correct', flow: ['ci>reg'], ok: ['reg'], err: ['pub'], badges: { reg: ['one controlled path', 'ok'] }, tone: 'ok' },
+        { text: '<b>Artefacts changed after the build</b> (swapped image, hacked registry): choose <b>signing with provenance</b>, and <b>verify</b> the signer at admission. Add this once the first two are in place, and first for what you ship to customers.', status: 'correct', flow: ['ci>sign', 'oci>adm', 'adm>k8s'], ok: ['sign', 'adm'], badges: { adm: ['signed by us only', 'ok'] }, tone: 'ok' },
+        { text: '<b>How strict should a gate be?</b> Warn only while you tune it. Then block on secrets and on new critical or known-exploited findings. Automate updates so that fixes arrive as small, tested PRs. This is a trade: stricter gates stop more, and annoy more.', status: 'tradeoff', nodes: ['scan', 'repo'], badges: { scan: ['warn → block new', 'info'] } },
+        { text: '<b>Never:</b> sign images that nobody verifies; block every build on every finding from day one; or believe that a scanner protects you from a trusted maintainer who ships a backdoor. For that last case, only slow adoption and fast rollback help.', status: 'wrong', nodes: ['pub', 'adm'], err: ['pub'], badges: { pub: ['trusted is not safe', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'A mid-size org: 150 services, about 3,000 dependencies, 40 deploys a day. Meters are an <em>illustrative model</em> of the six threats in the widget below (CVE, leaked secret, typosquat, dependency confusion, unsigned image, tampered artefact).',
+    intro: 'You are setting up the pipeline for a mid-size organisation: 150 services, about 3,000 dependencies, 40 deploys a day. Pick one option in each row, then read the diagram, the meters and the verdict. A green bar is good and a red bar is bad. The meters are an <em>illustrative model</em>. They test your choices against six threats, the same six as in the widget below: a library with a known vulnerability (CVE), a leaked secret, a typosquat package, dependency confusion, an unsigned image, and a tampered artefact.',
+    meterHelp: {
+      'Threats stopped (of 6)': 'How many of the six threats your setup catches. "Blocked" means the build or deploy is stopped. "Warned" means it was reported but shipped anyway. More blocked is better.',
+      'Build time added': 'Extra minutes that the checks add to every build. Lower is better.',
+      'Developer friction': 'How often the checks get in the way of normal work. Lower is better: when friction is high, people start to bypass the gates.',
+      'Mean time to remediate': 'Average days from a vulnerability being found to its fix being deployed. Lower is better.',
+      'Compliance evidence': 'What you can show an auditor or a customer who asks for proof of how your software is built. More is better.',
+      'Dependency-confusion exposure': 'Whether a public package can take the place of an internal one with the same name. "Closed" is good, "open" is bad.'
+    },
     controls: [
-      { id: 'gates', label: 'Pipeline gates', type: 'seg', value: 'sca', options: [
-        { v: 'none', l: 'None' }, { v: 'sca', l: 'SCA only' }, { v: 'full', l: 'SAST + SCA + secrets + image' }, { v: 'signed', l: '+ signing & provenance' }] },
-      { id: 'policy', label: 'Gate policy', type: 'seg', value: 'warn', options: [
-        { v: 'warn', l: 'Warn only' }, { v: 'crit', l: 'Block critical' }, { v: 'high', l: 'Block high+' }] },
-      { id: 'reg', label: 'Registry setup', type: 'seg', value: 'public', options: [
-        { v: 'public', l: 'Public, direct' }, { v: 'proxy', l: 'Private proxy, scoped names' }] },
-      { id: 'upd', label: 'Update automation', type: 'seg', value: 'none', options: [
-        { v: 'none', l: 'Manual' }, { v: 'bot', l: 'Dependabot PRs' }, { v: 'grouped', l: 'Renovate: grouped, auto-merge patches' }] }
+      { id: 'gates', label: 'Checks in the pipeline (gates)', hint: 'Which automatic security checks run on every build.', type: 'seg', value: 'sca', options: [
+        { v: 'none', l: 'None', hint: 'No checks. Fastest build. You find out about problems from the news.' }, { v: 'sca', l: 'SCA only', hint: 'Software composition analysis: compare your libraries with lists of known vulnerabilities. Cheap and quick. Misses secrets, swapped images and tampering.' }, { v: 'full', l: 'SAST + SCA + secrets + image', hint: 'Also read your own code for flaws (SAST), look for committed passwords, and scan the container image. Finds more, and adds minutes to each build.' }, { v: 'signed', l: '+ signing & provenance', hint: 'All scans, plus sign each image and record how it was built, and let production refuse unsigned images. The only option that stops a swapped or tampered image.' }] },
+      { id: 'policy', label: 'What a finding does to the build', hint: 'Whether a finding only shows a warning or stops the build.', type: 'seg', value: 'warn', options: [
+        { v: 'warn', l: 'Warn only', hint: 'Report the finding and ship anyway. No friction, and easy to ignore. Good while you are tuning.' }, { v: 'crit', l: 'Block critical', hint: 'Stop the build on critical findings only. Real protection with moderate friction.' }, { v: 'high', l: 'Block high+', hint: 'Stop the build on high and critical findings. Stops the most, and fails the most builds.' }] },
+      { id: 'reg', label: 'Where packages come from', hint: 'The registry that the build downloads dependencies from.', type: 'seg', value: 'public', options: [
+        { v: 'public', l: 'Public, direct', hint: 'Download straight from npm or Maven Central. No setup. A public package can pretend to be an internal one.' }, { v: 'proxy', l: 'Private proxy, scoped names', hint: 'A registry you run. It serves internal names itself and can hold back suspicious new packages. Needs setup and upkeep.' }] },
+      { id: 'upd', label: 'How dependencies get updated', hint: 'Who raises library versions when a fix is released.', type: 'seg', value: 'none', options: [
+        { v: 'none', l: 'Manual', hint: 'People update when they remember. No bot noise. Fixes take the longest to arrive.' }, { v: 'bot', l: 'Dependabot PRs', hint: 'A bot opens one pull request per update. Faster fixes, and many PRs to review.' }, { v: 'grouped', l: 'Renovate: grouped, auto-merge patches', hint: 'A bot groups small updates and merges them by itself when tests pass. Fastest fixes and least review work. Needs tests you trust.' }] }
     ],
     evaluate(s) {
       const G = { none: 0, sca: 1, full: 2, signed: 3 }[s.gates];
@@ -306,18 +345,18 @@ SD.register({
         { k: 'Dependency-confusion exposure', v: s.reg === 'proxy' ? 'closed' : 'open', s: s.reg === 'proxy' ? 0.95 : 0.1 }
       ];
       const notes = [];
-      if (s.policy === 'warn' && G > 0) notes.push('Warn-only gates <b>detect</b> but ship anyway. Fine for the first month while you tune noise; not as an end state.');
-      if (s.policy === 'high' && s.upd === 'none') notes.push('Blocking on high with manual updates: every new CVE in an old dependency turns <b>unrelated</b> PRs red. Teams will look for the skip flag. Block on <b>new</b> findings, or automate updates.');
-      if (s.reg === 'public') notes.push('No scanner catches dependency confusion: the package has no CVE. Only <b>resolution rules</b> (scopes, a proxy that owns internal names) close it.');
-      if (G < 3) notes.push('Without signing and admission checks, anyone who can push to the image registry can change what runs in production.');
-      if (s.upd === 'grouped') notes.push('Grouped patch updates with auto-merge (after tests pass) keep you near latest, so a CVE fix is usually a one-line bump instead of a major upgrade.');
-      if (G >= 3 && s.reg === 'proxy' && s.policy !== 'warn') notes.push('Remaining gap: a <b>trusted</b> maintainer shipping a backdoor (xz-utils). Add release cool-downs and quarantine in the proxy.');
+      if (s.policy === 'warn' && G > 0) notes.push('Warn-only gates <b>find</b> problems but ship them anyway. That is fine for the first month while you reduce the noise. It is not a final state.');
+      if (s.policy === 'high' && s.upd === 'none') notes.push('Blocking on "high" with manual updates: every new CVE in an old dependency fails pull requests that have <b>nothing to do with it</b>. Teams will look for the skip flag. Block on <b>new</b> findings only, or automate updates.');
+      if (s.reg === 'public') notes.push('No scanner catches dependency confusion, because the package has no CVE. Only <b>rules about where names come from</b> (scopes, a proxy that owns internal names) close it.');
+      if (G < 3) notes.push('Without signing and a signature check at admission, anyone who can push to the image registry can change what runs in production.');
+      if (s.upd === 'grouped') notes.push('Grouped patch updates that merge automatically (after tests pass) keep you close to the latest versions. A CVE fix is then usually a one-line version change instead of a large upgrade.');
+      if (G >= 3 && s.reg === 'proxy' && s.policy !== 'warn') notes.push('The gap that remains: a <b>trusted</b> maintainer who ships a backdoor (xz-utils). Add a waiting period before adopting new releases, and quarantine in the proxy.');
       let verdict;
-      if (G === 0) verdict = '❌ <b>No gates.</b> You learn about compromises from the news, and cannot say what you run.';
-      else if (G >= 3 && s.reg === 'proxy' && s.policy !== 'warn' && s.upd !== 'none') verdict = '✅ <b>Defence in depth:</b> scanning, controlled resolution, signed provenance verified at deploy, and automation that keeps the backlog small.';
-      else if (friction >= 0.45) verdict = '⚠ <b>Strong on paper, fragile in practice:</b> high friction means gates get bypassed. Add update automation or block only on new findings.';
-      else if (s.reg === 'public' || G < 3) verdict = '⚠ <b>Detection without integrity:</b> known CVEs are found, but malicious or tampered code walks past.';
-      else verdict = '👍 <b>Good coverage.</b> Tighten the gate policy and automate updates to bring MTTR down.';
+      if (G === 0) verdict = '❌ <b>Bad for any system that goes to production.</b> With no gates you learn about a compromise from the news, and you cannot say what you run. <b>To fix it:</b> turn on SCA at least, then add the other scans.';
+      else if (G >= 3 && s.reg === 'proxy' && s.policy !== 'warn' && s.upd !== 'none') verdict = '✅ <b>Good for production services and for software shipped to customers.</b> You scan, you control where packages come from, you sign and verify at deploy, and automation keeps the backlog small. This is defence in depth: several layers, so one failure is not fatal.';
+      else if (friction >= 0.45) verdict = '⚠ <b>Strong on paper, fragile in practice.</b> Friction is high, so teams will bypass the gates. <b>To fix it:</b> change the policy to Block critical, so that fewer builds fail for findings nobody can act on.';
+      else if (s.reg === 'public' || G < 3) verdict = '⚠ <b>Only half the job: detection without integrity.</b> Known CVEs are found, but malicious or tampered code passes. Acceptable for internal tools; not enough for production. <b>To fix it:</b> ' + (s.reg === 'public' ? 'switch to a private proxy' : '') + (s.reg === 'public' && G < 3 ? ' and ' : '') + (G < 3 ? 'add signing and provenance' : '') + '.';
+      else verdict = '👍 <b>Good coverage for production.</b> Every threat meets a control. <b>To make it better:</b> ' + (s.policy === 'warn' ? 'change the policy from warn to block critical, so findings stop the build' : 'automate updates to bring the time to fix down') + '.';
       const flow = ['dev>repo', 'repo>ci', s.reg === 'proxy' ? 'ci>reg' : 'ci>pub'].concat(G >= 1 ? ['ci>scan'] : []).concat(G >= 3 ? ['ci>sign', 'ci>oci', 'oci>adm', 'adm>k8s'] : ['ci>oci', 'oci>adm', 'adm>k8s']);
       return {
         metrics, verdict, notes, flow,
@@ -336,7 +375,7 @@ SD.register({
 
   widget: {
     title: 'Inject a threat into the pipeline',
-    caption: 'Pick the gates, the policy and the registry, then <b>inject threats</b>. Each one travels commit → resolve → build → scan → sign → admit and stops at the first gate that really catches it. The checks are real: <b>Damerau-Levenshtein</b> distance for typosquats, <b>highest-version-wins</b> resolution for dependency confusion, and a <b>digest comparison</b> against the provenance subject for tampering.'
+    caption: 'A pipeline drawn as seven stages, from commit to production. A dashed stage is switched off. <b>Try this order:</b> keep the starting setup (SCA, warn, public registry) and press <b>Run all 6 threats</b>. Most reach production. Then switch the policy to <b>Block critical</b>, the registry to <b>Private proxy</b>, and the gates to <b>+ Signing</b>, running the threats again after each change. Each threat stops at the first stage that really catches it, and the log says whether that result is right or a problem, and which setting fixes it. <b>What to notice:</b> no scanner stops dependency confusion, only the proxy does; and only signing stops a swapped image. The checks are real: edit distance (Damerau-Levenshtein, the number of typing mistakes between two names) for typosquats, highest-version-wins for dependency confusion, and a digest comparison against the provenance record for tampering.'
   },
 
   realWorld: {
@@ -379,21 +418,21 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['Where to scan', '<b>Shift left</b>: IDE, pre-commit, PR diff; cheap fixes', '<b>Shift everywhere</b>: also registry, admission, runtime, continuous SBOM re-match', 'Both. New CVEs appear after you ship, so a pass at build time expires; re-match SBOMs daily.'],
-      ['Gate policy', '<b>Warn</b>: no friction, easy to ignore', '<b>Block</b> on severity: real control, real friction', 'Block on <b>new</b> criticals, KEV entries and secrets; warn on the rest with an SLA. Ratchet up.'],
-      ['Testing style', '<b>SAST</b>: whole codebase, early, noisy', '<b>DAST / IAST</b>: running app, fewer false positives, later and slower', 'SAST on every PR (diff only); DAST nightly on staging; IAST where you already run integration tests.'],
+      ['Where to scan', '<b>Shift left</b>: in the editor, before commit, and on the pull request (PR). Fixes are cheap here', '<b>Shift everywhere</b>: also scan in the registry, at admission and at runtime, and re-check stored SBOMs', 'Both. New CVEs appear after you ship, so a pass at build time goes out of date. Re-check SBOMs daily.'],
+      ['Gate policy', '<b>Warn</b>: no friction, easy to ignore', '<b>Block</b> on severity: real control, real friction', 'Block on <b>new</b> criticals, entries in the Known Exploited Vulnerabilities (KEV) catalogue, and secrets. Warn on the rest, with a fix deadline. Tighten over time.'],
+      ['Testing style', '<b>SAST</b> (static, reads the source): whole codebase, early, many false alarms', '<b>DAST / IAST</b> (dynamic and interactive, test the running app): fewer false positives, later and slower', 'SAST on every PR (changed code only); DAST nightly on staging; IAST where you already run integration tests.'],
       ['Dependency source', '<b>Public registries direct</b>: zero setup', '<b>Private proxy</b> with scoped internal names and quarantine', 'Proxy as soon as you have any internal packages, or more than a handful of teams.'],
-      ['Signing keys', '<b>Long-lived key</b> in KMS: works offline / air-gapped', '<b>Keyless</b> (Fulcio + Rekor): no key to leak, identity = workflow', 'Keyless for CI on public infrastructure; KMS keys or a private Sigstore for air-gapped or sensitive identities.'],
-      ['Updating', '<b>Pin and update rarely</b>: stable, but big jumps later', '<b>Pin + bots</b>: frequent small bumps, needs good tests', 'Pin always; let Renovate/Dependabot bump with grouped, tested, auto-merged patches and a short cool-down.']
+      ['Signing keys', '<b>Long-lived key</b> kept in a key management service (KMS): works offline, or on a network with no internet access (air-gapped)', '<b>Keyless</b> (Fulcio + Rekor): no key to leak; the signer identity is the CI workflow', 'Keyless for CI on public infrastructure. KMS keys or a private Sigstore for air-gapped networks or identities that must stay out of a public log.'],
+      ['Updating', '<b>Pin and update rarely</b>: stable, but big jumps later', '<b>Pin + bots</b>: frequent small version changes, needs good tests', 'Always pin. Let Renovate or Dependabot raise versions with grouped, tested, auto-merged patches and a short waiting period.']
     ]
   },
   failures: [
-    { f: 'Alert fatigue: gates bypassed', detect: 'Rising use of skip flags, findings older than SLA, "won\'t fix" without justification', fix: 'Block only on new and exploitable findings, de-duplicate across tools, VEX for not-affected, auto-fix where possible.' },
-    { f: 'Dependency confusion / typosquat installed', detect: 'Packages resolved from public for internal names; unexpected install scripts; new egress from runners', fix: 'Scoped internal names, proxy that owns them, lockfiles with integrity hashes, disable install scripts where possible.' },
-    { f: 'Leaked CI credential', detect: 'Secrets scanner hits, cloud API calls from unusual places, token use outside the job window', fix: 'OIDC short-lived tokens, minimal <code>permissions:</code>, ephemeral runners, rotate on any suspicion.' },
-    { f: 'Signatures not verified', detect: 'Unsigned or foreign-signed images running; admission in audit mode only', fix: 'Enforce verifyImages with a pinned identity and issuer; deploy by digest, not tag.' },
-    { f: 'SBOM drift: inventory does not match what runs', detect: 'SBOM generated from source, not the built image; missing for older releases', fix: 'Generate at build from the final artefact, attach as an attestation, re-scan deployed digests.' },
-    { f: 'Compromised trusted upstream (xz-style)', detect: 'Unusual release artefacts (tarball ≠ tag), new maintainer, binary test fixtures, performance anomalies', fix: 'Cool-down before adopting new releases, prefer builds from source tags, OpenSSF Scorecard on critical deps, fast rollback by SBOM.' }
+    { f: 'Alert fatigue: so many alerts that gates get bypassed', detect: 'Rising use of skip flags, findings older than their fix deadline (SLA), "won\'t fix" with no reason given', fix: 'Block only on new and exploitable findings, merge duplicates across tools, record a VEX statement for findings that do not affect you, fix automatically where possible.' },
+    { f: 'Dependency confusion / typosquat installed', detect: 'Internal names downloaded from a public registry; unexpected install scripts; new outbound connections from build runners', fix: 'Scoped internal names, a proxy that owns them, lockfiles with integrity hashes, install scripts disabled where possible.' },
+    { f: 'Leaked CI credential', detect: 'Secrets scanner hits, cloud API calls from unusual places, token use outside the time of the job', fix: 'Short-lived OIDC tokens, the smallest possible <code>permissions:</code>, ephemeral runners, and replace the credential (rotate it) on any suspicion.' },
+    { f: 'Signatures not verified', detect: 'Unsigned images, or images signed by someone else, running in production; admission control that only logs and does not block', fix: 'Enforce verifyImages with a fixed signer identity and issuer. Deploy by digest, not by tag.' },
+    { f: 'SBOM drift: the inventory does not match what runs', detect: 'SBOM generated from source instead of the built image; SBOM missing for older releases', fix: 'Generate it at build time from the final artefact, attach it as an attestation, and re-scan the digests that are deployed.' },
+    { f: 'Compromised trusted upstream project (xz-style)', detect: 'Unusual release files (the downloadable archive differs from the tagged source), a new maintainer, binary test files, unexplained slowness', fix: 'Wait before adopting new releases, prefer builds from source tags, run OpenSSF Scorecard on critical dependencies, roll back fast using the SBOM.' }
   ],
 
   interview: [

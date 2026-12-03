@@ -34,15 +34,15 @@ SD.widget('service-mesh', function (root, ctx) {
       b.addEventListener('click', () => { st[key] = !st[key]; build(ctx.narrow); });
       return b;
     };
-    root.append(seg('Data plane', 'mode', [['none', 'No mesh'], ['sidecar', 'Sidecars'], ['ambient', 'Ambient']]));
-    root.append(seg('Retries', 'retry', [['app', 'App ×3'], ['mesh', 'Mesh ×3'], ['both', 'Both']]));
+    root.append(seg('Where the rules run', 'mode', [['none', 'No mesh'], ['sidecar', 'Sidecars (proxy per Pod)'], ['ambient', 'Ambient (proxy per node)']]));
+    root.append(seg('Who retries a failed call', 'retry', [['app', 'App, 3 tries'], ['mesh', 'Mesh, 3 tries'], ['both', 'Both (3 × 3)']]));
     const cv = el('b', { text: (100 - st.canary) + ' / ' + st.canary });
     const ci = el('input', { type: 'range', min: 0, max: 50, step: 5, value: st.canary, 'aria-label': 'Canary weight' });
     ci.addEventListener('input', () => { st.canary = +ci.value; cv.textContent = (100 - st.canary) + ' / ' + st.canary; });
-    const b1 = el('button', { class: 'btn', text: 'Call from legacy pod (plaintext)' });
-    const b2 = el('button', { class: 'btn', text: 'Call from sa/reports (mTLS)' });
-    root.append(el('div', { class: 'w-controls' }, tog('strict', 'mTLS: STRICT', 'mTLS: PERMISSIVE'), tog('authz', 'AuthZ: only sa/orders', 'AuthZ: off'), tog('flaky', 'Payments: 40% 5xx', 'Payments: healthy')));
-    root.append(el('div', { class: 'w-controls' }, el('label', null, 'Split v1/v2 ', cv, ' ', ci), b1, b2));
+    const b1 = el('button', { class: 'btn', text: 'Call from an old Pod (no encryption)' });
+    const b2 = el('button', { class: 'btn', text: 'Call from Reports (encrypted, not allowed)' });
+    root.append(el('div', { class: 'w-controls' }, tog('strict', 'Encryption: STRICT (required)', 'Encryption: PERMISSIVE (optional)'), tog('authz', 'Access rule: only Orders', 'Access rule: off'), tog('flaky', 'Payments: failing 40%', 'Payments: healthy')));
+    root.append(el('div', { class: 'w-controls' }, el('label', null, 'Traffic split v1 / v2 ', cv, ' ', ci), b1, b2));
 
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Request path through three services' });
@@ -108,20 +108,20 @@ SD.widget('service-mesh', function (root, ctx) {
       tot.lat = lat;
       shoot('fe', 'ord', 'var(--accent)');
       for (let c = 0; c < Math.min(calls, 9); c++) shoot('ord', tgt, c === calls - 1 && ok ? 'var(--ok)' : 'var(--err)', 0.6 + c * 0.18);
-      if (calls > 3) say(`Request #${tot.req}: <b>${calls} calls</b> to Payments ${tgt} (app ${appTries} × mesh ${meshN}) — ${ok ? 'eventually OK' : 'failed'}.`);
+      if (calls > 3) say(`⚠ Request #${tot.req}: <b>${calls} calls</b> to Payments ${tgt} (app ${appTries} × mesh ${meshN}), ${ok ? 'OK in the end' : 'failed'}. <b>This is the retry problem:</b> two layers retry, so a failing service gets more load. Fix: let only one of them retry.`);
     }
     function rogue(plaintext) {
       let verdict, ok;
       const who = plaintext ? 'legacy pod (no identity)' : 'sa/reports';
-      if (!mesh) { ok = true; verdict = 'no mesh: nothing checks the caller'; }
-      else if (plaintext && st.strict) { ok = false; verdict = 'STRICT mTLS: plaintext connection refused at the handshake'; }
-      else if (st.authz) { ok = false; verdict = plaintext ? 'AuthorizationPolicy: no principal, request denied (403)' : 'AuthorizationPolicy: principal sa/reports not allowed (403)'; }
-      else { ok = true; verdict = plaintext ? 'PERMISSIVE accepts plaintext' : 'mTLS authenticates, but nothing authorizes'; }
+      if (!mesh) { ok = true; verdict = '<b>Problem:</b> with no mesh, nothing checks the caller. Fix: use a mesh with STRICT encryption and an access rule, or add the checks to every service'; }
+      else if (plaintext && st.strict) { ok = false; verdict = '<b>Right:</b> STRICT mutual TLS refuses an unencrypted connection at the handshake'; }
+      else if (st.authz) { ok = false; verdict = plaintext ? '<b>Right:</b> the access rule (AuthorizationPolicy) finds no identity on a plaintext call and denies it (403)' : '<b>Right:</b> the caller proved it is sa/reports, but the access rule (AuthorizationPolicy) allows only sa/orders, so it gets 403'; }
+      else { ok = true; verdict = plaintext ? '<b>Problem:</b> PERMISSIVE mode still accepts unencrypted calls. Fix: switch encryption to STRICT' : '<b>Problem:</b> mutual TLS proved who the caller is, but nothing decides whether it may call Payments. Fix: turn on the access rule'; }
       if (amb && st.authz && !needWp) verdict += ' (L4 rule enforced by ztunnel)';
       names.rogue = plaintext ? 'Legacy pod' : 'sa/reports';
       box.rogue.nextSibling.textContent = names.rogue;
       shoot('rogue', 'v1', ok ? 'var(--warn)' : 'var(--err)');
-      say(`Call from <b>${who}</b> → POST /charges: ${ok ? '<b style="color:var(--warn)">allowed</b>' : '<b style="color:var(--err)">blocked</b>'}. ${verdict}.`);
+      say(`Call from <b>${who}</b> → POST /charges: ${ok ? '<b style="color:var(--warn)">let in</b>' : '<b style="color:var(--ok)">blocked</b>'}. ${verdict}.`);
     }
     b1.addEventListener('click', () => rogue(true));
     b2.addEventListener('click', () => rogue(false));
@@ -130,7 +130,7 @@ SD.widget('service-mesh', function (root, ctx) {
       stats.innerHTML = '';
       const amp = tot.req ? (tot.calls / tot.req).toFixed(2) : '–';
       const worst = (st.retry === 'both' && mesh ? 9 : 3);
-      [['data plane', st.mode], ['added per request', '+' + (mesh ? (2 * passes() + (needWp ? PASS.waypoint : 0)).toFixed(2) : '0') + ' ms'], ['requests', tot.req], ['success', tot.req ? Math.round(100 * tot.ok / tot.req) + '%' : '–'], ['calls / request', amp + ' (worst ' + worst + ')'], ['to v2', tot.req ? Math.round(100 * tot.v2 / tot.req) + '%' : '–']]
+      [['rules run in', st.mode === 'none' ? 'app code' : st.mode], ['delay added per request', '+' + (mesh ? (2 * passes() + (needWp ? PASS.waypoint : 0)).toFixed(2) : '0') + ' ms'], ['user requests', tot.req], ['succeeded', tot.req ? Math.round(100 * tot.ok / tot.req) + '%' : '–'], ['calls to Payments per request', amp + ' (worst case ' + worst + ')'], ['share sent to v2', tot.req ? Math.round(100 * tot.v2 / tot.req) + '%' : '–']]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     }
     function tick(dt) {
@@ -148,9 +148,18 @@ SD.widget('service-mesh', function (root, ctx) {
         return true;
       });
     }
-    const exp = st.mode === 'none' ? 'No proxies: the app talks plaintext unless each team added TLS; retries live in code.'
-      : side ? 'Every call crosses <b>two Envoy sidecars</b> (caller and callee): ~' + (2 * PASS.sidecar) + ' ms p50 per hop (estimate).'
-        : 'Traffic is tunnelled by the <b>per-node ztunnel</b> (L4 mTLS). ' + (needWp ? 'Canary, retries or path authz need L7, so payments traffic also crosses a <b>waypoint</b>.' : 'No L7 feature is on, so no waypoint is needed.');
+    const exp = st.mode === 'none' ? '<b>No mesh:</b> there are no proxies. Calls are unencrypted unless each team added TLS, and retries live in each service. Fine for a few services in one language; hard to keep equal across many.'
+      : side ? '<b>Sidecars:</b> every call crosses <b>two Envoy proxies</b>, one beside the caller and one beside the service called: about ' + (2 * PASS.sidecar) + ' ms extra per hop for a typical request (estimate). Every feature works everywhere; every Pod pays for a proxy.'
+        : '<b>Ambient:</b> one shared proxy per node, the <b>ztunnel</b>, encrypts the traffic (layer 4). ' + (needWp ? 'A traffic split, mesh retries or the access rule need a proxy that reads HTTP (layer 7), so Payments traffic also crosses a <b>waypoint</b>: one more pass.' : 'No HTTP-level feature is on, so no waypoint is needed. This is the cheapest setup.');
+    const judge = [];
+    if (mesh && st.retry === 'both') judge.push('❌ <b>Retries: wrong.</b> App and mesh both retry, up to 3 × 3 = 9 calls per request. Make Payments fail to see it, then choose one owner.');
+    else if (!mesh && st.retry === 'mesh') judge.push('⚠ <b>Retries: none.</b> There is no mesh to retry, and the app does not retry either. One failed call is one failed request.');
+    else judge.push('✅ <b>Retries: right.</b> One owner, at most 3 calls per request.');
+    if (mesh) judge.push(st.strict && st.authz ? '✅ <b>Security: right.</b> Encryption is required and only Orders may call Payments. Press both Call buttons: both are blocked.'
+      : st.strict ? '⚠ <b>Security: half done.</b> Plaintext is refused, but any service in the mesh may still call Payments. Turn on the access rule.'
+        : st.authz ? '⚠ <b>Security: nearly.</b> The access rule blocks other callers, but PERMISSIVE still accepts unencrypted connections elsewhere. Switch to STRICT.'
+          : '❌ <b>Security: wrong.</b> Encryption is optional and there is no access rule, so anyone can call Payments. Press both Call buttons to see it, then turn on STRICT and the access rule.');
+    judge.forEach(say);
     say(exp);
     paintStats();
     if (ctx.reduced) { for (let i = 0; i < 20; i++) userRequest(); paintStats(); }

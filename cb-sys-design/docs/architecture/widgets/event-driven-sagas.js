@@ -33,18 +33,18 @@ SD.widget('event-driven-sagas', function (root, ctx) {
     if (loopH) loopH.stop();
     root.innerHTML = '';
     const failSel = el('select', { 'aria-label': 'Inject failure' });
-    [['-1', 'no failure'], ['1', 'at Payment'], ['2', 'at Inventory'], ['3', 'at Shipping']].forEach(([v, t]) => failSel.append(el('option', { value: v, text: t })));
+    [['-1', 'no failure'], ['1', 'at Payment (card declined)'], ['2', 'at Inventory (out of stock)'], ['3', 'at Shipping (no courier)']].forEach(([v, t]) => failSel.append(el('option', { value: v, text: t })));
     failSel.value = String(opt.fail);
     failSel.addEventListener('change', () => { opt.fail = +failSel.value; });
     const run = el('button', { class: 'btn primary', text: '▶ Run saga' });
     run.onclick = () => go();
     root.append(el('div', { class: 'w-controls' },
-      seg('View', 'view', [['choreo', 'Choreography'], ['orch', 'Orchestration']], () => drawHub()),
-      el('label', null, 'Fail ', failSel),
-      seg('Publish', 'pub', [['outbox', 'Outbox'], ['dual', 'Dual write']]),
-      toggle('💥 Crash after DB commit', 'crash'),
+      seg('Who drives', 'view', [['choreo', 'Services react (choreography)'], ['orch', 'Coordinator (orchestration)']], () => drawHub()),
+      el('label', null, 'Make a step say no ', failSel),
+      seg('Send the event by', 'pub', [['outbox', 'Outbox (safe)'], ['dual', 'Save, then send']]),
+      toggle('💥 Crash after save', 'crash'),
       toggle('⧉ Deliver twice', 'dupe'),
-      toggle('🛡 Idempotent', 'idem'),
+      toggle('🛡 Skip repeats', 'idem'),
       run));
 
     // geometry: phone = 360-wide, services stacked, hub bar on the right; desktop = 700-wide, hub bar on top
@@ -89,11 +89,11 @@ SD.widget('event-driven-sagas', function (root, ctx) {
     function drawHub() {
       const o = opt.view === 'orch';
       hubT.textContent = o ? 'Orchestrator' : 'Kafka';
-      hubS.textContent = o ? 'Temporal · state' : 'events · at-least-once';
+      hubS.textContent = o ? 'remembers each step' : 'message broker';
       hubR.setAttribute('stroke', o ? 'var(--accent)' : 'var(--border)');
       legend.innerHTML = o
-        ? '<b>Orchestration</b>: the workflow sends a <b>command</b> to each service, waits for the reply, and on failure sends compensating commands in reverse.'
-        : '<b>Choreography</b>: each service reacts to the previous service\'s <b>event</b>. On failure, a rejection event travels back and each service compensates itself.';
+        ? '<b>Orchestration</b>: one coordinator sends a <b>command</b> to each service and waits for the reply. If a step says no, it sends undo commands (compensations) in reverse order. Choose this for long flows you must be able to trace.'
+        : '<b>Choreography</b>: each service reacts to the previous service\'s <b>event</b> (a message saying "this happened"). If a step says no, a rejection event travels back and each service undoes its own step. Choose this for short flows of 2 to 4 steps.';
     }
     function setBox(i, text, tone, extra) {
       R[i].v.textContent = text;
@@ -103,7 +103,7 @@ SD.widget('event-driven-sagas', function (root, ctx) {
     }
     function paintStats() {
       stats.innerHTML = '';
-      [['saga', st.outcome], ['messages', st.msgs], ['compensations', st.comps], ['customer charged', '$' + st.charges * 40]]
+      [['order result', st.outcome], ['messages sent', st.msgs], ['undo actions', st.comps], ['customer charged (should be $40 or $0)', '$' + st.charges * 40]]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     }
     function say(t) { if (my !== gen) return; log.prepend(el('div', { html: t })); while (log.children.length > 40) log.lastChild.remove(); }
@@ -145,17 +145,17 @@ SD.widget('event-driven-sagas', function (root, ctx) {
       const g = gen, alive = () => g === gen;
       reset(); log.innerHTML = '';
       const orch = opt.view === 'orch', fail = opt.fail;
-      say(`▶ New order, ${orch ? 'orchestrated' : 'choreographed'}, publish via <b>${opt.pub === 'outbox' ? 'outbox' : 'dual write'}</b>${fail > 0 ? `, failure injected at <b>${SVC[fail].name}</b>` : ''}.`);
+      say(`▶ New $40 order, ${orch ? 'driven by a coordinator (orchestration)' : 'services react to events (choreography)'}, event sent by <b>${opt.pub === 'outbox' ? 'outbox' : 'save, then send (dual write)'}</b>${fail > 0 ? `, <b>${SVC[fail].name}</b> will say no` : ''}.`);
       // Step 0: Order commits PENDING and must publish OrderCreated
       setBox(0, 'PENDING', 'info', opt.pub === 'outbox' ? '+ outbox row' : 'DB only');
       if (opt.crash) {
         await wait(400); if (!alive()) return;
         if (opt.pub === 'dual') {
           setBox(0, 'PENDING forever', 'err', 'event lost');
-          say('💥 Pod killed after <code>COMMIT</code>, before <code>kafka.send()</code>. The order exists, the event never will. Nobody downstream hears of it: <b>stuck PENDING</b>.');
-          st.outcome = 'STUCK (lost event)'; paintStats(); return done();
+          say('💥 The service was killed after the database save and before <code>kafka.send()</code>. The order exists, the event never will. No other service hears of it: <b>stuck PENDING forever</b>. ❌ <b>This is wrong, and it is what a dual write does.</b> Fix: choose <b>Outbox</b> and run again.');
+          st.outcome = 'STUCK (event lost) ❌'; paintStats(); return done();
         }
-        say('💥 Pod killed after <code>COMMIT</code>. The event is safe in the <b>outbox</b>; the relay publishes it once it is back.');
+        say('💥 The service was killed after the database save. ✅ <b>No harm done:</b> the event was saved in the <b>outbox</b> table in the same transaction, so the relay publishes it after the restart. This is why you always use an outbox.');
         await wait(500); if (!alive()) return;
       }
       const done_ = [0];
@@ -166,7 +166,7 @@ SD.widget('event-driven-sagas', function (root, ctx) {
         if (!alive()) return;
         if (i === fail) {
           setBox(i, s.rej + ' ✖', 'err');
-          say(`✖ <b>${s.name}</b> rejects: <code>${s.rej}</code>. A business "no": retrying will not help. Its local transaction committed nothing.`);
+          say(`✖ <b>${s.name}</b> says no: <code>${s.rej}</code>. This is a business "no", so retrying will not help. ${s.name} itself saved nothing, but the earlier steps are already saved. <b>That is the problem</b> the undo actions must now solve.`);
           if (orch) { await send(i, -1, s.rej, 'err'); if (!alive()) return; }
           return compensate(done_, orch, i, alive);
         }
@@ -174,10 +174,10 @@ SD.widget('event-driven-sagas', function (root, ctx) {
         if (i === 1 && opt.dupe) times = 2;
         for (let k = 0; k < times; k++) {
           if (k === 1) {
-            say(`⧉ Consumer crashed before committing its offset, so the broker <b>redelivers</b> the same ${orch ? 'command' : 'event'} (same message id).`);
+            say(`⧉ Payment crashed before telling the broker "handled", so the broker <b>delivers the same ${orch ? 'command' : 'event'} again</b> (same message id). This is normal broker behaviour (at-least-once delivery).`);
             await send(orch ? -1 : 0, 1, (orch ? s.cmd : SVC[0].ev) + ' again'); if (!alive()) return;
-            if (opt.idem) { say('🛡 Inbox insert hits <code>ON CONFLICT DO NOTHING</code>: message id already processed, <b>skipped</b>.'); setBox(1, 'charged $40', 'ok', 'dupe skipped'); continue; }
-            say('⚠ No idempotency: the handler runs again and <b>charges the card a second time</b>.');
+            if (opt.idem) { say('🛡 ✅ <b>Correct:</b> Payment looks up the message id in its inbox table (<code>ON CONFLICT DO NOTHING</code>), sees it was already handled and <b>skips</b> it. Still one charge of $40.'); setBox(1, 'charged $40', 'ok', 'dupe skipped'); continue; }
+            say('❌ <b>Wrong:</b> with "Skip repeats" off, Payment treats the repeat as new and <b>charges the card a second time</b>.');
           }
           if (i === 1) st.charges++;
           setBox(i, i === 1 && st.charges > 1 ? 'charged $80 ⚠' : s.doS, i === 1 && st.charges > 1 ? 'warn' : 'ok', i === 1 && st.charges > 1 ? 'double charge' : undefined);
@@ -189,13 +189,13 @@ SD.widget('event-driven-sagas', function (root, ctx) {
       if (!orch) { await send(3, 0, SVC[3].ev); if (!alive()) return; }
       else { await send(-1, 0, 'Approve'); if (!alive()) return; }
       setBox(0, 'APPROVED', 'ok');
-      st.outcome = st.charges > 1 ? 'DONE, but charged twice' : 'APPROVED'; paintStats();
-      say(st.charges > 1 ? '⚠ Saga finished, but the customer paid $80. Turn idempotency on and run again.' : '✅ Every step committed locally; order <b>APPROVED</b>.');
+      st.outcome = st.charges > 1 ? 'APPROVED, but charged twice ❌' : 'APPROVED ✅'; paintStats();
+      say(st.charges > 1 ? '❌ <b>Wrong result:</b> the order is approved, but the customer paid $80 for a $40 order. Fix: turn <b>Skip repeats</b> on (an idempotent receiver) and run again.' : '✅ <b>Correct result:</b> every service saved its own step, the customer paid $40 once, and the order is <b>APPROVED</b>.');
       done();
     }
     async function compensate(done_, orch, failedAt, alive) {
       st.outcome = 'COMPENSATING'; paintStats();
-      say(`↩ Running compensations for the ${done_.length} completed step(s) <b>in reverse</b>: ${done_.slice().reverse().map((i) => SVC[i].undoCmd).join(' → ')}.`);
+      say(`↩ Running the undo actions (compensations) for the ${done_.length} finished step(s) <b>in reverse order</b>: ${done_.slice().reverse().map((i) => SVC[i].undoCmd).join(' → ')}.`);
       let from = failedAt;
       for (const i of done_.slice().reverse()) {
         const s = SVC[i];
@@ -208,14 +208,14 @@ SD.widget('event-driven-sagas', function (root, ctx) {
         if (orch && i) { await send(i, -1, s.undoEv, 'undo'); if (!alive()) return; }
         from = i;
       }
-      st.outcome = 'REJECTED (compensated)'; paintStats();
-      say(`✔ Consistent again: order <b>CANCELLED</b>, ${failedAt > 1 ? 'payment refunded (a new transaction, visible on the statement)' : 'nothing was charged'}. The customer saw <code>PENDING</code> for a moment: no isolation.`);
+      st.outcome = 'CANCELLED and undone ✅'; paintStats();
+      say(`✅ <b>Correct result:</b> all services agree again. Order <b>CANCELLED</b>, ${failedAt > 1 ? 'payment refunded (a new transaction, so the statement shows a charge and a refund)' : 'nothing was charged'}. The cost: the customer saw <code>PENDING</code> for a moment, because a saga has no isolation.` + (failedAt === 2 ? ' A refund could be avoided by reserving stock before charging.' : ''));
       done();
     }
     function done() { busy = false; run.disabled = false; }
 
     drawHub(); reset(); st.outcome = '—'; paintStats();
-    say('Pick a view, inject a failure (try <b>Inventory</b>), then ▶ Run. Then try <b>Dual write</b> + 💥 crash, or ⧉ deliver twice with 🛡 idempotency off.');
+    say('Try: press <b>▶ Run saga</b>. Then make <b>Inventory</b> say no and run again to see the undo actions. Then try <b>Save, then send</b> with 💥 crash on, or ⧉ Deliver twice with 🛡 Skip repeats off.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

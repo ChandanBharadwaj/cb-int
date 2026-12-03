@@ -6,31 +6,31 @@
     domain: 7,
     title: 'Data Privacy & Regulation',
     examples: 'GDPR, DPDP Act, PCI-DSS',
-    tagline: 'Design so that personal data is <b>known, minimised, protected and erasable</b>. Know where every copy lives, keep it in the right region, mask it in logs, and make "delete me" a workflow (or a destroyed key), not a ticket.',
+    tagline: 'Design so that personal data is <b>known, minimised, protected and erasable</b>. Know where every copy lives, keep it in the right region, hide it in logs, and make "delete me" an automated workflow (or a destroyed encryption key), not a support ticket.',
     tldr: {
-      problem: 'Personal data leaks into everything: service DBs, search indexes, caches, the warehouse, logs and backups. Laws such as <b>GDPR</b> and India\'s <b>DPDP Act</b> give people the right to have it erased and punish breaches and unlawful transfers. Nobody can erase what nobody has mapped.',
-      idea: 'Treat privacy as an architecture property (GDPR <b>Art. 25</b>, "data protection by design and by default"): a <b>data inventory</b> with classification, <b>minimisation</b> at collection, <b>masking</b> and <b>tokenisation</b> at the edges, <b>regional cells</b> for residency, and an <b>erasure orchestrator</b> with an audit trail. Encrypt each subject\'s data with its own key so erasure can be <b>crypto-shredding</b>.',
-      insight: 'Interviewers want to hear that deletion is a <b>distributed systems problem</b>: fan-out, retries, idempotency, lagging stores and backups that cannot be edited. And that <b>pseudonymised data is still personal data</b> (Recital 26); only truly anonymous data leaves GDPR scope.',
+      problem: 'Personal data (anything about an identifiable person: name, email, card number) leaks into everything: service databases, search indexes, caches, the analytics warehouse, logs and backups. Laws such as the EU General Data Protection Regulation (<b>GDPR</b>) and India\'s Digital Personal Data Protection (<b>DPDP</b>) Act give people the right to have it erased, and punish breaches and unlawful transfers abroad. Nobody can erase what nobody has mapped.',
+      idea: 'Treat privacy as a property of the architecture. GDPR Article 25 (written <b>Art. 25</b>) calls this "data protection by design and by default". The parts: a <b>data inventory</b> (a list of every place personal data lives, with a sensitivity class); <b>minimisation</b> (collect only what you need); <b>masking</b> (hide values, such as <code>j***@example.com</code>) and <b>tokenisation</b> (swap a value for a random stand-in) at the edges; <b>regional cells</b> (a full copy of the system per region) so data stays in its country; and an <b>erasure orchestrator</b>, a service that deletes from every store and keeps an audit trail. Encrypt each person\'s data with that person\'s own key, so that erasing can be done by destroying the key. This is <b>crypto-shredding</b>.',
+      insight: 'Interviewers want to hear that deletion is a <b>distributed systems problem</b>: one request fans out to many stores, steps fail and are retried, a retry must be safe to repeat (idempotent), some stores lag, and backups cannot be edited. They also want to hear that <b>pseudonymised data is still personal data</b> (GDPR Recital 26). Pseudonymised means the name is replaced by a code that can be linked back. Only truly anonymous data, which cannot be linked back, is outside the GDPR.',
       numbers: [
-        { v: '4% / €20M', l: 'GDPR Art. 83(5) cap: whichever is higher, of worldwide annual turnover' },
-        { v: '72 h', l: 'GDPR Art. 33: notify the authority of a breach, where feasible' },
-        { v: '€1.2B', l: 'Meta fine for EU→US transfers (Irish DPC, May 2023)' }
+        { v: '4% / €20M', l: 'the top GDPR fine, Art. 83(5): 4% of worldwide annual turnover or €20 million, whichever is higher' },
+        { v: '72 h', l: 'GDPR Art. 33: time to tell the authority about a breach, where feasible' },
+        { v: '€1.2B', l: 'fine for Meta for sending EU data to the US (the Irish Data Protection Commission (DPC), May 2023)' }
       ]
     },
 
     intro: {
-      what: '<b>Data privacy engineering</b> is designing systems so that personal data is collected only for a stated purpose, kept only as long as needed, protected everywhere it goes, and removed when the person or the law asks. <b>Regulations</b> such as the EU\'s GDPR, California\'s CCPA/CPRA and India\'s DPDP Act turn those ideas into legal duties with fines.',
+      what: '<b>Personal data</b> is any information about a person who can be identified: a name, an email, a phone number, a card number, an order history. Engineers often call it personally identifiable information (<b>PII</b>). The person it describes is called the <b>data subject</b>.<br><br><b>Privacy laws</b> turn good manners into legal duties with fines. The main ones are the EU General Data Protection Regulation (<b>GDPR</b>), the California Consumer Privacy Act (<b>CCPA</b>) as amended by the California Privacy Rights Act (<b>CPRA</b>), and India\'s Digital Personal Data Protection (<b>DPDP</b>) Act. They say roughly the same things. Collect data only for a stated purpose. Keep it only as long as needed. Protect it. Tell the authority about a breach. And let the person see, correct and <b>erase</b> their data.<br><br>This is an engineering problem because of <b>copies</b>. One sign-up writes a row in a database. That row is then copied to a search index, a cache, an analytics warehouse, application logs and nightly backups. Every copy must be protected, kept in the right country, and removed when the person asks.<br><br><b>Data privacy engineering</b> is the set of design choices that make this possible:<br>• A <b>data inventory</b>: a list of every store and field that holds personal data.<br>• <b>Minimisation</b>: do not collect or copy what you do not need.<br>• <b>Masking</b> and <b>tokenisation</b>: show <code>****1234</code> or a random stand-in instead of the real value.<br>• <b>Pseudonymisation</b>: use a code instead of a name in analytics.<br>• <b>Data residency</b>: store each user\'s data in the region the law requires.<br>• An <b>erasure orchestrator</b>: a service that sends a delete to every store and records the result.<br>• <b>Crypto-shredding</b>: encrypt each person\'s data with their own key, and erase by destroying the key.<br><br>The main idea is <b>privacy by design</b>: these parts are built into the architecture from the start. Added afterwards they do not work, because by then nobody knows where the copies are.',
       analogy: {
         icon: '🏦',
         title: 'Safe-deposit boxes with one key each',
         text: 'A bank keeps each customer\'s valuables in a separate box with its own key. If a customer leaves, the bank does not hunt through every photocopy of the box list: it destroys that customer\'s key, and the box can never be opened again. Crypto-shredding works the same way: each person\'s data is encrypted with their own key, and destroying the key makes every copy unreadable, including copies in backups. The analogy breaks in one place: data that was ever copied <b>in plain text</b> (a log line, a search index, a spreadsheet export) is not in the box, so it must be found and deleted separately.'
       },
-      problem: 'A user of a shopping app asks to be forgotten. Support deletes her row in the customer DB and closes the ticket. Her name is still in the search index, in last month\'s analytics tables, in 90 days of application logs and in 35 days of nightly backups. A year later a backup is restored after an incident and her account comes back. The question this page answers is <b>how do you design a system where "delete me" really means deleted, everywhere, provably and on time?</b>',
+      problem: 'A user of a shopping app asks to be forgotten. Support deletes her row in the customer database (DB) and closes the ticket. The profile page is gone, so it looks finished.<br><br>It is not. Her name is still in the search index, in last month\'s analytics tables, in 90 days of application logs and in 35 days of nightly backups. Twelve days later an incident corrupts the database. The on-call engineer restores a backup taken before her request, and <b>her account comes back</b>. The company told her she was erased, and it cannot prove it.<br><br>The question this page answers is <b>how do you design a system where "delete me" really means deleted, everywhere, provably and on time?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Delete the row and close the ticket',
-          text: 'Erasure is a <b>manual ticket</b>. An engineer runs <code>DELETE FROM customers WHERE id = 42</code> in the main database. It feels done: the profile page is gone.',
+          text: 'Erasure is a <b>manual ticket</b>. An engineer runs <code>DELETE FROM customers WHERE id = 42</code> in the main database. It feels done: the profile page is gone. <b>This works until</b> the data has been copied anywhere else, which in a real system is always.',
           scene: {
             nodes: [
               { id: 'u', label: 'Data subject', sub: '"forget me"', kind: 'client', at: [70, 0] },
@@ -48,7 +48,7 @@
         {
           stage: 'breaks',
           title: 'Copies everywhere, and a backup brings her back',
-          text: 'Her data was copied to search, the warehouse, logs and backups. Nobody had a <b>map of the copies</b>, so they survive. A backup restore after an outage silently <b>resurrects</b> the deleted row, and the regulator asks for proof of erasure you cannot give.',
+          text: 'Her data was copied to search, the warehouse, logs and backups. Nobody had a <b>map of the copies</b>, so they survive. After an outage, a backup is restored and the deleted row silently comes back. The regulator asks for proof of erasure, and there is none. <b>This is the problem:</b> deleting one row does not delete a person, and a backup can undo the delete.',
           scene: {
             nodes: [
               { id: 'u', label: 'Data subject', sub: 'complains', kind: 'client', at: [70, 0] },
@@ -66,7 +66,7 @@
         {
           stage: 'fix',
           title: 'Orchestrate the delete, shred the key',
-          text: 'An <b>erasure orchestrator</b> looks up every store in the <b>data inventory</b>, sends an idempotent delete to each, and records each step in an <b>audit log</b>. Her fields were encrypted with a <b>per-subject key</b>; destroying it makes every remaining copy, backups included, unreadable at once.',
+          text: 'An <b>erasure orchestrator</b> looks up every store in the <b>data inventory</b>, sends each one a delete that is safe to repeat, and records each step in an <b>audit log</b>. Her fields were encrypted with a <b>key of her own</b>. Destroying that key makes every remaining copy unreadable at once, backups included. <b>This is the fix because</b> every copy is either deleted or unreadable, and there is a record to prove it. With few stores and short backups, orchestrated deletes alone are enough; add key destruction when copies are many or backups are kept long.',
           scene: {
             nodes: [
               { id: 'u', label: 'Data subject', sub: 'request id', kind: 'client', at: [70, 0] },
@@ -83,49 +83,62 @@
           }
         }
       ],
-      usedBy: ['EU GDPR (applies to anyone offering services to people in the EU)', 'California CCPA / CPRA', 'India DPDP Act 2023', 'US HIPAA (health data)', 'PCI DSS (card payments)', 'Cloud KMS products (AWS KMS, Google Cloud KMS, Azure Key Vault)'],
+      usedBy: ['EU GDPR (applies to anyone offering services to people in the EU)', 'California CCPA / CPRA', 'India DPDP Act 2023', 'US Health Insurance Portability and Accountability Act (HIPAA), for health data', 'Payment Card Industry Data Security Standard (PCI DSS), for card payments', 'Cloud key management services (KMS): AWS KMS, Google Cloud KMS, Azure Key Vault'],
       whenToUse: [
         'You store data about <b>identifiable people</b>: customers, employees, patients, card holders',
         'You serve users in jurisdictions with privacy law (EU, UK, California, India, …) or handle card or health data',
-        'You are designing a platform where copies multiply: microservices, search, caches, a warehouse, ML features'
+        'You are designing a platform where copies multiply: microservices, search, caches, a warehouse, machine-learning features'
       ],
       whenNot: [
-        'Data that is truly <b>anonymous</b> (cannot reasonably be linked to a person) is outside GDPR, but prove it first: most "anonymised" data is only pseudonymised',
+        'Data that is truly <b>anonymous</b> (cannot reasonably be linked to a person) is outside GDPR, but prove it first: most "anonymised" data is only pseudonymised, which means it can still be linked back',
         'Pure security hardening (patching, network policy) belongs to <a href="zero-trust.html">Zero Trust</a> and <a href="threat-modeling.html">Threat Modeling</a>',
         'Key rotation and secret storage details live in <a href="secrets-kms.html">Secrets & Key Management</a>'
       ],
       glossary: [
-        { term: 'Personal data', def: 'Any information relating to an identified or identifiable natural person (GDPR Art. 4(1)); DPDP and CCPA use similar definitions.' },
+        { term: 'Personal data / PII', def: 'Any information relating to an identified or identifiable natural person (GDPR Art. 4(1)); DPDP and CCPA use similar definitions. PII (personally identifiable information) is the common engineering word for it.' },
+        { term: 'Data subject', def: 'The person the data is about. The DPDP Act calls this person the Data Principal.' },
+        { term: 'GDPR / CCPA / CPRA / DPDP', def: 'The main privacy laws: the EU General Data Protection Regulation; the California Consumer Privacy Act and the California Privacy Rights Act that amended it; and India\'s Digital Personal Data Protection Act.' },
+        { term: 'Art. / Recital', def: '"Art." is short for Article, a numbered rule of the GDPR. A Recital is a numbered explanation at the start of the law that says how to read the rules.' },
+        { term: 'PCI DSS / HIPAA', def: 'Two rule sets for special kinds of data. PCI DSS (Payment Card Industry Data Security Standard) covers card numbers. HIPAA (the US Health Insurance Portability and Accountability Act) covers health data.' },
         { term: 'Controller / Data Fiduciary', def: 'The organisation that decides why and how personal data is processed (GDPR "controller", DPDP "Data Fiduciary").' },
+        { term: 'Data inventory', def: 'A maintained list of every store and field that holds personal data, with its sensitivity class, its owner and where it was copied from (its lineage).' },
+        { term: 'Minimisation', def: 'Collecting and keeping only the personal data that the stated purpose needs.' },
+        { term: 'Masking', def: 'Hiding part or all of a value, such as <code>j***@example.com</code>, so that people and logs do not see the real value.' },
         { term: 'Pseudonymisation', def: 'Replacing identifiers so data cannot be tied to a person without extra information kept separately (Art. 4(5)); the data is still personal data.' },
         { term: 'Anonymisation', def: 'Processing so that a person is no longer identifiable by any means reasonably likely to be used (Recital 26); the result is outside GDPR.' },
         { term: 'Tokenisation', def: 'Swapping a sensitive value (a card number) for a random token, with the real value kept only in a secured vault.' },
-        { term: 'Crypto-shredding', def: 'Encrypting data with a key and later destroying the key, so every copy of the ciphertext becomes unreadable.' },
+        { term: 'Erasure orchestrator', def: 'A service that takes one "delete me" request, sends a delete step to every store in the inventory, retries failures and records the result of each step.' },
+        { term: 'Idempotent', def: 'Safe to repeat: running the same delete twice has the same effect as running it once. Retries need this.' },
+        { term: 'Crypto-shredding', def: 'Encrypting data with a key and later destroying the key, so every copy of the encrypted data (the ciphertext) becomes unreadable.' },
+        { term: 'DEK / KMS', def: 'A DEK (data encryption key) is the key that encrypts the data itself; here there is one per person. A KMS (key management service) is a hardened service that keeps a master key and uses it to encrypt ("wrap") the DEKs.' },
         { term: 'Data residency', def: 'Keeping data stored (and often processed) inside a given country or region, by law, contract or choice.' },
-        { term: 'Tombstone', def: 'A record that says "subject X was erased", replayed after restores so deleted data stays deleted.' }
+        { term: 'Regional cell', def: 'A complete, separate copy of the system in one region. A user\'s data lives only in their home cell.' },
+        { term: 'Tombstone', def: 'A record that says "subject X was erased", replayed after restores so deleted data stays deleted.' },
+        { term: 'Retention', def: 'How long a store keeps data before deleting it automatically. A time to live (TTL) is a retention period set on a record or store.' },
+        { term: 'CDC', def: 'Change data capture: a stream of every change made to a database, used to keep search indexes and the warehouse up to date.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Know your data</b>: an inventory of every store and field holding personal data, classified and with an owner and lineage',
-        '<b>Minimise by default</b> (Art. 5(1)(c), Art. 25(2)): collect only what the purpose needs, default to the least sharing',
-        '<b>Purpose and lawful basis</b> recorded per processing activity (Art. 6, Art. 30 records)',
-        '<b>Protect everywhere</b>: TLS in transit, encryption at rest, masking in logs, tokens instead of raw card numbers',
+        '<b>Know your data</b>: an inventory of every store and field holding personal data, with a sensitivity class, an owner, and a record of where it was copied from (lineage)',
+        '<b>Minimise by default</b> (Art. 5(1)(c), Art. 25(2)): collect only what the purpose needs, and share as little as possible unless the user chooses more',
+        '<b>Purpose and lawful basis</b> (the legal reason you may use the data, such as consent or a contract) recorded for each processing activity (Art. 6, Art. 30 records)',
+        '<b>Protect everywhere</b>: Transport Layer Security (TLS) on the network, encryption on disk, masking in logs, tokens instead of raw card numbers',
         '<b>Rights as workflows</b>: access, correction, erasure and opt-out run through an orchestrator with an audit trail',
         '<b>Residency by design</b>: route and store each user\'s data in the region the law or contract requires'
       ],
       nonFunctional: [
-        'Answer a data subject request within <b>one month</b> (GDPR Art. 12(3), extendable by two months for complex cases)',
+        'Answer a request from a data subject within <b>one month</b> (GDPR Art. 12(3), extendable by two months for complex cases)',
         'Live systems erased in &lt; 7 days; backups unreadable or expired within the stated retention (<em>target, not law</em>)',
         'Breach assessed and authority notified within <b>72 h</b> where feasible (Art. 33)',
-        '0 raw PII values in logs and traces (measured by a scanner in CI and on log samples)',
-        'Card data environment shrunk to the tokenisation vault and payment edge (PCI DSS scope)',
-        'Every erasure step auditable: who, what, when, result, without re-storing the erased data'
+        '0 raw PII values in logs and traces, measured by a scanner in the build pipeline, called continuous integration (CI), and on log samples',
+        'The systems that touch card data (the "card data environment") shrunk to the tokenisation vault and the payment edge, so that fewer systems fall under PCI DSS',
+        'Every erasure step auditable: who, what, when, result, without storing the erased data again'
       ],
       outOfScope: [
         '<b>"Delete the main row"</b> erasure that ignores search, caches, analytics, logs and backups',
-        '<b>Pseudonymised = anonymous</b>: hashing an email and calling the table out of scope',
+        '<b>Pseudonymised = anonymous</b>: hashing an email and claiming the table is no longer personal data',
         '<b>Log everything, scrub later</b>: raw request bodies with PII in log pipelines and third-party tools',
         '<b>Consent theatre</b>: banners that set tracking cookies before the user chooses',
         '<b>Region by accident</b>: replicating EU data to a US analytics cluster because it was the default'
@@ -133,32 +146,33 @@
     },
 
     calculator: {
+      intro: 'This compares two ways to handle "delete me" requests. <b>Manual</b>: a person opens each data store and deletes by hand. <b>Orchestrated</b>: a service does it, and people only handle the steps that fail. The work is the number of stores × the number of requests × the minutes each one takes. Compare that with the hours your team has, and with the legal deadline of one month. The last two outputs show the backup problem: a deleted person stays inside every backup until that backup expires. <b>Try this:</b> raise the engineers from 2 to 20. Deleting by hand still misses the deadline, while the orchestrated way already met it with 2.',
       inputs: [
-        { id: 'stores', label: 'Data stores holding PII', min: 3, max: 200, value: 25, log: true },
-        { id: 'req', label: 'Erasure requests per month', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' },
-        { id: 'manual', label: 'Engineer minutes per store, manual', min: 2, max: 60, value: 10, unit: 'min' },
-        { id: 'auto', label: 'Engineer minutes per store, automated (exceptions only)', min: 0, max: 5, value: 0.2, step: 0.1, unit: 'min' },
-        { id: 'backup', label: 'Backup retention', min: 0, max: 400, value: 35, unit: 'days' },
-        { id: 'team', label: 'Engineers available for erasure work', min: 0.5, max: 20, value: 2, step: 0.5, unit: 'FTE' }
+        { id: 'stores', label: 'Data stores holding personal data', help: 'How many separate places hold personal data: databases, search indexes, caches, the warehouse and so on. Each one needs its own delete. Fewer is better.', min: 3, max: 200, value: 25, log: true },
+        { id: 'req', label: 'Erasure requests per month', help: 'How many people ask to be deleted each month.', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' },
+        { id: 'manual', label: 'Engineer minutes per store, by hand', help: 'Time for a person to find and delete one person\'s data in one store. Lower is better.', min: 2, max: 60, value: 10, unit: 'min' },
+        { id: 'auto', label: 'Engineer minutes per store, orchestrated (failures only)', help: 'Average human time per store when a service does the deletes and people only look at failed steps. Lower is better.', min: 0, max: 5, value: 0.2, step: 0.1, unit: 'min' },
+        { id: 'backup', label: 'How long backups are kept', help: 'Days before a backup is deleted automatically (its retention). A deleted person stays inside each backup for this long.', min: 0, max: 400, value: 35, unit: 'days' },
+        { id: 'team', label: 'Engineers available for erasure work', help: 'Counted in full-time equivalents (FTE): 1 FTE is one person working full time, about 140 focused hours a month.', min: 0.5, max: 20, value: 2, step: 0.5, unit: 'FTE' }
       ],
       outputs: [
-        { label: 'Engineer-hours / month, manual tickets', fmt: 'raw', f: (v) => r1(v.stores * v.req * v.manual / 60) + ' h (' + (v.stores * v.req * v.manual / 60 / 140).toFixed(1) + ' FTE)' },
-        { label: 'Engineer-hours / month, orchestrated', fmt: 'raw', f: (v) => r1(v.stores * v.req * v.auto / 60) + ' h (' + (v.stores * v.req * v.auto / 60 / 140).toFixed(2) + ' FTE)' },
-        { label: 'Manual: days to clear one month of requests', fmt: 'raw', f: (v) => { const d = v.stores * v.req * v.manual / 60 / (v.team * 140) * 30; return d > 999 ? 'never (backlog grows)' : Math.ceil(d) + ' days'; } },
-        { label: 'GDPR one-month deadline (manual · orchestrated)', fmt: 'raw', f: (v) => { const m = v.stores * v.req * v.manual / 60 / (v.team * 140); const a = v.stores * v.req * v.auto / 60 / (v.team * 140); const t = (x) => (x <= 1 ? '✓ met' : '✗ backlog ' + Math.round((x - 1) * 100) + '%/mo'); return t(m) + ' · ' + t(a); } },
-        { label: 'Worst case until gone from backups (delete · shred)', fmt: 'raw', f: (v) => v.backup + ' days · 0 days (key destroyed)' },
-        { label: 'Subject copies alive in backups at any moment', fmt: 'raw', f: (v) => '≈ ' + Math.round(v.req * v.backup / 30).toLocaleString('en-US') + ' erased subjects still restorable' }
+        { label: 'Engineer-hours per month, by hand', help: 'Work needed if every delete is done manually, and how many full-time people that is. Lower is better.', fmt: 'raw', f: (v) => r1(v.stores * v.req * v.manual / 60) + ' h (' + (v.stores * v.req * v.manual / 60 / 140).toFixed(1) + ' FTE)' },
+        { label: 'Engineer-hours per month, orchestrated', help: 'Human work left when a service does the deletes. Lower is better.', fmt: 'raw', f: (v) => r1(v.stores * v.req * v.auto / 60) + ' h (' + (v.stores * v.req * v.auto / 60 / 140).toFixed(2) + ' FTE)' },
+        { label: 'By hand: days to finish one month of requests', help: 'How long your team needs for one month of requests. More than 30 days means the queue grows for ever.', fmt: 'raw', f: (v) => { const d = v.stores * v.req * v.manual / 60 / (v.team * 140) * 30; return d > 999 ? 'never (backlog grows)' : Math.ceil(d) + ' days'; } },
+        { label: 'GDPR one-month deadline (by hand · orchestrated)', help: '"Met" means the team finishes a month of requests within the month. "Backlog" shows how fast the unfinished pile grows.', fmt: 'raw', f: (v) => { const m = v.stores * v.req * v.manual / 60 / (v.team * 140); const a = v.stores * v.req * v.auto / 60 / (v.team * 140); const t = (x) => (x <= 1 ? '✓ met' : '✗ backlog ' + Math.round((x - 1) * 100) + '%/mo'); return t(m) + ' · ' + t(a); } },
+        { label: 'Longest time data survives in backups (delete · key destroyed)', help: 'With plain deletes, the data stays in backups until they expire. With crypto-shredding it is unreadable at once. Lower is better.', fmt: 'raw', f: (v) => v.backup + ' days · 0 days (key destroyed)' },
+        { label: 'Erased people still inside backups at any moment', help: 'People who were told "you are deleted" but who would come back if a backup were restored. Lower is better.', fmt: 'raw', f: (v) => '≈ ' + Math.round(v.req * v.backup / 30).toLocaleString('en-US') + ' erased subjects still restorable' }
       ],
-      note: 'Hours = stores × requests × minutes per store; one FTE ≈ 140 focused hours a month (<em>estimate</em>). "Manual" means a person checks and deletes in each store; "automated" counts only the human time to handle failed steps. With delete-based erasure a nightly full backup keeps a copy until it expires, so the worst case equals the retention. Regulators generally accept backups that are <b>put beyond use</b> and expire on schedule, provided restores replay the erasure ledger (<em>guidance varies by authority</em>). Crypto-shredding makes copies unreadable the moment the key is destroyed, as long as the key store itself is not kept in long-lived backups.'
+      note: '<b>How the numbers are worked out.</b> Hours = stores × requests × minutes per store. One full-time engineer (1 FTE) gives about 140 focused hours a month (<em>estimate</em>). "By hand" means a person checks and deletes in each store. "Orchestrated" counts only the human time spent on failed steps. With plain deletes, a nightly full backup keeps a copy until it expires, so the worst case equals the backup retention. Regulators generally accept backups that are <b>put beyond use</b> (never used for normal work) and that expire on schedule, provided every restore re-applies the list of erasures (<em>guidance varies by authority</em>). Crypto-shredding makes copies unreadable the moment the key is destroyed, as long as the key store itself is not kept in long-lived backups. <b>What to notice:</b> manual work grows with stores × requests, so it fails exactly when requests jump. And no amount of people fixes backups: only expiry or a destroyed key does.'
     },
 
     api: [
-      { m: 'DOC', p: 'Record of processing activities (Art. 30) + data inventory', d: 'Per dataset: purpose, lawful basis, categories of data and subjects, recipients, transfers, <b>retention</b>, security measures, owner, and the stores and fields where it lives (lineage).' },
-      { m: 'POLICY', p: 'Data classification standard', d: 'Levels such as Public · Internal · Confidential · Restricted (special category, card, health, government IDs). Each level fixes encryption, masking, residency, retention and who may access.' },
-      { m: 'HTTP', p: 'POST /privacy/requests  {type: "erasure", subject}', d: 'Verifies identity, records the request, starts the workflow, returns a request id and the legal deadline. Idempotent on <code>(subject, type, open)</code>.' },
-      { m: 'EVENT', p: 'privacy.erasure.requested.v1', d: 'Published by the orchestrator; every service that owns personal data subscribes, deletes or anonymises, and replies with <code>erasure.step.completed</code> including counts, never the data.' },
-      { m: 'YAML', p: 'retention.yaml (per dataset)', d: 'TTL per table, topic, index and log stream (e.g. app logs 30 d, backups 35 d, invoices 10 y for tax law). Enforced by jobs and storage lifecycle rules, checked in CI.' },
-      { m: 'ADR', p: 'ADR-014: Crypto-shredding for customer PII', d: 'Per-subject data keys wrapped by a KMS key; which fields are encrypted; why search and caches still need explicit deletes; key-store backup policy; break-glass and recovery.' }
+      { m: 'DOC', p: 'Record of processing activities (Art. 30) + data inventory', d: 'For each dataset: purpose, lawful basis, categories of data and of people, who receives it, transfers abroad, <b>retention</b>, security measures, owner, and the stores and fields where it lives (lineage).' },
+      { m: 'POLICY', p: 'Data classification standard', d: 'Levels such as Public · Internal · Confidential · Restricted (health, card, government ID numbers and other specially protected data). Each level fixes the rules for encryption, masking, residency, retention and who may access.' },
+      { m: 'HTTP', p: 'POST /privacy/requests  {type: "erasure", subject}', d: 'Verifies identity, records the request, starts the workflow, returns a request id and the legal deadline. Sending the same request twice does not create a second one: it is idempotent on <code>(subject, type, open)</code>.' },
+      { m: 'EVENT', p: 'privacy.erasure.requested.v1', d: 'Published by the orchestrator. Every service that owns personal data subscribes, deletes or anonymises, and replies with <code>erasure.step.completed</code> including counts, never the data.' },
+      { m: 'YAML', p: 'retention.yaml (per dataset)', d: 'A time to live (TTL) for each table, topic, index and log stream (e.g. app logs 30 d, backups 35 d, invoices 10 y for tax law). Enforced by jobs and storage lifecycle rules, checked in CI.' },
+      { m: 'ADR', p: 'ADR-014: Crypto-shredding for customer PII', d: 'An architecture decision record. One data key per person, encrypted ("wrapped") by a key in a key management service (KMS). It states which fields are encrypted, why search and caches still need explicit deletes, how the key store is backed up, and how emergency access and recovery work.' }
     ],
     dataModel: [
       { name: 'subject_key', store: 'Postgres (key schema, short backup retention)', fields: [['subject_id', 'uuid', 'pk'], ['wrapped_dek', 'bytea'], ['kek_id', 'text', 'idx'], ['created_at', 'timestamptz'], ['shredded_at', 'timestamptz']], note: 'One data-encryption key per person, stored wrapped by a KMS key. Crypto-shred = delete the row (and keep only the shredded marker).' },
@@ -171,15 +185,15 @@
       title: 'Privacy by design: erasure, keys, residency',
       nodes: [
         { id: 'user', label: 'Data subject', sub: 'app · privacy portal', kind: 'client', wide: [90, 60], tall: [70, 0], tip: 'The person the data is about. Requests access, correction, erasure, or withdraws consent.' },
-        { id: 'gw', label: 'Edge + consent', sub: 'region router · CMP', kind: 'edge', wide: [280, 60], tall: [210, 0], tip: 'Routes each user to their home region cell and enforces the consent state (consent management platform) before any tracking or optional processing.' },
+        { id: 'gw', label: 'Edge + consent', sub: 'region router · CMP', kind: 'edge', wide: [280, 60], tall: [210, 0], tip: 'Routes each user to their home region cell and enforces the consent state, kept by a consent management platform (CMP), before any tracking or optional processing.' },
         { id: 'orch', label: 'Erasure orchestrator', sub: 'workflow · deadlines', kind: 'service', wide: [490, 60], tall: [210, 105], tip: 'Reads the data inventory, fans out one idempotent step per store, retries, tracks the legal deadline and writes the audit trail.' },
         { id: 'audit', label: 'Audit log', sub: 'append-only · no PII', kind: 'policy', wide: [700, 60], tall: [350, 0], tip: 'Evidence for the regulator: request id, store, timestamp, result, row counts. Never the erased data itself.' },
-        { id: 'kms', label: 'Key vault', sub: 'per-subject DEKs', kind: 'policy', wide: [900, 175], tall: [350, 105], tip: 'Holds one data key per subject, wrapped by a KMS master key. Destroying a subject\'s key is crypto-shredding.' },
+        { id: 'kms', label: 'Key vault', sub: 'per-subject DEKs', kind: 'policy', wide: [900, 175], tall: [350, 105], tip: 'Holds one data encryption key (DEK) per subject, wrapped (encrypted) by a KMS master key. Destroying a subject\'s key is crypto-shredding.' },
         { id: 'svc', label: 'Service DBs', sub: 'orders · profile', kind: 'store', wide: [90, 190], tall: [70, 210], tip: 'Systems of record. PII columns encrypted with the subject key; non-PII columns in clear.' },
         { id: 'search', label: 'Search index', sub: 'OpenSearch', kind: 'store', wide: [280, 190], tall: [210, 210], tip: 'Derived copy. Encrypted fields cannot be searched, so documents must be deleted by id (or indexed on tokens).' },
         { id: 'cache', label: 'Cache', sub: 'Redis · TTL', kind: 'cache', wide: [490, 190], tall: [350, 210], tip: 'Holds decrypted values for speed. Evict on erasure and keep TTLs short.' },
         { id: 'wh', label: 'Warehouse', sub: 'pseudonymised', kind: 'store', wide: [700, 190], tall: [210, 315], tip: 'Analytics with a pseudonymous key instead of email or name. Still personal data; deletes run as batch jobs.' },
-        { id: 'bus', label: 'Event bus', sub: 'Kafka · CDC', kind: 'queue', wide: [90, 320], tall: [70, 315], tip: 'Carries changes to search and the warehouse. Topics have retention; compacted topics need tombstones (null values) for the key.' },
+        { id: 'bus', label: 'Event bus', sub: 'Kafka · CDC', kind: 'queue', wide: [90, 320], tall: [70, 315], tip: 'Carries database changes, captured by change data capture (CDC), to search and the warehouse. Topics have retention; compacted topics need tombstones (null values) for the key.' },
         { id: 'logs', label: 'Logs & traces', sub: 'masked at source', kind: 'store', wide: [490, 320], tall: [350, 315], tip: 'Mask PII before it leaves the process. Logs that are append-only can only expire, not be edited.' },
         { id: 'backup', label: 'Backups', sub: '35-day retention', kind: 'store', wide: [700, 320], tall: [210, 420], tip: 'Immutable snapshots. Rows inside cannot be deleted one by one; they expire, or become unreadable when the key is shredded.' }
       ],
@@ -203,56 +217,79 @@
 
     scenarios: [
       {
-        id: 'erase', title: 'Erasure request, orchestrated', tone: 'info',
+        id: 'erase', title: 'A "delete me" request, handled by the orchestrator', tone: 'info',
         steps: [
-          { text: 'A user asks to be forgotten. The edge verifies identity and the orchestrator records the request with a <b>due date one month out</b> (GDPR Art. 12(3)).', flow: ['user>gw', 'gw>orch', 'orch>audit'], badges: { orch: 'due in 30 d', audit: 'OPEN' } },
-          { text: 'It reads the <b>data inventory</b> and fans out one step per store: service DBs, search, cache, warehouse. Each step is keyed by <code>(request, store)</code> so retries are safe.', flow: [['orch>svc', 'orch>search', 'orch>cache', 'orch>wh']], badges: { orch: '4 steps' } },
-          { text: 'Service DB and cache finish in seconds. Search deletes the doc. The warehouse job runs nightly, so its step stays <b>PENDING</b> until tomorrow.', nodes: ['svc', 'cache', 'search', 'wh'], ok: ['svc', 'cache', 'search'], warn: ['wh'], badges: { wh: ['nightly', 'warn'] } },
-          { text: 'Logs were <b>masked at source</b>, so there is nothing to find there. Backups cannot be edited: the user is told they expire in 35 days and are never used for normal processing.', nodes: ['logs', 'backup'], warn: ['backup'], badges: { logs: ['no PII', 'ok'], backup: ['expires d+35', 'warn'] } },
-          { text: 'All live steps <b>DONE</b>. The orchestrator writes a tombstone and closes the request with evidence: stores, timestamps, row counts, no personal data.', flow: ['orch>audit'], ok: ['audit'], badges: { audit: ['DONE · 2 d', 'ok'] }, tone: 'ok' }
+          { text: 'A user asks to be forgotten. The edge checks that she is who she says. The orchestrator records the request with a <b>due date one month out</b>, the GDPR deadline in Art. 12(3).', status: 'correct', flow: ['user>gw', 'gw>orch', 'orch>audit'], badges: { orch: 'due in 30 d', audit: 'OPEN' } },
+          { text: 'The orchestrator reads the <b>data inventory</b>, the list of every store holding personal data. It sends one delete step to each: service databases, search, cache, warehouse. Each step has the id <code>(request, store)</code>, so a retry does not do the work twice. This is called idempotent.', status: 'correct', flow: [['orch>svc', 'orch>search', 'orch>cache', 'orch>wh']], badges: { orch: '4 steps' } },
+          { text: 'The service database and the cache finish in seconds. Search deletes her document. The warehouse deletes in a nightly batch job, so its step stays <b>PENDING</b> until tomorrow. Stores finishing at different times is normal; the orchestrator keeps track.', status: 'tradeoff', nodes: ['svc', 'cache', 'search', 'wh'], ok: ['svc', 'cache', 'search'], warn: ['wh'], badges: { wh: ['nightly', 'warn'] } },
+          { text: 'Logs were <b>masked at source</b>: her email was hidden before the log line was written, so there is nothing to find there. Backups cannot be edited. She is told that they expire in 35 days and are never used for normal work. <b>This is the weak point of plain deletes:</b> the data still exists for 35 days.', status: 'tradeoff', nodes: ['logs', 'backup'], warn: ['backup'], badges: { logs: ['no PII', 'ok'], backup: ['expires d+35', 'warn'] } },
+          { text: 'All live steps are <b>DONE</b>. The orchestrator writes a <b>tombstone</b> (a record that she was erased) and closes the request with evidence: stores, timestamps, row counts, and no personal data.', status: 'correct', flow: ['orch>audit'], ok: ['audit'], badges: { audit: ['DONE · 2 d', 'ok'] }, tone: 'ok' },
+          { text: '<b>This is the right design for live stores:</b> complete, on time and provable. <b>Choose orchestrated deletes alone</b> when stores are few and backups are short. When backups are kept long or cannot be changed, add crypto-shredding (next scenario).', status: 'choose', nodes: ['orch', 'backup'], ok: ['orch'], badges: { orch: ['provable erasure', 'ok'] } }
         ]
       },
       {
-        id: 'shred', title: 'Crypto-shredding', tone: 'ok',
+        id: 'shred', title: 'Erase by destroying the key (crypto-shredding)', tone: 'ok',
         steps: [
-          { text: 'At sign-up the service asks the key vault for a <b>data key</b> for this subject. PII columns are encrypted with it; the key itself is stored only <b>wrapped</b> by a KMS master key.', flow: ['gw>svc', 'orch>kms'], badges: { kms: 'DEK #42' } },
-          { text: 'Ciphertext flows on to CDC, the warehouse and nightly backups. None of them ever sees the key.', flow: ['svc>bus', 'svc>backup'], badges: { backup: 'ciphertext' } },
-          { text: 'Erasure: the orchestrator <b>destroys key #42</b>. Every encrypted copy, in the DB, on the bus and in all 35 backups, is now unreadable noise.', flow: ['orch>kms', 'kms>backup'], ok: ['kms', 'backup', 'svc'], badges: { kms: ['shredded', 'ok'], backup: ['unreadable', 'ok'] }, tone: 'ok' },
-          { text: 'It still deletes <b>plaintext</b> derivatives: the search document (you cannot full-text search ciphertext) and the cache entry. Shredding only covers what was encrypted.', flow: [['orch>search', 'orch>cache']], ok: ['search', 'cache'], badges: { search: 'deleted', cache: 'evicted' } },
-          { text: 'Caveat: if the key table sits in the same 35-day backups, restoring it brings the key back. Keep keys in a KMS or a key store with <b>short, separate backups</b>.', nodes: ['kms', 'backup'], warn: ['kms'], badges: { kms: ['own backup policy', 'warn'] }, tone: 'warn' }
+          { text: 'At sign-up the service asks the key vault for a <b>data encryption key (DEK)</b> for this one person. Her personal columns are encrypted with it. The key itself is stored only in encrypted form (<b>wrapped</b>) under a master key in the key management service (KMS).', status: 'correct', flow: ['gw>svc', 'orch>kms'], badges: { kms: 'DEK #42' } },
+          { text: 'The encrypted values (ciphertext) flow on to change data capture (CDC, the stream of database changes), the warehouse and the nightly backups. None of them ever sees the key, so none of them can read her data.', status: 'correct', flow: ['svc>bus', 'svc>backup'], badges: { backup: 'ciphertext' } },
+          { text: 'She asks to be erased. The orchestrator <b>destroys key #42</b>. Every encrypted copy, in the database, on the event bus and in all 35 backups, is now unreadable noise. <b>This solves the backup problem</b> that plain deletes cannot.', status: 'fix', flow: ['orch>kms', 'kms>backup'], ok: ['kms', 'backup', 'svc'], badges: { kms: ['shredded', 'ok'], backup: ['unreadable', 'ok'] }, tone: 'ok' },
+          { text: 'The orchestrator must still delete the <b>unencrypted (plaintext)</b> copies: the search document, because you cannot search encrypted text, and the cache entry. Destroying the key only covers what was encrypted with it.', status: 'tradeoff', flow: [['orch>search', 'orch>cache']], ok: ['search', 'cache'], badges: { search: 'deleted', cache: 'evicted' } },
+          { text: '<b>A mistake to avoid:</b> if the table of keys sits in the same 35-day backups as the data, restoring a backup brings the key back, and nothing was erased. Keep keys in a KMS or in a key store with <b>short, separate backups</b>.', status: 'wrong', nodes: ['kms', 'backup'], warn: ['kms'], badges: { kms: ['own backup policy', 'warn'] }, tone: 'warn' },
+          { text: '<b>Choose crypto-shredding</b> when copies are many, or backups are kept long or cannot be changed. The cost is a key lookup and a decrypt on every read. <b>It does not replace deletes:</b> plaintext copies in search, caches and logs still need them.', status: 'choose', nodes: ['kms', 'search', 'cache'], ok: ['kms'], badges: { kms: ['for long backups', 'ok'] } }
         ]
       },
       {
-        id: 'resurrect', title: 'Backup restore resurrects data', tone: 'err',
+        id: 'resurrect', title: 'A backup restore brings deleted people back', tone: 'err',
         steps: [
-          { text: 'An incident corrupts the orders DB. On-call restores the snapshot from <b>12 days ago</b>.', flow: ['backup>svc'], warn: ['svc'], badges: { backup: ['restore d-12', 'warn'] }, tone: 'warn' },
-          { text: '300 people erased in the last 12 days are back in the DB, and CDC immediately pushes them into search and the warehouse again.', flow: ['svc>bus', 'bus>search'], err: ['svc', 'search'], badges: { svc: ['300 resurrected', 'err'] }, tone: 'err' },
-          { text: 'Fix: the restore runbook <b>replays the tombstone ledger</b> before the DB is reopened to traffic and before CDC restarts.', flow: ['orch>audit', 'orch>svc'], ok: ['svc'], badges: { orch: 'replay tombstones' } },
-          { text: 'With crypto-shredding the restored rows are harmless: their keys are gone. You still replay to remove the now-orphaned rows.', nodes: ['kms', 'svc'], ok: ['kms', 'svc'], badges: { kms: ['keys gone', 'ok'] }, tone: 'ok' }
+          { text: 'An incident corrupts the orders database. The on-call engineer restores the snapshot from <b>12 days ago</b>.', status: 'problem', flow: ['backup>svc'], warn: ['svc'], badges: { backup: ['restore d-12', 'warn'] }, tone: 'warn' },
+          { text: '300 people were erased in those 12 days. They are all back in the database. Change data capture at once copies them into search and the warehouse again. <b>This is wrong:</b> the company promised these people they were deleted.', status: 'wrong', flow: ['svc>bus', 'bus>search'], err: ['svc', 'search'], badges: { svc: ['300 resurrected', 'err'] }, tone: 'err' },
+          { text: '<b>The fix:</b> the restore procedure <b>re-applies every tombstone</b> (the list of erasures) before the database takes traffic again and before change data capture restarts.', status: 'fix', flow: ['orch>audit', 'orch>svc'], ok: ['svc'], badges: { orch: 'replay tombstones' } },
+          { text: 'With crypto-shredding the restored rows are harmless from the first second, because their keys are gone. You still replay the tombstones, to remove the rows that are now unreadable leftovers.', status: 'fix', nodes: ['kms', 'svc'], ok: ['kms', 'svc'], badges: { kms: ['keys gone', 'ok'] }, tone: 'ok' },
+          { text: '<b>Always</b> keep a tombstone list and replay it in the restore procedure, whichever erasure method you use. <b>Add crypto-shredding</b> if even a short time with readable restored data is not acceptable.', status: 'choose', nodes: ['orch', 'backup'], ok: ['orch'], badges: { orch: ['replay on every restore', 'ok'] } }
         ]
       },
       {
-        id: 'scale', title: 'At scale: 50k requests a month', tone: 'warn',
+        id: 'scale', title: 'Busy month: 50,000 requests', tone: 'warn',
         steps: [
-          { text: 'After a news story, requests jump from 2k to <b>50k a month</b>. With 25 stores and manual tickets that is tens of thousands of engineer-hours: impossible.', nodes: ['orch'], hot: ['orch'], badges: { orch: ['50k / mo', 'warn'] }, tone: 'warn' },
-          { text: 'The orchestrator batches: one warehouse <code>DELETE … WHERE subject_key IN (…)</code> per night, bulk delete-by-query in search, per-subject key deletes in the vault.', flow: [['orch>wh', 'orch>search', 'orch>kms']], badges: { wh: 'batch 1/night' } },
-          { text: 'One downstream (a legacy CRM) fails for two days. Its steps go to <b>RETRY</b> with backoff; the dashboard shows requests at risk of missing the deadline.', nodes: ['orch', 'audit'], warn: ['orch'], badges: { audit: ['412 at risk', 'warn'] }, tone: 'warn' },
-          { text: 'It recovers, retries succeed idempotently, and every request closes inside the month. Human time is spent only on the failed steps.', flow: ['orch>audit'], ok: ['audit', 'orch'], badges: { audit: ['SLA 100%', 'ok'] }, tone: 'ok' }
+          { text: 'After a news story, requests jump from 2,000 to <b>50,000 a month</b>. With 25 stores and manual tickets that is tens of thousands of engineer-hours. <b>Manual erasure cannot do this.</b>', status: 'problem', nodes: ['orch'], hot: ['orch'], badges: { orch: ['50k / mo', 'warn'] }, tone: 'warn' },
+          { text: 'The orchestrator groups the work into batches: one warehouse <code>DELETE … WHERE subject_key IN (…)</code> per night, bulk deletes in search, and one key delete per person in the vault.', status: 'fix', flow: [['orch>wh', 'orch>search', 'orch>kms']], badges: { wh: 'batch 1/night' } },
+          { text: 'One downstream system, an old customer relationship management (CRM) tool, fails for two days. Its steps go to <b>RETRY</b>, with a longer wait between attempts each time (backoff). A dashboard shows which requests may miss the deadline.', status: 'problem', nodes: ['orch', 'audit'], warn: ['orch'], badges: { audit: ['412 at risk', 'warn'] }, tone: 'warn' },
+          { text: 'The system recovers. The retries succeed, and because each step is idempotent nothing is deleted twice or skipped. Every request closes inside the month. People spent time only on the failed steps.', status: 'correct', flow: ['orch>audit'], ok: ['audit', 'orch'], badges: { audit: ['100% on time', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose manual tickets</b> only for a very small product with a handful of requests. <b>Choose an orchestrator</b> as soon as requests or stores grow: its human cost stays almost flat, and it gives you the audit trail a regulator asks for.', status: 'choose', nodes: ['orch'], ok: ['orch'], badges: { orch: ['scales, audited', 'ok'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Start with one question: <b>do you know every place this person\'s data lives?</b> If not, build the data inventory first. Every other choice depends on it. Then decide the four things below.', status: 'choose', nodes: ['orch'], badges: { orch: ['inventory first', 'info'] } },
+          { text: '<b>How to erase.</b> Manual tickets: only for a tiny product. <b>Orchestrated deletes</b>: the default for live stores. <b>Add crypto-shredding</b> when backups are long or unchangeable, or copies are many. It costs a decrypt per read.', status: 'correct', flow: [['orch>svc', 'orch>search', 'orch>cache', 'orch>wh'], 'orch>kms', 'kms>backup'], ok: ['orch', 'kms', 'backup'], badges: { backup: ['unreadable', 'ok'] }, tone: 'ok' },
+          { text: '<b>What analytics may hold.</b> Choose <b>pseudonymised</b> data (a code instead of a name) for product analytics and machine learning: it is still personal data and must still be erased. Choose <b>aggregates only</b> (counts, no rows per person) for anything shared outside the team. Raw personal data in the warehouse is the wrong choice.', status: 'correct', nodes: ['wh'], ok: ['wh'], badges: { wh: ['pseudonymised', 'ok'] }, tone: 'ok' },
+          { text: '<b>Where data lives.</b> One region is simpler and cheaper, and it depends on legal agreements for sending data abroad. Choose <b>regional cells</b> when a law, a large customer or the legal risk requires data to stay in its country. The cost is running the system several times.', status: 'tradeoff', flow: ['user>gw', 'gw>svc'], badges: { gw: ['home region', 'info'] } },
+          { text: '<b>Logs:</b> always mask at source. A log cannot be edited later, only left to expire.', status: 'correct', nodes: ['logs'], ok: ['logs'], badges: { logs: ['masked at source', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> delete only the main row; call hashed emails "anonymous"; keep the keys in the same backups as the data; or restore a backup without replaying the tombstones.', status: 'wrong', nodes: ['svc', 'backup', 'kms'], err: ['backup'], badges: { backup: ['restore without replay', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Four real design choices. Meters are an <em>illustrative</em> model for a consumer product with ~25 PII stores, EU and Indian users, and a few thousand rights requests a month.',
+      intro: 'You are designing privacy for a consumer product with about 25 stores that hold personal data, users in the EU and India, and a few thousand "delete me" or "show me my data" requests a month. Pick one option in each row, then read the diagram, the meters and the verdict. A green bar is good and a red bar is bad. The meters are an <em>illustrative</em> model, not measurements.',
+      meterHelp: {
+        'Compliance risk': 'How likely the design is to break a privacy law or fail an audit. "Low" is good. A longer, greener bar means lower risk.',
+        'Erasure completeness': 'How long a person\'s data stays readable after they ask to be deleted, in live systems and in backups. Shorter is better.',
+        'Engineering effort': 'How much building and running work the design needs. A greener bar means less ongoing effort.',
+        'Analytics value': 'How much the analysts can still learn from the data. Higher is better, and it usually costs privacy.',
+        'Latency & cost': 'Extra delay per request and extra money to run. A greener bar means faster and cheaper.',
+        'Breach blast radius': 'How much readable personal data an attacker gets if one part is broken into. "Small" is good.'
+      },
       controls: [
-        { id: 'erase', label: 'Erasure approach', type: 'seg', value: 'orch', options: [
-          { v: 'manual', l: 'Manual tickets' }, { v: 'orch', l: 'Orchestrated deletes' }, { v: 'shred', l: 'Crypto-shredding + deletes' }] },
-        { id: 'ana', label: 'PII in analytics', type: 'seg', value: 'pseudo', options: [
-          { v: 'raw', l: 'Raw' }, { v: 'pseudo', l: 'Pseudonymised' }, { v: 'agg', l: 'Aggregated only' }] },
-        { id: 'res', label: 'Residency', type: 'seg', value: 'single', options: [
-          { v: 'single', l: 'Single region' }, { v: 'cells', l: 'Per-region cells' }] },
-        { id: 'log', label: 'Logging', type: 'seg', value: 'masked', options: [
-          { v: 'raw', l: 'Raw PII in logs' }, { v: 'masked', l: 'Masked at source' }] }
+        { id: 'erase', label: 'How "delete me" is carried out', hint: 'What happens when a person asks to be erased.', type: 'seg', value: 'orch', options: [
+          { v: 'manual', l: 'Manual tickets', hint: 'A person deletes by hand in each store. Nothing to build. Slow, easy to miss a copy, and no proof.' }, { v: 'orch', l: 'Orchestrated deletes', hint: 'A service sends a delete to every store and records each result. Fast and provable. Backups still hold the data until they expire.' }, { v: 'shred', l: 'Crypto-shredding + deletes', hint: 'Each person\'s data is encrypted with their own key; erasing destroys the key. Backups become unreadable at once. Costs a decrypt on every read.' }] },
+        { id: 'ana', label: 'Personal data in analytics', hint: 'What the analytics warehouse is allowed to hold.', type: 'seg', value: 'pseudo', options: [
+          { v: 'raw', l: 'Raw', hint: 'Names and emails as they are. Most useful to analysts. Every table becomes a leak risk and an erasure target.' }, { v: 'pseudo', l: 'Pseudonymised', hint: 'A code replaces the name and email. Per-user analysis still works. It is still personal data and must still be erased.' }, { v: 'agg', l: 'Aggregated only', hint: 'Only counts and totals, no row per person. Safest, and can be truly anonymous. You lose per-user analysis.' }] },
+        { id: 'res', label: 'Where the data is stored (residency)', hint: 'Whether user data stays in the user\'s own region.', type: 'seg', value: 'single', options: [
+          { v: 'single', l: 'Single region', hint: 'Everything in one region. Simple and cheap. Data of EU and Indian users leaves their region, which needs legal cover.' }, { v: 'cells', l: 'Per-region cells', hint: 'A full copy of the system per region; each user\'s data stays at home. Meets residency rules and limits a breach to one region. Costs several systems to run.' }] },
+        { id: 'log', label: 'What gets written to logs', hint: 'Whether personal values reach the log files.', type: 'seg', value: 'masked', options: [
+          { v: 'raw', l: 'Raw PII in logs', hint: 'Log everything as it is. Easy debugging. Personal data spreads to every log tool and cannot be edited out.' }, { v: 'masked', l: 'Masked at source', hint: 'Personal values are hidden before the line is written. Nothing to erase later. Debugging needs ids instead of emails.' }] }
       ],
       evaluate(s) {
         const c = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -272,21 +309,21 @@
           { k: 'Breach blast radius', v: blast >= 0.75 ? 'small: one region, little plaintext' : blast >= 0.45 ? 'medium' : 'large: plaintext everywhere', s: c(blast) }
         ];
         const notes = [];
-        if (E === 'manual') notes.push('Manual erasure scales linearly with requests × stores and depends on someone remembering every copy. It fails exactly when request volume spikes.');
-        if (E === 'orch') notes.push('Orchestrated deletes cover live stores, but <b>backups keep the data until expiry</b>. Document that, keep backups beyond use, and replay tombstones on restore.');
-        if (E === 'shred') notes.push('Crypto-shredding reaches backups and replicas instantly, but costs a decrypt per read and a key lookup. Search and caches holding plaintext still need explicit deletes.');
-        if (A === 'raw') notes.push('Raw PII in the warehouse makes every analyst a potential leak and every table an erasure target.');
-        if (A === 'pseudo') notes.push('Pseudonymised data is <b>still personal data</b> (Recital 26). It lowers risk and must still be erased, but only by key, not by email.');
-        if (A === 'agg') notes.push('Aggregates with small cells suppressed (e.g. k ≥ 10) can be anonymous, but you lose per-user funnels and ML features.');
-        if (R === 'single') notes.push('One region is simple, but serving EU or Indian users from elsewhere relies on transfer mechanisms (adequacy, SCCs) that courts have struck down before.');
-        if (R === 'cells') notes.push('Per-region cells keep data and access local and limit a breach to one region, at the cost of running N stacks and harder global features.');
-        if (L === 'raw') notes.push('Raw PII in logs spreads to every log vendor and cannot be edited out of append-only storage.');
+        if (E === 'manual') notes.push('Manual erasure work grows with requests × stores, and depends on someone remembering every copy. It fails exactly when the number of requests jumps.');
+        if (E === 'orch') notes.push('Orchestrated deletes cover live stores, but <b>backups keep the data until they expire</b>. Write that down, never use backups for normal work, and re-apply the tombstones (the list of erasures) after every restore.');
+        if (E === 'shred') notes.push('Crypto-shredding reaches backups and replicas at once, but costs a key lookup and a decrypt on every read. Search and caches hold unencrypted copies and still need explicit deletes.');
+        if (A === 'raw') notes.push('Raw personal data in the warehouse makes every analyst a possible leak and every table something to erase.');
+        if (A === 'pseudo') notes.push('Pseudonymised data is <b>still personal data</b> (GDPR Recital 26). It lowers risk and must still be erased, but by the code, not by email.');
+        if (A === 'agg') notes.push('Totals can be anonymous if small groups are hidden (for example, show a count only when it covers at least 10 people, written k ≥ 10). You lose per-user funnels and machine-learning features.');
+        if (R === 'single') notes.push('One region is simple. But serving EU or Indian users from elsewhere depends on legal tools for sending data abroad: an adequacy decision (the EU declares a country safe) or standard contractual clauses (SCCs). Courts have struck such tools down before.');
+        if (R === 'cells') notes.push('Per-region cells keep data and access local and limit a breach to one region. The cost is running the system once per region, and features that span regions get harder.');
+        if (L === 'raw') notes.push('Raw personal data in logs spreads to every log vendor, and cannot be edited out of storage that only allows appending.');
         let verdict;
-        if (E === 'manual' && L === 'raw') verdict = '❌ <b>Not defensible:</b> erasure by hand and PII in logs. You cannot prove deletion and every log is a breach.';
-        else if (E === 'manual') verdict = '⚠ <b>Fine for a startup with a few requests</b>, but it will not survive growth or an audit. Automate the fan-out next.';
-        else if (L === 'raw' || A === 'raw') verdict = '⚠ <b>The workflow is good, the copies are not.</b> Mask logs and pseudonymise analytics, or erasure never really finishes.';
-        else if (E === 'shred' && R === 'cells' && A !== 'raw') verdict = '✅ <b>Privacy by design:</b> regional cells, minimised analytics, masked logs and keys you can shred. Say this in the interview, and mention the cost.';
-        else verdict = '👍 <b>Solid baseline.</b> The weakest meter shows the next investment: backups (shred), residency (cells) or analytics value.';
+        if (E === 'manual' && L === 'raw') verdict = '❌ <b>Bad for any product with real users.</b> Erasure by hand and personal data in logs: you cannot prove a deletion, and every log file is a breach waiting to happen. <b>To fix it:</b> mask logs at source first, then move to orchestrated deletes.';
+        else if (E === 'manual') verdict = '⚠ <b>Acceptable only for a startup with a few requests a month.</b> It will not survive growth or an audit. <b>To fix it:</b> switch to orchestrated deletes.';
+        else if (L === 'raw' || A === 'raw') verdict = '⚠ <b>The erasure workflow is good, the copies are not.</b> Raw personal data in ' + (L === 'raw' && A === 'raw' ? 'logs and analytics' : L === 'raw' ? 'logs' : 'analytics') + ' means erasure never really finishes. <b>To fix it:</b> ' + (L === 'raw' ? 'mask logs at source' : '') + (L === 'raw' && A === 'raw' ? ' and ' : '') + (A === 'raw' ? 'pseudonymise analytics' : '') + '.';
+        else if (E === 'shred' && R === 'cells' && A !== 'raw') verdict = '✅ <b>Good for a product with users in several jurisdictions and long-lived backups.</b> This is privacy by design: regional cells, minimised analytics, masked logs and keys you can destroy. The cost is real: a decrypt per read and one system per region. Say both in the interview.';
+        else verdict = '👍 <b>Good baseline for most products.</b> To improve it, look at the weakest meter: ' + (E !== 'shred' ? 'choose crypto-shredding if backups must be unreadable at once' : 'choose per-region cells if data must stay in its country') + (E !== 'shred' && R !== 'cells' ? ', and per-region cells if data must stay in its country' : '') + '.';
         const hide = [];
         if (E === 'manual') hide.push('orch');
         if (E !== 'shred') hide.push('kms');
@@ -313,7 +350,7 @@
 
     widget: {
       title: 'Erasure fan-out: orchestrated deletes vs crypto-shredding',
-      caption: 'Submit an erasure request and watch the days tick. With <b>orchestrated deletes</b> each store finishes on its own schedule, the warehouse can fail and retry, and backups keep the data until they expire. Switch to <b>crypto-shredding</b> and destroying the subject\'s key makes every encrypted copy unreadable at once. Try <b>Restore backup</b> in both modes. The audit log records each step.'
+      caption: 'Six stores hold one person\'s data. Each bar shows how long her data stays <b>readable</b> in that store after she asks to be deleted: red = still readable (bad), green = gone or unreadable (good). The dashed line is the GDPR one-month deadline. <b>Try this order:</b> press <b>Submit erasure</b> in <b>Orchestrated deletes</b> mode and watch the raw logs stay readable for 30 days and the backups for 35, which is past the deadline. Switch <b>Logs</b> to masked and run again. Then switch to <b>Crypto-shredding</b>: destroying her key turns every encrypted store green at once. Press <b>Restore backup</b> in both modes to see when she comes back readable and when she does not. The log says after each step whether the result is right or a problem, and what fixes it.'
     },
 
     realWorld: {
@@ -355,21 +392,21 @@
     tradeoffs: {
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
-        ['Erasure mechanism', '<b>Orchestrated deletes</b>: simple reads, no crypto on the hot path', '<b>Crypto-shredding</b>: reaches backups and replicas instantly', 'Deletes when backups are short and stores few; shred when copies are many, backups long or immutable (WORM)'],
-        ['Protecting analytics', '<b>Pseudonymise</b>: per-user analysis, still personal data', '<b>Aggregate / anonymise</b>: out of scope if truly anonymous', 'Pseudonymise for product analytics and ML; aggregate for anything shared outside the team or region'],
-        ['Hiding values', '<b>Masking</b> (static for test data, dynamic at query time)', '<b>Tokenisation / FPE</b>: reversible by an authorised service', 'Mask when nobody downstream needs the value; tokenise when one system must recover it (card, Aadhaar, SSN)'],
-        ['Residency', '<b>Single region</b> + transfer mechanisms', '<b>Per-region cells</b>', 'Single region early on with adequacy or SCCs; cells once local law (localisation), big customers or risk demand it'],
-        ['Encryption', '<b>At rest + in transit</b> (storage and TLS)', '<b>Field-level / in use</b> (app-level keys, TEEs)', 'Storage encryption is table stakes; field-level for Restricted data; confidential computing when the operator itself must not see plaintext']
+        ['How to erase', '<b>Orchestrated deletes</b>: reads stay simple, with no decryption on every request', '<b>Crypto-shredding</b>: reaches backups and replicas at once', 'Deletes when backups are short and stores are few. Shredding when copies are many, or backups are long or cannot be changed (write once, read many storage, WORM)'],
+        ['Protecting analytics', '<b>Pseudonymise</b>: per-user analysis still works; the data is still personal data', '<b>Aggregate / anonymise</b>: outside the law if truly anonymous', 'Pseudonymise for product analytics and machine learning. Aggregate for anything shared outside the team or region'],
+        ['Hiding values', '<b>Masking</b>: static (changed for good in test data) or dynamic (hidden at query time)', '<b>Tokenisation</b>, or format-preserving encryption (FPE), which keeps the shape of the value: an authorised service can get the real value back', 'Mask when nobody downstream needs the value. Tokenise when one system must recover it (card number, a national ID such as India\'s Aadhaar or a US Social Security number)'],
+        ['Residency', '<b>Single region</b>, plus legal tools for sending data abroad', '<b>Per-region cells</b>', 'Single region early on, relying on an adequacy decision or standard contractual clauses (SCCs). Cells once a law that forces local storage (localisation), big customers or the legal risk demand it'],
+        ['Encryption', '<b>On disk and on the network</b> (storage encryption and TLS)', '<b>Per field, or while in use</b>: keys held by the application, or a trusted execution environment (TEE), which is protected hardware', 'Storage encryption is the minimum everywhere. Per-field encryption for Restricted data. A TEE ("confidential computing") when even the cloud operator must not see the plaintext']
       ]
     },
     failures: [
-      { f: 'Erasure misses derived copies', detect: 'Periodic canary: create a synthetic subject, erase it, then scan every store in the inventory for its markers', fix: 'Inventory-driven orchestrator; new stores cannot ship without registering an erasure handler (CI check).' },
-      { f: 'Backup restore resurrects erased people', detect: 'Post-restore job counts rows whose subject is in the tombstone ledger', fix: 'Restore runbook replays tombstones before reopening traffic and CDC; crypto-shred keys so resurrected rows stay unreadable.' },
-      { f: 'Keys restored with the data', detect: 'Key table found in the same backup set as the data it protects', fix: 'Keep DEKs in a KMS or a separate key store with short backup retention; shredded keys must not be recoverable.' },
-      { f: 'PII leaks into logs and traces', detect: 'Regex and ML scanners on log samples; alerts on emails, phone numbers, card numbers (Luhn)', fix: 'Mask at source (logging converter, structured fields), deny-list request bodies, short log retention.' },
-      { f: '"Anonymised" data is re-identifiable', detect: 'Uniqueness tests: how many rows are unique on (zip, birth date, gender)?', fix: 'Treat as pseudonymised; generalise, suppress small cells, or use aggregation or differential privacy.' },
-      { f: 'Unlawful transfer by default', detect: 'Data-flow map shows EU or Indian data in a foreign region, vendor or support tool', fix: 'Region pinning in IaC, transfer register with legal basis, regional cells for restricted data.' },
-      { f: 'Breach notice misses 72 hours', detect: 'Time from detection to DPO decision in incident drills', fix: 'Privacy steps in the incident runbook, pre-drafted notices, data inventory to answer "whose data, how much" quickly.' }
+      { f: 'Erasure misses copies made from the original', detect: 'A regular test (a canary): create a fake person, erase them, then scan every store in the inventory for their markers', fix: 'An orchestrator driven by the inventory. A new store cannot ship until it registers an erasure handler (checked in CI).' },
+      { f: 'A backup restore brings erased people back', detect: 'A job after each restore counts rows whose subject is in the tombstone list', fix: 'The restore procedure replays tombstones before traffic and change data capture restart. Crypto-shred keys, so restored rows stay unreadable.' },
+      { f: 'Keys restored together with the data', detect: 'The key table is found in the same backup set as the data it protects', fix: 'Keep data encryption keys (DEKs) in a KMS or a separate key store with short backup retention. A destroyed key must not be recoverable.' },
+      { f: 'Personal data leaks into logs and traces', detect: 'Pattern and machine-learning scanners on log samples; alerts on emails, phone numbers and card numbers (found with the Luhn checksum that card numbers follow)', fix: 'Mask at source (a logging converter, structured fields), never log request bodies, keep logs for a short time.' },
+      { f: '"Anonymised" data can be linked back to people', detect: 'Uniqueness tests: how many rows are unique on (postcode, birth date, gender)?', fix: 'Treat it as pseudonymised. Make values coarser, hide small groups, or use aggregation or differential privacy (adding calibrated random noise).' },
+      { f: 'Unlawful transfer abroad by default', detect: 'The data-flow map shows EU or Indian data in a foreign region, vendor or support tool', fix: 'Fix the region in infrastructure as code (IaC), keep a register of transfers with their legal basis, use regional cells for restricted data.' },
+      { f: 'Breach notice misses 72 hours', detect: 'In incident drills, measure the time from detection to the decision of the data protection officer (DPO)', fix: 'Privacy steps in the incident procedure, notices drafted in advance, and the data inventory to answer "whose data, how much" quickly.' }
     ],
 
     interview: [

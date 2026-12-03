@@ -24,13 +24,13 @@ SD.widget('data-privacy', function (root, ctx) {
 
     const mk = (t, cls) => el('button', { class: 'btn' + (cls ? ' ' + cls : ''), text: t });
     const bOrch = mk('Orchestrated deletes'), bShred = mk('Crypto-shredding');
-    const bGo = mk('▶ Submit erasure', 'primary'), bWeek = mk('+7 days'), bRestore = mk('⟲ Restore backup');
-    const bFail = mk('Warehouse job: ok'), bMask = mk('Logs: raw PII');
+    const bGo = mk('▶ Submit erasure', 'primary'), bWeek = mk('Skip 7 days'), bRestore = mk('⟲ Restore backup');
+    const bFail = mk('Warehouse delete job: works'), bMask = mk('Logs: raw personal data');
     root.append(el('div', { class: 'w-controls' }, bOrch, bShred, bGo, bWeek, bRestore, bFail, bMask));
 
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Erasure progress per store' });
-    stage.append(S, el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Each bar is the time the subject\'s data is still <b>readable</b> in that store. Red = readable, green = gone or unreadable. Dashed line = GDPR one-month deadline.' }));
+    stage.append(S, el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Each bar is the time the subject\'s data is still <b>readable</b> in that store. Red = still readable (bad), green = gone or unreadable (good). Dashed line = the one-month deadline of the EU privacy law (GDPR).' }));
     const stats = el('div', { class: 'w-stats' }), log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stage, stats, log);
 
@@ -69,31 +69,31 @@ SD.widget('data-privacy', function (root, ctx) {
     }
     function startReq() {
       reset(); st.day = 0; st.running = true;
-      say('Erasure request <code>REQ-7f3</code> accepted. Due in <b>30 days</b> (Art. 12(3)). Fan-out to 6 stores.');
-      if (st.mode === 'shred') { st.keyAlive = false; say('🔑 Subject key <b>DEK-42 destroyed</b> in the key vault. Encrypted copies (DB, warehouse, backups) are unreadable now.'); }
+      say('Erasure request <code>REQ-7f3</code> accepted. Due in <b>30 days</b> (GDPR Art. 12(3)). One delete step is sent to each of the 6 stores.');
+      if (st.mode === 'shred') { st.keyAlive = false; say('🔑 Her personal key <b>DEK-42 is destroyed</b> in the key vault. ✅ <b>Right result for backups:</b> every encrypted copy (database, warehouse, backups) is unreadable from this moment.'); }
       step(0);
     }
     function step(d) {
       st.items.forEach((it) => {
         if (it.done) return;
         const g = goneAt(it.s);
-        if (st.failWh && it.s.id === 'wh' && st.mode === 'orch' && d >= 2 && d < 6 && Math.floor(d) !== it.lastFail) { it.lastFail = Math.floor(d); say(`⚠ warehouse step <b>RETRY</b> (attempt ${Math.floor(d) - 1}): batch job failed.`); }
+        if (st.failWh && it.s.id === 'wh' && st.mode === 'orch' && d >= 2 && d < 6 && Math.floor(d) !== it.lastFail) { it.lastFail = Math.floor(d); say(`⚠ warehouse step <b>RETRY</b> (attempt ${Math.floor(d) - 1}): the batch job failed. A problem for this one store only. The retry is safe because each step can be repeated without harm.`); }
         if (d >= g) {
           it.done = true;
           const why = st.mode === 'shred' && it.s.enc ? 'key gone, ciphertext unreadable' : it.s.id === 'logs' && st.maskLogs ? 'masked at source: nothing to delete' : it.s.how;
-          say(`${g <= SLA ? '✓' : '✗'} <b>${it.s.name}</b>: ${why} → <b>${g <= SLA ? 'DONE' : 'DONE after deadline'}</b>`);
+          say(`${g <= SLA ? '✓' : '✗'} <b>${it.s.name}</b>: ${why} → <b>${g <= SLA ? 'DONE' : 'DONE after deadline'}</b>` + (g > SLA ? '. <b>Problem:</b> her data stayed readable here past the one-month deadline. <b>Fix:</b> crypto-shredding.' : it.s.id === 'logs' && g > 0 ? '. <b>Avoidable:</b> a log cannot be edited, so it only expires. Mask logs at source and there is nothing to wait for.' : ''));
         }
       });
       if (st.items.every((it) => it.done) && st.running) {
         st.running = false;
         const worst = Math.max(...st.items.map((it) => goneAt(it.s)));
-        say(worst <= SLA ? `🧾 Request closed in <b>${worst} d</b>. Audit: 6 steps, timestamps, row counts, no PII.` : `🧾 Live stores done, but data stayed readable for <b>${worst} d</b> (logs/backups expiry). Document it and keep copies beyond use.`);
+        say(worst <= SLA ? `🧾 ✅ <b>Right result:</b> request closed in <b>${worst} d</b>, inside the deadline. Audit record: 6 steps, timestamps, row counts, no personal data.` : `🧾 ⚠ <b>Only partly right:</b> the live stores are done, but her data stayed readable for <b>${worst} d</b> in backups. Acceptable only if you write it down and never use those backups for normal work. <b>Fix:</b> switch to Crypto-shredding.`);
       }
     }
     function paint() {
       bOrch.classList.toggle('primary', st.mode === 'orch'); bShred.classList.toggle('primary', st.mode === 'shred');
-      bFail.textContent = 'Warehouse job: ' + (st.failWh ? 'failing' : 'ok');
-      bMask.textContent = 'Logs: ' + (st.maskLogs ? 'masked' : 'raw PII');
+      bFail.textContent = 'Warehouse delete job: ' + (st.failWh ? 'fails at first' : 'works');
+      bMask.textContent = 'Logs: ' + (st.maskLogs ? 'masked at source' : 'raw personal data');
       const d = Math.max(0, st.day);
       STORES.forEach((s, i) => {
         const R = rows[i], it = st.items[i], g = goneAt(s);
@@ -113,7 +113,7 @@ SD.widget('data-privacy', function (root, ctx) {
       const worst = Math.max(...STORES.map(goneAt));
       stats.innerHTML = '';
       [['day', st.day < 0 ? '–' : Math.floor(d)], ['stores still readable', st.day < 0 ? '–' : left + ' / 6'], ['subject key', st.keyAlive ? 'alive' : 'destroyed'],
-        ['worst case', worst + ' d'], ['GDPR one month', worst <= SLA ? '✓ met' : '✗ copies past 30 d']]
+        ['longest readable', worst + ' d'], ['one-month deadline', worst <= SLA ? '✓ met' : '✗ copies past 30 d']]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     }
     function advance(n) {
@@ -123,19 +123,19 @@ SD.widget('data-privacy', function (root, ctx) {
       step(st.day); paint();
     }
 
-    bOrch.onclick = () => { st.mode = 'orch'; reset(); say('Mode: <b>orchestrated deletes</b>. Each store deletes on its own schedule.'); };
-    bShred.onclick = () => { st.mode = 'shred'; reset(); say('Mode: <b>crypto-shredding</b>. DB, warehouse and backups hold ciphertext under the subject\'s key; search and cache still hold plaintext.'); };
+    bOrch.onclick = () => { st.mode = 'orch'; reset(); say('Mode: <b>orchestrated deletes</b>. Each store deletes on its own schedule. Right for live stores; backups keep her data until they expire. Press <b>Submit erasure</b>.'); };
+    bShred.onclick = () => { st.mode = 'shred'; reset(); say('Mode: <b>crypto-shredding</b>. DB, warehouse and backups hold ciphertext under the subject\'s key; search and cache still hold unencrypted copies (plaintext) and need normal deletes. Press <b>Submit erasure</b>.'); };
     bGo.onclick = startReq;
     bWeek.onclick = () => advance(7);
-    bFail.onclick = () => { st.failWh = !st.failWh; reset(); };
-    bMask.onclick = () => { st.maskLogs = !st.maskLogs; reset(); };
+    bFail.onclick = () => { st.failWh = !st.failWh; reset(); say(st.failWh ? 'The warehouse delete job will now fail for a few days and be retried. Press <b>Submit erasure</b> and watch the retries.' : 'The warehouse delete job works again.'); };
+    bMask.onclick = () => { st.maskLogs = !st.maskLogs; reset(); say(st.maskLogs ? 'Logs are now <b>masked at source</b>: personal values never reach the log. ✅ The right choice. Press <b>Submit erasure</b>.' : 'Logs now hold <b>raw personal data</b>. ⚠ A problem: a log cannot be edited, so her data stays until the log expires at 30 days.'); };
     bRestore.onclick = () => {
       if (st.day < 0) { say('Submit an erasure first, then restore a backup taken before it.'); return; }
       st.resurrected = true;
-      if (st.mode === 'shred') say('⟲ Restored a backup from before the request. Her rows are back but <b>unreadable</b>: DEK-42 is gone. Tombstone replay removes the orphans.');
-      else say('⟲ Restored a backup from before the request: her row is <b>back and readable</b>! Replaying the tombstone ledger re-deletes it before traffic resumes.');
+      if (st.mode === 'shred') say('⟲ Restored a backup from before the request. ✅ <b>Right result:</b> her rows are back but <b>unreadable</b>, because key DEK-42 is gone. Replaying the tombstones (the list of erasures) removes the leftover rows.');
+      else say('⟲ Restored a backup from before the request. ❌ <b>Problem:</b> her row is <b>back and readable</b>. <b>The fix:</b> replay the tombstones (the list of erasures) to delete it again before the database takes traffic.');
       paint();
-      setTimeout(() => { if (my !== gen) return; st.resurrected = false; say('🪦 Tombstones replayed: <code>REQ-7f3</code> re-applied to the restored DB.'); paint(); }, 2200);
+      setTimeout(() => { if (my !== gen) return; st.resurrected = false; say('🪦 ✅ Tombstones replayed: <code>REQ-7f3</code> is applied again to the restored database. She is erased again.'); paint(); }, 2200);
     };
 
     let acc = 0;
@@ -146,7 +146,7 @@ SD.widget('data-privacy', function (root, ctx) {
     });
 
     reset();
-    say(ctx.reduced ? 'Press <b>Submit erasure</b>, then <b>+7 days</b> to step time.' : 'Press <b>Submit erasure</b>. Then switch to <b>Crypto-shredding</b> and compare. Try <b>Restore backup</b> in both modes.');
+    say(ctx.reduced ? 'Press <b>Submit erasure</b>, then <b>Skip 7 days</b> to step time. Red bars past the dashed line are a problem.' : 'Press <b>Submit erasure</b> and watch which bars stay red past the dashed deadline. Then switch to <b>Crypto-shredding</b> and compare. Try <b>Restore backup</b> in both modes.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

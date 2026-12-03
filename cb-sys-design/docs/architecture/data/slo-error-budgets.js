@@ -5,29 +5,29 @@ SD.register({
   examples: 'Google SRE book & workbook',
   tagline: 'Agree how reliable is <b>reliable enough</b>, measure it the way users feel it, and spend the leftover <b>error budget</b> on shipping. Page a human only when that budget is burning fast.',
   tldr: {
-    problem: 'Developers want to ship fast, operators want nothing to change, and nobody can say how reliable the service <i>should</i> be. Alerts fire on every blip, so people stop reading them.',
-    idea: 'Define an <b>SLI</b> (good events ÷ valid events), set an <b>SLO</b> target over a window, and treat <b>1 − SLO</b> as an <b>error budget</b>. Alert on how fast the budget burns, and let an agreed <b>error budget policy</b> decide when releases slow down.',
-    insight: 'The budget turns a political argument ("is it stable enough to ship?") into arithmetic that product and SRE both signed. 100% is the wrong target: users cannot tell 99.99% from 100%, and chasing it stops all change.',
+    problem: 'Developers want to ship changes fast. The people who run the service want nothing to change, because changes cause outages. Nobody can say how reliable the service <i>should</i> be. Alerts fire on every small blip, so people stop reading them.',
+    idea: 'Three terms. A <b>service level indicator (SLI)</b> is a measurement: good events ÷ valid events, for example successful requests ÷ all requests. A <b>service level objective (SLO)</b> is a target for that measurement over a time window, for example 99.9% over 28 days. What the target leaves over, <b>1 − SLO</b>, is the <b>error budget</b>: the amount of failure you are allowed. Alert on how fast the budget is being used up (the <b>burn rate</b>), and let an agreed <b>error budget policy</b> decide when releases slow down.',
+    insight: 'The budget turns a political argument ("is it stable enough to ship?") into arithmetic that the product team and the site reliability engineering (SRE) team both signed. 100% is the wrong target: users cannot tell 99.99% from 100%, and chasing it stops all change.',
     numbers: [
       { v: '43.2 min', l: 'error budget per 30 days at a 99.9% SLO (arithmetic: 0.1% × 43,200 min)' },
-      { v: '14.4×', l: 'fast-burn page: 2% of a 30-day budget spent in 1 hour (SRE Workbook, "Alerting on SLOs")' },
-      { v: '50%', l: 'cap on SRE time spent on toil / operational work (Google SRE book)' }
+      { v: '14.4×', l: 'burn rate that pages a person: 2% of a 30-day budget spent in 1 hour (SRE Workbook, "Alerting on SLOs")' },
+      { v: '50%', l: 'cap on SRE time spent on toil: manual, repetitive operational work (Google SRE book)' }
     ]
   },
 
   intro: {
-    what: 'An <b>SLO</b> (service level objective) is a reliability target written as a number, such as "99.9% of checkout requests succeed over 28 days". It is measured with an <b>SLI</b> (service level indicator): the share of user requests that were good. Whatever the target leaves over is the <b>error budget</b>, the amount of failure you are allowed to spend.',
+    what: 'No service works every time. Servers crash, deploys contain bugs, networks drop requests. So the useful question is not "how do we never fail?" but "<b>how much failure is acceptable?</b>". Site reliability engineering (SRE), the practice Google described for running services, answers it with three numbers.<br><br>First, a <b>service level indicator (SLI)</b>. It measures what users experience, as a ratio: <b>good events ÷ valid events</b>. Example: checkout requests that succeeded ÷ all checkout requests, which might come out at 99.96%.<br><br>Second, a <b>service level objective (SLO)</b>. It is the target for the SLI over a time window: "99.9% of checkout requests succeed over 28 days". The window can be <b>rolling</b> (always the last 28 days) or a calendar month.<br><br>Third, the <b>error budget</b>. It is what the target leaves over: 100% − 99.9% = 0.1% of requests may fail. Over 30 days that equals 43.2 minutes of total outage (0.1% × 43,200 minutes). The budget is an allowance. While some is left, the team may spend it on releases, experiments and migrations, which all carry risk.<br><br>The <b>burn rate</b> says how fast the budget is being used: the current error rate ÷ (1 − SLO). A burn rate of 1 uses exactly the whole budget by the end of the window. A burn rate of 14.4 uses 2% of a 30-day budget in one hour. Alerts are set on burn rate: phone a person (a <b>page</b>) only for a fast burn, and open a <b>ticket</b> for a slow one.<br><br>Last, an <b>error budget policy</b>: a rule, agreed in advance and signed by product and engineering, for what happens when the budget is gone. Usually feature releases pause and reliability work comes first. This matters because it replaces an argument with a number both sides accepted. A <b>service level agreement (SLA)</b> is something else: a contract with customers that carries penalties. It is set looser than the SLO, so you act before you owe money.',
     analogy: {
       icon: '📱',
       title: 'A phone plan with a monthly data allowance',
       text: 'Your plan gives you 10 GB a month. You do not panic over every megabyte; you get a warning when you burn data unusually fast ("50% used in 3 days"), and if you run out you slow down until the month rolls over. An error budget works the same way: a fixed allowance of failures per window, warnings based on <b>burn speed</b>, and a rule about what happens when it is gone. The analogy breaks in one place: you choose to spend data, but failures spend the budget for you.'
     },
-    problem: 'A team pages on every 5xx error and promises "five nines" nobody measured. The on-call engineer is woken 40 times a week, mostly for blips users never noticed. Meanwhile product wants to ship and operations wants a freeze, and the loudest voice wins. The question this answers is: <b>how much unreliability can we afford, and who decides what happens when we have used it up?</b>',
+    problem: 'A team sends a <b>page</b> (an alert that phones the engineer on call) for every server error. HTTP reports a server error as a status code from 500 to 599, written <b>5xx</b>. The team also promises "five nines" (99.999%), which nobody measured. The on-call engineer is woken 40 times a week, mostly for blips users never noticed. Meanwhile product wants to ship and operations wants a release freeze, and the loudest voice wins.<br><br><b>With an SLO of 99.9%</b> the same team has a budget of 43.2 minutes of failure every 30 days. A blip that fails a few requests uses a tiny part of it and wakes nobody. A bad deploy that fails 20% of requests uses the budget 200 times too fast and pages within minutes. And when the budget is gone, the signed policy pauses releases, so there is nothing to argue about.<br><br>The question this answers is: <b>how much unreliability can we afford, and who decides what happens when we have used it up?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Aim for 100% and alert on every error',
-        text: 'The service should never fail, so any error sends an alert to the on-call phone. It feels responsible: every failure is seen by a human.',
+        text: 'The service should never fail, so any error sends an alert to the phone of the engineer on call. It feels responsible: a human sees every failure. <b>This works until</b> the service changes often, because every change causes a few errors.',
         scene: {
           nodes: [
             { id: 'users', label: 'Users', sub: 'checkout', kind: 'client', at: [70, 0] },
@@ -43,7 +43,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Pages all night, and a war over releases',
-        text: 'Every deploy causes a few errors, so every deploy pages someone. Engineers learn to <b>ignore alerts</b>, and the real outage hides in the noise. Ops demands a freeze, product refuses, and there is no shared number to settle it.',
+        text: 'Every deploy causes a few errors, so every deploy pages someone. Engineers learn to <b>ignore alerts</b>, and the real outage hides in the noise. Operations demands a release freeze, product refuses, and there is no shared number to settle it. <b>This is the problem:</b> a 100% target makes every error an emergency and gives no way to decide when shipping is safe.',
         scene: {
           nodes: [
             { id: 'users', label: 'Users', sub: 'mostly fine', kind: 'client', at: [70, 0] },
@@ -61,7 +61,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Agree a target and spend the leftover',
-        text: 'Measure the share of <b>good requests</b> and agree a target below 100%. The gap is a <b>budget</b>. Page only when it burns fast; while budget remains, the team ships freely; when it runs out, reliability work comes first.',
+        text: 'Measure the share of <b>good requests</b> (the SLI) and agree a target below 100% (the SLO). The gap is a <b>budget</b>. Page only when it burns fast. While budget remains, the team ships freely; when it runs out, reliability work comes first. <b>This is the fix because</b> alerts now match what users feel, and one agreed number settles the release question. <b>Choose otherwise</b> for a prototype with no users yet: there is nothing meaningful to measure.',
         scene: {
           nodes: [
             { id: 'users', label: 'Users', sub: 'checkout', kind: 'client', at: [70, 0] },
@@ -90,75 +90,82 @@ SD.register({
       'You only need to know how many nines a chain of dependencies gives you: see <a href="reliability-math.html">Reliability Math</a>'
     ],
     glossary: [
+      { term: 'SRE', def: 'Site reliability engineering: the practice (and the team) that runs services with software engineering methods. Also used for a site reliability engineer.' },
       { term: 'SLI', def: 'Service level indicator: a measured ratio of good events to valid events, such as successful requests ÷ all requests.' },
       { term: 'SLO', def: 'Service level objective: a target for an SLI over a time window, such as 99.9% over 28 days.' },
       { term: 'SLA', def: 'Service level agreement: a contract with customers that includes penalties (credits, refunds) when it is missed. It is set looser than the SLO.' },
+      { term: 'Valid event', def: 'A request that counts in the SLI. Requests that fail because of the caller (a wrong address, bad input) are usually left out.' },
       { term: 'Error budget', def: '1 − SLO: the share of events allowed to fail in the window, counted in minutes or bad requests.' },
-      { term: 'Burn rate', def: 'How fast the budget is being spent relative to plan: observed error rate ÷ (1 − SLO). A burn rate of 1 uses exactly the whole budget by the end of the window.' },
-      { term: 'Rolling window', def: 'An SLO window that always covers the last N days, so a bad day ages out after N days.' },
+      { term: 'Burn rate', def: 'How fast the budget is being spent compared with the plan: observed error rate ÷ (1 − SLO). A burn rate of 1 uses exactly the whole budget by the end of the window.' },
+      { term: 'Page and ticket', def: 'A page is an alert that phones the on-call engineer at once. A ticket is a task in the team queue, handled in working hours.' },
+      { term: 'On-call', def: 'The engineer whose turn it is to respond to pages, day or night.' },
+      { term: 'Multi-window, multi-burn-rate alert', def: 'An alert rule that checks the burn rate over a long and a short window at once, at several speeds: fast burns page, slow burns open a ticket.' },
+      { term: 'Rolling window', def: 'An SLO window that always covers the last N days, so a bad day drops out after N days.' },
       { term: 'Error budget policy', def: 'A signed agreement on what the team does when the budget is spent, for example freezing feature releases.' },
-      { term: 'Toil', def: 'Manual, repetitive, automatable operational work that grows with the service and leaves no lasting value.' }
+      { term: 'Runbook and postmortem', def: 'A runbook is the written steps for handling an alert. A postmortem is a written review of an incident: what happened, why, and what will change.' },
+      { term: 'Toil', def: 'Manual, repetitive operational work that could be automated, grows with the service and leaves no lasting value.' }
     ]
   },
 
   requirements: {
     functional: [
-      'Measure reliability <b>as users experience it</b>: SLI = good events ÷ valid events, per user journey',
+      'Measure reliability <b>as users experience it</b>: SLI = good events ÷ valid events, for each user journey (a task a user wants to finish, such as checkout)',
       'Pick a target <b>below 100%</b> that keeps users happy, not the best you have ever achieved',
       'Treat <b>1 − SLO</b> as a budget to spend on releases, experiments and migrations',
-      'Alert on <b>budget burn rate</b> (symptoms), not on CPU, single errors or causes',
+      'Alert on <b>budget burn rate</b> (a symptom users feel), not on processor load, single errors or other causes',
       'A written, signed <b>error budget policy</b> says what happens when the budget is gone',
-      'Review SLOs on a fixed cadence and change them with evidence'
+      'Review SLOs on a fixed schedule and change them with evidence'
     ],
     nonFunctional: [
-      'A full outage pages within ~1 min at 99.9% (14.4× over 1 h fires after 0.1% × 14.4 × 60 min ≈ 0.86 min)',
-      'Alerts clear within ~5 min of a fix (short window = 1/12 of the long window)',
-      'Slow leaks (burn ≈ 1×) still raise a <b>ticket</b> within days',
-      'SRE toil ≤ 50% of time (Google SRE book)',
-      'SLA target looser than the SLO (e.g. SLO 99.95% behind an SLA of 99.9%) so you act before penalties',
-      'Every page is actionable and has a runbook link'
+      'A full outage pages within about 1 min at 99.9% (the 14.4× rule over 1 h fires after 0.1% × 14.4 × 60 min ≈ 0.86 min)',
+      'Alerts clear within about 5 min of a fix (the short window is 1/12 of the long window)',
+      'Slow leaks (burn rate about 1×) still raise a <b>ticket</b> within days',
+      'Site reliability engineers spend at most 50% of their time on toil (Google SRE book)',
+      'The SLA target is looser than the SLO (e.g. SLO 99.95% behind an SLA of 99.9%), so you act before penalties',
+      'Every page can be acted on and links to a runbook (the written steps for handling that alert)'
     ],
     outOfScope: [
       '<b>100% targets</b>: no room for change, and users cannot tell the difference',
-      '<b>SLOs on CPU, memory or host up-time</b> instead of user-visible outcomes',
-      '<b>SLA = SLO</b>: you learn about a breach from the customer\'s refund claim',
-      '<b>Dozens of SLOs per service</b> that nobody reviews',
-      '<b>Budget as a weapon</b>: blaming teams instead of buying reliability work'
+      '<b>SLOs on processor load, memory or host up-time</b> instead of outcomes users can see',
+      '<b>SLA = SLO</b>: you learn about a breach from the refund claim of a customer',
+      '<b>Dozens of SLOs for one service</b> that nobody reviews',
+      '<b>Budget as a weapon</b>: blaming teams instead of paying for reliability work'
     ]
   },
 
   calculator: {
+    intro: 'This turns an SLO into numbers you can act on. Set the <b>SLO target</b> and the <b>window</b> it is measured over, and the calculator shows the error budget as time and as failed requests. Then set the <b>current error rate</b> to see the <b>burn rate</b> (how many times faster than planned the budget is being used), how long the remaining budget lasts, and whether the standard alert rule would page a person, open a ticket or stay silent. Try this: with a 99.9% target, move the error rate from 0.5% up to 2% and watch the alert change from a ticket to a page.',
     inputs: [
-      { id: 'slo', label: 'SLO target', min: 95, max: 99.99, step: 0.01, value: 99.9, unit: '%', fmt: 'raw' },
-      { id: 'days', label: 'SLO window', min: 7, max: 90, value: 30, unit: 'days' },
-      { id: 'rps', label: 'Average request rate', min: 1, max: 100000, value: 200, log: true, unit: 'req/s' },
-      { id: 'err', label: 'Current error rate', min: 0.00001, max: 0.5, value: 0.005, log: true, fmt: 'pct' },
-      { id: 'used', label: 'Budget already used this window', min: 0, max: 100, step: 5, value: 25, unit: '%' }
+      { id: 'slo', label: 'SLO target (share of requests that must succeed)', help: 'The promised share of good requests. Higher means a more reliable promise and a smaller error budget.', min: 95, max: 99.99, step: 0.01, value: 99.9, unit: '%', fmt: 'raw' },
+      { id: 'days', label: 'SLO window', help: 'The period the target is measured over. A longer window gives a larger budget and reacts more slowly.', min: 7, max: 90, value: 30, unit: 'days' },
+      { id: 'rps', label: 'Average request rate', help: 'Requests per second, averaged over the window. It is used to express the budget as a number of failed requests.', min: 1, max: 100000, value: 200, log: true, unit: 'req/s' },
+      { id: 'err', label: 'Current error rate', help: 'The share of requests failing right now. Lower is better. Compare it with 1 − SLO.', min: 0.00001, max: 0.5, value: 0.005, log: true, fmt: 'pct' },
+      { id: 'used', label: 'Budget already used this window', help: 'How much of the error budget earlier failures have already spent. Lower is better.', min: 0, max: 100, step: 5, value: 25, unit: '%' }
     ],
     outputs: [
-      { label: 'Error budget per window (time at 100% errors)', fmt: 'ms', f: (v) => v.days * 86400e3 * (1 - v.slo / 100) },
-      { label: 'Error budget per window (bad requests)', f: (v) => v.rps * v.days * 86400 * (1 - v.slo / 100) },
-      { label: 'Burn rate = error rate ÷ (1 − SLO)', f: (v) => { const b = v.err / (1 - v.slo / 100); return (b < 10 ? b.toFixed(2) : b.toFixed(1)) + '×'; } },
-      { label: 'Time until the remaining budget is gone', fmt: 'ms', f: (v) => { const left = 1 - v.used / 100; if (left <= 0) return 'exhausted'; const b = v.err / (1 - v.slo / 100); return left * v.days * 86400e3 / b; } },
-      { label: 'Alert under the multi-window rule (steady error rate)', f: (v) => {
+      { label: 'Error budget for the window, as time with every request failing', help: 'How long the service could be completely down in one window and still meet the SLO. A larger budget leaves more room for change.', fmt: 'ms', f: (v) => v.days * 86400e3 * (1 - v.slo / 100) },
+      { label: 'Error budget for the window, as failed requests', help: 'How many requests may fail in one window: request rate × window × (1 − SLO).', f: (v) => v.rps * v.days * 86400 * (1 - v.slo / 100) },
+      { label: 'Burn rate = error rate ÷ (1 − SLO)', help: 'How many times faster than planned the budget is being used. 1× uses exactly the whole budget in one window. Lower is better.', f: (v) => { const b = v.err / (1 - v.slo / 100); return (b < 10 ? b.toFixed(2) : b.toFixed(1)) + '×'; } },
+      { label: 'Time until the remaining budget is gone', help: 'How long the unspent budget lasts if the current error rate continues. Longer is better.', fmt: 'ms', f: (v) => { const left = 1 - v.used / 100; if (left <= 0) return 'exhausted'; const b = v.err / (1 - v.slo / 100); return left * v.days * 86400e3 / b; } },
+      { label: 'What the alert rule does at this steady error rate', help: 'Page = phone a person now. Ticket = fix it in working hours. No alert = the budget is not at risk.', f: (v) => {
         const e = 1 - v.slo / 100, b = v.err / e, H = v.days * 24;
         if (b >= 0.02 * H / 1) return '🔴 PAGE (2% in 1 h)';
         if (b >= 0.05 * H / 6) return '🔴 PAGE (5% in 6 h)';
         if (b >= 0.10 * H / 72) return '🟡 TICKET (10% in 3 d)';
         return '🟢 no alert';
       } },
-      { label: 'Fast-burn page fires above this error rate', f: (v) => { const e = 1 - v.slo / 100; const r = 0.02 * v.days * 24 * e * 100; return '> ' + (r < 0.1 ? r.toFixed(3) : r < 10 ? r.toFixed(2) : r.toFixed(1)) + '%'; } }
+      { label: 'Error rate above which the fast-burn page fires', help: 'A steady error rate above this uses 2% of the budget in one hour, which pages a person.', f: (v) => { const e = 1 - v.slo / 100; const r = 0.02 * v.days * 24 * e * 100; return '> ' + (r < 0.1 ? r.toFixed(3) : r < 10 ? r.toFixed(2) : r.toFixed(1)) + '%'; } }
     ],
-    note: 'Budget = (1 − SLO) × window. Burn rate 1 spends exactly the whole budget by the end of the window. The alert tiers keep the SRE Workbook\'s <b>budget fractions</b> (2% in 1 h and 5% in 6 h page, 10% in 3 days tickets). For a 30-day window they give the published burn rates <b>14.4×, 6× and 1×</b>; for other windows the burn thresholds are rescaled (threshold = fraction × window hours ÷ alert window hours). Assumes a steady error rate, so both the long and the short window agree.'
+    note: '<b>How the numbers are worked out.</b> Budget = (1 − SLO) × window. Burn rate = error rate ÷ (1 − SLO); a burn rate of 1 spends exactly the whole budget by the end of the window. The alert levels keep the <b>budget fractions</b> of the SRE Workbook: 2% of the budget in 1 hour or 5% in 6 hours pages a person, and 10% in 3 days opens a ticket. For a 30-day window they give the published burn rates <b>14.4×, 6× and 1×</b>. For other windows the burn thresholds are rescaled (threshold = fraction × window hours ÷ alert window hours). The error rate is assumed to be steady, so the long and the short alert window agree. <b>What to notice:</b> each extra nine in the target makes the budget ten times smaller, so the same error rate burns it ten times faster.'
   },
 
   api: [
-    { m: 'SLO', p: 'SLO document (per service)', d: 'Service and owner, user journeys, each <b>SLI specification</b> ("ratio of checkout requests served in &lt; 300 ms") and <b>implementation</b> (which metric, measured where), target, window, rationale, and who approved it. The SRE Workbook\'s Appendix A is a template.' },
-    { m: 'POLICY', p: 'Error budget policy', d: 'What happens when the budget is spent: e.g. freeze non-urgent releases until back within SLO, postmortem for any incident using > 20% of the budget, escalation path if the teams disagree. Signed by product, dev and SRE leads (Workbook Appendix B).' },
-    { m: 'YAML', p: 'slo.yaml (Sloth / OpenSLO spec)', d: 'The SLO as code: good and total queries, objective, window, page and ticket alert labels. A generator turns it into recording and alerting rules, so every team gets the same burn-rate math.' },
-    { m: 'YAML', p: 'Prometheus rules', d: 'Recording rules for error ratios over 5m, 30m, 1h, 6h and 3d, plus multi-window burn-rate alerts with <code>severity: page</code> or <code>ticket</code> and a runbook link.' },
-    { m: 'DOC', p: 'SLA schedule (customer contract)', d: 'External promise and remedy: e.g. 99.9% monthly uptime, service credits of 10% / 25% below thresholds, exclusions (planned maintenance, customer misuse). Always looser than the internal SLO.' },
-    { m: 'DOC', p: 'Quarterly SLO review', d: 'Budget spent per service, top budget consumers (incidents, deploys, dependencies), whether the SLO still matches user happiness (support tickets, churn), and proposed target changes.' }
+    { m: 'SLO', p: 'SLO document (one for each service)', d: 'Service and owner, user journeys, each <b>SLI specification</b> (what is measured: "ratio of checkout requests served in &lt; 300 ms") and <b>implementation</b> (which metric, measured where), target, window, reasons, and who approved it. Appendix A of the SRE Workbook is a template.' },
+    { m: 'POLICY', p: 'Error budget policy', d: 'What happens when the budget is spent: e.g. freeze non-urgent releases until the service is back within its SLO, a postmortem (a written review) for any incident using > 20% of the budget, and an escalation path if the teams disagree. Signed by the product, development and SRE leads (Workbook Appendix B).' },
+    { m: 'YAML', p: 'slo.yaml (Sloth / OpenSLO spec)', d: 'The SLO written as code: the queries for good and total events, the objective, the window, and labels for page and ticket alerts. A generator turns it into recording and alerting rules, so every team gets the same burn-rate arithmetic.' },
+    { m: 'YAML', p: 'Prometheus rules', d: 'Recording rules (queries that run on a schedule and store the result) for error ratios over 5 minutes, 30 minutes, 1 hour, 6 hours and 3 days, plus burn-rate alerts over several windows with <code>severity: page</code> or <code>ticket</code> and a runbook link.' },
+    { m: 'DOC', p: 'SLA schedule (customer contract)', d: 'The outside promise and what the customer gets when it is missed: e.g. 99.9% monthly uptime, service credits of 10% / 25% below thresholds, exclusions (planned maintenance, customer misuse). Always looser than the internal SLO.' },
+    { m: 'DOC', p: 'Quarterly SLO review', d: 'Budget spent by each service, what spent the most (incidents, deploys, dependencies), whether the SLO still matches user happiness (support tickets, customers leaving), and proposed target changes.' }
   ],
   dataModel: [
     { name: 'slo_definition', store: 'Git (YAML) → Postgres catalog', fields: [['slo_id', 'text', 'pk'], ['service', 'text', 'idx'], ['journey', 'text'], ['sli_good_query', 'text'], ['sli_valid_query', 'text'], ['objective', 'numeric(6,4)'], ['window', 'interval'], ['owner_team', 'text', 'fk']], note: 'The source of truth lives in Git and is reviewed like code; the catalog powers dashboards and reviews.' },
@@ -171,15 +178,15 @@ SD.register({
     title: 'SLO pipeline: from requests to pages and release decisions',
     nodes: [
       { id: 'users', label: 'Users', sub: 'checkout journey', kind: 'client', wide: [90, 0], tall: [70, 0], tip: 'The SLI should reflect what these people experience: did the request succeed, and was it fast enough?' },
-      { id: 'lb', label: 'Load balancer', sub: 'SLI measured here', kind: 'edge', wide: [290, 0], tall: [210, 0], tip: 'Measuring at the load balancer also catches requests that never reached a healthy server. Client-side (RUM) or synthetic probes are closer still to the user.' },
+      { id: 'lb', label: 'Load balancer', sub: 'SLI measured here', kind: 'edge', wide: [290, 0], tall: [210, 0], tip: 'Measuring at the load balancer also catches requests that never reached a healthy server. Measurements in the browser, called real user monitoring (RUM), or synthetic probes (scripted test requests) are closer still to the user.' },
       { id: 'svc', label: 'Checkout service', sub: 'SLO 99.9% · 28 d', kind: 'service', wide: [490, 0], tall: [350, 0], tip: 'Exports request counters by status and latency buckets (e.g. Micrometer histograms with an SLO boundary at 300 ms).' },
-      { id: 'dep', label: 'Payment provider', sub: 'dependency · 99.9%', kind: 'external', wide: [690, 0], tall: [350, 105], tip: 'A hard dependency caps your SLO: without retries, caching or a fallback you cannot promise more than it does.' },
+      { id: 'dep', label: 'Payment provider', sub: 'dependency · 99.9%', kind: 'external', wide: [690, 0], tall: [350, 105], tip: 'A hard dependency (one you cannot work without) limits your SLO: without retries, caching or a fallback you cannot promise more than it does.' },
       { id: 'prom', label: 'Prometheus', sub: 'good / valid counters', kind: 'store', wide: [290, 110], tall: [210, 105], tip: 'Scrapes counters; ratios over any window come from rate() at query time.' },
       { id: 'rules', label: 'Recording rules', sub: 'ratio 5m … 3d', kind: 'compute', wide: [490, 110], tall: [210, 210], tip: 'Pre-computes error ratios over 5m, 30m, 1h, 6h and 3d so alerts and dashboards are cheap.' },
       { id: 'budget', label: 'Budget policy', sub: 'freeze if exhausted', kind: 'policy', wide: [690, 110], tall: [70, 210], tip: 'The signed agreement: what happens to releases when the budget is spent, and who can grant an exception.' },
-      { id: 'deploy', label: 'CI/CD', sub: 'release gate', kind: 'service', wide: [890, 110], tall: [70, 105], tip: 'Checks the remaining budget before promoting a release; can roll back automatically.' },
+      { id: 'deploy', label: 'CI/CD', sub: 'release gate', kind: 'service', wide: [890, 110], tall: [70, 105], tip: 'The pipeline for continuous integration (CI) and continuous delivery (CD): it builds, tests and releases code. It checks the remaining budget before promoting a release, and can roll back automatically.' },
       { id: 'alert', label: 'Alertmanager', sub: 'burn-rate alerts', kind: 'service', wide: [490, 220], tall: [210, 315], tip: 'Routes severity=page to the on-call phone and severity=ticket to the team queue.' },
-      { id: 'oncall', label: 'On-call SRE', sub: 'paged on fast burn', kind: 'person', wide: [290, 220], tall: [70, 315], tip: 'Only woken when budget is burning fast enough to matter (e.g. 2% of the month in an hour).' },
+      { id: 'oncall', label: 'On-call SRE', sub: 'paged on fast burn', kind: 'person', wide: [290, 220], tall: [70, 315], tip: 'A site reliability engineer (SRE) whose turn it is to answer alerts. Only woken when budget is burning fast enough to matter (e.g. 2% of the month in an hour).' },
       { id: 'ticket', label: 'Ticket queue', sub: 'slow burn', kind: 'queue', wide: [690, 220], tall: [350, 315], tip: 'Slow leaks become tickets handled in working hours.' },
       { id: 'product', label: 'Product team', sub: 'roadmap owner', kind: 'team', wide: [890, 220], tall: [350, 210], tip: 'Co-signs the SLO and the policy; decides what to ship while budget remains.' }
     ],
@@ -204,67 +211,92 @@ SD.register({
 
   scenarios: [
     {
-      id: 'measure', title: 'How the SLI is measured', tone: 'info',
+      id: 'measure', title: 'How reliability is measured: the SLI', tone: 'info',
       steps: [
-        { text: 'A user checks out. The <b>load balancer</b> sees the request and its outcome, so even requests that never reach a healthy pod are counted.', flow: ['users>lb', 'lb>svc'] },
-        { text: 'Counters go up: <code>requests_total</code> (valid events) and <code>requests_total{status=~"5.."}</code>. A latency SLI uses the histogram bucket <code>le="0.3"</code> (served in ≤ 300 ms).', flow: [['lb>prom', 'svc>prom']], badges: { prom: 'good / valid' } },
-        { text: '<b>Recording rules</b> turn counters into error ratios over 5m, 30m, 1h, 6h and 3d. 4xx caused by the client are usually <b>not valid events</b>: they are excluded, not counted as good.', flow: ['prom>rules'], badges: { rules: '0.04% (1h)' } },
-        { text: 'Over 28 days the SLI is 99.96% against a 99.9% SLO: <b>60% of the budget is left</b>. The release gate stays green.', flow: ['rules>budget', 'budget>deploy'], ok: ['budget'], badges: { budget: ['60% left', 'ok'] }, tone: 'ok' }
+        { text: 'A user checks out. The <b>load balancer</b> (the entry point that spreads requests over servers) sees every request and its outcome, so even requests that never reach a healthy server are counted.', status: 'correct', flow: ['users>lb', 'lb>svc'] },
+        { text: 'Counters go up: <code>requests_total</code> counts every valid request, and <code>requests_total{status=~"5.."}</code> counts the ones that failed with a server error (HTTP status 500 to 599, written 5xx). A speed SLI uses the histogram bucket <code>le="0.3"</code>: requests served in 300 ms or less.', flow: [['lb>prom', 'svc>prom']], badges: { prom: 'good / valid' } },
+        { text: '<b>Recording rules</b> (queries that run on a schedule and store their result) turn the counters into error ratios over 5 minutes, 30 minutes, 1 hour, 6 hours and 3 days. Errors caused by the client (status 400 to 499, written 4xx) are usually <b>not valid events</b>: they are left out, not counted as good.', status: 'correct', flow: ['prom>rules'], badges: { rules: '0.04% (1h)' } },
+        { text: 'Over 28 days the SLI is 99.96% against an SLO of 99.9%. Only 0.04% failed of the 0.1% allowed, so <b>60% of the budget is left</b>. The release gate stays green: the team may ship.', status: 'correct', flow: ['rules>budget', 'budget>deploy'], ok: ['budget'], badges: { budget: ['60% left', 'ok'] }, tone: 'ok' },
+        { text: '<b>Measure where the user is.</b> Choose the load balancer for the SLO: it is cheap and sees failures the application never sees. Add measurements in the browser or test probes if failures can happen before the load balancer. <b>Wrong:</b> an SLI built on processor load or server up-time, which can look healthy while users get errors.', status: 'choose', nodes: ['lb', 'prom'], ok: ['lb'], badges: { lb: ['measure here', 'ok'] } }
       ]
     },
     {
-      id: 'fastburn', title: 'Bad deploy: fast burn → page', tone: 'err',
+      id: 'fastburn', title: 'Bad deploy: fast burn, so a person is paged', tone: 'err',
       steps: [
-        { text: 'A deploy ships a bug. <b>20% of checkouts fail</b>. With a 99.9% SLO that is a <b>burn rate of 200×</b>: the whole month\'s budget would be gone in about 3.6 hours.', flow: ['deploy>svc', 'users>lb', 'lb>svc'], err: ['svc'], badges: { svc: ['20% errors', 'err'] }, tone: 'err' },
-        { text: 'The <b>1 h</b> error ratio crosses 14.4 × 0.1% = 1.44% within minutes, and the <b>5 m</b> ratio confirms it is still happening. Both conditions are true, so the alert fires.', flow: ['prom>rules', 'rules>alert'], badges: { rules: ['1h: 200× · 5m: 200×', 'err'] } },
-        { text: 'Alertmanager sends <code>severity=page</code>. The on-call engineer opens the runbook: "recent deploy? roll back first, debug later".', flow: ['alert>oncall'], err: ['oncall'], badges: { oncall: ['PAGE', 'err'] } },
-        { text: 'Rollback through CI/CD. Errors stop. The <b>5 m window</b> drops below threshold within minutes, so the page resolves fast instead of firing for another hour.', flow: ['oncall>deploy', 'deploy>svc'], ok: ['svc'], badges: { svc: ['rolled back', 'ok'] }, tone: 'ok' },
-        { text: 'Damage: 25 min at 20% errors ≈ <b>12% of the 30-day budget</b> (25 × 0.2 ÷ 43.2). Under the Workbook\'s example policy, a single incident over 20% would require a postmortem.', nodes: ['budget'], warn: ['budget'], badges: { budget: ['−12%', 'warn'] } }
+        { text: 'A deploy ships a bug. <b>20% of checkouts fail</b>. The SLO of 99.9% allows 0.1%, so the <b>burn rate is 200×</b>: the budget of the whole month would be gone in about 3.6 hours.', status: 'problem', flow: ['deploy>svc', 'users>lb', 'lb>svc'], err: ['svc'], badges: { svc: ['20% errors', 'err'] }, tone: 'err' },
+        { text: 'The error ratio over the last <b>1 hour</b> crosses 14.4 × 0.1% = 1.44% within minutes, and the ratio over the last <b>5 minutes</b> confirms that it is still happening. Both conditions are true, so the alert fires.', status: 'correct', flow: ['prom>rules', 'rules>alert'], badges: { rules: ['1h: 200× · 5m: 200×', 'err'] } },
+        { text: 'Alertmanager sends the alert with <code>severity=page</code>, which phones the engineer on call. The runbook says: "recent deploy? roll back first, debug later".', flow: ['alert>oncall'], err: ['oncall'], badges: { oncall: ['PAGE', 'err'] } },
+        { text: 'The engineer rolls back through the delivery pipeline. Errors stop. The <b>5-minute window</b> drops below the threshold within minutes, so the page clears fast instead of firing for another hour.', status: 'fix', flow: ['deploy>svc'], nodes: ['oncall'], ok: ['svc'], badges: { svc: ['rolled back', 'ok'] }, tone: 'ok' },
+        { text: 'The damage: 25 min at 20% errors ≈ <b>12% of the 30-day budget</b> (25 × 0.2 ÷ 43.2). Under the example policy in the SRE Workbook, a single incident that used more than 20% would require a postmortem.', status: 'tradeoff', nodes: ['budget'], warn: ['budget'], badges: { budget: ['−12%', 'warn'] } },
+        { text: '<b>Paging was right here:</b> at 200× the budget would not last the night. <b>Page a person</b> only for a burn this fast (2% of the budget in an hour, or 5% in six hours). The second, short window is what makes the alert stop soon after the fix.', status: 'choose', nodes: ['alert', 'oncall'], badges: { alert: ['page on fast burn', 'info'] } }
       ]
     },
     {
-      id: 'slowburn', title: 'Slow leak: ticket, not a page', tone: 'warn',
+      id: 'slowburn', title: 'Slow leak: a ticket, not a page', tone: 'warn',
       steps: [
-        { text: 'The payment provider starts timing out on <b>0.3% of calls</b>. Burn rate = 0.3% ÷ 0.1% = <b>3×</b>. Nobody would notice on a dashboard.', flow: ['svc>dep'], warn: ['dep'], badges: { dep: ['0.3% timeouts', 'warn'] }, tone: 'warn' },
-        { text: '3× is below the page thresholds (14.4× in 1 h, 6× in 6 h), so <b>nobody is woken up</b>. A static "errors &gt; 1%" alert would also stay silent, forever.', flow: ['prom>rules'], badges: { rules: '1h: 3× · 6h: 3×' } },
-        { text: 'After roughly a day the <b>3-day</b> ratio passes 1× while the 6 h window confirms it is ongoing. A <b>ticket</b> lands in the team queue.', flow: ['rules>alert', 'alert>ticket', 'ticket>product'], badges: { ticket: ['TICKET', 'warn'] } },
-        { text: 'The team adds a retry with a deadline and a circuit breaker around the provider. Left alone, this leak would have spent the <b>whole budget in 10 days</b>.', nodes: ['svc', 'dep'], ok: ['svc'], badges: { svc: ['retry + breaker', 'ok'] }, tone: 'ok' }
+        { text: 'The payment provider starts timing out on <b>0.3% of calls</b>. Burn rate = 0.3% ÷ 0.1% = <b>3×</b>. Nobody would notice this on a dashboard.', status: 'problem', flow: ['svc>dep'], warn: ['dep'], badges: { dep: ['0.3% timeouts', 'warn'] }, tone: 'warn' },
+        { text: '3× is below the page thresholds (14.4× over 1 hour, 6× over 6 hours), so <b>nobody is woken up</b>. That is right: nothing has to be fixed tonight. But a fixed "errors &gt; 1%" alert would also stay silent, for ever, and that would be wrong.', status: 'correct', flow: ['prom>rules'], badges: { rules: '1h: 3× · 6h: 3×' } },
+        { text: 'After roughly a day the burn rate over the last <b>3 days</b> passes 1×, and the 6-hour window confirms that the leak is still going. A <b>ticket</b> lands in the team queue.', status: 'correct', flow: ['rules>alert', 'alert>ticket', 'ticket>product'], badges: { ticket: ['TICKET', 'warn'] } },
+        { text: 'The team adds a retry with a time limit and a circuit breaker (a switch that stops calling a failing dependency for a while) around the provider. Left alone, this leak would have spent the <b>whole budget in 10 days</b>.', status: 'fix', nodes: ['svc', 'dep'], ok: ['svc'], badges: { svc: ['retry + breaker', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a ticket</b> for a slow burn: it must be fixed, but in working hours. <b>Never rely on a fixed threshold alone:</b> a leak below the threshold can use up the whole budget without a single alert.', status: 'choose', nodes: ['ticket', 'alert'], badges: { ticket: ['slow burn', 'info'] } }
       ]
     },
     {
-      id: 'freeze', title: 'Budget exhausted: the policy kicks in', tone: 'warn',
+      id: 'freeze', title: 'Budget used up: the policy decides', tone: 'warn',
       steps: [
-        { text: 'Three incidents in two weeks. The 28-day SLI is 99.87%: the budget is <b>overspent by 30%</b>.', flow: ['rules>budget'], err: ['budget'], badges: { budget: ['−30%', 'err'] }, tone: 'err' },
-        { text: 'The <b>error budget policy</b>, signed months ago, applies: feature releases pause; only P0 bug and security fixes ship. Nobody has to win an argument.', flow: ['budget>deploy'], warn: ['deploy'], badges: { deploy: ['features frozen', 'warn'] }, tone: 'warn' },
-        { text: 'The product team re-plans the sprint around <b>reliability work</b> from the postmortems: better canaries, a fallback for the payment provider, load tests.', flow: ['product>budget', 'product>deploy'], nodes: ['product'], badges: { product: 'reliability sprint' } },
-        { text: 'With a <b>rolling 28-day window</b>, the bad days age out one by one. When the SLI is back above 99.9%, releases resume automatically.', flow: ['rules>budget', 'budget>deploy'], ok: ['budget', 'deploy'], badges: { budget: ['back in SLO', 'ok'] }, tone: 'ok' }
+        { text: 'Three incidents in two weeks. The 28-day SLI is 99.87%, below the 99.9% target: the budget is <b>overspent by 30%</b>.', status: 'problem', flow: ['rules>budget'], err: ['budget'], badges: { budget: ['−30%', 'err'] }, tone: 'err' },
+        { text: 'The <b>error budget policy</b>, signed months ago, applies. Feature releases pause. Only the most urgent bug fixes, called priority zero (P0), and security fixes ship. Nobody has to win an argument.', status: 'tradeoff', flow: ['budget>deploy'], warn: ['deploy'], badges: { deploy: ['features frozen', 'warn'] }, tone: 'warn' },
+        { text: 'The product team plans the next weeks around <b>reliability work</b> from the postmortems: better canaries (releasing to a small share of traffic first), a fallback for the payment provider, load tests.', status: 'fix', flow: ['product>budget', 'product>deploy'], nodes: ['product'], badges: { product: 'reliability sprint' } },
+        { text: 'With a <b>rolling 28-day window</b>, the bad days drop out one by one. When the SLI is back above 99.9%, releases resume automatically.', status: 'correct', flow: ['rules>budget', 'budget>deploy'], ok: ['budget', 'deploy'], badges: { budget: ['back in SLO', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose an enforced freeze</b> when leadership has signed the policy and the teams trust the SLO. <b>Choose a soft policy</b> (the budget guides priorities, with no automatic stop) while that trust is still being built. <b>No policy at all is wrong:</b> the budget becomes a chart that changes nothing.', status: 'choose', nodes: ['budget', 'product'], badges: { budget: ['signed in advance', 'info'] } }
       ]
     },
     {
-      id: 'deps', title: 'At scale: dependencies cap your SLO', tone: 'warn',
+      id: 'deps', title: 'At scale: your dependencies limit your SLO', tone: 'warn',
       steps: [
-        { text: 'Checkout wants 99.95%. It calls three hard dependencies in series, each with a 99.9% SLO. If any one fails, checkout fails.', flow: ['users>lb', 'lb>svc', 'svc>dep'], badges: { dep: '×3 at 99.9%' } },
-        { text: 'Composite availability ≈ 0.999³ ≈ <b>99.7%</b>, below the 99.95% target. The SLO is <b>impossible</b> as designed, however good checkout\'s own code is.', nodes: ['svc', 'dep'], err: ['svc'], badges: { svc: ['≤ 99.7%', 'err'] }, tone: 'err' },
-        { text: 'Options: make dependencies soft (cache, queue the payment capture, degrade gracefully), add redundancy, or negotiate a stricter internal SLO from the platform team.', nodes: ['svc', 'dep', 'product'], badges: { product: 'trade-off' } },
-        { text: 'Platforms publish SLOs too, written from the <b>consumer\'s view</b> (e.g. "99.95% of produce calls ack in &lt; 50 ms"), so teams can do this arithmetic before promising anything.', nodes: ['dep', 'svc'], ok: ['svc'], badges: { svc: ['async capture', 'ok'] }, tone: 'ok' }
+        { text: 'Checkout wants 99.95%. It calls three hard dependencies (services it cannot work without) one after the other, each with an SLO of 99.9%. If any one fails, checkout fails.', flow: ['users>lb', 'lb>svc', 'svc>dep'], badges: { dep: '×3 at 99.9%' } },
+        { text: 'All three must work at the same time, so their availabilities multiply: 0.999³ ≈ <b>99.7%</b>, below the 99.95% target. The SLO is <b>impossible</b> as designed, however good the code of checkout itself is.', status: 'problem', nodes: ['svc', 'dep'], err: ['svc'], badges: { svc: ['≤ 99.7%', 'err'] }, tone: 'err' },
+        { text: 'The options: make a dependency soft (serve from a cache, put the payment capture on a queue to run later, or offer a reduced service), add redundancy, or negotiate a stricter internal SLO with the platform team.', status: 'fix', nodes: ['svc', 'dep', 'product'], badges: { product: 'trade-off' } },
+        { text: 'Platforms publish SLOs too, written from the <b>point of view of the team that uses them</b> (e.g. "99.95% of produce calls are confirmed in &lt; 50 ms"), so teams can do this arithmetic before promising anything.', status: 'correct', nodes: ['dep', 'svc'], ok: ['svc'], badges: { svc: ['async capture', 'ok'] }, tone: 'ok' },
+        { text: '<b>Do this arithmetic before you promise a number.</b> If your hard dependencies multiplied together come out below your target, lower the target or make a dependency soft. <b>Never promise more than your dependencies allow.</b>', status: 'choose', nodes: ['svc', 'dep'], badges: { dep: ['limits your SLO', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'An SLO setup is four decisions: the target, the alerts, the window and the policy. Each has a usual answer and a reason to pick another.', status: 'choose', nodes: ['budget'], badges: { budget: ['four decisions', 'info'] } },
+        { text: '<b>Target:</b> choose the lowest number that keeps users happy, often 99.9%. Choose 99.99% only when users truly need it and every dependency can support it, because the budget is ten times smaller. <b>Never choose 100%.</b>', status: 'correct', nodes: ['svc', 'dep'], ok: ['svc'], badges: { svc: ['below 100%', 'ok'] }, tone: 'ok' },
+        { text: '<b>Alerts:</b> choose burn-rate alerts over several windows. A fast burn pages a person; a slow burn opens a ticket. Use a fixed threshold only for hard limits such as a full disk.', status: 'correct', nodes: ['rules', 'alert', 'oncall', 'ticket'], ok: ['alert'], badges: { oncall: ['fast burn', 'info'], ticket: ['slow burn', 'info'] }, tone: 'ok' },
+        { text: '<b>Window:</b> choose a rolling 28 days for running the service and for alerting: bad days drop out smoothly, and every weekday is counted four times. Choose a calendar month for reports against a customer contract.', status: 'correct', nodes: ['rules'], ok: ['rules'], badges: { rules: ['28 days rolling', 'ok'] }, tone: 'ok' },
+        { text: '<b>Policy:</b> choose a signed error budget policy. Start soft, and enforce a release freeze once leadership backs it.', status: 'correct', nodes: ['budget', 'deploy', 'product'], ok: ['budget'], badges: { budget: ['signed policy', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never:</b> an SLO on processor load instead of what users see; an SLA equal to the SLO; a target copied from your best month; a budget with no policy behind it.', status: 'wrong', nodes: ['svc', 'budget'], err: ['budget'], badges: { budget: ['no policy = no effect', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Each control is a real choice an SRE lead makes. Meter values are <em>illustrative</em> but follow the Workbook\'s reasoning: precision, recall, detection time and reset time are the four properties of an alert.',
+    intro: 'You are setting up an SLO for the checkout service in the diagram. Pick one option in each row, then read the meters and the verdict below them. A green bar is good and a red bar is bad. The meter values are <em>illustrative</em>, but they follow the reasoning of the SRE Workbook, which judges an alert by four properties: precision, recall, detection time and reset time.',
     diagram: null,
+    meterHelp: {
+      'Error budget': 'How much failure the target allows in one window, as time of total outage. More budget means more room for releases; less means a stricter promise.',
+      'Alert precision': 'Of the pages sent, the share that pointed at a real threat to the budget. Higher is better: fewer false alarms.',
+      'Alert recall': 'Of the real threats to the budget, the share that raised an alert. Higher is better: fewer missed problems.',
+      'Detection time (full outage)': 'How long after a complete outage starts before a person is paged. Lower is better.',
+      'Alert reset time': 'How long the alert keeps firing after the problem is fixed. Lower is better.',
+      'Release velocity': 'How freely the team can ship changes. Higher is better. Tight targets and freezes lower it.',
+      'On-call load': 'Roughly how many times a week the on-call engineer is paged. Lower is better.'
+    },
     controls: [
-      { id: 'slo', label: 'SLO target', type: 'seg', value: '99.9', options: [
-        { v: '99', l: '99%' }, { v: '99.5', l: '99.5%' }, { v: '99.9', l: '99.9%' }, { v: '99.95', l: '99.95%' }, { v: '99.99', l: '99.99%' }] },
-      { id: 'alert', label: 'Alerting strategy', type: 'seg', value: 'mwmbr', options: [
-        { v: 'static', l: 'Static: errors > 1% for 5m', hint: 'The classic threshold, unrelated to the SLO' },
-        { v: 'single', l: 'Burn rate, one window', hint: '14.4× over 1 h only' },
-        { v: 'mwmbr', l: 'Multi-window, multi-burn-rate', hint: 'SRE Workbook: 1h+5m, 6h+30m page; 3d+6h ticket' }] },
-      { id: 'window', label: 'SLO window', type: 'seg', value: '28d', options: [
-        { v: '7d', l: '7 days rolling' }, { v: '28d', l: '28 days rolling' }, { v: '30cal', l: '30 days calendar' }] },
-      { id: 'policy', label: 'Error budget policy', type: 'seg', value: 'soft', options: [
-        { v: 'none', l: 'None (dashboard only)' }, { v: 'soft', l: 'Soft: prioritise fixes' }, { v: 'freeze', l: 'Enforced release freeze' }] }
+      { id: 'slo', label: 'SLO target', hint: 'The share of requests that must succeed. Each extra nine makes the error budget ten times smaller.', type: 'seg', value: '99.9', options: [
+        { v: '99', l: '99%', hint: '1 request in 100 may fail. The most room for change; users see more failures.' }, { v: '99.5', l: '99.5%', hint: '1 request in 200 may fail. Still a relaxed target.' }, { v: '99.9', l: '99.9%', hint: '1 request in 1,000 may fail. A common target for a service that users touch directly.' }, { v: '99.95', l: '99.95%', hint: '1 request in 2,000 may fail. Half the budget of 99.9%.' }, { v: '99.99', l: '99.99%', hint: '1 request in 10,000 may fail. Very little budget: it needs automatic rollback and redundancy.' }] },
+      { id: 'alert', label: 'What triggers an alert', hint: 'The condition that phones the engineer on call.', type: 'seg', value: 'mwmbr', options: [
+        { v: 'static', l: 'Fixed threshold: errors > 1% for 5 min', hint: 'The classic rule, unrelated to the SLO. Simple, but it pages on harmless blips or misses slow leaks.' },
+        { v: 'single', l: 'Burn rate, one window', hint: 'Page when the budget burns at 14.4× over the last hour. Tied to the budget, but slow to clear and blind to slower burns.' },
+        { v: 'mwmbr', l: 'Burn rate, several windows and speeds', hint: 'The SRE Workbook rule, called multi-window, multi-burn-rate. Fast burns page (1 h with 5 min, 6 h with 30 min); slow burns open a ticket (3 days with 6 h). It catches both and clears quickly.' }] },
+      { id: 'window', label: 'SLO window', hint: 'The period over which the target is measured.', type: 'seg', value: '28d', options: [
+        { v: '7d', l: '7 days, rolling', hint: 'Always the last 7 days. A small budget: one incident can use it all, and it is forgotten in a week.' }, { v: '28d', l: '28 days, rolling', hint: 'Always the last 28 days. Bad days drop out smoothly, and every weekday is counted four times.' }, { v: '30cal', l: 'Calendar month (30 days)', hint: 'Matches contracts and monthly reports, but the budget resets on the 1st.' }] },
+      { id: 'policy', label: 'What happens when the budget is used up (error budget policy)', hint: 'The agreed rule that links the budget to release decisions.', type: 'seg', value: 'soft', options: [
+        { v: 'none', l: 'Nothing (dashboard only)', hint: 'The budget is only a chart. Nothing changes when it runs out, so nothing protects reliability.' }, { v: 'soft', l: 'Soft: fixes get priority', hint: 'The budget guides priorities: reliability fixes move up the list, but releases are not blocked.' }, { v: 'freeze', l: 'Enforced release freeze', hint: 'Feature releases stop until the service is back within its SLO. The strongest protection; it slows delivery.' }] }
     ],
     evaluate(s) {
       const slo = +s.slo, e = 1 - slo / 100;
@@ -304,7 +336,7 @@ SD.register({
         { k: 'Error budget', v: dur(budgetMin) + ' per ' + days + ' d', s: clamp(Math.log10(Math.max(budgetMin, 1)) / Math.log10(400)), hint: 'room to change' },
         { k: 'Alert precision', v: precision >= 0.8 ? 'high: pages mean real budget loss' : precision >= 0.5 ? 'medium: some pages are noise' : 'low: pages on harmless blips', s: clamp(precision) },
         { k: 'Alert recall', v: recall >= 0.8 ? 'high: slow leaks become tickets' : recall >= 0.5 ? 'medium: misses some burns' : 'low: slow burns go unseen', s: clamp(recall) },
-        { k: 'Detection time (full outage)', v: '≈ ' + dur(detectMin), s: clamp(1 - Math.log10(detectMin * 60) / Math.log10(3600)), hint: s.alert === 'static' ? 'for: 5m' : 'e × burn × 1 h' },
+        { k: 'Detection time (full outage)', v: '≈ ' + dur(detectMin), s: clamp(1 - Math.log10(detectMin * 60) / Math.log10(3600)), hint: s.alert === 'static' ? 'the rule waits 5 min' : '(1 − SLO) × burn rate × 1 h' },
         { k: 'Alert reset time', v: '≈ ' + dur(resetMin) + ' after the fix', s: resetMin <= 5 ? 0.9 : 0.25 },
         { k: 'Release velocity', v: vel >= 0.8 ? 'high' : vel >= 0.6 ? 'steady' : vel >= 0.4 ? 'slowed by frequent freezes' : 'low: little room to change', s: vel },
         { k: 'On-call load', v: '≈ ' + pages.toFixed(1) + ' pages / week', s: clamp(1 - pages / 8), hint: 'illustrative' }
@@ -312,21 +344,21 @@ SD.register({
 
       const notes = [];
       if (s.alert === 'static') notes.push('A fixed 1% threshold equals a burn rate of <b>' + staticBurn.toFixed(staticBurn < 10 ? 1 : 0) + '×</b> at ' + slo + '%. ' + (staticBurn < 6 ? 'That pages on burns that would never threaten the budget.' : 'Anything slower than that never alerts, however long it lasts.'));
-      if (s.alert === 'single') notes.push('One 1 h window at 14.4× misses a 10× burn completely (it would spend the 30-day budget in 3 days) and stays firing for up to <b>58 min after the fix</b> (SRE Workbook).');
-      if (s.alert === 'mwmbr') notes.push('Page when 1 h <b>and</b> 5 m burn ≥ ' + (0.02 * H).toFixed(1) + '×, or 6 h and 30 m ≥ ' + (0.05 * H / 6).toFixed(1) + '×; ticket when 3 d and 6 h ≥ ' + (0.1 * H / 72).toFixed(2) + '×. ' + (days === 30 ? 'These are the Workbook\'s 14.4 / 6 / 1.' : 'Rescaled from the Workbook\'s 30-day values to keep the same budget fractions.'));
-      if (s.window === '7d') notes.push('A 7-day window gives only ' + dur(budgetMin) + ' of budget: one incident can wipe it, but it is also forgotten within a week. Good for fast-moving teams, noisy for paging.');
+      if (s.alert === 'single') notes.push('One 1-hour window at 14.4× misses a 10× burn completely (it would spend the 30-day budget in 3 days) and keeps firing for up to <b>58 min after the fix</b> (SRE Workbook).');
+      if (s.alert === 'mwmbr') notes.push('Page when the 1-hour <b>and</b> the 5-minute burn rate are both ≥ ' + (0.02 * H).toFixed(1) + '×, or the 6-hour and 30-minute ones are ≥ ' + (0.05 * H / 6).toFixed(1) + '×. Open a ticket when the 3-day and 6-hour ones are ≥ ' + (0.1 * H / 72).toFixed(2) + '×. ' + (days === 30 ? 'These are the 14.4 / 6 / 1 of the SRE Workbook.' : 'Rescaled from the 30-day values of the SRE Workbook to keep the same budget fractions.'));
+      if (s.window === '7d') notes.push('A 7-day window gives only ' + dur(budgetMin) + ' of budget: one incident can use it all, but it is also forgotten within a week. Good for fast-moving teams, noisy for paging.');
       if (s.window === '30cal') notes.push('Calendar months match SLA reporting and reviews (Evernote chose this), but the budget <b>resets on the 1st</b>: an outage on the 30th is forgotten the next day.');
-      if (s.policy === 'none') notes.push('Without a policy the budget is just a chart. Nothing changes when it runs out, so reliability slowly drifts and pages grow.');
-      if (s.policy === 'freeze') notes.push('The Workbook\'s example policy halts changes other than P0 and security fixes until the service is back within SLO.');
-      if (slo >= 99.99) notes.push('Four nines over ' + days + ' days is ' + dur(budgetMin) + ': a single manual rollback can spend it. You need automated canaries, rollback and redundancy, not just alerts.');
+      if (s.policy === 'none') notes.push('Without a policy the budget is just a chart. Nothing changes when it runs out, so reliability slowly gets worse and pages grow.');
+      if (s.policy === 'freeze') notes.push('The example policy in the SRE Workbook stops all changes except the most urgent (P0) bug fixes and security fixes until the service is back within its SLO.');
+      if (slo >= 99.99) notes.push('Four nines over ' + days + ' days is ' + dur(budgetMin) + ': a single manual rollback can spend it. You need automatic canaries, automatic rollback and redundancy, not just alerts.');
 
       let verdict;
-      if (s.alert === 'static') verdict = '⚠ <b>Static thresholds ignore the budget.</b> They page on harmless blips or miss slow leaks, depending on the SLO. Switch to burn-rate alerts.';
-      else if (s.policy === 'none') verdict = '⚠ <b>No error budget policy:</b> the alerts may be good, but nothing links the budget to release decisions, so product and SRE are back to arguing.';
-      else if (slo >= 99.99) verdict = '⚠ <b>' + dur(budgetMin) + ' of budget is very tight.</b> Only promise four nines if users truly need it and every dependency can support it.';
-      else if (s.alert === 'single') verdict = '👍 <b>Better than thresholds,</b> but add a short window (faster reset) and slower tiers (recall) to get the full Workbook setup.';
-      else if (s.alert === 'mwmbr' && s.window === '28d' && (slo === 99.9 || slo === 99.95)) verdict = '✅ <b>Workbook-style setup:</b> multi-window burn-rate alerts on a rolling 28-day SLO, backed by a policy everyone signed. Good interview default.';
-      else verdict = '👍 <b>Sound setup.</b> Check the meters for the trade-off this target and window impose on on-call and release pace.';
+      if (s.alert === 'static') verdict = '⚠ <b>Bad for any service with an SLO.</b> A fixed threshold ignores the budget: depending on the target it pages on harmless blips or misses slow leaks. <b>To fix it:</b> switch to a burn-rate alert.';
+      else if (s.policy === 'none') verdict = '⚠ <b>Bad for settling release decisions.</b> The alerts may be good, but nothing links the budget to releases, so product and SRE are back to arguing. <b>To fix it:</b> choose a soft or an enforced policy.';
+      else if (slo >= 99.99) verdict = '⚠ <b>Risky unless users truly need four nines.</b> ' + dur(budgetMin) + ' of budget is very tight. Good only for a critical service whose every dependency can support it. <b>To fix it:</b> lower the target to 99.9% or 99.95%, or invest in automatic rollback and redundancy first.';
+      else if (s.alert === 'single') verdict = '👍 <b>Better than a fixed threshold, but incomplete.</b> It keeps firing long after the fix and misses slower burns. <b>To fix it:</b> choose the burn-rate alert with several windows and speeds.';
+      else if (s.alert === 'mwmbr' && s.window === '28d' && (slo === 99.9 || slo === 99.95)) verdict = '✅ <b>Good default for a service that users touch directly.</b> Burn-rate alerts over several windows on a rolling 28-day SLO, backed by a policy everyone signed. This is the SRE Workbook setup and a good interview answer.';
+      else verdict = '👍 <b>Sound setup.</b> ' + (s.window === '7d' ? 'The 7-day window suits a fast-moving team, but its small budget makes pages noisier. <b>For steadier alerts:</b> choose 28 days, rolling.' : s.window === '30cal' ? 'The calendar month suits contract reports, but the budget resets on the 1st. <b>For alerting:</b> choose 28 days, rolling.' : 'A target of ' + slo + '% suits a service whose users tolerate some failures, such as an internal tool. <b>For a service that customers use directly:</b> consider 99.9%.');
 
       const labels = {
         rules: s.alert === 'static' ? { label: 'Threshold rule', sub: 'errors > 1% for 5m' } : s.alert === 'single' ? { label: 'Burn-rate rule', sub: '14.4× over 1h' } : { label: 'Burn-rate rules', sub: '1h+5m · 6h+30m · 3d+6h' },
@@ -346,7 +378,7 @@ SD.register({
 
   widget: {
     title: 'A month of error budget, with burn-rate alerts',
-    caption: 'Thirty days of traffic play out in about 40 seconds. <b>Inject an incident</b> at any moment: a sharp spike, a medium burn or a slow leak. The top chart shows the budget left; the middle one shows the <b>1 h burn rate</b> on a log scale against the 14.4×, 6× and 1× lines; the strip shows when the multi-window <b>page</b> and <b>ticket</b> alerts from the SRE Workbook would fire.'
+    caption: 'Thirty days of traffic play out in about 40 seconds for a service with a 99.9% SLO (the menu changes the target). The top chart is the <b>error budget left</b>: it starts at 100% and falls whenever requests fail. The middle chart is the <b>burn rate over the last hour</b>: how many times faster than planned the budget is being used, on a logarithmic scale, with the 14.4×, 6× and 1× alert lines. The strip at the bottom shows when the alert rule of the SRE Workbook would <b>page</b> a person (red) or open a <b>ticket</b> (amber). Try this order: let the demo month play and read the log. The spike on day 5 pages within minutes, and the slow leak from day 16 only opens a ticket. Both are the right reaction. Then press <b>Clean month</b> and <b>inject an incident</b> yourself: a sharp spike, a medium burn or a slow leak. Notice that the short blips in the background never page. Last, switch the SLO to 99.99% and replay: the same traffic now uses up the whole budget.'
   },
 
   realWorld: {
@@ -392,22 +424,22 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['SLO window', '<b>Rolling (28 d)</b>: smooth, bad days age out; every weekday counted 4×', '<b>Calendar month</b>: matches SLA and business reporting; resets on the 1st', 'Rolling for operations and alerting; calendar for SLA reports and reviews'],
-      ['SLI type', '<b>Request-based</b>: good requests ÷ valid requests', '<b>Windows-based</b>: good minutes ÷ total minutes (a minute is good if p99 &lt; 300 ms)', 'Request-based for high traffic; windows-based for low traffic or when one heavy user should not dominate'],
-      ['Alerting', '<b>Static threshold</b>: simple, familiar', '<b>Multi-window burn rate</b>: ties alerts to budget impact', 'Burn rate almost always; static only for hard limits like disk full'],
-      ['Target', '<b>Tighter (99.99%)</b>: happier edge-case users', '<b>Looser (99.9%)</b>: 10× more budget for change', 'Start at what users accept today, tighten only with evidence (tickets, churn)'],
-      ['Policy', '<b>Soft</b>: budget informs priorities', '<b>Enforced freeze</b>: automatic release gate', 'Soft while trust builds; enforced when the policy is signed by leadership'],
-      ['Where to measure', '<b>Server / load balancer</b>: cheap, precise', '<b>Client (RUM) / synthetic probes</b>: sees DNS, CDN, network', 'LB for the SLO, plus probes or RUM to catch what the LB cannot see']
+      ['SLO window', '<b>Rolling (28 days)</b>: smooth, bad days drop out; every weekday is counted 4 times', '<b>Calendar month</b>: matches the service level agreement (SLA) and business reporting; resets on the 1st', 'Rolling for running the service and alerting; calendar for SLA reports and reviews'],
+      ['SLI type', '<b>Request-based</b>: good requests ÷ valid requests', '<b>Windows-based</b>: good minutes ÷ total minutes (a minute is good if its 99th percentile latency (p99), the time the slowest 1% of requests exceed, is &lt; 300 ms)', 'Request-based for high traffic; windows-based for low traffic or when one heavy user should not dominate'],
+      ['Alerting', '<b>Fixed threshold</b>: simple, familiar', '<b>Burn rate over several windows</b>: ties alerts to the effect on the budget', 'Burn rate almost always; a fixed threshold only for hard limits such as a full disk'],
+      ['Target', '<b>Tighter (99.99%)</b>: happier users in rare edge cases', '<b>Looser (99.9%)</b>: 10× more budget for change', 'Start at what users accept today; tighten only with evidence (support tickets, customers leaving)'],
+      ['Policy', '<b>Soft</b>: the budget informs priorities', '<b>Enforced freeze</b>: releases are blocked automatically', 'Soft while trust builds; enforced when leadership has signed the policy'],
+      ['Where to measure', '<b>Server or load balancer (LB)</b>: cheap, precise', '<b>Client or probes</b>: real user monitoring (RUM) in the browser, or synthetic probes (scripted test requests). These also see name lookup (DNS), the content delivery network (CDN) and the network', 'The load balancer for the SLO, plus probes or RUM to catch what it cannot see']
     ]
   },
   failures: [
-    { f: 'SLO set to today\'s best performance', detect: 'Budget always near zero; permanent freeze; teams ignore the policy', fix: 'Set the target from user needs, not history. Loosen it, and buy reliability with engineering, not with a number.' },
-    { f: 'SLI misses failures users see', detect: 'Users complain while dashboards are green (DNS, CDN or LB errors never reach the app)', fix: 'Measure at the load balancer or with client telemetry and synthetic probes; count timeouts as bad.' },
-    { f: 'Alert fatigue from static thresholds', detect: 'Pages per shift high; many pages need no action', fix: 'Replace with multi-window burn-rate alerts; route slow burns to tickets.' },
-    { f: 'Low-traffic service: one error = huge burn', detect: 'Night-time pages from 1 failure in 20 requests', fix: 'Windows-based SLIs, synthetic traffic, longer windows, or a minimum request count in the alert.' },
-    { f: 'Policy on paper only', detect: 'Budget exhausted for months; releases continue unchanged', fix: 'Get the policy signed by product leadership with an escalation path; make the release gate check the budget.' },
-    { f: 'Dependency below your SLO', detect: 'Budget spent mostly on one dependency\'s errors in the ledger', fix: 'Make the call soft (cache, async, fallback), add redundancy, or negotiate the dependency\'s SLO.' },
-    { f: 'Gaming the SLI (Goodhart)', detect: 'More errors reclassified as "invalid"; SLI improves while tickets rise', fix: 'Review exclusions in the SLO review; validate the SLI against support tickets and user research.' }
+    { f: 'SLO set to the best performance you have today', detect: 'The budget is always near zero; a permanent freeze; teams ignore the policy', fix: 'Set the target from what users need, not from history. Loosen it, and get reliability from engineering work, not from a number.' },
+    { f: 'The SLI misses failures that users see', detect: 'Users complain while dashboards are green: errors in name lookup (DNS), the content delivery network (CDN) or the load balancer never reach the application', fix: 'Measure at the load balancer or with client telemetry and synthetic probes (scripted test requests); count timeouts as bad.' },
+    { f: 'Alert fatigue (people stop reacting to alerts) from fixed thresholds', detect: 'Many pages in each shift; many pages need no action', fix: 'Replace them with burn-rate alerts over several windows; send slow burns to tickets.' },
+    { f: 'Low-traffic service: one error is a huge burn', detect: 'Night-time pages from 1 failure in 20 requests', fix: 'Windows-based SLIs (good minutes ÷ total minutes), synthetic traffic, longer windows, or a minimum request count in the alert.' },
+    { f: 'Policy on paper only', detect: 'The budget has been used up for months; releases continue unchanged', fix: 'Get the policy signed by product leadership with an escalation path; make the release gate check the budget.' },
+    { f: 'A dependency is less reliable than your SLO', detect: 'The ledger shows the budget spent mostly on the errors of one dependency', fix: 'Make the call soft (cache, run it later, fallback), add redundancy, or negotiate the SLO of the dependency.' },
+    { f: 'Gaming the SLI (Goodhart\'s law: a measure that becomes a target stops being a good measure)', detect: 'More errors are reclassified as "invalid"; the SLI improves while support tickets rise', fix: 'Check the exclusions in the SLO review; compare the SLI with support tickets and user research.' }
   ],
 
   interview: [

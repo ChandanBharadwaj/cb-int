@@ -38,9 +38,9 @@
     examples: 'AWS SaaS Lens, Postgres RLS',
     tagline: 'Serve thousands of customers from one platform, and make each of them feel alone in it: <b>isolated data, fair performance, a known cost</b>.',
     tldr: {
-      problem: 'A SaaS product serves many customers (<b>tenants</b>) on shared infrastructure. Share too much and one tenant can read another\'s data or slow everyone down. Share too little and every customer costs a database, a deployment and a migration run.',
-      idea: 'Choose a <b>tenancy model per layer</b>: <b>silo</b> (dedicated), <b>pool</b> (shared) or <b>bridge</b> (a mix), the terms AWS uses in its SaaS Lens. Carry a verified <b>tenant context</b> from the token to the database, enforce isolation <b>in the data layer</b> (Postgres row-level security), throttle and <b>meter per tenant</b>, and put premium or regulated tenants in silos.',
-      insight: 'Isolation is not one switch. You trade <b>data isolation, performance isolation and cost</b> separately, and the expensive mistakes are operational: <b>migrations across N schemas, connection counts</b> and a noisy neighbour with no per-tenant limit.',
+      problem: 'A software-as-a-service (SaaS) product is one product that many customer companies use over the internet. Each customer is called a <b>tenant</b>. To keep the price low, tenants share the same servers and databases. Share too much and one tenant can read another\'s data or slow everyone down. Share too little and every customer needs its own database, its own deployment and its own upgrade run, which costs more than small customers pay.',
+      idea: 'Decide <b>layer by layer</b> what tenants share. There are three models, using the names from the AWS SaaS Lens (Amazon\'s guide for SaaS design): <b>silo</b> (each tenant gets its own dedicated resource), <b>pool</b> (all tenants share one) and <b>bridge</b> (a mix). Every request carries a verified <b>tenant context</b>: the id of the tenant, taken from the signed login token and passed all the way to the database. The database itself enforces the separation with <b>row-level security (RLS)</b>, a database feature (this page uses PostgreSQL) that hides rows belonging to other tenants. Each tenant has its own request limit and its own usage meter, and tenants that pay for it or are regulated get a silo.',
+      insight: 'Isolation is not one switch. There are three separate things to keep apart: <b>data</b> (nobody reads another tenant\'s rows), <b>performance</b> (one busy tenant does not slow the others) and <b>cost</b> (you know what each tenant costs you). The expensive mistakes are operational: running a database change (a <b>migration</b>) across thousands of separate schemas, running out of <b>database connections</b>, and a busy tenant (a <b>noisy neighbour</b>) with no limit of its own.',
       numbers: [
         { v: '3 models', l: 'silo, pool, bridge (AWS SaaS Lens)' },
         { v: '2048 / 4', l: 'Route 53 virtual name servers / per domain with shuffle sharding (AWS Builders\' Library)' },
@@ -49,18 +49,18 @@
     },
 
     intro: {
-      what: 'Multi-tenancy means <b>one running system serves many customers</b>, called tenants, at once. A tenant is usually a company or workspace, with many users inside it. The architecture decides <b>what tenants share</b> (servers, databases, tables) and <b>how they are kept apart</b>: their data, their performance and their bill.',
+      what: 'Many products are sold as a service: a company signs up and its staff use the product in a browser. This is <b>software as a service (SaaS)</b>. Each customer company is a <b>tenant</b>. A tenant has many users inside it, and all of them see the same company data.<br><br>The simplest way to serve 2,000 customers would be 2,000 separate copies of the system. That is called <b>single-tenant</b>. It keeps customers apart, but every copy costs money even when idle, and every upgrade must be done 2,000 times. <b>Multi-tenancy</b> means <b>one running system serves many tenants at once</b>, so they share servers and databases and each one costs far less.<br><br>Sharing creates three risks. <b>Data</b>: tenant A must never see tenant B\'s rows. <b>Performance</b>: a tenant that suddenly sends a lot of traffic, called a <b>noisy neighbour</b>, must not slow the others. <b>Cost</b>: you must know what each tenant uses, or you cannot price your plans.<br><br>For each layer (app servers, database, queues) you choose one of three models. <b>Pool</b>: all tenants share it. Cheapest, weakest separation. <b>Silo</b>: each tenant gets its own. Strongest separation, highest cost. <b>Bridge</b>: a mix, for example a shared database server with one schema (a named group of tables) per tenant, or a pool for small customers and silos for large ones.<br><br>Whatever you share, two rules keep it safe. First, the system must always know which tenant a request belongs to, from a source the user cannot fake. This is the <b>tenant context</b>, and it comes from the signed login token. Second, the separation must be enforced <b>below the application code</b>, for example by <b>row-level security (RLS)</b> in the database, so that one forgotten line of code cannot leak data.<br><br>Why it matters: get this wrong and you have a data breach, an outage for every customer at once, or small customers that cost more than they pay.',
       analogy: {
         icon: '🏢',
         title: 'An apartment building, not a street of houses',
         text: 'Houses (one deployment per customer) give everyone their own walls, plumbing and roof, but each one must be built and repaired separately. An apartment building shares the structure, the lifts and the boiler, so each flat is far cheaper. It still needs <b>locked doors</b> (data isolation), <b>sound-proofing</b> (performance isolation) and <b>a meter per flat</b> (cost attribution). The penthouse can have a private lift: that is a premium tenant in a silo. The analogy breaks in one place: in software a missing lock is invisible until somebody walks through the wrong door.'
       },
-      problem: 'A startup runs one database for all customers and filters every query with <code>WHERE tenant_id = ?</code>. One developer forgets the filter in a new report endpoint, and customer A downloads customer B\'s invoices. The same month, customer C runs a giant export and every other customer\'s pages take 8 seconds. The question this page answers is <b>"how do we share infrastructure for cost while guaranteeing each tenant\'s data, performance and bill stay its own?"</b>',
+      problem: 'A startup sells invoicing software to 2,000 companies. All invoices sit in one table, and each row has a <code>tenant_id</code> column. Every query in the code must add <code>WHERE tenant_id = ?</code> so that a company only sees its own rows.<br><br>A developer writes a new "download all invoices" report and forgets that one line. The query now reads <code>SELECT * FROM invoice</code>. Customer A clicks the button and <b>downloads customer B\'s invoices</b>. Nothing crashed and no error was logged. It is a data breach.<br><br>In the same month, customer C starts a huge export. The single shared database runs at 100% CPU, and <b>every other customer\'s pages take 8 seconds</b>. Nobody can say how much of the monthly bill customer C causes.<br><br>The question this page answers is: <b>how do we share infrastructure to keep the cost low, and still guarantee that each tenant\'s data, speed and bill stay its own?</b>',
       story: [
         {
           stage: 'naive',
           title: 'One database, filter in the code',
-          text: 'All tenants share tables and app servers. Every query adds <code>WHERE tenant_id = ?</code> by hand. It is cheap, simple and fast to build, which is exactly why every SaaS starts here.',
+          text: 'All tenants share the same tables and app servers. Every query adds <code>WHERE tenant_id = ?</code> by hand. It is cheap, simple and quick to build, which is why almost every SaaS product starts here. <b>This works until</b> one developer forgets the filter once, or one tenant sends far more traffic than the rest.',
           scene: {
             nodes: [
               { id: 'a', label: 'Tenant A', sub: 'users', kind: 'client', at: [70, 0] },
@@ -76,7 +76,7 @@
         {
           stage: 'breaks',
           title: 'A forgotten filter and a noisy neighbour',
-          text: 'One query misses the filter and leaks another tenant\'s rows. Tenant C\'s bulk export saturates the shared database, so <b>everyone</b> slows down. Nobody can say what tenant C actually costs.',
+          text: 'One query misses the filter and shows tenant A the rows of tenant B. Tenant C\'s bulk export uses all of the shared database, so <b>everyone</b> slows down. Nobody can say what tenant C really costs. <b>This is the problem:</b> the only thing keeping tenants apart is every developer remembering one line, and nothing at all limits how much one tenant may use.',
           scene: {
             nodes: [
               { id: 'a', label: 'Tenant A', sub: 'sees B\'s data!', kind: 'client', at: [70, 0] },
@@ -94,7 +94,7 @@
         {
           stage: 'fix',
           title: 'Tenant context, enforced in the data layer',
-          text: 'The tenant comes from the <b>signed token</b>, not from a parameter. The database enforces it with <b>row-level security</b>, so a forgotten filter returns nothing. A <b>per-tenant rate limit</b> caps tenant C, and the biggest customer gets its own <b>silo</b>.',
+          text: 'The tenant id comes from the <b>signed login token</b> (a JSON Web Token, JWT), not from something the user can type. The database enforces it with <b>row-level security</b>, so a query with a forgotten filter still returns only the caller\'s own rows. A <b>request limit per tenant</b> caps tenant C, and the biggest customer gets its own dedicated stack, a <b>silo</b>. <b>This is the fix because</b> a single coding mistake can no longer leak data, and a single tenant can no longer slow everyone. <b>Choose otherwise</b> (a silo for everyone) only when you have a few very large customers who each pay for their own stack.',
           scene: {
             nodes: [
               { id: 'a', label: 'Tenant A', sub: 'own rows only', kind: 'client', at: [70, 0] },
@@ -123,69 +123,81 @@
         'The worry is legal (residency, deletion, consent) more than architecture: start with <a href="data-privacy.html">Data Privacy &amp; Regulation</a>'
       ],
       glossary: [
+        { term: 'SaaS (software as a service)', def: 'A product that customers use over the internet and pay for by subscription. The vendor runs it for all of them.' },
         { term: 'Tenant', def: 'A customer organisation whose users, data and configuration are grouped and isolated together.' },
         { term: 'Silo / pool / bridge', def: 'Dedicated resources per tenant, resources shared by all tenants, or a mix chosen per layer or per service.' },
         { term: 'Tenant context', def: 'The verified tenant id carried with every request, from the token through the code to the database session.' },
+        { term: 'JSON Web Token (JWT)', def: 'A signed piece of data the login system gives the user. It states who they are and which tenant they belong to (each statement is called a claim). The signature means the user cannot change it.' },
+        { term: 'Identity provider (IdP)', def: 'The login system that checks passwords and issues the signed token.' },
         { term: 'Row-level security (RLS)', def: 'A Postgres feature where policies attached to a table filter which rows a session can read or write.' },
+        { term: 'Schema (database)', def: 'A named group of tables inside one database server. "Schema per tenant" gives every tenant its own copy of all the tables.' },
+        { term: 'Migration', def: 'A change to the structure of the database, such as adding a column. It must be run once for every separate schema or database.' },
+        { term: 'Catalog (Postgres)', def: 'The internal tables where Postgres keeps the list of every table, column and index. It grows with every schema and makes planning and backups slower when it gets very large.' },
+        { term: 'Connection pooler', def: 'A proxy such as PgBouncer that lets many app servers share a small number of real database connections.' },
         { term: 'Noisy neighbour', def: 'A tenant whose heavy load degrades the performance of other tenants sharing the same resources.' },
+        { term: 'Rate limit / token bucket', def: 'A cap on requests per second for each tenant. A token bucket is the usual way to do it: it refills at a steady rate and each request takes one token. Requests over the cap get the answer 429 "too many requests".' },
         { term: 'Shuffle sharding', def: 'Giving each tenant a random small subset of workers, so two tenants rarely share all of theirs.' },
         { term: 'Cell', def: 'A complete, independent copy of the stack serving a subset of tenants, so a failure stays inside one cell.' },
+        { term: 'Blast radius', def: 'How many tenants are affected when one thing goes wrong.' },
+        { term: 'Control plane / tenant catalog', def: 'The small system that records where every tenant lives (which cell, region and plan) and that creates and removes tenants.' },
+        { term: 'Metering', def: 'Counting what each tenant uses (requests, storage, processor time) for billing and for knowing its cost.' },
         { term: 'Tiering', def: 'Selling different isolation, limits and support levels (e.g. basic, premium) on the same platform.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Tenant context from a trusted source</b>: derive it from a verified token claim, never from a URL or body parameter',
-        '<b>Enforce isolation below the application</b>: RLS, separate schemas or separate databases, so one bug cannot leak data',
+        '<b>Tenant context from a trusted source</b>: take it from a verified field of the signed token (a claim), never from a URL or body parameter the user controls',
+        '<b>Enforce isolation below the application</b>: row-level security (RLS), separate schemas or separate databases, so one bug cannot leak data',
         '<b>Choose silo / pool / bridge per layer</b>, and per tier: premium and regulated tenants may get silos',
-        '<b>Throttle and quota per tenant</b> at the edge and at shared resources (queues, DB, caches)',
-        '<b>Meter per tenant</b>: usage and cost attributed to a tenant id, feeding pricing and margins',
-        '<b>Automate the lifecycle</b>: onboarding, tier changes, moves between cells, offboarding and deletion'
+        '<b>Limit each tenant</b> (requests per second and quotas) at the entry point and at shared resources such as queues, the database (DB) and caches',
+        '<b>Meter per tenant</b>: usage and cost recorded against a tenant id, feeding pricing and margins',
+        '<b>Automate the lifecycle</b>: onboarding (adding a tenant), tier changes, moves between cells, offboarding (removing a tenant) and deletion'
       ],
       nonFunctional: [
         'Zero cross-tenant reads: tested by automated isolation tests on every release',
-        'Noisy-neighbour impact: other tenants\' p99 rises < 20% when one tenant hits its limit',
+        'Noisy-neighbour impact: when one tenant hits its limit, the slowest 1% of other tenants\' requests (the 99th percentile, p99) get less than 20% slower',
         'Onboarding a pooled tenant in minutes; a silo tenant in < 1 hour, fully automated',
         'Schema migration across all tenants completes inside one maintenance window',
         '≥ 90% of infrastructure cost attributed to a tenant or tier (the rest is platform overhead)',
-        'Per-tenant restore point and residency region honoured, with an auditable record'
+        'Per-tenant restore point and residency region (where the data must be stored) honoured, with an auditable record'
       ],
       outOfScope: [
         '<b>Filter-by-convention</b>: relying on every developer to remember <code>WHERE tenant_id = ?</code>',
         '<b>Tenant id from the client</b>: trusting a header or path parameter the user controls',
         '<b>One-off snowflakes</b>: custom code branches or hand-built stacks per customer',
-        '<b>Silo everything by default</b>: paying per-tenant infrastructure and N migrations for tenants who never asked for it',
-        '<b>Owner-role app connection</b>: RLS enabled but the app connects as the table owner or a BYPASSRLS role'
+        '<b>Silo everything by default</b>: paying per-tenant infrastructure and one migration run per tenant for tenants who never asked for it',
+        '<b>App connects as the table owner</b>: RLS is switched on, but the app logs in to the database as the table owner or as a role with the <code>BYPASSRLS</code> right, and Postgres does not apply the policies to those'
       ]
     },
 
     calculator: {
+      intro: 'This compares the three ways to keep tenants apart in the database, for a platform of your size. Enter how many tenants you have and how busy they are, then set <b>How tenants are separated</b> to 1 (pool: shared tables with row-level security), 2 (bridge: one schema per tenant) or 3 (silo: one database per tenant). Watch four things: the <b>cost per tenant</b>, the number of <b>database connections</b>, how long a <b>migration</b> takes, and the size of the database <b>catalog</b>. Try this: with the starting values, move the separation from 1 to 3. The cost per tenant jumps from about $6 to about $124 a month, and the connections pass what a database can hold.',
       inputs: [
-        { id: 'tenants', label: 'Tenants', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' },
-        { id: 'avg', label: 'Average load per tenant (req/s)', min: 0.1, max: 50, step: 0.1, value: 2, unit: 'req/s' },
-        { id: 'peak', label: 'Peak-to-average ratio', min: 1, max: 20, step: 0.5, value: 4, unit: '×' },
-        { id: 'model', label: 'Isolation: 1 = pool (RLS) · 2 = schema per tenant · 3 = DB per tenant', min: 1, max: 3, step: 1, value: 1 },
-        { id: 'migSec', label: 'One schema migration, per tenant (s)', min: 1, max: 120, value: 5, unit: 's' }
+        { id: 'tenants', label: 'Number of tenants (customers)', help: 'How many customer organisations the platform serves.', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' },
+        { id: 'avg', label: 'Average requests per second from one tenant', help: 'The normal traffic of a typical tenant.', min: 0.1, max: 50, step: 0.1, value: 2, unit: 'req/s' },
+        { id: 'peak', label: 'Busiest hour compared with the average', help: 'How many times busier the peak hour is than the average. 4 means four times the normal traffic.', min: 1, max: 20, step: 0.5, value: 4, unit: '×' },
+        { id: 'model', label: 'How tenants are separated: 1 = shared tables (pool) · 2 = schema per tenant (bridge) · 3 = database per tenant (silo)', help: '1 is cheapest with the weakest separation. 3 is the strongest separation and the most expensive. 2 is in between.', min: 1, max: 3, step: 1, value: 1 },
+        { id: 'migSec', label: 'Time for one database change on one tenant', help: 'How long one migration (for example adding a column) takes for a single tenant\'s tables.', min: 1, max: 120, value: 5, unit: 's' }
       ],
       outputs: [
-        { label: 'Peak load / app pods / databases', f: (v) => { const r = model(v); return SD.fmt.num(Math.round(r.peak)) + ' req/s · ' + r.pods + ' pods · ' + SD.fmt.num(r.dbs) + ' DB' + (r.dbs > 1 ? 's' : ''); } },
-        { label: 'Infrastructure cost / month', f: (v) => $(model(v).infra) },
-        { label: 'Cost per tenant / month', f: (v) => '$' + model(v).perTenant.toFixed(2) },
-        { label: 'Database connections (no pooler)', f: (v) => { const c = model(v).conns; return SD.fmt.num(c) + (c > 5000 ? ' ⚠ needs PgBouncer / RDS Proxy' : ''); } },
-        { label: 'Migration run across all tenants', f: (v) => dur(model(v).migr) + (model(v).m > 1 ? ' (8 in parallel)' : ' (one schema)') },
-        { label: 'Catalog objects (≈ 50 tables × 3 objects each)', f: (v) => { const r = model(v); return r.m === 1 ? '≈ 150 (shared)' : '≈ ' + SD.fmt.num(Math.round(150 * v.tenants / (r.m === 2 ? r.dbs : v.tenants))) + ' per database'; } }
+        { label: 'Peak traffic / app servers (pods) / databases', help: 'The busiest-hour load and how many app server instances (pods) and databases are needed to carry it.', f: (v) => { const r = model(v); return SD.fmt.num(Math.round(r.peak)) + ' req/s · ' + r.pods + ' pods · ' + SD.fmt.num(r.dbs) + ' DB' + (r.dbs > 1 ? 's' : ''); } },
+        { label: 'Infrastructure cost per month', help: 'Estimated monthly bill for databases and app servers. Lower is better.', f: (v) => $(model(v).infra) },
+        { label: 'Cost per tenant per month', help: 'The bill divided by the number of tenants. It must be well below the price of your cheapest plan. Lower is better.', f: (v) => '$' + model(v).perTenant.toFixed(2) },
+        { label: 'Database connections needed (without a pooler)', help: 'Open connections from all app servers to all databases. A Postgres server handles hundreds, not tens of thousands, so a warning here means you need a connection pooler. Lower is better.', f: (v) => { const c = model(v).conns; return SD.fmt.num(c) + (c > 5000 ? ' ⚠ needs PgBouncer / RDS Proxy' : ''); } },
+        { label: 'Time to run one database change for all tenants', help: 'It must fit inside your maintenance window. Lower is better.', f: (v) => dur(model(v).migr) + (model(v).m > 1 ? ' (8 in parallel)' : ' (one schema)') },
+        { label: 'Tables and indexes the database must track (catalog objects, ≈ 50 tables × 3 objects each)', help: 'Every schema adds its own copy of every table and index. Past roughly a million per database, planning and backups get slow. Lower is better.', f: (v) => { const r = model(v); return r.m === 1 ? '≈ 150 (shared)' : '≈ ' + SD.fmt.num(Math.round(150 * v.tenants / (r.m === 2 ? r.dbs : v.tenants))) + ' per database'; } }
       ],
-      note: 'All prices and capacities are <em>estimates</em> for a mid-size cloud setup: ~400 req/s per app pod, ~4,000 req/s and ~$1,800/month per pooled Postgres primary + replica, ~$120/month per small dedicated database, 20 connections per pod per database, 2 per tenant per pod for DB-per-tenant without a pooler. The peak assumes <b>all tenants peak together</b>, the worst case; real fleets are smoother. Watch three cliffs: <b>connections</b> grow with tenants × pods in a silo; <b>migration time</b> grows linearly with schemas or databases; <b>catalog size</b> (pg_class, pg_attribute) grows with every schema, slowing planning, backups and <code>pg_dump</code>.'
+      note: '<b>How the numbers are worked out.</b> All prices and capacities are <em>estimates</em> for a mid-size cloud setup. One app server instance (pod) handles about 400 requests per second. One shared Postgres server with a standby copy handles about 4,000 requests per second and costs about $1,800 a month. One small dedicated database costs about $120 a month. Each pod keeps 20 connections open to each shared database, or 2 per tenant when every tenant has its own database and there is no pooler. The peak assumes <b>all tenants are busy at the same moment</b>, which is the worst case; real traffic is smoother. <b>What to notice:</b> three things get suddenly worse. <b>Connections</b> grow with tenants × pods when every tenant has a database. <b>Migration time</b> grows in step with the number of schemas or databases. <b>Catalog size</b> (the Postgres tables <code>pg_class</code> and <code>pg_attribute</code>) grows with every schema, which slows query planning, backups and <code>pg_dump</code>.'
     },
 
     api: [
-      { m: 'DOC', p: 'Tenancy model decision (ADR)', d: 'Per layer (identity, compute, queue, database, storage, search): silo, pool or bridge, and why. Which tiers get which isolation. The trigger to move a tenant to a silo (size, regulation, contract).' },
-      { m: 'HTTP', p: 'JWT tenant claim', d: 'Claims <code>tenant_id</code>, <code>tier</code> and <code>region</code> (e.g. <code>"tenant_id": "t-acme"</code>), issued by the IdP after login. The gateway verifies the signature and drops any client-supplied tenant header.' },
-      { m: 'SQL', p: 'RLS policy per pooled table', d: '<code>ENABLE</code> + <code>FORCE ROW LEVEL SECURITY</code>, a policy <code>USING (tenant_id = current_setting(…)::uuid)</code> on <code>app.tenant_id</code>, with the same <code>WITH CHECK</code>, an app role without <code>BYPASSRLS</code>.' },
-      { m: 'POLICY', p: 'Per-tenant limits by tier', d: 'Requests/s, burst, concurrent jobs, storage GB, API keys, seats. Enforced at the gateway (token bucket keyed by tenant) and at queues (per-tenant concurrency). Returns 429 with <code>Retry-After</code>.' },
-      { m: 'EVENT', p: 'TenantProvisioned / TenantOffboarded', d: 'Emitted by the onboarding service: tenant id, tier, region, cell, created resources. Consumers create billing accounts, IdP orgs, DNS and dashboards. Offboarding records the deletion deadline.' },
-      { m: 'DOC', p: 'Per-tenant runbook', d: 'Restore one tenant to a point in time, export a tenant\'s data, move a tenant between cells, purge a tenant within the contract deadline, and verify each step.' }
+      { m: 'DOC', p: 'Tenancy model decision (ADR)', d: 'An architecture decision record (ADR): a short note of a decision and its reasons. For each layer (identity, compute, queue, database, storage, search) it says silo, pool or bridge, and why. It says which tiers get which isolation, and what triggers moving a tenant to a silo (size, regulation, contract).' },
+      { m: 'HTTP', p: 'JWT tenant claim', d: 'The signed login token (JSON Web Token, JWT) carries the fields <code>tenant_id</code>, <code>tier</code> and <code>region</code> (e.g. <code>"tenant_id": "t-acme"</code>). The identity provider issues it after login. The gateway checks the signature and removes any tenant header the client sent itself.' },
+      { m: 'SQL', p: 'RLS policy per pooled table', d: 'The database rule that hides other tenants\' rows. Switch it on with <code>ENABLE</code> + <code>FORCE ROW LEVEL SECURITY</code>. Add a policy <code>USING (tenant_id = current_setting(…)::uuid)</code> that compares each row with the session setting <code>app.tenant_id</code>, and the same rule as <code>WITH CHECK</code> for writes. The app must log in with a role that does not have <code>BYPASSRLS</code>.' },
+      { m: 'POLICY', p: 'Per-tenant limits by tier', d: 'For each plan: requests per second, burst, jobs running at once, storage in GB, API keys, seats. Enforced at the gateway (a token bucket per tenant) and at queues (a cap on jobs per tenant). A tenant over its limit gets 429 with a <code>Retry-After</code> header.' },
+      { m: 'EVENT', p: 'TenantProvisioned / TenantOffboarded', d: 'Messages sent by the onboarding service when a tenant is created or removed: tenant id, tier, region, cell, created resources. Other systems react by creating billing accounts, login organisations, DNS names and dashboards. Offboarding records the date by which the data must be deleted.' },
+      { m: 'DOC', p: 'Per-tenant runbook', d: 'Step-by-step instructions for operators: restore one tenant to a point in time, export a tenant\'s data, move a tenant between cells, delete a tenant within the contract deadline, and verify each step.' }
     ],
 
     dataModel: [
@@ -230,64 +242,95 @@
 
     scenarios: [
       {
-        id: 'path', title: 'A request carries its tenant to the row', tone: 'ok',
+        id: 'path', title: 'Normal request: the tenant id travels to the database row', tone: 'ok',
         steps: [
-          { text: 'A user of tenant <b>acme</b> logs in. The IdP issues a signed JWT with <code>tenant_id=acme</code>, <code>tier=basic</code>.', flow: ['client>idp'], badges: { idp: 'tenant_id=acme' } },
-          { text: 'The gateway verifies the signature, <b>drops any X-Tenant-Id header</b> from the client, checks acme\'s token bucket, and emits a usage event.', flow: ['client>gw', 'gw>meter'], badges: { gw: ['bucket ok', 'ok'] } },
-          { text: 'The router looks up acme in the (cached) catalog: <b>cell A</b>, pool, region eu-west.', flow: ['gw>router', 'router>catalog'], badges: { catalog: 'acme → A' } },
-          { text: 'Cell A opens a transaction and runs <code>SET LOCAL app.tenant_id = \'acme\'</code> before any query.', flow: ['router>cellA', 'cellA>dbA'], badges: { cellA: 'SET LOCAL' } },
-          { text: 'A query with no WHERE clause still returns only acme\'s rows: the <b>RLS policy</b> adds the filter. A forgotten filter becomes a non-event, not a breach.', nodes: ['dbA'], ok: ['dbA'], badges: { dbA: ['RLS filtered', 'ok'] }, tone: 'ok' }
+          { text: 'A user who works at the tenant <b>acme</b> logs in. The login system (the identity provider) gives the browser a signed token, a JSON Web Token (JWT). Inside it: <code>tenant_id=acme</code>, <code>tier=basic</code>. The signature means the user cannot edit it.', status: 'correct', flow: ['client>idp'], badges: { idp: 'tenant_id=acme' } },
+          { text: 'The request reaches the API gateway, the single entry point. It checks the token\'s signature. It <b>throws away any X-Tenant-Id header</b> the client sent, because a client could write anything there. It checks that acme is under its request limit, and it records one usage event for billing.', status: 'correct', flow: ['client>gw', 'gw>meter'], badges: { gw: ['bucket ok', 'ok'] } },
+          { text: 'The router asks the tenant catalog where acme lives. The answer (kept in a cache) is: <b>cell A</b>, shared tables, region eu-west. A cell is one complete copy of the system that serves a group of tenants.', flow: ['gw>router', 'router>catalog'], badges: { catalog: 'acme → A' } },
+          { text: 'The app in cell A opens a database transaction and first runs <code>SET LOCAL app.tenant_id = \'acme\'</code>. This tells the database which tenant the transaction works for. <code>LOCAL</code> means the setting ends with the transaction, so it cannot leak into the next request that reuses the connection.', status: 'correct', flow: ['router>cellA', 'cellA>dbA'], badges: { cellA: 'SET LOCAL' } },
+          { text: 'Now even a query with no <code>WHERE</code> clause returns only acme\'s rows. The <b>row-level security (RLS) policy</b> on the table adds the filter inside the database. A developer who forgets the filter causes no harm.', status: 'fix', nodes: ['dbA'], ok: ['dbA'], badges: { dbA: ['RLS filtered', 'ok'] }, tone: 'ok' },
+          { text: '<b>This is the right design for shared tables.</b> The tenant id comes from the signed token, and the database enforces it. <b>Choose it</b> as the default for many small tenants. Never take the tenant id from a header or URL the user controls, and never rely only on filters written by hand.', status: 'choose', nodes: ['gw', 'dbA'], ok: ['gw', 'dbA'], badges: { gw: ['tenant from token', 'ok'] } }
         ]
       },
       {
-        id: 'noisy', title: 'Noisy neighbour: one tenant floods a shared cell', tone: 'err',
+        id: 'noisy', title: 'One tenant floods a shared cell (noisy neighbour)', tone: 'err',
         steps: [
-          { text: 'Tenant <b>bigco</b> starts a script that sends 20× its usual traffic into pool cell A.', flow: ['client>gw', 'gw>router', 'router>cellA'], warn: ['cellA'], badges: { client: ['bigco 20×', 'warn'] } },
-          { text: 'There is no per-tenant limit. Cell A\'s pods and database saturate, and <b>every tenant in cell A</b> sees timeouts.', flow: ['cellA>dbA'], err: ['cellA', 'dbA'], badges: { dbA: ['CPU 100%', 'err'] }, tone: 'err' },
-          { text: 'Cell B and the premium silo are untouched: <b>the cell is the blast radius</b>. Without cells, this would be every customer.', nodes: ['cellB', 'silo'], ok: ['cellB', 'silo'], badges: { cellB: ['fine', 'ok'], silo: ['fine', 'ok'] } },
-          { text: 'Fix: a <b>per-tenant token bucket</b> at the gateway returns 429 to bigco above its tier limit, and per-tenant concurrency caps protect queues and the DB pool.', flow: ['client>gw'], ok: ['gw'], badges: { gw: ['429 for bigco', 'ok'] } },
-          { text: 'Longer term: <b>shuffle-shard</b> tenants across workers so a bad tenant shares all its workers with almost nobody, and move bigco to a larger tier or its own cell.', nodes: ['router', 'catalog'], ok: ['cellA', 'dbA'], tone: 'ok' }
+          { text: 'The tenant <b>bigco</b> starts a script that sends 20 times its usual traffic into shared cell A.', status: 'problem', flow: ['client>gw', 'gw>router', 'router>cellA'], warn: ['cellA'], badges: { client: ['bigco 20×', 'warn'] } },
+          { text: 'There is no limit per tenant. The app servers and the database of cell A are completely busy with bigco\'s requests, and <b>every tenant in cell A</b> gets timeouts. One customer has caused an outage for thousands.', status: 'wrong', flow: ['cellA>dbA'], err: ['cellA', 'dbA'], badges: { dbA: ['CPU 100%', 'err'] }, tone: 'err' },
+          { text: 'Cell B and the premium silo are not affected, because they share nothing with cell A. The damage stops at the cell boundary. The number of tenants one failure can hurt is called the <b>blast radius</b>. Without cells it would have been every customer.', status: 'correct', nodes: ['cellB', 'silo'], ok: ['cellB', 'silo'], badges: { cellB: ['fine', 'ok'], silo: ['fine', 'ok'] } },
+          { text: 'The fix: a <b>request limit per tenant</b> at the gateway (a token bucket). Above its plan\'s limit, bigco gets the answer <b>429</b> ("too many requests, try later"). Limits on jobs per tenant protect the queues and the database connections in the same way.', status: 'fix', flow: ['client>gw'], ok: ['gw'], badges: { gw: ['429 for bigco', 'ok'] } },
+          { text: 'A stronger fix for later is <b>shuffle sharding</b>: give each tenant its own small random set of workers. A misbehaving tenant can then only overload its own set, and almost no other tenant has exactly the same set. Also move bigco to a larger plan or its own cell.', status: 'fix', nodes: ['router', 'catalog'], ok: ['cellA', 'dbA'], tone: 'ok' },
+          { text: '<b>Per-tenant limits are required on anything shared.</b> Having none is always wrong. <b>Add cells</b> when the platform is large enough that one shared pool is too big a risk. <b>Add shuffle sharding</b> when even a limited tenant can still hurt its neighbours.', status: 'choose', nodes: ['gw', 'cellA', 'cellB'], ok: ['gw'], badges: { gw: ['limits: always', 'ok'] } }
         ]
       },
       {
-        id: 'onboard', title: 'Onboard a premium tenant into a silo', tone: 'info',
+        id: 'onboard', title: 'A regulated customer gets its own stack (silo)', tone: 'info',
         steps: [
-          { text: 'Sales closes a regulated customer that needs <b>its own database in the EU</b> and a dedicated encryption key.', nodes: ['onboard'], badges: { onboard: 'tier=premium' } },
-          { text: 'The onboarding service runs the same infrastructure-as-code module as every silo: database, key, app deployment, limits, IdP org.', flow: ['onboard>catalog'], badges: { catalog: 'cell=silo-17' } },
-          { text: 'The router now sends this tenant\'s traffic to its silo. The code is identical; only placement differs.', flow: ['client>gw', 'gw>router', 'router>silo', 'silo>siloDb'], ok: ['silo', 'siloDb'] },
-          { text: 'Usage still flows to metering, so the silo\'s <b>direct cost</b> appears on that tenant\'s margin report.', flow: ['gw>meter'], ok: ['meter'], badges: { meter: 'direct cost', siloDb: ['eu-west', 'ok'] }, tone: 'ok' }
+          { text: 'Sales signs a regulated customer. The contract demands <b>its own database, located in the EU</b>, and its own encryption key. Shared tables cannot meet that.', status: 'problem', nodes: ['onboard'], badges: { onboard: 'tier=premium' } },
+          { text: 'The onboarding service builds the silo from the same scripted template (infrastructure as code) used for every silo: a database, a key, an app deployment, limits and a login organisation. Nothing is built by hand, so this silo is identical to all the others.', status: 'correct', flow: ['onboard>catalog'], badges: { catalog: 'cell=silo-17' } },
+          { text: 'The router now sends this tenant\'s traffic to its silo. The code is the same as in the shared cells. Only the place it runs is different.', status: 'correct', flow: ['client>gw', 'gw>router', 'router>silo', 'silo>siloDb'], ok: ['silo', 'siloDb'] },
+          { text: 'Usage is still metered. The silo\'s full cost is recorded against this one tenant, so the company can check that the premium price covers it.', status: 'correct', flow: ['gw>meter'], ok: ['meter'], badges: { meter: 'direct cost', siloDb: ['eu-west', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose a silo</b> for tenants that are regulated, very large, or pay for dedicated resources. <b>Do not choose it for everyone</b>: each silo has a fixed monthly cost and needs its own upgrade run, which small customers do not pay for. A pool for most tenants plus silos for a few is the usual answer.', status: 'choose', nodes: ['silo', 'siloDb', 'cellA'], ok: ['silo'], badges: { silo: ['premium / regulated', 'ok'], cellA: ['everyone else', 'info'] } }
         ]
       },
       {
-        id: 'migrate', title: 'Scale: a migration across 8,000 schemas', tone: 'warn',
+        id: 'migrate', title: 'Growth: one database change across 8,000 schemas', tone: 'warn',
         steps: [
-          { text: 'The product grew on <b>schema-per-tenant</b>. Now there are 8,000 schemas, each with 50 tables and their indexes.', nodes: ['dbA', 'dbB'], warn: ['dbA', 'dbB'], badges: { dbA: '4,000 schemas', dbB: '4,000 schemas' } },
-          { text: 'A new column means 8,000 <code>ALTER TABLE</code> runs. At 5 s each and 8 in parallel, that is <b>over an hour</b>, and some schemas fail half way.', nodes: ['dbA', 'dbB'], err: ['dbA'], badges: { dbA: ['schema 3,112 failed', 'err'] }, tone: 'warn' },
-          { text: 'The catalog holds over a million objects per database. Planning, <code>pg_dump</code> and backups slow down.', nodes: ['dbA'], warn: ['dbA'], badges: { dbA: ['catalog bloat', 'warn'] } },
-          { text: 'Fix: make migrations <b>backward compatible</b> (expand/contract), track a per-tenant schema version in the catalog, and move the long tail to pooled tables with RLS. Keep schemas or silos for the few who need them.', flow: ['onboard>catalog'], ok: ['catalog'], badges: { catalog: ['schema_version per tenant', 'ok'] }, tone: 'ok' }
+          { text: 'The product grew with <b>one schema per tenant</b>: every tenant has its own copy of all 50 tables and their indexes. There are now 8,000 schemas.', nodes: ['dbA', 'dbB'], warn: ['dbA', 'dbB'], badges: { dbA: '4,000 schemas', dbB: '4,000 schemas' } },
+          { text: 'Adding one column means running <code>ALTER TABLE</code> 8,000 times. At 5 seconds each, 8 at a time, that takes <b>over an hour</b>. Some schemas fail half way, so for a while tenants are on different versions of the database.', status: 'problem', nodes: ['dbA', 'dbB'], err: ['dbA'], badges: { dbA: ['schema 3,112 failed', 'err'] }, tone: 'warn' },
+          { text: 'Postgres keeps a list of every table, column and index, called the <b>catalog</b>. It now holds over a million entries per database. Query planning, backups and the export tool <code>pg_dump</code> all get slower.', status: 'problem', nodes: ['dbA'], warn: ['dbA'], badges: { dbA: ['catalog bloat', 'warn'] } },
+          { text: 'The fix has three parts. Make each change in two steps that old and new code can both live with (first add, later remove; this is called expand/contract). Record each tenant\'s schema version in the tenant catalog so a failed run can continue. And move the many small tenants into shared tables with row-level security.', status: 'fix', flow: ['onboard>catalog'], ok: ['catalog'], badges: { catalog: ['schema_version per tenant', 'ok'] }, tone: 'ok' },
+          { text: '<b>Schema per tenant is a good choice for hundreds of mid-size tenants</b> that need their own tables or settings. <b>It is the wrong choice for thousands of small ones</b>: migrations and catalog size take over. For those, choose shared tables with row-level security, and keep schemas or silos for the few who need them.', status: 'choose', nodes: ['dbA', 'catalog'], badges: { dbA: ['hundreds: fine', 'info'] } }
         ]
       },
       {
-        id: 'cellfail', title: 'Pressure: a bad deploy hits one cell', tone: 'warn',
+        id: 'cellfail', title: 'A bad release reaches one cell only', tone: 'warn',
         steps: [
-          { text: 'A release goes to <b>cell A first</b> (cells double as deployment waves). Error rate jumps.', nodes: ['cellA'], err: ['cellA'], badges: { cellA: ['5xx 12%', 'err'] }, tone: 'warn' },
-          { text: 'Only cell A\'s tenants are affected. The pipeline halts the rollout before cell B or any silo gets the build.', nodes: ['cellB', 'silo'], ok: ['cellB', 'silo'] },
-          { text: 'Roll back cell A. Because tenants are pinned to cells in the catalog, the router can also <b>move a critical tenant</b> to cell B while it recovers.', flow: ['router>catalog', 'router>cellB', 'cellB>dbB'], ok: ['cellB', 'dbB'], tone: 'ok' }
+          { text: 'A new release is installed on <b>cell A first</b>. Cells are also used as steps of a rollout. The share of failed requests jumps to 12%.', status: 'problem', nodes: ['cellA'], err: ['cellA'], badges: { cellA: ['5xx 12%', 'err'] }, tone: 'warn' },
+          { text: 'Only the tenants in cell A are affected. The release pipeline sees the errors and stops before cell B or any silo gets the new build.', status: 'correct', nodes: ['cellB', 'silo'], ok: ['cellB', 'silo'] },
+          { text: 'The team puts the old version back on cell A. Because the catalog records which cell each tenant lives in, the router can also <b>move an important tenant</b> to cell B while cell A recovers.', status: 'fix', flow: ['router>catalog', 'router>cellB', 'cellB>dbB'], ok: ['cellB', 'dbB'], tone: 'ok' },
+          { text: '<b>Cells did their job:</b> a bad release hurt a fraction of the customers, not all of them. <b>Choose cells</b> when an outage for every customer at once is not acceptable. The cost: some duplicated infrastructure, a router and a catalog to run, and queries across cells become hard.', status: 'choose', nodes: ['cellA', 'cellB', 'router'], ok: ['cellB'], badges: { router: ['one cell at a time', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask for each layer: <b>how much does this tenant pay, and what happens if it shares?</b> One platform usually uses several of the answers below at the same time.', status: 'choose', nodes: ['catalog'], badges: { catalog: ['per tenant, per layer', 'info'] } },
+          { text: '<b>Many small tenants:</b> choose the <b>pool</b>. Shared tables with a tenant id on every row, row-level security enforced by the database, and a request limit per tenant. It is the cheapest and needs one migration run.', status: 'correct', flow: ['client>gw', 'gw>router', 'router>cellA', 'cellA>dbA'], ok: ['cellA', 'dbA'], badges: { dbA: ['shared tables + RLS', 'ok'] }, tone: 'ok' },
+          { text: '<b>Regulated, very large or premium tenants:</b> choose a <b>silo</b>. Their own database, key, region and restore point, built by the same automation as everything else.', status: 'correct', flow: ['router>silo', 'silo>siloDb'], ok: ['silo', 'siloDb'], badges: { silo: ['dedicated', 'ok'] }, tone: 'ok' },
+          { text: '<b>Hundreds of mid-size tenants that need their own tables:</b> a <b>schema per tenant</b> can work. Plan how you will leave it before you reach a few thousand schemas.', status: 'tradeoff', nodes: ['dbB'], warn: ['dbB'], badges: { dbB: ['schema per tenant: hundreds', 'warn'] } },
+          { text: '<b>A large platform:</b> split the pool into <b>cells</b>, so that one bad release or one noisy tenant reaches only one cell.', status: 'correct', nodes: ['cellA', 'cellB', 'router'], ok: ['cellA', 'cellB'], badges: { router: ['tenant → cell', 'info'] } },
+          { text: '<b>Never:</b> isolation that depends on every developer remembering <code>WHERE tenant_id = ?</code>; a tenant id taken from the client; shared resources with no limit per tenant; or a silo for every small customer. The first two leak data, the third lets one tenant take everyone down, and the last loses money.', status: 'wrong', nodes: ['gw', 'dbA'], err: ['dbA'], badges: { dbA: ['no hand-written filters only', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Pick how much you isolate at each layer. Meters show what that buys and costs for a platform of a few thousand mostly small tenants. Values are an illustrative model, not a benchmark.',
+      intro: 'You run a SaaS platform with a few thousand tenants, most of them small. Each row is one decision about how much tenants share. Pick one option per row, then read the diagram, the meters and the verdict. On every meter a <b>longer, greener bar is better</b> (for cost, effort and time that means lower). The values are an illustrative model, not measurements.',
+      meterHelp: {
+        'Isolation (data + performance)': 'How well tenants are kept apart: nobody can read another tenant\'s data, and one busy tenant does not slow the others. A longer bar means stronger isolation, which is better.',
+        'Cost per tenant (pool + RLS = 1×)': 'Infrastructure cost for one tenant, compared with the cheapest setup (shared tables with row-level security), which counts as 1×. A lower number and a longer bar are better.',
+        'Ops load': 'How much work the platform team has to run this: migrations, backups, deployments. "N of everything" means one of each per tenant. A longer bar means less work, which is better.',
+        'Noisy-neighbour blast radius': 'The share of tenants that slow down when one tenant floods the system. A lower percentage and a longer bar are better.',
+        'Onboarding time': 'How long it takes, fully automated, to set up a new customer. Shorter time and a longer bar are better.',
+        'Premium / compliance fit': 'Whether you can offer a dedicated setup to customers who are regulated or pay for it. A longer bar is better.'
+      },
       controls: [
-        { id: 'data', label: 'Data isolation', type: 'seg', value: 'rls', options: [
-          { v: 'rls', l: 'Shared tables + RLS', hint: 'pool' }, { v: 'schema', l: 'Schema per tenant', hint: 'bridge' }, { v: 'db', l: 'Database per tenant', hint: 'silo' }] },
-        { id: 'compute', label: 'Compute isolation', type: 'seg', value: 'shared', options: [
-          { v: 'shared', l: 'Shared pool' }, { v: 'tier', l: 'Pools per tier' }, { v: 'tenant', l: 'Per tenant' }] },
-        { id: 'throttle', label: 'Throttling', type: 'seg', value: 'none', options: [
-          { v: 'none', l: 'None' }, { v: 'limits', l: 'Per-tenant limits' }, { v: 'shuffle', l: 'Limits + shuffle sharding' }] },
-        { id: 'premium', label: 'Premium tier in silo', type: 'seg', value: 'off', options: [
-          { v: 'off', l: 'Off' }, { v: 'on', l: 'On' }] }
+        { id: 'data', label: 'How tenant data is kept apart in the database', hint: 'The choice between pool, bridge and silo for the database layer.', type: 'seg', value: 'rls', options: [
+          { v: 'rls', l: 'Shared tables + RLS (pool)', hint: 'All tenants in the same tables; the database hides other tenants\' rows with row-level security (RLS). Cheapest, and one migration run; a very large tenant can dominate a table.' },
+          { v: 'schema', l: 'Schema per tenant (bridge)', hint: 'Each tenant gets its own copy of the tables on a shared database server. Clearer separation and per-tenant changes; every migration runs once per tenant, and the server still shares processor and memory.' },
+          { v: 'db', l: 'Database per tenant (silo)', hint: 'Each tenant gets its own database, with its own backups, key and region. Strongest separation; highest cost, many connections and one migration run per tenant.' }] },
+        { id: 'compute', label: 'How app servers are shared', hint: 'Who shares the servers that run your code.', type: 'seg', value: 'shared', options: [
+          { v: 'shared', l: 'One shared pool', hint: 'All tenants use the same servers. Cheapest; a busy tenant can slow everyone unless limits stop it.' },
+          { v: 'tier', l: 'One pool per plan', hint: 'Basic and premium customers run on separate groups of servers. A problem in the basic pool does not reach premium customers; costs slightly more.' },
+          { v: 'tenant', l: 'Servers per tenant', hint: 'Every tenant gets its own servers. No tenant can slow another; far more expensive and much more to operate.' }] },
+        { id: 'throttle', label: 'Limits on how much one tenant may use', hint: 'What stops one tenant from using all of a shared resource.', type: 'seg', value: 'none', options: [
+          { v: 'none', l: 'None', hint: 'No cap. Nothing to build, and one tenant can take the whole shared pool down.' },
+          { v: 'limits', l: 'Limit per tenant', hint: 'Each tenant has a maximum number of requests per second; above it the answer is 429. Simple and effective; a tenant at its limit still loads the servers it shares.' },
+          { v: 'shuffle', l: 'Limit + shuffle sharding', hint: 'On top of limits, each tenant is given its own small random set of workers. A bad tenant then hurts almost nobody else; more routing logic to build and run.' }] },
+        { id: 'premium', label: 'Dedicated stack (silo) for premium customers', hint: 'Whether the top plan gets its own separate setup.', type: 'seg', value: 'off', options: [
+          { v: 'off', l: 'Off', hint: 'Every customer shares. Simplest; you cannot serve customers whose rules demand a dedicated setup.' },
+          { v: 'on', l: 'On', hint: 'Premium customers get their own stack, built by the same automation. Lets you sell to regulated and large customers; adds some cost and operations.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(1, x));
@@ -306,7 +349,7 @@
         if (s.data === 'db' && s.compute !== 'shared') blast *= 0.5;
         const blastPct = Math.max(0.1, blast * 100);
         const onboardMin = ({ rls: 1, schema: 3, db: 20 }[s.data]) + ({ shared: 0, tier: 0, tenant: 25 }[s.compute]);
-        const migr = { rls: 'one run', schema: 'N runs (one per schema)', db: 'N runs (one per database)' }[s.data];
+        const migr = { rls: 'one run', schema: 'one run per schema', db: 'one run per database' }[s.data];
         const metrics = [
           { k: 'Isolation (data + performance)', v: iso >= 0.8 ? 'strong' : iso >= 0.55 ? 'good' : 'weak', s: iso },
           { k: 'Cost per tenant (pool + RLS = 1×)', v: cost.toFixed(1) + '×', s: clamp(1.1 - Math.log(cost) / 3), hint: 'illustrative' },
@@ -316,19 +359,19 @@
           { k: 'Premium / compliance fit', v: s.premium === 'on' || s.data === 'db' ? 'dedicated option' : 'shared only', s: s.premium === 'on' || s.data === 'db' ? 0.9 : 0.4 }
         ];
         const notes = [];
-        if (s.data === 'rls') notes.push('Use <code>FORCE ROW LEVEL SECURITY</code> and an app role that is not the table owner and has no <code>BYPASSRLS</code>; owners and superusers skip policies.');
-        if (s.data === 'schema') notes.push('Schema per tenant feels isolated but shares one cluster\'s CPU, memory and catalog. Expect long migration runs and catalog bloat past a few thousand schemas.');
-        if (s.data === 'db') notes.push('Database per tenant multiplies connections (pods × tenants) and backups. You will need a pooler (PgBouncer, RDS Proxy) and fleet-wide migration tooling.');
-        if (s.throttle === 'none') notes.push('With no per-tenant limits, any tenant can consume the whole shared pool. This is the most common real noisy-neighbour cause.');
+        if (s.data === 'rls') notes.push('Use <code>FORCE ROW LEVEL SECURITY</code> and let the app log in with a role that does not own the tables and has no <code>BYPASSRLS</code> right. Postgres skips the policies for table owners and superusers.');
+        if (s.data === 'schema') notes.push('Schema per tenant feels isolated but all schemas share one server\'s processor, memory and catalog. Expect long migration runs and a bloated catalog past a few thousand schemas.');
+        if (s.data === 'db') notes.push('Database per tenant multiplies connections (app servers × tenants) and backups. You will need a connection pooler (PgBouncer, RDS Proxy) and tooling that runs migrations across the whole fleet.');
+        if (s.throttle === 'none') notes.push('With no per-tenant limits, any tenant can use up the whole shared pool. This is the most common real cause of a noisy-neighbour outage.');
         if (s.throttle === 'shuffle') notes.push('Shuffle sharding: with 8 workers and 2 per tenant there are 28 combinations, so a noisy tenant fully overlaps with only ~1 in 28 others.');
-        if (s.compute === 'tenant' && s.data === 'rls') notes.push('Dedicated compute but a shared database: the DB is still the shared bottleneck. Isolate the layer that actually saturates.');
-        if (s.premium === 'on') notes.push('Bridge by tier: the long tail stays pooled and cheap, premium tenants get a silo with their own limits, region and restore point.');
+        if (s.compute === 'tenant' && s.data === 'rls') notes.push('Dedicated servers but a shared database: the database is still the shared bottleneck. Isolate the layer that actually gets overloaded.');
+        if (s.premium === 'on') notes.push('Bridge by plan: the many small tenants stay pooled and cheap, premium tenants get a silo with their own limits, region and restore point.');
         let verdict;
-        if (s.compute === 'tenant' && s.data === 'db' && s.premium === 'off') verdict = '⚠ <b>Full silo for everyone.</b> Strong isolation, but per-tenant cost and N-of-everything operations make small tenants unprofitable.';
-        else if (s.throttle === 'none' && s.compute !== 'tenant') verdict = '❌ <b>No per-tenant limits on shared compute.</b> One tenant can take the platform down. Add limits before anything else.';
-        else if (s.data === 'rls' && s.throttle !== 'none' && s.compute !== 'tenant') verdict = s.premium === 'on' ? '✅ <b>The usual winning bridge:</b> pooled tables with RLS and limits for the long tail, silos for premium tenants.' : '👍 <b>Solid pool.</b> Cheap and safe if RLS is forced; add a premium silo when large or regulated customers arrive.';
-        else if (s.data === 'schema') verdict = '⚠ <b>Workable for hundreds of tenants.</b> Past a few thousand, migrations and catalog size dominate. Plan the exit to RLS or silos.';
-        else verdict = '👍 <b>Defensible.</b> Check the cost per tenant against your cheapest plan\'s price.';
+        if (s.compute === 'tenant' && s.data === 'db' && s.premium === 'off') verdict = '⚠ <b>Good only for a few large customers; bad for many small ones.</b> A full silo for everyone gives strong isolation, but the cost per tenant and one-of-everything-per-tenant operations make small customers unprofitable. <b>To fix it:</b> pool the small tenants (shared tables + RLS, shared servers, limits) and keep silos for premium customers.';
+        else if (s.throttle === 'none' && s.compute !== 'tenant') verdict = '❌ <b>Bad for any shared platform.</b> Tenants share servers and nothing limits them, so one tenant can take every other tenant down. <b>To fix it:</b> set "Limits" to "Limit per tenant" before anything else.';
+        else if (s.data === 'rls' && s.throttle !== 'none' && s.compute !== 'tenant') verdict = s.premium === 'on' ? '✅ <b>Good for most SaaS products: many small customers plus a few large or regulated ones.</b> Shared tables with RLS and limits keep the small tenants cheap and safe, and premium tenants get a silo. The cost: two kinds of setup to automate and operate.' : '👍 <b>Good for a product with many small customers.</b> Cheap, and safe as long as RLS is forced. It cannot serve a customer who demands a dedicated setup. <b>To cover that:</b> turn on the premium silo when large or regulated customers arrive.';
+        else if (s.data === 'schema') verdict = '⚠ <b>Fine for hundreds of tenants, bad for thousands.</b> Past a few thousand schemas, migration time and catalog size take over. <b>To fix it:</b> plan a move to shared tables with RLS for small tenants, or silos for the few large ones.';
+        else verdict = '👍 <b>Workable, but expensive.</b> The isolation is sound; the question is money. Compare the cost per tenant with the price of your cheapest plan. <b>If it does not fit:</b> pool the database or the servers for small tenants.';
         const target = s.premium === 'on' ? 'silo' : 'cellA';
         const flow = ['client>gw', 'gw>router', 'router>' + target, target === 'silo' ? 'silo>siloDb' : 'cellA>dbA'];
         return {
@@ -348,7 +391,7 @@
 
     widget: {
       title: 'Noisy neighbour lab + row-level security demo',
-      caption: 'Twelve tenants share a cluster of eight workers. <b>Tap a tenant</b> to make it noisy (10× load) and watch the others\' latency. Turn on <b>per-tenant limits</b> and <b>shuffle sharding</b>, or switch the isolation model, and watch the cost and isolation meters. Below, pick the current tenant: the RLS policy filters the same <code>SELECT</code> to that tenant\'s rows, unless the session bypasses RLS.'
+      caption: 'Twelve tenants (T1 to T12) share eight workers, the servers that do the work. Each tile shows how long that tenant\'s requests take: green is normal, red is slow. Try this order. <b>1.</b> Tap <b>T5</b> to make it send 10 times its normal traffic: with everything shared, all the other tenants turn slow. That is the noisy-neighbour problem. <b>2.</b> Turn on <b>Limit per tenant</b>: T5 is cut back (it gets 429 answers) and the others recover. <b>3.</b> Turn the limit off and turn on <b>Shuffle sharding</b>: each tenant now uses only 2 of the 8 workers, so T5 hurts only the few tenants that share a worker with it. <b>4.</b> Switch the model to <b>Silo for all</b>: nobody is affected, and the cost bar shows the price. The log tells you after each step whether the result is good or bad. In the lower box, pick a tenant: the same <code>SELECT</code> with no filter returns only that tenant\'s rows, because the database applies row-level security (RLS). Then press <b>Connect as table owner</b> to see the one mistake that switches the protection off.'
     },
 
     realWorld: {

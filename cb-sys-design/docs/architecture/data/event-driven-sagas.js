@@ -23,29 +23,29 @@
     examples: 'Temporal, Camunda, outbox',
     tagline: 'Keep an order consistent across Order, Payment, Inventory and Shipping <b>without a distributed transaction</b>: local commits, events published through an <b>outbox</b>, idempotent consumers, and <b>compensations</b> that undo the earlier steps when a later one fails.',
     tldr: {
-      problem: 'Each service owns its database, so one business action ("place order") spans several databases. A distributed transaction (2PC/XA) would lock all of them and stall if the coordinator dies; doing the writes one after another with no plan leaves a <b>charged card with no stock</b>.',
-      idea: 'Model the action as a <b>saga</b>: a sequence of local transactions, each with a <b>compensating transaction</b>. Each step commits locally and publishes an event (via a <b>transactional outbox</b>); consumers are <b>idempotent</b>; on failure the saga runs the compensations in reverse.',
-      insight: 'A saga gives you <b>ACD without the I</b>: other requests can see half-finished state. The design work is choosing the order of steps (put the <b>pivot</b> late), adding <b>semantic locks</b> such as <code>PENDING</code>, and deciding between <b>choreography</b> and <b>orchestration</b>.',
+      problem: 'In a microservice system each service has its own database. One business action, such as "place order", has to change several of those databases. A normal database transaction covers only one database. If you just make the changes one after another and something fails in the middle, you get a <b>charged card with no stock</b>, and nothing puts it right.',
+      idea: 'Model the action as a <b>saga</b>: a list of small steps, where each step is a normal transaction inside one service (a <b>local transaction</b>). Each step also has an undo action, called a <b>compensating transaction</b> (for example, a refund undoes a charge). After a step commits, the service announces it with an <b>event</b>, a message that says "this happened". The event is saved through a <b>transactional outbox</b> so it cannot be lost. Receivers are <b>idempotent</b>, which means handling the same message twice has the same effect as handling it once. If a later step fails, the saga runs the undo actions of the earlier steps in reverse order.',
+      insight: 'Database transactions promise four things, known as <b>ACID</b>: <b>A</b>tomicity (all or nothing), <b>C</b>onsistency (rules stay true), <b>I</b>solation (nobody sees half-finished work) and <b>D</b>urability (saved data stays saved). A saga gives you <b>A, C and D but not I</b>: other requests can see the half-finished order. So the design work is: order the steps so the one that cannot be undone (the <b>pivot</b>) comes late, mark unfinished data with a status such as <code>PENDING</code> (a <b>semantic lock</b>), and choose who drives the steps: the services themselves (<b>choreography</b>) or one coordinator (<b>orchestration</b>).',
       numbers: [
         { v: '1987', l: 'Garcia-Molina & Salem publish "Sagas" (ACM SIGMOD)' },
-        { v: '4 patterns', l: 'Fowler (2017): notification, state transfer, event sourcing, CQRS' },
+        { v: '4 patterns', l: 'Fowler (2017): notification, state transfer, event sourcing, CQRS (command query responsibility segregation: separate models for writes and reads)' },
         { v: '0.99⁵ ≈ 95%', l: 'five 99% steps with no retries: 1 order in 20 needs compensating (math)' }
       ]
     },
 
     intro: {
-      what: 'In an <b>event-driven architecture</b>, services tell each other "this happened" (an <b>event</b>) instead of calling each other and waiting. A <b>saga</b> is how such services complete one business action that touches several of them: each does its own small commit, and if a later step fails, the earlier ones are <b>undone by new actions</b> (a refund, a stock release), not by a database rollback.',
+      what: 'Start with one database. When you change several rows inside a <b>transaction</b>, the database promises all-or-nothing: either every change is saved, or none is. If the program crashes halfway, the database <b>rolls back</b> (erases) the half-done work. Developers rely on this every day.<br><br>Now split the system into <b>microservices</b>: small services that each own their own database. Placing an order touches four of them: Order, Payment, Inventory and Shipping. There is no single database any more, so there is no single transaction, and no automatic rollback across services. A protocol called <b>two-phase commit (2PC)</b> can lock all the databases and commit them together, but it stops everything whenever one participant is down, and message brokers and outside payment providers do not take part in it.<br><br>An <b>event-driven architecture</b> is one way services talk. Instead of calling another service and waiting for the answer, a service publishes an <b>event</b>: a small message that states a fact in the past tense, such as <code>OrderCreated</code>. The event goes to a <b>message broker</b> (for example Apache Kafka), a server that stores messages and delivers them to every service that asked for them. The sender does not wait and does not know who listens.<br><br>A <b>saga</b> is how such services finish one business action together. Each service does its own small transaction and publishes an event. If a later step fails, the earlier steps are not rolled back, because they are already saved. They are <b>undone by new actions</b>: a refund for the charge, a release for the reserved stock. Each undo action is called a <b>compensating transaction</b>.<br><br>Three more ideas make a saga safe. The <b>transactional outbox</b> saves the event in the same database transaction as the data change, so a crash cannot lose it. The <b>idempotent consumer</b> remembers which messages it has already handled, because brokers sometimes deliver a message twice. And you choose between <b>choreography</b> (services react to each other\'s events) and <b>orchestration</b> (one coordinator tells each service what to do).<br><br>Why it matters: without a saga, any crash or "out of stock" in the middle leaves money taken and nothing shipped. With a saga, every order ends in one of two clean states: fully done, or fully undone. The price is that the result is not instant, and for a few seconds other requests can see an order that is still <code>PENDING</code>.',
       analogy: {
         icon: '✈️',
         title: 'Booking a trip with separate agencies',
         text: 'You book a flight, then a hotel, then a car, each with a different company. Nobody can lock all three at once. If the car is unavailable, you do not "roll back" the flight: you <b>cancel</b> it, maybe paying a fee. The cancellation is a new action with its own record. That is a compensating transaction. Unlike the trip, software can retry automatically and must cope with hearing the same confirmation twice.'
       },
-      problem: 'A shop charges the card, then asks Inventory to reserve the item. Inventory says "out of stock", or the process crashes between the two calls. Now money is taken for an order that will never ship, and no single database knows. The question this page answers is <b>how do you keep several services consistent for one action when you cannot use one transaction?</b>',
+      problem: 'A customer orders one pair of headphones for <b>$40</b>. It is order number 42. The shop\'s Order service does three things in a row: it saves the order, asks Payment to charge the card, then asks Inventory to reserve the item.<br><br>Payment charges $40 and saves that in its own database. Then Inventory answers <b>"out of stock"</b>. Or the Order service crashes before it even asks.<br><br>The result: the customer paid $40 for an order that will never ship. Payment\'s database says "charged". Inventory\'s database says "nothing reserved". The order row says "pending". <b>No single database knows that anything is wrong</b>, so nothing fixes it. If the customer clicks Buy again, they may be charged a second time.<br><br>The question this page answers is: <b>how do you keep several services correct for one action when you cannot put them in one transaction?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Call each service in a row',
-          text: 'The Order service calls Payment, then Inventory, then Shipping over HTTP, one after another, and writes "confirmed" at the end. It reads like normal code and works in the demo.',
+          text: 'The Order service calls Payment, then Inventory, then Shipping over HTTP, one after another, and writes "confirmed" at the end. It reads like normal code. <b>This works until</b> one call fails after an earlier one has already saved its change, or the Order service crashes between two calls.',
           scene: {
             nodes: [
               { id: 'o', label: 'Order svc', sub: 'calls in a row', kind: 'service', at: [210, 0] },
@@ -60,8 +60,8 @@
         },
         {
           stage: 'breaks',
-          title: 'Step 2 fails after step 1 committed',
-          text: 'Payment committed the charge. Inventory is out of stock, or the Order service crashes before calling it. There is no rollback across services, so the customer is <b>charged with no order</b>, and a retry might charge them twice.',
+          title: 'Step 2 fails after step 1 was saved',
+          text: 'Payment saved the $40 charge in its own database. Then Inventory is out of stock, or the Order service crashes before calling it. <b>This is the problem:</b> there is no rollback across services, so the customer is <b>charged with no order</b>, no database knows it, and a retry might charge them twice.',
           scene: {
             nodes: [
               { id: 'o', label: 'Order svc', sub: 'crashed', kind: 'service', at: [210, 0] },
@@ -77,8 +77,8 @@
         },
         {
           stage: 'fix',
-          title: 'Local commits + events + compensations',
-          text: 'Each step commits locally and publishes an event through an <b>outbox</b>. When Inventory fails, the saga runs the <b>compensation</b> for every step already done, in reverse: refund the payment, cancel the order. The end state is consistent, just not instantly.',
+          title: 'Local saves + events + undo actions',
+          text: 'Each service saves its own step and publishes an event through an <b>outbox</b>, so the event survives a crash. When Inventory says no, the saga runs the <b>compensation</b> (the undo action) for every step already done, in reverse: refund the payment, cancel the order. <b>This is the fix because</b> every order now ends either fully done or fully undone, even after a crash. It is not instant: the customer sees "pending" for a moment. <b>Choose otherwise</b> when all the data sits in one database: then one normal transaction is simpler and stronger.',
           scene: {
             nodes: [
               { id: 'o', label: 'Order svc', sub: 'PENDING → CANCELLED', kind: 'service', at: [210, 0] },
@@ -105,37 +105,51 @@
         'Your service boundaries are wrong and every action needs four services: <a href="ddd.html">redraw the bounded contexts</a> first'
       ],
       glossary: [
+        { term: 'Local transaction', def: 'A normal all-or-nothing database transaction inside one service and one database (DB).' },
+        { term: 'ACID', def: 'The four promises of a database transaction: Atomicity (all or nothing), Consistency (rules stay true), Isolation (others do not see half-finished work), Durability (saved data stays saved).' },
         { term: 'Event vs command vs query', def: 'An event says something happened (past tense, many listeners); a command asks one receiver to do something; a query asks for data and changes nothing.' },
-        { term: 'Saga', def: 'A sequence of local transactions where each step has a compensating transaction that semantically undoes it if a later step fails.' },
-        { term: 'Compensating transaction', def: 'A new, forward action that cancels the business effect of an earlier committed step, such as a refund.' },
-        { term: 'Pivot transaction', def: 'The go/no-go step of a saga: once it commits, the saga must run to completion; steps after it must be retriable.' },
+        { term: 'Message broker', def: 'A server, such as Apache Kafka, that stores messages and delivers them to the services that subscribed. Sender and receiver never talk directly.' },
+        { term: 'Saga', def: 'A sequence of local transactions where each step has a compensating transaction that undoes its business effect if a later step fails.' },
+        { term: 'Compensating transaction', def: 'A new, forward action that cancels the business effect of an earlier saved step, such as a refund. It does not erase history: both the charge and the refund stay on record.' },
+        { term: 'Pivot transaction', def: 'The go/no-go step of a saga: once it is saved, the saga must run to the end. Steps before it can be undone; steps after it are retried until they succeed.' },
+        { term: 'Semantic lock', def: 'A status such as PENDING written on a record to tell other requests "a saga is still working on this; wait or refuse".' },
+        { term: 'Two-phase commit (2PC) and XA', def: 'A protocol where a coordinator first asks every database "can you commit?" and then tells all of them to commit. XA (eXtended Architecture) is the standard interface for it. Each database holds its locks until the coordinator decides.' },
+        { term: 'Dual write', def: 'Saving to the database and sending to the broker as two separate steps. A crash between them leaves one done and the other not.' },
         { term: 'Transactional outbox', def: 'Writing the event to an outbox table in the same database transaction as the business change, then publishing it from there.' },
-        { term: 'Idempotent consumer', def: 'A consumer that records which message ids it has processed so a redelivered message has no extra effect.' },
+        { term: 'Change data capture (CDC)', def: 'A tool (such as Debezium) that reads the database\'s own change log and turns every saved row into a message.' },
+        { term: 'Write-ahead log (WAL)', def: 'The file where a database records every change before applying it. CDC tools read it.' },
+        { term: 'At-least-once delivery', def: 'The broker guarantees a message arrives, but it may arrive more than once, for example after a receiver restarts.' },
+        { term: 'Idempotent consumer', def: 'A receiver that records which message ids it has processed so a redelivered message has no extra effect.' },
+        { term: 'Inbox (processed-messages table)', def: 'The table an idempotent consumer uses to remember handled message ids.' },
         { term: 'Choreography vs orchestration', def: 'Services react to each other\'s events, or a central coordinator tells each service what to do next.' },
-        { term: 'Dead-letter queue (DLQ)', def: 'A side queue for messages that keep failing (poison messages) so they stop blocking the ones behind them.' }
+        { term: 'Business rejection vs transient failure', def: 'A business rejection is a real "no" (card declined, out of stock): retrying will not change it. A transient failure is a short technical fault (timeout, restart): retrying usually works.' },
+        { term: 'Poison message', def: 'A message that fails every time it is processed, for example because its data is malformed.' },
+        { term: 'Dead-letter queue (DLQ)', def: 'A side queue for messages that keep failing (poison messages) so they stop blocking the ones behind them.' },
+        { term: 'BPMN', def: 'Business Process Model and Notation: a standard way to draw a business process as a diagram that a workflow engine can run.' },
+        { term: 'Payment service provider (PSP)', def: 'The outside company that actually charges the card.' }
       ]
     },
 
     requirements: {
       functional: [
         '<b>Local transactions only</b>: each service commits to its own database; no cross-service locks',
-        '<b>Every step has a compensation</b>, or is the pivot, or comes after it and is retriable',
-        '<b>Atomic state change + publish</b>: outbox or CDC, never "commit then send"',
+        '<b>Every step has a compensation</b> (an undo action), or is the pivot, or comes after the pivot and can be retried until it succeeds',
+        '<b>The data change and its event are saved together</b>: use an outbox or change data capture (CDC), never "commit, then send"',
         '<b>Idempotent handlers</b>: at-least-once delivery means every message may arrive twice',
-        '<b>Order per entity</b>: events for one order key go to one partition, processed in sequence',
-        '<b>Countermeasures for missing isolation</b>: semantic locks, commutative updates, re-reading values'
+        '<b>Order per entity</b>: all events for one order use the same key, so the broker keeps them in one partition (one ordered lane) and they are processed in sequence',
+        '<b>Countermeasures for missing isolation</b>: semantic locks, commutative updates (updates that give the same result in any order), re-reading values before overwriting'
       ],
       nonFunctional: [
-        'No lost events: outbox lag p99 &lt; 1 s (<em>example target</em>)',
+        'No lost events: an outbox row is published in under 1 s for 99% of events (written <b>outbox lag p99 &lt; 1 s</b>; p99 is the 99th percentile) (<em>example target</em>)',
         'Zero double effects from duplicates (charges, emails) under redelivery tests',
-        'Every saga ends in a terminal state (done or compensated) within a deadline, e.g. 15 min',
+        'Every saga ends in a final state (done or compensated) within a deadline, e.g. 15 min',
         'Stuck or failed sagas visible on one dashboard, alert on age &gt; deadline',
-        'DLQ depth alerted at &gt; 0 and drained or replayed within a working day',
+        'The dead-letter queue (DLQ) alerts when it holds more than 0 messages and is drained or replayed within a working day',
         'Event schemas backward compatible; breaking changes go to a new event type or version'
       ],
       outOfScope: [
-        '<b>Dual write</b>: commit the DB, then publish to Kafka from the same code path',
-        '<b>2PC/XA across microservices</b>: blocking, couples availability of all participants',
+        '<b>Dual write</b>: commit to the database, then publish to Kafka from the same code path',
+        '<b>Two-phase commit (2PC/XA) across microservices</b>: it blocks, and it ties the availability of all participants together',
         '<b>Event soup</b>: dozens of choreographed events nobody can trace end to end',
         '<b>Passive-aggressive events</b>: an "event" that is really a command the sender expects someone to obey',
         '<b>Compensation as rollback</b>: assuming you can erase an email or a shipped parcel'
@@ -143,38 +157,40 @@
     },
 
     calculator: {
+      intro: 'This models how often an order saga fails and how much undo work that creates. A saga has several <b>steps</b>, one per service. Each attempt at a step can fail. Some failures are <b>transient</b> (a timeout): they are retried and usually pass. Others are <b>business rejections</b> (card declined, out of stock): retrying cannot help, so the saga must undo the earlier steps. Watch <b>Failed sagas per day</b>: that is how many orders need compensations. Try this: raise <b>Retries</b> from 0 to 3 and see failures drop sharply. Then raise the <b>share of business rejections</b> and see that retries stop helping.',
       inputs: [
-        { id: 'steps', label: 'Saga steps (services touched)', min: 2, max: 10, value: 4 },
-        { id: 'fail', label: 'Failure rate per attempt, per step', min: 0.1, max: 20, value: 2, step: 0.1, unit: '%', log: true },
-        { id: 'perm', label: 'Share of failures that are business rejections (no retry)', min: 0, max: 100, value: 25, unit: '%' },
-        { id: 'retries', label: 'Retries per step for transient failures', min: 0, max: 8, value: 3 },
-        { id: 'lat', label: 'Step latency (service work)', min: 5, max: 2000, value: 80, unit: 'ms', log: true },
-        { id: 'orders', label: 'Sagas started per day', min: 1000, max: 50000000, value: 1000000, log: true, fmt: 'num' }
+        { id: 'steps', label: 'Steps in the saga (services touched)', help: 'How many services must each save something for one order. More steps mean more chances to fail.', min: 2, max: 10, value: 4 },
+        { id: 'fail', label: 'Chance one attempt at a step fails', help: 'Out of 100 attempts at one step, how many fail for any reason. Lower is better.', min: 0.1, max: 20, value: 2, step: 0.1, unit: '%', log: true },
+        { id: 'perm', label: 'Share of failures that are a real "no" (cannot be retried)', help: 'Business rejections such as card declined or out of stock. The rest are short technical faults that a retry can fix.', min: 0, max: 100, value: 25, unit: '%' },
+        { id: 'retries', label: 'Retries per step after a technical fault', help: 'How many extra attempts a step gets after a timeout or restart. More retries hide more technical faults but add load and delay.', min: 0, max: 8, value: 3 },
+        { id: 'lat', label: 'Time one step takes (service work)', help: 'How long one service needs to do its part, without waiting or retries.', min: 5, max: 2000, value: 80, unit: 'ms', log: true },
+        { id: 'orders', label: 'Sagas started per day', help: 'How many orders (sagas) begin each day.', min: 1000, max: 50000000, value: 1000000, log: true, fmt: 'num' }
       ],
       outputs: [
-        { label: 'Saga success probability', fmt: 'pct', f: (v) => saga(v).ok },
-        { label: 'Failed sagas per day (each needs compensating)', fmt: 'raw', f: (v) => per(saga(v).failed * v.orders) + ' / day' },
-        { label: 'Compensating actions per day', fmt: 'raw', f: (v) => per(saga(v).comp * v.orders) + ' / day' },
-        { label: 'End-to-end latency: happy path · with expected retries', fmt: 'raw', f: (v) => {
+        { label: 'Chance a saga finishes with no undo', help: 'Share of orders where every step succeeds. Higher is better.', fmt: 'pct', f: (v) => saga(v).ok },
+        { label: 'Failed sagas per day (each must be undone)', help: 'Orders where some step failed for good. Each one needs compensations. Lower is better.', fmt: 'raw', f: (v) => per(saga(v).failed * v.orders) + ' / day' },
+        { label: 'Undo actions (compensations) per day', help: 'Total refunds, releases and cancels the system must run. A saga that fails at step 3 needs 2 of them. Lower is better.', fmt: 'raw', f: (v) => per(saga(v).comp * v.orders) + ' / day' },
+        { label: 'Time for a whole order: no failures · with average retries', help: 'First number: every step works first time. Second number: the average once retry waits are added. Lower is better.', fmt: 'raw', f: (v) => {
           const x = saga(v), hop = 15, back = 200;
           const happy = x.n * (v.lat + hop);
           let extra = 0; for (let k = 1; k <= Math.round(v.retries); k++) extra += Math.pow(x.s.b, k) * (v.lat + hop + back * Math.pow(2, k - 1));
           return Math.round(happy) + ' ms · ' + Math.round(happy + x.n * extra) + ' ms';
         } },
-        { label: 'Messages per order: orchestration · choreography', fmt: 'raw', f: (v) => { const n = Math.round(v.steps), a = step(v).attempts; return Math.round(2 * n * a * 10) / 10 + ' · ' + Math.round((n + 1) * a * 10) / 10; } },
-        { label: 'Retry attempts per day (extra load on services)', fmt: 'raw', f: (v) => per((step(v).attempts - 1) * Math.round(v.steps) * v.orders) + ' / day' }
+        { label: 'Messages per order: orchestration · choreography', help: 'How many messages cross the broker for one order. A coordinator (orchestration) sends a command and gets a reply per step, so it needs about twice as many. Fewer is cheaper.', fmt: 'raw', f: (v) => { const n = Math.round(v.steps), a = step(v).attempts; return Math.round(2 * n * a * 10) / 10 + ' · ' + Math.round((n + 1) * a * 10) / 10; } },
+        { label: 'Retry attempts per day (extra load on services)', help: 'Extra calls the services must handle because of retries. Lower is better.', fmt: 'raw', f: (v) => per((step(v).attempts - 1) * Math.round(v.steps) * v.orders) + ' / day' }
       ],
-      note: 'Failures are assumed independent. Transient failures are retried; a business rejection (card declined, out of stock) ends the step at once. A saga failing at step <i>i</i> runs <i>i − 1</i> compensations (the failed step committed nothing). Latency adds a 15 ms broker/outbox hop per step and exponential backoff from 200 ms: both <em>estimates</em>. Orchestration sends a command and a reply per step; choreography sends one event per step plus the initial one. Notice how retries hide almost all transient failures, but business rejections cannot be retried away: <b>that is why compensations exist</b>.'
+      note: '<b>How the numbers are worked out.</b> Each failure is assumed to be independent of the others. A technical fault is retried; a business rejection (card declined, out of stock) ends the step at once. A saga that fails at step <i>i</i> runs <i>i − 1</i> undo actions, because the failed step itself saved nothing. The time adds 15 ms per step for the trip through the outbox and the broker, and each retry waits twice as long as the one before, starting at 200 ms (this is called exponential backoff). Both figures are <em>estimates</em>. With orchestration each step costs a command and a reply; with choreography each step costs one event, plus the first one. <b>What to notice:</b> retries hide almost all technical faults, but a business rejection cannot be retried away. <b>That is why compensations exist.</b>'
     },
 
     api: [
-      { m: 'EVENT', p: 'OrderCreated v1 (CloudEvents envelope)', d: '<code>specversion</code>, <code>id</code> (dedupe key), <code>source</code>, <code>type</code> = <code>com.shop.order.created.v1</code>, <code>subject</code> = order id (partition key), <code>time</code>, <code>data</code>. Past tense, immutable, owned by the Order team.' },
-      { m: 'EVENT', p: 'ReserveStock (command message)', d: 'Imperative, <b>one receiver</b>: <code>orderId</code>, <code>sku</code>, <code>qty</code>, <code>replyTo</code>, <code>sagaId</code>. Inventory answers <code>StockReserved</code> or <code>StockRejected</code>.' },
-      { m: 'YAML', p: 'asyncapi.yaml (AsyncAPI 3.0)', d: 'Channels, operations (send/receive) and message schemas for every topic, with owners. Generates docs and contract tests; the event equivalent of OpenAPI.' },
-      { m: 'ADR', p: 'ADR-047: Checkout saga orchestrated in Temporal', d: 'Steps in order, the <b>pivot</b> (payment capture), each compensation, semantic lock states, timeouts, what goes to a human queue, and why not choreography or 2PC.' },
-      { m: 'POLICY', p: 'Schema evolution rules', d: 'Add optional fields only; never rename or change a type; consumers ignore unknown fields; breaking change = new <code>type</code> with <code>.v2</code>, both published during migration. Enforced by a schema registry compatibility check (BACKWARD).' },
-      { m: 'SLO', p: 'Saga health', d: 'Outbox lag p99 &lt; 1 s; 99.9% of sagas terminal within 15 min; DLQ depth = 0 at end of day; compensation failure rate tracked separately.' }
+      { m: 'EVENT', p: 'OrderCreated v1 (CloudEvents envelope)', d: 'An event message in the CloudEvents format (a common set of header fields for events). <code>specversion</code>, <code>id</code> (used to detect duplicates), <code>source</code>, <code>type</code> = <code>com.shop.order.created.v1</code>, <code>subject</code> = order id (also the partition key, so events for one order stay in order), <code>time</code>, <code>data</code>. Past tense, never changed after sending, owned by the Order team.' },
+      { m: 'EVENT', p: 'ReserveStock (command message)', d: 'A command: it tells <b>one receiver</b> to do something. Fields: <code>orderId</code>, <code>sku</code>, <code>qty</code>, <code>replyTo</code>, <code>sagaId</code>. Inventory answers <code>StockReserved</code> or <code>StockRejected</code>.' },
+      { m: 'YAML', p: 'asyncapi.yaml (AsyncAPI 3.0)', d: 'A file that lists every topic (channel), who sends and receives on it, and the shape of each message, with owners. It generates docs and contract tests. It does for events what OpenAPI does for HTTP APIs.' },
+      { m: 'ADR', p: 'ADR-047: Checkout saga orchestrated in Temporal', d: 'An architecture decision record (ADR): a short note of a decision and its reasons. This one lists the steps in order, the <b>pivot</b> (payment capture), each compensation, the semantic lock states, timeouts, what goes to a human queue, and why not choreography or two-phase commit.' },
+      { m: 'POLICY', p: 'Schema evolution rules', d: 'How a message format may change. Add optional fields only; never rename or change a type; consumers ignore unknown fields; a breaking change becomes a new <code>type</code> ending in <code>.v2</code>, and both are published during migration. A schema registry (a service that stores message formats) enforces this with its <code>BACKWARD</code> compatibility check.' },
+      { m: 'SLO', p: 'Saga health', d: 'A service level objective (SLO) is a measurable target you promise to keep. Outbox lag p99 &lt; 1 s; 99.9% of sagas reach a final state within 15 min; dead-letter queue empty at end of day; compensation failure rate tracked separately.' }
     ],
+
     dataModel: [
       { name: 'outbox', store: 'Postgres (same DB as orders)', fields: [['id', 'uuid', 'pk'], ['aggregate_type', 'text'], ['aggregate_id', 'text', 'idx'], ['type', 'text'], ['payload', 'jsonb'], ['created_at', 'timestamptz']], note: 'Inserted in the same transaction as the order row. Debezium\'s outbox event router reads it from the WAL: <code>aggregate_type</code> picks the topic, <code>aggregate_id</code> becomes the Kafka key.' },
       { name: 'processed_messages (inbox)', store: 'Postgres (each consumer\'s DB)', fields: [['consumer', 'text', 'pk'], ['message_id', 'uuid', 'pk'], ['processed_at', 'timestamptz', 'idx']], note: 'Insert-on-conflict-do-nothing in the same transaction as the side effect. If the insert affects 0 rows, the message is a duplicate: skip it. Purge after the broker\'s max redelivery window.' },
@@ -216,65 +232,96 @@
 
     scenarios: [
       {
-        id: 'happy', title: 'Happy path (choreography)', tone: 'ok',
+        id: 'happy', title: 'Everything works: services react to events (choreography)', tone: 'ok',
         steps: [
-          { text: 'Client posts an order. Order service writes the order as <b>PENDING</b> and an <code>OrderCreated</code> row in the outbox, in <b>one</b> local transaction. Client gets <b>202 Accepted</b>.', flow: ['client>order', 'order>odb'], badges: { order: 'PENDING' } },
-          { text: 'The relay reads the outbox from the WAL and publishes to Kafka, keyed by order id so all events for this order land on one partition, in order.', flow: ['odb>relay', 'relay>broker'], badges: { broker: 'key = order-42' } },
-          { text: 'Payment consumes <code>OrderCreated</code>, charges the card, records the message id in its inbox and emits <code>PaymentCaptured</code> through its own outbox.', flow: ['broker>pay', 'pay>inbox', 'pay>broker'], ok: ['pay'], badges: { pay: ['captured', 'ok'] } },
-          { text: 'Inventory reacts to <code>PaymentCaptured</code> and reserves stock; Shipping reacts to <code>StockReserved</code> and books a courier. Nobody calls anybody.', flow: ['broker>inv', 'inv>broker', 'broker>ship', 'ship>broker'], ok: ['inv', 'ship'] },
-          { text: 'Order service consumes <code>ShipmentBooked</code> and flips the order to <b>APPROVED</b>. The semantic lock is released. Total: a handful of events, no distributed lock.', flow: ['broker>order'], ok: ['order'], badges: { order: ['APPROVED', 'ok'] }, tone: 'ok' }
+          { text: 'A customer orders headphones for $40. The Order service saves the order with status <b>PENDING</b> ("not finished yet") and, in the <b>same</b> database transaction, saves an <code>OrderCreated</code> row in its <b>outbox</b> table. The customer gets the answer <b>202 Accepted</b>: "we have your order and are working on it".', status: 'correct', flow: ['client>order', 'order>odb'], badges: { order: 'PENDING' } },
+          { text: 'The <b>relay</b> is a small program that reads new outbox rows from the database\'s change log (the write-ahead log, WAL) and publishes them to Kafka, the message broker. It uses the order id as the message key. Kafka keeps all messages with the same key in one ordered lane (a partition), so events for order 42 arrive in the order they happened.', status: 'correct', flow: ['odb>relay', 'relay>broker'], badges: { broker: 'key = order-42' } },
+          { text: 'Payment receives <code>OrderCreated</code> and charges the card. It notes the message id in its <b>inbox</b> table, so it will recognise a repeat. Then it publishes <code>PaymentCaptured</code> through its own outbox.', status: 'correct', flow: ['broker>pay', 'pay>inbox', 'pay>broker'], ok: ['pay'], badges: { pay: ['captured', 'ok'] } },
+          { text: 'Inventory reacts to <code>PaymentCaptured</code> and reserves the item. Shipping reacts to <code>StockReserved</code> and books a courier. No service calls another one directly. Each only listens for events. This style is called <b>choreography</b>.', flow: ['broker>inv', 'inv>broker', 'broker>ship', 'ship>broker'], ok: ['inv', 'ship'] },
+          { text: 'The Order service receives <code>ShipmentBooked</code> and changes the order to <b>APPROVED</b>. The PENDING marker is gone, so other requests may now edit or cancel the order normally.', status: 'correct', flow: ['broker>order'], ok: ['order'], badges: { order: ['APPROVED', 'ok'] }, tone: 'ok' },
+          { text: '<b>The result is right:</b> four databases changed, with no lock across services and no lost message. <b>Choose choreography</b> when the flow has only 2 to 4 steps and few teams own it. Its weak point: the full flow is written down nowhere, so with many steps it becomes hard to follow. Then choose an orchestrator (next scenario).', status: 'choose', nodes: ['broker', 'order'], badges: { broker: ['2–4 steps: fine', 'info'] } }
         ]
       },
       {
-        id: 'compensate', title: 'Inventory fails → compensations', tone: 'err',
+        id: 'compensate', title: 'Out of stock: undoing the earlier steps', tone: 'err',
         steps: [
-          { text: 'Same saga, run by an <b>orchestrator</b> this time. It sends <code>CapturePayment</code>; Payment succeeds.', flow: ['order>orch', 'orch>broker', 'broker>pay', 'pay>broker', 'broker>orch'], ok: ['pay'], badges: { orch: 'step 1 ✓' } },
-          { text: 'It sends <code>ReserveStock</code>. Inventory answers <code>StockRejected</code>: out of stock. That is a <b>business rejection</b>; retrying will not help.', flow: ['orch>broker', 'broker>inv', 'inv>broker', 'broker>orch'], err: ['inv'], badges: { inv: ['out of stock', 'err'] }, tone: 'err' },
-          { text: 'The orchestrator walks back through the completed steps <b>in reverse</b>: send <code>RefundPayment</code>. A refund is a new transaction, not an undo: the customer sees a charge and a refund.', flow: ['orch>broker', 'broker>pay'], warn: ['pay'], badges: { pay: ['refund', 'warn'], orch: 'compensating' }, tone: 'warn' },
-          { text: 'Compensations must themselves be <b>idempotent and retriable</b>: if the refund call times out, the orchestrator retries until it succeeds. A compensation that can fail for good goes to a human queue.', flow: ['pay>inbox', 'pay>broker', 'broker>orch'], ok: ['pay'], badges: { pay: ['refunded', 'ok'] } },
-          { text: 'Finally the order becomes <b>REJECTED</b> and the customer is told. The system is consistent again: <b>eventually</b>, and visibly.', flow: ['orch>order', 'order>odb'], ok: ['order'], badges: { order: ['REJECTED', 'ok'] }, tone: 'ok' }
+          { text: 'The same order, but this time one coordinator drives it. It is called an <b>orchestrator</b>: a program that sends each service a command, waits for the reply and remembers how far the saga has got. It sends <code>CapturePayment</code>. Payment charges $40 and replies "done".', status: 'correct', flow: ['order>orch', 'orch>broker', 'broker>pay', 'pay>broker', 'broker>orch'], ok: ['pay'], badges: { orch: 'step 1 ✓' } },
+          { text: 'It sends <code>ReserveStock</code>. Inventory answers <code>StockRejected</code>: out of stock. This is a <b>business rejection</b>, a real "no". Retrying will not make stock appear. The customer has now paid $40 for something the shop cannot send.', status: 'problem', flow: ['orch>broker', 'broker>inv', 'inv>broker', 'broker>orch'], err: ['inv'], badges: { inv: ['out of stock', 'err'] }, tone: 'err' },
+          { text: 'The orchestrator goes back through the finished steps <b>in reverse order</b> and sends each one its undo command. Here that is <code>RefundPayment</code>. A refund is a new transaction, not an erase: the customer\'s statement shows a charge and then a refund.', status: 'fix', flow: ['orch>broker', 'broker>pay'], warn: ['pay'], badges: { pay: ['refund', 'warn'], orch: 'compensating' }, tone: 'warn' },
+          { text: 'The undo action must be safe to repeat (<b>idempotent</b>). If the refund call times out, the orchestrator sends it again until it succeeds, and Payment must not refund twice. An undo that can never succeed (the provider rejects the refund) goes to a queue for a person to handle.', status: 'correct', flow: ['pay>inbox', 'pay>broker', 'broker>orch'], ok: ['pay'], badges: { pay: ['refunded', 'ok'] } },
+          { text: 'Last, the order becomes <b>REJECTED</b> and the customer is told. Every service agrees again. It took a few seconds, and during that time the order was visibly PENDING. This is called <b>eventual consistency</b>.', status: 'correct', flow: ['orch>order', 'order>odb'], ok: ['order'], badges: { order: ['REJECTED', 'ok'] }, tone: 'ok' },
+          { text: '<b>This is the right behaviour</b> for a business "no": undo, do not retry. <b>A better step order</b> is to reserve stock first and charge second. Then "out of stock" stops the saga before any money moves, and no refund is needed. <b>Choose an orchestrator</b> when the flow is long, changes often, or you must be able to see where every order is.', status: 'choose', nodes: ['orch', 'inv', 'pay'], badges: { orch: ['likely "no" first', 'info'] } }
         ]
       },
       {
-        id: 'dualwrite', title: 'Dual write loses an event', tone: 'err',
+        id: 'dualwrite', title: 'Save, then send: the lost event (dual write)', tone: 'err',
         steps: [
-          { text: 'Without an outbox, the Order service commits the order and <b>then</b> calls <code>kafkaTemplate.send()</code>. Two systems, no shared transaction.', flow: ['client>order', 'order>odb'], hidden: ['relay'], badges: { order: 'commit, then send' } },
-          { text: 'The pod is killed between the two (deploy, OOM). The order row exists; the event never does. Payment never hears about it: the order is <b>stuck PENDING forever</b>.', nodes: ['order', 'broker'], hidden: ['relay'], err: ['order'], badges: { broker: ['no event', 'err'] }, tone: 'err' },
-          { text: 'Swap the order and it is just as bad: send first, then the DB commit fails, and Payment charges for an order that does not exist.', nodes: ['broker', 'pay'], hidden: ['relay'], warn: ['pay'], badges: { pay: ['ghost order', 'warn'] }, tone: 'warn' },
-          { text: 'Fix: write the event to the <b>outbox table in the same transaction</b>. The relay publishes it later, after any crash. Either both exist or neither does.', flow: ['order>odb', 'odb>relay', 'relay>broker'], ok: ['odb', 'relay'], badges: { odb: ['atomic', 'ok'] }, tone: 'ok' }
+          { text: 'Here there is no outbox. The Order service saves the order in its database and <b>then</b> calls <code>kafkaTemplate.send()</code> to publish the event. These are two separate systems with no shared transaction. This is called a <b>dual write</b>.', status: 'problem', flow: ['client>order', 'order>odb'], hidden: ['relay'], badges: { order: 'commit, then send' } },
+          { text: 'The service is stopped between the two steps, for example by a deploy or because it ran out of memory. The order row exists. The event was never sent. Payment never hears about the order, so it stays <b>PENDING forever</b>.', status: 'wrong', nodes: ['order', 'broker'], hidden: ['relay'], err: ['order'], badges: { broker: ['no event', 'err'] }, tone: 'err' },
+          { text: 'Swapping the two steps is just as bad. Send first, then the database save fails: Payment charges the card for an order that does not exist.', status: 'wrong', nodes: ['broker', 'pay'], hidden: ['relay'], warn: ['pay'], badges: { pay: ['ghost order', 'warn'] }, tone: 'warn' },
+          { text: 'The fix: write the event as a row in the <b>outbox table, in the same transaction</b> as the order. The database saves both rows or neither. The relay publishes the row afterwards, and after a crash it simply continues where it stopped.', status: 'fix', flow: ['order>odb', 'odb>relay', 'relay>broker'], ok: ['odb', 'relay'], badges: { odb: ['atomic', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never use a dual write</b> for an event that other services depend on. <b>Always use an outbox.</b> Choose a relay that polls the table when volume is low (simplest), and one that reads the change log (change data capture, CDC) when you need lower delay or less database load. One cost remains: the relay may publish a row twice, so receivers must be idempotent (next scenario).', status: 'choose', nodes: ['odb', 'relay'], ok: ['odb', 'relay'], badges: { relay: ['always outbox', 'ok'] } }
         ]
       },
       {
-        id: 'dupe', title: 'Duplicate delivery & idempotency', tone: 'warn',
+        id: 'dupe', title: 'The same message arrives twice', tone: 'warn',
         steps: [
-          { text: 'Payment processes <code>OrderCreated</code> and charges the card, but crashes before committing its Kafka offset.', flow: ['broker>pay'], warn: ['pay'], badges: { pay: 'charged, offset not committed' } },
-          { text: 'On restart Kafka redelivers the same message. This is normal <b>at-least-once</b> behaviour; "exactly-once delivery" across a network and a database does not exist.', flow: ['broker>pay'], warn: ['pay'], badges: { pay: ['same msg again', 'warn'] }, tone: 'warn' },
-          { text: 'Without dedupe it charges <b>twice</b>. With an inbox, it inserts <code>(consumer, message_id)</code> in the same transaction as the charge record: the insert conflicts, so it skips.', flow: ['pay>inbox'], ok: ['pay', 'inbox'], badges: { inbox: ['duplicate → skip', 'ok'] }, tone: 'ok' },
-          { text: 'External calls need the same guarantee: pass the message id as the PSP\'s <b>idempotency key</b>, so a retry after a timeout cannot create a second charge.', nodes: ['pay'], badges: { pay: ['Idempotency-Key', 'info'] } }
+          { text: 'Payment handles <code>OrderCreated</code> and charges the card. Then it crashes before it tells Kafka "I am done with this message". (That note is called committing the <b>offset</b>, its position in the stream.)', status: 'problem', flow: ['broker>pay'], warn: ['pay'], badges: { pay: 'charged, offset not committed' } },
+          { text: 'After the restart Kafka delivers the same message again, because it never heard that it was handled. This is normal and is called <b>at-least-once delivery</b>. A broker cannot promise "exactly once" for work that also touches a database or an outside system.', status: 'tradeoff', flow: ['broker>pay'], warn: ['pay'], badges: { pay: ['same msg again', 'warn'] }, tone: 'warn' },
+          { text: 'With no protection, Payment charges <b>twice</b>: $80 instead of $40. That is wrong. The fix is the <b>inbox</b>: Payment inserts <code>(consumer, message_id)</code> in the same transaction as the charge record. On the repeat, the insert finds the id already there, so Payment skips the message.', status: 'fix', flow: ['pay>inbox'], ok: ['pay', 'inbox'], badges: { inbox: ['duplicate → skip', 'ok'] }, tone: 'ok' },
+          { text: 'Calls to outside systems need the same protection. Payment passes the message id to the payment service provider (PSP), the company that charges the card, as an <b>idempotency key</b>. If Payment retries after a timeout, the provider sees the same key and does not charge again.', status: 'fix', nodes: ['pay'], badges: { pay: ['Idempotency-Key', 'info'] } },
+          { text: '<b>Every receiver must be idempotent. This is not optional.</b> Choose an inbox table for effects that add up or cannot be repeated (charges, emails, counters). Choose natural idempotency (for example "set status = PAID", which gives the same result twice) when the operation allows it, because it needs no extra table.', status: 'choose', nodes: ['pay', 'inbox'], ok: ['inbox'], badges: { inbox: ['always dedupe', 'ok'] } }
         ]
       },
       {
-        id: 'poison', title: 'Peak load: poison message & DLQ', tone: 'warn',
+        id: 'poison', title: 'Busy day: one bad message blocks the rest', tone: 'warn',
         steps: [
-          { text: 'Black Friday: 20× normal orders. Partitions are keyed by order id, so load spreads across consumers and per-order ordering still holds.', flow: ['relay>broker', ['broker>pay', 'broker>inv']], hot: ['broker'], badges: { broker: ['20× traffic', 'warn'] } },
-          { text: 'One event has a malformed address. Shipping throws on it, every time. Kafka keeps redelivering it, and every order behind it on that partition <b>waits</b>.', flow: ['broker>ship'], err: ['ship'], badges: { ship: ['poison msg', 'err'] }, tone: 'err' },
-          { text: 'After 5 attempts with backoff, the consumer parks it on the <b>dead-letter topic</b> with the error and headers, commits the offset and moves on.', flow: ['broker>dlq'], warn: ['dlq'], badges: { dlq: ['1 parked', 'warn'] }, tone: 'warn' },
-          { text: 'The saga for that order is now stuck, so the orchestrator\'s <b>deadline</b> fires: alert, fix the data, replay from the DLQ. Every other order kept flowing.', flow: ['dlq>broker', 'broker>ship'], ok: ['ship'], badges: { ship: ['replayed', 'ok'] }, tone: 'ok' }
+          { text: 'A sale day brings 20 times the normal orders. Messages are spread over many partitions by order id, so many copies of each service can work in parallel while each single order still sees its events in order.', status: 'correct', flow: ['relay>broker', ['broker>pay', 'broker>inv']], hot: ['broker'], badges: { broker: ['20× traffic', 'warn'] } },
+          { text: 'One event has a malformed address. Shipping throws an error on it every time. A message that always fails is called a <b>poison message</b>. Kafka keeps delivering it again, and every order behind it in that partition <b>waits</b>.', status: 'problem', flow: ['broker>ship'], err: ['ship'], badges: { ship: ['poison msg', 'err'] }, tone: 'err' },
+          { text: 'After 5 attempts, with a growing wait between them, Shipping moves the message to a side topic called the <b>dead-letter queue (DLQ)</b>, together with the error. It then marks the message as handled and moves on. The other orders flow again.', status: 'fix', flow: ['broker>dlq'], warn: ['dlq'], badges: { dlq: ['1 parked', 'warn'] }, tone: 'warn' },
+          { text: 'The saga for that one order is now stuck, so the orchestrator\'s <b>deadline</b> fires and raises an alert. A person fixes the address and replays the message from the dead-letter queue. Every other order kept moving.', status: 'correct', flow: ['dlq>broker', 'broker>ship'], ok: ['ship'], badges: { ship: ['replayed', 'ok'] }, tone: 'ok' },
+          { text: '<b>Use both tools, each for its own kind of failure.</b> Retries with a dead-letter queue are right for technical faults and bad messages. They are <b>wrong on their own</b> for a business "no", because nothing undoes the earlier steps: that needs compensations. Always alert when the dead-letter queue is not empty, or parked orders are forgotten.', status: 'choose', nodes: ['dlq', 'orch'], badges: { dlq: ['alert if > 0', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'First ask: <b>does all the data live in one database?</b> If yes, use one normal transaction and stop here. A saga is only for an action that spans services with separate databases.', status: 'choose', nodes: ['order', 'odb'], ok: ['odb'], badges: { odb: ['one database: plain transaction', 'info'] } },
+          { text: '<b>Who drives the steps?</b> Choose <b>choreography</b> (services react to events) for 2 to 4 steps owned by few teams. Choose <b>orchestration</b> (one coordinator) when the flow is long, has deadlines, changes often, or support staff must see where each order is.', status: 'choose', nodes: ['orch', 'broker'], ok: ['orch'], badges: { orch: ['long flows', 'ok'], broker: ['short flows', 'info'] } },
+          { text: '<b>How do events leave a service?</b> Always through an <b>outbox</b>. Start with a relay that polls the table. Move to change data capture (CDC) when delay or database load matters.', status: 'correct', flow: ['order>odb', 'odb>relay', 'relay>broker'], ok: ['odb', 'relay'], badges: { relay: ['outbox', 'ok'] }, tone: 'ok' },
+          { text: '<b>How do you handle failure?</b> Retry technical faults first. Park messages that always fail in the dead-letter queue. On a business "no", or when the deadline passes, run the compensations in reverse. Put the step most likely to say no early, and the step that cannot be undone (the pivot) late.', status: 'correct', nodes: ['dlq', 'pay', 'inv', 'inbox'], ok: ['inbox'], badges: { dlq: ['technical faults', 'info'], inv: ['likely "no": early', 'info'] }, tone: 'ok' },
+          { text: '<b>Never:</b> a dual write (save, then send); a receiver that is not idempotent; two-phase commit across microservices; or a saga with no compensations. The first two lose or repeat effects, the third stops everything when one service is down, and the last leaves orders half done.', status: 'wrong', nodes: ['order', 'pay'], err: ['order'], badges: { order: ['no dual write', 'err'], pay: ['no double charge', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real design decision for the order saga. Meter values are <em>illustrative</em> judgements for a 4-step saga at about 100 orders/s, not benchmarks.',
+      intro: 'You are designing the order saga for a shop: Order, Payment, Inventory and Shipping. Each row is one real design decision. Pick one option per row, then read the diagram, the meters and the verdict below. On every meter a <b>longer, greener bar is better</b>. The values are <em>illustrative</em> judgements for a 4-step saga at about 100 orders per second, not measurements.',
+      meterHelp: {
+        'Consistency risk': 'How likely it is that an effect is lost or happens twice (a missing event, a double charge, an order left half done). A longer bar means lower risk, which is better.',
+        'Coupling': 'How much the services depend on each other being up and on knowing about each other. A longer bar means looser coupling, which is better.',
+        'Observability': 'How easily you can answer "where is order 42 and why is it stuck?". A longer bar means easier, which is better.',
+        'Latency': 'How long one order takes from start to finish. A longer bar means faster, which is better.',
+        'Availability under failure': 'Whether orders can still be accepted and finished later when one service is down. A longer bar is better.',
+        'Build & run complexity': 'How much there is to build and operate. A longer bar means simpler, which is better.'
+      },
       controls: [
-        { id: 'coord', label: 'Coordination', type: 'seg', value: 'orch', options: [
-          { v: 'choreo', l: 'Choreography (events)' }, { v: 'orch', l: 'Orchestration (workflow)' }, { v: 'tpc', l: '2PC / XA' }] },
-        { id: 'pub', label: 'Publish method', type: 'seg', value: 'cdc', options: [
-          { v: 'dual', l: 'Dual write' }, { v: 'outbox', l: 'Outbox (polling)' }, { v: 'cdc', l: 'Outbox via CDC' }] },
-        { id: 'idem', label: 'Consumer idempotency', type: 'seg', value: 'inbox', options: [
-          { v: 'none', l: 'None' }, { v: 'inbox', l: 'Processed-messages table' }, { v: 'natural', l: 'Natural (upsert / keys)' }] },
-        { id: 'fail', label: 'Failure handling', type: 'seg', value: 'both', options: [
-          { v: 'dlq', l: 'Retry + DLQ only' }, { v: 'comp', l: 'Compensate only' }, { v: 'both', l: 'Retry, then compensate' }] }
+        { id: 'coord', label: 'Who drives the steps', hint: 'How each service learns that it is its turn.', type: 'seg', value: 'orch', options: [
+          { v: 'choreo', l: 'Choreography (events)', hint: 'Each service reacts to the previous service\'s event. No central part and loose coupling, but the whole flow is written down nowhere, so it is hard to trace.' },
+          { v: 'orch', l: 'Orchestration (workflow)', hint: 'One coordinator sends a command to each service and keeps the saga\'s state. Easy to see and change; the coordinator must know every step.' },
+          { v: 'tpc', l: 'Two-phase commit (2PC / XA)', hint: 'Lock all databases and commit them together. Strongest guarantee on paper, but everything waits when one participant or the coordinator is down.' }] },
+        { id: 'pub', label: 'How an event leaves a service', hint: 'How the data change and its message are kept together.', type: 'seg', value: 'cdc', options: [
+          { v: 'dual', l: 'Dual write (save, then send)', hint: 'Save to the database, then send to the broker as a second step. Fastest and simplest, but a crash between the two loses the event.' },
+          { v: 'outbox', l: 'Outbox, polled', hint: 'Save the event as a row in the same transaction. A job queries the table every so often and publishes new rows. Safe and simple; adds the polling wait and some database load.' },
+          { v: 'cdc', l: 'Outbox, read from the change log (CDC)', hint: 'Same outbox row, but a change data capture (CDC) tool such as Debezium reads it from the database log. Safe and low delay; one more tool to run.' }] },
+        { id: 'idem', label: 'How receivers handle a repeated message', hint: 'Brokers can deliver the same message twice. This is what the receiver does about it.', type: 'seg', value: 'inbox', options: [
+          { v: 'none', l: 'Nothing', hint: 'Handle every delivery as new. No extra work, but a redelivery repeats the effect, such as a second charge.' },
+          { v: 'inbox', l: 'Table of handled message ids (inbox)', hint: 'Record each message id in the same transaction as the effect and skip ids already seen. Works for any effect; costs one extra table and insert.' },
+          { v: 'natural', l: 'Operations that are safe to repeat', hint: 'Use writes that give the same result twice, such as "set status = PAID" or insert-or-update by key. Cheapest, but counters and outside calls usually cannot be written this way.' }] },
+        { id: 'fail', label: 'What happens when a step fails', hint: 'The plan for technical faults and for a business "no".', type: 'seg', value: 'both', options: [
+          { v: 'dlq', l: 'Retry, then dead-letter queue (DLQ)', hint: 'Try again a few times, then park the message in the dead-letter queue. Good for technical faults; does nothing to undo earlier steps after a business "no".' },
+          { v: 'comp', l: 'Undo at once (compensate only)', hint: 'Run the undo actions on the first failure. Handles a business "no", but also refunds orders that a single retry would have saved.' },
+          { v: 'both', l: 'Retry first, then undo', hint: 'Retry technical faults; run the undo actions on a business "no" or when the deadline passes. The most to build, and the correct behaviour.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -286,35 +333,35 @@
         const coup = { choreo: [0.75, 'low: services only know events'], orch: [0.6, 'medium: orchestrator knows every step'], tpc: [0.12, 'very high: all must be up and lock together'] }[C];
         let obs = { choreo: 0.3, orch: 0.88, tpc: 0.55 }[C] + (F === 'dlq' ? -0.08 : 0);
         let lat = { choreo: 0.7, orch: 0.62, tpc: 0.3 }[C] + { dual: 0.05, outbox: -0.12, cdc: -0.03 }[P];
-        const latV = tpc ? '2 round trips + locks held' : P === 'outbox' ? '+ poll interval per hop' : P === 'cdc' ? '+ ~10–100 ms per hop' : 'fastest, but lossy';
+        const latV = tpc ? '2 round trips + locks held' : P === 'outbox' ? '+ polling wait per step' : P === 'cdc' ? '+ ~10–100 ms per step' : 'fastest, but loses events';
         let avail = tpc ? 0.2 : 0.8 + (C === 'orch' ? -0.05 : 0) + (P === 'dual' ? 0 : 0.05);
         let cx = { choreo: 0.55, orch: 0.65, tpc: 0.4 }[C] + { dual: 0.15, outbox: 0, cdc: -0.12 }[P] + { none: 0.1, inbox: -0.05, natural: 0 }[I] + { dlq: 0.05, comp: -0.05, both: -0.1 }[F];
         const metrics = [
           { k: 'Consistency risk', v: cons >= 0.8 ? 'low: no lost or double effects' : cons >= 0.55 ? 'medium: gaps to cover' : 'high: lost or duplicated effects', s: clamp(cons) },
           { k: 'Coupling', v: coup[1], s: coup[0] },
-          { k: 'Observability', v: obs >= 0.8 ? 'one history per saga' : obs >= 0.5 ? 'coordinator logs only' : 'stitch traces across services', s: clamp(obs) },
+          { k: 'Observability', v: obs >= 0.8 ? 'one history per saga' : obs >= 0.5 ? 'coordinator logs only' : 'must join traces from every service', s: clamp(obs) },
           { k: 'Latency', v: latV, s: clamp(lat) },
           { k: 'Availability under failure', v: tpc ? 'blocked if any participant or coordinator is down' : 'steps queue and resume', s: clamp(avail) },
-          { k: 'Build & run complexity', v: cx >= 0.55 ? 'moderate' : cx >= 0.3 ? 'significant' : 'high', s: clamp(cx), hint: 'lower bar = harder' }
+          { k: 'Build & run complexity', v: cx >= 0.55 ? 'moderate' : cx >= 0.3 ? 'significant' : 'high', s: clamp(cx), hint: 'shorter bar = harder' }
         ];
         const notes = [];
-        if (tpc) notes.push('2PC is a <b>blocking</b> protocol: a participant that voted yes holds its locks until the coordinator says commit or abort. Kafka, most NoSQL stores and HTTP APIs do not take part in XA at all.');
+        if (tpc) notes.push('Two-phase commit is a <b>blocking</b> protocol: a participant that voted yes holds its locks until the coordinator says commit or abort. Kafka, most NoSQL stores and HTTP APIs do not take part in XA at all.');
         if (C === 'choreo') notes.push('Choreography is simple for 2–4 steps. Beyond that the flow exists only in people\'s heads; that is the problem orchestrators such as Netflix Conductor were built to solve.');
-        if (C === 'orch') notes.push('A durable workflow engine (Temporal, Step Functions, Camunda) persists each step, so the saga survives crashes and you can query where every order is.');
-        if (P === 'dual') notes.push('A crash between the DB commit and the publish <b>loses the event</b>. Retrying the publish can still fail; nothing reconciles it.');
-        if (P === 'outbox') notes.push('Polling is easy to start with but adds the poll interval to every hop and puts query load on the primary.');
-        if (P === 'cdc') notes.push('Log tailing (Debezium) publishes in commit order with low lag, but the relay can still send a row twice: consumers must be idempotent.');
-        if (I === 'none') notes.push('At-least-once delivery + non-idempotent handlers = <b>double charges</b> after any consumer restart.');
-        if (I === 'natural') notes.push('Natural idempotency (upsert by order id, "set status = X") is the cheapest when the effect allows it; counters and external calls usually do not.');
-        if (F === 'dlq' && !tpc) notes.push('Retry + DLQ handles transient errors and poison messages, but a <b>business rejection</b> (out of stock) leaves earlier steps committed: money taken, nothing shipped.');
-        if (F === 'comp' && !tpc) notes.push('Compensating on the first timeout refunds orders that would have succeeded a second later. Retry transient errors first.');
+        if (C === 'orch') notes.push('A durable workflow engine (Temporal, Step Functions, Camunda) saves each step, so the saga survives crashes and you can ask where every order is.');
+        if (P === 'dual') notes.push('A crash between the database commit and the publish <b>loses the event</b>. Retrying the publish can still fail, and nothing notices the gap.');
+        if (P === 'outbox') notes.push('Polling is easy to start with, but it adds the polling wait to every step and puts query load on the main database.');
+        if (P === 'cdc') notes.push('Reading the change log (Debezium) publishes in commit order with little delay, but the relay can still send a row twice: receivers must be idempotent.');
+        if (I === 'none') notes.push('At-least-once delivery plus handlers that are not idempotent = <b>double charges</b> after any receiver restart.');
+        if (I === 'natural') notes.push('Natural idempotency (insert-or-update by order id, "set status = X") is the cheapest when the effect allows it; counters and outside calls usually do not.');
+        if (F === 'dlq' && !tpc) notes.push('Retry plus a dead-letter queue handles technical faults and poison messages, but a <b>business rejection</b> (out of stock) leaves earlier steps saved: money taken, nothing shipped.');
+        if (F === 'comp' && !tpc) notes.push('Undoing on the first timeout refunds orders that would have succeeded a second later. Retry technical faults first.');
         let verdict;
-        if (tpc) verdict = '❌ <b>2PC across microservices</b>: correct on paper, but it locks every participant and stalls when one is down. Keep it inside one database.';
-        else if (P === 'dual' || I === 'none') verdict = '❌ <b>Lost or duplicated effects are guaranteed at scale.</b> Fix publishing (outbox) and make consumers idempotent before anything else.';
-        else if (F === 'dlq') verdict = '⚠ <b>No compensations:</b> business failures leave the saga half done. Add a compensation for every step before the pivot.';
-        else if (C === 'orch' && F === 'both') verdict = '✅ <b>The textbook saga:</b> outbox, idempotent consumers, retries for transient errors, compensations in reverse for business failures, one place to see every saga.';
-        else if (C === 'choreo' && F === 'both') verdict = '👍 <b>Solid choreographed saga.</b> Fine for a few steps; invest in tracing and consider an orchestrator as the flow grows.';
-        else verdict = '👍 <b>Workable.</b> Check the weakest meter: it is where the next incident comes from.';
+        if (tpc) verdict = '❌ <b>Bad for microservices.</b> Two-phase commit is correct on paper, but it locks every participant and stops all orders when one service is down. It is fine inside one database. <b>To fix it:</b> choose choreography or orchestration.';
+        else if (P === 'dual' || I === 'none') verdict = '❌ <b>Bad for any real traffic: effects will be lost or repeated.</b> ' + (P === 'dual' ? 'A crash between save and send loses the event, so orders stay pending forever. ' : '') + (I === 'none' ? 'A redelivered message charges the card twice. ' : '') + '<b>To fix it:</b> ' + (P === 'dual' ? 'publish through an outbox' : '') + (P === 'dual' && I === 'none' ? ' and ' : '') + (I === 'none' ? 'make receivers idempotent (inbox table or repeat-safe operations)' : '') + '.';
+        else if (F === 'dlq') verdict = '⚠ <b>Incomplete: fine for technical faults, wrong for a business "no".</b> When Inventory says out of stock, the charge stays and nothing ships. <b>To fix it:</b> choose "Retry first, then undo", and give every step before the pivot an undo action.';
+        else if (C === 'orch' && F === 'both') verdict = '✅ <b>Good for business-critical flows such as checkout.</b> Events cannot be lost, repeats are harmless, technical faults are retried, a business "no" is undone in reverse, and one place shows every saga. The cost: a workflow engine to run, and seconds of "pending" for the customer.';
+        else if (C === 'choreo' && F === 'both') verdict = '👍 <b>Good for a short flow (2 to 4 steps) owned by few teams.</b> Safe and loosely coupled. The weak point is tracing a stuck order. <b>As the flow grows:</b> add tracing, then move to orchestration.';
+        else verdict = '👍 <b>Workable, with one gap.</b> Undoing on the first failure refunds orders that a retry would have saved. <b>To improve it:</b> choose "Retry first, then undo". Then check the shortest meter: it shows where the next incident will come from.';
         const hide = [];
         if (C !== 'orch') hide.push('orch');
         if (P === 'dual') hide.push('relay');
@@ -347,7 +394,7 @@
 
     widget: {
       title: 'Order saga lab: fail a step, lose an event, deliver twice',
-      caption: 'Run the saga Order → Payment → Inventory → Shipping. <b>Inject a failure</b> at any step and watch compensations run in reverse in the <b>choreography</b> or <b>orchestration</b> view. Switch to <b>dual write</b> and crash the publisher to lose an event, or <b>deliver a message twice</b> with idempotency off to see a double charge.'
+      caption: 'Four services handle one $40 order: Order → Payment → Inventory → Shipping. The bar they all connect to is the message broker (or the coordinator, in the orchestration view). Try this order. <b>1.</b> Press <b>Run saga</b> with no failure: every step turns green. <b>2.</b> Set <b>Fail</b> to "at Inventory" and run again: watch the undo actions (compensations) travel back in reverse and the charge get refunded. That is the correct result. <b>3.</b> Choose <b>Save, then send</b> and turn on <b>Crash after save</b>: the event is lost and the order is stuck, which is wrong. Switch back to <b>Outbox</b> and the same crash does no harm. <b>4.</b> Turn on <b>Deliver twice</b> and turn <b>Skip repeats</b> off: the customer is charged $80. Turn it on again to see the repeat skipped. The log under the picture says after every run whether the result is right or wrong, and what fixes it.'
     },
 
     realWorld: {

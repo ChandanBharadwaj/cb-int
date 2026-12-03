@@ -16,31 +16,31 @@ SD.register({
   domain: 6,
   title: 'Service Mesh',
   examples: 'Istio, Linkerd, ambient mesh',
-  tagline: 'A dedicated infrastructure layer that gives every service-to-service call <b>mutual TLS, identity, retries, traffic splitting and golden metrics</b> without touching application code, at the price of <b>a proxy on every hop</b>.',
+  tagline: 'A layer of small network helpers (proxies) that gives every call between your services <b>encryption, a verified caller identity, retries, traffic splitting and the same metrics</b> without changing application code. The price is <b>a proxy on every hop</b>.',
   tldr: {
-    problem: 'Fifty services in five languages each need encryption in transit, caller identity, timeouts, retries, canary routing and metrics. Re-implementing that in every library drifts, and a security fix means redeploying every service.',
-    idea: 'Split the job: a <b>data plane</b> of proxies (Envoy sidecars, Linkerd micro-proxies, or per-node <b>ztunnel</b> plus optional <b>waypoints</b>) sits on every request path, and a <b>control plane</b> (istiod, Linkerd control plane) hands them certificates and routing config. Policy lives in YAML, not in code.',
-    insight: 'A mesh moves network behaviour from <i>libraries you compile</i> to <i>infrastructure you operate</i>. That buys uniform mTLS and traffic control, but adds latency on every hop, memory on every pod (in sidecar mode) and a new tier-0 system to upgrade. The interview answer is <b>when the mesh earns its cost</b>, not how Istio works.',
+    problem: 'Fifty services written in five languages each need the same things on every call to another service: encryption on the wire, proof of who is calling, timeouts, retries, a way to send a small share of traffic to a new version, and metrics. If every team writes that into its own code, the copies drift apart, and one security fix means redeploying every service.',
+    idea: 'Take that work out of the services and give it to <b>proxies</b>: small programs that sit next to each service and carry its network traffic. All the proxies together are the <b>data plane</b>. They can be one proxy per Pod (a <b>sidecar</b>, usually Envoy or the Linkerd micro-proxy), or one shared proxy per machine (Istio calls it <b>ztunnel</b>) plus optional extra proxies called <b>waypoints</b>. A central service, the <b>control plane</b> (in Istio it is called istiod), gives the proxies their certificates and rules. The rules are written as configuration files (YAML), not as code.',
+    insight: 'A mesh moves network behaviour from <i>libraries you compile into each service</i> to <i>infrastructure that a platform team runs</i>. You get the same encryption (mutual TLS, written mTLS) and traffic control everywhere. You pay with extra delay on every hop, extra memory on every Pod (with sidecars) and a new system that every call depends on (a tier-0 system) and that must be upgraded with care. In an interview, explain <b>when a mesh is worth its cost</b>. Do not just describe how Istio works.',
     numbers: [
-      { v: '0.20 vCPU · 60 MB', l: 'one Istio sidecar at 1,000 req/s with 1 KB payloads (Istio 1.24 performance docs)' },
+      { v: '0.20 vCPU · 60 MB', l: 'what one Istio sidecar used at 1,000 requests per second (req/s) with 1 KB payloads; a vCPU is one virtual CPU core (Istio 1.24 performance docs)' },
       { v: '> 90%', l: 'memory and CPU cut by ambient mode vs sidecars "in many cases" (Istio maintainers, 2024)' },
       { v: '2 proxies / hop', l: 'a sidecar mesh traverses the caller\'s and the callee\'s proxy on every call' }
     ]
   },
 
   intro: {
-    what: 'A service mesh is a layer of small network proxies that carry <b>all traffic between your services</b>, plus a control plane that tells those proxies what to do. The proxies encrypt calls, check who is calling, retry and time out requests, split traffic between versions and record metrics. Your application code just makes a plain HTTP or gRPC call to a service name.',
+    what: 'A modern backend is often split into many small programs called <b>services</b> (orders, payments, search). They call each other over the network, usually with HTTP or with gRPC, a remote procedure call (RPC) framework. On Kubernetes each running copy of a service lives in a <b>Pod</b>. Every one of those calls has the same needs: encrypt it, know who is calling, give up after a time limit, retry a failure, and measure it.<br><br>A <b>proxy</b> is a small program that stands between two parties and forwards their traffic. A <b>service mesh</b> puts a proxy in front of every service, so that every call between services goes proxy to proxy. The application still makes a plain call to <code>http://orders</code>. The proxy on its side catches the call and does the network work for it.<br><br>The proxies are called the <b>data plane</b>, because the data passes through them. A separate service, the <b>control plane</b>, never touches a request. It only tells the proxies what to do: it hands out certificates and sends them routing and security rules. If the control plane stops, the proxies keep working with the last rules they received.<br><br>The first thing a mesh gives you is <b>mutual TLS (mTLS)</b>. Transport Layer Security (TLS) is the encryption behind HTTPS, where only the server shows a certificate. In <b>mutual</b> TLS both sides show one. So the call is encrypted, and each side knows which service is on the other end. The mesh creates these certificates and replaces them automatically, typically every 24 hours.<br><br>The second thing is <b>traffic control</b>: one retry and timeout policy for everyone, sending for example 10% of calls to a new version (a <b>canary</b> release), removing a broken copy from rotation, and the same request, error and duration metrics for every call.<br><br>The cost is real. In the classic <b>sidecar</b> design every Pod carries its own proxy, so every call passes two proxies and every Pod pays extra memory. The newer <b>ambient</b> design shares one proxy per machine to cut that cost. Whether the benefits are worth the cost depends on how many services, languages and teams you have. That decision is what this page teaches.',
     analogy: {
       icon: '🛂',
       title: 'Border posts on every road between towns',
-      text: 'Picture every road between towns having a <b>border post at both ends</b> (the proxies). Each post checks passports (mTLS identity), applies the rules sent from the capital (control plane), reroutes 10% of trucks to a new bridge (canary) and counts every vehicle (metrics). Drivers do not need to know the rules. The analogy breaks in one place: real border posts slow traffic by minutes; a proxy adds well under a millisecond per pass, but you pay it on <b>every</b> call.'
+      text: 'Picture every road between towns having a <b>border post at both ends</b> (the proxies). Each post checks passports (the identity proved by mutual TLS), applies the rules sent from the capital (the control plane), sends 10% of trucks over a new bridge (a canary release) and counts every vehicle (metrics). Drivers do not need to know the rules. The analogy breaks in one place: real border posts slow traffic by minutes, while a proxy adds well under a millisecond per pass. But you pay that small delay on <b>every</b> call.'
     },
-    problem: 'Your security team asks for <b>encryption and caller authentication on every internal call</b> by next quarter. You have Java, Go, Node and Python services, three HTTP clients and two RPC frameworks. Doing it in libraries means four implementations, certificate rotation code in each, and a year of redeploys. The question a mesh answers is: <b>how do we give every call the same security and traffic rules without changing every service?</b>',
+    problem: 'A shop runs three services in a chain: <b>Frontend</b> (Node) calls <b>Orders</b> (Java), which calls <b>Payments</b> (Go). A fourth service, <b>Reports</b> (Python), should never call Payments. Each team wrote its own networking code.<br><br><b>Security goes wrong.</b> The Payments team never added encryption, so card data travels inside the cluster as readable text (plaintext). Nothing checks the caller either, so Reports, or an attacker who gets into any Pod, can call <code>POST /charges</code>.<br><b>Reliability goes wrong.</b> Payments has a bad deploy and fails. Frontend retries each request 3 times. Orders also retries 3 times. One user click becomes up to 3 × 3 = <b>9 calls</b> to a service that is already failing, which keeps it down.<br><b>Nobody can see it.</b> Each language names its metrics differently, so nobody can answer "who calls Payments, and how often does it fail?".<br><br>Then the security team asks for encryption and caller checks on <b>every</b> internal call by next quarter. Doing that in code means four implementations and a year of redeploys. The question a mesh answers is: <b>how do we give every call the same security and traffic rules without changing every service?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Every service does its own networking',
-        text: 'Each team picks an HTTP client, adds its own retry loop, maybe TLS with a shared certificate, and its own metrics names. It works for five services written by one team.',
+        text: 'Each team picks its own HTTP client library, writes its own retry loop, maybe adds encryption with one shared certificate, and invents its own metric names. <b>This works until</b> you have more than a handful of services or more than one team: after that nobody can be sure every service follows the same rules.',
         scene: {
           nodes: [
             { id: 'a', label: 'Frontend', sub: 'Node · own retry', kind: 'service', at: [70, 0] },
@@ -55,7 +55,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Policy drifts, plaintext leaks, retries multiply',
-        text: 'Payments never got TLS, so traffic is <b>plaintext</b> inside the cluster. Any pod (Reports, or an attacker) can call it. Frontend and Orders both retry, so one bad deploy turns into a <b>retry storm</b>. Nobody can answer "who calls payments?" because metrics differ per language.',
+        text: 'Payments never got encryption, so its traffic is <b>plaintext</b> (readable by anyone on the network) inside the cluster. Any Pod, such as Reports or an attacker, can call it. Frontend and Orders both retry 3 times, so one bad deploy becomes a <b>retry storm</b>: 9 times the normal load on a service that is already failing. <b>This is the problem:</b> every service has its own network rules, so the rules differ, some are missing, and nobody can check them from one place.',
         scene: {
           nodes: [
             { id: 'a', label: 'Frontend', sub: 'retry ×3', kind: 'service', at: [70, 0] },
@@ -72,7 +72,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Move the network rules into the mesh',
-        text: 'A proxy next to each service (or on each node) does <b>mutual TLS</b> with a per-workload identity, enforces "only Orders may call Payments", applies one retry policy and emits the same metrics everywhere. The rules are pushed by a <b>control plane</b>, so changing them is a config change, not a redeploy.',
+        text: 'A proxy next to each service (or one per machine) does <b>mutual TLS</b> with an identity for each service, enforces "only Orders may call Payments", applies one retry policy and reports the same metrics everywhere. A <b>control plane</b> sends the rules to the proxies, so changing a rule is a configuration change and not a redeploy. <b>This is the fix because</b> the rules now live in one place and apply to every language. <b>Choose otherwise</b> when you have a few services in one language: a shared library does the same job with no extra hop and nothing new to operate.',
         scene: {
           nodes: [
             { id: 'a', label: 'Frontend', sub: '+ proxy', kind: 'service', at: [70, 0] },
@@ -97,17 +97,31 @@ SD.register({
     whenNot: [
       'A handful of services in one language: a shared library (Resilience4j, gRPC interceptors) is cheaper; see <a href="resiliency-patterns.html">Resiliency Patterns</a>',
       'No platform team to own it: a mesh is a <b>tier-0 dependency</b> whose upgrades can break every call',
-      'Ultra-low-latency paths (sub-millisecond budgets, trading, high-rate UDP) where even one extra pass hurts, or you only need edge routing (an <a href="../../system-design/systems/api-gateway.html">API Gateway</a>)'
+      'Ultra-low-latency paths (sub-millisecond budgets, trading, high-rate User Datagram Protocol (UDP) traffic) where even one extra pass hurts, or you only need edge routing (an <a href="../../system-design/systems/api-gateway.html">API Gateway</a>)'
     ],
     glossary: [
-      { term: 'Data plane', def: 'The proxies that sit on the request path and actually move, encrypt and observe every packet or request.' },
-      { term: 'Control plane', def: 'The service that configures the proxies: it watches Kubernetes, issues certificates and pushes routes and policies (istiod in Istio).' },
-      { term: 'Sidecar', def: 'A proxy container injected into every Pod, which intercepts the Pod\'s inbound and outbound traffic.' },
-      { term: 'ztunnel / waypoint', def: 'Istio ambient mode: ztunnel is a per-node L4 proxy for mTLS; a waypoint is an optional Envoy that adds L7 features for a namespace or service.' },
-      { term: 'mTLS', def: 'Mutual TLS: both client and server present certificates, so the call is encrypted and each side knows who the other is.' },
-      { term: 'SPIFFE ID', def: 'A standard workload identity URI such as <code>spiffe://td/ns/shop/sa/orders</code>, carried in the certificate.' },
-      { term: 'Outlier detection', def: 'Passive health checking: the proxy ejects an endpoint from the load-balancing pool after consecutive errors.' },
-      { term: 'GAMMA', def: 'The Kubernetes Gateway API initiative for service mesh: HTTPRoutes attached to a Service configure east-west traffic.' }
+      { term: 'Proxy', def: 'A program that sits between a caller and a service and forwards the traffic. Because every request passes through it, it can encrypt, check, retry and count requests.' },
+      { term: 'Pod / node', def: 'Kubernetes terms. A Pod is one running copy of a service (one or more containers that share a network address). A node is one machine that runs many Pods.' },
+      { term: 'Data plane', def: 'All the proxies together. They sit on the request path and move, encrypt and measure every request.' },
+      { term: 'Control plane', def: 'The service that configures the proxies. It watches Kubernetes, issues certificates and sends routes and policies to the proxies. In Istio it is called istiod. It is not on the request path.' },
+      { term: 'xDS', def: 'The family of "discovery service" APIs (the x stands for any of several letters) that the control plane uses to send configuration to Envoy proxies while they run.' },
+      { term: 'Sidecar', def: 'A proxy container added to every Pod. It catches all traffic going into and out of that Pod.' },
+      { term: 'Envoy', def: 'The open-source proxy, first built at Lyft, that Istio and many other meshes use as their data plane.' },
+      { term: 'L4 and L7 (layer 4 and layer 7)', def: 'Two levels at which a proxy can work. Layer 4 (L4) sees only connections and bytes: enough to encrypt and to allow or block by caller. Layer 7 (L7) understands HTTP requests: needed for retries, routing by path or header, and percentage splits. Layer 3 (L3) is the level below, plain IP addresses.' },
+      { term: 'ztunnel / waypoint', def: 'The two proxies of Istio ambient mode. A ztunnel runs once per node and does L4 work (mutual TLS). A waypoint is an optional Envoy that adds L7 features for one namespace or service.' },
+      { term: 'HBONE (HTTP-Based Overlay Network Environment)', def: 'The tunnel format ambient mode uses between ztunnels: mutual TLS carried over HTTP/2.' },
+      { term: 'eBPF', def: 'A Linux feature that runs small checked programs inside the kernel. Cilium uses it to apply L3 and L4 network rules without a proxy per Pod.' },
+      { term: 'mTLS (mutual TLS)', def: 'Transport Layer Security (TLS) where both client and server present certificates. The call is encrypted and each side knows who the other is.' },
+      { term: 'PERMISSIVE / STRICT', def: 'The two Istio mTLS modes. PERMISSIVE accepts both encrypted and plaintext calls, for use while migrating. STRICT (encrypted calls only) refuses plaintext.' },
+      { term: 'Certificate authority (CA)', def: 'The service that signs certificates. The mesh CA signs a short-lived certificate for every workload.' },
+      { term: 'SPIFFE ID', def: 'SPIFFE (Secure Production Identity Framework For Everyone) is a standard for naming workloads. A SPIFFE ID is an identity written as a URI such as <code>spiffe://td/ns/shop/sa/orders</code>, carried inside the certificate. Here <code>sa</code> means the Kubernetes service account the Pod runs as.' },
+      { term: 'Authentication / authorization (authz)', def: 'Authentication proves who the caller is. Authorization decides what that caller may do. mTLS gives the first. An AuthorizationPolicy gives the second.' },
+      { term: 'Canary release', def: 'Sending a small share of traffic (for example 10%) to a new version to test it on real requests before everyone gets it.' },
+      { term: 'Outlier detection', def: 'Passive health checking. After a number of errors in a row from one copy of a service, the proxy stops sending traffic to that copy for a while.' },
+      { term: 'Golden metrics', def: 'The basic numbers for any service: request rate, error rate and duration. The mesh records them the same way for every call.' },
+      { term: 'p50 / p99', def: 'Percentiles of response time. The 50th percentile (p50) is the typical request: half are faster. The 99th percentile (p99) is the slow tail: only 1% of requests are slower.' },
+      { term: 'Gateway API / GAMMA', def: 'Gateway API is the standard Kubernetes way to describe routing (the HTTPRoute resource). GAMMA (Gateway API for Mesh Management and Administration) is the part that applies it to calls between services.' },
+      { term: 'North-south / east-west', def: 'North-south traffic comes from outside users into the cluster. East-west traffic is calls between services inside it. A mesh is mainly about east-west.' }
     ]
   },
 
@@ -115,17 +129,17 @@ SD.register({
     functional: [
       '<b>Separate data plane and control plane</b>: proxies on the path, configuration and identity pushed from a central API',
       '<b>Identity per workload</b> (service account → SPIFFE ID) with short-lived, automatically rotated certificates',
-      '<b>Secure by default</b>: STRICT mTLS and a default-deny authorization policy, with explicit allows per caller',
+      '<b>Secure by default</b>: STRICT mTLS (plaintext refused) and an authorization policy that denies every call unless a rule allows that caller',
       '<b>One owner per network concern</b>: retries and timeouts live in the mesh <i>or</i> the app, never both blindly',
-      '<b>Declarative traffic policy</b> (weights, timeouts, outlier detection) reviewed and deployed like code (GitOps)',
-      '<b>Uniform telemetry</b>: golden metrics for every hop, while apps still propagate trace headers'
+      '<b>Traffic policy as configuration</b> (weights, timeouts, outlier detection), reviewed and deployed like code from a Git repository (this practice is called GitOps)',
+      '<b>The same telemetry everywhere</b>: golden metrics for every hop. Apps must still pass trace headers on, so that the hops of one request can be joined into one trace',
     ],
     nonFunctional: [
-      'Added latency per hop ≤ <b>1 ms p50 / 3 ms p99</b> (target; measure with your payloads)',
+      'Added delay per hop at most <b>1 ms for the typical request (p50) and 3 ms for the slowest 1% (p99)</b> (a target; measure with your own payloads)',
       'Mesh overhead ≤ <b>10–15% of cluster CPU and memory</b> (rule of thumb)',
       '<b>100%</b> of in-mesh service-to-service traffic encrypted, measured by the proxies\' connection security metric',
       'Config propagation to all proxies in <b>seconds</b>, with an alert on stale proxies',
-      'Mesh upgrade with <b>zero dropped requests</b> using canary control-plane revisions',
+      'Mesh upgrade with <b>zero dropped requests</b>, by running the new control-plane version (a revision) beside the old one and moving services over step by step',
       'Control-plane outage does not stop traffic: proxies keep the last known config'
     ],
     outOfScope: [
@@ -138,36 +152,37 @@ SD.register({
   },
 
   calculator: {
+    intro: 'This models what a mesh costs. In a <b>sidecar</b> mesh every Pod runs its own proxy, so the memory and CPU cost grows with the number of <b>Pods</b>. In an <b>ambient</b> mesh one shared proxy (ztunnel) runs per machine, so the cost grows with the number of <b>nodes</b>. The other cost is delay: each call between two services (a <b>hop</b>) passes two proxies, and one user request usually needs several hops. Look at the total memory, the delay added to one user request, and the monthly cost of each design. Try this: raise Pods from 2,000 to 20,000 and watch the sidecar cost grow ten times while the ambient cost grows far less.',
     inputs: [
-      { id: 'pods', label: 'Pods in the mesh', min: 10, max: 20000, value: 2000, log: true, fmt: 'num' },
-      { id: 'nodes', label: 'Kubernetes nodes', min: 2, max: 2000, value: 100, log: true, fmt: 'num' },
-      { id: 'mem', label: 'Memory per sidecar', min: 20, max: 500, step: 5, value: 80, unit: 'MiB' },
-      { id: 'cpu', label: 'CPU per sidecar (average use)', min: 10, max: 1000, step: 10, value: 100, unit: 'm' },
-      { id: 'hops', label: 'Service hops per user request', min: 1, max: 20, value: 5 },
-      { id: 'lat', label: 'Added latency per proxy pass (p50)', min: 0.05, max: 3, step: 0.05, value: 0.4, unit: 'ms' }
+      { id: 'pods', label: 'Pods in the mesh', help: 'How many running copies of services get a proxy. In sidecar mode each one adds a proxy.', min: 10, max: 20000, value: 2000, log: true, fmt: 'num' },
+      { id: 'nodes', label: 'Kubernetes nodes (machines)', help: 'How many machines run those Pods. Ambient mode runs one shared proxy per machine.', min: 2, max: 2000, value: 100, log: true, fmt: 'num' },
+      { id: 'mem', label: 'Memory per sidecar proxy', help: 'Memory one sidecar uses, in mebibytes (MiB, about a megabyte). It grows with how many services the proxy has to know about. Lower is better.', min: 20, max: 500, step: 5, value: 80, unit: 'MiB' },
+      { id: 'cpu', label: 'CPU per sidecar proxy (average use)', help: 'In millicores (m): 1000 m is one full CPU core. Busy proxies use more. Lower is better.', min: 10, max: 1000, step: 10, value: 100, unit: 'm' },
+      { id: 'hops', label: 'Service-to-service calls per user request', help: 'How many calls between services one user request causes (hops). Every hop passes two proxies.', min: 1, max: 20, value: 5 },
+      { id: 'lat', label: 'Delay added by one proxy pass (typical, p50)', help: 'Extra time each time a request goes through one proxy, for the typical request. Lower is better.', min: 0.05, max: 3, step: 0.05, value: 0.4, unit: 'ms' }
     ],
     outputs: [
-      { label: 'Sidecar fleet memory', f: (v) => calc(v).memGiB.toFixed(1) + ' GiB' },
-      { label: 'Sidecar fleet CPU', f: (v) => calc(v).cores.toFixed(1) + ' cores' },
-      { label: 'Added latency per user request: p50 ≈ hops × 2 × per-pass, p99 ≈ 3× that', f: (v) => { const c = calc(v); return c.p50.toFixed(1) + ' ms p50 · ≈ ' + c.p99.toFixed(1) + ' ms p99'; } },
-      { label: 'Sidecar overhead cost per month (estimate)', f: (v) => '$' + SD.fmt.num(Math.round(calc(v).cost)) },
-      { label: 'Ambient instead: ztunnel per node + waypoints for 25% of traffic', f: (v) => { const c = calc(v); return c.ambMem.toFixed(1) + ' GiB · ' + c.ambCores.toFixed(1) + ' cores · $' + SD.fmt.num(Math.round(c.ambCost)); } },
-      { label: 'Ambient saving vs sidecars (resources) · added p50', f: (v) => { const c = calc(v); return Math.round(100 * (1 - c.ambCost / Math.max(c.cost, 1e-9))) + '% · ≈ ' + c.ambP50.toFixed(1) + ' ms'; } }
+      { label: 'Memory used by all sidecars', help: 'Pods × memory per sidecar. This memory does no business work. Lower is better.', f: (v) => calc(v).memGiB.toFixed(1) + ' GiB' },
+      { label: 'CPU used by all sidecars', help: 'Pods × CPU per sidecar, in full cores. Lower is better.', f: (v) => calc(v).cores.toFixed(1) + ' cores' },
+      { label: 'Delay added to one user request (typical p50 · slow p99)', help: 'p50 = hops × 2 proxies × delay per pass. The p99 (slowest 1%) is estimated as 3 times that. Lower is better.', f: (v) => { const c = calc(v); return c.p50.toFixed(1) + ' ms p50 · ≈ ' + c.p99.toFixed(1) + ' ms p99'; } },
+      { label: 'Cost of the sidecars per month (estimate)', help: 'The memory and CPU above at example cloud prices, in US dollars. Lower is better.', f: (v) => '$' + SD.fmt.num(Math.round(calc(v).cost)) },
+      { label: 'The same fleet in ambient mode: memory · CPU · cost', help: 'One ztunnel per node, plus waypoint proxies for the 25% of traffic assumed to need HTTP-level (L7) features. Compare it with the three sidecar numbers above.', f: (v) => { const c = calc(v); return c.ambMem.toFixed(1) + ' GiB · ' + c.ambCores.toFixed(1) + ' cores · $' + SD.fmt.num(Math.round(c.ambCost)); } },
+      { label: 'Ambient saving compared with sidecars · delay added (p50)', help: 'How much cheaper ambient is, and the delay it adds to one user request. A higher saving and a lower delay are better.', f: (v) => { const c = calc(v); return Math.round(100 * (1 - c.ambCost / Math.max(c.cost, 1e-9))) + '% · ≈ ' + c.ambP50.toFixed(1) + ' ms'; } }
     ],
-    note: 'Sidecar model: every Pod pays its proxy\'s memory and CPU, and every hop crosses <b>two</b> proxies. Istio\'s 1.24 docs measured about <b>0.20 vCPU and 60 MB per sidecar at 1,000 req/s</b> and about 0.06 vCPU for ztunnel; memory grows with how much config each proxy holds, so scope it with the <code>Sidecar</code> resource or discovery selectors. Ambient model: <em>estimate</em> of 40 MiB and 60 m per node for ztunnel, plus waypoints sized at a share of the sidecar fleet for the 25% of traffic that needs L7. The p99 multiplier, ambient latency factor (0.4×) and prices ($3.5 per GiB-month, $25 per core-month) are <em>rules of thumb</em>; benchmark your own payloads.'
+    note: '<b>How the numbers are worked out.</b> Sidecar model: every Pod pays for the memory and CPU of its own proxy, and every hop crosses <b>two</b> proxies (one on the calling side, one on the receiving side). Istio\'s 1.24 docs measured about <b>0.20 vCPU and 60 MB per sidecar at 1,000 req/s</b> and about 0.06 vCPU for ztunnel. Memory grows with how much configuration each proxy holds, so limit it with the <code>Sidecar</code> resource or discovery selectors. Ambient model: an <em>estimate</em> of 40 MiB and 60 m per node for ztunnel, plus waypoints sized as a share of the sidecar fleet for the 25% of traffic that needs layer 7 (L7) features. The p99 multiplier (3×), the ambient delay factor (0.4×) and the prices ($3.5 per GiB per month, $25 per core per month) are <em>rules of thumb</em>. Benchmark your own payloads. <b>What to notice:</b> sidecar cost follows the number of Pods and ambient cost follows the number of nodes, so the gap widens as the fleet grows. The added delay is small per pass but is multiplied by every hop.'
   },
 
   api: [
-    { m: 'YAML', p: 'PeerAuthentication (mesh-wide STRICT)', d: 'In the root namespace: <code>mtls.mode: STRICT</code>. Start in <b>PERMISSIVE</b> during migration, watch the connection security metric until plaintext is zero, then flip.' },
-    { m: 'POLICY', p: 'AuthorizationPolicy per service', d: 'Default deny, then ALLOW rules by <b>source principal</b> (SPIFFE ID), method and path: "only <code>sa/orders</code> may POST <code>/charges</code>".' },
-    { m: 'YAML', p: 'HTTPRoute (GAMMA) / VirtualService', d: 'Weighted backends for canaries, request timeout, retries with a per-try timeout. HTTPRoute attaches to a <b>Service</b> as its parentRef for east-west traffic.' },
-    { m: 'YAML', p: 'DestinationRule', d: 'Subsets (v1, v2), connection pool limits and <b>outlierDetection</b> (eject after N consecutive 5xx for a base ejection time).' },
-    { m: 'ADR', p: 'ADR: mesh adoption and data-plane mode', d: 'Why a mesh (or not), sidecar vs ambient vs eBPF, who owns it, upgrade cadence, and the <b>retry ownership rule</b> (mesh or app, per route).' },
-    { m: 'SLO', p: 'Mesh platform SLO', d: 'Added p99 per hop, config propagation time, certificate rotation success, and control-plane availability, with alerts.' }
+    { m: 'YAML', p: 'PeerAuthentication (mesh-wide STRICT)', d: 'The Istio resource that sets the mTLS mode. In the root namespace: <code>mtls.mode: STRICT</code>. Start in <b>PERMISSIVE</b> while migrating, watch the connection security metric until plaintext is zero, then switch.' },
+    { m: 'POLICY', p: 'AuthorizationPolicy per service', d: 'Deny by default, then ALLOW (permit) rules by <b>source principal</b> (the SPIFFE ID of the caller), HTTP method and path: "only <code>sa/orders</code> may POST <code>/charges</code>".' },
+    { m: 'YAML', p: 'HTTPRoute (GAMMA) / VirtualService', d: 'The routing rule for one service: weighted backends for canaries, a request timeout, and retries with a time limit per attempt. For traffic between services (east-west), an HTTPRoute names a <b>Service</b> as its parentRef.' },
+    { m: 'YAML', p: 'DestinationRule', d: 'Named versions of a service (subsets v1, v2), connection pool limits and <b>outlierDetection</b>: remove a copy after N errors in a row (HTTP 5xx) for a base ejection time.' },
+    { m: 'ADR', p: 'ADR: mesh adoption and data-plane mode', d: 'An architecture decision record: why a mesh (or not), sidecar or ambient or eBPF, who owns it, how often it is upgraded, and the <b>retry ownership rule</b> (mesh or app, per route).' },
+    { m: 'SLO', p: 'Mesh platform SLO', d: 'A service level objective (SLO) is a measurable target you promise to keep. Here: added p99 delay per hop, time for a config change to reach all proxies, certificate rotation success and control-plane availability, each with an alert.' }
   ],
   dataModel: [
     { name: 'workload_identity', store: 'Mesh CA / certificates', fields: [['spiffe_id', 'text', 'pk'], ['namespace', 'text', 'idx'], ['service_account', 'text'], ['cert_serial', 'text'], ['not_after', 'timestamptz', 'idx'], ['trust_domain', 'text']], note: 'Certificates are short-lived (Istio defaults to 24 h) and rotated by the proxy agent. Identity comes from the Kubernetes service account, not the IP address.' },
-    { name: 'route_policy', store: 'Git → Kubernetes CRDs', fields: [['service', 'text', 'pk'], ['owner_team', 'text'], ['weights', 'jsonb'], ['timeout_ms', 'int'], ['retry_owner', 'enum(app,mesh)'], ['mesh_attempts', 'int'], ['outlier_5xx', 'int'], ['allowed_principals', 'text[]']], note: 'The architect\'s artefact: one row per service, rendered into HTTPRoute, DestinationRule and AuthorizationPolicy by CI, so nobody hand-edits YAML in prod.' },
+    { name: 'route_policy', store: 'Git → Kubernetes custom resource definitions (CRDs)', fields: [['service', 'text', 'pk'], ['owner_team', 'text'], ['weights', 'jsonb'], ['timeout_ms', 'int'], ['retry_owner', 'enum(app,mesh)'], ['mesh_attempts', 'int'], ['outlier_5xx', 'int'], ['allowed_principals', 'text[]']], note: 'The architect\'s artefact: one row per service. The continuous integration (CI) pipeline turns it into HTTPRoute, DestinationRule and AuthorizationPolicy, so nobody edits YAML by hand in production.' },
     { name: 'hop_metrics', store: 'Prometheus', fields: [['ts', 'timestamp', 'pk'], ['source_workload', 'text', 'idx'], ['destination_workload', 'text', 'idx'], ['response_code', 'int'], ['connection_security_policy', 'text'], ['latency_bucket', 'histogram']], note: 'Golden metrics per edge (Istio: <code>istio_requests_total</code>, <code>istio_request_<wbr>duration_<wbr>milliseconds</code>). The security label proves mTLS coverage.' }
   ],
 
@@ -176,11 +191,11 @@ SD.register({
     nodes: [
       { id: 'client', label: 'Users', sub: 'web · mobile', kind: 'client', wide: [90, 50], tall: [70, 0], tip: 'External traffic enters through the ingress gateway, which is itself an Envoy managed by the mesh.' },
       { id: 'gw', label: 'Ingress gateway', sub: 'Envoy · TLS edge', kind: 'edge', wide: [280, 50], tall: [210, 0], tip: 'North-south entry. Configured with Gateway API Gateway + HTTPRoute. Hands traffic into the mesh with mTLS.' },
-      { id: 'cp', label: 'istiod', sub: 'control plane · xDS', kind: 'policy', wide: [470, 50], tall: [350, 105], tip: 'Watches Kubernetes, translates routes and policies into Envoy config and pushes it over xDS. Not on the request path: if it dies, proxies keep their last config.' },
-      { id: 'ca', label: 'Mesh CA', sub: 'SPIFFE certs · 24 h', kind: 'policy', wide: [680, 50], tall: [350, 210], tip: 'Signs short-lived workload certificates whose SAN is a SPIFFE ID derived from the service account. Can be backed by an external CA.' },
+      { id: 'cp', label: 'istiod', sub: 'control plane · xDS', kind: 'policy', wide: [470, 50], tall: [350, 105], tip: 'Watches Kubernetes, turns routes and policies into Envoy configuration and sends it over xDS (the Envoy configuration APIs). Not on the request path: if it dies, proxies keep their last config.' },
+      { id: 'ca', label: 'Mesh CA', sub: 'SPIFFE certs · 24 h', kind: 'policy', wide: [680, 50], tall: [350, 210], tip: 'The certificate authority (CA). It signs short-lived workload certificates. The subject alternative name (SAN) field of each certificate holds a SPIFFE ID derived from the service account. Can be backed by an external CA.' },
       { id: 'obs', label: 'Telemetry', sub: 'Prometheus · traces', kind: 'store', wide: [880, 50], tall: [350, 0], tip: 'Proxies emit golden metrics and spans for every hop. Apps must still forward trace headers or spans will not join into one trace.' },
       { id: 'a', label: 'Frontend', sub: 'app container', kind: 'service', wide: [90, 170], tall: [70, 105], tip: 'The app calls http://orders. It has no TLS code and no retry loop for mesh-owned routes.' },
-      { id: 'pa', label: 'Sidecar A', sub: 'Envoy · outbound', kind: 'compute', wide: [280, 170], tall: [210, 105], tip: 'Intercepts the call (iptables or CNI redirect), picks an endpoint, applies timeout and retry policy, and opens an mTLS connection.' },
+      { id: 'pa', label: 'Sidecar A', sub: 'Envoy · outbound', kind: 'compute', wide: [280, 170], tall: [210, 105], tip: 'Catches the outgoing call (iptables rules or the Container Network Interface (CNI) plugin redirect it to the proxy), picks a copy of the target service, applies the timeout and retry policy, and opens an mTLS connection.' },
       { id: 'pb', label: 'Sidecar B', sub: 'Envoy · in + out', kind: 'compute', wide: [470, 170], tall: [210, 210], tip: 'Terminates mTLS, checks the AuthorizationPolicy against the caller\'s SPIFFE ID, then forwards to the app on localhost.' },
       { id: 'b', label: 'Orders', sub: 'app container', kind: 'service', wide: [660, 170], tall: [70, 210], tip: 'Business logic only. It forwards traceparent / x-b3 headers on its outbound call to Payments.' },
       { id: 'pol', label: 'AuthorizationPolicy', sub: 'allow sa/orders only', kind: 'policy', wide: [880, 170], tall: [350, 315], tip: 'Default deny for payments; only the orders service account may POST /charges. Enforced by the server-side proxy.' },
@@ -208,64 +223,88 @@ SD.register({
 
   scenarios: [
     {
-      id: 'mtls', title: 'Identity and an mTLS call', tone: 'info',
+      id: 'mtls', title: 'A normal call: who are you, and encrypted', tone: 'info',
       steps: [
-        { text: 'When a Pod starts, its proxy agent asks the <b>mesh CA</b> for a certificate, proving who it is with the Pod\'s service-account token. It receives a short-lived cert whose SPIFFE ID ends in <code>ns/shop/sa/orders</code>.', flow: ['ca>cp', 'cp>pb'], badges: { pb: 'cert 24 h' } },
-        { text: 'istiod pushes routes, endpoints and policies to every proxy over <b>xDS</b>. The control plane is <b>not</b> on the request path.', flow: [['cp>pa', 'cp>pb', 'cp>pc']], badges: { cp: 'xDS push' } },
-        { text: 'A user request enters at the gateway. Frontend calls <code>http://orders</code> in plain HTTP on localhost; <b>Sidecar A</b> intercepts it.', flow: ['client>gw', 'gw>pa', 'pa>a', 'a>pa'] },
-        { text: 'Sidecar A opens <b>mutual TLS</b> to Sidecar B. Both sides verify certificates; B now knows the caller is <code>sa/frontend</code>, not just an IP.', flow: ['pa>pb'], ok: ['pa', 'pb'], badges: { pb: ['mTLS ✓ sa/frontend', 'ok'] } },
-        { text: 'B forwards to Orders on localhost. Both proxies emit the same <b>golden metrics</b> (rate, errors, duration) for this edge.', flow: ['pb>b', 'pa>obs'], ok: ['b'], badges: { obs: 'req · 5xx · p99' }, tone: 'ok' }
+        { text: 'When a Pod starts, the proxy beside it asks the <b>mesh CA</b> (certificate authority) for a certificate. It proves who it is with the Kubernetes service-account token of the Pod. It gets back a certificate valid for 24 hours that carries the identity (SPIFFE ID) ending in <code>ns/shop/sa/orders</code>.', flow: ['ca>cp', 'cp>pb'], badges: { pb: 'cert 24 h' } },
+        { text: 'The control plane, istiod, sends routes, addresses and policies to every proxy over <b>xDS</b>, its configuration API. The control plane is <b>not</b> on the request path. If it stops, calls keep flowing with the last rules, which is the behaviour you want.', status: 'correct', flow: [['cp>pa', 'cp>pb', 'cp>pc']], badges: { cp: 'xDS push' } },
+        { text: 'A user request enters at the gateway. Frontend calls <code>http://orders</code> as plain HTTP. It has no encryption code. <b>Sidecar A</b>, the proxy in the same Pod, catches the call.', flow: ['client>gw', 'gw>pa', 'pa>a', 'a>pa'] },
+        { text: 'Sidecar A opens a <b>mutual TLS</b> connection to Sidecar B. Each side checks the certificate of the other. The call is now encrypted, and B knows the caller is <code>sa/frontend</code>, a proven identity and not just an IP address that anyone could have.', status: 'correct', flow: ['pa>pb'], ok: ['pa', 'pb'], badges: { pb: ['mTLS ✓ sa/frontend', 'ok'] } },
+        { text: 'B passes the request to Orders inside the Pod. Both proxies record the same <b>golden metrics</b> for this call: request rate, errors and duration. Every service now reports the same numbers, whatever language it is written in.', status: 'correct', flow: ['pb>b', 'pa>obs'], ok: ['b'], badges: { obs: 'req · 5xx · p99' }, tone: 'ok' },
+        { text: '<b>This is the right result:</b> the call is encrypted, the caller is known and the call is measured, and no application code changed. <b>Choose a mesh for this</b> when many services in several languages need it. With a few services in one language, TLS in a shared library gives the same result with less to operate.', status: 'choose', nodes: ['pa', 'pb', 'cp'], ok: ['pa', 'pb'], badges: { cp: ['no code change', 'info'] } }
       ]
     },
     {
-      id: 'canary', title: 'Canary 90/10 with outlier detection', tone: 'ok',
+      id: 'canary', title: 'Testing a new version on 10% of traffic (canary)', tone: 'ok',
       steps: [
-        { text: 'A route change sets Payments to <b>90% v1 / 10% v2</b>. No redeploy: istiod pushes the new weights within seconds.', flow: ['cp>pc'], badges: { pc: '90 / 10' } },
-        { text: 'Orders calls Payments. The proxy picks a backend <b>per request</b> by weight, so about one call in ten reaches v2.', flow: ['b>pb', 'pb>pc', ['pc>c1', 'pc>c2']], badges: { c2: '10%' } },
-        { text: 'One v2 Pod starts returning 503s. After 5 consecutive errors, <b>outlier detection</b> ejects that endpoint for 30 s; traffic flows to its healthy peers.', nodes: ['c2'], warn: ['c2'], badges: { c2: ['1 pod ejected', 'warn'] } },
-        { text: 'The canary\'s error rate is still above the SLO, so the rollout tool (Argo Rollouts, Flagger) sets the weight back to <b>100 / 0</b>. Rollback is a config push, measured in seconds.', flow: ['cp>pc', 'pc>c1'], ok: ['c1'], badges: { pc: ['100 / 0', 'ok'] }, tone: 'ok' }
+        { text: 'A route change sets Payments to <b>90% version 1 and 10% version 2</b>. Sending a small share of real traffic to a new version is called a <b>canary</b> release. Nothing is redeployed: istiod sends the new weights to the proxies within seconds.', flow: ['cp>pc'], badges: { pc: '90 / 10' } },
+        { text: 'Orders calls Payments. The proxy picks a version <b>for each request</b> by weight, so about one call in ten reaches v2. The split is exact even if v2 has only one Pod, because it counts requests and not Pods.', status: 'correct', flow: ['b>pb', 'pb>pc', ['pc>c1', 'pc>c2']], badges: { c2: '10%' } },
+        { text: 'One v2 Pod starts answering with error 503. After 5 errors in a row the proxy removes that Pod from rotation for 30 seconds. This is <b>outlier detection</b>. Traffic goes to the healthy Pods instead of being retried into the broken one.', status: 'fix', nodes: ['c2'], warn: ['c2'], badges: { c2: ['1 pod ejected', 'warn'] } },
+        { text: 'The error rate of v2 is still above the target (the service level objective, SLO). The rollout tool (Argo Rollouts or Flagger) sets the weights back to <b>100 / 0</b>. Rolling back is a configuration change that takes seconds, not a new deploy.', status: 'fix', flow: ['cp>pc', 'pc>c1'], ok: ['c1'], badges: { pc: ['100 / 0', 'ok'] }, tone: 'ok' },
+        { text: '<b>This went right:</b> only about 10% of requests ever saw the bad version, and it was removed in seconds. <b>Choose a mesh canary</b> when you want an exact percentage and automatic rollback across many teams. If you deploy rarely or have few services, a plain Kubernetes rolling update is simpler and good enough.', status: 'choose', nodes: ['pc', 'c1', 'c2'], ok: ['c1'], badges: { pc: ['split by request', 'info'] } }
       ]
     },
     {
-      id: 'double', title: 'Double retries: app and mesh both retry', tone: 'err',
+      id: 'double', title: 'The classic mistake: app and mesh both retry', tone: 'err',
       steps: [
-        { text: 'Payments slows down and fails 50% of calls. Orders\' code retries <b>3 attempts</b> with Resilience4j.', flow: ['b>pb', 'pb>pc', 'pc>c1'], warn: ['c1'], badges: { c1: ['50% 5xx', 'warn'] } },
-        { text: 'The mesh route <i>also</i> retries 3 attempts on 5xx. Each app attempt becomes up to 3 proxy attempts: <b>3 × 3 = 9 calls</b> per request.', flow: [['pc>c1', 'pc>c1', 'pc>c1'], ['pc>c1', 'pc>c1', 'pc>c1']], err: ['c1'], badges: { c1: ['9× load', 'err'], pb: ['retry ×3', 'warn'], b: ['retry ×3', 'warn'] } },
-        { text: 'The ingress gateway has a retry policy too. Load on Payments is now well past its capacity and it fails <b>everything</b>, a classic retry storm.', nodes: ['gw', 'c1', 'c2'], err: ['c1', 'c2'], warn: ['gw'], badges: { gw: ['retry ×2', 'warn'] }, tone: 'err' },
-        { text: 'Fix: <b>one owner per route</b>. Mesh retries 2 attempts with a per-try timeout and a retry budget; the app sets <code>maxAttempts: 1</code>. Outlier detection removes bad Pods instead of retrying into them.', flow: ['pb>pc', 'pc>c1'], ok: ['c1', 'pb'], badges: { pb: ['mesh owns retries', 'ok'], b: ['app: 1 attempt', 'ok'] }, tone: 'ok' }
+        { text: 'Payments slows down and fails 50% of its calls. The Orders code retries a failed call, up to <b>3 attempts</b>, using the Java library Resilience4j.', status: 'problem', flow: ['b>pb', 'pb>pc', 'pc>c1'], warn: ['c1'], badges: { c1: ['50% 5xx', 'warn'] } },
+        { text: 'The mesh route <i>also</i> retries, up to 3 attempts, on a server error (HTTP 5xx). Each attempt by the app becomes up to 3 attempts by the proxy: <b>3 × 3 = 9 calls</b> for one request. <b>This is wrong:</b> a struggling service gets the most traffic exactly when it can handle the least.', status: 'wrong', flow: [['pc>c1', 'pc>c1', 'pc>c1'], ['pc>c1', 'pc>c1', 'pc>c1']], err: ['c1'], badges: { c1: ['9× load', 'err'], pb: ['retry ×3', 'warn'], b: ['retry ×3', 'warn'] } },
+        { text: 'The ingress gateway has a retry policy too, so the number multiplies again. The load on Payments is now far above what it can serve and it fails <b>every</b> request. This is called a <b>retry storm</b>.', status: 'problem', nodes: ['gw', 'c1', 'c2'], err: ['c1', 'c2'], warn: ['gw'], badges: { gw: ['retry ×2', 'warn'] }, tone: 'err' },
+        { text: '<b>The fix: one owner of retries per route.</b> Here the mesh retries, with 2 attempts, a time limit per attempt and a retry budget (a cap on the share of traffic that may be retries). The app sets <code>maxAttempts: 1</code>. Outlier detection removes bad Pods so that retries do not go to them.', status: 'fix', flow: ['pb>pc', 'pc>c1'], ok: ['c1', 'pb'], badges: { pb: ['mesh owns retries', 'ok'], b: ['app: 1 attempt', 'ok'] }, tone: 'ok' },
+        { text: '<b>Let the mesh retry</b> reads and connection failures, which are safe to repeat. <b>Let the app retry</b> writes such as a payment, because only the app can attach an idempotency key (an ID that lets the server recognise a repeated request and not charge twice). <b>Never let both retry the same call.</b>', status: 'choose', nodes: ['pb', 'b'], ok: ['pb'], badges: { pb: ['one owner', 'info'] } }
       ]
     },
     {
-      id: 'authz', title: 'Unauthorized call blocked', tone: 'warn',
+      id: 'authz', title: 'A caller that should not get in', tone: 'warn',
       steps: [
-        { text: 'A compromised Pod in another namespace tries <code>POST /charges</code> on Payments. With <b>PERMISSIVE</b> mTLS and no policy, plaintext is accepted: the call would succeed.', flow: ['a>pa', 'pa>pc'], warn: ['pc'], badges: { pc: ['PERMISSIVE', 'warn'] }, labels: { a: { label: 'Rogue pod', sub: 'ns/batch' } } },
-        { text: 'The platform turns on <b>STRICT</b> mTLS mesh-wide. Plaintext connections are now refused at the handshake.', flow: ['cp>pc'], badges: { pc: ['STRICT', 'ok'] }, labels: { a: { label: 'Rogue pod', sub: 'ns/batch' } } },
-        { text: 'An attacker using an in-mesh workload still has a valid identity. mTLS alone authenticates, it does not <b>authorize</b>. The <b>AuthorizationPolicy</b> allows only <code>sa/orders</code>.', flow: ['cp>pol', 'pa>pc'], err: ['a'], badges: { pc: ['403 RBAC denied', 'err'] }, labels: { a: { label: 'Rogue pod', sub: 'sa/batch-job' } } },
-        { text: 'The denial shows up as a 403 with the source principal in access logs and metrics. That is the audit trail the security team asked for.', flow: ['pa>obs'], ok: ['pol', 'obs'], badges: { obs: ['denied: sa/batch-job', 'ok'] }, tone: 'ok', labels: { a: { label: 'Rogue pod', sub: 'sa/batch-job' } } }
+        { text: 'An attacker controls a Pod in another namespace and sends <code>POST /charges</code> to Payments. The mesh is in <b>PERMISSIVE</b> mode, which accepts plaintext as well as mTLS, and there is no policy. <b>This is wrong:</b> the call succeeds, although a mesh is installed.', status: 'wrong', flow: ['a>pa', 'pa>pc'], warn: ['pc'], badges: { pc: ['PERMISSIVE', 'warn'] }, labels: { a: { label: 'Rogue pod', sub: 'ns/batch' } } },
+        { text: 'First fix: the platform team turns on <b>STRICT</b> mTLS for the whole mesh. A plaintext connection is now refused during the handshake, before any request is read.', status: 'fix', flow: ['cp>pc'], badges: { pc: ['STRICT', 'ok'] }, labels: { a: { label: 'Rogue pod', sub: 'ns/batch' } } },
+        { text: 'That is not enough. An attacker who takes over a workload <i>inside</i> the mesh has a valid certificate. mTLS proves who is calling (authentication). It does not decide what they may do (<b>authorization</b>). Second fix: an <b>AuthorizationPolicy</b> that allows only <code>sa/orders</code>. The proxy answers 403 "RBAC: access denied". The message is named after the role-based access control (RBAC) filter in Envoy that enforces the policy.', status: 'fix', flow: ['cp>pol', 'pa>pc'], err: ['a'], badges: { pc: ['403 RBAC denied', 'err'] }, labels: { a: { label: 'Rogue pod', sub: 'sa/batch-job' } } },
+        { text: 'The refusal is recorded: a 403 with the identity of the caller appears in the access logs and metrics. That is the audit trail the security team asked for.', status: 'correct', flow: ['pa>obs'], ok: ['pol', 'obs'], badges: { obs: ['denied: sa/batch-job', 'ok'] }, tone: 'ok', labels: { a: { label: 'Rogue pod', sub: 'sa/batch-job' } } },
+        { text: '<b>Always use both:</b> STRICT mTLS, so that every caller has a proven identity, and a deny-by-default AuthorizationPolicy, so that only the callers you list get in. <b>Use PERMISSIVE only</b> as a short migration step with a deadline. Left on, it gives the feeling of security without the protection.', status: 'choose', nodes: ['pol', 'pc'], ok: ['pol'], badges: { pol: ['STRICT + allow list', 'info'] } }
       ]
     },
     {
-      id: 'scale', title: 'At scale: config push and upgrade blast radius', tone: 'warn',
+      id: 'scale', title: 'A very large mesh: memory and risky upgrades', tone: 'warn',
       steps: [
-        { text: 'The mesh now has <b>tens of thousands of Pods</b>. Every Service change makes istiod push config to every proxy that might call it.', flow: [['cp>pa', 'cp>pb', 'cp>pc']], warn: ['cp'], badges: { cp: ['push storm', 'warn'] } },
-        { text: 'Each sidecar holds endpoints for the whole mesh, so memory per proxy grows with cluster size. <b>Scope</b> it with the <code>Sidecar</code> resource or discovery selectors so each proxy only learns what it calls.', nodes: ['pa', 'pb'], warn: ['pa', 'pb'], badges: { pa: ['config 200 MB?', 'warn'] } },
-        { text: 'Upgrading the mesh touches <b>every call path</b>. Run a new control-plane <b>revision</b> side by side and move namespaces to it gradually; sidecars only upgrade when Pods restart.', nodes: ['cp'], badges: { cp: ['rev 1-24 + 1-25', 'info'] } },
-        { text: 'Ambient mode removes the restart: ztunnel upgrades per node, waypoints per namespace. The blast radius moves from "every Pod" to "every Pod on this node", so roll nodes slowly.', nodes: ['pa', 'pb', 'pc'], ok: ['pa', 'pb', 'pc'], labels: { pa: { label: 'ztunnel node 1', sub: 'L4 · mTLS' }, pb: { label: 'Waypoint', sub: 'L7 for orders' }, pc: { label: 'ztunnel node 2', sub: 'L4 · mTLS' } }, tone: 'ok' }
+        { text: 'The mesh now has <b>tens of thousands of Pods</b>. Every change to any Service makes istiod send new configuration to every proxy that might call it. The control plane is busy all the time and proxies can lag behind.', status: 'problem', flow: [['cp>pa', 'cp>pb', 'cp>pc']], warn: ['cp'], badges: { cp: ['push storm', 'warn'] } },
+        { text: 'By default each sidecar is told about every service in the mesh, so memory per proxy grows with the size of the cluster. <b>The fix:</b> limit what each proxy learns, with the Istio <code>Sidecar</code> resource or discovery selectors, so that it only holds the services it really calls.', status: 'fix', nodes: ['pa', 'pb'], warn: ['pa', 'pb'], badges: { pa: ['config 200 MB?', 'warn'] } },
+        { text: 'Upgrading the mesh touches <b>every call path</b> at once. The safe way is to run the new control-plane version (a <b>revision</b>) beside the old one and move namespaces over one by one. The cost: a sidecar only gets the new version when its Pod restarts, so an upgrade means restarting everything.', status: 'tradeoff', nodes: ['cp'], badges: { cp: ['rev 1-24 + 1-25', 'info'] } },
+        { text: 'Ambient mode removes the restarts: the ztunnel is upgraded per node and waypoints per namespace. The cost moves: a bad ztunnel now affects every Pod on that node and not just one Pod, so upgrade nodes slowly.', status: 'tradeoff', nodes: ['pa', 'pb', 'pc'], ok: ['pa', 'pb', 'pc'], labels: { pa: { label: 'ztunnel node 1', sub: 'L4 · mTLS' }, pb: { label: 'Waypoint', sub: 'L7 for orders' }, pc: { label: 'ztunnel node 2', sub: 'L4 · mTLS' } }, tone: 'ok' },
+        { text: '<b>At this size, always</b> limit proxy configuration and upgrade with revisions, a few namespaces at a time. <b>Choose ambient</b> for a large fleet that mainly needs mTLS. <b>Stay on sidecars</b> when most services need HTTP-level (L7) rules or one tenant must be isolated from another Pod by Pod.', status: 'choose', nodes: ['cp', 'pa', 'pb'], badges: { cp: ['revisions, in waves', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Start from the requirement, not from the tool. Ask: <b>how many services, in how many languages, and is encryption between services mandatory?</b> Then pick the smallest design that meets it.', status: 'choose', nodes: ['cp'], badges: { cp: ['requirement first', 'info'] } },
+        { text: '<b>A few services in one language, one team:</b> choose <b>no mesh</b>. A shared library (Resilience4j, gRPC interceptors) gives retries and TLS with no extra hop and nothing new to run.', status: 'correct', nodes: ['a', 'b'], ok: ['a', 'b'], badges: { a: ['library is enough', 'ok'] }, tone: 'ok' },
+        { text: '<b>Many services, and most need HTTP-level (L7) rules</b> such as canaries, path-based access rules or routing by header: choose a <b>sidecar mesh</b>. It is the most complete and most proven option, and it costs the most memory and upgrade effort.', status: 'correct', nodes: ['pa', 'pb', 'pc'], ok: ['pa', 'pb', 'pc'], badges: { pc: ['full L7', 'ok'] }, tone: 'ok' },
+        { text: '<b>A large fleet whose first need is encryption and identity:</b> choose <b>ambient</b> mode (one ztunnel per node, a waypoint only where L7 is needed), or eBPF if you already run Cilium. The cost follows the number of nodes, not the number of Pods.', status: 'correct', nodes: ['pa', 'pb', 'pc'], ok: ['pa', 'pc'], labels: { pa: { label: 'ztunnel node 1', sub: 'L4 · mTLS' }, pb: { label: 'Waypoint', sub: 'only where L7 is needed' }, pc: { label: 'ztunnel node 2', sub: 'L4 · mTLS' } }, tone: 'ok' },
+        { text: '<b>Whichever mesh you choose:</b> STRICT mTLS, a deny-by-default AuthorizationPolicy, and exactly one owner of retries for each route.', status: 'correct', nodes: ['pol', 'pb'], ok: ['pol', 'pb'], badges: { pol: ['STRICT + allow list', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never:</b> a mesh for three services "because microservices need one"; PERMISSIVE mode left on for good; retries in the app and in the mesh on the same call; or upgrading the control plane and every proxy in one step.', status: 'wrong', nodes: ['cp', 'c1'], err: ['c1'], badges: { c1: ['no 3 × 3 retries', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Scenario: <b>300 services, 3,000 Pods on 150 nodes</b>, 5 hops per user request, a security mandate for encryption in transit. Numbers are an <em>illustrative model</em> built on Istio\'s published per-proxy costs; the directions are real.',
+    intro: 'You are choosing the mesh design for a company with <b>300 services, 3,000 Pods on 150 machines (nodes)</b>. One user request causes 5 calls between services (5 hops), and the security team requires encryption on every internal call. Pick one option in each row, then read the diagram, the meters and the verdict below it. A green bar is good and a red bar is bad. The numbers are an <em>illustrative model</em> built on the per-proxy costs Istio has published. The directions are real.',
+    meterHelp: {
+      'Security': 'How well calls between services are protected: encrypted, caller identified, caller checked against a policy. Higher is better.',
+      'Added latency (5 hops, p50)': 'Extra delay the proxies add to one typical user request that makes 5 calls between services. Lower is better.',
+      'Resource cost': 'Memory, CPU and monthly cost of the proxies alone. Lower is better.',
+      'Ops complexity': 'How much work it is to run and upgrade this design. Lower is better (a longer green bar means less work).',
+      'Retry amplification': 'How many calls one user request can turn into when a service is failing. Lower is better: 3 is fine, 9 can keep a sick service down.',
+      'L7 features': 'Where HTTP-level features (canary splits, retries, path rules) come from in this design. A longer bar means they are easier to get.'
+    },
     controls: [
-      { id: 'mesh', label: 'Data plane', type: 'seg', value: 'sidecar', options: [
-        { v: 'none', l: 'No mesh (libraries)' }, { v: 'sidecar', l: 'Sidecar mesh' }, { v: 'ambient', l: 'Ambient (ztunnel + waypoint)' }, { v: 'ebpf', l: 'eBPF (Cilium)' }] },
-      { id: 'mtls', label: 'mTLS mode', type: 'seg', value: 'permissive', options: [
-        { v: 'permissive', l: 'PERMISSIVE' }, { v: 'strict', l: 'STRICT' }] },
-      { id: 'retry', label: 'Who retries', type: 'seg', value: 'both', options: [
-        { v: 'app', l: 'App only' }, { v: 'mesh', l: 'Mesh only' }, { v: 'both', l: 'Both (3 × 3)' }] },
-      { id: 'l7', label: 'L7 features needed', type: 'seg', value: 'split', options: [
-        { v: 'l4', l: 'mTLS only (L4)' }, { v: 'split', l: '+ canary split, retries' }, { v: 'full', l: '+ path authz, header routing' }] }
+      { id: 'mesh', label: 'Where the network rules run (data plane)', hint: 'The main design choice: who does encryption, retries and routing for each call.', type: 'seg', value: 'sidecar', options: [
+        { v: 'none', l: 'No mesh (libraries)', hint: 'Each service does it in its own code with a library. No extra hop and no proxy cost, but every language needs its own implementation and nobody can prove they all match.' }, { v: 'sidecar', l: 'Sidecar mesh', hint: 'One Envoy proxy inside every Pod. Every feature works everywhere. Costs memory on all 3,000 Pods, two proxy passes per call, and Pod restarts to upgrade.' }, { v: 'ambient', l: 'Ambient (ztunnel + waypoint)', hint: 'One shared proxy (ztunnel) per machine does encryption. An extra proxy (waypoint) is added only for services that need HTTP-level features. Far less memory; newer, and a node-level fault affects every Pod on that node.' }, { v: 'ebpf', l: 'eBPF (Cilium)', hint: 'Network rules run inside the Linux kernel through eBPF. Very low overhead for simple rules. HTTP-level features still need an Envoy per node, and its way of authenticating differs from mTLS on every connection.' }] },
+      { id: 'mtls', label: 'Is encryption enforced? (mTLS mode)', hint: 'Mutual TLS (mTLS) encrypts calls and proves who the caller is. This sets whether unencrypted calls are still accepted.', type: 'seg', value: 'permissive', options: [
+        { v: 'permissive', l: 'PERMISSIVE', hint: 'Accepts encrypted and plaintext calls. Nothing breaks during migration, but an attacker can still call in plaintext.' }, { v: 'strict', l: 'STRICT', hint: 'Refuses plaintext. Every caller must present a certificate. A service that is not yet in the mesh can no longer call in.' }] },
+      { id: 'retry', label: 'Who retries a failed call', hint: 'A retry repeats a failed call. If two layers both retry, the attempts multiply.', type: 'seg', value: 'both', options: [
+        { v: 'app', l: 'App only', hint: 'The service code retries, up to 3 attempts. It knows which calls are safe to repeat, but every language implements it separately.' }, { v: 'mesh', l: 'Mesh only', hint: 'The proxy retries, up to 3 attempts. One policy for all languages. It cannot know whether repeating a write is safe.' }, { v: 'both', l: 'Both (3 × 3)', hint: 'App and proxy each retry 3 times: up to 9 calls per request against a failing service. This is the mistake to avoid.' }] },
+      { id: 'l7', label: 'How much HTTP-level (L7) control you need', hint: 'Layer 4 (L4) handles connections: enough for encryption. Layer 7 (L7) understands HTTP requests: needed for splits, retries and rules by path.', type: 'seg', value: 'split', options: [
+        { v: 'l4', l: 'mTLS only (L4)', hint: 'Only encryption and identity. The cheapest need: a shared per-node proxy is enough.' }, { v: 'split', l: '+ canary split, retries', hint: 'Also split traffic between versions and retry in the proxy. Needs a proxy that reads HTTP.' }, { v: 'full', l: '+ path authz, header routing', hint: 'Also allow or deny by HTTP path and method, and route by header. The most control and the most proxy work.' }] }
     ],
     evaluate(s) {
       const PODS = 3000, NODES = 150, HOPS = 5;
@@ -313,14 +352,14 @@ SD.register({
       if (s.retry === 'both') notes.push('App 3 attempts × mesh 3 attempts = <b>9 calls</b> on a failing service per request. Pick one owner: disable app retries for mesh-owned routes, or set mesh <code>retries.attempts: 0</code>.');
       if (none && s.l7 !== 'l4') notes.push('Without a mesh, canaries and retries live in each language\'s library and your deploy tool. Fine for one language; painful for five.');
       let verdict;
-      if (s.retry === 'both') verdict = '❌ <b>Retry amplification:</b> app and mesh both retry, so a sick dependency gets up to 9× load. Fix ownership before anything else.';
-      else if (none && s.l7 === 'l4' && s.mtls === 'permissive') verdict = '⚠ <b>Cheap but open:</b> no mesh and no enforced encryption. Acceptable only for a small system with no in-transit mandate.';
-      else if (none) verdict = '👍 <b>Libraries can work</b> for a few services in one language; with 300 services the mandate will be hard to prove.';
-      else if (s.mtls === 'permissive') verdict = '⚠ <b>You pay for a mesh but plaintext still works.</b> Finish the migration: flip to STRICT and add AuthorizationPolicies.';
-      else if (side && s.l7 === 'l4') verdict = '⚠ <b>Overpaying:</b> sidecars on every Pod just for mTLS. Ambient or eBPF gives L4 mTLS at a fraction of the memory.';
-      else if (amb) verdict = '✅ <b>Strong default for 2025+:</b> STRICT mTLS everywhere from per-node ztunnels, waypoints only where L7 is needed, one retry owner.';
-      else if (side) verdict = '👍 <b>Battle-tested and full-featured,</b> at the highest memory and upgrade cost. Right when most services need L7 policy.';
-      else verdict = '👍 <b>Lean L4 with eBPF.</b> Good if you already run Cilium as CNI; verify L7 needs and the authentication model.';
+      if (s.retry === 'both') verdict = '❌ <b>Bad for any system: retries multiply.</b> The app and the mesh both retry, so a failing service gets up to 9 times its normal load and stays down. <b>To fix it:</b> set "Who retries a failed call" to App only or Mesh only before changing anything else.';
+      else if (none && s.l7 === 'l4' && s.mtls === 'permissive') verdict = '⚠ <b>Cheap but unprotected.</b> No mesh and no enforced encryption. Acceptable only for a small system with no rule that internal traffic must be encrypted. It does not meet the mandate here. <b>To fix it:</b> choose Ambient with STRICT.';
+      else if (none) verdict = '👍 <b>Fine for a few services in one language.</b> Libraries can do this. <b>Not a good fit here:</b> with 300 services you cannot easily prove that every one encrypts and checks callers. <b>To fix it:</b> choose Ambient or Sidecar with STRICT.';
+      else if (s.mtls === 'permissive') verdict = '⚠ <b>Bad value: you pay for a mesh and plaintext calls still succeed.</b> PERMISSIVE is only for the migration period. <b>To fix it:</b> switch mTLS mode to STRICT, then add AuthorizationPolicies.';
+      else if (side && s.l7 === 'l4') verdict = '⚠ <b>Works, but you overpay.</b> A sidecar on every Pod only to get mTLS. <b>To fix it:</b> choose Ambient or eBPF, which give the same encryption for a small part of the memory.';
+      else if (amb) verdict = '✅ <b>Good default for a large fleet that must encrypt everything.</b> STRICT mTLS everywhere from one ztunnel per node, waypoints only where HTTP-level (L7) features are needed, and one owner of retries. The cost: a newer design, and a ztunnel fault affects a whole node.';
+      else if (side) verdict = '👍 <b>Good when most services need HTTP-level (L7) rules.</b> The most proven and complete option. The cost: the highest memory use and Pod restarts on every upgrade. If only a few services need L7, Ambient is cheaper.';
+      else verdict = '👍 <b>Good if you already run Cilium for networking.</b> Lean encryption and L3/L4 rules in the kernel. Check first that its authentication model satisfies your auditors, and remember that L7 features go through an Envoy on each node.';
       const lbl = none ? {
         pa: { label: 'HTTP client lib', sub: 'in-process' }, pb: { label: 'HTTP client lib', sub: 'in-process' }, pc: { label: 'HTTP client lib', sub: 'in-process' }
       } : amb ? {
@@ -346,7 +385,7 @@ SD.register({
 
   widget: {
     title: 'A request through three services, with and without a mesh',
-    caption: 'Requests flow Frontend → Orders → Payments. Switch the data plane between <b>none</b>, <b>sidecar</b> and <b>ambient</b> to see where proxies sit and what each pass adds. Toggle <b>STRICT mTLS</b> and an <b>AuthorizationPolicy</b>, then fire calls from a plaintext legacy Pod and from an in-mesh <code>sa/reports</code>. Drag the <b>canary weight</b>, make Payments flaky, and compare retries in the app, the mesh, or both.'
+    caption: 'Requests flow <b>Frontend → Orders → Payments</b>, one about every second. The dots are calls: green succeeded, red failed. Try this order. (1) Switch <b>Where the rules run</b> between No mesh, Sidecars and Ambient and watch where the proxies sit and how much delay each hop adds. (2) Press the two <b>Call from…</b> buttons: with encryption optional and no access rule, both callers get in, which is wrong. Turn on <b>STRICT</b> and the access rule and press them again: both are blocked, which is right. (3) Make Payments fail, then set retries to <b>Both</b>: one request becomes up to 9 calls. That is the mistake. Set it back to one owner. (4) Drag the split slider and watch the share that reaches version 2. The log explains after each action whether the result is right or a problem.'
   },
 
   realWorld: {
@@ -393,22 +432,22 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['Mesh or libraries', '<b>Libraries</b> (Resilience4j, gRPC interceptors, Spring Cloud): no extra hop, debuggable in-process', '<b>Mesh</b>: one policy for every language, enforced outside the app', 'Libraries for a few services in one language; mesh when many teams, many languages, or a hard mTLS mandate.'],
-      ['Data-plane mode', '<b>Sidecar</b>: per-Pod isolation, full L7 everywhere, battle-tested', '<b>Ambient</b> (ztunnel + waypoint) or <b>eBPF</b>: per-node cost, no Pod restarts', 'Ambient/eBPF for mTLS-first adoption and big fleets; sidecar when nearly every service needs L7 policy or you need per-Pod tenancy isolation.'],
-      ['Istio vs Linkerd', '<b>Istio</b>: Envoy, widest feature set, ambient mode', '<b>Linkerd</b>: Rust micro-proxy, fewer knobs, simpler operations', 'Linkerd when "mTLS + golden metrics + retries" is the whole list; Istio when you need rich L7, multi-cluster or VM support.'],
-      ['Retry owner', '<b>Mesh</b>: uniform, config-only, per-try timeouts', '<b>App</b>: knows idempotency and business context', 'Mesh for idempotent reads and connection errors; app for writes with idempotency keys. Never both on the same call.'],
-      ['mTLS rollout', '<b>PERMISSIVE</b> first: nothing breaks', '<b>STRICT</b> immediately: secure from day one', 'PERMISSIVE per namespace during migration with a deadline, STRICT as soon as the plaintext metric reads zero.'],
-      ['Config API', '<b>Istio CRDs</b> (VirtualService, DestinationRule): every feature', '<b>Gateway API / GAMMA</b> HTTPRoute: portable', 'Gateway API for new routes; vendor CRDs only for features it lacks yet (outlier detection, some retry settings).']
+      ['Mesh or libraries', '<b>Libraries</b> (Resilience4j, gRPC interceptors, Spring Cloud): no extra hop, and you can debug them inside the service', '<b>Mesh</b>: one policy for every language, enforced outside the app', 'Libraries for a few services in one language. A mesh when there are many teams, many languages, or a firm rule that every call uses mutual TLS (mTLS).'],
+      ['Data-plane mode', '<b>Sidecar</b>: a proxy in each Pod, so Pods are isolated from each other; full HTTP-level (layer 7, L7) features everywhere; long proven', '<b>Ambient</b> (ztunnel + waypoint) or <b>eBPF</b>: cost per node instead of per Pod, no Pod restarts', 'Ambient or eBPF when encryption is the first goal and the fleet is big. Sidecar when nearly every service needs L7 policy, or tenants must be isolated Pod by Pod.'],
+      ['Istio vs Linkerd', '<b>Istio</b>: built on Envoy, the widest feature set, has ambient mode', '<b>Linkerd</b>: its own small proxy written in Rust, fewer settings, simpler to run', 'Linkerd when "mTLS + golden metrics + retries" is the whole list. Istio when you need rich L7 rules, several clusters or virtual machines in the mesh.'],
+      ['Retry owner', '<b>Mesh</b>: the same for all services, configuration only, a time limit per attempt', '<b>App</b>: knows which calls are safe to repeat and the business context', 'Mesh for reads that are safe to repeat and for connection errors. App for writes that carry an idempotency key. Never both on the same call.'],
+      ['mTLS rollout', '<b>PERMISSIVE</b> first: nothing breaks', '<b>STRICT</b> immediately: secure from day one', 'PERMISSIVE per namespace while migrating, with a deadline. STRICT as soon as the plaintext metric reads zero.'],
+      ['Config API', '<b>Istio custom resources</b> (VirtualService, DestinationRule): every feature', '<b>Gateway API / GAMMA</b> HTTPRoute: works across meshes', 'Gateway API for new routes. Istio resources only for features Gateway API does not have yet (outlier detection, some retry settings).']
     ]
   },
   failures: [
-    { f: 'Double retries (app + mesh + gateway)', detect: 'Upstream request rate a multiple of user rate; <code>x-envoy-<wbr>attempt-count</code> > 1 alongside app retry metrics', fix: 'One retry owner per route; app <code>maxAttempts: 1</code> for mesh-owned routes; mesh retry budget and per-try timeout.' },
-    { f: 'PERMISSIVE left on forever', detect: 'Connection security metric still shows plaintext; no STRICT PeerAuthentication in root namespace', fix: 'Dashboard plaintext edges per namespace, set a deadline, flip to STRICT, alert on regression.' },
-    { f: 'Sidecar memory bloat at scale', detect: 'Proxy RSS grows with cluster size; OOMKilled istio-proxy containers', fix: 'Scope config with the <code>Sidecar</code> resource or discovery selectors; consider ambient mode.' },
-    { f: 'Startup / shutdown races', detect: 'App fails its first calls on boot; Jobs never finish because the sidecar keeps running', fix: 'Native sidecars (Kubernetes 1.29+ <code>restartPolicy: Always</code> init containers) or <code>holdApplication<wbr>UntilProxyStarts</code>; ambient avoids it.' },
-    { f: 'Broken traces despite the mesh', detect: 'Each hop appears as a separate one-span trace', fix: 'Apps must copy trace headers (traceparent or x-b3-*) from inbound to outbound calls; use OpenTelemetry or Micrometer Tracing auto-instrumentation.' },
-    { f: 'Upgrade breaks every call path', detect: 'Errors across all services right after a control-plane or proxy upgrade', fix: 'Revision-based canary upgrades, namespace by namespace; keep proxy and control-plane versions within the supported skew.' },
-    { f: 'Control plane overload / stale config', detect: 'istiod push latency and rejected configs rise; proxies route to deleted endpoints', fix: 'Scale istiod, reduce churn, scope config, alert on push time and proxy convergence.' }
+    { f: 'Double retries (app + mesh + gateway)', detect: 'The request rate at the called service is a multiple of the user request rate; the header <code>x-envoy-<wbr>attempt-count</code> is above 1 while the app also reports retries', fix: 'One retry owner per route. Set app <code>maxAttempts: 1</code> on routes the mesh owns. Give the mesh a retry budget and a time limit per attempt.' },
+    { f: 'PERMISSIVE left on forever', detect: 'The connection security metric still shows plaintext; no STRICT PeerAuthentication in the root namespace', fix: 'Show the plaintext connections per namespace on a dashboard, set a deadline, switch to STRICT, and alert if plaintext comes back.' },
+    { f: 'Sidecar memory grows with the cluster', detect: 'Proxy memory use rises as the cluster grows; Kubernetes kills istio-proxy containers for running out of memory (OOMKilled)', fix: 'Limit what each proxy knows with the <code>Sidecar</code> resource or discovery selectors; consider ambient mode.' },
+    { f: 'Startup and shutdown order problems', detect: 'The app fails its first calls on start, because the proxy is not ready yet; batch Jobs never finish because the sidecar keeps running', fix: 'Native sidecars (Kubernetes 1.29+ init containers with <code>restartPolicy: Always</code>) or <code>holdApplication<wbr>UntilProxyStarts</code>. Ambient mode avoids the problem.' },
+    { f: 'Broken traces despite the mesh', detect: 'Each hop shows up as its own trace with a single span', fix: 'Apps must copy the trace headers (traceparent or x-b3-*) from the incoming request to their outgoing calls. OpenTelemetry or Micrometer Tracing auto-instrumentation does this.' },
+    { f: 'An upgrade breaks every call path', detect: 'Errors across all services right after a control-plane or proxy upgrade', fix: 'Upgrade with a second control-plane revision, one namespace at a time. Keep proxy and control-plane versions within the supported version gap.' },
+    { f: 'Control plane overloaded, proxies hold old config', detect: 'istiod takes longer to send config and rejects more of it; proxies send traffic to Pods that no longer exist', fix: 'Add istiod capacity, reduce how often config changes, limit what each proxy knows, and alert on push time and on proxies that are behind.' }
   ],
 
   interview: [

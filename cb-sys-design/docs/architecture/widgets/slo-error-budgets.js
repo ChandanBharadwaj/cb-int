@@ -55,11 +55,11 @@ SD.widget('slo-error-budgets', function (root, ctx) {
     });
     page[b] = p ? 1 : 0; ticket[b] = t ? 1 : 0;
     const prevP = b ? page[b - 1] : 0, prevT = b ? ticket[b - 1] : 0;
-    if (p && !prevP) { ev.page = b; say(`<b>${when(b)}</b> 🔴 <b>PAGE</b> (${p.T.name}): long ${bx(p.bl)}, short ${bx(p.bs)}. Budget left ${pct(remain[b])}.`, quiet); }
-    if (!p && prevP) say(`<b>${when(b)}</b> ✅ Page resolved after ${dur(b - ev.page)} (the short window cleared).`, quiet);
-    if (t && !prevT) { ev.ticket = b; say(`<b>${when(b)}</b> 🟡 <b>TICKET</b> (${t.T.name}): 3 d burn ${bx(t.bl)}. Budget left ${pct(remain[b])}.`, quiet); }
+    if (p && !prevP) { ev.page = b; say(`<b>${when(b)}</b> 🔴 <b>PAGE</b> (${p.T.name}): long window ${bx(p.bl)}, short window ${bx(p.bs)}. Budget left ${pct(remain[b])}. <b>Waking a person is right:</b> at this speed a whole 30-day budget lasts only about ${(720 / p.bl).toFixed(1)} h.`, quiet); }
+    if (!p && prevP) say(`<b>${when(b)}</b> ✅ Page cleared after ${dur(b - ev.page)}. The short window dropped as soon as the errors stopped. That is why each alert also checks a short window: without it the page would keep firing long after the fix.`, quiet);
+    if (t && !prevT) { ev.ticket = b; say(`<b>${when(b)}</b> 🟡 <b>TICKET</b> (${t.T.name}): 3 d burn ${bx(t.bl)}. Budget left ${pct(remain[b])}. <b>A ticket is right:</b> too slow to wake anyone, but if nobody fixes it in working hours the budget runs out.`, quiet); }
     if (!t && prevT) say(`<b>${when(b)}</b> Ticket condition cleared after ${dur(b - ev.ticket)}.`, quiet);
-    if (remain[b] <= 0 && (b === 0 || remain[b - 1] > 0)) say(`<b>${when(b)}</b> ⛔ <b>Budget exhausted.</b> The error budget policy now applies: freeze feature releases.`, quiet);
+    if (remain[b] <= 0 && (b === 0 || remain[b - 1] > 0)) say(`<b>${when(b)}</b> ⛔ <b>Budget used up: the SLO for this month is missed.</b> The error budget policy now applies: pause feature releases and do reliability work first.`, quiet);
   }
   const dur = (n) => n * 5 < 120 ? n * 5 + ' min' : (n * 5 / 60).toFixed(1) + ' h';
   function recompute() { ev = {}; log.innerHTML = ''; for (let b = 0; b < cur; b++) step(b, false); paint(); }
@@ -76,19 +76,21 @@ SD.widget('slo-error-budgets', function (root, ctx) {
     if (cur >= N) return;
     const K = KINDS[k];
     incidents.push({ start: cur, end: Math.min(N, cur + K.dur), rate: K.rate });
-    say(`<b>${when(cur)}</b> ${K.txt} (burn ${bx(K.rate / (1 - slo))} at ${(slo * 100).toFixed(2).replace(/0$/, '')}%).`);
+    const kb = K.rate / (1 - slo);
+    const expect = kb >= 14.4 ? 'Fast burn: a page should follow within minutes.' : kb >= 6 ? 'Medium burn: a page should follow after a few hours (the 6 h rule).' : kb >= 1 ? 'Slow burn: expect a ticket at most, and no page.' : 'Below 1×: this does not threaten the budget, so no alert is expected. That is correct.';
+    say(`<b>${when(cur)}</b> ${K.txt} (burn rate ${bx(kb)} at an SLO of ${(slo * 100).toFixed(2).replace(/0$/, '')}%). ${expect}`);
   };
   const btns = Object.keys(KINDS).map((k) => { const b = el('button', { class: 'btn', text: KINDS[k].txt.split(':')[0] }); b.addEventListener('click', () => inject(k)); return b; });
   const sel = el('select', { 'aria-label': 'SLO target' });
   [['0.995', '99.5%'], ['0.999', '99.9%'], ['0.9995', '99.95%'], ['0.9999', '99.99%']].forEach(([v, l]) => { const o = el('option', { value: v, text: 'SLO ' + l }); if (+v === slo) o.selected = true; sel.append(o); });
   sel.addEventListener('change', () => { slo = +sel.value; recompute(); });
   const resetBtn = el('button', { class: 'btn', text: '↺ Clean month' });
-  resetBtn.addEventListener('click', () => { incidents = []; cur = 0; acc = 0; playing = !ctx.reduced; recompute(); say('Clean month: only background noise. Inject incidents while it plays.'); setPlay(); });
+  resetBtn.addEventListener('click', () => { incidents = []; cur = 0; acc = 0; playing = !ctx.reduced; recompute(); say('Clean month: only background noise and a few short blips, which should never page. Inject incidents while it plays.'); setPlay(); });
   root.append(el('div', { class: 'w-controls' }, playBtn, ...btns, sel, resetBtn));
 
   const stage = el('div', { class: 'w-stage' });
   root.append(stage);
-  stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Lines: <b style="color:var(--err)">page 14.4×</b> and <b style="color:var(--warn)">6×</b> (6 h tier) · <b style="color:var(--text-3)">ticket 1×</b> (3 d tier). Each alert also needs its short window above the same line. Short blips (1.5% for 10 min) cross 14.4× on the 5 m window but not on 1 h, so they never page.' }));
+  stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'How to read the lines: a burn rate above <b style="color:var(--err)">14.4×</b> for an hour, or above <b style="color:var(--warn)">6×</b> for six hours, pages a person. Above <b style="color:var(--text-3)">1×</b> for three days opens a ticket. Each alert also needs a short, recent window above the same line, so it stops soon after the fix. The short blips (1.5% errors for 10 min) cross 14.4× on the 5-minute window but not on the 1-hour window, so they never page. That is the intended result: they cost almost no budget.' }));
   const stats = el('div', { class: 'w-stats' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   root.append(stats, log);
@@ -176,7 +178,7 @@ SD.widget('slo-error-budgets', function (root, ctx) {
     const to = Math.min(N, cur + n);
     for (let b = cur; b < to; b++) step(b, false);
     cur = to;
-    if (cur >= N) { playing = false; say(`<b>End of month.</b> SLI ${pct(1 - Pb[N] / Pt[N])} vs SLO ${(slo * 100).toFixed(2).replace(/0$/, '')}%; budget left ${pct(remain[N - 1])}.`); setPlay(); }
+    if (cur >= N) { playing = false; say(`<b>End of month.</b> SLI ${pct(1 - Pb[N] / Pt[N])} vs SLO ${(slo * 100).toFixed(2).replace(/0$/, '')}%; budget left ${pct(remain[N - 1])}. ` + (remain[N - 1] > 0 ? '✅ <b>SLO met:</b> there is budget left, so the team may keep shipping.' : '❌ <b>SLO missed:</b> the budget is overspent, so the policy pauses feature releases.')); setPlay(); }
     paint();
   }
 
@@ -189,7 +191,7 @@ SD.widget('slo-error-budgets', function (root, ctx) {
 
   ev = {};
   setPlay();
-  say('Demo month: a spike on day 5 and a slow leak from day 16. Inject your own incidents at any time, or change the SLO to see the same traffic judged differently.');
+  say('Demo month: a spike on day 5 (it should page) and a slow leak from day 16 (it should only open a ticket). Inject your own incidents at any time, or change the SLO to see the same traffic judged differently.');
   if (ctx.reduced) advance(BPD * 6);
   build(ctx.narrow);
   ctx.onResize(build);

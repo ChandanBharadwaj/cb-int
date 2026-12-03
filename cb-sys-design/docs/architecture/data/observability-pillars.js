@@ -5,9 +5,9 @@ SD.register({
   examples: 'OpenTelemetry, Dapper, Honeycomb',
   tagline: 'Instrument once with <b>OpenTelemetry</b>, emit <b>metrics, structured logs and traces</b> that share one <code>trace_id</code>, and sample and label carefully, so you can explain any slow request without a telemetry bill bigger than production.',
   tldr: {
-    problem: 'A request crosses six services, a queue and a database. Dashboards say p99 is up, but nobody can say <i>which</i> requests are slow or <i>why</i>. Logs are free-text, have no shared id, and cost a fortune.',
-    idea: 'Emit three correlated signals: <b>metrics</b> (cheap aggregates: RED, USE, golden signals) to detect, <b>traces</b> (a tree of timed spans per request, linked by W3C <code>traceparent</code>) to locate, and <b>structured logs</b> carrying the same <code>trace_id</code> to explain. Standardise on <b>OpenTelemetry</b> and keep the interesting traces with <b>tail-based sampling</b>.',
-    insight: 'The pillars are only useful when <b>joined</b>: an exemplar on a latency histogram jumps to a trace, a span jumps to its logs. The critique from Honeycomb ("observability 2.0") is that three separate stores are the problem; one store of wide events can derive all three.',
+    problem: 'One user request passes through six services, a queue and a database. The dashboard says the 99th percentile latency (p99: the time that the slowest 1% of requests exceed) is up, but nobody can say <i>which</i> requests are slow or <i>why</i>. The logs are free text, share no request id, and cost a fortune to store.',
+    idea: 'Emit three kinds of telemetry (data a program sends out about itself) and link them. <b>Metrics</b> are cheap numbers over time; they <b>detect</b> a problem. Common sets are RED (<b>R</b>ate, <b>E</b>rrors, <b>D</b>uration for every service), USE (<b>U</b>tilization, <b>S</b>aturation, <b>E</b>rrors for every resource) and the four golden signals (latency, traffic, errors, saturation). <b>Traces</b> record one request as a tree of timed steps called spans; they <b>locate</b> the slow step. The trace id travels between services in the <code>traceparent</code> header, a standard from the World Wide Web Consortium (W3C). <b>Structured logs</b> are log lines with named fields that carry the same <code>trace_id</code>; they <b>explain</b> what the code did. Use <b>OpenTelemetry</b> (often shortened to OTel), the open standard for producing all three, and keep the interesting traces with <b>tail-based sampling</b>: decide what to store after the request has finished.',
+    insight: 'The three signals are only useful when they are <b>joined</b>. A latency graph can store an <b>exemplar</b>: the id of one real request that landed in a bar, so one click opens the trace of that request. A span then links to its log lines by trace id. The criticism from Honeycomb, called "observability 2.0", is that three separate stores are the real problem: one store of wide events (one record with many fields for each unit of work) can produce all three.',
     numbers: [
       { v: '1/1024', l: 'trace sampling rate in Dapper\'s first production version (Google, 2010 paper)' },
       { v: '10%', l: 'Spring Boot\'s default trace sampling probability (Spring Boot reference docs)' },
@@ -16,18 +16,18 @@ SD.register({
   },
 
   intro: {
-    what: '<b>Observability</b> is how well you can work out what is happening inside a running system just from what it emits. In practice that means three kinds of telemetry: <b>metrics</b> (numbers over time), <b>logs</b> (records of events) and <b>traces</b> (the path and timing of one request through many services). This page is about how an architect instruments services so those signals answer questions nobody predicted.',
+    what: 'A program running in production is a closed box. You cannot attach a debugger to it. All you know is what it sends out about itself. That output is called <b>telemetry</b>. <b>Observability</b> is how well you can work out what is happening inside a running system from its telemetry alone, without shipping new code.<br><br>There are three common kinds of telemetry, often called the <b>three pillars</b>:<br>• <b>Metrics</b>: numbers measured over time, such as requests per second or the share of requests that failed. They are small and cheap, because they count requests instead of storing each one.<br>• <b>Logs</b>: one record per event, such as "payment declined". They carry detail, and they cost a lot at volume.<br>• <b>Traces</b>: the path of <i>one</i> request through every service it touched, with the time each step took.<br><br>A trace is built from <b>spans</b>. A span is one timed step: an incoming HTTP call, a database query, a message sent to a queue. Each span records its name, start time, duration and its parent span. All spans of one request share one <b>trace id</b>, so a tool can draw them as a tree. Drawn on a time axis, that tree is called a <b>waterfall</b>.<br><br>For this to work, every service must hand the trace id to the next one. This is <b>context propagation</b>. Over HTTP the id travels in a header named <code>traceparent</code>. If every log line also prints the trace id, you can jump from a slow span straight to the log lines of that exact request.<br><br>Each pillar answers a different question. Metrics tell you <b>that</b> something is wrong (they detect). Traces tell you <b>where</b> (they locate). Logs tell you <b>why</b> (they explain). They only work as a chain when they share ids.<br><br>Two costs shape the design. Storing every trace is too expensive at scale, so you keep only a share of them: this is <b>sampling</b>. And a metric is stored as one time series for every distinct combination of its label values: that count is called <b>cardinality</b>, and one careless label can multiply the bill. <b>OpenTelemetry</b> (OTel) is the open standard most teams use to produce all three signals from one set of libraries. This page is about how an architect instruments services so the signals answer questions nobody predicted.',
     analogy: {
       icon: '🚚',
       title: 'A parcel delivery network',
       text: 'Metrics are the depot dashboard: parcels per hour, share delivered late. Logs are each driver\'s notebook entries. A trace is the <b>tracking number</b>: scan it and you see every hop, with timestamps, so you can see the parcel sat in Leeds for six hours. The trick is that every notebook entry quotes the tracking number. The analogy breaks in one place: a parcel follows one path, while a request often fans out to several services at once.'
     },
-    problem: 'Checkout p99 latency doubles at 14:00. The dashboard proves it, but not why. Engineers grep the logs of eight services by timestamp, guessing which lines belong to the same request. Two hours later someone finds a missing index in the inventory database. The question this answers is: <b>given one slow or failed request, how do I find the exact step that caused it, in minutes, at an affordable cost?</b>',
+    problem: 'At 14:00 the p99 latency of checkout doubles, to 2.4 s. The dashboard proves it, but not why. A checkout request passes through eight services. Each one writes free-text logs, and no line says which request it belongs to. Engineers search the logs of all eight services by timestamp and guess which lines go together. Two hours later someone finds a missing index in the inventory database.<br><br><b>With a shared trace id</b> the same hunt takes minutes: open one slow request from the graph, see that 1.9 s of it was spent in one database step, and read the log lines of that step.<br><br>The question this topic answers is: <b>given one slow or failed request, how do I find the exact step that caused it, in minutes, at a cost I can afford?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Dashboards plus grep',
-        text: 'Each service writes free-text logs and a few CPU and request-count graphs. It works while there are two services and the person who wrote them is on call.',
+        text: 'Each service writes free-text log lines, and one dashboard shows processor (CPU) load and request counts. To debug, you search the logs by time. <b>This works until</b> there are more than two services, or the person who wrote them is not the one on call.',
         scene: {
           nodes: [
             { id: 'gw', label: 'Gateway', sub: 'logs: text', kind: 'edge', at: [70, 0] },
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Slow, but nobody knows where',
-        text: 'With many services and retries, a timestamp is not an identity. The graph shows p99 is up; the logs cannot be <b>joined</b> into one request story, and logging everything at DEBUG costs more than the servers.',
+        text: 'Now a request crosses many services and is retried. Many requests share the same second, so a timestamp does not identify a request. The graph shows that p99 is up, but the log lines cannot be <b>joined</b> into the story of one request. Logging everything at the most detailed level (DEBUG) would cost more than the servers. <b>This is the problem:</b> you know that it is slow, and you cannot find where.',
         scene: {
           nodes: [
             { id: 'gw', label: 'Gateway', sub: 'p99 2.4 s', kind: 'edge', at: [70, 0] },
@@ -59,12 +59,12 @@ SD.register({
       {
         stage: 'fix',
         title: 'One trace id ties it together',
-        text: 'Every service is instrumented with <b>OpenTelemetry</b>. The gateway starts a trace and passes its id in a header; every span and log line carries it. The latency graph links to an example trace, and the trace points at the 1.9 s database span.',
+        text: 'Every service is instrumented with <b>OpenTelemetry</b>. The gateway starts a trace and passes its id in the <code>traceparent</code> header; every span and log line carries that id. A <b>collector</b> receives the telemetry and keeps the slow and failed traces. The latency graph links to one example trace, and the trace points at the 1.9 s database span. <b>This is the fix because</b> one id joins the three signals, so you get from "slow" to "this step" in a few clicks. <b>Choose otherwise</b> for a single application with one database: good metrics and structured logs are enough there, and tracing adds little.',
         scene: {
           nodes: [
             { id: 'gw', label: 'Gateway', sub: 'starts trace', kind: 'edge', at: [70, 0] },
             { id: 'ord', label: 'Orders', sub: 'span + logs', kind: 'service', at: [210, 0] },
-            { id: 'inv', label: 'Inventory', sub: 'DB span 1.9 s', kind: 'service', at: [350, 0] },
+            { id: 'inv', label: 'Inventory', sub: 'database span 1.9 s', kind: 'service', at: [350, 0] },
             { id: 'col', label: 'Collector', sub: 'keeps slow ones', kind: 'compute', at: [210, 110] },
             { id: 'ui', label: 'Trace view', sub: 'waterfall', kind: 'client', at: [210, 220] }
           ],
@@ -84,73 +84,86 @@ SD.register({
     whenNot: [
       'A single monolith with one database: good metrics and structured logs are enough; tracing adds little',
       'You need to design the storage and ingest platform itself: see <a href="../../system-design/systems/observability.html">Log Aggregation &amp; Observability</a>',
-      'You need to decide how reliable is reliable enough: see <a href="slo-error-budgets.html">SLIs, SLOs &amp; Error Budgets</a>'
+      'You need to decide how reliable is reliable enough, using service level indicators (SLIs) and service level objectives (SLOs): see <a href="slo-error-budgets.html">SLIs, SLOs &amp; Error Budgets</a>'
     ],
     glossary: [
-      { term: 'Span', def: 'One timed operation (an HTTP call, a DB query) with a name, start, duration, attributes and a parent span id.' },
+      { term: 'Telemetry', def: 'Data a running program sends out about itself: metrics, logs and traces.' },
+      { term: 'Metric', def: 'A number measured over time, such as requests per second. Cheap, because it counts requests and does not store each one.' },
+      { term: 'Structured log', def: 'A log line written as a record with named fields (usually JSON) instead of free text, so it can be filtered by field.' },
+      { term: 'Span', def: 'One timed operation (an HTTP call, a database query) with a name, start, duration, attributes and the id of its parent span.' },
       { term: 'Trace', def: 'The tree of spans that share one trace id: the whole journey of one request.' },
-      { term: 'Context propagation', def: 'Passing the trace id and parent span id across process boundaries, usually in the W3C traceparent header.' },
-      { term: 'Cardinality', def: 'The number of distinct label-value combinations of a metric; each one is a separate time series you pay for.' },
-      { term: 'Exemplar', def: 'A sample trace id stored alongside a metric bucket, so a latency spike links to a real request.' },
+      { term: 'Waterfall', def: 'The usual picture of a trace: one bar per span on a time axis, so the longest step stands out.' },
+      { term: 'Context propagation', def: 'Passing the trace id and parent span id from one process to the next, usually in the W3C traceparent header.' },
+      { term: 'Sampling', def: 'Keeping only a share of the traces, because storing all of them costs too much.' },
       { term: 'Head sampling', def: 'Deciding whether to keep a trace when it starts, before you know whether it will be slow or fail.' },
-      { term: 'Tail sampling', def: 'Buffering all spans of a trace and deciding after it completes, so errors and slow traces can always be kept.' },
-      { term: 'OTLP', def: 'The OpenTelemetry Protocol: the standard wire format (gRPC or HTTP) for sending metrics, logs and traces.' }
+      { term: 'Tail sampling', def: 'Holding all spans of a trace until it completes and deciding then, so errors and slow traces can always be kept.' },
+      { term: 'Time series and TSDB', def: 'A time series is one metric with one fixed set of label values, stored as (time, value) points. A time series database (TSDB) stores them.' },
+      { term: 'Cardinality', def: 'The number of distinct label-value combinations of a metric. Each one is a separate time series you pay for.' },
+      { term: 'Histogram and p99', def: 'A histogram counts requests per latency range (bucket). From it you read percentiles such as p99, the latency that the slowest 1% of requests exceed.' },
+      { term: 'Exemplar', def: 'A sample trace id stored next to a histogram bucket, so a latency spike links to one real request.' },
+      { term: 'RED, USE, golden signals', def: 'Checklists of what to measure. RED: rate, errors, duration for every service. USE: utilization, saturation, errors for every resource. Golden signals: latency, traffic, errors, saturation.' },
+      { term: 'OpenTelemetry (OTel)', def: 'The open, vendor-neutral standard and libraries for producing metrics, logs and traces.' },
+      { term: 'Collector', def: 'An OpenTelemetry process that receives telemetry from services, filters and samples it, and forwards it to the stores.' },
+      { term: 'OTLP', def: 'The OpenTelemetry Protocol: the standard format for sending metrics, logs and traces over the network.' },
+      { term: 'Wide event', def: 'One record with very many fields for each unit of work. Metrics and traces can be worked out from it later.' },
+      { term: 'PII', def: 'Personally identifiable information, such as names, emails and card numbers. It must not appear in telemetry.' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Detect with metrics</b>: RED for every service (rate, errors, duration), USE for every resource, golden signals at the edge',
-      '<b>Locate with traces</b>: every inbound request starts or continues a trace; every outbound call and queue message propagates context',
-      '<b>Explain with structured logs</b>: JSON, fixed field names, <code>trace_id</code> and <code>span_id</code> on every line',
-      '<b>Correlate</b>: exemplars from histograms to traces, trace to logs, one shared resource model (<code>service.name</code>, version, env)',
-      '<b>Instrument once</b>: OpenTelemetry API/SDK or agent; backends are swappable behind the Collector',
-      '<b>Budget telemetry</b>: sampling, label allow-lists and retention tiers are designed, not left to defaults'
+      '<b>Detect with metrics</b>: rate, errors and duration (the RED set) for every service; utilization, saturation and errors (the USE set) for every resource such as a processor or a connection pool; the four golden signals at the edge',
+      '<b>Locate with traces</b>: every incoming request starts or continues a trace; every outgoing call and queue message passes the trace id on',
+      '<b>Explain with structured logs</b>: JSON, fixed field names, and <code>trace_id</code> and <code>span_id</code> on every line',
+      '<b>Correlate</b> (join the signals): exemplars link a histogram to traces, the trace id links a trace to its logs, and all three describe the service the same way (<code>service.name</code>, version, environment)',
+      '<b>Instrument once</b>: use the OpenTelemetry API and software development kit (SDK), or its agent; the storage products behind the Collector can be swapped',
+      '<b>Budget telemetry</b>: sampling, the list of allowed labels and how long each signal is kept are designed, not left to defaults'
     ],
     nonFunctional: [
-      'From alert to the guilty span in <b>&lt; 10 min</b> (MTTR target, rule of thumb)',
-      'Instrumentation overhead <b>&lt; 1–3% CPU</b> and no added latency on the hot path (export is async and batched; estimate)',
-      '<b>100% of error and slow traces</b> retained; a small baseline share of normal traces',
-      'Active series per service bounded (e.g. &lt; 10k), enforced in CI or the Collector',
-      'Telemetry spend kept to a budgeted share of infra cost (often quoted as 10–30%; rule of thumb, not a survey)',
-      'No PII or secrets in logs, span attributes or baggage (masked at source and again in the Collector)'
+      'From alert to the guilty span in <b>&lt; 10 min</b> (a target for mean time to recovery (MTTR), the average time to fix an incident; rule of thumb)',
+      'Instrumentation overhead <b>&lt; 1–3% CPU</b> and no added latency on the request path (telemetry is sent in the background, in batches; estimate)',
+      '<b>100% of error and slow traces</b> kept; a small baseline share of normal traces',
+      'Active series per service bounded (e.g. &lt; 10k), enforced by continuous integration (CI), the automated checks on every code change, or in the Collector',
+      'Telemetry spend kept to a budgeted share of infrastructure cost (often quoted as 10–30%; rule of thumb, not a survey)',
+      'No personally identifiable information (PII) and no secrets in logs, span attributes or baggage (masked at source and again in the Collector)'
     ],
     outOfScope: [
-      '<b>Unbounded labels</b>: <code>user_id</code>, <code>order_id</code> or full URLs as metric labels',
-      '<b>Log-and-grep debugging</b>: free-text lines with no trace id',
-      '<b>Sampling only at the head</b> and then wondering why the failing trace is missing',
+      '<b>Unbounded labels</b>: <code>user_id</code>, <code>order_id</code> or full URLs as metric labels (every distinct value becomes a separate time series)',
+      '<b>Log-and-search debugging</b>: free-text lines with no trace id',
+      '<b>Sampling only at the head</b> (deciding when the request starts) and then wondering why the failing trace is missing',
       '<b>Three vendors, three agents, three ids</b>: signals that cannot be joined',
-      '<b>Dashboards nobody reads</b> instead of alerts on symptoms (SLO burn)'
+      '<b>Dashboards nobody reads</b> instead of alerts on symptoms users feel, such as a service level objective (SLO) being used up too fast'
     ]
   },
 
   calculator: {
+    intro: 'This estimates how much telemetry a system produces and what it costs to keep. Traffic and <b>spans per request</b> (the timed steps recorded for each request) set the trace volume. <b>Share of traces kept</b> is the sampling rate. <b>Log lines per request</b> sets the log volume. <b>Metric time series</b> is the number of distinct label combinations, which is what a metrics store charges for. Look at which of the three bills is largest. Try this: move the share of traces kept from 10% to 100% and watch the trace cost grow tenfold. Then compare it with the log cost, which sampling does not touch.',
     inputs: [
-      { id: 'rps', label: 'Requests per second (edge)', min: 10, max: 200000, value: 2000, log: true, unit: 'req/s' },
-      { id: 'spans', label: 'Spans per request', min: 1, max: 200, value: 25, log: true },
-      { id: 'span', label: 'Average span size', min: 200, max: 4000, value: 800, step: 50, unit: 'B' },
-      { id: 'samp', label: 'Trace sampling kept', min: 0.1, max: 100, value: 10, log: true, unit: '%' },
-      { id: 'logs', label: 'Log lines per request (500 B each)', min: 0, max: 100, value: 12, step: 1 },
-      { id: 'series', label: 'Series per service × services', min: 1000, max: 20000000, value: 400000, log: true, fmt: 'num' }
+      { id: 'rps', label: 'Requests per second from users', help: 'How many user requests arrive each second. Every request produces spans and log lines, so both volumes grow with it.', min: 10, max: 200000, value: 2000, log: true, unit: 'req/s' },
+      { id: 'spans', label: 'Spans per request', help: 'How many timed steps (service calls, database queries) one request produces. More services mean more spans.', min: 1, max: 200, value: 25, log: true },
+      { id: 'span', label: 'Average size of one span', help: 'Bytes stored for one span: its name, timings and attributes. More attributes make each span bigger.', min: 200, max: 4000, value: 800, step: 50, unit: 'B' },
+      { id: 'samp', label: 'Share of traces kept (sampling)', help: 'The percentage of traces you store. Lower is cheaper, but a trace that was dropped cannot be looked at later.', min: 0.1, max: 100, value: 10, log: true, unit: '%' },
+      { id: 'logs', label: 'Log lines per request (500 B each)', help: 'How many log lines all services together write for one request. Each line is assumed to be 500 bytes. Lower is cheaper.', min: 0, max: 100, value: 12, step: 1 },
+      { id: 'series', label: 'Metric time series (series per service × services)', help: 'The number of distinct label combinations across all metrics. Each one is stored and billed as its own series. Lower is cheaper.', min: 1000, max: 20000000, value: 400000, log: true, fmt: 'num' }
     ],
     outputs: [
-      { label: 'Traces ingested per day', fmt: 'bytes', f: (v) => v.rps * 86400 * v.spans * v.span * v.samp / 100 },
-      { label: 'Logs ingested per day', fmt: 'bytes', f: (v) => v.rps * 86400 * v.logs * 500 },
-      { label: 'Active metric series', fmt: 'num', f: (v) => v.series },
-      { label: 'Monthly cost: traces ($0.30/GB, illustrative)', f: (v) => '$' + Math.round(v.rps * 86400 * v.spans * v.span * v.samp / 100 / 1e9 * 30 * 0.30).toLocaleString('en-US') },
-      { label: 'Monthly cost: logs ($0.50/GB, illustrative)', f: (v) => '$' + Math.round(v.rps * 86400 * v.logs * 500 / 1e9 * 30 * 0.50).toLocaleString('en-US') },
-      { label: 'Monthly cost: metrics ($0.08/series, illustrative)', f: (v) => '$' + Math.round(v.series * 0.08).toLocaleString('en-US') }
+      { label: 'Trace data stored per day', help: 'Bytes of spans kept each day after sampling. Lower is cheaper.', fmt: 'bytes', f: (v) => v.rps * 86400 * v.spans * v.span * v.samp / 100 },
+      { label: 'Log data stored per day', help: 'Bytes of log lines written each day. Logs are not sampled here, so this follows traffic directly. Lower is cheaper.', fmt: 'bytes', f: (v) => v.rps * 86400 * v.logs * 500 },
+      { label: 'Active metric time series', help: 'The series count you entered. The metrics bill is based on it, not on traffic. Lower is cheaper.', fmt: 'num', f: (v) => v.series },
+      { label: 'Monthly cost of traces ($0.30 per GB, example price)', help: 'Trace bytes for 30 days times the example price. It falls in step with the share of traces kept.', f: (v) => '$' + Math.round(v.rps * 86400 * v.spans * v.span * v.samp / 100 / 1e9 * 30 * 0.30).toLocaleString('en-US') },
+      { label: 'Monthly cost of logs ($0.50 per GB, example price)', help: 'Log bytes for 30 days times the example price. Often the largest of the three.', f: (v) => '$' + Math.round(v.rps * 86400 * v.logs * 500 / 1e9 * 30 * 0.50).toLocaleString('en-US') },
+      { label: 'Monthly cost of metrics ($0.08 per series, example price)', help: 'Series count times the example price for one series. It depends on labels, not on traffic.', f: (v) => '$' + Math.round(v.series * 0.08).toLocaleString('en-US') }
     ],
-    note: 'Trace bytes/day = rps × 86,400 × spans × span size × sampling. Logs assume 500 B per JSON line. Prices are <em>illustrative</em> list-price magnitudes for a managed backend, not any vendor\'s quote; self-hosted cost is mostly storage and people. Notice how quickly <b>logs</b> dominate, and how a single high-cardinality label can multiply the series count by 1000×.'
+    note: '<b>How the numbers are worked out.</b> Trace bytes per day = requests per second × 86,400 seconds × spans per request × span size × share kept. Log bytes per day = requests per second × 86,400 × log lines per request × 500 bytes. The prices are <em>illustrative</em>: rough list-price sizes for a hosted product, not any vendor\'s quote. If you run the stores yourself, the cost is mostly storage and people. <b>What to notice:</b> how quickly <b>logs</b> become the largest bill, and that a single label with many distinct values (high cardinality) can multiply the series count by 1000×.'
   },
 
   api: [
-    { m: 'HTTP', p: 'traceparent / tracestate headers', d: 'W3C Trace Context: <code>traceparent: 00-&lt;32 hex trace-id&gt;-&lt;16 hex parent-id&gt;-01</code>. The last byte holds the <b>sampled</b> flag. <code>tracestate</code> carries vendor data. The same keys go into Kafka record headers.' },
-    { m: 'HTTP', p: 'baggage header', d: 'W3C Baggage: key=value pairs (e.g. <code>tenant=acme</code>) propagated to every downstream service. Never put PII or secrets in it: it leaves your trust boundary with every outbound call.' },
-    { m: 'YAML', p: 'otel-collector.yaml', d: 'Pipelines of <b>receivers</b> (otlp, prometheus, filelog) → <b>processors</b> (memory_limiter, batch, attributes/redaction, tail_sampling) → <b>exporters</b> (otlp to Tempo/Jaeger/vendor, prometheusremotewrite, Loki).' },
-    { m: 'POLICY', p: 'Telemetry conventions', d: 'OpenTelemetry semantic conventions (<code>http.request.method</code>, <code>db.system</code>…), required resource attributes, log field names, allowed metric labels, PII rules, sampling policy and retention per signal.' },
-    { m: 'DOC', p: 'Service instrumentation checklist', d: 'RED metrics with SLO buckets, inbound/outbound spans, async context propagation, JSON logs with trace ids, exemplars on, dashboards and runbook links. Part of the production-readiness review.' },
-    { m: 'SLO', p: 'Telemetry budget', d: 'Per team: GB/day of logs and traces, active series cap, cost owner. Alert when a deploy doubles series or log volume.' }
+    { m: 'HTTP', p: 'traceparent / tracestate headers', d: 'The W3C Trace Context standard: <code>traceparent: 00-&lt;32 hex trace-id&gt;-&lt;16 hex parent-id&gt;-01</code>. The parent id is the id of the calling span. The last byte holds the <b>sampled</b> flag: whether this trace is being kept. <code>tracestate</code> carries vendor data. The same keys go into Kafka record headers.' },
+    { m: 'HTTP', p: 'baggage header', d: 'W3C Baggage: key=value pairs (e.g. <code>tenant=acme</code>) passed on to every downstream service. Never put personal data (PII) or secrets in it: it leaves your own systems with every outgoing call.' },
+    { m: 'YAML', p: 'otel-collector.yaml', d: 'The Collector configuration is a set of pipelines. <b>Receivers</b> take data in (otlp, prometheus, filelog) → <b>processors</b> change it (memory_limiter, batch, attributes/redaction, tail_sampling) → <b>exporters</b> send it on (otlp to Tempo/Jaeger/vendor, prometheusremotewrite, Loki).' },
+    { m: 'POLICY', p: 'Telemetry conventions', d: 'OpenTelemetry semantic conventions are agreed attribute names (<code>http.request.method</code>, <code>db.system</code>…). The policy adds required resource attributes, log field names, allowed metric labels, PII rules, the sampling policy and how long each signal is kept.' },
+    { m: 'DOC', p: 'Service instrumentation checklist', d: 'RED metrics with histogram buckets that match the SLO threshold, spans for incoming and outgoing calls, context passed across queues and threads, JSON logs with trace ids, exemplars on, dashboards and links to runbooks (the written steps for handling an alert). Part of the production-readiness review.' },
+    { m: 'SLO', p: 'Telemetry budget', d: 'For each team: GB/day of logs and traces, a cap on active series, a cost owner. Alert when a deploy doubles the series count or the log volume.' }
   ],
 
   dataModel: [
@@ -165,16 +178,16 @@ SD.register({
     nodes: [
       { id: 'user', label: 'Client', sub: 'browser / app', kind: 'client', wide: [90, 0], tall: [70, 0], tip: 'Real-user monitoring can start the trace in the browser and send traceparent.' },
       { id: 'gw', label: 'API gateway', sub: 'starts trace', kind: 'edge', wide: [290, 0], tall: [210, 0], tip: 'Creates the root span if no valid traceparent arrives, and makes the head sampling decision.' },
-      { id: 'ord', label: 'Orders svc', sub: 'OTel Java agent', kind: 'service', wide: [490, 0], tall: [350, 0], tip: 'Auto-instrumentation wraps HTTP server/client, JDBC and Kafka clients with no code change.' },
+      { id: 'ord', label: 'Orders svc', sub: 'OTel Java agent', kind: 'service', wide: [490, 0], tall: [350, 0], tip: 'Automatic instrumentation wraps the HTTP server and client, database calls made through Java Database Connectivity (JDBC), and Kafka clients, with no code change.' },
       { id: 'kafka', label: 'Kafka', sub: 'traceparent header', kind: 'queue', wide: [690, 0], tall: [350, 105], tip: 'Context rides in record headers; the consumer span links to the producer span.' },
       { id: 'pay', label: 'Payments svc', sub: 'manual spans', kind: 'service', wide: [890, 0], tall: [210, 105], tip: 'Business spans and attributes added by hand on top of the agent.' },
       { id: 'db', label: 'Postgres', sub: 'db.query span', kind: 'store', wide: [490, 105], tall: [70, 105], tip: 'The client span measures the query as the service sees it, including pool wait.' },
-      { id: 'col', label: 'OTel Collector', sub: 'batch · redact · tail', kind: 'compute', wide: [690, 105], tall: [210, 210], tip: 'Receives OTLP, removes PII, buffers whole traces and decides what to keep.' },
-      { id: 'tsdb', label: 'Metrics TSDB', sub: 'RED + exemplars', kind: 'store', wide: [490, 210], tall: [70, 315], tip: 'Prometheus or Mimir; histograms carry exemplar trace ids.' },
+      { id: 'col', label: 'OTel Collector', sub: 'batch · redact · tail', kind: 'compute', wide: [690, 105], tall: [210, 210], tip: 'Receives telemetry over the OpenTelemetry Protocol (OTLP), removes personal data, holds whole traces in memory and decides what to keep.' },
+      { id: 'tsdb', label: 'Metrics TSDB', sub: 'RED + exemplars', kind: 'store', wide: [490, 210], tall: [70, 315], tip: 'A time series database (TSDB) such as Prometheus or Mimir; its histograms carry exemplar trace ids.' },
       { id: 'logs', label: 'Log store', sub: 'JSON + trace_id', kind: 'store', wide: [690, 210], tall: [210, 315], tip: 'Loki, Elasticsearch or ClickHouse; filter by trace_id.' },
       { id: 'traces', label: 'Trace store', sub: 'Tempo / Jaeger', kind: 'store', wide: [890, 210], tall: [350, 315], tip: 'Looks up all spans of a trace by id.' },
       { id: 'ui', label: 'Grafana / UI', sub: 'jump between signals', kind: 'client', wide: [690, 315], tall: [210, 420], tip: 'Metric → exemplar → trace → logs, all by trace id.' },
-      { id: 'oncall', label: 'On-call', sub: 'debugging', kind: 'person', wide: [490, 315], tall: [70, 420], tip: 'Starts from an SLO burn alert, ends at a span.' }
+      { id: 'oncall', label: 'On-call', sub: 'debugging', kind: 'person', wide: [490, 315], tall: [70, 420], tip: 'Starts from an alert that the service level objective (SLO) is being used up, ends at a span.' }
     ],
     edges: [
       { from: 'user', to: 'gw' },
@@ -197,70 +210,94 @@ SD.register({
 
   scenarios: [
     {
-      id: 'propagate', title: 'One request, one trace id', tone: 'info',
+      id: 'propagate', title: 'How one trace id travels with a request', tone: 'info',
       steps: [
-        { text: 'The gateway receives a request with no <code>traceparent</code>, so it creates a <b>root span</b> with a new 16-byte trace id and decides "sampled".', flow: ['user>gw'], badges: { gw: 'trace 4bf9…' } },
-        { text: 'It calls Orders with <code>traceparent: 00-4bf9…-00f0…-01</code>. The OTel agent in Orders reads it and makes a <b>child SERVER span</b>.', flow: ['gw>ord'], badges: { ord: 'child span' } },
-        { text: 'Orders queries Postgres (a CLIENT span) and publishes to Kafka: the agent writes <code>traceparent</code> into the <b>record headers</b>.', flow: [['ord>db', 'ord>kafka']], badges: { kafka: 'header' } },
-        { text: 'Payments consumes the record, continues the trace (CONSUMER span) and logs JSON with the same <code>trace_id</code>.', flow: ['kafka>pay'], badges: { pay: 'same trace_id' } },
-        { text: 'All services export spans, logs and metrics over <b>OTLP</b> to the Collector, which fans them out to three stores.', flow: [['gw>col', 'ord>col', 'pay>col'], ['col>tsdb', 'col>logs', 'col>traces']], ok: ['col'], tone: 'ok' }
+        { text: 'A user request reaches the gateway with no <code>traceparent</code> header. The gateway creates the first span, called the <b>root span</b>, with a new 16-byte trace id, and marks the trace as "sampled" (to be kept).', flow: ['user>gw'], badges: { gw: 'trace 4bf9…' } },
+        { text: 'The gateway calls Orders and adds the header <code>traceparent: 00-4bf9…-00f0…-01</code>: the trace id, the id of the calling span, and the sampled flag. The OpenTelemetry (OTel) agent inside Orders reads it and creates a <b>child span</b> of kind <code>SERVER</code> (an incoming call). Both spans now share one trace id.', status: 'correct', flow: ['gw>ord'], badges: { ord: 'child span' } },
+        { text: 'Orders queries Postgres, which is recorded as a <code>CLIENT</code> span (an outgoing call), and publishes a message to Kafka. The agent writes <code>traceparent</code> into the <b>record headers</b> of the message, so the id survives the queue.', status: 'correct', flow: [['ord>db', 'ord>kafka']], badges: { kafka: 'header' } },
+        { text: 'Payments reads the message, continues the same trace with a <code>CONSUMER</code> span, and writes its JSON log lines with the same <code>trace_id</code>.', status: 'correct', flow: ['kafka>pay'], badges: { pay: 'same trace_id' } },
+        { text: 'All services send their spans, logs and metrics to the Collector over the OpenTelemetry Protocol (<b>OTLP</b>). The Collector passes them on to three stores.', status: 'correct', flow: [['gw>col', 'ord>col', 'pay>col'], ['col>tsdb', 'col>logs', 'col>traces']], ok: ['col'], tone: 'ok' },
+        { text: '<b>This is the correct setup:</b> one id on every span and every log line, across HTTP calls and the queue. <b>Choose it</b> whenever a request crosses more than a handful of services. For a single application with one database, good metrics and structured logs are enough.', status: 'choose', nodes: ['gw', 'ord', 'pay'], ok: ['gw', 'ord', 'pay'], badges: { pay: ['one trace', 'ok'] } }
       ]
     },
     {
-      id: 'debug', title: 'Incident: metric → exemplar → trace → logs', tone: 'err',
+      id: 'debug', title: 'Incident: from the alert to the cause in four steps', tone: 'err',
       steps: [
-        { text: 'An SLO burn alert fires: checkout p99 is 2.4 s. The latency <b>histogram</b> in the TSDB shows the bad bucket.', flow: ['tsdb>ui', 'ui>oncall'], err: ['oncall'], badges: { tsdb: ['p99 2.4 s', 'err'] }, tone: 'err' },
-        { text: 'The bucket carries an <b>exemplar</b>: a real trace id that landed in it. One click opens that trace.', flow: ['traces>ui'], badges: { traces: 'exemplar' } },
-        { text: 'The waterfall shows 1.9 s inside the Orders → Postgres span. Every other span is fast.', nodes: ['ord', 'db'], err: ['db'], badges: { db: ['1.9 s', 'err'] } },
-        { text: 'Filter logs by that <code>trace_id</code>: "connection pool exhausted, waited 1.8 s". The cause is pool size after a deploy, not the query.', flow: ['logs>ui'], badges: { logs: ['pool wait', 'warn'] } },
-        { text: 'Roll back, raise the pool limit, and add a <b>pool-wait metric</b> (USE: saturation) so it is detectable next time.', flow: ['ui>oncall'], ok: ['db', 'oncall'], tone: 'ok' }
+        { text: 'An alert fires because the service level objective (SLO) is being used up fast: checkout p99 is 2.4 s. The latency <b>histogram</b> (a metric that counts requests per latency range, or bucket) in the metrics store shows the bad bucket. The metric tells you <b>that</b> it is slow, not why.', status: 'problem', flow: ['tsdb>ui', 'ui>oncall'], err: ['oncall'], badges: { tsdb: ['p99 2.4 s', 'err'] }, tone: 'err' },
+        { text: 'The bucket carries an <b>exemplar</b>: the trace id of one real request that landed in it. One click opens that trace.', status: 'correct', flow: ['traces>ui'], badges: { traces: 'exemplar' } },
+        { text: 'The waterfall shows 1.9 s inside the span for the call from Orders to Postgres. Every other span is fast. The trace tells you <b>where</b>.', status: 'problem', nodes: ['ord', 'db'], err: ['db'], badges: { db: ['1.9 s', 'err'] } },
+        { text: 'Filter the logs by that <code>trace_id</code>. One line reads "connection pool exhausted, waited 1.8 s". Orders was waiting for a free database connection; the query itself was fast. The log tells you <b>why</b>: the pool size after a deploy, not the query.', flow: ['logs>ui'], badges: { logs: ['pool wait', 'warn'] } },
+        { text: 'Roll back and raise the pool limit. Then add a metric for <b>time spent waiting for a connection</b> (the saturation part of USE), so an alert catches it directly next time.', status: 'fix', flow: ['ui>oncall'], ok: ['db', 'oncall'], tone: 'ok' },
+        { text: '<b>This chain is the right way to debug:</b> a metric to detect, an exemplar to pick one request, a trace to locate, logs to explain. It only works when exemplars are switched on and every log line carries the trace id. Without those links you are back to searching logs by timestamp.', status: 'choose', nodes: ['tsdb', 'traces', 'logs'], ok: ['tsdb', 'traces', 'logs'] }
       ]
     },
     {
-      id: 'sampling', title: 'Head sampling hides the bad trace', tone: 'warn',
+      id: 'sampling', title: 'Sampling: deciding at the start loses the failures', tone: 'warn',
       steps: [
-        { text: 'The gateway samples <b>10% at the head</b>, by trace id. The decision travels downstream in the sampled flag, so the trace is complete or absent.', flow: ['user>gw', 'gw>ord'], badges: { gw: '10% head' } },
-        { text: 'One request in 1,000 fails in Payments. 90% of those failing traces were <b>dropped before they failed</b>.', flow: ['ord>kafka', 'kafka>pay'], err: ['pay'], badges: { pay: ['error, not kept', 'err'] }, tone: 'err' },
-        { text: 'Switch to <b>tail sampling</b>: services send 100% of spans to the Collector, which buffers each trace (<code>decision_wait</code>, e.g. 10–30 s) and then applies policies.', flow: [['gw>col', 'ord>col', 'pay>col']], labels: { col: { label: 'OTel Collector', sub: 'tail_sampling' } } },
-        { text: 'Policies: keep <b>all errors</b>, keep <b>latency &gt; 500 ms</b>, keep <b>5% of the rest</b>. Storage stays near 10%, but every failure is kept.', flow: ['col>traces'], ok: ['traces'], badges: { traces: ['all errors kept', 'ok'] }, tone: 'ok' }
+        { text: 'Storing every trace costs too much, so the gateway keeps <b>10%</b>, chosen by trace id when the request starts. This is <b>head sampling</b>. The decision travels downstream in the sampled flag, so a trace is either complete or absent, never half.', status: 'tradeoff', flow: ['user>gw', 'gw>ord'], badges: { gw: '10% head' } },
+        { text: 'One request in 1,000 fails in Payments. The 10% decision was made before anyone knew it would fail, so 90% of those failing traces were <b>dropped before they failed</b>. <b>This is the problem:</b> the traces you need most are the ones you threw away.', status: 'wrong', flow: ['ord>kafka', 'kafka>pay'], err: ['pay'], badges: { pay: ['error, not kept', 'err'] }, tone: 'err' },
+        { text: 'Switch to <b>tail sampling</b>: services send 100% of spans to the Collector. It holds each trace in memory for a short time (<code>decision_wait</code>, e.g. 10–30 s) until the request has finished, and then applies its rules.', status: 'fix', flow: [['gw>col', 'ord>col', 'pay>col']], labels: { col: { label: 'OTel Collector', sub: 'tail_sampling' } } },
+        { text: 'The rules: keep <b>all errors</b>, keep every trace with <b>latency &gt; 500 ms</b>, keep <b>5% of the rest</b>. Storage stays near 10%, but every failure is kept.', status: 'fix', flow: ['col>traces'], ok: ['traces'], badges: { traces: ['all errors kept', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose tail sampling</b> for production systems where rare errors matter. It costs Collector memory, and all spans of one trace must reach the same Collector. <b>Choose head sampling</b> when traffic is very high and healthy and cost comes first. <b>Keep 100%</b> only at low traffic or in a test environment.', status: 'choose', nodes: ['col', 'traces'], badges: { col: ['decide at the end', 'info'] } }
       ]
     },
     {
-      id: 'cardinality', title: 'At scale: cardinality explosion', tone: 'err',
+      id: 'cardinality', title: 'At scale: one label multiplies the metrics bill', tone: 'err',
       steps: [
-        { text: 'A developer adds <code>user_id</code> as a label on <code>http_server_requests</code> to debug one customer.', nodes: ['ord'], warn: ['ord'], badges: { ord: ['+user_id label', 'warn'] } },
-        { text: '20 routes × 5 statuses × 30 buckets × 2 M users = <b>6 billion potential series</b>. Active series jump 100× within an hour.', flow: ['ord>col', 'col>tsdb'], err: ['tsdb'], badges: { tsdb: ['OOM / bill ×100', 'err'] }, tone: 'err' },
-        { text: 'Fix: drop the label in the Collector (attributes processor) and enforce a <b>label allow-list</b> plus a series cap per service.', nodes: ['col'], ok: ['col'], badges: { col: 'drop user_id' } },
-        { text: 'Keep per-user detail where it is cheap: as a <b>span attribute</b> or in a wide event, and as an exemplar trace id on the metric.', flow: ['col>traces'], ok: ['tsdb', 'traces'], tone: 'ok' }
+        { text: 'A developer adds <code>user_id</code> as a label on the metric <code>http_server_requests</code> to debug one customer. A metrics store keeps one time series for every distinct combination of label values. The number of combinations is the <b>cardinality</b>.', status: 'wrong', nodes: ['ord'], warn: ['ord'], badges: { ord: ['+user_id label', 'warn'] } },
+        { text: '20 routes × 5 statuses × 30 buckets × 2 million users = <b>6 billion possible series</b>. Active series jump 100× within an hour. The metrics store runs out of memory, or the bill grows 100×.', status: 'problem', flow: ['ord>col', 'col>tsdb'], err: ['tsdb'], badges: { tsdb: ['no memory / bill ×100', 'err'] }, tone: 'err' },
+        { text: 'Fix: drop the label in the Collector (the attributes processor). To stop it happening again, enforce a <b>list of allowed labels</b> and a cap on series for each service.', status: 'fix', nodes: ['col'], ok: ['col'], badges: { col: 'drop user_id' } },
+        { text: 'Keep the detail for each user where it is cheap: as an <b>attribute on the span</b> or in a wide event, and as an exemplar trace id on the metric.', status: 'fix', flow: ['col>traces'], ok: ['tsdb', 'traces'], tone: 'ok' },
+        { text: '<b>The rule:</b> a metric label may only hold values from a small fixed set, such as route, method and status. <b>Never</b> put user ids, order ids or raw URLs in a label. Anything with millions of possible values belongs on a span or a log line.', status: 'choose', nodes: ['tsdb', 'traces'], badges: { tsdb: ['small label sets only', 'info'] } }
       ]
     },
     {
-      id: 'async', title: 'Lost context across Kafka', tone: 'warn',
+      id: 'async', title: 'Queue hop: the trace id gets lost in Kafka', tone: 'warn',
       steps: [
-        { text: 'Orders publishes an event with a hand-rolled producer that does not copy headers. The trace <b>ends at the topic</b>.', flow: ['ord>kafka'], warn: ['kafka'], badges: { kafka: ['no traceparent', 'warn'] }, tone: 'warn' },
-        { text: 'Payments starts a new, unrelated trace. A payment failure cannot be tied to the order that caused it.', flow: ['kafka>pay'], err: ['pay'], badges: { pay: ['orphan trace', 'err'] } },
-        { text: 'Fix: inject context with the OTel propagator into record headers; on consume, extract it and start a CONSUMER span with a <b>link</b> (batches can have many parents).', flow: ['ord>kafka', 'kafka>pay'], ok: ['kafka', 'pay'], badges: { kafka: ['traceparent', 'ok'] }, tone: 'ok' }
+        { text: 'Orders publishes an event with a home-made Kafka producer that does not copy headers. The <code>traceparent</code> is never written, so the trace <b>ends at the topic</b>.', status: 'wrong', flow: ['ord>kafka'], warn: ['kafka'], badges: { kafka: ['no traceparent', 'warn'] }, tone: 'warn' },
+        { text: 'Payments finds no trace id and starts a new, unrelated trace. A payment failure can no longer be tied to the order that caused it.', status: 'problem', flow: ['kafka>pay'], err: ['pay'], badges: { pay: ['orphan trace', 'err'] } },
+        { text: 'Fix: use the OTel propagator to write the context into the record headers. On the consuming side, read it and start a <code>CONSUMER</code> span with a <b>link</b> to the sender (a batch of messages can have many parents, so links are used instead of one parent).', status: 'fix', flow: ['ord>kafka', 'kafka>pay'], ok: ['kafka', 'pay'], badges: { kafka: ['traceparent', 'ok'] }, tone: 'ok' },
+        { text: '<b>Result: one trace again</b>, from the order to the payment. Check every hop that is not a plain HTTP call. Queues, thread pools and background jobs are where the id is most often dropped.', status: 'correct', nodes: ['kafka', 'pay'], ok: ['kafka', 'pay'] }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Each signal has one job, so you use all three and join them by trace id: <b>metrics detect, traces locate, logs explain</b>. The choices are about how much of each to keep.', status: 'choose', nodes: ['tsdb', 'traces', 'logs'], badges: { ui: ['joined by trace id', 'info'] } },
+        { text: '<b>Metrics</b>: choose them for alerts and long-term trends. They are cheap because they do not store single requests. Keep labels to small fixed sets, and switch exemplars on.', status: 'correct', nodes: ['tsdb'], ok: ['tsdb'], badges: { tsdb: ['detect', 'ok'] }, tone: 'ok' },
+        { text: '<b>Traces</b>: choose them once a request crosses more than a handful of services or a queue. Use <b>tail sampling</b> (all errors, all slow traces, about 5% of the rest) in production. Use head sampling when cost comes first and traffic is healthy. Keep 100% only at low traffic.', status: 'correct', nodes: ['col', 'traces'], ok: ['col', 'traces'], badges: { traces: ['locate', 'ok'] }, tone: 'ok' },
+        { text: '<b>Logs</b>: choose structured JSON with the trace id on every line. Free text is acceptable only for one small application that its author debugs.', status: 'correct', nodes: ['logs'], ok: ['logs'], badges: { logs: ['explain', 'ok'] }, tone: 'ok' },
+        { text: '<b>Instrumentation</b>: start with the OTel automatic agent, which records HTTP, database and Kafka calls from day one. Then add a few hand-written spans for business steps.', status: 'correct', nodes: ['ord', 'pay'], ok: ['ord', 'pay'] },
+        { text: '<b>Never</b>: user ids as metric labels; head sampling alone when you must debug rare errors; log lines without a trace id; personal data in any signal.', status: 'wrong', nodes: ['tsdb', 'logs'], err: ['tsdb'], badges: { tsdb: ['no user_id labels', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Four choices every platform or service architect makes. Meter values are <em>illustrative</em>, derived from the reasoning in the notes rather than from a benchmark.',
+    intro: 'You are setting up telemetry for a system of services like the one in the diagram. Pick one option in each row, then read the meters and the verdict below them. A green bar is good and a red bar is bad. The meter values are <em>illustrative</em>: they follow the reasoning in the notes, not a benchmark.',
     diagram: null,
+    meterHelp: {
+      'Debuggability': 'How likely it is that you can explain any one bad request from the telemetry you stored. Higher is better.',
+      'Telemetry cost': 'Cost of storing and processing the telemetry, compared with a baseline setup (1×). Lower is better.',
+      'Cardinality risk': 'How many metric time series exist. Each one is billed and held in memory, so fewer is better.',
+      'Runtime overhead': 'Extra processor (CPU) time the services spend producing telemetry. Lower is better.',
+      'Errors with a trace': 'Share of failed requests whose trace was stored, so you can look at it afterwards. Higher is better.',
+      'Time to fix a typical incident (MTTR)': 'Mean time to recovery (MTTR): the average time from alert to fix. Lower is better.'
+    },
     controls: [
-      { id: 'samp', label: 'Trace sampling', type: 'seg', value: 'tail', options: [
-        { v: 'h100', l: '100% head', hint: 'keep everything' },
-        { v: 'h10', l: '10% head', hint: 'probabilistic, at the root' },
-        { v: 'tail', l: 'Tail: errors + slow + 5%', hint: 'decided in the Collector' }] },
-      { id: 'log', label: 'Logging', type: 'seg', value: 'json', options: [
-        { v: 'text', l: 'Unstructured text' },
-        { v: 'json', l: 'Structured JSON + trace_id' }] },
-      { id: 'labels', label: 'Metric labels', type: 'seg', value: 'low', options: [
-        { v: 'low', l: 'Low cardinality (route, status)' },
-        { v: 'high', l: 'High cardinality (+ user_id)' }] },
-      { id: 'inst', label: 'Instrumentation', type: 'seg', value: 'agent', options: [
-        { v: 'manual', l: 'Manual spans only' },
-        { v: 'agent', l: 'OTel auto agent (+ manual)' }] }
+      { id: 'samp', label: 'Which traces to keep (sampling)', hint: 'Storing every trace is costly, so you choose how many to keep and when to decide.', type: 'seg', value: 'tail', options: [
+        { v: 'h100', l: 'Keep 100%', hint: 'Store every trace. Nothing is missing, but storage grows in step with traffic.' },
+        { v: 'h10', l: '10%, decided at the start (head)', hint: '<b>Head sampling.</b> Keep a random 10%, chosen when the request starts. Cheap and simple, but 90% of failing requests leave no trace.' },
+        { v: 'tail', l: 'Errors + slow + 5%, decided at the end (tail)', hint: '<b>Tail sampling.</b> The Collector waits until the request has finished, then keeps every error, every slow trace and 5% of the rest. It costs Collector memory.' }] },
+      { id: 'log', label: 'Log format', hint: 'How each service writes its log lines.', type: 'seg', value: 'json', options: [
+        { v: 'text', l: 'Free text', hint: 'Plain sentences. Easy to write, but you cannot filter by field or join a line to a trace.' },
+        { v: 'json', l: 'Structured JSON + trace_id', hint: 'Each line is a record with named fields, including the trace id. You can jump from a span to its log lines.' }] },
+      { id: 'labels', label: 'Metric labels', hint: 'Labels split one metric into many time series. The number of distinct label values is the cardinality.', type: 'seg', value: 'low', options: [
+        { v: 'low', l: 'Few values (route, status)', hint: '<b>Low cardinality.</b> Labels with a small fixed set of values. The series count stays small and cheap.' },
+        { v: 'high', l: 'Many values (+ user_id)', hint: '<b>High cardinality.</b> One series for every user. You can graph one customer, but the series count is multiplied by the number of users.' }] },
+      { id: 'inst', label: 'How spans are created (instrumentation)', hint: 'Instrumentation is the code that produces the telemetry.', type: 'seg', value: 'agent', options: [
+        { v: 'manual', l: 'Hand-written spans only', hint: 'Developers add each span in code. Low overhead, but database, HTTP and Kafka calls are missed unless someone remembers them.' },
+        { v: 'agent', l: 'OTel automatic agent (+ hand-written)', hint: 'An agent attached to the service records HTTP, database and Kafka calls with no code change; you add business spans by hand. Slightly more overhead.' }] }
     ],
     evaluate(s) {
       const clamp = (x) => Math.max(0, Math.min(1, x));
@@ -280,21 +317,25 @@ SD.register({
         { k: 'Cardinality risk', v: series, s: s.labels === 'high' ? 0.1 : 0.9 },
         { k: 'Runtime overhead', v: '≈ ' + over.toFixed(1) + '% CPU', s: clamp(1 - over / 6), hint: 'estimate' },
         { k: 'Errors with a trace', v: Math.round(errKept * 100) + '%', s: errKept },
-        { k: 'MTTR (typical incident)', v: '≈ ' + Math.round(mttr) + ' min', s: clamp(1 - (mttr - 15) / 120), hint: 'illustrative' }
+        { k: 'Time to fix a typical incident (MTTR)', v: '≈ ' + Math.round(mttr) + ' min', s: clamp(1 - (mttr - 15) / 120), hint: 'illustrative' }
       ];
       const notes = [];
-      if (s.samp === 'h100') notes.push('Keeping 100% is fine at low traffic, but storage scales linearly with requests; most of what you keep is identical healthy traces.');
-      if (s.samp === 'h10') notes.push('Head sampling is decided before the outcome is known: <b>90% of failing traces are gone</b>. It is cheap and stateless, and its decision propagates in the <code>sampled</code> flag.');
-      if (s.samp === 'tail') notes.push('Tail sampling needs <b>all spans of a trace on one Collector</b> (route by trace id with the load-balancing exporter) and memory for <code>decision_wait</code> seconds of traffic.');
-      if (s.log === 'text') notes.push('Free-text logs cannot be filtered by field or joined to traces; you pay to index text you then grep.');
-      if (s.labels === 'high') notes.push('<code>user_id</code> as a metric label multiplies series by the number of users. Put it on spans or wide events and use <b>exemplars</b> instead.');
-      if (s.inst === 'manual') notes.push('Manual-only instrumentation misses the JDBC, HTTP client and Kafka spans where most latency hides. Start with the agent, add business spans by hand.');
+      if (s.samp === 'h100') notes.push('Keeping 100% is fine at low traffic. Storage grows in step with requests, and most of what you keep is identical healthy traces.');
+      if (s.samp === 'h10') notes.push('Head sampling decides before the outcome is known, so <b>90% of failing traces are gone</b>. It is cheap, needs no memory, and its decision travels downstream in the <code>sampled</code> flag.');
+      if (s.samp === 'tail') notes.push('Tail sampling needs <b>all spans of one trace on the same Collector</b> (route by trace id with the load-balancing exporter) and enough memory to hold <code>decision_wait</code> seconds of traffic.');
+      if (s.log === 'text') notes.push('Free-text logs cannot be filtered by field or joined to traces. You pay to index text and then search it by hand.');
+      if (s.labels === 'high') notes.push('<code>user_id</code> as a metric label multiplies the series count by the number of users. Put it on spans or wide events and use <b>exemplars</b> to link a metric to a trace instead.');
+      if (s.inst === 'manual') notes.push('Hand-written spans alone miss the database, HTTP client and Kafka calls, where most latency hides. Start with the agent and add business spans by hand.');
+      const fixes = [];
+      if (s.samp === 'h10') fixes.push('switch to tail sampling so that failures keep their trace');
+      if (s.log === 'text') fixes.push('switch to JSON logs with a trace id');
+      if (s.inst === 'manual') fixes.push('add the automatic agent');
       let verdict;
-      if (s.labels === 'high') verdict = '❌ <b>Cardinality explosion:</b> the TSDB bill and memory grow with your user count. Move user_id off metric labels.';
-      else if (s.samp === 'h10' && s.log === 'text') verdict = '⚠ <b>Cheap but blind:</b> most failures have no trace and logs cannot be joined to anything.';
-      else if (s.samp === 'tail' && s.log === 'json' && s.inst === 'agent') verdict = '✅ <b>Good default:</b> OTel agent, JSON logs with trace ids, low-cardinality metrics and tail sampling that keeps every error and slow trace.';
-      else if (s.samp === 'h100') verdict = '👍 <b>Complete but costly:</b> fine for low traffic or a pre-production environment; add tail sampling before scale.';
-      else verdict = '👍 <b>Workable,</b> but one signal is weaker than it needs to be. See the notes.';
+      if (s.labels === 'high') verdict = '❌ <b>Bad for any system with many users.</b> A user id on a metric label creates one series for every user, so the memory and the bill of the metrics store grow with your user count (a cardinality explosion). <b>To fix it:</b> choose labels with few values and put the user id on spans.';
+      else if (s.samp === 'h10' && s.log === 'text') verdict = '⚠ <b>Cheap but blind: bad for debugging rare failures.</b> Most failures have no trace, and free-text logs cannot be joined to anything. <b>To fix it:</b> switch to tail sampling and to JSON logs with a trace id.';
+      else if (s.samp === 'tail' && s.log === 'json' && s.inst === 'agent') verdict = '✅ <b>Good default for production services.</b> The automatic agent records every call, JSON logs carry the trace id, metric labels stay small, and tail sampling keeps every error and slow trace. The cost: Collector memory and a short delay before a trace is stored.';
+      else if (s.samp === 'h100') verdict = '👍 <b>Complete but costly.</b> Good for low traffic or a test environment. <b>Bad at scale</b>, because storage grows with every request. <b>To fix it there:</b> move to tail sampling.';
+      else verdict = '👍 <b>Workable for a small system, but one signal is weaker than it needs to be.</b> <b>To fix it:</b> ' + fixes.join('; ') + '.';
       return {
         metrics, verdict, notes,
         labels: {
@@ -314,7 +355,7 @@ SD.register({
 
   widget: {
     title: 'Trace waterfall: head vs tail sampling',
-    caption: 'A checkout request fans out through <b>gateway → orders → inventory (DB) and payments</b>. Run 200 requests (about 4% fail, about 6% hit a slow DB query) under <b>head</b> (10% by trace id) or <b>tail</b> sampling (keep errors, slow &gt; 500 ms, plus 5%). Pick a kept trace to see its waterfall, tap a span to see the log lines that share its <code>trace_id</code>, and tap the red dot on the latency histogram to follow its <b>exemplar</b>.'
+    caption: 'Each dot is one checkout request that passes through <b>gateway → orders → inventory (and its database) → payments</b>. Red dots failed (about 4%), amber dots were slow (over 500 ms, about 6%), blue dots were normal. A <b>solid</b> dot means its trace was stored; a hollow dot means the trace was thrown away. Try this order: press <b>Run 200 requests</b> with <b>Tail</b> selected and read "errors kept" and "slow kept". Then switch to <b>Head</b> (10% chosen by trace id before the outcome is known): most red and amber dots turn hollow, and that is the problem with head sampling. Tap a solid dot to see its waterfall, one bar for each span, then tap a span to see only the log lines that share its <code>trace_id</code>. Last, tap a red dot on the latency histogram. It is an <b>exemplar</b>: a link from a metric to one real trace. Under head sampling it often points to a trace that was never stored.'
   },
 
   realWorld: {
@@ -357,23 +398,23 @@ SD.register({
   tradeoffs: {
     headers: ['Choice', 'Gain', 'Cost', 'Pick when'],
     rows: [
-      ['<b>Head sampling</b> (probabilistic at the root)', 'Stateless, cheap, consistent across services via the sampled flag', 'Misses most rare errors and slow outliers', 'High volume, healthy traffic, cost first'],
-      ['<b>Tail sampling</b> (Collector decides after completion)', 'Keeps 100% of errors and slow traces at ~10% storage', 'Buffer memory, trace-id-aware routing, decision delay', 'Default for production microservices'],
-      ['<b>Three pillars</b> (TSDB + log store + trace store)', 'Mature, cheap metrics, many tools, OTel-native', 'Three data models; joins only via ids and exemplars', 'Most organisations today'],
-      ['<b>Wide events</b> ("observability 2.0")', 'Any dimension, any cardinality, metrics derived at query time', 'Columnar store, event volume cost, newer tooling', 'High-cardinality debugging, product + ops questions'],
-      ['<b>Auto-instrumentation agent</b>', 'Coverage on day one: HTTP, JDBC, Kafka, gRPC', 'Some overhead, noisy spans, version coupling', 'JVM/.NET/Python services; then add business spans'],
-      ['<b>Vendor SDK</b> instead of OTel', 'Deep vendor features out of the box', 'Lock-in: re-instrumenting to switch', 'Rarely; prefer OTel plus vendor exporter']
+      ['<b>Head sampling</b> (a random share, decided when the request starts)', 'Needs no memory, cheap, and every service agrees through the sampled flag', 'Misses most rare errors and slow requests', 'Very high volume, healthy traffic, cost comes first'],
+      ['<b>Tail sampling</b> (the Collector decides after the request finishes)', 'Keeps 100% of errors and slow traces at about 10% of the storage', 'Memory to hold traces, routing by trace id so a whole trace reaches one Collector, a delay before the decision', 'Default for production systems built from many services'],
+      ['<b>Three pillars</b> (a time series database (TSDB) for metrics, a log store and a trace store)', 'Mature, cheap metrics, many tools, supported directly by OpenTelemetry (OTel)', 'Three data models; they join only through ids and exemplars', 'Most organisations today'],
+      ['<b>Wide events</b> ("observability 2.0")', 'Filter by any field with any number of distinct values; metrics are worked out at query time', 'Needs a column-oriented store, cost grows with event volume, tools are newer', 'Debugging by fields with many values, such as user or build; product and operations questions'],
+      ['<b>Automatic instrumentation agent</b>', 'Coverage on day one: HTTP calls, database calls through Java Database Connectivity (JDBC), Kafka, and gRPC remote calls', 'Some overhead, noisy spans, tied to library versions', 'Java, .NET and Python services; then add business spans by hand'],
+      ['<b>Vendor software development kit (SDK)</b> instead of OTel', 'Deep vendor features out of the box', 'Lock-in: you must instrument again to switch vendor', 'Rarely; prefer OTel plus the exporter of the vendor']
     ]
   },
 
   failures: [
-    { f: '<b>Cardinality explosion</b> from user_id, request_id or raw URLs as metric labels', detect: 'Active series per job jumps after a deploy; TSDB memory or bill spikes', fix: 'Label allow-list, Collector attribute drop, per-tenant series limits; use exemplars and span attributes' },
-    { f: '<b>Broken context</b> across async hops (Kafka, thread pools, @Async)', detect: 'Orphan root spans in consumer services; traces end at the producer', fix: 'Propagator inject/extract in headers; context-aware executors; span links for batches' },
-    { f: '<b>Head sampling drops the incident</b>', detect: 'Error-rate metric is up but no error traces exist', fix: 'Tail sampling with error and latency policies, or always-sample on error in a second pass' },
-    { f: '<b>PII in telemetry</b> (emails in logs, card numbers in span attributes, user data in baggage)', detect: 'Scanners on log streams; audit of span attributes', fix: 'Mask at source, redaction processor in the Collector, never put PII in baggage' },
-    { f: '<b>Log volume runaway</b> (DEBUG left on, logging in tight loops)', detect: 'GB/day per service alert; log bill per team', fix: 'Default INFO, dynamic levels, sampling of repetitive lines, short retention for debug' },
-    { f: '<b>Telemetry hurting production</b>: synchronous export, unbounded queues', detect: 'Latency rises when the backend is slow; OOM in the exporter', fix: 'Batch span processor with bounded queue, drop on overflow, memory_limiter in the Collector' },
-    { f: '<b>Clock skew</b> making child spans start before parents', detect: 'Negative gaps in waterfalls', fix: 'NTP/chrony; trust durations within a process, not cross-host timestamps' }
+    { f: '<b>Cardinality explosion</b>: user_id, request_id or raw URLs used as metric labels create millions of time series', detect: 'Active series per job jumps after a deploy; the memory or the bill of the time series database (TSDB) spikes', fix: 'A list of allowed labels, dropping attributes in the Collector, series limits for each tenant; use exemplars and span attributes for the detail' },
+    { f: '<b>Broken context</b>: the trace id is lost on a hop that is not a plain call (Kafka, thread pools, <code>@Async</code> methods)', detect: 'Consumer services show root spans with no parent; traces end at the producer', fix: 'Write and read the context in message headers with the propagator; use executors that carry the context to other threads; span links for batches' },
+    { f: '<b>Head sampling drops the incident</b>', detect: 'The error-rate metric is up but no error traces exist', fix: 'Tail sampling with rules for errors and latency, or a second pass that always keeps traces with an error' },
+    { f: '<b>Personally identifiable information (PII) in telemetry</b>: emails in logs, card numbers in span attributes, user data in baggage', detect: 'Scanners on log streams; audit of span attributes', fix: 'Mask at source, a redaction processor in the Collector, never put PII in baggage' },
+    { f: '<b>Log volume runaway</b>: the most detailed level (DEBUG) left on, or logging inside tight loops', detect: 'An alert on GB/day for each service; the log bill for each team', fix: 'INFO level by default, levels that can be changed while running, sampling of repeated lines, short retention for debug logs' },
+    { f: '<b>Telemetry hurting production</b>: telemetry sent inside the request (synchronous export), or queues with no size limit', detect: 'Latency rises when the telemetry backend is slow; the exporter runs out of memory', fix: 'A batch span processor with a bounded queue that drops on overflow, and <code>memory_limiter</code> in the Collector' },
+    { f: '<b>Clock skew</b> (server clocks that disagree) making child spans start before their parents', detect: 'Negative gaps in waterfalls', fix: 'Synchronise clocks with the Network Time Protocol (NTP) or chrony; trust durations measured inside one process, not timestamps compared across hosts' }
   ],
 
   interview: [
@@ -386,7 +427,7 @@ SD.register({
     { q: 'What is OpenTelemetry, and why standardise on it?', a: 'OpenTelemetry (CNCF, formed in 2019 by merging OpenTracing and OpenCensus) provides a vendor-neutral <b>API</b>, language <b>SDKs</b>, <b>auto-instrumentation</b> (e.g. the Java agent), the <b>OTLP</b> protocol, semantic conventions, and the <b>Collector</b> with receivers, processors and exporters. Standardising means you instrument once and switch or mix backends by changing exporter config, not code. The Collector is also where you centralise redaction, sampling and routing.', fu: 'Agent or Collector: what runs where?', lvl: 'core' },
     { q: 'What is the "observability 2.0" critique of the three pillars?', a: 'Charity Majors (Honeycomb) argues the pillars are three siloed stores of the same truth, each lossy: metrics pre-aggregate away the dimensions you need, logs are unstructured, traces are sampled separately. Observability 2.0 stores <b>one wide, structured event per unit of work</b> with arbitrarily many high-cardinality fields and derives metrics and traces from it at query time. Counterpoint: metrics are still far cheaper for long-range alerting, and most teams already run pillar tooling. A balanced answer: emit rich span events through OTel (spans are wide events), keep a few cheap metrics for SLOs.', lvl: 'deep' },
     { q: 'Design telemetry for 50 microservices at 20k requests per second within a budget.', a: 'OTel agents in every service, exporting OTLP to a <b>Collector agent</b> per node and a <b>gateway Collector</b> tier routed by trace id. Metrics: RED with SLO buckets, low-cardinality labels, exemplars on. Traces: tail sampling (all errors, latency above the SLO threshold, 1–5% baseline). Logs: JSON with trace ids, INFO by default, debug retention of days not months. Budget: 20k × 86,400 × 25 spans × 800 B ≈ 35 TB/day unsampled, so sampling is not optional; at 10% it is about 3.5 TB/day. Owners and per-team quotas on GB/day and series.', lvl: 'deep' },
-    { q: 'How do structured logs and traces fit together? What goes in a log line?', a: 'JSON with stable field names: timestamp, level, service.name, message, <code>trace_id</code>, <code>span_id</code>, and a few domain keys (order_id, tenant). The logging bridge or MDC fills trace ids automatically. Levels: ERROR for things that need action, WARN for degraded, INFO for business events, DEBUG off in production or sampled. Mask PII at source. With trace ids in logs you jump from a span to exactly its lines; you can also attach important events to the span itself (span events).', lvl: 'core' },
+    { q: 'How do structured logs and traces fit together? What goes in a log line?', a: 'JSON with stable field names: timestamp, level, service.name, message, <code>trace_id</code>, <code>span_id</code>, and a few domain keys (order_id, tenant). The logging bridge or MDC (mapped diagnostic context: log fields attached to the current thread) fills trace ids automatically. Levels: ERROR for things that need action, WARN for degraded, INFO for business events, DEBUG off in production or sampled. Mask PII at source. With trace ids in logs you jump from a span to exactly its lines; you can also attach important events to the span itself (span events).', lvl: 'core' },
     { q: 'Tell me about a time better instrumentation shortened an incident.', a: '<em>Sample story with illustrative numbers. Swap in your own experience.</em><br><b>S:</b> Checkout p99 rose from 400 ms to 2 s twice a week; each incident took about 3 hours, spent grepping logs from 9 services. <b>T:</b> As the architect, get MTTR under 30 minutes without raising telemetry spend. <b>A:</b> Rolled out the OTel Java agent through the shared base image, made JSON logs with trace ids the default in the platform logging library, enabled exemplars, and replaced 20% head sampling with tail sampling (errors, &gt; 800 ms, 5% baseline). Dropped two high-cardinality labels found in the series audit. <b>R:</b> The next incident took 18 minutes: exemplar → trace → a connection-pool wait in one service. Trace storage fell by about a third and the metrics bill fell after the label clean-up.', lvl: 'core' },
     { q: 'How would you convince teams to adopt a common instrumentation standard?', a: 'Make the right thing the default: a <b>paved road</b> (base images with the agent, a logging library that emits JSON with trace ids, a dashboard template generated per service). Show value in one incident review: the joined trace beats grep. Define a short <b>conventions doc</b> (resource attributes, label allow-list, PII rules) and enforce the cheap parts automatically in the Collector and CI. Give teams their own telemetry cost numbers so the budget conversation is concrete. In the interview, end with the decision: OTel + W3C context + tail sampling + bounded labels, revisited when volume or cost changes.', lvl: 'deep' }
   ],

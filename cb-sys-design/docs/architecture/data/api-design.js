@@ -5,29 +5,29 @@ SD.register({
   examples: 'OpenAPI, Pact, Google AIP',
   tagline: 'Design the contract <b>first</b>, make every change <b>additive</b>, catch breaking changes <b>in CI before consumers do</b>, and retire old versions with <b>dates and headers</b>, not surprise.',
   tldr: {
-    problem: 'An API is a promise to teams you do not manage. Every rename, new required field or tightened enum can break a mobile app that will not be updated for months. Without rules, each team invents its own errors, paging and versioning, and the platform becomes impossible to evolve.',
-    idea: 'Write the contract first (<b>OpenAPI 3.1</b>, <b>.proto</b>, GraphQL SDL, AsyncAPI), lint it against a <b>style guide</b>, diff it for <b>breaking changes</b> in CI, verify it against real <b>consumer contracts</b> (Pact), and evolve by <b>adding, never changing</b>. When you must break, ship a new version, announce it with <code>Deprecation</code>/<code>Sunset</code> headers and give a dated migration window.',
-    insight: 'Interview line: "Compatibility is the product. I make changes additive, enforce that with automated schema diffs and consumer-driven contract tests, use idempotency keys and cursor pagination from day one, and treat a new major version as an expensive last resort, because of Hyrum\'s Law: someone depends on every observable behaviour."',
+    problem: 'An API (application programming interface) is how other programs call your service. It is a promise to teams you do not manage. If you rename a field, add a field the caller must now send, or stop accepting a value, you can break a mobile app that its users will not update for months. Without shared rules, each team also invents its own errors, paging and versioning, and the platform becomes impossible to change safely.',
+    idea: 'Write the <b>contract</b> first: a file that describes the API exactly. For HTTP APIs that file is <b>OpenAPI 3.1</b>; for gRPC it is a <b>.proto</b> file; for GraphQL it is the schema definition language (SDL); for events it is AsyncAPI. Then let automated checks guard it on every change. These checks run in continuous integration (CI), the pipeline that builds and tests each change before it is merged. One check compares the contract with a <b>style guide</b>. One compares old and new contract and reports <b>breaking changes</b>. One replays what each real caller expects (<b>consumer contracts</b>, with a tool such as Pact). Change the API by <b>adding, never changing</b>. When you really must break something, publish a new version, mark the old one with the <code>Deprecation</code> and <code>Sunset</code> response headers, and give callers a dated period to move.',
+    insight: 'Interview line: "Compatibility is the product. I make changes additive, enforce that with automated schema diffs and consumer-driven contract tests, use idempotency keys and cursor pagination from day one, and treat a new major version as an expensive last resort, because of Hyrum\'s Law: someone depends on every observable behaviour." In plain words: old callers must keep working; machines, not meetings, check that; retries and long lists are made safe from the start; and a new version is costly because every caller has to do work to move to it.',
     numbers: [
       { v: '2011 →', l: 'Stripe has kept every API version backward-compatible since it began (Stripe blog)' },
-      { v: '4 levels', l: 'Richardson Maturity Model: 0 swamp of POX, 1 resources, 2 verbs, 3 hypermedia (Fowler, 2010)' },
+      { v: '4 levels', l: 'Richardson Maturity Model: 0 swamp of POX (plain old XML), 1 resources, 2 verbs, 3 hypermedia (Fowler, 2010)' },
       { v: '2 + 1', l: 'versions most teams can afford to run at once: current, previous, plus one in sunset (rule of thumb)' }
     ]
   },
 
   intro: {
-    what: 'An <b>API</b> (application programming interface) is the contract one piece of software offers others: which requests it accepts, what it returns, and what errors mean. <b>API design</b> is choosing that shape well; <b>API governance</b> is the set of shared rules and automated checks that keep hundreds of APIs consistent and stop changes from breaking the people who call them.',
+    what: 'An <b>API</b> (application programming interface) is the set of requests one program accepts from other programs, and the answers it gives. Your Orders service has an API. A mobile app, a partner company and other teams call it. The side that offers the API is the <b>provider</b>. Each caller is a <b>consumer</b>.<br><br>The API is a <b>contract</b>: it says which requests are allowed, which fields come back, and what each error means. Consumers write code against that contract. The provider cannot see that code and cannot redeploy it. A mobile app version stays on phones for months. A partner integration may run untouched for years.<br><br>So changes come in two kinds. An <b>additive change</b> adds something optional, such as a new field or a new endpoint. Old consumers ignore it and keep working. A <b>breaking change</b> takes away or alters something a consumer relies on: a renamed or removed field, a changed type, a field the consumer must now send. Old consumers fail, or quietly get wrong data.<br><br><b>API design</b> is choosing the shape of the contract well: clear names, one error format, safe retries, lists that can be read page by page. <b>API governance</b> is the set of shared rules and automated checks that keep many APIs consistent and stop breaking changes before they are released.<br><br>The main idea is <b>contract first</b>. The contract is written as a file (for HTTP APIs, an <b>OpenAPI</b> file) and reviewed before any code. Every change to that file is checked by machines: a <b>linter</b> checks the style rules, a <b>diff</b> tool compares old and new and flags breaking changes, and <b>contract tests</b> replay what each consumer really uses. When a break cannot be avoided, the provider publishes a new <b>version</b> and keeps the old one alive until a published date.<br><br>Why it matters: with these checks, teams can change their APIs every day without breaking each other. Without them, every release is a risk to consumers nobody can see.',
     analogy: {
       icon: '🔌',
       title: 'A wall socket standard',
       text: 'A socket standard lets any lamp work in any house, for decades. You can add a USB port next to the socket (an <b>additive change</b>) and old lamps do not care. Change the pin shape (a <b>breaking change</b>) and every lamp stops working, so countries run old and new sockets side by side for years (<b>versioning with overlap</b>). An inspector checks new wiring against the standard before anyone moves in (<b>linting and contract tests</b>). The analogy breaks in one way: software callers also depend on behaviour nobody wrote down, such as ordering or timing.'
     },
-    problem: 'The Orders team renames <code>customer_name</code> to <code>customerName</code> because the style guide prefers camelCase. Their tests pass. On Monday the partner integration that files invoices silently writes empty names, and the iOS app, which cannot be hot-fixed, crashes on a missing field. <b>How do you let an API keep improving without breaking consumers you do not control?</b>',
+    problem: 'The Orders API returns this for order 42: <code>{ "id": "ord_42", "customer_name": "Ada Lovelace", "amount": 4000 }</code>. The style guide prefers camelCase, so the Orders team renames <code>customer_name</code> to <code>customerName</code>. They update their own tests. Everything passes. They release on Friday.<br><br>On Monday two consumers are broken. The partner system that prints invoices still reads <code>customer_name</code>. The field is gone, so it <b>silently writes invoices with an empty name</b>. The iOS app expects the field too and <b>crashes</b>. A fixed app needs an app-store release, and users must then install it.<br><br>Nobody on the Orders team knew who used that field. Their tests only checked their own code. The only quick fix is to undo the rename.<br><br>The question this page answers is: <b>how do you let an API keep improving without breaking consumers you do not control?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Just change the code',
-        text: 'The provider changes the response when it suits them and tells consumers on chat. Shared tests are the provider\'s own unit tests. It is fast, and with one consumer in the same team it is fine.',
+        text: 'The provider changes the response whenever it suits them and tells consumers in chat. The only tests are the provider\'s own unit tests. It is fast. <b>This works until</b> a consumer exists that the team cannot redeploy themselves: another team, a partner or a released mobile app.',
         scene: {
           nodes: [
             { id: 'prov', label: 'Orders team', sub: 'edits code', kind: 'team', at: [70, 0] },
@@ -41,7 +41,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'One rename, three outages',
-        text: 'A renamed field, a new required input and a removed enum value each break a different consumer. Nobody knew who used what. Old app versions stay in the wild for months, so a rollback is the only fix.',
+        text: 'A renamed field, a new field that callers must send, and a removed allowed value each break a different consumer. Nobody knew who used what. <b>This is the problem:</b> the provider\'s tests pass while the consumers fail, and old app versions stay on phones for months, so undoing the change is the only fix.',
         scene: {
           nodes: [
             { id: 'prov', label: 'Orders team', sub: 'renamed a field', kind: 'team', at: [70, 0] },
@@ -57,8 +57,8 @@ SD.register({
       },
       {
         stage: 'fix',
-        title: 'Contract first, checked in CI',
-        text: 'The change starts as a <b>spec diff</b>. CI lints it, flags it as breaking, and replays every <b>consumer\'s contract</b>. The team adds <code>customerName</code> alongside the old field instead, and deprecates the old one with a date.',
+        title: 'Contract first, checked before release',
+        text: 'The change starts as an edit to the <b>contract file</b>. The automated pipeline (CI) checks its style, flags the rename as breaking, and replays every <b>consumer\'s contract</b>. The team then adds <code>customerName</code> next to the old field and marks the old one as going away on a date. <b>This is the fix because</b> the break is found before release, by a machine, and no consumer has to change in a hurry. <b>Choose otherwise</b> only when the single caller is your own team in the same deployable: then this process costs more than it saves.',
         scene: {
           nodes: [
             { id: 'prov', label: 'Orders team', sub: 'edits the spec', kind: 'team', at: [70, 0] },
@@ -86,33 +86,48 @@ SD.register({
       'Your real problem is cross-service consistency of a workflow: see <a href="event-driven-sagas.html">Event-Driven Sagas</a>'
     ],
     glossary: [
+      { term: 'Provider and consumer', def: 'The provider is the service that offers the API. A consumer is any program that calls it: an app, a partner system or another service.' },
+      { term: 'Contract (spec, schema)', def: 'The exact written description of an API: its requests, response fields, types and errors.' },
       { term: 'Breaking change', def: 'A change after which a correctly written existing client stops working or gets a wrong result.' },
       { term: 'Additive change', def: 'Adding an optional field, endpoint or method: old clients keep working and simply ignore it.' },
+      { term: 'REST', def: 'Representational state transfer: an API style on top of HTTP where URLs name things (resources such as /orders/42) and the HTTP methods GET, POST, PUT and DELETE say what to do with them.' },
       { term: 'OpenAPI', def: 'A machine-readable description of an HTTP API (paths, schemas, errors) used for docs, code generation and checks.' },
-      { term: 'Idempotency key', def: 'A unique client-chosen value sent with a write so a retried request is executed only once.' },
-      { term: 'Cursor pagination', def: 'Paging with an opaque token that marks where the last page ended, instead of a page number.' },
+      { term: 'gRPC and Protobuf', def: 'gRPC is a way to call functions on another service (a remote procedure call (RPC)). Protobuf is its compact binary message format, described in .proto files where every field has a fixed number.' },
+      { term: 'GraphQL', def: 'An API style where the client sends a query that lists exactly the fields it wants, and gets them in one response.' },
+      { term: 'CI (continuous integration)', def: 'The automated pipeline that builds and tests every proposed change before it is merged or released.' },
+      { term: 'Linter', def: 'A tool that checks a file against a list of rules, here the API style guide, and reports each violation.' },
+      { term: 'Schema diff', def: 'A tool that compares the old and the new contract and lists what changed, marking the changes that would break clients.' },
       { term: 'Contract test', def: 'A test that checks a provider still satisfies the exact requests and responses a consumer relies on.' },
+      { term: 'Consumer-driven contract (Pact)', def: 'Each consumer records the requests it sends and the response fields it reads. The provider must pass all of these recordings before it may release. Pact is the best-known tool; a recording is called a pact.' },
+      { term: 'Idempotency key', def: 'A unique client-chosen value sent with a write so a retried request is executed only once. It is usually a random universally unique identifier (UUID).' },
+      { term: 'Offset pagination', def: 'Paging by position: "skip 100 000 rows, give me the next 50". Simple, but slow for deep pages, and rows shift when new ones are inserted.' },
+      { term: 'Cursor pagination', def: 'Paging with an opaque token that marks where the last page ended, instead of a page number.' },
+      { term: 'Enum', def: 'A field that may only hold one of a fixed list of values, such as status = PENDING, PAID or REFUNDED.' },
+      { term: 'Major version', def: 'A new version that contains breaking changes (v1 to v2). Every consumer must do work to move to it.' },
       { term: 'Deprecation', def: 'Announcing that something will be removed, with a date, while it still works.' },
+      { term: 'Sunset', def: 'The date on which a deprecated version or field stops working.' },
+      { term: 'API gateway', def: 'A server in front of your services that receives every API call, checks who is calling, applies limits and routes the call to the right service and version.' },
+      { term: 'Webhook', def: 'An HTTP call that your service makes to a consumer\'s URL to tell it that something happened.' },
       { term: 'Hyrum\'s Law', def: 'With enough users, every observable behaviour of an API is depended on by somebody.' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Contract first</b>: the OpenAPI / proto / SDL is reviewed before code, and code is generated or verified from it',
-      '<b>Resources, not RPC verbs in URLs</b>: nouns, standard methods, correct HTTP semantics (RFC 9110)',
-      '<b>Additive evolution</b>: add optional fields and endpoints; never rename, retype or remove inside a major version',
-      '<b>Safe retries</b>: every non-idempotent write accepts an <code>Idempotency-Key</code>',
-      '<b>One error format</b> (RFC 9457 problem details) and <b>one paging style</b> (cursor) across all APIs',
+      '<b>Contract first</b>: the contract file (OpenAPI, .proto or GraphQL schema) is reviewed before code, and code is generated or verified from it',
+      '<b>Resources, not action words in URLs</b>: URLs are nouns (<code>/orders/42</code>), the HTTP methods say what to do, and status codes follow the HTTP standard RFC 9110 (RFC means "request for comments": a published internet standard)',
+      '<b>Additive evolution</b>: add optional fields and endpoints; never rename, change the type of, or remove anything inside a major version',
+      '<b>Safe retries</b>: every write that is not naturally repeatable accepts an <code>Idempotency-Key</code>',
+      '<b>One error format</b> (RFC 9457 "problem details", a standard JSON shape for errors) and <b>one paging style</b> (cursor) across all APIs',
       '<b>Explicit lifecycle</b>: stability level, owner, deprecation and sunset dates are part of the contract'
     ],
     nonFunctional: [
-      '<b>0</b> unannounced breaking changes reach production (blocked by CI diff and contract tests)',
+      '<b>0</b> unannounced breaking changes reach production (blocked in CI by the schema diff and the contract tests)',
       'Deprecation-to-sunset window of <b>≥ 6–12 months</b> for external consumers (<em>rule of thumb</em>)',
       'At most <b>2–3</b> major versions live at once (<em>rule of thumb</em>)',
-      'Style-guide lint finds issues in <b>seconds</b> in the pull request, not weeks later in a review board',
-      'Retry of any write is safe: duplicate side effects <b>= 0</b> for keyed requests within the key TTL (often 24 h)',
-      'p99 page fetch stays flat with depth: cursor paging costs <b>O(page)</b>, not O(offset)'
+      'The style-guide linter finds issues in <b>seconds</b> in the pull request, not weeks later in a review board',
+      'Retrying any write is safe: duplicate side effects <b>= 0</b> for requests with a key, for as long as the key is kept (its time to live (TTL) is often 24 h)',
+      'Fetching a page takes the same time however deep it is, even for the slowest 1% of requests (the 99th percentile, p99): cursor paging costs work in proportion to the page size, written <b>O(page)</b>, not to the number of rows skipped, O(offset)'
     ],
     outOfScope: [
       '<b>Breaking changes in place</b> ("it is only a rename")',
@@ -124,33 +139,35 @@ SD.register({
   },
 
   calculator: {
+    intro: 'This models <b>what breaking changes cost</b>, and who pays. Each breaking change needs a new <b>major version</b> of the API. Every consumer must then spend time moving to it, and the provider must keep the old version running until everyone has moved. Enter how many consumers you have, how many breaking changes you want per year and how long old versions stay alive. Watch the last line, the total cost. Try this: raise <b>breaking changes bundled per version</b> from 3 to 6 and see the cost halve. Then set breaking changes to 0 (additive changes only) and see it fall to nothing.',
     inputs: [
-      { id: 'cons', label: 'Consumer applications (teams, partners, app builds)', min: 1, max: 2000, value: 120, log: true },
-      { id: 'brk', label: 'Breaking changes wanted per year', min: 0, max: 40, value: 6 },
-      { id: 'bundle', label: 'Breaking changes bundled per new major version', min: 1, max: 10, value: 3 },
-      { id: 'overlap', label: 'Overlap: months an old version stays live', min: 1, max: 36, value: 12, unit: 'mo' },
-      { id: 'mig', label: 'Effort per consumer to migrate one version', min: 0.5, max: 20, value: 3, step: 0.5, unit: 'days' },
-      { id: 'run', label: 'Provider cost to keep one extra version alive', min: 1, max: 30, value: 6, unit: 'days/mo' }
+      { id: 'cons', label: 'Consumers (teams, partners, released app versions)', help: 'How many separate callers would each have to change their code for a new major version.', min: 1, max: 2000, value: 120, log: true },
+      { id: 'brk', label: 'Breaking changes you want per year', help: 'Renames, removals and other changes that old callers cannot survive. Fewer is cheaper; additive changes do not count.', min: 0, max: 40, value: 6 },
+      { id: 'bundle', label: 'Breaking changes released together in one new version', help: 'Saving up several breaking changes for one release means fewer new versions. Higher is cheaper.', min: 1, max: 10, value: 3 },
+      { id: 'overlap', label: 'Months an old version keeps working', help: 'The time consumers get to move. Longer is kinder to consumers and costs the provider more.', min: 1, max: 36, value: 12, unit: 'mo' },
+      { id: 'mig', label: 'Work for one consumer to move to a new version', help: 'Engineer-days one consumer spends changing and testing their code for one new major version.', min: 0.5, max: 20, value: 3, step: 0.5, unit: 'days' },
+      { id: 'run', label: 'Provider work to keep one old version alive', help: 'Engineer-days per month for security fixes, tests, docs and on-call for each extra version.', min: 1, max: 30, value: 6, unit: 'days/mo' }
     ],
     outputs: [
-      { label: 'New major versions per year', fmt: 'raw', f: (v) => (v.brk / v.bundle).toFixed(1) },
-      { label: 'Versions live at once (Little\'s law: 1 + rate × overlap)', fmt: 'raw', f: (v) => (1 + (v.brk / v.bundle) * v.overlap / 12).toFixed(1) },
-      { label: 'Consumer migrations per year', f: (v) => v.cons * v.brk / v.bundle },
-      { label: 'Consumer migration effort (engineer-days / year)', f: (v) => v.cons * (v.brk / v.bundle) * v.mig },
-      { label: 'Provider support cost (engineer-days / year)', f: (v) => (v.brk / v.bundle) * v.overlap / 12 * v.run * 12 },
-      { label: 'Total cost in engineer-years (220 days each, estimate)', fmt: 'raw', f: (v) => ((v.cons * (v.brk / v.bundle) * v.mig + (v.brk / v.bundle) * v.overlap * v.run) / 220).toFixed(1) + ' FTE' }
+      { label: 'New major versions per year', help: 'Breaking changes divided by how many you bundle. Lower is better.', fmt: 'raw', f: (v) => (v.brk / v.bundle).toFixed(1) },
+      { label: 'Versions running at the same time', help: 'The current version plus the old ones still alive: 1 + (new versions per year × years each stays). Aim for 2 to 3 at most.', fmt: 'raw', f: (v) => (1 + (v.brk / v.bundle) * v.overlap / 12).toFixed(1) },
+      { label: 'Consumer moves per year', help: 'Every consumer moves once for every new major version. Lower is better.', f: (v) => v.cons * v.brk / v.bundle },
+      { label: 'Consumer work (engineer-days per year)', help: 'Total time all consumers spend moving. Usually the largest cost, and it is paid by other teams. Lower is better.', f: (v) => v.cons * (v.brk / v.bundle) * v.mig },
+      { label: 'Provider work (engineer-days per year)', help: 'Time the provider spends keeping old versions alive. Lower is better.', f: (v) => (v.brk / v.bundle) * v.overlap / 12 * v.run * 12 },
+      { label: 'Total cost in full-time engineers (FTE), at 220 working days a year (estimate)', help: 'Consumer work plus provider work, expressed as full-time people for a year (FTE = full-time equivalent). Lower is better.', fmt: 'raw', f: (v) => ((v.cons * (v.brk / v.bundle) * v.mig + (v.brk / v.bundle) * v.overlap * v.run) / 220).toFixed(1) + ' FTE' }
     ],
-    note: 'The model shows <b>who pays</b> for a breaking change. The provider pays for each extra live version (security patches, tests, docs, on-call): versions in flight = arrival rate × time each stays (Little\'s law). <b>Consumers</b> pay the much larger bill: every consumer must migrate every major version, so the cost scales with <b>consumers × majors</b>. That is why mature API teams bundle breaking changes, prefer additive change, or translate old versions at the edge (Stripe-style) so consumers upgrade only when they choose. All effort numbers are <em>estimates</em>; plug in your own.'
+    note: '<b>How the numbers are worked out.</b> New versions per year = breaking changes ÷ changes bundled per version. The number of old versions alive at once = new versions per year × the time each one stays (this rule is known as Little\'s law). The provider pays for each extra live version: security fixes, tests, docs, on-call. Every consumer must move once per major version, so consumer cost = consumers × versions × days per move. All effort numbers are <em>estimates</em>; put in your own. <b>What to notice:</b> the consumers pay the much larger bill, because it grows with <b>consumers × versions</b>. That is why mature API teams bundle breaking changes, prefer additive change, or translate old versions at the edge (Stripe-style) so that consumers upgrade only when they choose.'
   },
 
   api: [
-    { m: 'YAML', p: 'orders.openapi.yaml (OpenAPI 3.1)', d: 'Paths, JSON Schema 2020-12 bodies, <code>application/problem+json</code> errors, security schemes, <code>x-api-lifecycle</code> (owner, stability, sunset). The single source for docs, SDKs, mocks and checks.' },
-    { m: 'RFC', p: 'orders/v1/orders.proto', d: 'gRPC service and messages with stable <b>field numbers</b>; removed fields become <code>reserved</code> numbers and names. Checked with <code>buf breaking</code> against the main branch.' },
-    { m: 'POLICY', p: '.spectral.yaml (style guide)', d: 'Lint rules derived from the company guide (Zalando, Google AIP, or your own): naming, problem details, cursor paging, required <code>Idempotency-Key</code> on POST, no verbs in paths.' },
-    { m: 'HTTP', p: 'Deprecation / Sunset / Link', d: '<code>Deprecation: @1767225600</code> (RFC 9745), <code>Sunset: Wed, 30 Jun 2027 23:59:59 GMT</code> (RFC 8594), <code>Link: &lt;…/migrate-v2&gt;; rel="deprecation"</code>. Returned on every response from the old version.' },
-    { m: 'DOC', p: 'pacts/mobile-orders.json', d: 'Consumer-driven contract: the exact requests the mobile app sends and the response fields it reads. Published to a Pact Broker and verified in the provider\'s CI; <code>can-i-deploy</code> gates releases.' },
-    { m: 'ADR', p: 'ADR-031: REST + events, gRPC inside', d: 'Records the style choice per boundary, the versioning scheme, compatibility rules and the deprecation policy, so teams do not reargue them per API.' }
+    { m: 'YAML', p: 'orders.openapi.yaml (OpenAPI 3.1)', d: 'The contract file for the HTTP API: paths, request and response bodies described with JSON Schema 2020-12, errors as <code>application/problem+json</code>, how callers sign in, and <code>x-api-lifecycle</code> (owner, stability, sunset). The single source for docs, client libraries, also called software development kits (SDKs), mocks and checks.' },
+    { m: 'RFC', p: 'orders/v1/orders.proto', d: 'The contract file for gRPC: the service and its messages, where every field has a fixed <b>field number</b>. Removed fields become <code>reserved</code> numbers and names so they are never reused. Checked with <code>buf breaking</code> against the main branch.' },
+    { m: 'POLICY', p: '.spectral.yaml (style guide)', d: 'Rules for the linter Spectral, taken from the company style guide (Zalando, Google API Improvement Proposals (AIP), or your own): naming, the problem-details error format, cursor paging, a required <code>Idempotency-Key</code> on POST, no action words in paths.' },
+    { m: 'HTTP', p: 'Deprecation / Sunset / Link', d: 'Response headers that tell callers an old version is going away. <code>Deprecation: @1767225600</code> (RFC 9745) says since when it is deprecated. <code>Sunset: Wed, 30 Jun 2027 23:59:59 GMT</code> (RFC 8594) says when it stops working. <code>Link: &lt;…/migrate-v2&gt;; rel="deprecation"</code> points to the migration guide. Returned on every response from the old version.' },
+    { m: 'DOC', p: 'pacts/mobile-orders.json', d: 'A consumer-driven contract: the exact requests the mobile app sends and the response fields it reads. It is published to a Pact Broker (the server that stores these contracts) and verified in the provider\'s CI. The command <code>can-i-deploy</code> blocks a release that would break a consumer.' },
+    { m: 'ADR', p: 'ADR-031: REST + events, gRPC inside', d: 'An architecture decision record (ADR): a short note of a decision and its reasons. It records the API style for each boundary, the versioning scheme, the compatibility rules and the deprecation policy, so teams do not argue them again for every API.' }
   ],
+
   dataModel: [
     { name: 'idempotency_key', store: 'Postgres (provider)', fields: [['key', 'text (client UUID)', 'pk'], ['client_id', 'text', 'pk'], ['request_hash', 'sha256 of method+path+body'], ['status', 'in_progress | done'], ['response_code', 'int'], ['response_body', 'jsonb'], ['created_at', 'timestamptz', 'idx']], note: 'Insert first with <code>ON CONFLICT DO NOTHING</code>; same key + different hash → 422; expired after 24 h by a sweeper.' },
     { name: 'api_catalog', store: 'Registry / dev portal', fields: [['api_id', 'text', 'pk'], ['owner_team', 'text', 'idx'], ['style', 'rest | grpc | graphql | async'], ['stability', 'alpha | beta | ga'], ['spec_url', 'git ref'], ['lint_score', 'int']], note: 'Backstage-style catalog: who owns what, where the contract is, how healthy it is.' },
@@ -195,67 +212,97 @@ SD.register({
 
   scenarios: [
     {
-      id: 'first', title: 'API-first: from spec to release', tone: 'ok',
+      id: 'first', title: 'A safe change: from contract file to release', tone: 'ok',
       steps: [
-        { text: 'The team opens a pull request that adds <code>GET /orders?cursor=</code> to <b>orders.openapi.yaml</b> before writing code. Consumers review the shape, not the implementation.', flow: ['prov>spec'], badges: { spec: 'PR #412' } },
-        { text: '<b>Spectral</b> lints it against the style guide in seconds: plural nouns, <code>problem+json</code> errors, cursor paging, no verbs in paths. One rule fails: <code>limit</code> has no maximum.', flow: ['spec>lint'], warn: ['lint'], badges: { lint: ['1 error', 'warn'] } },
-        { text: 'Fixed. The <b>breaking-change diff</b> against main finds only additions: new path, new optional fields. Classified <b>minor</b>.', flow: ['lint>diff'], ok: ['diff'], badges: { diff: ['additive', 'ok'] } },
-        { text: 'The provider build replays every consumer\'s <b>pact</b> from the broker against the real service. All pass, so <code>can-i-deploy</code> says yes.', flow: ['diff>broker', 'broker>svc'], ok: ['broker'], badges: { broker: ['3/3 verified', 'ok'] } },
-        { text: 'Docs, changelog and SDKs are regenerated from the same spec, and the gateway route goes live. No meeting was needed.', flow: ['spec>gw', 'gw>svc', 'client>portal'], ok: ['gw', 'svc'], tone: 'ok' }
+        { text: 'The Orders team wants a new way to list orders page by page: <code>GET /orders?cursor=</code>. Before writing any code, they add it to the contract file <b>orders.openapi.yaml</b> and open a pull request (PR), a proposed change that others review. Consumers review the shape of the API, not the code behind it.', status: 'correct', flow: ['prov>spec'], badges: { spec: 'PR #412' } },
+        { text: 'A <b>linter</b> called Spectral checks the file against the company style guide in seconds: plural nouns, the standard error format, cursor paging, no action words in URLs. One rule fails: the <code>limit</code> parameter has no maximum, so a caller could ask for a million rows in one request.', status: 'problem', flow: ['spec>lint'], warn: ['lint'], badges: { lint: ['1 error', 'warn'] } },
+        { text: 'The team adds a maximum. Next, the <b>breaking-change diff</b> compares the new contract with the one on the main branch. It finds only additions: a new path and new optional fields. Nothing was removed or altered, so old callers are not affected. It is classed as a <b>minor</b> change.', status: 'correct', flow: ['lint>diff'], ok: ['diff'], badges: { diff: ['additive', 'ok'] } },
+        { text: 'Each consumer has recorded what it uses in a <b>pact</b>: the requests it sends and the fields it reads. The Pact Broker stores them. The build replays every pact against the real service. All pass, so the command <code>can-i-deploy</code> answers yes.', status: 'correct', flow: ['diff>broker', 'broker>svc'], ok: ['broker'], badges: { broker: ['3/3 verified', 'ok'] } },
+        { text: 'The docs, the changelog and the client libraries are generated again from the same file, and the gateway starts routing the new path. No meeting was needed.', flow: ['spec>gw', 'gw>svc', 'client>portal'], ok: ['gw', 'svc'], tone: 'ok' },
+        { text: '<b>This is the right way to ship any API change.</b> Machines check the rules in seconds, and people review only the design. <b>Choose this</b> as soon as someone outside your own team calls the API. For a private call inside one program it is more process than you need.', status: 'choose', nodes: ['spec', 'lint', 'diff'], ok: ['spec'], badges: { spec: ['contract first', 'ok'] } }
       ]
     },
     {
-      id: 'retry', title: 'Timeout on POST /payments: retry safely', tone: 'info',
+      id: 'retry', title: 'The reply is lost: retrying a payment safely', tone: 'info',
       steps: [
-        { text: 'The app sends <code>POST /payments</code> with <code>Idempotency-Key: 7c9e…</code>. The service inserts the key with status <b>in_progress</b> and the request hash, then charges.', flow: ['client>gw', 'gw>svc', 'svc>idem'], badges: { idem: 'key reserved' } },
-        { text: 'The charge succeeds, the response is stored with the key, but the mobile network drops the reply. The client sees a <b>timeout</b>: did it pay or not?', flow: ['svc>db', 'svc>idem'], warn: ['client'], badges: { client: ['timeout', 'warn'] }, tone: 'warn' },
-        { text: 'The client retries with the <b>same key</b> after backoff. The insert conflicts, the hash matches, status is done: the service <b>replays the stored 201</b>. No second charge.', flow: ['client>gw', 'gw>svc', 'svc>idem'], ok: ['idem'], badges: { idem: ['replayed', 'ok'] }, tone: 'ok' },
-        { text: 'A buggy client reuses the key with a <b>different amount</b>: the hash differs, so the service returns <b>422</b> as problem details instead of guessing.', nodes: ['svc'], err: ['client'], badges: { svc: ['422 key reuse', 'err'] } },
-        { text: 'A retry that arrives while the first is still <b>in_progress</b> gets <b>409 Conflict</b> and retries later, never a parallel second charge.', nodes: ['svc', 'idem'], badges: { svc: '409 in progress' }, tone: 'ok' }
+        { text: 'The app sends <code>POST /payments</code> for $40 with the header <code>Idempotency-Key: 7c9e…</code>. The key is a random value the app made up for this one payment. The service first saves the key with status <b>in_progress</b> and a hash (a fingerprint) of the request. Then it charges the card.', status: 'correct', flow: ['client>gw', 'gw>svc', 'svc>idem'], badges: { idem: 'key reserved' } },
+        { text: 'The charge succeeds, and the service stores its response next to the key. But the mobile network drops the reply. The app only sees a <b>timeout</b>. It cannot tell whether the customer paid. Without a key, retrying could charge twice, and not retrying could mean no payment at all.', status: 'problem', flow: ['svc>db', 'svc>idem'], warn: ['client'], badges: { client: ['timeout', 'warn'] }, tone: 'warn' },
+        { text: 'The app waits a moment and retries with the <b>same key</b>. The service finds the key, sees the same request fingerprint and status "done", and <b>sends back the stored 201 response</b>. It does not charge again. The customer paid $40 once.', status: 'fix', flow: ['client>gw', 'gw>svc', 'svc>idem'], ok: ['idem'], badges: { idem: ['replayed', 'ok'] }, tone: 'ok' },
+        { text: 'A buggy client reuses the key with a <b>different amount</b>. The fingerprint does not match, so the service answers <b>422</b> (request refused) with a standard error body. Refusing is right: guessing which amount was meant could move the wrong sum of money.', status: 'correct', nodes: ['svc'], err: ['client'], badges: { svc: ['422 key reuse', 'err'] } },
+        { text: 'A retry that arrives while the first request is still <b>in_progress</b> gets <b>409 Conflict</b> and tries again later. Two charges never run side by side.', status: 'correct', nodes: ['svc', 'idem'], badges: { svc: '409 in progress' }, tone: 'ok' },
+        { text: '<b>Require an idempotency key</b> on every write that must not happen twice: payments, orders, sending messages. <b>You do not need one</b> for reads (GET) or for writes that are naturally repeatable, such as PUT "set the address to X" or DELETE. The cost is one small table and a clean-up job for old keys.', status: 'choose', nodes: ['idem', 'svc'], ok: ['idem'], badges: { idem: ['on every unsafe write', 'ok'] } }
       ]
     },
     {
-      id: 'caught', title: 'Breaking change caught in CI', tone: 'warn',
+      id: 'caught', title: 'A breaking change, stopped before release', tone: 'warn',
       steps: [
-        { text: 'A developer renames <code>customer_name</code> to <code>customerName</code> and makes <code>currency</code> required. Unit tests pass: they were updated too.', flow: ['prov>spec', 'spec>lint'], badges: { spec: 'rename + required' } },
-        { text: 'The <b>diff</b> flags two breaking changes: a removed response property and a new required request property.', flow: ['lint>diff'], err: ['diff'], badges: { diff: ['2 breaking', 'err'] }, tone: 'err' },
-        { text: 'Provider verification against the broker fails for <b>Partner</b> (reads <code>customer_name</code>) and <b>Mobile 4.2</b> (does not send <code>currency</code>). <code>can-i-deploy</code> says no.', flow: ['diff>broker'], err: ['broker', 'cons'], badges: { broker: ['2/3 failed', 'err'] }, tone: 'err' },
-        { text: 'The team makes it additive: return <b>both</b> names, default <code>currency</code> from the account, mark the old field <code>deprecated: true</code>. Verification passes.', flow: ['prov>spec', 'spec>lint', 'lint>diff', 'diff>broker'], ok: ['broker', 'diff'], badges: { broker: ['3/3', 'ok'] }, tone: 'ok' }
+        { text: 'A developer renames <code>customer_name</code> to <code>customerName</code> and makes <code>currency</code> a required input. The unit tests pass, because the developer updated them in the same change. The provider\'s own tests cannot see the consumers.', status: 'problem', flow: ['prov>spec', 'spec>lint'], badges: { spec: 'rename + required' } },
+        { text: 'The <b>diff</b> tool compares old and new contract and reports two breaking changes: a response field was removed (the old name is gone), and a request field became required.', status: 'correct', flow: ['lint>diff'], err: ['diff'], badges: { diff: ['2 breaking', 'err'] }, tone: 'err' },
+        { text: 'The contract tests show <b>who</b> would break. The Partner system reads <code>customer_name</code>. Mobile app 4.2 does not send <code>currency</code>. Both fail, so <code>can-i-deploy</code> answers no and the release is blocked.', status: 'correct', flow: ['diff>broker'], err: ['broker', 'cons'], badges: { broker: ['2/3 failed', 'err'] }, tone: 'err' },
+        { text: 'The team makes the change additive. The response returns <b>both</b> names. A missing <code>currency</code> is filled in from the customer\'s account. The old field is marked <code>deprecated: true</code>. Now every consumer passes.', status: 'fix', flow: ['prov>spec', 'spec>lint', 'lint>diff', 'diff>broker'], ok: ['broker', 'diff'], badges: { broker: ['3/3', 'ok'] }, tone: 'ok' },
+        { text: '<b>The block was right, and add-then-deprecate is the right fix.</b> Use the schema diff on every API: it is cheap and needs nothing from consumers. <b>Add consumer contract tests</b> when you have important consumers and need to know exactly who breaks. They cost more: every consumer must write and publish its contract.', status: 'choose', nodes: ['diff', 'broker'], ok: ['diff', 'broker'], badges: { diff: ['always', 'ok'], broker: ['for key consumers', 'info'] } }
       ]
     },
     {
-      id: 'sunset', title: 'Sunsetting v1 with 300 consumers', tone: 'warn',
+      id: 'sunset', title: 'Switching off version 1 with 300 consumers', tone: 'warn',
       steps: [
-        { text: 'v2 is GA. The gateway now adds <code>Deprecation</code>, <code>Sunset</code> (12 months out) and a <code>Link rel="deprecation"</code> to every v1 response.', flow: ['client>gw'], nodes: ['gw'], badges: { gw: 'Deprecation + Sunset' } },
-        { text: 'Gateway logs count <b>v1 calls per client id</b>. After 6 months, 40 of 300 consumers still call v1; the team emails and opens tickets with exactly those owners.', nodes: ['gw', 'portal'], warn: ['client'], badges: { client: ['40 on v1', 'warn'] }, tone: 'warn' },
-        { text: 'One month before sunset: <b>brownouts</b>. v1 returns 410 for 1 hour, then a day, announced in the changelog, so forgotten integrations surface while there is still time.', flow: ['client>gw'], warn: ['gw'], badges: { gw: ['brownout', 'warn'] } },
-        { text: 'On the sunset date v1 answers <b>410 Gone</b> with a problem details body linking the migration guide. The provider deletes the v1 code path and its tests.', nodes: ['gw', 'svc'], ok: ['svc'], badges: { gw: ['410 Gone', 'info'] }, tone: 'ok' }
+        { text: 'Version 2 is released for everyone, called general availability (GA). From now on the gateway adds three headers to every v1 response: <code>Deprecation</code> ("this is going away"), <code>Sunset</code> (the date it stops, 12 months from now) and a <code>Link rel="deprecation"</code> to the migration guide.', status: 'correct', flow: ['client>gw'], nodes: ['gw'], badges: { gw: 'Deprecation + Sunset' } },
+        { text: 'Headers alone are not enough, because few people read them. The gateway logs count <b>v1 calls per client</b>. After 6 months, 40 of the 300 consumers still call v1. The team emails exactly those owners and opens tickets with them.', status: 'problem', nodes: ['gw', 'portal'], warn: ['client'], badges: { client: ['40 on v1', 'warn'] }, tone: 'warn' },
+        { text: 'One month before the date, the team runs <b>brownouts</b>: planned short outages of v1. It answers 410 for one hour, later for a day, each announced in the changelog. Forgotten integrations fail loudly while there is still time to fix them.', status: 'fix', flow: ['client>gw'], warn: ['gw'], badges: { gw: ['brownout', 'warn'] } },
+        { text: 'On the sunset date v1 answers <b>410 Gone</b> with an error body that links to the migration guide. The provider deletes the v1 code and its tests.', status: 'correct', nodes: ['gw', 'svc'], ok: ['svc'], badges: { gw: ['410 Gone', 'info'] }, tone: 'ok' },
+        { text: '<b>This is the right way to remove a version:</b> a date, headers, a list of who still calls it, direct contact and brownouts. <b>Never</b> switch a version off without notice, and never keep every version forever: each live version must be patched and tested. Give outside consumers 6 to 12 months (rule of thumb); teams inside the company can move faster.', status: 'choose', nodes: ['gw', 'portal'], badges: { gw: ['dated, announced', 'ok'] } }
       ]
     },
     {
-      id: 'hyrum', title: 'Failure: Hyrum\'s Law and the "non-breaking" change', tone: 'err',
+      id: 'hyrum', title: 'A change that passed every check and still broke someone', tone: 'err',
       steps: [
-        { text: 'The team swaps the list query to a faster index. The spec is unchanged, the diff is clean, every pact passes. It ships.', flow: ['spec>lint', 'lint>diff', 'diff>broker'], ok: ['diff', 'broker'] },
-        { text: 'Results used to come back sorted by id <b>by accident</b>. A partner relied on that to detect new orders, and now misses some. The contract never promised an order.', flow: ['gw>svc', 'svc>db', 'client>gw'], err: ['client'], badges: { client: ['missed orders', 'err'] }, tone: 'err' },
-        { text: 'Webhooks also changed: a new event type is now emitted. One consumer\'s strict enum parser rejects the whole payload and stops processing.', flow: ['svc>events', 'events>cons'], err: ['cons'], badges: { cons: ['unknown enum', 'err'] }, tone: 'err' },
-        { text: 'Fixes: make the order <b>explicit</b> in the contract (<code>order_by</code>, documented default), state that enums and event types are <b>open</b> sets, and add those cases to consumer contract tests.', nodes: ['spec', 'broker'], ok: ['spec'], tone: 'ok' },
-        { text: 'Lesson: tests check what was written down; <b>Hyrum\'s Law</b> says users depend on what they can observe. Shrink the observable surface and document defaults.', nodes: ['prov'], badges: { prov: 'document defaults' }, tone: 'warn' }
+        { text: 'The team makes the order list faster by using a different database (DB) index. The contract file does not change. The diff is clean and every pact passes. It is released.', flow: ['spec>lint', 'lint>diff', 'diff>broker'], ok: ['diff', 'broker'] },
+        { text: 'Until now the results came back sorted by id, <b>by accident</b>. A partner relied on that to spot new orders, and now misses some. The contract never promised any sort order, so no check could notice.', status: 'problem', flow: ['gw>svc', 'svc>db', 'client>gw'], err: ['client'], badges: { client: ['missed orders', 'err'] }, tone: 'err' },
+        { text: 'The webhooks changed too: the service now sends a new event type. One consumer\'s parser accepts only the event types it already knows, rejects the whole message and stops processing.', status: 'problem', flow: ['svc>events', 'events>cons'], err: ['cons'], badges: { cons: ['unknown enum', 'err'] }, tone: 'err' },
+        { text: 'The fixes: write the sort order <b>into the contract</b> (an <code>order_by</code> parameter with a documented default). State that lists of allowed values (enums) and event types are <b>open</b>, meaning new ones may appear and clients must ignore those they do not know. Add both cases to the consumer contract tests.', status: 'fix', nodes: ['spec', 'broker'], ok: ['spec'], tone: 'ok' },
+        { text: 'The lesson is <b>Hyrum\'s Law</b>: with enough users, somebody depends on every behaviour they can observe, written down or not. Tests only check what was written down. <b>So:</b> document every default, promise as little as you can, and treat changes in ordering, timing and value lists as possible breaking changes even when the diff is clean.', status: 'choose', nodes: ['prov'], badges: { prov: 'document defaults' }, tone: 'warn' }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: '<b>Which API style?</b> Choose <b>REST with OpenAPI</b> for public, partner and most service APIs: every tool understands it. Choose <b>gRPC</b> for busy calls between your own services. Choose <b>GraphQL</b> when many screens need different mixes of data from many backends. Choose <b>events or webhooks</b> to tell others that something happened.', status: 'choose', nodes: ['svc', 'spec', 'events'], badges: { svc: ['REST by default', 'ok'] } },
+        { text: '<b>Which checks?</b> Always run the style linter and the schema diff on every change: they are cheap. Add consumer-driven contract tests for the consumers you must not break. <b>No checks at all is never right</b> once someone outside your team calls the API.', status: 'correct', flow: ['spec>lint', 'lint>diff', 'diff>broker'], ok: ['lint', 'diff', 'broker'], badges: { diff: ['always', 'ok'], broker: ['key consumers', 'info'] }, tone: 'ok' },
+        { text: '<b>How to version?</b> First choice: do not break. Add fields and deprecate old ones. When you must break, choose a version in the URL (<code>/v2/</code>) for most teams: it is visible and simple. Choose date-pinned versions only with many outside consumers and a platform team to maintain the translation layer.', status: 'choose', nodes: ['gw'], badges: { gw: ['/v1 → /v2, rarely', 'info'] } },
+        { text: '<b>Retries and lists.</b> Require an <code>Idempotency-Key</code> on every write that must not happen twice. Choose <b>cursor</b> paging for anything large or changing, such as feeds, exports and sync. Offset paging (page numbers) is fine only for small tables in admin screens.', status: 'correct', nodes: ['idem', 'db'], ok: ['idem', 'db'], badges: { idem: ['safe retries', 'ok'], db: ['cursor', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never:</b> rename or remove a field in place; switch off a version without a date and notice; return <code>200 OK</code> with an error inside; or make one central review board the only gate. The first three break consumers, and the last makes teams wait weeks or go around the rules.', status: 'wrong', nodes: ['client', 'prov'], err: ['client'], badges: { client: ['broken by a rename', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Pick the API style, the versioning strategy, how contracts are tested and how lists are paged. Scores are illustrative judgements from the sources on this page, not measurements.',
+    intro: 'You are setting the API rules for a company whose Orders API is called by mobile apps, partners and other teams. Pick one option in each row: the style of the API, how new versions are published, how changes are checked before release, and how long lists are split into pages. Then read the diagram, the meters and the verdict. On every meter a <b>longer, greener bar is better</b>. The scores are illustrative judgements from the sources on this page, not measurements.',
     diagram: null,
+    meterHelp: {
+      'Client DX': 'DX means developer experience: how easy the API is for a consumer to learn, call and debug. A longer bar is better.',
+      'Evolvability': 'How easily the provider can keep changing the API without forcing consumers to do work. A longer bar is better.',
+      'Breakage safety': 'How likely a breaking change is to be caught before release, and not by consumers in production. A longer bar means safer, which is better.',
+      'Performance': 'Speed and cost per call, including how slow deep pages of a long list get. A longer bar is better.',
+      'Governance effort': 'How much tooling and team work this setup needs to run. A longer bar means less effort, which is better; more effort can still be worth it with many consumers.'
+    },
     controls: [
-      { id: 'style', label: 'API style', type: 'seg', value: 'rest', options: [
-        { v: 'rest', l: 'REST + OpenAPI' }, { v: 'grpc', l: 'gRPC + Protobuf' }, { v: 'graphql', l: 'GraphQL' }, { v: 'async', l: 'Async events' }] },
-      { id: 'ver', label: 'Versioning strategy', type: 'seg', value: 'uri', options: [
-        { v: 'uri', l: 'URI /v1/' }, { v: 'header', l: 'Header / media type' }, { v: 'date', l: 'Date-pinned (Stripe)' }, { v: 'none', l: 'No versions, evolve' }] },
-      { id: 'ct', label: 'Contract testing', type: 'seg', value: 'diff', options: [
-        { v: 'none', l: 'None' }, { v: 'diff', l: 'Schema diff in CI' }, { v: 'cdc', l: 'Consumer-driven (Pact)' }] },
-      { id: 'page', label: 'Pagination', type: 'seg', value: 'cursor', options: [
-        { v: 'offset', l: 'Offset / page number' }, { v: 'cursor', l: 'Cursor (keyset)' }] }
+      { id: 'style', label: 'API style', hint: 'The basic way consumers talk to your service.', type: 'seg', value: 'rest', options: [
+        { v: 'rest', l: 'REST + OpenAPI', hint: 'Plain HTTP with URLs for things and JSON bodies, described in an OpenAPI file. Works with every tool and can be cached; a complex screen may need several calls.' },
+        { v: 'grpc', l: 'gRPC + Protobuf', hint: 'Function-style calls with compact binary messages and generated client code. Fast and strict; browsers cannot call it directly and it is harder to read by eye.' },
+        { v: 'graphql', l: 'GraphQL', hint: 'The client sends a query naming exactly the fields it wants. One call per screen; the server must guard against slow and abusive queries, and caching is harder.' },
+        { v: 'async', l: 'Async events', hint: 'The service publishes "something happened" messages (events, webhooks) and consumers react later. Neither side waits for the other; harder to debug, and messages can arrive twice or late.' }] },
+      { id: 'ver', label: 'How new versions are published', hint: 'How a consumer says which version of the API it wants.', type: 'seg', value: 'uri', options: [
+        { v: 'uri', l: 'In the URL: /v1/', hint: 'The version is part of the path. Visible in every log and easy to route; a new version replaces the whole API at once, so every consumer must move.' },
+        { v: 'header', l: 'In a header', hint: 'The URL stays the same and a request header (or media type) names the version. Clean URLs; the version is hidden from logs, caches and quick tests unless you add it.' },
+        { v: 'date', l: 'Pinned by date (Stripe)', hint: 'Each account stays on the API as it was on the date of its first call, until it chooses to upgrade. Consumers are never forced to move; the provider must maintain code that translates to every old shape.' },
+        { v: 'none', l: 'No versions, only add', hint: 'One API that only ever grows: add fields, never remove. Simplest for consumers, and safe only when automated checks enforce "additive only".' }] },
+      { id: 'ct', label: 'How changes are checked before release', hint: 'What stops a breaking change from reaching consumers.', type: 'seg', value: 'diff', options: [
+        { v: 'none', l: 'Nothing', hint: 'No automated check. No effort, and consumers find the breaks in production.' },
+        { v: 'diff', l: 'Schema diff in CI', hint: 'A tool compares the old and new contract on every change and blocks removed or altered fields. Cheap; it only sees what the contract file describes.' },
+        { v: 'cdc', l: 'Consumer contracts (Pact)', hint: 'Every consumer records what it really uses and the provider must pass all recordings. Shows exactly who would break; needs a broker and every consumer team to take part.' }] },
+      { id: 'page', label: 'How long lists are split into pages', hint: 'How a consumer reads a list of thousands of orders.', type: 'seg', value: 'cursor', options: [
+        { v: 'offset', l: 'Page number (offset)', hint: '"Skip 100 000 rows, give me 50." Simple, and you can jump to any page; deep pages are slow, and rows are skipped or repeated when the list changes.' },
+        { v: 'cursor', l: 'Cursor (keyset)', hint: 'Each page comes with a token that means "continue after this row". Equally fast at any depth and stable while rows are added; you cannot jump to page 500.' }] }
     ],
     evaluate(s) {
       const c01 = (x) => Math.max(0, Math.min(1, x));
@@ -273,29 +320,29 @@ SD.register({
       if (s.style === 'async' && s.ct === 'cdc') { gov -= 0.05; }
       const verTxt = { uri: '/v1 → /v2', header: 'Accept: …;v=2', date: 'Stripe-Version: 2024-06-20', none: 'one evolving version' }[s.ver];
       const metrics = [
-        { k: 'Client DX', v: { rest: 'curl-able, cacheable', grpc: 'codegen, needs tooling', graphql: 'ask for exactly what you need', async: 'decoupled, harder to debug' }[s.style], s: c01(dx) },
-        { k: 'Evolvability', v: s.ver === 'date' ? 'upgrade per account, per change' : s.ver === 'none' ? (s.ct === 'none' ? 'evolves blind' : 'additive only, enforced') : 'new major = migration', s: c01(evo), hint: verTxt },
-        { k: 'Breakage safety', v: { none: 'found by consumers in prod', diff: 'schema breaks caught in CI', cdc: 'real usage verified per consumer' }[s.ct], s: c01(risk) },
-        { k: 'Performance', v: { rest: 'JSON, HTTP caching', grpc: 'binary, HTTP/2 streams', graphql: 'fewer round trips, costly resolvers', async: 'high throughput, eventual' }[s.style] + (s.page === 'offset' ? '; deep pages slow' : ''), s: c01(perf) },
-        { k: 'Governance effort', v: gov > 0.7 ? 'low' : gov > 0.5 ? 'moderate' : 'high (worth it at scale)', s: c01(gov), hint: s.ct === 'cdc' ? 'broker + consumer buy-in' : s.ver === 'date' ? 'version transforms to maintain' : '' }
+        { k: 'Client DX', v: { rest: 'easy to try by hand, cacheable', grpc: 'generated clients, needs tooling', graphql: 'ask for exactly what you need', async: 'no waiting on each other, harder to debug' }[s.style], s: c01(dx) },
+        { k: 'Evolvability', v: s.ver === 'date' ? 'upgrade per account, per change' : s.ver === 'none' ? (s.ct === 'none' ? 'changes blind' : 'additive only, enforced') : 'new major version = every consumer moves', s: c01(evo), hint: verTxt },
+        { k: 'Breakage safety', v: { none: 'breaks found by consumers in production', diff: 'contract breaks caught before release', cdc: 'real usage verified per consumer' }[s.ct], s: c01(risk) },
+        { k: 'Performance', v: { rest: 'JSON, HTTP caching', grpc: 'binary, HTTP/2 streams', graphql: 'fewer round trips, costly field lookups', async: 'high throughput, result arrives later' }[s.style] + (s.page === 'offset' ? '; deep pages slow' : ''), s: c01(perf) },
+        { k: 'Governance effort', v: gov > 0.7 ? 'low' : gov > 0.5 ? 'moderate' : 'high (worth it with many consumers)', s: c01(gov), hint: s.ct === 'cdc' ? 'broker + every consumer team takes part' : s.ver === 'date' ? 'translation code per old version' : '' }
       ];
       const notes = [];
-      if (s.style === 'grpc') notes.push('Protobuf compatibility is by <b>field number</b>: renames are wire-safe, but never reuse or retype a number; mark removed ones <code>reserved</code>. Run <code>buf breaking</code> in CI.');
-      if (s.style === 'graphql') notes.push('GraphQL avoids versions by <b>adding fields and @deprecated</b>. Budget for <b>DataLoader</b> batching (N+1), query depth/cost limits and persisted queries for public clients.');
-      if (s.style === 'async') notes.push('Events are an API too: describe them in <b>AsyncAPI</b>, register schemas with compatibility rules, sign webhooks (HMAC + timestamp) and expect at-least-once delivery.');
-      if (s.style === 'rest') notes.push('REST at Richardson level 2 (resources + verbs + status codes) is what most good public APIs ship; hypermedia (level 3) is optional.');
+      if (s.style === 'grpc') notes.push('Protobuf identifies a field by its <b>field number</b>, not its name. A rename is safe on the wire, but never reuse a number or change its type; mark removed ones <code>reserved</code>. Run <code>buf breaking</code> in CI.');
+      if (s.style === 'graphql') notes.push('GraphQL avoids versions by <b>adding fields and marking old ones @deprecated</b>. Budget for <b>DataLoader</b> batching (it stops the "N+1" problem: one extra database query per list item), limits on query depth and cost, and persisted queries (a fixed list of allowed queries) for public clients.');
+      if (s.style === 'async') notes.push('Events are an API too: describe them in <b>AsyncAPI</b>, register their schemas with compatibility rules, sign webhooks with a hash-based message authentication code (HMAC) and a timestamp and expect each message to arrive at least once, sometimes twice.');
+      if (s.style === 'rest') notes.push('REST at Richardson level 2 (resources + HTTP methods + status codes) is what most good public APIs ship; hypermedia (level 3) is optional.');
       if (s.ver === 'date') notes.push('Date versions (Stripe) pin each account to the version of its first call; old shapes are produced by <b>transformation modules</b> at the edge, so the core code has one model.');
-      if (s.ver === 'none' && s.ct === 'none') notes.push('"No versioning" only works when additive change is <b>enforced</b>. Without diff or contract tests it is just breaking in place.');
-      if (s.ver === 'header') notes.push('Header or media-type versions keep URLs stable but hide the version from logs, caches and curl users; add <code>Vary</code> and log it explicitly.');
+      if (s.ver === 'none' && s.ct === 'none') notes.push('"No versioning" only works when additive change is <b>enforced</b>. Without a diff or contract tests it is just breaking in place.');
+      if (s.ver === 'header') notes.push('Header or media-type versions keep URLs stable but hide the version from logs, caches and people testing by hand; add a <code>Vary</code> header and log the version explicitly.');
       if (s.page === 'offset') notes.push('<code>OFFSET 100000</code> makes the database read and discard 100 000 rows, and inserts shift pages (duplicates, skips). Use a cursor for feeds and exports.');
       if (s.ct === 'cdc') notes.push('Consumer-driven contracts only test <b>what consumers declared</b>; Hyrum\'s Law means undeclared behaviour can still break someone.');
       let verdict;
-      if (s.ct === 'none' && s.ver === 'none') verdict = '❌ <b>No versions and no checks</b>: every change is a gamble on consumers you cannot see.';
-      else if (s.ct === 'none') verdict = '⚠ <b>Versioning without checks</b>: you will find accidental breaks when consumers page you. Add a schema diff in CI at least.';
-      else if (s.style === 'graphql' && s.page === 'offset') verdict = '⚠ <b>Use Relay-style cursor connections</b> in GraphQL; offset arguments make deep pages slow and unstable.';
-      else if (s.ct === 'cdc' && (s.ver === 'none' || s.ver === 'date')) verdict = '✅ <b>Evolve without breaking</b>: additive change enforced by diff and consumer contracts, versions only when truly needed.';
-      else if (s.page === 'offset') verdict = '👍 <b>Sound governance</b>, but switch large or changing lists to cursor pagination.';
-      else verdict = '👍 <b>Solid default.</b> Keep majors rare and bundle breaking changes.';
+      if (s.ct === 'none' && s.ver === 'none') verdict = '❌ <b>Bad for any API with outside callers.</b> There are no versions and no checks, so every change may break a consumer you cannot see, and you learn about it from them. <b>To fix it:</b> add at least the schema diff in CI.';
+      else if (s.ct === 'none') verdict = '⚠ <b>Risky: you have versions but nothing that detects a break.</b> An accidental rename inside v1 still reaches consumers, and you find out when they complain. Acceptable only for an API with one caller in your own team. <b>To fix it:</b> add the schema diff in CI.';
+      else if (s.style === 'graphql' && s.page === 'offset') verdict = '⚠ <b>Mostly sound, but the paging is wrong for GraphQL.</b> Offset arguments make deep pages slow and unstable. <b>To fix it:</b> switch to cursor paging (in GraphQL this is the Relay-style "connection" pattern).';
+      else if (s.ct === 'cdc' && (s.ver === 'none' || s.ver === 'date')) verdict = '✅ <b>Good for a platform with many outside consumers.</b> Changes are additive, the diff and the consumer contracts enforce it, and consumers are never forced to move. The cost: the highest tooling and team effort of all the options.';
+      else if (s.page === 'offset') verdict = '👍 <b>Good rules, with one weak spot: offset paging.</b> It is fine for small admin tables and bad for large or changing lists, where deep pages get slow and rows are skipped. <b>To fix it:</b> switch those lists to cursor paging.';
+      else verdict = '👍 <b>Good default for most teams.</b> Breaks are caught before release, and lists stay fast at any depth. The remaining cost is that each new major version makes every consumer do work. <b>So:</b> keep major versions rare and bundle breaking changes.';
       const labels = {
         svc: { label: 'Orders API', sub: { rest: 'REST · OpenAPI 3.1', grpc: 'gRPC · proto3', graphql: 'GraphQL subgraph', async: 'publishes events' }[s.style] },
         spec: { label: 'Contract in Git', sub: { rest: 'openapi.yaml', grpc: 'orders.proto', graphql: 'schema.graphql', async: 'asyncapi.yaml' }[s.style] },
@@ -318,7 +365,7 @@ SD.register({
 
   widget: {
     title: 'Schema-change checker',
-    caption: 'Start from a real <b>Order</b> schema shown as OpenAPI or Protobuf. Apply changes one by one. The checker diffs the new schema against the original using the standard compatibility rules, then runs each consumer\'s <b>contract</b> (the fields it reads, the fields it sends, the enum values it uses) and shows exactly whose tests fail.'
+    caption: 'On the left is the contract of an <b>Order</b>: its fields and the allowed values of <code>status</code>. On the right are three consumers and whether their contract tests still pass. Each button applies one change to the contract. Try this order. <b>1.</b> Press <b>+ optional field discount</b>: the diff says SAFE and all three consumers pass. This is the kind of change you can always ship. <b>2.</b> Press <b>Rename customer_name</b>: the diff says BREAKING and the Partner fails, because it reads the old name. <b>3.</b> Press <b>Add enum DISPUTED</b>: the diff only says RISKY, but the Mobile app fails. Only the consumer test shows who is hurt. <b>4.</b> Switch the view to <b>Protobuf</b> and look at the rename again: there it is safe on the wire, because Protobuf identifies fields by number, not by name. The text below the picture says for every change whether it is safe to release, and the safe way to make it.'
   },
 
   realWorld: {
