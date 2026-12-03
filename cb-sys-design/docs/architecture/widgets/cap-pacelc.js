@@ -133,7 +133,7 @@ SD.widget('cap-pacelc', function (root, ctx) {
       bSt.fg.setAttribute('width', Math.max(4, barW * stale));
       bSt.fg.setAttribute('fill', stale < 0.01 ? 'var(--ok)' : stale < 0.2 ? 'var(--warn)' : 'var(--err)');
       bSt.val.textContent = (stale * 100).toFixed(stale < 0.1 && stale > 0 ? 1 : 0) + '%';
-      pNote.textContent = pr === 1 ? 'EL: answer from C now, maybe missing the last West write' : 'EC: wait one RTT for a West replica; R + W > N';
+      pNote.textContent = pr === 1 ? 'EL (else latency): answer from C now, maybe missing the last West write. Fine for feeds, wrong for balances.' : 'EC (else consistency): wait one round trip for a West replica; R + W > N, so the read is always current.';
       pStats.innerHTML = '';
       [['choice', pr === 1 ? 'EL (latency)' : 'EC (consistency)'], ['R + W vs N', (pr + 2) + (pr + 2 > 3 ? ' > 3 overlap' : ' = 3 no overlap')], ['replication lag', '≈ ' + lagMs + ' ms']]
         .forEach(([k, v]) => pStats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));

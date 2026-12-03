@@ -148,7 +148,7 @@ SD.register({
   },
 
   api: [
-    { m: 'ADR', p: 'ADR-017: consistency per data class', d: 'Context, decision and consequences: <b>ledger = CP</b> (strict quorum, fail fast in partition), <b>cart = AP</b> (accept locally, merge on heal), <b>catalog = EL</b> (stale replica reads OK for 5 s). Names the PACELC letter for each.' },
+    { m: 'ADR', p: 'ADR-017: consistency per data class', d: 'An architecture decision record (ADR) with context, decision and consequences: <b>ledger = CP</b> (strict quorum, fail fast in partition), <b>cart = AP</b> (accept locally, merge on heal), <b>catalog = EL</b> (stale replica reads OK for 5 s). Names the PACELC letter for each.' },
     { m: 'POLICY', p: 'Consistency contract per endpoint', d: 'For every API: read level (<code>ONE</code> / <code>LOCAL_QUORUM</code> / strong), write level, staleness bound, and what the caller sees in partition (<code>503 + Retry-After</code> vs degraded success).' },
     { m: 'YAML', p: 'Driver profiles', d: 'Named execution profiles such as <code>ledger</code> (<code>LOCAL_QUORUM</code> + serial <code>LOCAL_SERIAL</code>) and <code>feed</code> (<code>LOCAL_ONE</code>), so code picks a profile, not a raw level.' },
     { m: 'SQL', p: 'synchronous_standby_names', d: 'Postgres quorum commit: <code>ANY 1 (replica_b, replica_c)</code>. Documents which commits wait for a standby and the RPO this buys.' },
