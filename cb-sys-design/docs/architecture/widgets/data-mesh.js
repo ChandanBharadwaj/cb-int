@@ -19,12 +19,12 @@ SD.widget('data-mesh', function (root, ctx) {
   ];
   const WIDENING = { 'int4>int8': 1, 'float4>float8': 1, 'varchar>text': 1 };
   const CHANGES = [
-    { id: 'add', label: '+ channel', apply: (c) => c.fields.push({ name: 'channel', type: 'text', required: false }) },
-    { id: 'rename', label: 'total → amount', apply: (c) => { c.fields.find((f) => f.name === 'total').name = 'amount'; } },
-    { id: 'drop', label: 'drop coupon', apply: (c) => { c.fields = c.fields.filter((f) => f.name !== 'coupon'); } },
-    { id: 'widen', label: 'order_id → int8', apply: (c) => { c.fields.find((f) => f.name === 'order_id').type = 'int8'; } },
-    { id: 'null', label: 'email nullable', apply: (c) => { c.fields.find((f) => f.name === 'email').required = false; } },
-    { id: 'sla', label: 'freshness 1 h → 6 h', apply: (c) => { c.freshnessH = 6; } }
+    { id: 'add', label: 'Add column "channel"', apply: (c) => c.fields.push({ name: 'channel', type: 'text', required: false }) },
+    { id: 'rename', label: 'Rename total → amount', apply: (c) => { c.fields.find((f) => f.name === 'total').name = 'amount'; } },
+    { id: 'drop', label: 'Remove column "coupon"', apply: (c) => { c.fields = c.fields.filter((f) => f.name !== 'coupon'); } },
+    { id: 'widen', label: 'Bigger number type for order_id', apply: (c) => { c.fields.find((f) => f.name === 'order_id').type = 'int8'; } },
+    { id: 'null', label: 'Allow empty email', apply: (c) => { c.fields.find((f) => f.name === 'email').required = false; } },
+    { id: 'sla', label: 'Promise 6 h freshness, not 1 h', apply: (c) => { c.freshnessH = 6; } }
   ];
   const on = {}; let mode = 'none';
 
@@ -35,15 +35,15 @@ SD.widget('data-mesh', function (root, ctx) {
     const readers = (name) => CONSUMERS.filter((c) => c.reads.indexOf(name) >= 0).map((c) => c.name);
     oldC.fields.forEach((o) => {
       const n = newBy[o.name];
-      if (!n) { out.push({ field: o.name, tag: 'removed', breaking: true, hit: readers(o.name), why: '<code>' + o.name + '</code> removed or renamed: every reader of it fails' }); return; }
+      if (!n) { out.push({ field: o.name, tag: 'removed', breaking: true, hit: readers(o.name), why: '<code>' + o.name + '</code> is gone (removed or renamed): every query that reads it fails' }); return; }
       if (n.type !== o.type) {
         const wide = !!WIDENING[o.type + '>' + n.type];
-        out.push({ field: o.name, tag: wide ? 'widened' : 'retyped', breaking: !wide, hit: wide ? [] : readers(o.name), why: '<code>' + o.name + '</code> ' + o.type + ' → ' + n.type + (wide ? ': widening, old values still fit' : ': incompatible type') });
+        out.push({ field: o.name, tag: wide ? 'widened' : 'retyped', breaking: !wide, hit: wide ? [] : readers(o.name), why: '<code>' + o.name + '</code> ' + o.type + ' → ' + n.type + (wide ? ': the new type is wider, so every old value still fits' : ': the new type cannot hold the old values') });
       }
-      if (o.required && !n.required) out.push({ field: o.name, tag: 'nullable', breaking: true, hit: readers(o.name), why: '<code>' + o.name + '</code> was NOT NULL, may now be NULL: readers that never expected NULL compute wrong results' });
+      if (o.required && !n.required) out.push({ field: o.name, tag: 'nullable', breaking: true, hit: readers(o.name), why: '<code>' + o.name + '</code> always had a value, and may now be empty (NULL): readers that never expected an empty value compute wrong results without any error' });
     });
-    newC.fields.forEach((n) => { if (!oldC.fields.some((o) => o.name === n.name)) out.push({ field: n.name, tag: 'added', breaking: false, hit: [], why: '<code>' + n.name + '</code> added: readers that select named columns are unaffected' }); });
-    if (newC.freshnessH > oldC.freshnessH) out.push({ field: '@sla', tag: 'weaker', breaking: true, hit: CONSUMERS.filter((c) => c.needH < newC.freshnessH).map((c) => c.name), why: 'freshness guarantee ' + oldC.freshnessH + ' h → ' + newC.freshnessH + ' h: weaker promise, breaks consumers that need fresher data' });
+    newC.fields.forEach((n) => { if (!oldC.fields.some((o) => o.name === n.name)) out.push({ field: n.name, tag: 'added', breaking: false, hit: [], why: '<code>' + n.name + '</code> added: readers that ask for columns by name do not notice' }); });
+    if (newC.freshnessH > oldC.freshnessH) out.push({ field: '@sla', tag: 'weaker', breaking: true, hit: CONSUMERS.filter((c) => c.needH < newC.freshnessH).map((c) => c.name), why: 'freshness guarantee ' + oldC.freshnessH + ' h → ' + newC.freshnessH + ' h: a weaker promise, which breaks consumers that need fresher data' });
     return out;
   }
   function compute() {
@@ -66,14 +66,14 @@ SD.widget('data-mesh', function (root, ctx) {
       controls.append(b);
     });
     const seg = el('div', { class: 'w-seg', role: 'group', 'aria-label': 'Enforcement' });
-    const mb = [['none', 'No contract'], ['ci', 'CI gate'], ['v2', 'CI gate + v2 side by side']].map(([v, l]) => {
+    const mb = [['none', 'No contract'], ['ci', 'Check in the build'], ['v2', 'Check + publish version 2']].map(([v, l]) => {
       const b = el('button', { class: 'btn', text: l });
       b.onclick = () => { mode = v; sync(); paint(); };
       b._v = v; seg.append(b); return b;
     });
     const sync = () => mb.forEach((b) => b.classList.toggle('primary', b._v === mode));
     sync();
-    root.append(controls, el('div', { class: 'w-controls' }, el('label', null, 'Enforcement '), seg));
+    root.append(controls, el('div', { class: 'w-controls' }, el('label', null, 'How the contract is enforced '), seg));
 
     const W = narrow ? 360 : 700, rowH = 27, cH = 66;
     const fx = 6, fw = narrow ? 348 : 330, fy = 30;
@@ -127,9 +127,9 @@ SD.widget('data-mesh', function (root, ctx) {
         let tone = 'ok', status = 'ok';
         if (hits) {
           affected++;
-          if (mode === 'none') { tone = 'err'; status = 'breaks in production'; }
-          else if (mode === 'ci') { tone = 'ok'; status = 'protected'; }
-          else { tone = 'warn'; status = 'stays on v1, migrates'; }
+          if (mode === 'none') { tone = 'err'; status = '✗ breaks in production'; }
+          else if (mode === 'ci') { tone = 'ok'; status = '✓ protected'; }
+          else { tone = 'warn'; status = 'stays on v1, moves later'; }
         }
         S.append(svg('rect', { x: cx, y, width: cw, height: cH, rx: 10, fill: 'var(--surface)', stroke: hits ? COL[tone] : 'var(--border)', 'stroke-width': 2 }));
         S.append(T(cx + 12, y + 22, c.name, 15, 700));
@@ -144,18 +144,18 @@ SD.widget('data-mesh', function (root, ctx) {
         });
       });
       // ---- outcome ----
-      const outcome = !r.d.length ? 'no change' : blocked ? 'build blocked' : mode === 'v2' && r.breaking.length ? 'v1 kept + v2 published' : 'deployed as ' + r.version;
+      const outcome = !r.d.length ? 'no change' : blocked ? 'change blocked in the build' : mode === 'v2' && r.breaking.length ? 'v1 kept + v2 published' : 'shipped as version ' + r.version;
       stats.innerHTML = '';
-      [['breaking', r.breaking.length], ['compatible', r.compat.length], ['consumers affected', affected + ' / ' + CONSUMERS.length], ['outcome', outcome]]
+      [['breaking changes', r.breaking.length], ['compatible changes', r.compat.length], ['consumers affected', affected + ' / ' + CONSUMERS.length], ['outcome', outcome]]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: k + ': <b>' + v + '</b>' })));
-      vd.innerHTML = !r.d.length ? 'Toggle a change above. Try <b>total → amount</b> with <b>No contract</b>, then switch the enforcement mode.'
-        : !r.breaking.length ? '✅ Only compatible changes: a <b>minor</b> version (' + r.version + '). No consumer needs to act.'
-        : mode === 'none' ? '❌ The change ships. <b>' + affected + ' consumer' + (affected === 1 ? '' : 's') + '</b> break' + (affected === 1 ? 's' : '') + ' in production and the producer hears about it from an incident.'
-        : mode === 'ci' ? '⚠ The producer\'s build fails and lists the affected consumers. Nothing breaks, but the change cannot ship until it becomes a new major version.'
-        : '✅ v1 stays as it is; <b>v2</b> is published next to it with a sunset date. ' + affected + ' consumer' + (affected === 1 ? '' : 's') + ' migrate' + (affected === 1 ? 's' : '') + ' on a schedule. Cost: two ports to run until v1 is retired.';
+      vd.innerHTML = !r.d.length ? 'Press a change above. Try <b>Rename total → amount</b> with <b>No contract</b>, then switch to the other two ways of enforcing the contract.'
+        : !r.breaking.length ? '✅ <b>Safe to ship.</b> Only compatible changes, so this is a <b>minor</b> version (' + r.version + '). No consumer needs to do anything.'
+        : mode === 'none' ? '❌ <b>Wrong outcome.</b> Nothing checks the change, so it ships. <b>' + affected + ' consumer' + (affected === 1 ? '' : 's') + '</b> break' + (affected === 1 ? 's' : '') + ' in production, and the producer hears about it from an incident. <b>To fix it:</b> choose "Check in the build" or "Check + publish version 2".'
+        : mode === 'ci' ? '⚠ <b>Safe, but stuck.</b> The producer\'s build fails and lists the affected consumers. Nothing breaks. But the change cannot ship in place. <b>Next step:</b> choose "Check + publish version 2" to release it as a new major version.'
+        : '✅ <b>The right way to ship a breaking change.</b> Version 1 stays as it is. <b>Version 2</b> is published next to it, and version 1 gets a switch-off (sunset) date. ' + affected + ' consumer' + (affected === 1 ? '' : 's') + ' migrate' + (affected === 1 ? 's' : '') + ' on a schedule. The cost: two versions to run until version 1 is retired.';
       log.innerHTML = '';
       r.d.forEach((x) => log.append(el('div', { html: (x.breaking ? '<b style="color:var(--err)">BREAKING</b> ' : '<b style="color:var(--ok)">compatible</b> ') + x.why + (x.hit.length ? ' → ' + x.hit.join(', ') : '') })));
-      if (!r.d.length) log.append(el('div', { html: 'Contract 1.0.0: 5 fields, freshness ≤ 1 h, 3 subscribed consumers.' }));
+      if (!r.d.length) log.append(el('div', { html: 'Contract 1.0.0: 5 columns, data at most 1 h old, 3 subscribed consumers. Nothing has changed yet.' }));
     }
     paint();
   }

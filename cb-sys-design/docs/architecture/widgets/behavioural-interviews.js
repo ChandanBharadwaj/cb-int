@@ -68,11 +68,11 @@ SD.widget('behavioural-interviews', function (root, ctx) {
     if (!total) return { w, total, share, iN, weN, nums, mins, score: 0, tips: ['Write a draft, or load an example, to see the checks.'], iStarts };
     // 1. I vs we (25)
     if (iN >= 2 && iN >= 2 * weN) score += 25; else if (iN > weN) { score += 15; t.push(['warn', 'Action still leans on <b>"we"</b> (' + iN + ' I-words, ' + weN + ' we-words). Credit the team once, then say what <b>you</b> did.']); }
-    else { score += iN ? 6 : 0; t.push(['err', 'Action says <b>"we"</b> at least as often as "I" (' + iN + ' vs ' + weN + '). The interviewer cannot tell what your part was.']); }
+    else { score += iN ? 6 : 0; t.push(['err', '<b>Weak:</b> the Action says <b>"we"</b> at least as often as "I" (' + iN + ' vs ' + weN + '). The interviewer cannot tell what your part was. <b>Fix:</b> credit the team in one sentence, then start each step with "I" and a verb.']); }
     if (w.A.length && iStarts < 2) t.push(['warn', 'Only ' + iStarts + ' Action sentence' + (iStarts === 1 ? ' starts' : 's start') + ' with "I". Aim for three to five: I measured, I proposed, I wrote.']);
     // 2. number in result (25)
     if (nums >= 2) score += 25; else if (nums === 1) { score += 18; t.push(['warn', 'Result has one number. A <b>before and an after</b> is stronger: "from 2 a month to 0".']); }
-    else t.push(['err', 'Result has <b>no number</b>. Add what changed and by how much, even roughly.']);
+    else t.push(['err', '<b>Weak:</b> the Result has <b>no number</b>, so there is no proof that anything changed. <b>Fix:</b> add what changed and by how much, even roughly.']);
     // 3. balance (30)
     PARTS.forEach((p) => {
       const s = share[p.k];
@@ -83,7 +83,7 @@ SD.widget('behavioural-interviews', function (root, ctx) {
     if (mins >= 1.5 && mins <= 3.5) score += 20; else if (mins >= 1 && mins <= 4.5) { score += 10; t.push(['warn', 'About ' + mins.toFixed(1) + ' min spoken. Aim for 2–3 minutes.']); }
     else t.push(['warn', mins < 1 ? 'Under a minute spoken: there is not enough detail to score. Add actions and reasons.' : 'Over ' + Math.floor(mins) + ' minutes spoken: the interviewer loses time for follow-ups. Cut context first.']);
     if (!/learn|next time|differently|since then|now i/i.test(boxes.R.ta.value)) t.push(['info', 'Optional: end with one line on what you <b>learned</b> or changed afterwards.']);
-    if (!t.filter((x) => x[0] !== 'info').length) t.unshift(['ok', 'Good shape. Now say it aloud three times, and prepare three follow-ups: why this option, what exactly you did, what you would change.']);
+    if (!t.filter((x) => x[0] !== 'info').length) t.unshift(['ok', '<b>This is a strong draft:</b> it says what you did, ends on numbers and spends most of the time on your actions. Now say it aloud three times, and prepare three follow-ups: why this option, what exactly you did, what you would change.']);
     return { w, total, share, iN, weN, nums, mins, score: Math.round(score), tips: t, iStarts };
   }
 
@@ -93,7 +93,7 @@ SD.widget('behavioural-interviews', function (root, ctx) {
     const H = 30 + PARTS.length * rh + 34 + 44;
     S.setAttribute('viewBox', '0 0 ' + VW + ' ' + H); S.innerHTML = '';
     const tx = (x, y, s, o) => S.append(svg('text', Object.assign({ x, y, fill: 'var(--text)', style: 'font:600 14px var(--sans)', text: s }, o || {})));
-    tx(lx, 20, 'Share of words (shaded = target)', { style: 'font:700 15px var(--sans)' });
+    tx(lx, 20, narrow ? 'Share of words (shaded = target)' : 'Share of words per part (shaded = target, green = inside it)', { style: 'font:700 15px var(--sans)' });
     PARTS.forEach((p, i) => {
       const y = 30 + i * rh, s = r.share[p.k], inBand = r.total && s >= p.lo && s <= p.hi;
       tx(lx, y + 19, narrow ? p.name : p.k + ' · ' + p.name);
@@ -116,7 +116,7 @@ SD.widget('behavioural-interviews', function (root, ctx) {
 
     PARTS.forEach((p) => { boxes[p.k].cnt.textContent = '(' + r.w[p.k].length + ' words)'; });
     stats.innerHTML = '';
-    const grade = r.score >= 85 ? 'ready to rehearse' : r.score >= 60 ? 'needs an edit' : 'rewrite';
+    const grade = r.score >= 85 ? 'strong: ready to rehearse' : r.score >= 60 ? 'mixed: needs an edit' : 'weak: rewrite it';
     [['Score', r.total ? r.score + '/100 · ' + grade : '–'], ['Spoken length', r.total ? '≈ ' + r.mins.toFixed(1) + ' min (' + r.total + ' words)' : '–'],
       ['I : we', r.iN + ' : ' + r.weN], ['Numbers in Result', r.nums]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', style: { fontSize: '13px' }, html: k + ': <b>' + v + '</b>' })));

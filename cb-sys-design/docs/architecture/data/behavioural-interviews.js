@@ -9,9 +9,9 @@
     examples: 'STAR, Amazon Leadership Principles, Google',
     tagline: 'Turn your real work into <b>8–10 short stories</b>. Tell each one as <b>Situation, Task, Action, Result</b>, say <b>"I"</b>, end on a <b>number</b>, and be ready for three follow-up questions.',
     tldr: {
-      problem: 'A strong engineer answers "tell me about a time you disagreed with someone" with four minutes of project background, says "we" throughout, and stops without a result. The interviewer has nothing to write down. The feedback says "could not assess ownership", and the offer comes in a level lower, or not at all.',
-      idea: 'A behavioural interview is a <b>structured interview</b>: the interviewer has a list of <b>signals</b> (ownership, conflict, judgement, impact) and a <b>rubric</b>, and needs evidence from your past for each one. Prepare a <b>story bank</b> of 8–10 real stories, map them to the common question families, and tell each as <b>STAR</b> in about two to three minutes, with most of the time on <b>your actions</b>.',
-      insight: 'The interviewer is not judging the story. They are <b>collecting evidence for a written report</b> that other people will read in a debrief. Make the evidence easy to copy down: what <b>you</b> did, why you chose it, what changed, and by how much. The follow-up questions are where the level is decided, so prepare the second and third layer of every story.',
+      problem: 'A strong engineer is asked "tell me about a time you disagreed with someone". She gives four minutes of project background, says "we" throughout, and stops without saying how it ended. The interviewer has nothing to write down. The feedback says "could not assess ownership", and the offer comes in one job level lower, or not at all.',
+      idea: 'A <b>behavioural interview</b> asks about things you really did, because past behaviour is the best available evidence of how you work. It is a <b>structured interview</b>: the interviewer has a fixed list of <b>signals</b> to look for (ownership, handling conflict, judgement, impact) and a written scale, called a <b>rubric</b>, for rating each one. Prepare a <b>story bank</b> of 8–10 real stories, tag each with the kinds of question it can answer, and tell each one in <b>STAR</b> order: <b>S</b>ituation (the background), <b>T</b>ask (what you had to achieve), <b>A</b>ction (what you did), <b>R</b>esult (what changed). Take about two to three minutes and spend most of it on <b>your actions</b>.',
+      insight: 'The interviewer is not judging how entertaining the story is. They are <b>collecting evidence for a written report</b> that other people read in a decision meeting (the debrief). Make the evidence easy to copy down: what <b>you</b> did, why you chose it, what changed, and by how much. The follow-up questions are where your job level is decided, so prepare the second and third layer of every story.',
       numbers: [
         { v: '16', l: 'Amazon Leadership Principles, each a source of behavioural questions (Amazon, current list)' },
         { v: '8–10', l: 'stories in a bank that covers the common question families (rule of thumb)' },
@@ -20,18 +20,18 @@
     },
 
     intro: {
-      what: 'A behavioural interview asks about things you <b>actually did</b>: "Tell me about a time when…". The idea is that past behaviour in a real situation is better evidence than an opinion about what you would do. <b>STAR</b> (Situation, Task, Action, Result) is a simple order for telling such a story so the listener can follow it and take notes.',
+      what: 'Most interview rounds test what you <b>know</b>: coding, system design. One round tests how you <b>work with people and problems</b>. This is the <b>behavioural interview</b>. Its questions start with "Tell me about a time when…" and ask for something you <b>actually did</b>. The reasoning: what you did in a real situation is better evidence than your opinion about what you would do.<br><br>The interviewer is not chatting. They have been given a short list of <b>signals</b> to find. A signal is a piece of evidence for a skill, such as "fixed a problem nobody asked them to fix" (ownership) or "resolved a disagreement with data" (conflict). They also have a <b>rubric</b>: a written scale that says what a weak, mixed and strong answer looks like for each skill. After the interview they write down what you said under each heading.<br><br>Those written notes go to a meeting called the <b>debrief</b>, where all the interviewers compare notes and decide two things: hire or not, and at which <b>level</b> (for example senior or staff engineer). The people in that meeting only have the notes. If a skill has no evidence written under it, it counts as not shown.<br><br><b>STAR</b> is an order for telling a story so that the notes are easy to take. <b>S</b>ituation: the background, in two sentences. <b>T</b>ask: what you had to achieve and your role, in one sentence. <b>A</b>ction: what <b>you</b> did and why, step by step. This is about half the answer. <b>R</b>esult: what changed, with a number before and after, plus one line on what you learned.<br><br>You cannot build such a story on the spot. So you prepare a <b>story bank</b>: 8–10 real stories from your work, each labelled with the kinds of question (the <b>question families</b>: ownership, conflict, failure and so on) that it can answer. In the interview you pick the story that fits, tell it in two to three minutes, and keep the details ready for follow-up questions.<br><br>This matters because a good engineer with unprepared stories is often rated lower than a weaker engineer whose stories are clear. The interview measures the evidence you give, not the work you did.',
       analogy: {
         icon: '🧾',
         title: 'An expense claim, not a holiday story',
         text: 'When you claim expenses, the finance team does not want the story of your trip. They want receipts they can file under fixed headings. A behavioural interviewer is the same: they have headings (ownership, conflict, impact) and need a "receipt" for each one, in the form of a specific thing you did and its result. The analogy breaks down in one place: a good interviewer also asks follow-up questions to check that the receipt is real.'
       },
-      problem: 'A senior backend engineer has ten years of good work. Asked about a failure, she says "we had a migration that went badly, but we fixed it and learned a lot". That is true and useless: no situation, no personal action, no result. The question this page answers is: <b>how do I turn my real experience into evidence an interviewer can score?</b>',
+      problem: 'A senior backend engineer has ten years of good work. The interviewer asks: "Tell me about a time you failed." She answers: "We had a migration that went badly, but we fixed it and learned a lot."<br><br>Every word is true, and the interviewer can score none of it. <b>No situation</b>: which migration, and what was at stake? <b>No personal action</b>: "we fixed it" does not say what she did. <b>No result</b>: how badly, for how long, and what changed afterwards?<br><br>Compare the same event told with the missing parts: "I created an index on a table of about 400 million rows without the <code>CONCURRENTLY</code> option. Writes were blocked for 11 minutes. I cancelled the statement, wrote the postmortem, and added an automatic check that rejects that kind of migration." Now the interviewer can write down a mistake she owned, a cost, and a lasting fix.<br><br>The question this page answers is: <b>how do I turn my real experience into evidence an interviewer can score?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Improvise from memory',
-          text: 'The obvious plan: you know your own career, so you will think of an example when the question comes. You prepare the technical rounds and leave this one to conversation.',
+          text: 'The obvious plan: you know your own career, so you will think of an example when the question comes. You prepare the technical rounds and leave this one to conversation. <b>This works until the question is one you have not thought about</b>, and under pressure that is most of them.',
           scene: {
             nodes: [
               { id: 'int', label: 'Interviewer', sub: '"Tell me about…"', kind: 'person', at: [70, 0] },
@@ -45,7 +45,7 @@
         {
           stage: 'breaks',
           title: 'Long background, "we", no result',
-          text: 'Under pressure you pick the first project that comes to mind, spend three minutes on <b>background</b>, describe what <b>the team</b> did, and run out of time before the result. The interviewer\'s notes are empty where the rubric asks for evidence.',
+          text: 'Under pressure you pick the first project that comes to mind. You spend three minutes on <b>background</b>, describe what <b>the team</b> did, and run out of time before the result. <b>This is the problem:</b> the interviewer needs "what did this person do, and what changed?" for the rubric (the rating scale), and your answer contains neither. Their notes stay empty, and empty notes count as a weak answer.',
           scene: {
             nodes: [
               { id: 'int', label: 'Interviewer', sub: 'needs evidence', kind: 'person', at: [70, 0] },
@@ -62,7 +62,7 @@
         {
           stage: 'fix',
           title: 'A story bank, told as STAR',
-          text: 'Before the interview you write down <b>8–10 real stories</b> and tag each with the question families it answers. In the room you pick one, tell it in STAR order in under three minutes, say <b>"I"</b>, and finish with a <b>measured result</b>.',
+          text: 'Before the interview you write down <b>8–10 real stories</b> and label each with the question families it answers. In the room you pick one, tell it in STAR order (Situation, Task, Action, Result) in under three minutes, say <b>"I"</b>, and finish with a <b>measured result</b>. <b>This is the fix because</b> every part of the answer lands under a heading on the interviewer\'s form. Choose a different structure only when the question is not about your past: for a "what would you do if…" question, give your reasoning first.',
           scene: {
             nodes: [
               { id: 'int', label: 'Interviewer', sub: '"Tell me about…"', kind: 'person', at: [70, 0] },
@@ -78,10 +78,10 @@
           }
         }
       ],
-      usedBy: ['Amazon (Leadership Principles, STAR)', 'Google (structured interviewing)', 'US federal hiring (OPM structured interviews)', 'Most large tech companies\' "behavioural" or "values" round', 'Engineering-manager and staff-engineer loops'],
+      usedBy: ['Amazon (Leadership Principles, STAR)', 'Google (structured interviewing)', 'US federal hiring: Office of Personnel Management (OPM) structured interviews', 'Most large tech companies\' "behavioural" or "values" round', 'Engineering-manager and staff-engineer loops'],
       whenToUse: [
         'Any question that starts <b>"Tell me about a time…"</b>, "Give me an example of…" or "Describe a situation where…"',
-        'Values or principles rounds, hiring-manager rounds and the <b>bar raiser</b> style interview',
+        'Values or principles rounds, hiring-manager rounds and the <b>bar raiser</b> style interview (an interviewer from another team who checks that the hiring standard is kept)',
         'Promotion packets and self-reviews: the same stories, written down'
       ],
       whenNot: [
@@ -90,14 +90,22 @@
         'Explaining a decision to an executive at work: lead with the answer, as in <a href="stakeholder-communication.html">Stakeholder Communication</a>'
       ],
       glossary: [
-        { term: 'Behavioural question', def: 'A question about something you did in the past, used as evidence of how you work.' },
-        { term: 'Hypothetical (situational) question', def: 'A question about what you would do in an invented situation.' },
-        { term: 'STAR', def: 'Situation, Task, Action, Result: the order in which to tell a story.' },
-        { term: 'Signal', def: 'A piece of evidence for or against a competency, such as "took ownership without being asked".' },
+        { term: 'Behavioural question', def: 'A question about something you did in the past ("Tell me about a time…"), used as evidence of how you work.' },
+        { term: 'Hypothetical (situational) question', def: 'A question about what you would do in an invented situation ("What would you do if…"). It asks for reasoning, not a past event.' },
+        { term: 'STAR', def: 'Situation, Task, Action, Result: the order in which to tell a story. Background, your goal, what you did, what changed.' },
+        { term: 'Structured interview', def: 'An interview where every candidate gets planned questions and every answer is rated on the same written scale.' },
+        { term: 'Signal', def: 'A piece of evidence for or against a skill, such as "took ownership without being asked".' },
+        { term: 'Competency', def: 'A skill the company rates, such as ownership, handling conflict or judgement. Each has its own line on the interviewer\'s form.' },
         { term: 'Rubric', def: 'The written scale an interviewer uses to rate an answer for each competency.' },
         { term: 'Story bank', def: 'Your prepared list of 8–10 real stories, each tagged with the questions it can answer.' },
-        { term: 'Levelling', def: 'Deciding which job level (senior, staff…) your evidence supports.' },
-        { term: 'Debrief', def: 'The meeting where interviewers compare written feedback and decide.' }
+        { term: 'Question family', def: 'A group of questions that test the same thing: ownership, conflict, failure, ambiguity (unclear requirements), influence, mentoring, pressure, disagree-and-commit.' },
+        { term: 'Follow-up (probe)', def: 'A question the interviewer asks after your story to test depth and honesty: "why that option?", "what was your part?".' },
+        { term: 'Loop', def: 'All the interview rounds for one job at one company, often four to six in a day.' },
+        { term: 'Levelling', def: 'Deciding which job level (mid, senior, staff…) your evidence supports. Being placed one level lower than you applied for is called a down-level.' },
+        { term: 'Scope', def: 'How many people the story affected: only your own task, your team, or several teams. Wider scope supports a higher level.' },
+        { term: 'Debrief', def: 'The meeting where interviewers compare written feedback and decide.' },
+        { term: 'Leadership Principles (LPs)', def: 'Amazon\'s published list of 16 values, such as Ownership and Dive Deep. Its interviewers ask behavioural questions tied to them.' },
+        { term: 'Bar raiser', def: 'At Amazon, an interviewer from a different team who joins the loop as an objective third party.' }
       ]
     },
 
@@ -128,23 +136,24 @@
     },
 
     calculator: {
+      intro: 'This models your preparation, not the interview itself. A <b>story bank</b> is your list of prepared stories. A <b>question family</b> is a group of questions that test the same thing, such as ownership or conflict. The <b>loop</b> is the full set of interview rounds at one company. The first two results tell you whether you have <b>enough stories</b>: at least 2 per family, and no story told more than once. The rest tell you whether <b>one answer has the right length and shape</b>. Start with the defaults, which are healthy. Then lower the stories to 3 and watch the first two results turn into warnings. Then raise the answer length to 5 minutes and watch the time for follow-ups reach zero.',
       inputs: [
-        { id: 'stories', label: 'Stories in your bank', min: 2, max: 14, value: 8 },
-        { id: 'tags', label: 'Question families each story can answer (average)', min: 1, max: 4, step: 0.5, value: 2 },
-        { id: 'fams', label: 'Question families to cover', min: 4, max: 12, value: 8 },
-        { id: 'qs', label: 'Behavioural questions across the whole loop', min: 3, max: 20, value: 10 },
-        { id: 'mins', label: 'Length of one answer', min: 1, max: 6, step: 0.5, value: 2.5, unit: 'min' },
-        { id: 'wpm', label: 'Speaking rate', min: 110, max: 180, step: 5, value: 140, unit: 'wpm' }
+        { id: 'stories', label: 'Stories in your bank', help: 'How many real stories you have prepared. More is better, up to about 10; beyond that they get hard to rehearse.', min: 2, max: 14, value: 8 },
+        { id: 'tags', label: 'Question families each story can answer (average)', help: 'A good story fits more than one kind of question. For example, a story about an unowned batch job can answer both "ownership" and "ambiguity". 2 is typical.', min: 1, max: 4, step: 0.5, value: 2 },
+        { id: 'fams', label: 'Question families to cover', help: 'How many kinds of question you expect. This page lists 8: ownership, conflict, failure, ambiguity, influence, mentoring, pressure, disagree-and-commit.', min: 4, max: 12, value: 8 },
+        { id: 'qs', label: 'Behavioural questions across the whole loop', help: 'The total number of "tell me about a time" questions you expect from all interviewers in the day.', min: 3, max: 20, value: 10 },
+        { id: 'mins', label: 'Length of one answer', help: 'How long your first telling takes, before any follow-up question. Aim for 2 to 3 minutes.', min: 1, max: 6, step: 0.5, value: 2.5, unit: 'min' },
+        { id: 'wpm', label: 'Speaking speed (words per minute)', help: 'How fast you talk. 130–150 words a minute is a common estimate for conversation.', min: 110, max: 180, step: 5, value: 140, unit: 'wpm' }
       ],
       outputs: [
-        { label: 'Stories per question family (average)', fmt: 'raw', f: (v) => { const x = v.stories * v.tags / v.fams; return x.toFixed(1) + (x < 1 ? ' ❌ gaps certain' : x < 2 ? ' ⚠ thin: one bad fit and you repeat' : ' ✓ a choice for every question'); } },
-        { label: 'Times a story is reused in the loop (average)', fmt: 'raw', f: (v) => { const x = v.qs / v.stories; return x.toFixed(1) + '×' + (x > 1.5 ? ' ⚠ interviewers compare notes' : x > 1 ? ' (some repeats)' : ' ✓ no repeats needed'); } },
-        { label: 'Words in one answer', f: (v) => Math.round(v.mins * v.wpm) },
-        { label: 'Word budget S / T / A / R at 15 / 10 / 55 / 20%', fmt: 'raw', f: (v) => { const w = v.mins * v.wpm; return [0.15, 0.10, 0.55, 0.20].map((p) => Math.round(w * p)).join(' / '); } },
-        { label: 'Time left for follow-ups in a 5-minute question slot', fmt: 'raw', f: (v) => { const x = 5 - v.mins; return x <= 0 ? '0 min ❌ no room to probe' : x.toFixed(1) + ' min' + (x < 1.5 ? ' ⚠ tight' : ' ✓'); } },
-        { label: 'Rehearsal time: every story aloud 3 times', fmt: 'raw', f: (v) => Math.round(v.stories * v.mins * 3) + ' min' }
+        { label: 'Stories per question family (average)', help: 'How many of your stories fit each kind of question. Higher is better. 2 or more means you always have a choice; under 1 means some questions have no story.', fmt: 'raw', f: (v) => { const x = v.stories * v.tags / v.fams; return x.toFixed(1) + (x < 1 ? ' ❌ gaps certain' : x < 2 ? ' ⚠ thin: one bad fit and you repeat' : ' ✓ a choice for every question'); } },
+        { label: 'Times a story is reused in the loop (average)', help: 'Lower is better. 1 or less means each interviewer can hear a new story. Above 1 you must repeat stories, and the interviewers compare notes.', fmt: 'raw', f: (v) => { const x = v.qs / v.stories; return x.toFixed(1) + '×' + (x > 1.5 ? ' ⚠ interviewers compare notes' : x > 1 ? ' (some repeats)' : ' ✓ no repeats needed'); } },
+        { label: 'Words in one answer', help: 'Answer length times speaking speed. Use it as the size limit when you write the story down.', f: (v) => Math.round(v.mins * v.wpm) },
+        { label: 'Words for Situation / Task / Action / Result (15 / 10 / 55 / 20%)', help: 'The answer split into its four STAR parts. Action gets more than half because your actions are the evidence.', fmt: 'raw', f: (v) => { const w = v.mins * v.wpm; return [0.15, 0.10, 0.55, 0.20].map((p) => Math.round(w * p)).join(' / '); } },
+        { label: 'Time left for follow-ups in a 5-minute question slot', help: 'Higher is better. Follow-up questions are where depth is tested, so an answer that fills the whole slot leaves no room to show it.', fmt: 'raw', f: (v) => { const x = 5 - v.mins; return x <= 0 ? '0 min ❌ no room to probe' : x.toFixed(1) + ' min' + (x < 1.5 ? ' ⚠ tight' : ' ✓'); } },
+        { label: 'Rehearsal time: every story aloud 3 times', help: 'The practice time to plan for: stories times answer length times 3.', fmt: 'raw', f: (v) => Math.round(v.stories * v.mins * 3) + ' min' }
       ],
-      note: 'A coverage model, not a law. Stories per family is <code>stories × tags ÷ families</code>; under 2 means one awkward question forces a repeat. Reuse is <code>questions ÷ stories</code>. Interviewers write down what you said and compare notes, so the same story told three times gives one piece of evidence, not three. The 15/10/55/20 split and the 5-minute slot are <em>rules of thumb</em>; some companies allow longer answers. Speaking rate of 130–150 words a minute is a common conversational <em>estimate</em>.'
+      note: '<b>How the numbers are worked out.</b> Stories per family is <code>stories × families each story answers ÷ families to cover</code>. Reuse is <code>questions ÷ stories</code>. Words is <code>minutes × words per minute</code>, then split 15 / 10 / 55 / 20% over Situation, Task, Action and Result. This is a coverage model, not a law. The split and the 5-minute slot are <em>rules of thumb</em>; some companies allow longer answers. A speaking speed of 130–150 words a minute is a common conversational <em>estimate</em>. <b>What to notice:</b> under 2 stories per family, one awkward question forces a repeat. Interviewers write down what you said and compare notes, so the same story told three times gives one piece of evidence, not three.'
     },
 
     api: [
@@ -197,68 +206,92 @@
 
     scenarios: [
       {
-        id: 'strong', title: 'A prepared ownership answer', tone: 'ok',
+        id: 'strong', title: 'Strong answer: a prepared ownership story', tone: 'ok',
         steps: [
-          { text: 'Weeks before, you turn your <b>work log</b> into a bank of 9 stories and map each one to question families and to the company\'s published principles.', flow: ['worklog>bank', 'principles>bank'], badges: { bank: '9 stories' } },
-          { text: 'The interviewer has been assigned <b>Ownership</b> and asks: "Tell me about a time you fixed a problem that was not yours to fix."', flow: ['principles>int', 'int>q'], badges: { q: 'ownership' } },
-          { text: 'You pause, choose the <b>orphaned batch job</b> story, and say so in one sentence. Then Situation and Task in about 30 seconds.', flow: [['q>you', 'bank>you'], 'you>star'], badges: { star: 'S+T: 30 s' } },
-          { text: 'Ninety seconds of <b>Action</b> in the first person: "I traced… I split the batch… I proposed…". Then the <b>Result</b>: zero failed runs in six months.', nodes: ['star'], ok: ['star'], badges: { star: ['I · numbers', 'ok'] } },
-          { text: 'The answer maps cleanly onto the rubric. The interviewer copies down two facts and a number. That text is what the debrief reads.', flow: ['star>rubric', 'rubric>notes'], ok: ['rubric', 'notes'], badges: { notes: ['evidence', 'ok'] }, tone: 'ok' }
+          { text: 'Weeks before, you turn your <b>work log</b> (your running list of what you shipped, with numbers) into a <b>story bank</b> of 9 stories. You label each one with the question families and the company principles it can answer.', status: 'correct', flow: ['worklog>bank', 'principles>bank'], badges: { bank: '9 stories' } },
+          { text: 'The interviewer has been assigned the signal <b>Ownership</b>: do you fix problems without being told to? They ask: "Tell me about a time you fixed a problem that was not yours to fix."', flow: ['principles>int', 'int>q'], badges: { q: 'ownership' } },
+          { text: 'You pause, choose the <b>batch job with no owner</b> story, and say so in one sentence. Then you give the Situation and the Task in about 30 seconds. This is right: short background leaves the time for what you did.', status: 'correct', flow: [['q>you', 'bank>you'], 'you>star'], badges: { star: 'S+T: 30 s' } },
+          { text: 'Ninety seconds of <b>Action</b> in the first person: "I traced… I split the batch… I proposed…". Then the <b>Result</b>: zero failed runs in six months. Each "I" sentence is something the interviewer can copy down.', status: 'correct', nodes: ['star'], ok: ['star'], badges: { star: ['I · numbers', 'ok'] } },
+          { text: 'The answer fits the <b>rubric</b>, the rating scale for ownership. The interviewer writes down two facts and a number. That text is what the decision meeting (the debrief) reads.', status: 'correct', flow: ['star>rubric', 'rubric>notes'], ok: ['rubric', 'notes'], badges: { notes: ['evidence', 'ok'] }, tone: 'ok' },
+          { text: '<b>This is the strong answer.</b> It worked because the story was chosen in advance, the background was short, the actions were yours, and it ended on a number. <b>Use this kind of story</b>, a smaller problem where every step is yours, for questions about ownership, failure and conflict.', status: 'choose', nodes: ['bank', 'star', 'notes'], ok: ['star', 'notes'], badges: { star: ['strong', 'ok'] } }
         ]
       },
       {
-        id: 'we', title: 'The "we" answer with no result', tone: 'err',
+        id: 'we', title: 'Weak answer: all "we", no result', tone: 'err',
         steps: [
-          { text: 'No story bank. The question is about ownership; you grab the biggest project you remember.', flow: ['int>q', 'q>you'], hidden: ['bank', 'worklog'], warn: ['you'], badges: { you: ['improvising', 'warn'] } },
-          { text: 'Three minutes of <b>Situation</b>: the architecture, the reorg, the old vendor. Then "we migrated it, and it went well".', flow: ['you>star'], hidden: ['bank', 'worklog'], warn: ['star'], badges: { star: ['3 min context', 'warn'] } },
-          { text: 'The interviewer probes: "What was <b>your</b> part?" You answer "I was involved in most of it". There is still no decision, action or number to write down.', flow: ['q>probe', 'probe>star'], hidden: ['bank', 'worklog'], err: ['star'], badges: { probe: 'your part?', star: ['"we"', 'err'] } },
-          { text: 'The rubric line for ownership stays empty. The feedback reads "<b>could not assess</b>". In the debrief, no evidence counts the same as weak evidence.', flow: ['star>rubric', 'rubric>notes', 'notes>debrief', 'debrief>level'], hidden: ['bank', 'worklog'], err: ['rubric', 'level'], badges: { rubric: ['no signal', 'err'], level: ['no / down-level', 'err'] }, tone: 'err' }
+          { text: 'You have no story bank. The question is about ownership, and you grab the biggest project you remember.', status: 'problem', flow: ['int>q', 'q>you'], hidden: ['bank', 'worklog'], warn: ['you'], badges: { you: ['improvising', 'warn'] } },
+          { text: 'You spend three minutes on the <b>Situation</b>: the architecture, the reorganisation, the old vendor. Then: "we migrated it, and it went well". This is wrong in two ways. The background took the time, and "we" hides what you did.', status: 'wrong', flow: ['you>star'], hidden: ['bank', 'worklog'], warn: ['star'], badges: { star: ['3 min context', 'warn'] } },
+          { text: 'The interviewer tries to help with a follow-up: "What was <b>your</b> part?" You answer "I was involved in most of it". There is still no decision, action or number to write down.', status: 'wrong', flow: ['q>probe', 'probe>star'], hidden: ['bank', 'worklog'], err: ['star'], badges: { probe: 'your part?', star: ['"we"', 'err'] } },
+          { text: 'The rubric line for ownership stays empty. The feedback reads "<b>could not assess</b>". In the debrief, no evidence counts the same as weak evidence, so the result is a rejection or a lower level.', status: 'problem', flow: ['star>rubric', 'rubric>notes', 'notes>debrief', 'debrief>level'], hidden: ['bank', 'worklog'], err: ['rubric', 'level'], badges: { rubric: ['no signal', 'err'], level: ['no / down-level', 'err'] }, tone: 'err' },
+          { text: '<b>How to fix this answer:</b> cut the background to two sentences. Credit the team once ("four of us did the migration"), then give three to five sentences that start with "I" and a verb. End with a before and after number. A "we" story is never the right choice, even for a question about teamwork: the interviewer is rating you, not the team.', status: 'fix', nodes: ['star', 'rubric'], hidden: ['bank', 'worklog'], badges: { star: ['say "I"', 'info'], rubric: ['add a number', 'info'] } }
         ]
       },
       {
-        id: 'probe', title: 'Three follow-ups deep', tone: 'warn',
+        id: 'probe', title: 'Follow-up questions: three layers deep', tone: 'warn',
         steps: [
-          { text: 'You tell a good story about an index that removed the need for a cache. The interviewer starts to <b>dig</b>.', flow: ['you>star', 'q>probe'], badges: { probe: 'dig' } },
-          { text: 'Probe 1: "<b>Why</b> an index and not the cache?" You have this: the query plan showed a sequential scan, and a cache would have hidden it.', flow: ['probe>star'], ok: ['star'], badges: { probe: 'why?', star: ['ready', 'ok'] } },
-          { text: 'Probe 2: "<b>How</b> did you know p99 improved?" You give the before and after and where you measured them. A prepared number.', flow: ['probe>star'], ok: ['star'], badges: { probe: 'how measured?', star: ['1.8 s → 140 ms', 'ok'] } },
-          { text: 'Probe 3: "What would you <b>do differently</b>?" If you have never thought about it, you stall here. This is why each story needs a follow-up sheet.', flow: ['probe>star'], warn: ['star'], badges: { probe: 'differently?', star: ['prepare this', 'warn'] }, tone: 'warn' },
-          { text: 'A real story gets <b>more detailed</b> under probing. An inflated one gets vaguer. Interviewers are trained to notice the difference.', flow: ['star>rubric', 'rubric>notes'], ok: ['notes'], tone: 'ok' }
+          { text: 'You tell a good story about a database index that removed the need for a cache. The interviewer starts to <b>dig</b> with follow-up questions (also called probes). They do this to check that the story is real and that the decisions were yours.', flow: ['you>star', 'q>probe'], badges: { probe: 'dig' } },
+          { text: 'Follow-up 1: "<b>Why</b> an index and not the cache?" You are ready: the query plan showed the database reading the whole table (a sequential scan), and a cache would only have hidden that. A prepared reason is a strong answer.', status: 'correct', flow: ['probe>star'], ok: ['star'], badges: { probe: 'why?', star: ['ready', 'ok'] } },
+          { text: 'Follow-up 2: "<b>How</b> did you know the 99th percentile response time (p99: the slowest 1% of requests) improved?" You give the before and the after, and where you measured them. A prepared number is a strong answer.', status: 'correct', flow: ['probe>star'], ok: ['star'], badges: { probe: 'how measured?', star: ['1.8 s → 140 ms', 'ok'] } },
+          { text: 'Follow-up 3: "What would you <b>do differently</b>?" If you have never thought about it, you stall here, and a stall reads as a lack of reflection. This is the weak point of most prepared stories.', status: 'problem', flow: ['probe>star'], warn: ['star'], badges: { probe: 'differently?', star: ['prepare this', 'warn'] }, tone: 'warn' },
+          { text: 'The fix is a <b>follow-up sheet</b> for each story. Write short answers to: why this option, who disagreed, how you measured it, what you would change. A real story gets <b>more detailed</b> under questioning. An inflated one gets vaguer, and interviewers are trained to notice the difference.', status: 'fix', flow: ['star>rubric', 'rubric>notes'], ok: ['notes'], tone: 'ok' },
+          { text: '<b>Choose stories where you were close to the decision</b>, because those survive three layers of "why". Do not use a story where you only watched someone else decide: it sounds fine in the first telling and fails at the first follow-up.', status: 'choose', nodes: ['bank', 'probe', 'star'], badges: { bank: ['pick deep stories', 'info'] } }
         ]
       },
       {
-        id: 'loop', title: 'A full loop: five interviewers compare notes', tone: 'warn',
+        id: 'loop', title: 'A full interview day: five interviewers compare notes', tone: 'warn',
         steps: [
-          { text: 'An on-site has five rounds. Across them you get about <b>ten behavioural questions</b>, each mapped to a different principle.', flow: ['principles>int', 'int>q'], badges: { int: '5 interviewers', q: '~10 questions' } },
-          { text: 'With only three stories you tell the same migration story <b>three times</b>, to three different people.', flow: ['bank>you', 'you>star'], warn: ['bank'], badges: { bank: ['3 stories', 'warn'], star: 'same story ×3' }, tone: 'warn' },
-          { text: 'In the <b>debrief</b> the interviewers read each other\'s feedback. Three reports describe one event. The evidence is thin, and it looks like a narrow career.', flow: ['rubric>notes', 'notes>debrief'], warn: ['debrief'], badges: { debrief: ['1 event, 3 reports', 'warn'] } },
-          { text: 'With 8–10 stories tagged to families, each interviewer hears something new. Keep an <b>interview log</b> during the day so you know who heard what.', flow: ['worklog>bank', 'bank>you'], ok: ['bank', 'debrief'], badges: { bank: ['9 stories', 'ok'] }, tone: 'ok' }
+          { text: 'A full interview day (a <b>loop</b>) has five rounds. Across them you get about <b>ten behavioural questions</b>, each tied to a different company principle.', flow: ['principles>int', 'int>q'], badges: { int: '5 interviewers', q: '~10 questions' } },
+          { text: 'With only three stories you tell the same migration story <b>three times</b>, to three different people. Each telling feels fine in the room. The problem appears later.', status: 'problem', flow: ['bank>you', 'you>star'], warn: ['bank'], badges: { bank: ['3 stories', 'warn'], star: 'same story ×3' }, tone: 'warn' },
+          { text: 'In the <b>debrief</b> the interviewers read each other\'s feedback. Three reports describe one event. That is one piece of evidence, not three, and it looks like a narrow career. This is the wrong outcome for a strong candidate.', status: 'wrong', flow: ['rubric>notes', 'notes>debrief'], warn: ['debrief'], badges: { debrief: ['1 event, 3 reports', 'warn'] } },
+          { text: 'The fix: 8–10 stories labelled by question family, so each interviewer hears something new. Keep an <b>interview log</b> during the day, a short note of who heard which story.', status: 'fix', flow: ['worklog>bank', 'bank>you'], ok: ['bank', 'debrief'], badges: { bank: ['9 stories', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose a different story for each interviewer.</b> Repeating one is acceptable only when a later interviewer asks for that story by name, or when no other story fits and you say so openly: "I told part of this to your colleague; here is a different side of it."', status: 'choose', nodes: ['bank', 'debrief'], badges: { bank: ['2 per family', 'info'] } }
         ]
       },
       {
-        id: 'failure', title: 'An honest failure story', tone: 'ok',
+        id: 'failure', title: 'Strong answer: an honest failure story', tone: 'ok',
         steps: [
-          { text: '"Tell me about a time you failed." The signal is <b>self-awareness and learning</b>, not whether you ever fail.', flow: ['int>q', 'q>you'], badges: { q: 'failure' } },
-          { text: 'You choose a failure that was <b>really yours</b>: an index created without <code>CONCURRENTLY</code> that blocked writes for 11 minutes.', flow: ['bank>you', 'you>star'], badges: { star: 'my change' } },
-          { text: 'You state the <b>cost plainly</b>, say what you did in the first hour, and then what you changed so it cannot happen again: a CI check on migrations.', nodes: ['star'], ok: ['star'], badges: { star: ['cost + fix', 'ok'] } },
-          { text: 'Follow-up: "Whose fault was it?" Answer: "Mine. Review missed it too, so I fixed the process, but I wrote it." No blame, no drama.', flow: ['q>probe', 'probe>star'], ok: ['star'], badges: { probe: 'whose fault?' } },
-          { text: 'The interviewer records <b>ownership of a mistake</b> and a lasting fix. This often scores higher than a success story.', flow: ['star>rubric', 'rubric>notes'], ok: ['rubric', 'notes'], tone: 'ok' }
+          { text: '"Tell me about a time you failed." Everyone fails, so the interviewer is not checking whether you do. The signal is <b>self-awareness and learning</b>: do you see your own mistakes, and do you fix their cause?', flow: ['int>q', 'q>you'], badges: { q: 'failure' } },
+          { text: 'You choose a failure that was <b>really yours</b>: you created a database index without the <code>CONCURRENTLY</code> option, which blocked all writes to the table for 11 minutes. This is the right kind of story. A weak choice would be "I work too hard" or a failure caused by another team.', status: 'correct', flow: ['bank>you', 'you>star'], badges: { star: 'my change' } },
+          { text: 'You state the <b>cost plainly</b> and say what you did in the first hour. Then you say what you changed so it cannot happen again: an automatic check on every migration in continuous integration (CI), the system that tests each code change before it is merged.', status: 'correct', nodes: ['star'], ok: ['star'], badges: { star: ['cost + fix', 'ok'] } },
+          { text: 'Follow-up: "Whose fault was it?" The strong answer: "Mine. Review missed it too, so I fixed the process, but I wrote it." The weak answer blames the reviewer or the tools, and that is what the interviewer is listening for.', status: 'correct', flow: ['q>probe', 'probe>star'], ok: ['star'], badges: { probe: 'whose fault?' } },
+          { text: 'The interviewer records <b>ownership of a mistake</b> and a lasting fix. This often scores higher than a success story.', status: 'correct', flow: ['star>rubric', 'rubric>notes'], ok: ['rubric', 'notes'], tone: 'ok' },
+          { text: '<b>Choose a real failure</b> where the mistake was yours, the cost was real but limited, and the fix is already in place. <b>Do not choose</b> a disguised success, a failure that was someone else\'s fault, or one that puts your honesty in doubt.', status: 'choose', nodes: ['bank', 'star'], badges: { star: ['real, mine, fixed', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'First decide what kind of question it is. <b>"Tell me about a time…"</b> wants a past event: answer with a STAR story from your bank. <b>"What would you do if…"</b> wants your reasoning: give the reasoning first, then offer a real example if you have one.', status: 'choose', flow: ['int>q', 'q>you'], badges: { q: ['past or hypothetical?', 'info'] } },
+          { text: '<b>The question is about ownership, failure or conflict:</b> choose the story with the <b>clearest personal action</b>, even if the project was small. Every step should be something you did.', status: 'correct', flow: ['bank>you', 'you>star'], ok: ['star'], badges: { star: ['clear "I"', 'ok'] }, tone: 'ok' },
+          { text: '<b>The question is about impact or influence</b>, or you are interviewing for a staff role: choose the story with the <b>widest scope</b>, several teams and no direct authority. Still say which decisions were yours.', status: 'correct', nodes: ['bank', 'star', 'level'], ok: ['level'], badges: { level: ['scope sets level', 'ok'] }, tone: 'ok' },
+          { text: '<b>How long?</b> Choose two to three minutes and offer more ("I can go deeper on the migration if useful"). A 90-second answer is right only when the interviewer is short of time. Four to five minutes is too long: it uses the time for follow-ups, and follow-ups are where the level is decided.', status: 'tradeoff', nodes: ['star', 'probe'], badges: { star: ['2–3 min', 'info'], probe: ['leave room', 'info'] } },
+          { text: '<b>How to prepare?</b> Choose bullet points and numbers, and practise aloud. Write out in full only your first sentence and your result sentence. A full script is the wrong choice: it sounds recited and breaks at the first interruption.', status: 'choose', nodes: ['worklog', 'bank'], ok: ['bank'], badges: { bank: ['bullets, not scripts', 'ok'] } },
+          { text: '<b>Never:</b> an answer that only says "we"; a story with no result; the same story for three interviewers; a failure that is really a boast; or a decision you did not make. Each one leaves the rubric empty or gets found out in the follow-ups.', status: 'wrong', nodes: ['star', 'rubric', 'debrief'], err: ['rubric'], badges: { rubric: ['no evidence', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'One answer to "tell me about a time you took ownership", told five different ways. Each control is a choice you make while preparing or speaking. Meter values are <em>illustrative</em>: they follow the reasoning on this page, not a study.',
+      intro: 'You are answering one question, "tell me about a time you took ownership", and each row is a choice you make while preparing or speaking. Pick one option in each row, then read the diagram, the meters and the verdict below it. Every meter reads <b>weak</b>, <b>mixed</b> or <b>strong</b>: a green bar is good and a red bar is bad. The last meter shows the job level your evidence would support. Meter values are <em>illustrative</em>: they follow the reasoning on this page, not a study.',
+      meterHelp: {
+        'Ownership signal': 'How clearly the interviewer can tell what you personally did. Higher is better.',
+        'Impact evidence': 'How well the story proves that something changed because of your work. A before and after number scores highest. Higher is better.',
+        'Clarity': 'How easy the answer is to follow, with its approximate spoken length. Higher is better; about 2 to 3 minutes is the target.',
+        'Coverage across the loop': 'Whether you have enough different stories for every interviewer in the full set of rounds (the loop). Higher is better.',
+        'Survives follow-ups': 'How well the story holds up when the interviewer asks "why?", "how?" and "what would you change?". Higher is better.',
+        'Level the evidence supports': 'The job level (mid, senior or staff) that this answer is evidence for. It depends on how many people the story affected and on how clearly you led it.'
+      },
       controls: [
-        { id: 'voice', label: 'Whose actions you describe', type: 'seg', value: 'i', options: [
-          { v: 'i', l: '"I", team credited once' }, { v: 'mix', l: 'Mostly "we"' }, { v: 'we', l: 'Only "we"' }] },
-        { id: 'result', label: 'How the story ends', type: 'seg', value: 'num', options: [
-          { v: 'none', l: 'No result' }, { v: 'qual', l: '"It went well"' }, { v: 'num', l: 'Before → after number' }] },
-        { id: 'shape', label: 'Where the time goes', type: 'seg', value: 'bal', options: [
-          { v: 'ramble', l: 'Long Situation' }, { v: 'bal', l: 'Action ≈ half' }, { v: 'bare', l: 'No context at all' }] },
-        { id: 'bank', label: 'Preparation', type: 'seg', value: 'bank', options: [
-          { v: 'none', l: 'Improvised' }, { v: 'three', l: '3 stories' }, { v: 'bank', l: '8–10 mapped stories' }, { v: 'script', l: 'Memorised scripts' }] },
-        { id: 'scope', label: 'Scope of the story', type: 'seg', value: 'team', options: [
-          { v: 'self', l: 'My own task' }, { v: 'team', l: 'My team' }, { v: 'multi', l: 'Several teams' }] }
+        { id: 'voice', label: 'Whose actions you describe', hint: 'The words you use for who did the work. The interviewer is rating you, so they need to hear your part.', type: 'seg', value: 'i', options: [
+          { v: 'i', l: '"I", team credited once', hint: 'One sentence thanks the team, then every action starts with "I". Best: clear evidence of your part. The cost: it can feel like boasting until you practise it.' }, { v: 'mix', l: 'Mostly "we"', hint: 'Some "I", mostly "we". The interviewer has to ask "what was your part?" and you lose time.' }, { v: 'we', l: 'Only "we"', hint: 'Feels modest and fair to the team. But nothing can be written down about you, so it scores as no evidence.' }] },
+        { id: 'result', label: 'How the story ends', hint: 'The Result part of STAR: what changed because of your actions.', type: 'seg', value: 'num', options: [
+          { v: 'none', l: 'No result', hint: 'The story stops after the actions. The listener cannot tell whether it worked. Worst choice.' }, { v: 'qual', l: '"It went well"', hint: 'An opinion with no measurement. Easy to say, weak as evidence.' }, { v: 'num', l: 'Before → after number', hint: 'A measured change, such as "from 1.8 s to 140 ms". Best: it proves impact. The cost: you must look the number up beforehand.' }] },
+        { id: 'shape', label: 'Where the time goes', hint: 'How the answer is split between background (Situation and Task) and what you did (Action).', type: 'seg', value: 'bal', options: [
+          { v: 'ramble', l: 'Long Situation', hint: 'Minutes of background before anything happens. About 4.5 minutes in total, and little time is left for your actions.' }, { v: 'bal', l: 'Action ≈ half', hint: 'Short background, about half the time on your actions, then the result. About 2.5 minutes. The target shape.' }, { v: 'bare', l: 'No context at all', hint: 'Straight to the actions, about 1 minute. Fast, but the listener cannot tell whether the problem was hard or important.' }] },
+        { id: 'bank', label: 'Preparation', hint: 'What you did before the interview to get your stories ready.', type: 'seg', value: 'bank', options: [
+          { v: 'none', l: 'Improvised', hint: 'No preparation: you think of an example on the spot. No effort, but you often pick a poor story and tell it badly.' }, { v: 'three', l: '3 stories', hint: 'Three prepared stories. Good for three or four questions; in a full day of interviews you will repeat them.' }, { v: 'bank', l: '8–10 mapped stories', hint: 'A story bank: 8–10 stories as bullet points, each labelled with the questions it answers. Best coverage. The cost is a few evenings of preparation.' }, { v: 'script', l: 'Memorised scripts', hint: 'Stories learned word for word. The first telling is safe, but it sounds recited and falls apart when the interviewer interrupts.' }] },
+        { id: 'scope', label: 'Scope of the story', hint: 'How many people the problem and your work affected. This is what decides the job level.', type: 'seg', value: 'team', options: [
+          { v: 'self', l: 'My own task', hint: 'Work that only you were affected by. Easy to tell clearly, but supports a mid level only.' }, { v: 'team', l: 'My team', hint: 'A problem your whole team had. The evidence expected for a senior level.' }, { v: 'multi', l: 'Several teams', hint: 'You moved people in other teams whom you did not manage. The evidence expected for a staff level. Harder to show which part was yours.' }] }
       ],
       evaluate(s) {
         const c = (x) => Math.max(0, Math.min(1, x));
@@ -290,13 +323,13 @@
         if (s.scope === 'self' && notes.length < 4) notes.push('A story about <b>your own task</b> is fine for one answer, but a bank of them reads as mid-level. Senior and staff evidence needs team or multi-team scope.');
         if (s.scope === 'multi' && s.voice !== 'i' && notes.length < 4) notes.push('A multi-team story told as "we" is the worst case for levelling: big scope, but no proof it was <b>you</b> who drove it.');
         let verdict;
-        if (s.voice === 'we' && s.result !== 'num') verdict = '❌ <b>Nothing to write down.</b> No personal action and no measured result: the feedback will say "could not assess".';
-        else if (s.shape === 'ramble' && s.bank === 'none') verdict = '❌ <b>Improvised and rambling.</b> The time goes on background and the story never reaches what you did.';
-        else if (s.voice === 'i' && s.result === 'num' && s.shape === 'bal' && s.bank === 'bank') verdict = s.scope === 'multi' ? '✅ <b>Staff-level evidence:</b> first person, measured, well shaped, wide scope, and backed by a bank so each interviewer hears a new story.' : s.scope === 'team' ? '✅ <b>Strong senior evidence.</b> For a staff loop, add stories where you moved people you did not manage.' : '👍 <b>A clean answer, small scope.</b> Good as one story; make sure most of your bank is at team level or wider.';
-        else if (s.bank === 'script') verdict = '⚠ <b>Recited.</b> The first telling is fine, but follow-ups expose the script. Switch to bullets and practise aloud.';
-        else if (s.result !== 'num') verdict = '⚠ <b>Story without an ending.</b> Add the number, or say honestly how you would have measured it.';
-        else if (s.shape !== 'bal') verdict = '⚠ <b>Wrong shape.</b> The content is there, but the time is not on your actions.';
-        else verdict = '👍 <b>Workable.</b> Check the notes for the weakest part.';
+        if (s.voice === 'we' && s.result !== 'num') verdict = '❌ <b>Bad: nothing to write down.</b> There is no personal action and no measured result, so the feedback will say "could not assess". This fails for any question at any level. <b>To fix it:</b> set the first row to "I" and the second row to a before → after number.';
+        else if (s.shape === 'ramble' && s.bank === 'none') verdict = '❌ <b>Bad: improvised and rambling.</b> The time goes on background and the story never reaches what you did. <b>To fix it:</b> prepare a story bank (8–10 mapped stories) and give about half of the answer to your actions.';
+        else if (s.voice === 'i' && s.result === 'num' && s.shape === 'bal' && s.bank === 'bank') verdict = s.scope === 'multi' ? '✅ <b>Good: staff-level evidence.</b> First person, measured, well shaped, wide scope, and backed by a bank so each interviewer hears a new story. Right for a staff interview and for questions about influence and impact.' : s.scope === 'team' ? '✅ <b>Good: strong senior-level evidence.</b> Right for a senior interview. For a staff interview it is not enough: add stories where you moved people in other teams whom you did not manage.' : '👍 <b>Good as one answer, but the scope is small.</b> A clean story about your own task suits a question about a personal mistake or learning. It supports a mid level only. <b>To aim higher:</b> make most of your bank team-sized or wider.';
+        else if (s.bank === 'script') verdict = '⚠ <b>Risky: it sounds recited.</b> The first telling is fine, but follow-up questions expose the script. <b>To fix it:</b> switch Preparation to 8–10 mapped stories, kept as bullet points, and practise aloud.';
+        else if (s.result !== 'num') verdict = '⚠ <b>Weak: a story without an ending.</b> The interviewer cannot record any impact. <b>To fix it:</b> end with a before → after number, or say honestly how you would have measured it.';
+        else if (s.shape !== 'bal') verdict = '⚠ <b>Weak: the wrong shape.</b> The content is there, but the time is not on your actions' + (s.shape === 'ramble' ? ', because the background is too long' : ', and without context the listener cannot judge how hard the problem was') + '. <b>To fix it:</b> set "Where the time goes" to "Action ≈ half".';
+        else verdict = '👍 <b>Workable, not yet strong.</b> The answer has your actions, a number and a good shape. <b>To improve it:</b> read the notes below for the weakest part; it is the preparation or the wording of who did the work.';
         const badges = {};
         badges.star = s.voice === 'i' ? ['"I"', 'ok'] : s.voice === 'mix' ? ['mostly "we"', 'warn'] : ['"we"', 'err'];
         badges.rubric = s.result === 'num' ? ['measured', 'ok'] : s.result === 'qual' ? ['vague', 'warn'] : ['no result', 'err'];
@@ -315,7 +348,7 @@
 
     widget: {
       title: 'Story builder: score a draft STAR answer',
-      caption: 'Type or paste a draft into the four boxes, or load an example. The scorer counts <b>"I" against "we"</b> in your Action, looks for a <b>number in the Result</b>, estimates the spoken length, and compares the <b>S/T/A/R time split</b> with a target. The checks are simple word counts, so treat the score as a prompt to edit, not a grade. Thresholds are <em>rules of thumb</em>.'
+      caption: 'This is a checker for one draft answer in STAR order (Situation, Task, Action, Result). It opens with a <b>weak draft</b> already loaded: read the red and yellow messages, which say what is wrong and how to fix it. Then press <b>Load strong draft</b> and compare: short Situation, an Action full of "I" sentences, a Result with two numbers. Then press <b>Clear</b> and type your own story. The bars show how your words are split over the four parts; the shaded band is the target, and a green bar is inside it. The checker counts <b>"I" against "we"</b> in your Action, looks for a <b>number in the Result</b>, and estimates the spoken length. These are simple word counts, so treat the score as a prompt to edit, not a grade. Thresholds are <em>rules of thumb</em>.'
     },
 
     realWorld: {

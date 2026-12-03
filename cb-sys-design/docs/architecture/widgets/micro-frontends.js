@@ -33,13 +33,13 @@ SD.widget('micro-frontends', function (root, ctx) {
         if (!satisfies(pick, a.v)) {
           status = opt.strict ? 'err' : 'warn';
           why = opt.strict
-            ? 'needs ^' + a.v + ' but the singleton is ' + pick + ': <b>throws</b>, the slice does not load'
-            : 'needs ^' + a.v + ' but runs on the singleton ' + pick + ': console warning, may break at run time';
-        } else why = 'singleton ' + pick + ' satisfies ^' + a.v;
+            ? 'accepts only ^' + a.v + ', but the one shared copy is ' + pick + '. <b>Problem:</b> it throws an error and does not load'
+            : 'accepts only ^' + a.v + ', but runs on the one shared copy ' + pick + '. <b>Risky:</b> only a console warning, and it may break while the page runs';
+        } else why = 'the one shared copy ' + pick + ' is inside its range ^' + a.v + '. <b>Good</b>';
       } else {
         // normal sharing: highest registered version inside my range, else my own copy
         pick = keys.reduce((x, y) => (!satisfies(y, a.v) ? x : !x || lt(x, y) ? y : x), '');
-        why = pick === a.v && scope[pick].from === a.name ? 'nothing better in range ^' + a.v + ': uses its own copy' : 'highest version in range ^' + a.v + ' is ' + pick;
+        why = pick === a.v && scope[pick].from === a.name ? 'no other part offers a version inside its range ^' + a.v + ', so it uses its own copy' : 'the highest version on offer inside its range ^' + a.v + ' is ' + pick + ', so it uses that';
       }
       const src = scope[pick];
       if (status !== 'err') src.loaded = true;
@@ -67,7 +67,7 @@ SD.widget('micro-frontends', function (root, ctx) {
     };
     const replay = el('button', { class: 'btn primary', text: '▶ Load page' });
     replay.onclick = () => paint(false);
-    controls.append(toggle('singleton', 'singleton'), toggle('strictVersion', 'strict'), toggle('remotes known at startup', 'known'), replay);
+    controls.append(toggle('One copy only (singleton)', 'singleton'), toggle('Fail on wrong version (strictVersion)', 'strict'), toggle('All slices known at startup', 'known'), replay);
     root.append(controls);
 
     const W = narrow ? 360 : 700, rowH = 84, colW = 168;
@@ -99,7 +99,7 @@ SD.widget('micro-frontends', function (root, ctx) {
     const copyG = svg('g'); S.append(copyG);
 
     const COL = { ok: 'var(--ok)', dup: 'var(--warn)', warn: 'var(--warn)', err: 'var(--err)' };
-    const CHIP = { ok: 'shared', dup: 'own copy', warn: 'mismatch', err: 'failed' };
+    const CHIP = { ok: 'shared ✓', dup: 'extra copy', warn: 'wrong version', err: 'failed' };
 
     function show(res, upTo) {
       res.forEach((x, i) => {
@@ -108,8 +108,8 @@ SD.widget('micro-frontends', function (root, ctx) {
         e.r.setAttribute('stroke', c);
         e.chip.textContent = on ? (i === 0 && x.status === 'ok' ? 'host' : CHIP[x.status]) : '…';
         e.chip.setAttribute('fill', on ? c : 'var(--text-3)');
-        if (narrow) e.l1.textContent = 'bundles ' + x.a.v + ' · needs ^' + x.a.v;
-        else { e.l1.textContent = 'bundles ' + x.a.v; e.l2.textContent = 'needs ^' + x.a.v; }
+        if (narrow) e.l1.textContent = 'built with ' + x.a.v + ' · accepts ^' + x.a.v;
+        else { e.l1.textContent = 'built with ' + x.a.v; e.l2.textContent = 'accepts ^' + x.a.v; }
         const run = !on ? 'waiting to load' : x.status === 'err' ? 'does not load' : 'runs on ' + x.pick;
         e.l3.textContent = narrow && on && x.status !== 'err' ? run + ' (from ' + x.from + ')' : run;
         e.l3.setAttribute('fill', on ? c : 'var(--text-3)');
@@ -125,17 +125,17 @@ SD.widget('micro-frontends', function (root, ctx) {
       const failed = res.filter((x, i) => i <= upTo && x.status === 'err').length;
       const warns = res.filter((x, i) => i <= upTo && x.status === 'warn').length;
       stats.innerHTML = '';
-      [['copies', used.length], ['framework JS', used.length * KB + ' kB'], ['version warnings', warns], ['slices failed', failed]]
+      [['framework copies (1 is best)', used.length], ['framework download', used.length * KB + ' kB'], ['running on a wrong version', warns], ['failed to load', failed]]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: k + ': <b>' + v + '</b>' })));
     }
 
     function verdict(res) {
       const used = []; res.forEach((x) => { if (x.status !== 'err' && used.indexOf(x.pick) < 0) used.push(x.pick); });
-      if (res[0].status === 'err') return '❌ The <b>shell itself</b> fails: a remote registered a higher version than the host was built for. Pin the range in a shared policy.';
-      if (res.some((x) => x.status === 'err')) return '❌ strictVersion turned a silent mismatch into a <b>failed slice</b>. Better than a subtle bug, if the shell shows a fallback.';
-      if (res.some((x) => x.status === 'warn')) return '⚠ One copy, but a slice runs on a <b>major version it was not built for</b>. It may work, or break in production.';
-      if (used.length > 1) return '⚠ ' + used.length + ' framework copies on one page: ' + ((used.length - 1) * KB) + ' kB extra, and components cannot share context across copies.';
-      return '✅ One copy, every range satisfied. This is what a shared dependency policy enforces.';
+      if (res[0].status === 'err') return '❌ <b>Wrong: the shell itself fails, so the user gets no page.</b> A slice brought a higher framework version than the shell accepts. <b>To fix it:</b> put every part inside one agreed version range (a shared dependency policy), or turn off "Fail on wrong version" while you migrate.';
+      if (res.some((x) => x.status === 'err')) return '❌ <b>A slice does not load.</b> "Fail on wrong version" turned a hidden version mismatch into a visible failure. That is safer than a hidden bug, but only if the shell shows a fallback in that place. <b>To fix it:</b> move the failing slice into the same major version as the others.';
+      if (res.some((x) => x.status === 'warn')) return '⚠ <b>Risky.</b> The page has one copy, which is light, but a part runs on a <b>major version it was not built for</b>. It may work, or it may break for real users. <b>To fix it:</b> align the versions, and turn on "Fail on wrong version" so a mismatch cannot stay hidden.';
+      if (used.length > 1) return '⚠ <b>Works, but heavy.</b> ' + used.length + ' framework copies on one page: ' + ((used.length - 1) * KB) + ' kB of extra download, and components drawn by one copy cannot share data with the other. Acceptable only during a planned migration. <b>To fix it:</b> put all parts in one major version and turn on "One copy only".';
+      return '✅ <b>Right.</b> One framework copy on the page, and every part gets a version inside its range. This is the state a shared dependency policy keeps you in.';
     }
 
     function paint(instant) {

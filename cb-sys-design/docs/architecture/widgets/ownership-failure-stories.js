@@ -57,8 +57,8 @@ SD.widget('ownership-failure-stories', function (root, ctx) {
   const typeBtns = TYPES.map((t) => { const b = el('button', { class: 'btn', text: t.l, onclick: () => { type = t.v; render(); } }); typeBar.append(b); return [t.v, b]; });
   const exBar = el('div', { class: 'w-controls' });
   exBar.append(
-    el('button', { class: 'btn', text: 'Blame draft', onclick: () => load('blame') }),
-    el('button', { class: 'btn', text: 'Humble-brag', onclick: () => load('fake') }),
+    el('button', { class: 'btn', text: 'Blame draft (weak)', onclick: () => load('blame') }),
+    el('button', { class: 'btn', text: 'Humble-brag (weak)', onclick: () => load('fake') }),
     el('button', { class: 'btn primary', text: 'Strong failure', onclick: () => load('strong') }),
     el('button', { class: 'btn', text: 'Disagree & commit', onclick: () => load('commit') }),
     el('button', { class: 'btn', text: 'Clear', onclick: () => load(null) })
@@ -106,9 +106,9 @@ SD.widget('ownership-failure-stories', function (root, ctx) {
     const tc = TYPE_CHECK[type];
     let typeOk = true;
     if (tc) { typeOk = tc.re.test(all) && (!tc.re2 || tc.re2.test(all)); sig['Type fit'] = typeOk ? 1 : 0.25; }
-    if (fake) t.push(['err', 'This reads as a <b>humble-brag</b> ("care too much", "high standards"). Choose a real mistake with a real cost.']);
-    if (blame.length) t.push(['err', '<b>Blame language</b> found. Re-word other causes as gaps in the system ("review had no migration checklist"), and name your own decision first.']);
-    if (!owned && !fake) t.push(['err', 'No sentence names <b>your own</b> mistake or decision. Start with "I chose…", "I assumed…", "My change…".']);
+    if (fake) t.push(['err', '<b>Red flag:</b> this reads as a <b>humble-brag</b> ("care too much", "high standards"), a boast dressed as a failure. <b>Fix:</b> choose a real mistake with a real cost.']);
+    if (blame.length) t.push(['err', '<b>Red flag: blame language</b> found. The story points at other people. <b>Fix:</b> name your own decision first, then re-word other causes as gaps in the system ("review had no migration checklist").']);
+    if (!owned && !fake) t.push(['err', '<b>Weak:</b> no sentence names <b>your own</b> mistake or decision. <b>Fix:</b> start with "I chose…", "I assumed…", "My change…".']);
     if (mini.length) t.push(['warn', '<b>Minimising</b> words make the cost sound smaller than it was. State it as a number without adjectives.']);
     if (!costNum) t.push(['warn', 'The cost has <b>no number</b>. Minutes, orders, emails, weeks, money: anything measurable.']);
     if (respI < 2) t.push(['warn', 'The response has few <b>"I"</b> actions. How did <b>you</b> notice, contain and communicate?']);
@@ -117,7 +117,7 @@ SD.widget('ownership-failure-stories', function (root, ctx) {
     if (tc) t.push(typeOk ? ['ok', tc.ok] : ['warn', tc.miss]);
     const keys = Object.keys(sig);
     const score = Math.round(100 * keys.reduce((a, k) => a + sig[k], 0) / keys.length - (fake ? 25 : 0));
-    if (!t.filter((x) => x[0] === 'err' || x[0] === 'warn').length) t.unshift(['ok', 'No red flags found. Rehearse it aloud and prepare "whose fault was it?" and "what would you do differently?".']);
+    if (!t.filter((x) => x[0] === 'err' || x[0] === 'warn').length) t.unshift(['ok', '<b>This is a strong draft:</b> no red flags found. It owns the mistake, states the cost, and shows a change and a lesson. Rehearse it aloud and prepare "whose fault was it?" and "what would you do differently?".']);
     return { sig, blame, mini, fake, score: Math.max(0, score), tips: t };
   }
 
@@ -128,7 +128,7 @@ SD.widget('ownership-failure-stories', function (root, ctx) {
     const VW = narrow ? 360 : 560, lx = 8, bx = narrow ? 124 : 150, bw = VW - bx - 16, rh = 34, H = 34 + keys.length * rh;
     S.setAttribute('viewBox', '0 0 ' + VW + ' ' + H); S.innerHTML = '';
     const tx = (x, y, s, o) => S.append(svg('text', Object.assign({ x, y, fill: 'var(--text)', style: 'font:600 14px var(--sans)', text: s }, o || {})));
-    tx(lx, 20, 'Signal strength in this draft', { style: 'font:700 15px var(--sans)' });
+    tx(lx, 20, narrow ? 'Signal strength (green = strong)' : 'Signal strength in this draft (green = strong, red = weak)', { style: 'font:700 15px var(--sans)' });
     keys.forEach((k, i) => {
       const y = 30 + i * rh, v = r ? r.sig[k] : 0;
       tx(lx, y + 19, k);
@@ -136,7 +136,7 @@ SD.widget('ownership-failure-stories', function (root, ctx) {
       if (r) S.append(svg('rect', { x: bx, y: y + 4, width: Math.max(3, bw * v), height: 22, rx: 5, fill: v >= 0.75 ? 'var(--ok)' : v >= 0.4 ? 'var(--warn)' : 'var(--err)', opacity: 0.85 }));
     });
     stats.innerHTML = '';
-    const grade = !r ? '–' : r.score >= 85 ? r.score + '/100 · ready to rehearse' : r.score >= 60 ? r.score + '/100 · needs an edit' : r.score + '/100 · rewrite';
+    const grade = !r ? '–' : r.score >= 85 ? r.score + '/100 · strong: ready to rehearse' : r.score >= 60 ? r.score + '/100 · mixed: needs an edit' : r.score + '/100 · weak: rewrite it';
     [['Score', grade], ['Blame phrases', r ? r.blame.length : 0], ['Minimising', r ? r.mini.length : 0], ['Type', TYPES.find((x) => x.v === type).l]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', style: { fontSize: '13px' }, html: k + ': <b>' + v + '</b>' })));
     flagsBox.innerHTML = '';

@@ -13,31 +13,31 @@
     domain: 4,
     title: 'Micro-Frontends',
     examples: 'Module Federation, IKEA, Spotify, Zalando',
-    tagline: 'Split one large web frontend into parts that <b>separate teams build, test and deploy on their own</b>, then compose them into one page: at build time, in the browser, on the server or edge, or with iframes. You buy team autonomy and pay in <b>page weight, consistency and operations</b>.',
+    tagline: 'Split one large web frontend into parts that <b>separate teams build, test and deploy on their own</b>, then compose them into one page: at build time, in the browser, on the server or edge, or with iframes. You gain teams that do not wait for each other. You pay with <b>a heavier page, a less uniform look and more things to operate</b>.',
     tldr: {
-      problem: 'The backend is split into services, but every team still commits to <b>one frontend codebase</b> with one release train. A change to the cart waits for the checkout team\'s broken test, a framework upgrade is a company-wide project, and nobody owns the whole bundle.',
-      idea: 'Cut the frontend <b>vertically by business area</b> (catalog, cart, checkout). Each team owns its slice end to end, ships its own bundle, and a thin <b>app shell</b> composes the slices behind one URL. Share only a <b>design system</b> and a few pinned libraries; talk through <b>URLs and events</b>, not shared state.',
-      insight: 'Micro-frontends solve an <b>organisational</b> problem, not a technical one. The composition technique matters less than three rules: <b>independent deploys</b>, <b>no shared runtime state</b>, and <b>one framework version at a time</b> unless you are migrating. With two or three teams, a modular monolith frontend is cheaper.',
+      problem: 'The backend is already split into small services, each owned by one team. But every team still commits to <b>one frontend codebase</b> that is built and released as one unit. A release where everybody\'s changes ship together is called a <b>release train</b>. A fix to the cart waits for the checkout team\'s broken test, a framework upgrade is a company-wide project, and nobody owns the total size of the download.',
+      idea: 'Cut the frontend <b>vertically by business area</b> (catalog, cart, checkout), not by technical layer. Each team owns its slice from the screen down to the data and ships its own <b>bundle</b> (the packed JavaScript file the browser downloads). A thin <b>app shell</b> (a small host program) puts the slices together behind one URL. Each slice is a <b>micro-frontend (MFE)</b>. The slices share only a <b>design system</b> (one library of buttons, colours and spacing) and a few libraries with fixed versions. They talk through <b>URLs and browser events</b>, not through shared data in memory.',
+      insight: 'Micro-frontends solve an <b>organisational</b> problem (teams blocking each other), not a technical one. How you join the parts matters less than three rules: <b>each team deploys alone</b>, <b>no data in memory is shared between slices</b>, and <b>one framework version on the page at a time</b> unless you are in a planned migration. With two or three teams, one well-structured frontend (a "modular monolith") is cheaper.',
       numbers: [
         { v: '2016 → 2019', l: 'Thoughtworks Radar: Assess (Nov 2016), Trial (May 2018), Adopt (Nov 2019)' },
-        { v: '5 ways', l: 'to compose: build-time packages, run-time JS, server/edge includes, iframes, web components' },
-        { v: '1 copy', l: 'of the framework per page is the target; each extra copy is tens of kB of JS (rule of thumb)' }
+        { v: '5 ways', l: 'to join the parts: packages at build time, JavaScript (JS) loaded in the browser, HTML joined on the server or edge, iframes, web components' },
+        { v: '1 copy', l: 'of the framework per page is the target; each extra copy is tens of kilobytes (kB) of JavaScript to download and run (rule of thumb)' }
       ]
     },
 
     intro: {
-      what: 'A <b>micro-frontend</b> is a part of a web application that one team builds and deploys on its own, the way a microservice is on the backend. The user still sees <b>one website</b>: a small program called the <b>app shell</b> loads the parts and places them on the page. The parts are stitched together at build time, in the browser, or on the server.',
+      what: 'A web <b>frontend</b> is the code that runs in the browser: HTML, CSS and JavaScript. Most companies build it as <b>one application</b>. A build tool packs all the JavaScript into files called <b>bundles</b>, and the whole thing is released at once. Often it is a <b>single-page application (SPA)</b>: the browser loads one page, and JavaScript swaps the screens without a full reload.<br><br>One application works well for one team. With many teams it becomes a queue. Everybody shares one codebase, one build and one release, so one team\'s broken test stops every other team from shipping.<br><br>A <b>micro-frontend (MFE)</b> is a part of the web application that <b>one team builds, tests and deploys on its own</b>, the way a microservice works on the backend. The split follows business areas, for example catalog, cart and checkout. Such a part is called a <b>vertical slice</b>, because the team owns everything for that area, from the screen down to the data.<br><br>The user still sees <b>one website</b>. A small host program called the <b>app shell</b> decides which slice belongs to the current URL, loads it and places it on the page. Joining the slices is called <b>composition</b>. It can happen in four places: when the code is built, in the browser while the page runs, on a server or on the <b>content delivery network (CDN)</b> (servers close to the user that deliver files, also called the edge), or by putting each slice in its own <b>iframe</b> (a page inside the page).<br><br>Two things are shared on purpose. A <b>design system</b> is one library of buttons, colours and spacing, so the slices look like one product and the user experience (UX) stays the same everywhere. The <b>framework</b> (for example React) is the library every slice is written in. Every copy of it must be downloaded and run by the browser, so the page should carry one copy, not one per slice.<br><br>Why this matters: micro-frontends buy <b>team independence</b>. The price is a heavier page, more effort to keep the look consistent, and more moving parts to run. They pay off with many teams and cost more than they give with few.',
       analogy: {
         icon: '🏬',
         title: 'A shopping mall with independent shops',
         text: 'A mall gives every shop the same corridors, signs, opening hours and electricity. Each shop decorates, stocks and renovates its own space without closing the mall. The mall owner is the app shell; the shared rules are the design system. The analogy breaks in one place: shops in a mall do not slow each other down, but every micro-frontend adds JavaScript to the <b>same page</b> and the same main thread.'
       },
-      problem: 'Forty developers in six teams work on one single-page app. One team\'s flaky test blocks everybody\'s release. Upgrading the framework means touching every screen at once, so it is postponed for two years. A bug in the product page takes the checkout down, because it is all one bundle. The question this page answers is <b>how do several teams ship one frontend without waiting for each other?</b>',
+      problem: 'Forty developers in six teams work on one single-page app with one build and one release. Six teams means 15 pairs of teams that can block each other.<br><br>The Cart team has a one-line fix ready. The Checkout team\'s test is failing for an unrelated reason. Because there is <b>one pipeline</b>, the Cart fix cannot ship until Checkout is green again.<br><br>The framework needs a major upgrade. In one codebase that means changing every screen of all six teams at the same time, so it is postponed for two years.<br><br>A bug in the product page throws an error, and the checkout goes blank too, because all the code is one bundle running in one page.<br><br>None of these is a coding mistake. They all come from <b>many teams sharing one deployable unit</b>. The question this page answers is: <b>how do several teams ship one frontend without waiting for each other?</b>',
       story: [
         {
           stage: 'naive',
           title: 'One frontend, many teams',
-          text: 'All teams commit to one repository and one build. A single pipeline produces one bundle, released together. It is simple, consistent and fast for a small group.',
+          text: 'All teams commit to one repository and one build. A single pipeline produces one bundle, and everything is released together. It is simple, looks consistent and is the lightest page you can ship. <b>This works until</b> there are so many teams that they start to queue behind each other, roughly more than three.',
           scene: {
             nodes: [
               { id: 'a', label: 'Catalog team', sub: 'commits', kind: 'team', at: [70, 0] },
@@ -54,7 +54,7 @@
         {
           stage: 'breaks',
           title: 'Everyone waits for everyone',
-          text: 'With more teams the single pipeline becomes a queue. One red test stops all releases, the bundle grows without an owner, and a framework upgrade needs every team at once. Teams are independent on the backend and <b>coupled again in the browser</b>.',
+          text: 'With more teams the single pipeline becomes a queue. One failing test stops all releases, the bundle grows and nobody owns its size, and a framework upgrade needs every team at once. <b>This is the problem:</b> the teams are independent on the backend and <b>tied together again in the browser</b>. Here Catalog and Cart are ready, and both wait for Checkout.',
           scene: {
             nodes: [
               { id: 'a', label: 'Catalog team', sub: 'ready to ship', kind: 'team', at: [70, 0] },
@@ -72,7 +72,7 @@
         {
           stage: 'fix',
           title: 'A shell composes independently shipped parts',
-          text: 'Each team ships its own bundle. A thin <b>app shell</b> owns routing and layout and loads the parts at run time. The checkout team can be red without blocking the cart. A shared <b>design system</b> keeps the parts looking like one product.',
+          text: 'Each team ships its own bundle. A thin <b>app shell</b> owns the URL routing and the page layout, and loads the slices while the page runs. Checkout can be failing without blocking Cart. A shared <b>design system</b> keeps the slices looking like one product. <b>This is the fix because</b> a release now involves one team only. <b>Choose otherwise</b> with one to three teams: one frontend with clear folder ownership is lighter and simpler.',
           scene: {
             nodes: [
               { id: 'a', label: 'Catalog MFE', sub: 'own deploy', kind: 'service', at: [70, 0] },
@@ -100,29 +100,41 @@
         'Every screen needs data from every area: you would only move the coupling into the browser (see <a href="ms-service-boundaries.html">service boundaries</a>)'
       ],
       glossary: [
-        { term: 'Micro-frontend (MFE)', def: 'An independently built and deployed part of a web UI, owned by one team.' },
-        { term: 'App shell (host)', def: 'The thin application that owns the URL, the page layout and the loading of micro-frontends.' },
-        { term: 'Remote', def: 'A micro-frontend bundle the shell loads at run time from another deployment.' },
-        { term: 'Module Federation', def: 'A bundler feature that lets separately built bundles load code from each other at run time and share libraries.' },
-        { term: 'Shared singleton', def: 'A library, such as the UI framework, that must exist only once on the page and is negotiated between the bundles.' },
-        { term: 'Server-side or edge composition', def: 'Assembling HTML fragments from several teams on a server or CDN before the page reaches the browser.' },
-        { term: 'Design system', def: 'A versioned library of UI components and style tokens that keeps separately built parts looking the same.' },
-        { term: 'Backend for frontend (BFF)', def: 'A small API owned by a frontend team that shapes backend data for that one frontend.' }
+        { term: 'Micro-frontend (MFE)', def: 'A part of a web user interface that one team builds and deploys on its own. On this page it is also called a slice.' },
+        { term: 'Bundle', def: 'The packed JavaScript file (or files) a build tool produces and the browser downloads.' },
+        { term: 'Single-page application (SPA)', def: 'A web app that loads one page and then changes screens with JavaScript, without full page reloads.' },
+        { term: 'Vertical slice', def: 'One business area (for example the cart) owned by one team, from the screen down to the data.' },
+        { term: 'Release train', def: 'A release in which the changes of all teams ship together. If one change is not ready, everything waits.' },
+        { term: 'App shell (host)', def: 'The thin application that owns the URL, the page layout and the loading of micro-frontends. It holds no business logic.' },
+        { term: 'Composition', def: 'Joining the slices into one page: at build time, in the browser, on a server or the edge, or with iframes.' },
+        { term: 'Remote', def: 'A micro-frontend bundle that the shell loads while the page runs, from a separate deployment.' },
+        { term: 'Manifest', def: 'A small list that maps each slice name to the address and version of its current bundle. Changing one line deploys or rolls back a slice.' },
+        { term: 'Module Federation', def: 'A feature of the webpack bundler that lets separately built bundles load code from each other in the browser and share libraries.' },
+        { term: 'Shared singleton', def: 'A library, such as the framework, that must exist only once on the page. The bundles agree on which single copy everybody uses.' },
+        { term: 'Version range (semver)', def: 'A rule such as <code>^18.2.0</code>: any version 18.x.x from 18.2.0 upwards is acceptable, version 19 is not.' },
+        { term: 'Server-side or edge composition', def: 'Joining pieces of HTML from several teams on a server or on the content delivery network (CDN) before the page reaches the browser.' },
+        { term: 'Content delivery network (CDN) / edge', def: 'Servers close to the user that deliver files quickly and can do small jobs such as joining HTML pieces.' },
+        { term: 'Design system', def: 'A versioned library of user-interface components and style values (tokens) that keeps separately built parts looking the same.' },
+        { term: 'Backend for frontend (BFF)', def: 'A small API owned by a frontend team. It collects and shapes backend data for that one frontend, so the browser makes one call.' },
+        { term: 'Error boundary', def: 'A wrapper around a part of the page that catches its errors and shows a fallback, so the rest of the page keeps working.' },
+        { term: 'Custom event', def: 'A named message a script sends inside the browser page. Any other script can listen for it. The sender does not wait for an answer.' },
+        { term: 'Largest contentful paint (LCP)', def: 'The time until the biggest visible element of the page is drawn. A common target is 2.5 seconds or less.' },
+        { term: 'Modular monolith frontend', def: 'One codebase and one build, with strict internal borders and a named owner per folder. The alternative for a small number of teams.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Vertical slices</b>: split by business area, one team owns UI, BFF and data for its slice',
+        '<b>Vertical slices</b>: split by business area, one team owns the user interface, the backend for frontend (BFF, a small API for this one frontend) and the data for its slice',
         '<b>Independent deploys</b>: a team releases without rebuilding or redeploying the shell or other slices',
         '<b>Thin shell</b>: routing, layout, authentication session and loading only; no business logic',
-        '<b>No shared runtime state</b>: communicate through the URL, custom events and backend APIs',
+        '<b>No shared runtime state</b> (no data in browser memory that several slices read and write): communicate through the URL, custom events and backend APIs',
         '<b>One design system</b>: versioned components and tokens, owned as a product',
         '<b>Isolation</b>: prefixed CSS and events, an error boundary and a fallback around every slice'
       ],
       nonFunctional: [
         'Lead time: a one-line UI fix reaches production in under 1 hour without another team (<em>example target</em>)',
-        'Performance budget per route, e.g. JS ≤ 200 kB gzipped and LCP ≤ 2.5 s at p75, checked in CI',
+        'Performance budget per route, e.g. JavaScript ≤ 200 kB gzipped (compressed for transfer) and largest contentful paint (LCP), the time until the biggest visible element is drawn, ≤ 2.5 s for 75% of page loads (written p75). The budget is checked in continuous integration (CI), the automated build and test run on every change',
         'One copy of the framework runtime per page outside planned migrations',
         'A failed slice degrades its own area only; the rest of the page stays usable',
         'Design-system adoption: at most two major versions live at once',
@@ -130,44 +142,45 @@
       ],
       outOfScope: [
         '<b>Micro-frontend anarchy</b>: mixing several frameworks on one page with no migration plan',
-        '<b>Shared global store</b>: one Redux-style store all slices read and write',
-        '<b>Horizontal split</b>: a "header team" and a "forms team" instead of business areas',
+        '<b>Shared global store</b>: one object in browser memory (for example a Redux store) that all slices read and write',
+        '<b>Horizontal split</b>: teams cut by technical layer, such as a "header team" and a "forms team", instead of by business area',
         '<b>Fat shell</b>: business rules and data fetching creeping into the host',
         '<b>Nano-frontends</b>: a deployable per button, each with its own pipeline'
       ]
     },
 
     calculator: {
+      intro: 'This models what micro-frontends cost the user and save the organisation. A page shows several micro-frontends. Each has its <b>own code</b>, and all of them need the <b>framework</b>. If they share one framework copy the page is as light as it can be. Every extra copy is downloaded again. Sizes are <b>gzipped</b>, which means compressed for transfer, in kilobytes (kB). The last two results count how many agreements between teams must be kept. <b>Try this:</b> move "Framework copies on the page" from 3 down to 1 and watch the extra download drop to zero. Then raise "Teams" and watch how fast the number of team pairs grows.',
       inputs: [
-        { id: 'mfes', label: 'Micro-frontends on one page', min: 1, max: 12, value: 4 },
-        { id: 'runtime', label: 'Framework runtime (gzipped)', min: 10, max: 150, value: 45, unit: 'kB' },
-        { id: 'own', label: 'Own code per micro-frontend (gzipped)', min: 5, max: 200, value: 40, unit: 'kB' },
-        { id: 'copies', label: 'Framework copies on the page (1 = shared)', min: 1, max: 6, value: 3 },
-        { id: 'mbps', label: 'Connection speed', min: 0.4, max: 50, value: 1.6, step: 0.1, unit: 'Mbps', log: true },
-        { id: 'teams', label: 'Teams', min: 2, max: 40, value: 8 }
+        { id: 'mfes', label: 'Micro-frontends on one page', help: 'How many separately deployed slices appear on the same page. More slices mean more code and more requests.', min: 1, max: 12, value: 4 },
+        { id: 'runtime', label: 'Size of one framework copy (gzipped)', help: 'Download size of the framework itself, for example React. Each copy on the page costs this much. Smaller is better.', min: 10, max: 150, value: 45, unit: 'kB' },
+        { id: 'own', label: 'Own code per micro-frontend (gzipped)', help: 'Download size of the code one team wrote for its slice, without the framework. Smaller is better.', min: 5, max: 200, value: 40, unit: 'kB' },
+        { id: 'copies', label: 'Framework copies on the page (1 = shared)', help: '1 means every slice uses the same copy, which is the goal. A higher number means some slices bring their own copy. Lower is better.', min: 1, max: 6, value: 3 },
+        { id: 'mbps', label: 'Connection speed of the user', help: 'Download speed in megabits per second (Mbps). 1.6 Mbps is a slow mobile connection. Slower connections make every extra kilobyte hurt more.', min: 0.4, max: 50, value: 1.6, step: 0.1, unit: 'Mbps', log: true },
+        { id: 'teams', label: 'Frontend teams', help: 'How many teams work on this frontend. Used only for the last result.', min: 2, max: 40, value: 8 }
       ],
       outputs: [
-        { label: 'JS on the page with one shared framework copy', fmt: 'raw', f: (v) => kb(mf(v).shared) },
-        { label: 'JS on the page with the copies you chose', fmt: 'raw', f: (v) => kb(mf(v).dup) },
-        { label: 'Extra download from duplicated runtimes', fmt: 'raw', f: (v) => { const x = mf(v); return kb(x.extra) + ' · ' + (x.extra * 8 / (v.mbps * 1000)).toFixed(1) + ' s'; } },
-        { label: 'Extra requests before first render (entry + chunk per slice)', fmt: 'raw', f: (v) => (2 * mf(v).n) + ' requests' },
-        { label: 'Contracts to keep stable: via shell · direct slice-to-slice', fmt: 'raw', f: (v) => { const n = mf(v).n; return n + ' · ' + (n * (n - 1) / 2); } },
-        { label: 'Pairs of teams that must coordinate a shared release train', fmt: 'raw', f: (v) => { const t = Math.round(v.teams); return (t * (t - 1) / 2) + ' pairs'; } }
+        { label: 'JavaScript on the page with one shared framework copy', help: 'The best case: one framework copy plus the own code of every slice. Lower is better.', fmt: 'raw', f: (v) => kb(mf(v).shared) },
+        { label: 'JavaScript on the page with the copies you chose', help: 'What the user really downloads with your number of framework copies. Lower is better.', fmt: 'raw', f: (v) => kb(mf(v).dup) },
+        { label: 'Extra download caused by duplicate framework copies', help: 'The difference between the two rows above, and how long it takes to download at the chosen speed. 0 is the goal.', fmt: 'raw', f: (v) => { const x = mf(v); return kb(x.extra) + ' · ' + (x.extra * 8 / (v.mbps * 1000)).toFixed(1) + ' s'; } },
+        { label: 'Extra requests before the page first shows', help: 'Each slice needs two files: a small entry file and its main code file (chunk). More requests mean a slower first screen. Lower is better.', fmt: 'raw', f: (v) => (2 * mf(v).n) + ' requests' },
+        { label: 'Agreements to keep stable: through the shell · slice to slice', help: 'First number: one agreement (contract) per slice if slices only talk through the shell. Second: the number if every slice imports from every other. Lower is better, so keep slices from calling each other directly.', fmt: 'raw', f: (v) => { const n = mf(v).n; return n + ' · ' + (n * (n - 1) / 2); } },
+        { label: 'Pairs of teams that must coordinate if all share one release', help: 'With one shared release, every team can block every other team. This counts the pairs. Micro-frontends remove these pairs.', fmt: 'raw', f: (v) => { const t = Math.round(v.teams); return (t * (t - 1) / 2) + ' pairs'; } }
       ],
-      note: 'Sizes are transfer sizes and <em>estimates</em>; measure your own bundles. Download time ignores parsing and execution, which on a mid-range phone often cost as much again. The copies slider is capped at slices + 1 (each slice plus the shell). The last two rows are simple counting: a contract through the shell grows linearly with slices, direct imports between slices grow with the square, and so do team pairs on one release train. This is the trade: <b>micro-frontends remove the team pairs and add bytes and requests</b>.'
+      note: '<b>How the numbers are worked out.</b> Page weight = framework copies × framework size + slices × own code. The extra download is the weight of the copies beyond the first, and its time is that weight divided by the connection speed. The copies slider is capped at slices + 1 (each slice plus the shell). Sizes are transfer sizes and <em>estimates</em>; measure your own bundles. The time ignores parsing and running the code, which on a mid-range phone often costs as much again. The last two rows are counting: agreements through the shell grow in step with the number of slices, direct imports between slices grow with the square, and so do pairs of teams on one release. <b>What to notice:</b> micro-frontends <b>remove the team pairs and add bytes and requests</b>. That is the whole trade.'
     },
 
     api: [
       { m: 'DOC', p: 'Slice contract: <acme-mini-cart>', d: 'What a slice exposes to others: element or module name, attributes/props, events it emits and listens to, and the URL paths it owns. This is the only thing other teams may depend on.' },
-      { m: 'YAML', p: 'mfe-manifest (remote registry)', d: 'Maps slice name → bundle URL, version, integrity hash and rollout ring. The shell reads it at run time, so a deploy or rollback is a pointer change, not a shell release.' },
+      { m: 'YAML', p: 'mfe-manifest (remote registry)', d: 'Maps slice name → bundle URL, version, integrity hash (a checksum that proves the file was not changed) and rollout ring (which group of users gets it first). The shell reads it at run time, so a deploy or rollback is a pointer change, not a shell release.' },
       { m: 'POLICY', p: 'Shared dependency policy', d: 'Which libraries are shared singletons (framework, router, design system), the allowed version range, and who approves a major upgrade. Everything else is bundled privately.' },
       { m: 'EVENT', p: 'cart:item-added (browser CustomEvent)', d: 'Namespaced event with a small, versioned payload: <code>{ sku, qty }</code>. Fire and forget; no slice may require a listener to exist.' },
       { m: 'ADR', p: 'ADR-031: Run-time composition with Module Federation', d: 'Why this composition style, how the split follows team boundaries, performance budget per route, fallback behaviour and when a slice may be merged back.' },
-      { m: 'SLO', p: 'Per-route web vitals', d: 'LCP, INP and JS weight per route with an owner. A slice that breaks the budget blocks its own release, not everybody\'s.' }
+      { m: 'SLO', p: 'Per-route web vitals', d: 'A service level objective (SLO) is a measurable target you promise to keep. Here: largest contentful paint (LCP), interaction to next paint (INP), which is how fast the page reacts to a click or tap, and JavaScript weight per route, each with an owner. A slice that breaks the budget blocks its own release, not everybody\'s.' }
     ],
     dataModel: [
       { name: 'mfe_release', store: 'Postgres (manifest service)', fields: [['name', 'text', 'pk'], ['version', 'text', 'pk'], ['ring', 'canary|stable', 'pk'], ['url', 'text'], ['integrity', 'text'], ['active', 'boolean', 'idx'], ['deployed_at', 'timestamptz']], note: 'One active row per (name, ring). Rollback flips <code>active</code> to the previous version; bundles are immutable and content-hashed on the CDN.' },
-      { name: 'shared_dependency', store: 'Policy file in the platform repo', fields: [['package', 'text', 'pk'], ['range', 'semver range'], ['singleton', 'boolean'], ['owner_team', 'text'], ['upgrade_deadline', 'date']], note: 'CI compares each slice\'s <code>package.json</code> against this file and fails on a framework version outside the range.' },
+      { name: 'shared_dependency', store: 'Policy file in the platform repo', fields: [['package', 'text', 'pk'], ['range', 'semver range'], ['singleton', 'boolean'], ['owner_team', 'text'], ['upgrade_deadline', 'date']], note: 'The continuous integration (CI) run compares each slice\'s <code>package.json</code> against this file and fails on a framework version outside the range.' },
       { name: 'route_ownership', store: 'Shell configuration', fields: [['path_prefix', 'text', 'pk'], ['slice', 'text', 'fk'], ['team', 'text'], ['fallback', 'text'], ['js_budget_kb', 'int']], note: 'The shell\'s router table. One prefix has exactly one owner; inside the prefix the slice routes on its own.' }
     ],
 
@@ -206,65 +219,95 @@
 
     scenarios: [
       {
-        id: 'load', title: 'Page load: compose in the browser', tone: 'info',
+        id: 'load', title: 'Loading a page: the shell joins the parts in the browser', tone: 'info',
         steps: [
-          { text: 'The browser requests <code>/products/42</code>. The CDN returns the <b>app shell</b>: a small HTML page and a small script. No business code yet.', flow: ['user>cdn', 'cdn>shell'], badges: { shell: 'tiny host' } },
-          { text: 'The shell reads the <b>manifest</b> to find the current bundle URL of each slice. Nothing about slice versions is baked into the shell\'s build.', flow: ['shell>manifest'], badges: { manifest: 'cart → v87' } },
-          { text: 'The route belongs to Catalog, so the shell loads the <b>Catalog remote</b>, plus the mini-cart from the Cart remote for the header slot.', flow: [['shell>cat', 'shell>cart']], ok: ['cat', 'cart'], badges: { cat: 'route owner', cart: 'header slot' } },
-          { text: 'The bundles negotiate <b>shared libraries</b>: the framework and the design system are loaded once and used by all. Everything else stays private to its slice.', flow: ['ds>cat'], ok: ['ds'], badges: { ds: ['loaded once', 'ok'] } },
-          { text: 'Each slice calls <b>its own BFF</b>, which fans out to domain services. The page is one site to the user and three deployments to the organisation.', flow: [['cat>bffa', 'cart>bffb'], ['bffa>svc', 'bffb>svc']], ok: ['bffa', 'bffb'], tone: 'ok' }
+          { text: 'The browser requests <code>/products/42</code>. The content delivery network (CDN) returns the <b>app shell</b>: a small HTML page and a small script. It contains no business code yet.', flow: ['user>cdn', 'cdn>shell'], badges: { shell: 'tiny host' } },
+          { text: 'The shell reads the <b>manifest</b>, a list that says where the current bundle of each slice lives (for example "cart is at version 87"). The shell itself was built without knowing any slice version. This is what lets a team deploy without a shell release.', status: 'correct', flow: ['shell>manifest'], badges: { manifest: 'cart → v87' } },
+          { text: 'The URL <code>/products</code> belongs to the Catalog team, so the shell loads the <b>Catalog</b> bundle. It also loads the small cart icon (the mini-cart) from the Cart bundle for the page header. A bundle loaded this way is called a <b>remote</b>.', flow: [['shell>cat', 'shell>cart']], ok: ['cat', 'cart'], badges: { cat: 'route owner', cart: 'header slot' } },
+          { text: 'The bundles agree on <b>shared libraries</b>: the framework and the design system are downloaded once and used by all slices. Everything else stays private to its slice. One copy keeps the page light.', status: 'correct', flow: ['ds>cat'], ok: ['ds'], badges: { ds: ['loaded once', 'ok'] } },
+          { text: 'Each slice calls <b>its own backend for frontend (BFF)</b>, a small API owned by the same team, which collects data from the services behind it.', status: 'correct', flow: [['cat>bffa', 'cart>bffb'], ['bffa>svc', 'bffb>svc']], ok: ['bffa', 'bffb'], tone: 'ok' },
+          { text: '<b>The result is right:</b> one website for the user, three separate deployments for the organisation. <b>Choose this run-time composition</b> for app-like products with many teams. The cost is extra requests before the page shows, so it needs the loading fixes shown in the "ten slices" scenario.', status: 'choose', nodes: ['shell', 'cat', 'cart'], ok: ['shell'], badges: { shell: ['1 site, 3 deploys', 'ok'] } }
         ]
       },
       {
-        id: 'comm', title: 'Add to cart: slices talk by events', tone: 'info',
+        id: 'comm', title: 'Add to cart: slices talk through events, not shared data', tone: 'info',
         steps: [
-          { text: 'The user clicks "Add to cart" inside the <b>Catalog</b> slice. Catalog does not import any Cart code.', nodes: ['cat'], badges: { cat: 'click' } },
-          { text: 'Catalog posts to the Cart API through its BFF contract, then fires a browser event <code>cart:item-added</code> on the shared window.', flow: ['cat>bffa', 'bffa>svc', 'cat>shell'], badges: { shell: 'cart:item-added' } },
-          { text: 'The <b>mini-cart</b> listens for that event and refreshes its count from its own BFF. If the mini-cart is not on the page, nothing breaks: nobody was waiting for an answer.', flow: ['shell>cart', 'cart>bffb'], ok: ['cart'], badges: { cart: ['count = 3', 'ok'] } },
-          { text: 'Navigation works the same way: Catalog links to <code>/checkout</code>. The <b>URL is the contract</b>; the shell swaps slices. No slice reaches into another slice\'s state.', flow: ['shell>chk'], ok: ['chk'], tone: 'ok' }
+          { text: 'The user clicks "Add to cart" inside the <b>Catalog</b> slice. Catalog contains no Cart code and does not import any.', nodes: ['cat'], badges: { cat: 'click' } },
+          { text: 'Catalog sends the request to the Cart API through its BFF. Then it sends a browser event named <code>cart:item-added</code> on the page\'s shared <code>window</code> object. An event is a small message that anyone may listen for. The sender does not wait for an answer.', status: 'correct', flow: ['cat>bffa', 'bffa>svc', 'cat>shell'], badges: { shell: 'cart:item-added' } },
+          { text: 'The <b>mini-cart</b> listens for that event and fetches the new count from its own BFF. If the mini-cart is not on the page, nothing breaks, because nobody was waiting for a reply.', status: 'correct', flow: ['shell>cart', 'cart>bffb'], ok: ['cart'], badges: { cart: ['count = 3', 'ok'] } },
+          { text: 'Moving between screens works the same way. Catalog simply links to <code>/checkout</code>, and the shell swaps the slice. <b>The URL is the agreement</b> between teams.', status: 'correct', flow: ['shell>chk'], ok: ['chk'], tone: 'ok' },
+          { text: '<b>Choose URLs and events</b> between slices: each team can change its internals freely as long as the event name and the URL stay the same. <b>Do not share a global store</b> (one object in memory that all slices read and write). Then every slice depends on its exact shape, and one team\'s change breaks the others while the page runs.', status: 'choose', nodes: ['shell', 'cat', 'cart'], badges: { shell: ['events + URL', 'info'] } }
         ]
       },
       {
-        id: 'ship', title: 'Cart ships a bad build, then rolls back', tone: 'err',
+        id: 'ship', title: 'A bad release of one slice, and the rollback', tone: 'err',
         steps: [
-          { text: 'The Cart team deploys v88 at 14:00: a new content-hashed bundle on the CDN, then one pointer change in the manifest. <b>No shell release, no other team involved.</b>', flow: ['shell>manifest'], badges: { manifest: 'cart → v88', cart: 'v88' } },
-          { text: 'v88 throws on render for logged-out users. Without isolation the exception would unmount the whole page.', flow: ['shell>cart'], err: ['cart'], badges: { cart: ['render error', 'err'] }, tone: 'err' },
-          { text: 'The shell wraps every slice in an <b>error boundary with a timeout</b>. The cart area shows a plain "Cart" link as fallback; catalog and checkout keep working.', flow: ['shell>cat'], warn: ['cart'], ok: ['cat', 'chk'], badges: { cart: ['fallback link', 'warn'] }, tone: 'warn' },
-          { text: 'The error-rate alert is tagged with slice and version, so it pages the <b>Cart team only</b>. They flip the manifest back to v87. Bundles are immutable, so rollback is instant.', flow: ['shell>manifest', 'shell>cart'], ok: ['cart', 'manifest'], badges: { manifest: ['cart → v87', 'ok'] }, tone: 'ok' }
+          { text: 'The Cart team deploys version 88 at 14:00. They upload a new bundle to the CDN and change one line in the manifest. <b>No shell release and no other team is involved.</b>', status: 'correct', flow: ['shell>manifest'], badges: { manifest: 'cart → v88', cart: 'v88' } },
+          { text: 'Version 88 throws an error when it draws the cart for logged-out users. Without protection, that one error would remove the whole page from the screen.', status: 'problem', flow: ['shell>cart'], err: ['cart'], badges: { cart: ['render error', 'err'] }, tone: 'err' },
+          { text: 'The shell wraps every slice in an <b>error boundary with a timeout</b>: a wrapper that catches the error, or gives up waiting, and shows a fallback. The cart area shows a plain "Cart" link. Catalog and checkout keep working.', status: 'fix', flow: ['shell>cat'], warn: ['cart'], ok: ['cat', 'chk'], badges: { cart: ['fallback link', 'warn'] }, tone: 'warn' },
+          { text: 'The error alert carries the slice name and version, so it wakes the <b>Cart team only</b>. They point the manifest back to version 87. Old bundles are never changed or deleted, so the rollback takes effect at once.', status: 'fix', flow: ['shell>manifest', 'shell>cart'], ok: ['cart', 'manifest'], badges: { manifest: ['cart → v87', 'ok'] }, tone: 'ok' },
+          { text: '<b>This is the main benefit of micro-frontends:</b> one team\'s mistake damages one area and is undone by one team. <b>It only holds if</b> every slice has an error boundary and a fallback. A slice without them can still take the whole page down.', status: 'choose', nodes: ['shell', 'cart'], ok: ['shell'], badges: { shell: ['boundary per slice', 'ok'] } }
         ]
       },
       {
         id: 'clash', title: 'Two framework versions on one page', tone: 'err',
         steps: [
-          { text: 'Checkout upgrades to the next <b>major</b> framework version on its own. The shell and other slices stay on the old one.', nodes: ['chk'], warn: ['chk'], badges: { chk: 'framework v19', shell: 'framework v18' } },
-          { text: 'If the framework is a <b>shared singleton</b>, Checkout now runs on a version it was not built for and fails at run time. If it is not shared, the page downloads <b>two copies</b>.', flow: ['shell>chk'], err: ['chk'], badges: { chk: ['version mismatch', 'err'] }, tone: 'err' },
-          { text: 'Two copies also break shared UI: a design-system component rendered by one copy cannot use context or hooks from the other.', flow: ['ds>cat'], warn: ['ds'], badges: { ds: ['2 runtimes', 'warn'] }, tone: 'warn' },
-          { text: 'Fix: a <b>shared dependency policy</b>. The framework is a singleton with an agreed range, CI rejects a slice outside it, and a major upgrade is a planned, time-boxed migration led by the platform team.', nodes: ['shell', 'cat', 'cart', 'chk'], ok: ['shell', 'cat', 'cart', 'chk'], badges: { shell: ['one range', 'ok'] }, tone: 'ok' }
+          { text: 'The Checkout team upgrades to the next <b>major</b> framework version on its own. A major version is one that may break existing code. The shell and the other slices stay on the old one.', status: 'problem', nodes: ['chk'], warn: ['chk'], badges: { chk: 'framework v19', shell: 'framework v18' } },
+          { text: 'There are two bad outcomes. If the framework is a <b>shared singleton</b> (only one copy allowed on the page), Checkout must run on a version it was not built for and fails while the page runs. If it is not shared, the page downloads <b>two copies</b>.', status: 'wrong', flow: ['shell>chk'], err: ['chk'], badges: { chk: ['version mismatch', 'err'] }, tone: 'err' },
+          { text: 'Two copies also break shared user-interface parts. A design-system component drawn by one copy cannot use data or features provided by the other copy (in React: context and hooks).', status: 'wrong', flow: ['ds>cat'], warn: ['ds'], badges: { ds: ['2 runtimes', 'warn'] }, tone: 'warn' },
+          { text: '<b>The fix is a shared dependency policy.</b> The framework is a singleton with an agreed version range. The continuous integration (CI) run, which builds and tests every change, rejects a slice outside the range. A major upgrade becomes a planned migration with a deadline, led by the platform team.', status: 'fix', nodes: ['shell', 'cat', 'cart', 'chk'], ok: ['shell', 'cat', 'cart', 'chk'], badges: { shell: ['one range', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose one framework version for the whole page.</b> Allow two only for a limited time, while you move an old frontend to a new framework piece by piece. "Every team picks its own framework" sounds like freedom, but the user pays for every copy.', status: 'choose', nodes: ['shell', 'ds'], badges: { ds: ['1 copy', 'ok'] } }
         ]
       },
       {
-        id: 'scale', title: 'At scale: ten slices, one slow page', tone: 'warn',
+        id: 'scale', title: 'Two years later: ten slices and a slow page', tone: 'warn',
         steps: [
-          { text: 'Two years later the home page embeds ten slices from eight teams. Each adds an entry file, a chunk and a call to its BFF.', flow: [['shell>cat', 'shell>cart', 'shell>chk']], hot: ['shell'], badges: { shell: ['10 remotes', 'warn'] } },
-          { text: 'The browser discovers them <b>one after another</b>: shell, then manifest, then entries, then chunks, then data. A request waterfall, and nobody owns the total.', flow: ['user>cdn', 'cdn>shell', 'shell>manifest'], warn: ['user'], badges: { user: ['LCP 4.8 s', 'err'] }, tone: 'err' },
-          { text: 'Fix the loading: the shell inlines the manifest and <b>preloads</b> the entries for this route, slices below the fold load lazily, and the first screen is rendered on the <b>server or edge</b>.', flow: ['cdn>shell', ['shell>cat', 'shell>cart']], ok: ['cdn'], badges: { cdn: ['preload + SSR', 'ok'] } },
-          { text: 'Fix the ownership: a <b>performance budget per route</b> in CI, with the route owner accountable. Small slices that always ship together are <b>merged back</b> into one.', nodes: ['shell', 'cat'], ok: ['user'], badges: { user: ['LCP 2.1 s', 'ok'] }, tone: 'ok' }
+          { text: 'The home page now embeds ten slices from eight teams. Each one adds an entry file, a main code file (chunk) and a call to its BFF.', status: 'problem', flow: [['shell>cat', 'shell>cart', 'shell>chk']], hot: ['shell'], badges: { shell: ['10 remotes', 'warn'] } },
+          { text: 'The browser finds these files <b>one after another</b>: first the shell, then the manifest, then the entry files, then the chunks, then the data. This chain is called a <b>request waterfall</b>. The largest contentful paint (LCP), the time until the biggest visible element appears, reaches 4.8 s. The usual target is 2.5 s. Nobody owns the total.', status: 'problem', flow: ['user>cdn', 'cdn>shell', 'shell>manifest'], warn: ['user'], badges: { user: ['LCP 4.8 s', 'err'] }, tone: 'err' },
+          { text: '<b>Fix the loading.</b> The shell carries the manifest inside its own HTML and tells the browser early which files this URL needs (<b>preload</b>). Slices further down the page load only when needed. The first screen is drawn as HTML on the server or the edge, which is called server-side rendering (SSR).', status: 'fix', flow: ['cdn>shell', ['shell>cat', 'shell>cart']], ok: ['cdn'], badges: { cdn: ['preload + SSR', 'ok'] } },
+          { text: '<b>Fix the ownership.</b> Each URL gets a <b>performance budget</b> checked in CI, and one team answers for it. Small slices that are always released together are <b>merged back</b> into one. LCP drops to 2.1 s.', status: 'fix', nodes: ['shell', 'cat'], ok: ['user'], badges: { user: ['LCP 2.1 s', 'ok'] }, tone: 'ok' },
+          { text: '<b>Split by URL first</b> (one slice per route). <b>Put several slices on one page only</b> where the page truly needs another team\'s part, such as the mini-cart. More slices per page always means more requests, so each one has to earn its place.', status: 'choose', nodes: ['shell'], badges: { shell: ['budget per route', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask first: <b>how many teams block each other today?</b> Micro-frontends are a cure for teams waiting on each other. If nobody waits, there is nothing to cure.', status: 'choose', nodes: ['shell'], badges: { shell: ['count the teams', 'info'] } },
+          { text: '<b>One to three teams:</b> do not split. Keep one frontend with strict folder ownership (a modular monolith). It is the lightest page and the least to run.', status: 'correct', nodes: ['shell'], ok: ['shell'], badges: { shell: ['one build is fine', 'ok'] }, tone: 'ok' },
+          { text: '<b>Many teams, app-like product</b> (dashboards, tools, logged-in areas): choose <b>run-time composition</b>. The shell loads each slice from the manifest, and each team deploys and rolls back alone.', status: 'correct', flow: ['shell>manifest', ['shell>cat', 'shell>cart']], ok: ['shell', 'manifest'], badges: { manifest: ['deploy = 1 line', 'ok'] }, tone: 'ok' },
+          { text: '<b>Many teams, content or shop pages</b> where the first screen must appear fast: choose <b>server or edge composition</b>. The pieces arrive as ready HTML, so the page shows before any JavaScript runs.', status: 'correct', flow: ['user>cdn', 'cdn>shell'], ok: ['cdn'], badges: { cdn: ['HTML joined here', 'ok'] }, tone: 'ok' },
+          { text: '<b>Old or third-party screens</b> you cannot change: put them in an <b>iframe</b>. It gives the strongest separation, but it is awkward for sizing, links and accessibility, so use it for single screens and not for the whole site.', status: 'tradeoff', nodes: ['chk'], warn: ['chk'], badges: { chk: ['iframe island', 'info'] } },
+          { text: '<b>In every case:</b> one shared framework version and one design system, a BFF per slice, and URLs and events between slices. <b>Never:</b> a shared global store, several frameworks on one page without a migration plan, or teams split by technical layer.', status: 'wrong', nodes: ['ds', 'shell', 'bffa', 'bffb', 'bffc'], ok: ['ds'], err: ['shell'], badges: { ds: ['share this', 'ok'], shell: ['no global store', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real choice when you split a frontend. Meter values are <em>illustrative</em> judgements, not benchmarks.',
+      intro: 'You are deciding how to split one web frontend between several teams. Pick one option in each row, then read the diagram, the six meters and the verdict below them. On every meter a <b>longer, green bar is better</b> and a short, red bar is worse. The meter values are <em>illustrative</em> judgements, not measurements.',
+      meterHelp: {
+        'Independent deploys': 'Can a team release its part without waiting for, or rebuilding, anyone else? A longer bar is better.',
+        'Page weight & speed': 'How much JavaScript the user downloads and how fast the page shows, compared with one single app. A longer bar means lighter and faster.',
+        'UX consistency': 'Does the whole site look and behave like one product? UX means user experience. A longer bar is better.',
+        'Failure isolation': 'If one slice crashes, how much of the page survives? A longer bar means the damage stays smaller.',
+        'Coupling between teams': 'How much one team\'s change can break another team. A longer bar means <b>less</b> coupling, which is better.',
+        'Build & run complexity': 'How many extra moving parts you must build and operate, such as a manifest, version rules and real user monitoring (RUM), which is speed and error data collected from real visitors. A longer bar means <b>simpler</b>, which is better.'
+      },
       controls: [
-        { id: 'compose', label: 'Composition', type: 'seg', value: 'runtime', options: [
-          { v: 'build', l: 'Build-time packages' }, { v: 'runtime', l: 'Run-time (Module Federation)' }, { v: 'edge', l: 'Server / edge includes' }, { v: 'iframe', l: 'Iframes' }] },
-        { id: 'deps', label: 'Framework & design system', type: 'seg', value: 'shared', options: [
-          { v: 'own', l: 'Each slice bundles its own' }, { v: 'shared', l: 'Shared singleton, agreed range' }] },
-        { id: 'gran', label: 'Slice size', type: 'seg', value: 'page', options: [
-          { v: 'page', l: 'One slice per route' }, { v: 'frag', l: 'Several slices per page' }] },
-        { id: 'comm', label: 'Cross-slice communication', type: 'seg', value: 'events', options: [
-          { v: 'events', l: 'URL + events' }, { v: 'store', l: 'Shared global store' }] },
-        { id: 'teams', label: 'Frontend teams', type: 'range', min: 2, max: 40, step: 1, value: 8 }
+        { id: 'compose', label: 'Where the slices are joined into one page', hint: 'The composition choice. It decides whether teams can deploy alone and how heavy the page is.', type: 'seg', value: 'runtime', options: [
+          { v: 'build', l: 'At build time (packages)', hint: 'Each slice is a package (npm) that the shell compiles into one bundle. Lightest page. But every change needs a new shell build and release, so teams still wait for each other.' },
+          { v: 'runtime', l: 'In the browser (Module Federation)', hint: 'The shell loads each slice while the page runs. Teams deploy and roll back alone. You must manage shared library versions and extra requests.' },
+          { v: 'edge', l: 'On the server or edge (HTML includes)', hint: 'Each team serves a piece of HTML, and a server or the content delivery network joins them. Very fast first screen. Interactive features that span several pieces are harder.' },
+          { v: 'iframe', l: 'Iframes', hint: 'Each slice is a separate page inside the page. Strongest separation of styles and crashes. Heavy, and awkward for sizing, links and accessibility.' }] },
+        { id: 'deps', label: 'Framework and design system', hint: 'Whether every slice brings its own copy of the big libraries or all slices use one.', type: 'seg', value: 'shared', options: [
+          { v: 'own', l: 'Each slice brings its own copy', hint: 'No agreement on versions is needed. The user downloads and runs the framework several times, and the look can drift apart.' },
+          { v: 'shared', l: 'One shared copy, agreed version range', hint: 'A shared singleton: one copy on the page. Light and consistent. All teams must stay inside the agreed version range.' }] },
+        { id: 'gran', label: 'Size of a slice', hint: 'How finely the page is cut up between teams.', type: 'seg', value: 'page', options: [
+          { v: 'page', l: 'One slice per URL (route)', hint: 'Each page belongs to one team. Few requests and few agreements between teams. The usual starting point.' },
+          { v: 'frag', l: 'Several slices on one page', hint: 'One page shows parts from several teams. Flexible, but each part adds requests and one more agreement to keep stable.' }] },
+        { id: 'comm', label: 'How slices talk to each other', hint: 'The channel between slices decides how tightly the teams are tied together.', type: 'seg', value: 'events', options: [
+          { v: 'events', l: 'URL + events', hint: 'Slices only link to URLs and send small named messages. Each team can change its internals freely. The recommended choice.' },
+          { v: 'store', l: 'Shared global store', hint: 'One object in memory that every slice reads and writes. Convenient at first. Later one team\'s change breaks the others while the page runs.' }] },
+        { id: 'teams', label: 'Frontend teams', hint: 'How many teams work on this frontend. Under about four, the split costs more than it gives.', type: 'range', min: 2, max: 40, step: 1, value: 8 }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -281,31 +324,31 @@
           { k: 'UX consistency', v: cons >= 0.75 ? 'one look, one behaviour' : cons >= 0.5 ? 'drifts without governance' : 'visible seams', s: clamp(cons) },
           { k: 'Failure isolation', v: iso >= 0.8 ? 'a slice cannot break the page' : iso >= 0.5 ? 'contained by error boundaries' : 'one bug takes the page down', s: clamp(iso) },
           { k: 'Coupling between teams', v: coup >= 0.65 ? 'low: contracts only' : coup >= 0.4 ? 'medium' : 'high: shared state or shared build', s: clamp(coup) },
-          { k: 'Build & run complexity', v: ops >= 0.7 ? 'low' : ops >= 0.4 ? 'moderate: manifest, versions, RUM' : 'high: many moving parts', s: clamp(ops), hint: 'lower bar = harder' }
+          { k: 'Build & run complexity', v: ops >= 0.7 ? 'low' : ops >= 0.4 ? 'moderate: manifest, versions, monitoring' : 'high: many moving parts', s: clamp(ops), hint: 'shorter bar = harder' }
         ];
         const notes = [];
-        if (C === 'build') notes.push('Slices are npm packages compiled into one bundle. The bundler dedupes well, but <b>every change needs a new shell build and release</b>: a monolith with extra steps. Good as a first step, or for a small number of teams.');
+        if (C === 'build') notes.push('Slices are npm packages compiled into one bundle. The bundler dedupes well, but <b>every change needs a new shell build and release</b>: one big application with extra steps. Good as a first step, or for a small number of teams.');
         if (C === 'runtime') notes.push('The shell loads each slice\'s entry file at run time. Deploy and rollback are a manifest change. You must manage <b>shared versions</b> and a request waterfall.');
-        if (C === 'edge') notes.push('Each team serves HTML fragments; the CDN or a layout service stitches them (ESI, SSI, streaming). Best first-paint for content-heavy pages; interactive state across fragments is harder.');
+        if (C === 'edge') notes.push('Each team serves HTML fragments; the CDN or a layout service joins them, using edge-side includes (ESI), server-side includes (SSI) or streaming. Both kinds of include are placeholders in the HTML that the server or edge replaces with another team\'s piece. Best first screen for content-heavy pages; interactive state across fragments is harder.');
         if (C === 'iframe') notes.push('The strongest isolation the browser has: separate document, styles and globals. You pay with sizing, focus, deep links, accessibility and no sharing of code. Right for embedding untrusted or legacy screens.');
         if (own && C !== 'iframe') notes.push('Each slice ships its own framework copy. Upgrades are free of coordination, but the page downloads and runs the runtime several times.');
         if (!own && C === 'iframe') notes.push('Iframes cannot share JavaScript modules. A "shared" framework only helps through the HTTP cache when every frame loads the same URL.');
         if (store) notes.push('A shared store means every slice depends on its shape. One team\'s refactor breaks the others at run time: the coupling you removed from the build is back.');
         if (frag) notes.push('Several slices per page multiplies requests and contracts. Split by route first; embed a fragment only where a page truly needs another team\'s widget.');
         let verdict;
-        if (T < 4 && C !== 'build') verdict = '⚠ <b>Too few teams.</b> With ' + T + ' teams the operational cost outweighs the autonomy. Use a modular monolith frontend with clear folder ownership.';
-        else if (store) verdict = '❌ <b>Distributed monolith in the browser.</b> A shared global store couples every slice; replace it with events, the URL and each slice\'s own BFF.';
-        else if (C === 'build' && T >= 10) verdict = '⚠ <b>Lockstep releases.</b> ' + T + ' teams behind one build queue is the problem you set out to solve. Move to run-time or edge composition.';
-        else if (C === 'iframe') verdict = '👍 <b>Fine for islands, not for the whole site.</b> Use iframes for legacy or third-party screens and compose the rest another way.';
-        else if (own) verdict = '⚠ <b>Duplicated runtimes.</b> Autonomy is high but users pay for every copy. Share the framework and the design system as singletons.';
-        else if (C === 'runtime') verdict = '✅ <b>The common target:</b> run-time composition, one shared framework range, events and URLs between slices, a BFF per slice.';
-        else if (C === 'edge') verdict = '✅ <b>Strong for content and commerce pages:</b> HTML assembled at the edge, fast first paint, teams still deploy alone.';
-        else verdict = '👍 <b>Workable for a few teams.</b> Simple and light; revisit when the build queue starts to hurt.';
+        if (T < 4 && C !== 'build') verdict = '⚠ <b>Bad fit: too few teams.</b> With ' + T + ' teams, the cost of running separate deployments is higher than the gain in independence. <b>To fix it:</b> keep one frontend with clear folder ownership (a modular monolith), or choose build-time packages.';
+        else if (store) verdict = '❌ <b>Bad for any number of teams.</b> A shared global store ties every slice to its exact shape, so one team\'s change breaks the others while the page runs. You deploy separately but fail together. <b>To fix it:</b> switch to URL + events, and let each slice get its data from its own backend for frontend (BFF).';
+        else if (C === 'build' && T >= 10) verdict = '⚠ <b>Bad for ' + T + ' teams.</b> Every change needs a shell rebuild, so all teams queue behind one build. That is the problem you set out to solve. <b>To fix it:</b> join the slices in the browser or on the server or edge.';
+        else if (C === 'iframe') verdict = '👍 <b>Good for single old or third-party screens, bad for a whole site.</b> Iframes separate slices completely, but they are heavy and awkward to size, link and make accessible. <b>For the rest of the site,</b> choose browser or server/edge composition.';
+        else if (own) verdict = '⚠ <b>Bad for users on slow connections or phones.</b> Teams are independent, but the page downloads and runs a framework copy per slice. <b>To fix it:</b> choose one shared copy with an agreed version range.';
+        else if (C === 'runtime') verdict = '✅ <b>Good for app-like products with many teams.</b> Slices are joined in the browser, one framework version is shared, slices talk through events and URLs, and each has its own BFF. This is the common target. The cost: a manifest, version rules and loading order to look after.';
+        else if (C === 'edge') verdict = '✅ <b>Good for content and shop pages.</b> The HTML is joined on the server or edge, so the first screen appears fast, and teams still deploy alone. The cost: interactive features that span several pieces are harder to build.';
+        else verdict = '👍 <b>Good for a few teams.</b> Simple and light, with one release for everyone. <b>Change it when</b> teams start waiting in the build queue: then join the slices in the browser or on the server or edge.';
         const hide = [];
         if (C !== 'runtime') hide.push('manifest');
         const labels = {
           shell: C === 'build' ? { label: 'One app bundle', sub: 'slices as npm packages' } : C === 'iframe' ? { label: 'App shell', sub: 'one iframe per slice' } : C === 'edge' ? { label: 'Layout service', sub: 'stitches HTML fragments' } : { label: 'App shell', sub: 'routes · layout · auth' },
-          cdn: C === 'edge' ? { label: 'CDN / edge', sub: 'ESI include + cache' } : { label: 'CDN / edge', sub: 'immutable bundles' },
+          cdn: C === 'edge' ? { label: 'CDN / edge', sub: 'joins HTML + caches' } : { label: 'CDN / edge', sub: 'immutable bundles' },
           ds: own ? { label: 'Design system', sub: 'copied into each slice' } : { label: 'Design system', sub: 'shared singleton' }
         };
         const badges = {};
@@ -328,7 +371,7 @@
 
     widget: {
       title: 'Shared dependency lab: which framework copy does each slice get?',
-      caption: 'This runs the <b>version negotiation of Module Federation</b>. Give the shell and each remote a framework version, then toggle <b>singleton</b>, <b>strictVersion</b> and whether remotes are known at startup. Watch which copy each slice uses, how many copies the page downloads, and when a slice fails to load.'
+      caption: 'Four separately built parts load on one page: the <b>Shell</b> and three slices. Each was built with its own framework version and accepts a <b>range</b>: <code>^18.2.0</code> means "any 18.x from 18.2.0 up, but not 19". The widget runs the real rule that <b>Module Federation</b> uses to decide which framework copy each part gets. <b>Try this order:</b> (1) Press <b>Load page</b> with everything off. Checkout needs version 19, so the page downloads two copies. That works, but it is heavier. (2) Turn on <b>One copy only</b>. Now there is one copy, but some part runs on a version it was not built for, which is risky. (3) Turn on <b>Fail on wrong version</b>. Every part that cannot accept the chosen version now refuses to load. A visible failure is safer than a hidden bug, but the real cure is the next step. (4) Set all four versions inside one major version, for example 18.x. You get one copy and no warnings, which is the goal. The line under the picture says after each change whether the result is good or a problem, and how to fix it.'
     },
 
     realWorld: {
@@ -374,22 +417,22 @@
     tradeoffs: {
       headers: ['Composition', 'How it works', 'Strength', 'Cost', 'Pick when…'],
       rows: [
-        ['<b>Build-time packages</b>', 'Each slice is an npm package; the shell bundles them', 'One optimised bundle, simple runtime', 'Every change needs a shell release: lockstep', 'Few teams, or as a first step toward a split'],
-        ['<b>Run-time JavaScript</b> (Module Federation, import maps, single-spa)', 'The shell loads each slice\'s entry file in the browser', 'Independent deploy and rollback; shared libraries', 'Version negotiation, request waterfall, more to observe', 'App-like products with many teams'],
-        ['<b>Server / edge composition</b> (SSI, ESI, streaming layout)', 'HTML fragments are stitched before the browser', 'Fast first paint, works without JS, cacheable', 'Cross-fragment interactivity and local dev are harder', 'Content and commerce pages'],
+        ['<b>Build-time packages</b>', 'Each slice is an npm package; the shell bundles them', 'One optimised bundle, simple runtime', 'Every change needs a shell release, so all teams release together', 'Few teams, or as a first step toward a split'],
+        ['<b>Run-time JavaScript</b> (Module Federation, import maps, single-spa)', 'The shell loads each slice\'s entry file in the browser', 'Independent deploy and rollback; shared libraries', 'Bundles must agree on library versions, files load one after another (request waterfall), more to monitor', 'App-like products with many teams'],
+        ['<b>Server / edge composition</b> (server-side includes (SSI), edge-side includes (ESI), streaming layout)', 'Pieces of HTML are joined before the page reaches the browser', 'Fast first screen, works without JavaScript, can be cached', 'Cross-fragment interactivity and local dev are harder', 'Content and commerce pages'],
         ['<b>Iframes</b>', 'Each slice is its own document', 'Strongest isolation of styles, globals and crashes', 'Sizing, focus, deep links, accessibility; no code sharing', 'Legacy or third-party screens'],
-        ['<b>Web components</b>', 'Slices are custom elements; the DOM is the API', 'Framework-neutral contract, style scoping with shadow DOM', 'Server rendering and shared state need care', 'As the <i>interface</i> of a slice, combined with one of the above'],
+        ['<b>Web components</b>', 'Slices are custom HTML elements; the page\'s element tree (the document object model, DOM) is the interface', 'A contract that works with any framework; styles stay inside the element (shadow DOM)', 'Server rendering and shared state need care', 'As the <i>interface</i> of a slice, combined with one of the above'],
         ['<b>Modular monolith frontend</b>', 'One repo and build, strict module boundaries and owners', 'Lightest and most consistent', 'One release train', 'One to three teams']
       ]
     },
     failures: [
       { f: 'Duplicated or mismatched framework versions', detect: 'Bundle analysis shows several runtimes; "invalid hook call" style errors at slice borders', fix: 'Shared singleton with an agreed range, checked in CI; planned major upgrades with a deadline.' },
-      { f: 'Shared global state between slices', detect: 'A slice breaks after another team\'s deploy; imports from another slice\'s store', fix: 'URL, custom events and each slice\'s own BFF; lint rule that forbids cross-slice imports.' },
-      { f: 'A failing remote takes down the page', detect: 'White screen when one entry file returns 5xx or times out', fix: 'Error boundary and load timeout per slot with a static fallback; alerts tagged by slice and version.' },
+      { f: 'Shared global state between slices', detect: 'A slice breaks after another team\'s deploy; imports from another slice\'s store', fix: 'URL, custom events and each slice\'s own backend for frontend (BFF); an automatic code check (lint rule) that forbids imports from another slice.' },
+      { f: 'A failing remote takes down the page', detect: 'White screen when one entry file returns a server error (HTTP status 500 to 599) or times out', fix: 'Error boundary and load timeout per slot with a static fallback; alerts tagged by slice and version.' },
       { f: 'CSS and global leaks', detect: 'A slice\'s styles change another slice; globals overwritten on <code>window</code>', fix: 'Scoped CSS (modules, shadow DOM, prefixes); unique bundle names; no global resets outside the shell.' },
-      { f: 'Request waterfall and slow first paint', detect: 'LCP and JS weight rise with each added slice; long chains in the network panel', fix: 'Preload entries from an inlined manifest; lazy-load below the fold; render the first screen on the server or edge; budgets in CI.' },
-      { f: 'Inconsistent UX', detect: 'Different buttons, spacing and error messages per area', fix: 'A design system run as a product with its own team, versioning and adoption tracking.' },
-      { f: 'Wrong split', detect: 'Most features need changes in three slices and the shell', fix: 'Re-cut along business capabilities; merge slices that always change together.' }
+      { f: 'Request waterfall and slow first paint', detect: 'Largest contentful paint (LCP) and JavaScript weight rise with each added slice; long chains in the browser\'s network panel', fix: 'Preload entries from an inlined manifest; lazy-load below the fold; render the first screen on the server or edge; budgets in CI.' },
+      { f: 'Inconsistent user experience (UX)', detect: 'Different buttons, spacing and error messages per area', fix: 'A design system run as a product with its own team, versioning and adoption tracking.' },
+      { f: 'Wrong split', detect: 'Most features need changes in three slices and the shell', fix: 'Cut again along business areas; merge slices that always change together.' }
     ],
 
     interview: [
