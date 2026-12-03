@@ -18,29 +18,29 @@
     examples: 'Amazon two-pizza teams, Shopify, Uber domains',
     tagline: 'Where you cut matters more than how small you cut. A good service boundary follows a <b>business capability</b> or a <b>subdomain</b>, is owned by <b>one team</b>, and keeps <b>things that change together</b> inside the same service.',
     tldr: {
-      problem: 'Split a system in the wrong places and every feature needs three services, three teams and three deploys in the right order. Split too little and one service becomes a traffic jam for every team. Both feel like "microservices do not work".',
-      idea: 'Cut by what the <b>business does</b> (capabilities) or by the <b>subdomains and bounded contexts</b> of the domain model. Check the cut with evidence: <b>high cohesion</b> inside, <b>loose coupling</b> between, one owning team, private data. Measure it with <b>change coupling</b> from version control.',
-      insight: 'The test of a boundary is <b>independent change</b>: can one team ship a typical feature by changing and deploying one service? If most changes cross a boundary, the boundary is in the wrong place, whatever the diagram says.',
+      problem: 'A big system is usually split into <b>services</b>: separate programs that each do one job and call each other over the network. Split in the wrong places and every feature needs three services, three teams and three deploys in the right order. Split too little and one service becomes a traffic jam for every team. Both feel like "microservices do not work".',
+      idea: 'Cut by what the <b>business does</b> (its <b>capabilities</b>, such as taking orders or delivering parcels), or by the <b>subdomains and bounded contexts</b> of Domain-Driven Design (DDD), a method for shaping software after the business. A subdomain is one part of the business problem. A bounded context is the area where one model and one set of words apply. Check the cut with evidence: <b>high cohesion</b> (the things inside one service change for the same reasons), <b>loose coupling</b> (a change in one service rarely forces a change in another), one owning team, private data. Measure it with <b>change coupling</b>: how often two pieces of code change in the same commit, read from version control.',
+      insight: 'The test of a boundary is <b>independent change</b>: can one team ship a typical feature by changing and deploying one service? If most changes cross a boundary, the boundary is in the wrong place, whatever the diagram says. In an interview, say which axis you cut on, who owns each service, and what evidence would make you move a line.',
       numbers: [
-        { v: '2 patterns', l: 'Richardson: decompose by business capability, or by DDD subdomain (microservices.io)' },
-        { v: '5 revs · 30 %', l: 'Code Maat default thresholds for reporting two files as coupled (tool README)' },
+        { v: '2 patterns', l: 'Chris Richardson (microservices.io) documents two ways to split: by business capability, or by Domain-Driven Design (DDD) subdomain' },
+        { v: '5 revs · 30 %', l: 'defaults of the tool Code Maat: it reports two files as coupled after at least 5 shared revisions (commits) and a coupling degree of 30 % (tool documentation)' },
         { v: '1 owner', l: 'one team owns a service; a team may own several (rule of thumb)' }
       ]
     },
 
     intro: {
-      what: 'A <b>service boundary</b> is the line that decides which code and data live inside one service and what other services may ask of it. <b>Decomposition</b> is the act of choosing those lines. A good line lets one team change and release its service without asking anyone else.',
+      what: 'Small systems are often one program with one database. As the product and the company grow, many teams edit that one program and get in each other\'s way. A common answer is to split it into <b>services</b>. A service is a program that is built, deployed (released to production) and run on its own. Other services reach it only through its <b>contract</b>: the list of requests it accepts and messages it sends.<br><br>A <b>service boundary</b> is the line that decides which code and data live inside one service. <b>Decomposition</b> is the act of choosing those lines. This page is about where to put them.<br><br>Two words describe a good line. <b>Cohesion</b> is how strongly the things inside one service belong together: with high cohesion they change for the same reasons. <b>Coupling</b> is how much a change in one service forces a change in another: you want it low. A good boundary has high cohesion inside and low coupling across.<br><br>The main idea: <b>cut by what the business does, not by technical shape.</b> A <b>business capability</b> is something the business does to create value, such as taking orders, taking payment or delivering parcels. Domain-Driven Design (DDD) gives a second, finer tool. It splits the business problem into <b>subdomains</b>, and it calls the area where one model and one vocabulary apply a <b>bounded context</b>. Both tools give lines that follow business behaviour. The two common wrong cuts follow technical shape instead: one service per database table (an <b>entity service</b>), or one service per technical layer (screens, rules, data).<br><br>Why it matters: a feature is a piece of business behaviour. When the lines follow behaviour, a typical feature changes one service, and one team ships it alone. When the lines follow tables or layers, the same feature changes several services, and several teams must agree and release in a fixed order. That is slower than having no split at all.<br><br>You can check a boundary with data. <b>Change coupling</b> counts how often two pieces of code change in the same commit. Code that keeps changing together belongs in the same service. If it sits in two services, the line between them is in the wrong place.',
       analogy: {
         icon: '🏬',
         title: 'Departments in a department store',
         text: 'A store is split into departments by what customers come for: shoes, kitchen, electronics. Each has its own staff, stock room and till. It is not split into "everyone who opens boxes" and "everyone who uses a till", because then selling one pair of shoes would need three departments. Services work the same way: cut by what the business does, not by technical step. The analogy stops at data: departments can share one stock system, but services should not share tables.'
       },
-      problem: 'A shop splits its system by noun: a Customer service, an Order service, a Product service. Adding "gift wrapping" now changes all three, plus Payments and Shipping. Five teams plan one release. The question this page answers is <b>where do you draw the lines so that most changes stay inside one service?</b>',
+      problem: 'A shop splits its system by noun, one service per database table: a Customer service, an Order service and a Product service, each owned by a different team. Product asks for one feature: <b>gift wrapping at checkout</b>.<br><br>Gift wrapping needs a flag on the order (Order service), a price for the wrapping (Product service) and a saved preference (Customer service). It also changes what is charged (Payments) and what is packed (Shipping). <b>One feature now changes five services.</b> Five teams plan one release, and the services must go live in the right order, or one calls a field that another does not have yet.<br><br>Nothing is broken in the code. The lines are in the wrong place: they follow the tables, and the feature follows the behaviour "what the buyer picks while ordering". The question this page answers is <b>where do you draw the lines so that most changes stay inside one service?</b>',
       story: [
         {
           stage: 'naive',
           title: 'One service per noun',
-          text: 'The team lists the nouns in the database (Order, Customer, Product) and makes one service for each. It looks tidy, and each service is small.',
+          text: 'The team lists the nouns in the database (Order, Customer, Product) and makes one service for each. It looks tidy, and each service is small. <b>This works until the first real feature arrives</b>, because a feature is rarely about one noun.',
           scene: {
             nodes: [
               { id: 'f', label: 'New feature', sub: 'gift wrapping', kind: 'person', at: [210, 0] },
@@ -56,7 +56,7 @@
         {
           stage: 'breaks',
           title: 'Every feature crosses every line',
-          text: 'A business feature is a behaviour, not a noun. Gift wrapping needs a flag on the order, a price on the product and a preference on the customer. Three teams change three services and must <b>deploy in the right order</b>. The services also call each other for every request.',
+          text: 'A business feature is a behaviour, not a noun. Gift wrapping needs a flag on the order, a price on the product and a preference on the customer. Three teams change three services and must <b>deploy in the right order</b>. The services also call each other for every request. <b>This is the problem:</b> the lines follow the tables, so every feature crosses every line, and the split makes delivery slower instead of faster.',
           scene: {
             nodes: [
               { id: 'f', label: 'New feature', sub: '3 teams, 3 deploys', kind: 'person', at: [210, 0] },
@@ -73,7 +73,7 @@
         {
           stage: 'fix',
           title: 'Cut by what the business does',
-          text: 'Regroup around capabilities: <b>Ordering</b> (cart, checkout, gift options), <b>Catalog</b>, <b>Fulfilment</b>. Each keeps its own view of "order" and "product" and its own data. Gift wrapping is now one change in Ordering, plus one event that Fulfilment already listens to.',
+          text: 'Regroup around capabilities, the things the business does: <b>Ordering</b> (cart, checkout, gift options), <b>Catalog</b> (products and prices), <b>Fulfilment</b> (pick, pack, ship). Each keeps its own view of "order" and "product" and its own data. Gift wrapping is now one change in Ordering, plus one event (a message stating what happened) that Fulfilment already listens to. <b>This is the fix because</b> the line now follows the behaviour, so one team ships the feature with one deploy. Choose otherwise only when you are one small team with one product: then do not split at all yet.',
           scene: {
             nodes: [
               { id: 'f', label: 'New feature', sub: '1 team, 1 deploy', kind: 'person', at: [210, 0] },
@@ -101,14 +101,26 @@
         'The pain is team structure, not code: see <a href="conways-law.html">Conway\'s Law &amp; Team Topologies</a>'
       ],
       glossary: [
+        { term: 'Service', def: 'A program that is built, deployed and run on its own, and that other programs call over the network.' },
+        { term: 'Service boundary', def: 'The line that decides which code and data belong to one service and what others may ask of it.' },
+        { term: 'Decomposition', def: 'Splitting a system into services (or modules) by choosing the boundaries.' },
+        { term: 'Contract', def: 'What a service promises to others: the requests it accepts, the answers it gives and the events it publishes.' },
         { term: 'Business capability', def: 'Something the business does to create value, such as taking orders or delivering parcels; it changes slowly even when the technology changes.' },
-        { term: 'Subdomain', def: 'One part of the problem the business solves; Domain-Driven Design classes each as core, supporting or generic.' },
+        { term: 'Domain-Driven Design (DDD)', def: 'A way of designing software that starts from the business and its vocabulary; it supplies the terms subdomain, bounded context and aggregate.' },
+        { term: 'Subdomain', def: 'One part of the problem the business solves; Domain-Driven Design classes each as core (what makes the business special), supporting or generic.' },
         { term: 'Bounded context', def: 'The area in which one model and one vocabulary apply; the usual upper limit for the size of a service.' },
+        { term: 'Aggregate', def: 'A small group of objects that must be saved together to stay correct, such as an order and its lines; the usual lower limit for the size of a service.' },
         { term: 'Cohesion', def: 'How strongly the things inside one service belong together; high cohesion means they change for the same reasons.' },
         { term: 'Coupling', def: 'How much a change in one service forces a change in another; you want it low and explicit.' },
         { term: 'Change coupling', def: 'Two files or modules that keep appearing in the same commits, measured from version-control history.' },
+        { term: 'Coupling degree', def: 'The number Code Maat reports for a pair: shared commits divided by the average number of commits of the two, as a percentage.' },
+        { term: 'Entity service', def: 'A service that wraps one noun or table (Customer, Order) and offers little more than create, read, update and delete.' },
+        { term: 'CRUD', def: 'Create, read, update, delete: the four basic operations on stored data.' },
+        { term: 'Event', def: 'A message that states a fact that already happened, such as OrderPlaced; other services can react to it without being called.' },
         { term: 'Event storming', def: 'A workshop where business and technical people map a process as a timeline of domain events on sticky notes.' },
-        { term: 'Nano-service', def: 'A service so small that it cannot do anything useful without calling others, so its overhead outweighs its value.' }
+        { term: 'Nano-service', def: 'A service so small that it cannot do anything useful without calling others, so its overhead outweighs its value.' },
+        { term: 'Distributed monolith', def: 'Services that are deployed separately but must still be changed and released together; the costs of both styles and the benefits of neither.' },
+        { term: 'PCI DSS', def: 'Payment Card Industry Data Security Standard: the security rules every system that handles card data must follow.' }
       ]
     },
 
@@ -116,21 +128,21 @@
       functional: [
         '<b>Cut by business capability or subdomain</b>, never by technical layer or by database table',
         '<b>High cohesion</b>: things that change for the same reason live in the same service',
-        '<b>Loose coupling</b>: other services see a small, stable contract and nothing else',
+        '<b>Loose coupling</b>: other services see a small, stable contract (the requests and events the service offers) and nothing else',
         '<b>One owning team</b> per service, able to build, deploy and run it',
         '<b>Private data</b>: no other service reads or writes its tables',
-        '<b>No smaller than an aggregate, no larger than a bounded context</b> (see <a href="ddd.html">DDD</a>)'
+        '<b>No smaller than an aggregate, no larger than a bounded context</b>. An aggregate is a group of objects that must be saved together, such as an order and its lines. A bounded context is the area where one model and vocabulary apply (see <a href="ddd.html">Domain-Driven Design, DDD</a>)'
       ],
       nonFunctional: [
         'A typical feature changes <b>one</b> service: under about 10–20 % of changes cross a boundary (<em>rule of thumb</em>)',
         'Each service deploys alone, with no release ordered against another service',
-        'One request touches few services synchronously: aim for 3 or fewer in sequence (<em>rule of thumb</em>)',
-        'A team can hold its services in its head: cognitive load stays within one team',
+        'One request touches few services synchronously (calling and waiting for the answer): aim for 3 or fewer in sequence (<em>rule of thumb</em>)',
+        'A team can understand everything it owns: the cognitive load (how much there is to keep in mind) stays within one team',
         'A new engineer can find the owner of any service in under a minute (service catalog)',
         'Boundaries are reviewed with data (change coupling, cross-team tickets) at least twice a year'
       ],
       outOfScope: [
-        '<b>Entity services</b>: one service per noun, each a thin CRUD wrapper that everyone calls',
+        '<b>Entity services</b>: one service per noun, each a thin wrapper that only creates, reads, updates and deletes rows (CRUD), and that everyone calls',
         '<b>Layer services</b>: a "UI service", a "logic service" and a "data service"',
         '<b>Nano-services</b>: one function per service, more pipelines than people',
         '<b>Shared ownership</b>: a service that every team edits and nobody runs',
@@ -139,23 +151,24 @@
     },
 
     calculator: {
+      intro: 'This models the monthly cost of changes that do not fit inside one service. You enter how many <b>services</b> and <b>teams</b> you have, how many <b>changes</b> you ship in a month, and what <b>share of them touch more than one service</b>. Each extra service a change touches means one more deploy to line up and some hours of meetings and waiting. Watch <b>Engineer-hours of coordination per month</b> and the last line, <b>What this means</b>. Try this: move the share of cross-service changes from 25 % down to 10 %, then up to 40 %. The cost follows that one slider far more than it follows the number of services.',
       inputs: [
-        { id: 'svc', label: 'Services', min: 1, max: 300, value: 40, log: true },
-        { id: 'teams', label: 'Teams', min: 1, max: 60, value: 8 },
-        { id: 'chg', label: 'Changes shipped per month', min: 10, max: 5000, value: 400, log: true, fmt: 'num' },
-        { id: 'cross', label: 'Share of changes that touch more than one service', min: 0, max: 80, value: 25, unit: '%' },
-        { id: 'touched', label: 'Services touched by such a change', min: 2, max: 8, value: 3 },
-        { id: 'hrs', label: 'Coordination cost per extra service touched', min: 0.5, max: 16, value: 4, step: 0.5, unit: 'h' }
+        { id: 'svc', label: 'Services', help: 'How many separately deployed services the system has.', min: 1, max: 300, value: 40, log: true },
+        { id: 'teams', label: 'Teams', help: 'How many teams own those services. The model spreads the services evenly over the teams.', min: 1, max: 60, value: 8 },
+        { id: 'chg', label: 'Changes shipped per month', help: 'Features and fixes released in a month, across all teams.', min: 10, max: 5000, value: 400, log: true, fmt: 'num' },
+        { id: 'cross', label: 'Share of changes that touch more than one service', help: 'The key measure of boundary quality. Lower is better. About 10 % or less means the lines fit the work.', min: 0, max: 80, value: 25, unit: '%' },
+        { id: 'touched', label: 'Services touched by such a change', help: 'When a change does cross a boundary, how many services it has to change. Lower is better.', min: 2, max: 8, value: 3 },
+        { id: 'hrs', label: 'Hours of coordination per extra service touched', help: 'Time spent on meetings, agreeing the contract change and waiting for an ordered release, for each service beyond the first. An estimate: put in your own.', min: 0.5, max: 16, value: 4, step: 0.5, unit: 'h' }
       ],
       outputs: [
-        { label: 'Services per team', fmt: 'raw', f: (v) => r1(m(v).perTeam) },
-        { label: 'Cross-boundary changes per month', fmt: 'raw', f: (v) => r1(m(v).crossN) },
-        { label: 'Extra deploys that must be coordinated per month', fmt: 'raw', f: (v) => r1(m(v).crossN * (m(v).k - 1)) },
-        { label: 'Changes per month that need two or more teams', fmt: 'raw', f: (v) => r1(m(v).multiTeam) },
-        { label: 'Engineer-hours of coordination per month', fmt: 'raw', f: (v) => r1(m(v).hours) + ' h (≈ ' + r1(m(v).hours / 160) + ' FTE)' },
-        { label: 'Reading', fmt: 'raw', f: (v) => (v.cross <= 10 ? 'boundaries fit the work' : v.cross <= 30 ? 'review the hottest pairs' : 'redraw: merge or move code') }
+        { label: 'Services per team', help: 'Services divided by teams. A team that owns far more services than it has people cannot look after them.', fmt: 'raw', f: (v) => r1(m(v).perTeam) },
+        { label: 'Changes per month that cross a boundary', help: 'Changes shipped times the cross-service share. Lower is better.', fmt: 'raw', f: (v) => r1(m(v).crossN) },
+        { label: 'Extra deploys that must be coordinated per month', help: 'Each cross-boundary change needs one extra deploy for every service beyond the first. Lower is better.', fmt: 'raw', f: (v) => r1(m(v).crossN * (m(v).k - 1)) },
+        { label: 'Changes per month that need two or more teams', help: 'Cross-boundary changes where the touched services belong to different teams. These are the slow ones. Lower is better.', fmt: 'raw', f: (v) => r1(m(v).multiTeam) },
+        { label: 'Engineer-hours of coordination per month', help: 'Extra deploys times the hours per extra service. The second figure converts it to full-time equivalents (FTE): one person working a 160-hour month. Lower is better.', fmt: 'raw', f: (v) => r1(m(v).hours) + ' h (≈ ' + r1(m(v).hours / 160) + ' FTE)' },
+        { label: 'What this means', help: 'A plain reading of the cross-service share: up to 10 % is healthy, up to 30 % needs a look at the worst pairs, above that the lines should be redrawn.', fmt: 'raw', f: (v) => (v.cross <= 10 ? 'good: boundaries fit the work' : v.cross <= 30 ? 'warning: review the pairs of services that change together most' : 'bad: redraw the boundaries (merge services or move code)') }
       ],
-      note: 'The model is simple on purpose. A change that touches <i>k</i> services needs <i>k − 1</i> extra deploys, each with a coordination cost (meetings, contract changes, ordered releases): an <em>estimate</em> you should replace with your own. "Two or more teams" assumes services are spread evenly over teams. The thresholds in the last line are <em>rules of thumb</em>, not research results. Get the real cross-boundary share from your commits and tickets; the widget below shows how.'
+      note: '<b>How the numbers are worked out.</b> The model is simple on purpose. A change that touches <i>k</i> services needs <i>k − 1</i> extra deploys. Each extra deploy costs the coordination hours you entered (meetings, contract changes, ordered releases); that figure is an <em>estimate</em> you should replace with your own. "Two or more teams" assumes services are spread evenly over teams. The 10 % and 30 % limits in the last line are <em>rules of thumb</em>, not research results. <b>What to notice:</b> the cost depends mostly on the share of changes that cross a boundary, not on how many services you have. Get your real share from your commits and tickets; the widget below shows how.'
     },
 
     api: [
@@ -176,16 +189,16 @@
     architecture: {
       title: 'A shop cut by capability: services, owners and private data',
       nodes: [
-        { id: 'tA', label: 'Storefront team', sub: 'owns Catalog', kind: 'team', wide: [280, 0], tall: [70, 0], tip: 'A stream-aligned team. It owns the Catalog service end to end: code, data, deploys, on-call.' },
+        { id: 'tA', label: 'Storefront team', sub: 'owns Catalog', kind: 'team', wide: [280, 0], tall: [70, 0], tip: 'A stream-aligned team: a team that delivers one area of the product from start to finish. It owns the Catalog service end to end: code, data, deploys, on-call.' },
         { id: 'tB', label: 'Checkout team', sub: 'owns 2 services', kind: 'team', wide: [565, 0], tall: [350, 105], tip: 'Owns Ordering and Payments. One team can own several services; one service never has two owning teams.' },
         { id: 'tC', label: 'Logistics team', sub: 'owns Fulfilment', kind: 'team', wide: [850, 0], tall: [350, 420], tip: 'Owns Fulfilment. It reacts to events from Ordering and does not call back for order details.' },
         { id: 'client', label: 'Shopper', sub: 'web / app', kind: 'client', wide: [90, 220], tall: [210, 0], tip: 'Sees one shop. The internal boundaries should be invisible to the user.' },
         { id: 'gw', label: 'API gateway', sub: 'routes by path', kind: 'edge', wide: [280, 220], tall: [210, 105], tip: 'Routes /catalog to Catalog and /orders to Ordering. It holds no business logic.' },
         { id: 'cat', label: 'Catalog', sub: 'products · prices', kind: 'service', wide: [280, 110], tall: [70, 105], tip: 'Capability: present products. Read-heavy, cacheable, changes when merchandising changes.' },
-        { id: 'catdb', label: 'Catalog DB', sub: 'private', kind: 'store', wide: [90, 110], tall: [70, 210], tip: 'Only Catalog reads and writes these tables. Other services get product data from the API or from events.' },
+        { id: 'catdb', label: 'Catalog DB', sub: 'private', kind: 'store', wide: [90, 110], tall: [70, 210], tip: 'The Catalog database (DB). Only Catalog reads and writes these tables. Other services get product data from the API or from events.' },
         { id: 'ord', label: 'Ordering', sub: 'cart · checkout', kind: 'service', wide: [470, 110], tall: [210, 210], tip: 'Capability: take orders. Keeps its own copy of the product name and price at the time of purchase.' },
         { id: 'orddb', label: 'Orders DB', sub: 'private', kind: 'store', wide: [470, 220], tall: [70, 315], tip: 'Order lines store the price and title that applied when the order was placed, so Ordering does not need Catalog to show an old order.' },
-        { id: 'pay', label: 'Payments', sub: 'charge · refund', kind: 'service', wide: [660, 110], tall: [350, 210], tip: 'Capability: take money. Separate because of its different risk, compliance scope (PCI DSS) and release pace.' },
+        { id: 'pay', label: 'Payments', sub: 'charge · refund', kind: 'service', wide: [660, 110], tall: [350, 210], tip: 'Capability: take money. Separate because of its different risk, its release pace and the card-data security rules it must meet (PCI DSS, the Payment Card Industry Data Security Standard).' },
         { id: 'bus', label: 'Event bus', sub: 'Kafka topics', kind: 'queue', wide: [660, 220], tall: [210, 315], tip: 'Carries facts such as OrderPlaced. Lets Fulfilment react without Ordering knowing it exists.' },
         { id: 'ful', label: 'Fulfilment', sub: 'pick · pack · ship', kind: 'service', wide: [850, 110], tall: [350, 315], tip: 'Capability: deliver the goods. Its "order" is a list of parcels and addresses, not prices.' }
       ],
@@ -208,64 +221,88 @@
 
     scenarios: [
       {
-        id: 'local', title: 'A change that stays inside one boundary', tone: 'ok',
+        id: 'local', title: 'Good boundary: one feature, one service', tone: 'ok',
         steps: [
-          { text: 'Product asks for <b>gift wrapping at checkout</b>. With capability boundaries, "options the buyer picks while ordering" belongs to <b>Ordering</b>.', nodes: ['ord', 'tB'], badges: { ord: 'gift option' } },
-          { text: 'The Checkout team adds a column in its own database and a field in its own API. No other team reviews or deploys anything.', flow: ['tB>ord', 'ord>orddb'], ok: ['ord', 'orddb'], badges: { tB: ['1 team', 'ok'] } },
-          { text: 'Ordering adds an optional field <code>giftWrap</code> to the <code>OrderPlaced</code> event. Adding an optional field is a compatible change: old consumers ignore it.', flow: ['ord>bus'], badges: { bus: '+ optional field' } },
-          { text: 'Fulfilment reads the new field when it is ready, in its own release. <b>One deploy shipped the feature</b>; the second one is independent and can come later.', flow: ['bus>ful'], ok: ['ful'], badges: { ful: ['later, alone', 'ok'] }, tone: 'ok' }
+          { text: 'Product asks for <b>gift wrapping at checkout</b>. This shop is cut by business capability (by what the business does). "Options the buyer picks while ordering" is part of taking orders, so it belongs to the <b>Ordering</b> service.', nodes: ['ord', 'tB'], badges: { ord: 'gift option' } },
+          { text: 'The Checkout team adds a column in its own database and a field in its own API. No other team reviews or deploys anything. This is what a good boundary gives you: <b>one team, one change</b>.', status: 'correct', flow: ['tB>ord', 'ord>orddb'], ok: ['ord', 'orddb'], badges: { tB: ['1 team', 'ok'] } },
+          { text: 'Ordering tells the rest of the shop about each order with an <b>event</b>: a message called <code>OrderPlaced</code> that states a fact. It adds an optional field <code>giftWrap</code> to that event. Adding an optional field is a safe change: services that do not know the field ignore it.', status: 'correct', flow: ['ord>bus'], badges: { bus: '+ optional field' } },
+          { text: 'Fulfilment (the service that packs and ships) reads the new field when it is ready, in its own release. <b>One deploy shipped the feature</b>. The second deploy is independent and can come later.', status: 'correct', flow: ['bus>ful'], ok: ['ful'], badges: { ful: ['later, alone', 'ok'] }, tone: 'ok' },
+          { text: '<b>This is the result to aim for.</b> A typical feature changed one service and needed one team. Choose a boundary when it passes this test. If most features need two or more services, the boundary is in the wrong place.', status: 'choose', nodes: ['ord', 'tB'], ok: ['ord'], badges: { ord: ['change stayed here', 'ok'] } }
         ]
       },
       {
-        id: 'entity', title: 'Entity services: every change crosses', tone: 'err',
+        id: 'entity', title: 'Wrong cut: one service per noun', tone: 'err',
         steps: [
-          { text: 'Now cut the same shop by noun: a Product service, an Order service, a Payment service, each a thin wrapper round one table.', labels: { cat: { label: 'Product svc', sub: 'CRUD on products' }, ord: { label: 'Order svc', sub: 'CRUD on orders' }, pay: { label: 'Payment svc', sub: 'CRUD on payments' } }, nodes: ['cat', 'ord', 'pay'] },
-          { text: 'Gift wrapping needs a price (Product), a flag (Order) and a new charge line (Payment). <b>Three services change for one feature.</b>', labels: { cat: { label: 'Product svc', sub: 'CRUD on products' }, ord: { label: 'Order svc', sub: 'CRUD on orders' }, pay: { label: 'Payment svc', sub: 'CRUD on payments' } }, warn: ['cat', 'ord', 'pay'], badges: { cat: ['changed', 'warn'], ord: ['changed', 'warn'], pay: ['changed', 'warn'] }, tone: 'warn' },
-          { text: 'Two teams must agree the contracts and release in order: Product first, then Payment, then Order. One slips, all wait.', flow: ['tA>cat', 'tB>pay', 'tB>ord'], err: ['tA', 'tB'], badges: { tB: ['blocked', 'err'] }, tone: 'err' },
-          { text: 'At run time the Order service calls the others for every screen because it holds no product data of its own. Latency and failures add up.', flow: ['gw>ord', 'ord>pay', 'gw>cat'], hot: ['ord'], badges: { ord: ['chatty', 'err'] }, tone: 'err' },
-          { text: 'Fix: move behaviour and the data it needs <b>together</b>. Merge the wrappers into capability services, and let each keep its own view of shared concepts.', nodes: ['ord', 'cat'], ok: ['ord'], badges: { ord: ['regroup', 'ok'] }, tone: 'ok' }
+          { text: 'Now cut the same shop by noun: a Product service, an Order service, a Payment service. Each is a thin wrapper round one table that only creates, reads, updates and deletes rows (CRUD). These are called <b>entity services</b>.', labels: { cat: { label: 'Product svc', sub: 'CRUD on products' }, ord: { label: 'Order svc', sub: 'CRUD on orders' }, pay: { label: 'Payment svc', sub: 'CRUD on payments' } }, nodes: ['cat', 'ord', 'pay'] },
+          { text: 'Gift wrapping needs a price (Product), a flag (Order) and a new charge line (Payment). <b>Three services change for one feature.</b> This is the problem: the feature is one piece of behaviour, and the cut spread it over three places.', status: 'problem', labels: { cat: { label: 'Product svc', sub: 'CRUD on products' }, ord: { label: 'Order svc', sub: 'CRUD on orders' }, pay: { label: 'Payment svc', sub: 'CRUD on payments' } }, warn: ['cat', 'ord', 'pay'], badges: { cat: ['changed', 'warn'], ord: ['changed', 'warn'], pay: ['changed', 'warn'] }, tone: 'warn' },
+          { text: 'Two teams must agree the contracts and release in order: Product first, then Payment, then Order. If one slips, all wait. The services are separate on paper but cannot be released separately.', status: 'wrong', flow: ['tA>cat', 'tB>pay', 'tB>ord'], err: ['tA', 'tB'], badges: { tB: ['blocked', 'err'] }, tone: 'err' },
+          { text: 'It also hurts while the shop is running. The Order service holds no product data of its own, so it calls the others for every screen. Each extra call adds waiting time and one more thing that can fail.', status: 'wrong', flow: ['gw>ord', 'ord>pay', 'gw>cat'], hot: ['ord'], badges: { ord: ['chatty', 'err'] }, tone: 'err' },
+          { text: 'The fix: move behaviour and the data it needs <b>together</b>. Merge the wrappers into capability services (Ordering, Catalog, Payments), and let each keep its own copy of the facts it needs, such as the price at the time of purchase.', status: 'fix', nodes: ['ord', 'cat'], ok: ['ord'], badges: { ord: ['regroup', 'ok'] }, tone: 'ok' },
+          { text: '<b>Do not cut by noun or by table.</b> It looks tidy, but nearly every feature crosses the lines. A service that only stores one kind of row is acceptable only for plain reference data with almost no rules, such as a list of countries.', status: 'choose', nodes: ['cat', 'ord', 'pay'], badges: { ord: ['cut by capability', 'info'] } }
         ]
       },
       {
-        id: 'big', title: 'Too big: split along a seam', tone: 'warn',
+        id: 'big', title: 'Service too big: split where the evidence points', tone: 'warn',
         steps: [
-          { text: 'Ordering has grown. Four teams edit it, builds take 40 minutes and releases queue. <b>Size alone is not the signal; contention is.</b>', nodes: ['ord'], hot: ['ord'], labels: { tB: { label: '4 teams', sub: 'all edit Ordering' } }, badges: { ord: ['release queue', 'warn'] }, tone: 'warn' },
-          { text: 'Change-coupling analysis shows two clusters inside it that rarely change together: <b>cart + checkout</b> and <b>promotions + pricing rules</b>.', nodes: ['ord', 'orddb'], badges: { ord: '2 clusters' } },
-          { text: 'An event-storming session confirms it: marketing people talk about "campaigns" and "vouchers", checkout people about "baskets". Two vocabularies, two contexts.', nodes: ['ord', 'tB'], badges: { tB: '2 languages' } },
-          { text: 'Split along that seam, first as a module with its own schema, later as its own service. The seam is chosen by evidence, not by line count.', flow: ['ord>orddb'], ok: ['ord'], labels: { pay: { label: 'Promotions', sub: 'new service' } }, badges: { pay: ['extracted', 'ok'] }, tone: 'ok' }
+          { text: 'Ordering has grown. Four teams edit it, builds take 40 minutes and releases wait in a queue. This is the problem. <b>Size alone is not the signal; teams getting in each other\'s way is.</b>', status: 'problem', nodes: ['ord'], hot: ['ord'], labels: { tB: { label: '4 teams', sub: 'all edit Ordering' } }, badges: { ord: ['release queue', 'warn'] }, tone: 'warn' },
+          { text: 'Look for evidence before cutting. Change-coupling analysis counts which parts of the code change in the same commits. It shows two groups that rarely change together: <b>cart + checkout</b> and <b>promotions + pricing rules</b>.', status: 'correct', nodes: ['ord', 'orddb'], badges: { ord: '2 clusters' } },
+          { text: 'An event-storming session (a workshop that maps the business process on sticky notes) confirms it. Marketing people talk about "campaigns" and "vouchers", checkout people about "baskets". Two vocabularies means two bounded contexts, so there is a natural line between them.', status: 'correct', nodes: ['ord', 'tB'], badges: { tB: '2 languages' } },
+          { text: 'Split along that line. First make Promotions a module inside Ordering with its own database schema, which is cheap to undo. Later make it its own service. The line was chosen by evidence, not by counting lines of code.', status: 'fix', flow: ['ord>orddb'], ok: ['ord'], labels: { pay: { label: 'Promotions', sub: 'new service' } }, badges: { pay: ['extracted', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose to split</b> when several teams queue to release one service and the data shows parts that change separately. <b>Do not split</b> a large service that one team owns and can release quickly: large is not a fault by itself.', status: 'choose', nodes: ['ord'], badges: { ord: ['split on evidence', 'info'] } }
         ]
       },
       {
-        id: 'nano', title: 'Too small: merge two services', tone: 'warn',
+        id: 'nano', title: 'Service too small: merge two services', tone: 'warn',
         steps: [
-          { text: 'Payments was once split into "Payments" and "Refunds". Each has its own repo, pipeline and on-call rota.', labels: { pay: { label: 'Payments', sub: 'charges only' }, bus: { label: 'Refunds svc', sub: 'separate repo' } }, nodes: ['pay', 'bus'] },
-          { text: 'They share the same tables and the same payment-provider client. <b>Nine in ten refund changes also change Payments</b> (illustrative figure).', labels: { bus: { label: 'Refunds svc', sub: 'separate repo' } }, warn: ['pay', 'bus'], badges: { bus: ['90 % co-change', 'warn'] }, tone: 'warn' },
-          { text: 'Signals of a too-small service: it cannot answer anything without a synchronous call, it always deploys with a neighbour, and its team owns more services than it has people.', labels: { bus: { label: 'Refunds svc', sub: 'separate repo' } }, flow: ['ord>pay', 'pay>bus'], badges: { pay: 'always together' } },
-          { text: 'Merge them. Fewer deployables, one transaction for charge and refund, and no contract to keep in step. <b>Merging is a normal outcome</b>, not a defeat.', ok: ['pay'], badges: { pay: ['merged', 'ok'] }, tone: 'ok' }
+          { text: 'Payments was once split into "Payments" and "Refunds". Each has its own code repository, its own build pipeline and its own on-call rota (the list of who is woken when it breaks).', labels: { pay: { label: 'Payments', sub: 'charges only' }, bus: { label: 'Refunds svc', sub: 'separate repo' } }, nodes: ['pay', 'bus'] },
+          { text: 'They share the same tables and the same code for talking to the payment provider. <b>Nine in ten refund changes also change Payments</b> (illustrative figure). This is the problem: two services that almost always change together are really one.', status: 'problem', labels: { bus: { label: 'Refunds svc', sub: 'separate repo' } }, warn: ['pay', 'bus'], badges: { bus: ['90 % co-change', 'warn'] }, tone: 'warn' },
+          { text: 'Signs that a service is too small: it cannot answer anything without calling a neighbour and waiting, it is always deployed together with that neighbour, and its team owns more services than it has people.', status: 'wrong', labels: { bus: { label: 'Refunds svc', sub: 'separate repo' } }, flow: ['ord>pay', 'pay>bus'], badges: { pay: 'always together' } },
+          { text: 'The fix is to merge them. There are fewer things to deploy, a charge and its refund can be saved in one database transaction, and there is no contract between the two to keep in step.', status: 'fix', ok: ['pay'], badges: { pay: ['merged', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose to merge</b> when two services share an owner, share data and change together. <b>Merging is a normal outcome</b>, not a defeat. <b>Keep them apart</b> only when the owner, the risk, the load or the release pace really differs.', status: 'choose', nodes: ['pay'], badges: { pay: ['merge is fine', 'info'] } }
         ]
       },
       {
-        id: 'peak', title: 'Sale day: boundaries decide what scales', tone: 'info',
+        id: 'peak', title: 'Sale day: good boundaries let each part cope alone', tone: 'info',
         steps: [
-          { text: 'A sale starts. Browsing grows 50 times; orders grow 5 times (illustrative). The two capabilities have <b>different load profiles</b>.', flow: ['client>gw', ['gw>cat', 'gw>ord']], hot: ['cat'], badges: { cat: ['50×', 'warn'], ord: ['5×', 'info'] } },
-          { text: 'Because Catalog is its own service with its own data, it scales out and caches hard without touching Ordering.', flow: ['gw>cat', 'cat>catdb'], ok: ['cat'], badges: { cat: ['40 replicas', 'ok'] } },
-          { text: 'Ordering does not call Catalog during checkout: it copied the price into the cart when the item was added. <b>A slow Catalog cannot stop orders.</b>', flow: ['gw>ord', 'ord>orddb', 'ord>pay'], ok: ['ord'], badges: { ord: ['no call to Catalog', 'ok'] }, tone: 'ok' },
-          { text: 'Fulfilment falls behind, and that is fine. Events wait on the bus and are worked off after the peak. Different rates of change, load and risk are good reasons for a boundary.', flow: ['ord>bus', 'bus>ful'], warn: ['ful'], badges: { bus: ['backlog', 'warn'] } }
+          { text: 'A sale starts. Browsing grows 50 times and orders grow 5 times (illustrative). The two capabilities carry <b>very different amounts of traffic</b>.', flow: ['client>gw', ['gw>cat', 'gw>ord']], hot: ['cat'], badges: { cat: ['50×', 'warn'], ord: ['5×', 'info'] } },
+          { text: 'Catalog is its own service with its own data. So it can run many more copies and cache heavily (keep ready-made answers in memory), and nobody has to touch Ordering.', status: 'correct', flow: ['gw>cat', 'cat>catdb'], ok: ['cat'], badges: { cat: ['40 replicas', 'ok'] } },
+          { text: 'Ordering does not call Catalog during checkout. It copied the price into the cart when the item was added. <b>A slow Catalog cannot stop orders.</b> This is why each service keeps its own copy of the facts it needs.', status: 'correct', flow: ['gw>ord', 'ord>orddb', 'ord>pay'], ok: ['ord'], badges: { ord: ['no call to Catalog', 'ok'] }, tone: 'ok' },
+          { text: 'Fulfilment falls behind, and that is acceptable. The order events wait on the event bus (a queue of messages) and are worked off after the peak. The cost: parcels are packed a little later. Nothing is lost and no shopper sees an error.', status: 'tradeoff', flow: ['ord>bus', 'bus>ful'], warn: ['ful'], badges: { bus: ['backlog', 'warn'] } },
+          { text: '<b>Choose a boundary between two parts</b> when they differ in load, in risk or in how often they change, as browsing and ordering do here. Connect them with events where the second part may run late. <b>Do not</b> make checkout wait on a live call to a service that can be slow.', status: 'choose', nodes: ['cat', 'ord', 'bus'], badges: { bus: ['events absorb the peak', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask one question of every line you draw: <b>can one team ship a typical feature by changing and deploying only this service?</b> If yes, the boundary is good. The steps below say how to get there.', status: 'choose', nodes: ['tB', 'ord'], badges: { ord: ['one team, one deploy', 'info'] } },
+          { text: '<b>Start by cutting by business capability</b>: Catalog (show products), Ordering (take orders), Payments (take money), Fulfilment (deliver). Capabilities change slowly and are easy to explain to people who do not write code.', status: 'correct', nodes: ['cat', 'ord', 'pay', 'ful'], ok: ['cat', 'ord', 'pay', 'ful'], tone: 'ok' },
+          { text: '<b>Refine with subdomains and bounded contexts</b> where one capability hides two vocabularies, for example "vouchers" and "baskets" inside Ordering. This needs more study of the business, so do it where the first cut hurts.', status: 'correct', nodes: ['ord'], ok: ['ord'], badges: { ord: ['2 vocabularies?', 'info'] } },
+          { text: '<b>Split a service</b> when several teams queue to release it, or when its parts differ in load, risk or pace. <b>Merge two services</b> when one team owns both and they nearly always change together. Use commit history as the evidence for both.', status: 'choose', nodes: ['ord', 'pay'], badges: { ord: ['split on contention', 'info'], pay: ['merge on co-change', 'info'] } },
+          { text: '<b>Always</b>: one owning team per service, and private data. Other services learn what happened from the API or from events, never by reading the tables.', status: 'correct', flow: ['ord>orddb', 'ord>bus', 'bus>ful'], ok: ['orddb', 'catdb'], badges: { orddb: ['private', 'ok'], catdb: ['private', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never</b>: one service per noun or table, one service per technical layer, one service per function, or tables shared between services. Each of these makes ordinary features cross a line.', status: 'wrong', nodes: ['cat', 'ord', 'pay'], err: ['orddb'], badges: { orddb: ['no shared tables', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Four choices that decide whether a set of services helps or hurts. Meter values are <em>illustrative</em> judgements for a shop with about 40 engineers, not measurements.',
+      intro: 'You are deciding how to split a shop built by about 40 engineers into services. Pick one option in each row, then read the diagram, the meters and the verdict below it. Every meter is a score: a long green bar is good and a short red bar is bad. The values are <em>illustrative</em> judgements, not measurements. Start from the defaults, which are sound, then change one row at a time to see what each mistake costs.',
+      meterHelp: {
+        'Change locality': 'How often a feature can be built by changing one service only. A fuller bar is better.',
+        'Team autonomy': 'How often a team can release without waiting for another team. A fuller bar is better.',
+        'Runtime coupling': 'How many other services one user request has to call while the user waits. Fewer calls is better, and a fuller bar means fewer calls.',
+        'Cognitive load per team': 'Whether one team can understand everything it owns. A fuller bar means the load fits; a short bar means there is too much to keep in mind.',
+        'Operational overhead': 'The work of running the services: build pipelines, dashboards, alerts, on-call. A fuller bar means less overhead, which is better.',
+        'Safe to change data': 'Whether a team can change its tables without breaking another service. A fuller bar is better.'
+      },
       controls: [
-        { id: 'cut', label: 'Cut by', type: 'seg', value: 'cap', options: [
-          { v: 'layer', l: 'Technical layer' }, { v: 'entity', l: 'Entity (noun)' }, { v: 'cap', l: 'Business capability' }, { v: 'sub', l: 'Subdomain / bounded context' }] },
-        { id: 'size', label: 'Granularity', type: 'seg', value: 'mid', options: [
-          { v: 'big', l: 'A few large services' }, { v: 'mid', l: '1–3 per team' }, { v: 'nano', l: 'One per function' }] },
-        { id: 'own', label: 'Ownership', type: 'seg', value: 'one', options: [
-          { v: 'shared', l: 'Everyone edits everything' }, { v: 'one', l: 'One team per service' }] },
-        { id: 'data', label: 'Data', type: 'seg', value: 'private', options: [
-          { v: 'shared', l: 'Shared tables' }, { v: 'private', l: 'Private data + events' }] }
+        { id: 'cut', label: 'What a service is built around', hint: 'The axis of the cut: the rule that decides which code goes in which service. This choice matters most.', type: 'seg', value: 'cap', options: [
+          { v: 'layer', l: 'Technical layer', hint: 'One service for screens, one for business rules, one for data. Easy to draw, but every feature needs all three. Almost always wrong.' }, { v: 'entity', l: 'Entity (noun)', hint: 'One service per noun or table: Product, Order, Payment. Looks tidy, but a feature usually needs several nouns, so it crosses several services.' }, { v: 'cap', l: 'Business capability', hint: 'One service per thing the business does: take orders, take payment, deliver. Most features stay inside one service. The usual first choice.' }, { v: 'sub', l: 'Subdomain / bounded context', hint: 'One service per area where one model and one vocabulary apply (Domain-Driven Design). The most precise cut; it costs more study of the business.' }] },
+        { id: 'size', label: 'How small the services are', hint: 'Granularity: how much each service contains, and so how many services there are.', type: 'seg', value: 'mid', options: [
+          { v: 'big', l: 'A few large services', hint: 'Cheap to run and few network calls. The cost: several teams share each service and queue to release it.' }, { v: 'mid', l: '1–3 per team', hint: 'Each team owns a small number of services it can fully understand. The usual target.' }, { v: 'nano', l: 'One per function', hint: 'Dozens of tiny services. Each is simple, but the work that belongs together is now spread over the network, and there is far more to run.' }] },
+        { id: 'own', label: 'Who owns a service', hint: 'Who decides what goes in, who deploys it and who is called when it breaks.', type: 'seg', value: 'one', options: [
+          { v: 'shared', l: 'Everyone edits everything', hint: 'Any team may change any service. Nothing blocks you today, but nobody keeps the design clean or answers the alerts.' }, { v: 'one', l: 'One team per service', hint: 'Exactly one team builds, deploys and runs each service. A team may own several. The right default.' }] },
+        { id: 'data', label: 'Where the data lives', hint: 'Whether services read and write each other\'s database tables.', type: 'seg', value: 'private', options: [
+          { v: 'shared', l: 'Shared tables', hint: 'Several services read and write the same tables. Easy queries, but any column change can break another team, so the services must be released together.' }, { v: 'private', l: 'Private data + events', hint: 'Only the owning service touches its tables. Others get data through its API or from events it publishes. More work up front, and each team can then change its tables freely.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.04, Math.min(0.97, x));
@@ -294,13 +331,13 @@
         if (s.own === 'shared') notes.push('With shared ownership nobody can say no to a change or is paged when it breaks. Give every service exactly one owning team.');
         if (s.data === 'shared') notes.push('Shared tables are a hidden contract. Two services that write the same table must be released together, whatever their repos say.');
         let verdict;
-        if (!good && s.data === 'shared') verdict = '❌ <b>A distributed monolith in the making:</b> wrong cut plus shared tables means every change and every deploy is coordinated.';
-        else if (!good) verdict = '❌ <b>Wrong axis.</b> Cutting by ' + (s.cut === 'layer' ? 'layer' : 'noun') + ' guarantees that features cross boundaries. Regroup by capability.';
-        else if (s.size === 'nano') verdict = '⚠ <b>Right axis, cut too fine.</b> Merge services that always change or deploy together.';
-        else if (s.data === 'shared') verdict = '⚠ <b>Good lines on the diagram, but the data ignores them.</b> Make each service the only writer of its tables.';
-        else if (s.own === 'shared') verdict = '⚠ <b>Boundaries without owners erode.</b> Assign one team per service before anything else.';
-        else if (s.size === 'big') verdict = '👍 <b>Sound and cheap to run.</b> Watch for release queues; split along a measured seam when several teams collide.';
-        else verdict = '✅ <b>Boundaries that match the business and the teams:</b> local changes, private data, one owner each.';
+        if (!good && s.data === 'shared') verdict = '❌ <b>Bad: this is a distributed monolith in the making.</b> The wrong cut plus shared tables means every change and every deploy has to be coordinated, so you pay for many services and get none of the independence. <b>To fix it:</b> first set the cut to business capability, then make the data private.';
+        else if (!good) verdict = '❌ <b>Bad for any system: the cut is on the wrong axis.</b> Cutting by ' + (s.cut === 'layer' ? 'layer' : 'noun') + ' guarantees that features cross boundaries. <b>To fix it:</b> regroup the code by business capability.';
+        else if (s.size === 'nano') verdict = '⚠ <b>Right axis, but cut too fine.</b> Teams drown in tiny services, and one request needs many network calls. <b>To fix it:</b> merge services that always change or deploy together, until each team owns 1 to 3.';
+        else if (s.data === 'shared') verdict = '⚠ <b>Risky: the lines on the diagram are good, but the data ignores them.</b> Services that share tables cannot change them independently. <b>To fix it:</b> make each service the only writer of its tables and share data through events.';
+        else if (s.own === 'shared') verdict = '⚠ <b>Risky: boundaries without owners wear away.</b> With everyone editing everything, nobody defends the design or answers the alerts. <b>To fix it:</b> assign exactly one team per service.';
+        else if (s.size === 'big') verdict = '👍 <b>Good for a small or medium organisation: sound and cheap to run.</b> The cost shows up as you grow, when several teams queue to release the same service. Split then, along a line the commit history supports.';
+        else verdict = '✅ <b>Good: boundaries that match the business and the teams.</b> Most features change one service, data is private, and each service has one owner. This is the setup to aim for once you have several teams.';
         const labels = {
           cat: s.cut === 'layer' ? { label: 'UI service', sub: 'all screens' } : s.cut === 'entity' ? { label: 'Product svc', sub: 'CRUD on products' } : { label: 'Catalog', sub: 'products · prices' },
           ord: s.cut === 'layer' ? { label: 'Logic service', sub: 'all rules' } : s.cut === 'entity' ? { label: 'Order svc', sub: 'CRUD on orders' } : { label: 'Ordering', sub: 'cart · checkout' },
@@ -329,7 +366,7 @@
 
     widget: {
       title: 'Change-coupling lab: do your boundaries match how the code changes?',
-      caption: 'Eight modules, a commit history, and three services. The grid counts how often two modules changed in the <b>same commit</b> and turns it into a coupling degree, the way Code Maat does. <b>Tap a module</b> to move it to another service and watch the share of commits that cross a service boundary. Then press <b>Cluster</b> to group by measured coupling.'
+      caption: 'You are looking at eight code modules (cart, checkout, promo and so on), a history of commits, and three services named A, B and C. Each cell of the grid shows how often two modules changed in the <b>same commit</b>, as a coupling degree in percent, worked out the way the tool Code Maat does it. A <b>green</b> cell is good: two modules that change together sit in the same service. A <b>red</b> cell is a problem: they change together but sit in different services, so that boundary leaks. Try this order: read the starting share of commits that cross a service boundary. <b>Tap a module</b> on the left to move it to another service and see whether the share goes down (better) or up (worse). Then press <b>Group by measured coupling</b> to let the history choose the services. Notice that the share never reaches zero: some work always crosses a line, and no cut removes it.'
     },
 
     realWorld: {
@@ -372,21 +409,21 @@
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
         ['Axis of the cut', '<b>Business capability</b>: what the business does; stable, easy to explain to non-engineers', '<b>Subdomain / bounded context</b>: where the model and language change; more precise, needs domain work', 'Start with capabilities; refine with contexts where one capability hides two models'],
-        ['Granularity', '<b>Coarse</b>: a few services, cheap to run, simple transactions', '<b>Fine</b>: many services, independent scaling and release, more network and ops', 'Coarse until teams collide or load profiles differ; never finer than an aggregate'],
-        ['Shared concept (e.g. Product)', '<b>One service owns it</b>, others call for it', '<b>Each context keeps its own view</b>, fed by events', 'Own view when the consumer needs it on its hot path or must work when the owner is down'],
+        ['Granularity', '<b>Coarse</b>: a few services, cheap to run, simple transactions', '<b>Fine</b>: many services, independent scaling and release, more network calls and more to operate', 'Coarse until teams get in each other\'s way or the parts carry very different load; never finer than an aggregate'],
+        ['Shared concept (e.g. Product)', '<b>One service owns it</b>, others call for it', '<b>Each context keeps its own view</b>, fed by events', 'Own view when the consuming service needs the data on every request, or must keep working when the owner is down'],
         ['Misplaced code', '<b>Move it</b> across the boundary (and its data)', '<b>Live with it</b> behind a contract', 'Move when it shows up in change coupling month after month; live with it if it rarely changes'],
         ['Two services that co-change', '<b>Merge</b> them', '<b>Keep apart</b> and fix the contract', 'Merge when one team owns both and they deploy together; keep apart if owners, risk or scaling differ'],
         ['Finding boundaries', '<b>Workshop</b> (event storming, capability map): fast, uses people\'s knowledge', '<b>Data</b> (change coupling, tickets, traces): slower, shows what really happens', 'Both: workshop to propose a cut, data to test it']
       ]
     },
     failures: [
-      { f: 'Entity services', detect: 'Services named after tables; most of their endpoints are CRUD; callers hold the business rules', fix: 'Regroup by capability; move behaviour next to its data; let each context keep its own view of shared nouns.' },
+      { f: 'Entity services', detect: 'Services named after tables; most of their endpoints only create, read, update or delete a row (CRUD); callers hold the business rules', fix: 'Regroup by capability; move behaviour next to its data; let each context keep its own view of shared nouns.' },
       { f: 'Nano-services', detect: 'A team owns more services than it has engineers; services always deploy in pairs; one request fans out to dozens of calls', fix: 'Merge services that share an owner and co-change; set a rule that a new service needs a reason (owner, scaling, risk or pace).' },
-      { f: 'God service', detect: 'Many teams commit to one repo; long build; release queue; unrelated incidents share one on-call rota', fix: 'Find clusters with change coupling; extract along the weakest link, module first, service second.' },
-      { f: 'Shared database across boundaries', detect: 'Cross-schema joins and foreign keys; a column rename breaks another team', fix: 'One writer per table; expose data by API or events; split schemas and revoke cross-service grants.' },
-      { f: 'Boundary copied from the org chart', detect: 'Services map to departments but features still need three of them', fix: 'Model the domain first, then adjust team shape to it (the inverse Conway manoeuvre, see <a href="conways-law.html">Conway\'s Law</a>).' },
-      { f: 'Orphan service', detect: 'No owner in the catalog; nobody answers its alerts; dependency upgrades pile up', fix: 'Assign an owner or retire it; make an owner mandatory in the service catalog and in CI.' },
-      { f: 'Frozen boundaries', detect: 'Everyone knows a cut is wrong but moving code "is not allowed"', fix: 'Treat boundaries as ADRs with evidence and a review date; budget for moving code as normal work.' }
+      { f: 'God service (one service that does everything)', detect: 'Many teams commit to one repo; long build; release queue; unrelated incidents share one on-call rota', fix: 'Use change coupling to find groups of code that change together; separate the groups where the coupling between them is weakest, first as a module, later as a service.' },
+      { f: 'Shared database across boundaries', detect: 'Cross-schema joins and foreign keys; a column rename breaks another team', fix: 'One writer per table; expose data by API or events; give each service its own schema and remove the database permissions that let other services in.' },
+      { f: 'Boundary copied from the org chart', detect: 'Services map to departments but features still need three of them', fix: 'Model the domain first, then reshape the teams to match the design you want (called the inverse Conway manoeuvre, see <a href="conways-law.html">Conway\'s Law</a>).' },
+      { f: 'Orphan service', detect: 'No owner in the catalog; nobody answers its alerts; dependency upgrades pile up', fix: 'Assign an owner or retire it; make an owner mandatory in the service catalog and check it in the automated build (continuous integration, CI).' },
+      { f: 'Frozen boundaries', detect: 'Everyone knows a cut is wrong but moving code "is not allowed"', fix: 'Record each boundary as an architecture decision record (ADR) with evidence and a review date; budget for moving code as normal work.' }
     ],
 
     interview: [

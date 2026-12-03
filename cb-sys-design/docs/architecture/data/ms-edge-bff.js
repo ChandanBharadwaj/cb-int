@@ -22,29 +22,29 @@
     examples: 'Netflix, SoundCloud BFF, GraphQL federation',
     tagline: 'One front door, then <b>one small backend per kind of client</b> that calls several services in parallel and returns exactly what one screen needs. The hard parts are <b>fan-out latency</b>, <b>partial failure</b> and <b>keeping business logic out of the gateway</b>.',
     tldr: {
-      problem: 'One screen needs data from five services. If the phone calls each one, it pays five slow mobile round trips and knows your internal layout. If the shared gateway joins the data, every product change waits on the gateway team and the front door fills with business logic.',
-      idea: 'Keep the <b>gateway thin</b> (TLS, authentication, rate limits, routing). Behind it put a <b>Backend for Frontend (BFF)</b> per client type, owned by the team that builds that client. The BFF does <b>API composition</b>: it calls the services in parallel, applies a deadline, and shapes one response. <b>GraphQL federation</b> is the alternative when many teams must share one graph.',
-      insight: 'Fan-out makes the tail the normal case: the screen is as slow as its <b>slowest</b> call and as available as <b>all</b> its required calls together. So every composed endpoint needs a <b>deadline</b>, a decision on which parts are <b>optional</b>, and a response format that can say "this part is missing".',
+      problem: 'One screen needs data from five services. If the phone calls each service itself, it pays five slow trips over the mobile network, and the app has to know how your backend is laid out. If the shared gateway (the single entrance to the backend) joins the data, every product change waits on the gateway team, and the front door fills with business logic.',
+      idea: 'Keep the <b>gateway thin</b>: it only does work that is the same for every request, such as encryption with Transport Layer Security (TLS), authentication (checking who is calling), rate limits and routing. Behind it put a <b>Backend for Frontend (BFF)</b> for each kind of client: a small server that serves only the mobile app, or only the web app, and is owned by the team that builds that client. The BFF does <b>API composition</b>: it calls the services at the same time, applies a time limit (a deadline), and builds one response shaped for one screen. <b>GraphQL federation</b> is the alternative when many teams must share one combined API: clients send queries that name the fields they want, and a router fetches them from the services that own them.',
+      insight: 'Calling several services for one request is called <b>fan-out</b>, and it makes the rare slow case the normal case: the screen is as slow as its <b>slowest</b> call and works only when <b>all</b> the calls it requires work. So every composed endpoint needs three things: a <b>deadline</b>, a decision on which parts are <b>optional</b>, and a response format that can say "this part is missing".',
       numbers: [
         { v: '2013', l: 'SoundCloud starts using BFFs, by its own account (SoundCloud blog, 2021)' },
-        { v: '1 − 0.99¹⁰ ≈ 9.6%', l: 'chance that at least one of 10 parallel calls is slower than its own p99 (math)' },
-        { v: '0.999⁵ ≈ 99.5%', l: 'availability of a screen that needs all 5 of its 99.9% services (math)' }
+        { v: '1 − 0.99¹⁰ ≈ 9.6%', l: 'chance that at least one of 10 parallel calls is slower than its own 99th percentile (p99), the time only the slowest 1% of calls exceed (math)' },
+        { v: '0.999⁵ ≈ 99.5%', l: 'availability (share of time it works) of a screen that needs all 5 of its services, each up 99.9% of the time (math)' }
       ]
     },
 
     intro: {
-      what: 'An <b>API gateway</b> is the single entrance to your services. A <b>Backend for Frontend (BFF)</b> is a small server-side component that serves exactly one kind of client, such as the mobile app. <b>API composition</b> means answering one client request by calling several services and joining their answers in memory.',
+      what: 'In a system built from many <b>services</b> (separate programs, each owning one part of the data), a single screen often needs data from several of them. A product page needs the product from one service, the price from another and the reviews from a third. Someone has to fetch the pieces and join them. This page is about <b>where that joining happens</b> and <b>who owns the code</b>.<br><br>First, the entrance. An <b>API gateway</b> is the single front door to your services. Every request from outside passes through it. It does the work that is the same for every request: it handles the encrypted connection (TLS), checks the caller\'s identity token (authentication), limits how many requests one caller may send (rate limits), and forwards the request to the right place (routing). A good gateway knows nothing about products or prices.<br><br>Second, the joining. <b>API composition</b> means answering one request by calling several services and joining their answers in memory. One request going in and several calls going out is called <b>fan-out</b>.<br><br>The main idea of this page is the <b>Backend for Frontend (BFF)</b>: a small server-side program that serves exactly one kind of client, such as the mobile app, and is owned by the team that builds that client. The app makes one call per screen. The BFF, which sits inside the data centre next to the services, calls them all at the same time and returns only the fields that screen shows. A different kind of client (the web site, or outside partners) gets its own BFF, because it wants different data and changes at a different pace.<br><br>Fan-out brings two problems that every BFF must handle. <b>Latency</b> (how long a request takes): the screen is as slow as the slowest of its calls, so one slow service slows every screen. <b>Partial failure</b>: one of the services is down or slow while the others are fine. The answer to both is a <b>deadline</b> (a fixed time the BFF is willing to wait) plus a decision, for every part of the screen, whether it is <b>required</b> or <b>optional</b>. An optional part that is late is left out, and the screen still appears.<br><br>Why it matters: without this, teams end up in one of two bad places. Either every app re-writes the same joins over a slow network, or the joins move into the shared gateway, and then every product change needs a release of the one component that everything depends on.',
       analogy: {
         icon: '🍽️',
         title: 'A waiter for each dining room',
         text: 'A restaurant has one front door with a host who checks reservations. That is the gateway. Inside, each dining room has its own waiter who knows what those guests want. The waiter collects the starter from one kitchen station, the main from another and the wine from the cellar, and brings one tray. That is a BFF doing composition. If the cellar is slow, a good waiter serves the food and says the wine is coming. Unlike a waiter, a BFF asks all stations at the same moment and gives up on a slow one after a fixed time.'
       },
-      problem: 'A product screen on a phone shows the product, its price, stock, reviews and recommendations. Each lives in a different service. The phone is on a slow network, so five separate calls make the screen crawl. The web site wants more fields than the phone, and partners want a stable public API. The question is: <b>where do you join data from many services for one screen, and who owns that code?</b>',
+      problem: 'A product screen on a phone shows the product, its price, stock, reviews and recommendations. Each lives in a different service, so the screen needs <b>five calls</b>.<br><br><b>If the phone makes the calls itself:</b> each call crosses the mobile network, about 120 ms for the round trip, and the service takes about 40 ms to answer. Five calls one after another take 5 × 160 = <b>800 ms</b>. The app also receives large general-purpose responses and throws most of the fields away.<br><br><b>If one service is slow:</b> Reviews has a bad day and takes 2 s. The whole screen now takes 2 s, although reviews are the least important part. Nobody decided what the screen should do without them.<br><br><b>And it is repeated three times:</b> the web site wants more fields than the phone, and partners want a stable public API, so the web, iOS and Android teams each write the same join again.<br><br>The question is: <b>where do you join data from many services for one screen, and who owns that code?</b>',
       story: [
         {
           stage: 'naive',
           title: 'The app calls every service itself',
-          text: 'The gateway only forwards. The mobile app calls Catalog, Pricing and Reviews one by one and joins the answers on the device. The services stay simple, so this is where most teams start.',
+          text: 'The gateway only forwards. The mobile app calls Catalog, Pricing and Reviews one by one and joins the answers on the device. The services stay simple, so this is where most teams start. <b>This works until the client is on a slow network or a second kind of client arrives.</b>',
           scene: {
             nodes: [
               { id: 'mob', label: 'Mobile app', sub: 'joins on device', kind: 'client', at: [70, 110] },
@@ -61,7 +61,7 @@
         {
           stage: 'breaks',
           title: 'Chatty, slow, and every client re-does the join',
-          text: 'Each call pays the slow mobile network again. The app receives large generic responses and throws most fields away. Web, iOS and Android each re-write the same join. When Reviews is slow, the whole screen waits, because nobody decided what to do without it.',
+          text: 'Each call pays the slow mobile network again. The app receives large general-purpose responses and throws most fields away. Web, iOS and Android each re-write the same join. When Reviews is slow, the whole screen waits, because nobody decided what to do without it. <b>This is the problem:</b> the joining is in the worst place, far from the services, repeated in every app, and with no rule for a slow service.',
           scene: {
             nodes: [
               { id: 'mob', label: 'Mobile app', sub: 'waiting…', kind: 'client', at: [70, 110] },
@@ -79,7 +79,7 @@
         {
           stage: 'fix',
           title: 'A BFF composes one response per screen',
-          text: 'The app makes <b>one</b> call. A mobile BFF, owned by the mobile team, calls the three services <b>in parallel</b> inside the data centre, waits a fixed time, drops Reviews if it is late, and returns only the fields the screen shows. The gateway in front stays generic.',
+          text: 'The app makes <b>one</b> call. A mobile BFF (Backend for Frontend), owned by the mobile team, calls the three services <b>in parallel</b> inside the data centre, waits a fixed time, drops Reviews if it is late, and returns only the fields the screen shows. The gateway in front stays generic. <b>This is the fix because</b> the slow network is crossed once, the join is written once, and a slow optional part no longer blocks the screen. Choose otherwise for one web app with a few services: there a plain gateway route is enough.',
           scene: {
             nodes: [
               { id: 'mob', label: 'Mobile app', sub: '1 round trip', kind: 'client', at: [70, 0] },
@@ -96,7 +96,7 @@
           }
         }
       ],
-      usedBy: ['SoundCloud (BFF per client since 2013)', 'Netflix (federated GraphQL gateway)', 'Envoy, Kong, NGINX, AWS API Gateway (thin gateways)', 'Apollo Federation (router + subgraphs)', 'Spring Cloud Gateway, Go and Node BFFs'],
+      usedBy: ['SoundCloud (BFF per client since 2013)', 'Netflix (federated GraphQL gateway)', 'Envoy, Kong, NGINX, Amazon Web Services (AWS) API Gateway (thin gateways)', 'Apollo Federation (router + subgraphs)', 'Spring Cloud Gateway, Go and Node BFFs'],
       whenToUse: [
         'One screen needs data from <b>several services</b> and the client is on a slow or metered network',
         'You have <b>different client types</b> (web, mobile, partners) that want different payloads and release at different speeds',
@@ -109,35 +109,46 @@
       ],
       glossary: [
         { term: 'API gateway', def: 'The shared entry point that does generic work for every request: TLS, authentication, rate limits and routing.' },
+        { term: 'TLS', def: 'Transport Layer Security: the encryption behind HTTPS. "Terminating TLS" means the gateway decrypts the incoming connection.' },
+        { term: 'Authentication (authn)', def: 'Checking who the caller is, usually by verifying a signed token sent with the request.' },
+        { term: 'Rate limit', def: 'A cap on how many requests one caller may send in a given time.' },
         { term: 'Backend for Frontend (BFF)', def: 'A server-side component that serves one kind of client and is owned by the team that builds that client.' },
         { term: 'API composition', def: 'Answering one request by calling several services and joining the results in memory.' },
         { term: 'Fan-out', def: 'One incoming request causing several outgoing calls, usually in parallel.' },
+        { term: 'Sequential and parallel calls', def: 'Sequential: one call after another, so the times add up. Parallel: all calls start together, so you wait only for the slowest.' },
+        { term: 'Round trip', def: 'A request going to the server and the response coming back. On a mobile network each one is slow.' },
+        { term: 'p50 and p99', def: 'Percentiles of latency. p50 (the median) is the time half of the requests beat. p99 is the time 99% of requests beat; only the slowest 1% take longer.' },
         { term: 'Tail latency', def: 'The slow end of the latency distribution, such as the p99: the time 1 request in 100 exceeds.' },
+        { term: 'Deadline', def: 'The total time a request is allowed to take. When it passes, the BFF stops waiting and answers with what it has.' },
         { term: 'Partial response', def: 'A response that returns the parts that arrived in time and marks the missing parts, instead of failing the whole request.' },
+        { term: 'Availability', def: 'The share of time a service answers correctly, such as 99.9%.' },
+        { term: 'Circuit breaker', def: 'A guard that stops calling a failing service for a while and fails at once instead, so no time is wasted waiting for it.' },
+        { term: 'GraphQL', def: 'A query language for APIs: the client sends a query that lists exactly the fields it wants and gets back only those.' },
         { term: 'GraphQL federation', def: 'Several services each publish part of one GraphQL schema; a router plans each query and calls the services that own the requested fields.' },
-        { term: 'N+1 calls', def: 'Fetching a list with one call and then making one more call per item, instead of one batched call.' }
+        { term: 'N+1 calls', def: 'Fetching a list with one call and then making one more call per item, instead of one batched call.' },
+        { term: 'Blast radius', def: 'How much breaks when one component fails or gets a bad release.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Thin gateway</b>: only cross-cutting, domain-free work (TLS, authentication, rate limits, routing, request ids)',
+        '<b>Thin gateway</b>: only work that applies to every request and needs no business knowledge: encryption with Transport Layer Security (TLS), authentication, rate limits, routing, request ids',
         '<b>One BFF per user experience</b>, owned by the team that owns that experience',
-        '<b>Compose in parallel</b> whenever calls do not depend on each other',
-        '<b>A deadline on every fan-out</b>, passed down to each call, shorter than the client timeout',
-        '<b>Required vs optional parts</b> decided per screen; optional parts degrade to a fallback',
-        '<b>No domain rules at the edge</b>: prices, permissions and workflows stay in the services that own them'
+        '<b>Compose in parallel</b> (start all calls at the same time) whenever calls do not depend on each other',
+        '<b>A deadline on every fan-out</b>, passed down to each call, shorter than the time the client itself is willing to wait',
+        '<b>Required vs optional parts</b> decided per screen; an optional part that fails is replaced by a fallback (left out, an older cached value, or a default)',
+        '<b>No business rules at the edge</b> (the gateway and BFFs): prices, permissions and workflows stay in the services that own them'
       ],
       nonFunctional: [
         'One round trip per screen from the client (<em>target</em>)',
-        'Screen p99 within a budget, e.g. &lt; 400 ms server side (<em>example target</em>)',
+        'The slowest 1% of screen requests (the 99th percentile, p99) stay within a budget, e.g. &lt; 400 ms server side (<em>example target</em>)',
         'Screen stays up when an optional dependency is down: availability ≥ the product of <b>required</b> calls only',
-        'Payload sized for the client: mobile responses in the low tens of KB (<em>rule of thumb</em>)',
+        'Payload (the response body) sized for the client: mobile responses in the low tens of KB (<em>rule of thumb</em>)',
         'A BFF deploy affects one client type only; the gateway changes rarely',
-        'Every composed request traceable end to end with one trace id (OpenTelemetry context propagated)'
+        'Every composed request can be followed from start to finish with one trace id, passed along on every call (OpenTelemetry context propagation)'
       ],
       outOfScope: [
-        '<b>Overambitious gateway</b>: business logic, data transformation or orchestration in gateway plugins',
+        '<b>Overambitious gateway</b>: business logic, data transformation or multi-step call sequences (orchestration) in gateway plugins',
         '<b>One general-purpose API backend</b> that tries to serve every client and becomes a release bottleneck',
         '<b>BFF as a dumping ground</b>: domain logic that several BFFs then copy from each other',
         '<b>Sequential fan-out by accident</b>: awaiting calls one by one in a loop (the N+1 problem)',
@@ -146,37 +157,38 @@
     },
 
     calculator: {
+      intro: 'This models one screen that needs several <b>downstream calls</b> (calls to the services behind it). You set how many calls there are, how fast one call usually is (<b>p50</b>, the median: half of the calls are faster) and how slow it is on a bad one (<b>p99</b>: only 1 call in 100 is slower), and how often each service is up. The outputs compare three ways of fetching the data, and then show how often the screen works. Look for two things: parallel calls from a BFF beat calls from the phone, and marking calls as optional raises availability at no cost. Try this: raise the number of calls from 5 to 15 and watch the parallel p99 and the availability get worse. Every call you add makes the slow or failed case more likely.',
       inputs: [
-        { id: 'n', label: 'Downstream calls for one screen', min: 2, max: 15, value: 5 },
-        { id: 'p50', label: 'Per-call latency p50', min: 5, max: 300, value: 40, unit: 'ms', log: true },
-        { id: 'p99', label: 'Per-call latency p99', min: 20, max: 3000, value: 250, unit: 'ms', log: true },
-        { id: 'avail', label: 'Per-service availability', min: 99, max: 99.99, value: 99.9, step: 0.01, unit: '%' },
-        { id: 'opt', label: 'Share of calls that are optional (can be dropped)', min: 0, max: 80, value: 40, step: 10, unit: '%' },
-        { id: 'rtt', label: 'Client network round trip (mobile)', min: 20, max: 500, value: 120, unit: 'ms', log: true }
+        { id: 'n', label: 'Calls to services for one screen', help: 'How many different services the screen needs data from. Fewer is better.', min: 2, max: 15, value: 5 },
+        { id: 'p50', label: 'Time for one call, typical (p50)', help: 'The median: half of the calls to a service are faster than this.', min: 5, max: 300, value: 40, unit: 'ms', log: true },
+        { id: 'p99', label: 'Time for one call, slow case (p99)', help: 'The 99th percentile: only 1 call in 100 is slower than this. Lower is better.', min: 20, max: 3000, value: 250, unit: 'ms', log: true },
+        { id: 'avail', label: 'Availability of each service', help: 'The share of time one service answers correctly. Higher is better.', min: 99, max: 99.99, value: 99.9, step: 0.01, unit: '%' },
+        { id: 'opt', label: 'Share of calls that are optional (can be dropped)', help: 'Parts of the screen it can do without, such as reviews. Higher makes the screen more reliable.', min: 0, max: 80, value: 40, step: 10, unit: '%' },
+        { id: 'rtt', label: 'Phone-to-server round trip (mobile network)', help: 'Time for a request to travel from the phone to your servers and back, before any work is done.', min: 20, max: 500, value: 120, unit: 'ms', log: true }
       ],
       outputs: [
-        { label: 'Client-side composition: n round trips, 4 at a time (median)', fmt: 'raw', f: (v) => ms(Math.ceil(Math.round(v.n) / 4) * (v.rtt + v.p50)) },
-        { label: 'BFF, sequential calls (median)', fmt: 'raw', f: (v) => ms(v.rtt + Math.round(v.n) * v.p50) },
-        { label: 'BFF, parallel calls: median · p99 of the slowest call', fmt: 'raw', f: (v) => ms(v.rtt + maxOf(v, 0.5)) + ' · ' + ms(v.rtt + maxOf(v, 0.99)) },
-        { label: 'Requests where at least one call exceeds its own p99', fmt: 'pct', f: (v) => 1 - Math.pow(0.99, Math.round(v.n)) },
-        { label: 'Screen availability if every call is required', fmt: 'raw', f: (v) => (Math.pow(v.avail / 100, Math.round(v.n)) * 100).toFixed(3) + ' %' },
-        { label: 'Screen availability with optional calls degradable', fmt: 'raw', f: (v) => (Math.pow(v.avail / 100, required(v)) * 100).toFixed(3) + ' % (' + required(v) + ' required)' }
+        { label: 'Phone calls each service itself, 4 at a time (typical)', help: 'The phone opens 4 connections at once, so the calls go in rounds of 4. Each round costs one mobile round trip plus one call. Lower is better.', fmt: 'raw', f: (v) => ms(Math.ceil(Math.round(v.n) / 4) * (v.rtt + v.p50)) },
+        { label: 'BFF calls the services one after another (typical)', help: 'One mobile round trip, then the call times added together. Lower is better; this is the slow way to use a BFF.', fmt: 'raw', f: (v) => ms(v.rtt + Math.round(v.n) * v.p50) },
+        { label: 'BFF calls the services all at once: typical · slow case (p99)', help: 'One mobile round trip plus the slowest of the calls. The first figure is the typical screen, the second the slowest 1% of screens. Lower is better.', fmt: 'raw', f: (v) => ms(v.rtt + maxOf(v, 0.5)) + ' · ' + ms(v.rtt + maxOf(v, 0.99)) },
+        { label: 'Screens where at least one call hits its slow case', help: 'The chance that one or more of the calls is slower than its own p99. Lower is better; it grows with every call you add.', fmt: 'pct', f: (v) => 1 - Math.pow(0.99, Math.round(v.n)) },
+        { label: 'Screen works, if every call is required', help: 'All services must be up at once, so their availabilities are multiplied. Higher is better.', fmt: 'raw', f: (v) => (Math.pow(v.avail / 100, Math.round(v.n)) * 100).toFixed(3) + ' %' },
+        { label: 'Screen works, if optional calls may be dropped', help: 'Only the required services must be up. Higher is better; compare it with the line above.', fmt: 'raw', f: (v) => (Math.pow(v.avail / 100, required(v)) * 100).toFixed(3) + ' % (' + required(v) + ' required)' }
       ],
-      note: 'Each call\'s latency is modelled as a lognormal fitted to your p50 and p99, and calls are assumed independent: both are <em>estimates</em>. The slowest of <i>n</i> parallel calls has quantile q at the single-call quantile q<sup>1/n</sup>, which is why the <b>median screen sits in the tail of each service</b>. Availability multiplies only across calls the screen cannot live without, so marking parts optional is the cheapest reliability gain. Client-side composition assumes the app opens 4 connections at once.'
+      note: '<b>How the numbers are worked out.</b> The time of each call is modelled as a curve fitted to your p50 and p99 (a lognormal distribution, a common shape for response times), and the calls are assumed not to affect each other: both are <em>estimates</em>. Sequential calls add up. Parallel calls take as long as the slowest one. With <i>n</i> calls, the slowest is usually well above the typical time of a single call, so a <b>typical screen already sees the slow side of each service</b>. Availability is multiplied only across the calls the screen cannot do without. The phone is assumed to open 4 connections at once. <b>What to notice:</b> marking parts as optional is the cheapest reliability gain there is, and adding one more required call always costs both speed and availability.'
     },
 
     api: [
       { m: 'GET', p: '/mobile/v1/product-screen/{id}', d: 'A <b>screen-shaped</b> BFF endpoint. Returns only the fields the mobile screen shows, plus <code>degraded: ["reviews"]</code> when an optional part was dropped. Versioned with the app, not with the services.' },
       { m: 'YAML', p: 'Gateway route (Envoy / Kubernetes Gateway API HTTPRoute)', d: 'Host and path prefix → BFF backend, timeout, retry budget, auth filter. <b>No</b> field mapping, no pricing rules, no joins. Detail on the <a href="../../system-design/systems/api-gateway.html">API gateway page</a>.' },
       { m: 'DOC', p: 'Screen contract (per endpoint)', d: 'For each part: the owning service, <b>required or optional</b>, its timeout, the fallback (omit, cached value, default), and the overall deadline. Reviewed with the service owners.' },
-      { m: 'RPC', p: 'CatalogService.BatchGetProducts(ids)', d: 'Downstream services expose <b>batch</b> reads so a list screen costs one call per service, not one per row. This is what removes N+1 from composition.' },
-      { m: 'DOC', p: 'Federated schema (supergraph)', d: 'With GraphQL federation: each team publishes a subgraph schema; entities carry <code>@key</code>; composition runs in CI and rejects breaking changes before the router gets the new schema.' },
+      { m: 'RPC', p: 'CatalogService.BatchGetProducts(ids)', d: 'A remote procedure call (RPC): a function called on another service. Downstream services expose <b>batch</b> reads so a list screen costs one call per service, not one per row. This is what removes N+1 from composition.' },
+      { m: 'DOC', p: 'Federated schema (supergraph)', d: 'With GraphQL federation: each team publishes a subgraph schema; entities carry <code>@key</code>; the schemas are combined in the automated build, known as continuous integration (CI), which rejects breaking changes before the router gets the new schema.' },
       { m: 'ADR', p: 'ADR: BFF per client type, owned by client teams', d: 'Which clients get a BFF, who owns each, what may live there (composition, shaping, client-specific caching) and what may not (domain rules), and when shared logic moves down into a service.' }
     ],
     dataModel: [
       { name: 'ProductScreen (mobile response)', store: 'JSON over HTTPS, built in memory', fields: [['id', 'string', 'pk'], ['title', 'string'], ['thumbUrl', 'string'], ['price', '{amount, currency}'], ['inStock', 'boolean'], ['rating', 'number | null'], ['topReviews', 'Review[3] | null'], ['degraded', 'string[]']], note: 'A BFF stores nothing durable. <code>null</code> + an entry in <code>degraded</code> tells the app to hide that widget instead of showing an error.' },
       { name: 'screen_contract', store: 'Repo (YAML/markdown beside the BFF code)', fields: [['endpoint', 'text', 'pk'], ['part', 'text', 'pk'], ['owner_service', 'text', 'idx'], ['required', 'boolean'], ['timeout_ms', 'int'], ['fallback', 'omit | cached | default']], note: 'The record of the partial-failure decisions. Tests inject a slow or failing dependency per row and assert the fallback.' },
-      { name: 'route', store: 'Gateway control plane (xDS / CRDs)', fields: [['host', 'text', 'pk'], ['path_prefix', 'text', 'pk'], ['backend', 'web-bff | mobile-bff | public-api'], ['timeout_ms', 'int'], ['auth_policy', 'text'], ['rate_limit', 'text']], note: 'Everything in a route is generic. If a row needs to know what a "price" is, the logic is in the wrong layer.' },
+      { name: 'route', store: 'Gateway control plane (Envoy xDS, or Kubernetes custom resource definitions (CRDs))', fields: [['host', 'text', 'pk'], ['path_prefix', 'text', 'pk'], ['backend', 'web-bff | mobile-bff | public-api'], ['timeout_ms', 'int'], ['auth_policy', 'text'], ['rate_limit', 'text']], note: 'Everything in a route is generic. If a row needs to know what a "price" is, the logic is in the wrong layer.' },
       { name: 'subgraph (federation only)', store: 'Schema registry', fields: [['name', 'text', 'pk'], ['routing_url', 'text'], ['schema_sdl', 'text'], ['owner_team', 'text', 'idx'], ['composed_at', 'timestamptz']], note: 'The router loads the composed supergraph schema; each subgraph row is owned by one team.' }
     ],
 
@@ -186,8 +198,8 @@
         { id: 'web', label: 'Web app', sub: 'browser, big screen', kind: 'client', wide: [100, 40], tall: [70, 0], tip: 'Fast network, large screen: wants rich payloads and releases many times a day.' },
         { id: 'mob', label: 'Mobile app', sub: 'slow network', kind: 'client', wide: [100, 180], tall: [210, 0], tip: 'Slow, metered network and old app versions that live for years: wants one small response per screen.' },
         { id: 'partner', label: 'Partner', sub: 'third-party code', kind: 'external', wide: [100, 320], tall: [350, 0], tip: 'Outside developers need a stable, versioned, documented API that changes slowly.' },
-        { id: 'gw', label: 'API gateway', sub: 'TLS · authn · limits', kind: 'edge', wide: [320, 180], tall: [210, 105], tip: 'Generic work only: terminate TLS, verify the token, rate limit, route by host and path, start the trace. No domain logic.' },
-        { id: 'idp', label: 'Identity provider', sub: 'JWKS for tokens', kind: 'external', wide: [320, 330], tall: [70, 105], tip: 'Issues user tokens. The gateway verifies signatures locally with cached public keys, so there is no call per request.' },
+        { id: 'gw', label: 'API gateway', sub: 'TLS · authn · limits', kind: 'edge', wide: [320, 180], tall: [210, 105], tip: 'Generic work only: decrypt the connection (terminate TLS), verify the identity token (authentication, authn), rate limit, route by host and path, start the trace. No business logic.' },
+        { id: 'idp', label: 'Identity provider', sub: 'JWKS for tokens', kind: 'external', wide: [320, 330], tall: [70, 105], tip: 'Issues user tokens and publishes its public keys as a JSON Web Key Set (JWKS). The gateway caches those keys and verifies token signatures locally, so there is no call per request.' },
         { id: 'wbff', label: 'Web BFF', sub: 'web team owns it', kind: 'service', wide: [560, 40], tall: [70, 210], tip: 'Composes rich responses for the web app. Deployed by the web team on its own schedule.' },
         { id: 'mbff', label: 'Mobile BFF', sub: 'mobile team owns it', kind: 'service', wide: [560, 180], tall: [210, 210], tip: 'One screen-shaped endpoint per mobile screen. Parallel fan-out, deadline, small payload.' },
         { id: 'pub', label: 'Public API', sub: 'versioned, stable', kind: 'service', wide: [560, 320], tall: [350, 210], tip: 'The BFF for third parties: stable resources, long deprecation windows, stricter limits.' },
@@ -207,63 +219,89 @@
 
     scenarios: [
       {
-        id: 'screen', title: 'One screen, one request', tone: 'ok',
+        id: 'screen', title: 'One screen, one request through a BFF', tone: 'ok',
         steps: [
-          { text: 'The mobile app opens a product. It makes <b>one</b> call: <code>GET /mobile/v1/product-screen/42</code>.', flow: ['mob>gw'], badges: { mob: '1 round trip' } },
-          { text: 'The gateway does the generic work: TLS, verify the token with cached keys, rate limit, add a trace id. It routes by path prefix to the Mobile BFF and knows nothing about products.', flow: ['gw>mbff'], nodes: ['idp'], badges: { gw: ['authn ✓', 'ok'] } },
-          { text: 'The BFF starts a <b>300 ms deadline</b> and calls Catalog, Pricing and Reviews <b>at the same time</b>. Total wait is the slowest call, not the sum.', flow: [['mbff>cat', 'mbff>inv', 'mbff>rev']], badges: { mbff: 'deadline 300 ms' } },
-          { text: 'It joins the three answers in memory, keeps the 8 fields the screen shows and drops the rest. The phone gets a small response.', flow: [['cat>mbff', 'inv>mbff', 'rev>mbff'], 'mbff>gw', 'gw>mob'], ok: ['mbff', 'mob'], badges: { mob: ['small payload', 'ok'] }, tone: 'ok' }
+          { text: 'The mobile app opens a product. It makes <b>one</b> call: <code>GET /mobile/v1/product-screen/42</code>. One trip over the slow mobile network, not one per service.', status: 'correct', flow: ['mob>gw'], badges: { mob: '1 round trip' } },
+          { text: 'The gateway does the generic work: it handles the encrypted connection (TLS), verifies the identity token with keys it has cached, applies the rate limit and adds a trace id (a label that follows the request). It routes by the start of the path to the Mobile BFF, and knows nothing about products.', status: 'correct', flow: ['gw>mbff'], nodes: ['idp'], badges: { gw: ['authn ✓', 'ok'] } },
+          { text: 'The BFF starts a <b>300 ms deadline</b> and calls Catalog, Pricing and Reviews <b>at the same time</b>. The total wait is the slowest call, not the sum of all three.', status: 'correct', flow: [['mbff>cat', 'mbff>inv', 'mbff>rev']], badges: { mbff: 'deadline 300 ms' } },
+          { text: 'It joins the three answers in memory, keeps the 8 fields the screen shows and drops the rest. The phone gets one small response.', status: 'correct', flow: [['cat>mbff', 'inv>mbff', 'rev>mbff'], 'mbff>gw', 'gw>mob'], ok: ['mbff', 'mob'], badges: { mob: ['small payload', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose a BFF</b> when one screen needs several services and the client is on a slow network. The cost is one more small service to run. <b>You do not need one</b> for a single web app that talks to a handful of services over a fast network.', status: 'choose', nodes: ['mbff', 'gw'], ok: ['mbff'], badges: { gw: ['stays generic', 'info'] } }
         ]
       },
       {
-        id: 'clients', title: 'Different clients, different backends', tone: 'info',
+        id: 'clients', title: 'Different clients get different backends', tone: 'info',
         steps: [
-          { text: 'The web app shows the same product with more detail. Its BFF returns a richer payload and can change several times a day with the web release.', flow: ['web>gw', 'gw>wbff', ['wbff>cat', 'wbff>inv', 'wbff>rev']], badges: { wbff: 'rich payload' } },
-          { text: 'A shipped mobile app cannot be changed, and old versions stay in use. The Mobile BFF keeps <code>/mobile/v1</code> working and adapts when a service behind it changes.', flow: ['mob>gw', 'gw>mbff', ['mbff>cat', 'mbff>inv']], badges: { mbff: 'shields old apps' } },
-          { text: 'Partners get the <b>Public API</b>: stable resources, strict limits, long deprecation windows. It exposes less and never the internal screen shapes.', flow: ['partner>gw', 'gw>pub', ['pub>cat', 'pub>inv']], badges: { pub: 'v1 for years' } },
-          { text: 'Each backend is owned by the team that owns its client. The risk is <b>duplicated logic</b> across BFFs: when the same rule appears in two of them, move it down into a service.', nodes: ['wbff', 'mbff', 'pub'], warn: ['wbff', 'mbff'], badges: { mbff: ['same rule twice?', 'warn'] }, tone: 'warn' }
+          { text: 'The web app shows the same product with more detail. Its own BFF returns a larger response and can change several times a day, together with the web release.', status: 'correct', flow: ['web>gw', 'gw>wbff', ['wbff>cat', 'wbff>inv', 'wbff>rev']], badges: { wbff: 'rich payload' } },
+          { text: 'A mobile app that is already installed cannot be changed, and old versions stay in use for years. The Mobile BFF keeps <code>/mobile/v1</code> working and adapts when a service behind it changes, so old apps do not break.', status: 'correct', flow: ['mob>gw', 'gw>mbff', ['mbff>cat', 'mbff>inv']], badges: { mbff: 'shields old apps' } },
+          { text: 'Outside partners get the <b>Public API</b>: stable resources, strict limits, and long notice before anything is removed. It exposes less, and never the internal screen shapes.', status: 'correct', flow: ['partner>gw', 'gw>pub', ['pub>cat', 'pub>inv']], badges: { pub: 'v1 for years' } },
+          { text: 'Each backend is owned by the team that owns its client. The risk is <b>duplicated logic</b>: the same rule written in two BFFs, which then drift apart. The fix: when a rule appears in two of them, move it down into a service that both call.', status: 'tradeoff', nodes: ['wbff', 'mbff', 'pub'], warn: ['wbff', 'mbff'], badges: { mbff: ['same rule twice?', 'warn'] }, tone: 'warn' },
+          { text: '<b>Choose one BFF per kind of client</b> when the clients want different data or release at different speeds. <b>Choose a single shared API</b> while the clients are alike. Keep only shaping and joining in a BFF; business rules belong in the services.', status: 'choose', nodes: ['wbff', 'mbff', 'pub'], badges: { wbff: ['one per client type', 'info'] } }
         ]
       },
       {
-        id: 'slow', title: 'Reviews is slow: partial failure', tone: 'err',
+        id: 'slow', title: 'One service is slow: wait, or answer without it', tone: 'err',
         steps: [
-          { text: 'Reviews has a bad deploy and answers in 2 seconds. Catalog and Pricing answer in 40 ms.', flow: ['mob>gw', 'gw>mbff', ['mbff>cat', 'mbff>inv', 'mbff>rev']], err: ['rev'], badges: { rev: ['2 s', 'err'] } },
-          { text: 'With <b>no deadline</b>, the BFF waits for all three. Every product screen now takes 2 s. BFF threads or connections pile up, and soon the BFF itself stops answering.', nodes: ['mbff', 'rev'], err: ['rev', 'mbff'], badges: { mbff: ['all requests stuck', 'err'] }, tone: 'err' },
-          { text: 'With a <b>deadline and a required/optional split</b>, the BFF gives Reviews 150 ms, then returns the product and price with <code>topReviews: null</code> and <code>degraded: ["reviews"]</code>.', flow: [['cat>mbff', 'inv>mbff'], 'mbff>gw', 'gw>mob'], warn: ['rev'], ok: ['mbff'], badges: { mbff: ['partial response', 'ok'] }, tone: 'warn' },
-          { text: 'A <b>circuit breaker</b> on the Reviews client then stops calling it for a while, so the BFF does not even spend the 150 ms. If <b>Pricing</b> (required) were down, the right answer is a fast error.', nodes: ['mbff', 'rev', 'inv'], ok: ['mbff'], badges: { rev: ['breaker open', 'warn'], inv: 'required' }, tone: 'ok' }
+          { text: 'Reviews has a bad release and answers in 2 seconds. Catalog and Pricing answer in 40 ms.', status: 'problem', flow: ['mob>gw', 'gw>mbff', ['mbff>cat', 'mbff>inv', 'mbff>rev']], err: ['rev'], badges: { rev: ['2 s', 'err'] } },
+          { text: 'With <b>no deadline</b>, the BFF waits for all three. Every product screen now takes 2 s. Waiting requests pile up inside the BFF until it runs out of threads or connections, and then the BFF itself stops answering. This is wrong: the least important part took the whole screen down.', status: 'wrong', nodes: ['mbff', 'rev'], err: ['rev', 'mbff'], badges: { mbff: ['all requests stuck', 'err'] }, tone: 'err' },
+          { text: 'The fix: a <b>deadline, and a split into required and optional parts</b>. The BFF gives Reviews 150 ms. Then it returns the product and price with <code>topReviews: null</code> and <code>degraded: ["reviews"]</code>, which tells the app to hide the reviews box. This is a partial response.', status: 'fix', flow: [['cat>mbff', 'inv>mbff'], 'mbff>gw', 'gw>mob'], warn: ['rev'], ok: ['mbff'], badges: { mbff: ['partial response', 'ok'] }, tone: 'warn' },
+          { text: 'A <b>circuit breaker</b> on the calls to Reviews then stops calling it for a while, so the BFF does not even spend the 150 ms. If <b>Pricing</b>, a required part, were down, the right answer is a fast error: a product screen without a price is useless.', status: 'fix', nodes: ['mbff', 'rev', 'inv'], ok: ['mbff'], badges: { rev: ['breaker open', 'warn'], inv: 'required' }, tone: 'ok' },
+          { text: '<b>Always set a deadline on fan-out.</b> Mark a part <b>optional</b> if the screen is still useful without it (reviews, recommendations): drop it when it is late. Mark a part <b>required</b> only if the screen is useless without it (price): fail fast when it is late.', status: 'choose', nodes: ['inv', 'rev'], badges: { inv: ['required: fail fast', 'info'], rev: ['optional: drop', 'info'] } }
         ]
       },
       {
-        id: 'scale', title: 'Sale day: fan-out multiplies load', tone: 'warn',
+        id: 'scale', title: 'Sale day: every request multiplies', tone: 'warn',
         steps: [
-          { text: 'A sale brings 10× traffic. Every screen request becomes three downstream calls, so the services see the multiplied load. A list screen with 20 products is worse.', flow: [['web>gw', 'mob>gw'], ['gw>wbff', 'gw>mbff']], hot: ['gw', 'mbff', 'wbff'], badges: { gw: ['10× traffic', 'warn'] } },
-          { text: 'A naive list endpoint calls Pricing once per product: 1 + 20 calls. This <b>N+1</b> pattern turns one request into dozens and makes the tail latency much worse.', flow: ['mbff>cat', 'mbff>inv', 'mbff>inv', 'mbff>inv'], err: ['inv'], badges: { inv: ['20 calls / request', 'err'] }, tone: 'err' },
-          { text: 'Fix: <b>batch</b>. One <code>BatchGetPrices(ids)</code> call per service. In GraphQL the same idea is a per-request batching loader.', flow: [['mbff>cat', 'mbff>inv']], ok: ['inv'], badges: { inv: ['1 batched call', 'ok'] }, tone: 'ok' },
-          { text: 'Then protect the tail: separate connection pools per dependency (bulkheads), a short cache for catalog data in the BFF, and no retries from the BFF when the deadline is nearly spent.', nodes: ['mbff', 'cat', 'rev'], ok: ['mbff'], badges: { mbff: ['bulkheads + cache', 'ok'] } }
+          { text: 'A sale brings 10× traffic. Every screen request becomes three calls to services, so the services see the load multiplied. A list screen with 20 products is worse.', status: 'problem', flow: [['web>gw', 'mob>gw'], ['gw>wbff', 'gw>mbff']], hot: ['gw', 'mbff', 'wbff'], badges: { gw: ['10× traffic', 'warn'] } },
+          { text: 'A carelessly written list endpoint calls Pricing once per product: 1 call for the list plus 20 for the prices. This is the <b>N+1</b> pattern. It turns one request into dozens, and with that many calls one of them is very likely to be slow. This is wrong.', status: 'wrong', flow: ['mbff>cat', 'mbff>inv', 'mbff>inv', 'mbff>inv'], err: ['inv'], badges: { inv: ['20 calls / request', 'err'] }, tone: 'err' },
+          { text: 'The fix: <b>batch</b>. One <code>BatchGetPrices(ids)</code> call per service returns all 20 prices. In GraphQL the same idea is a loader that collects the ids during one request and fetches them together.', status: 'fix', flow: [['mbff>cat', 'mbff>inv']], ok: ['inv'], badges: { inv: ['1 batched call', 'ok'] }, tone: 'ok' },
+          { text: 'Then protect against slow cases. Give each service its own pool of connections, so one slow service cannot use them all (a bulkhead). Cache catalog data in the BFF for a short time. Do not retry from the BFF when the deadline is nearly used up.', status: 'fix', nodes: ['mbff', 'cat', 'rev'], ok: ['mbff'], badges: { mbff: ['bulkheads + cache', 'ok'] } },
+          { text: '<b>Rule: one call per service per screen.</b> If the number of calls grows with the number of items on the page, add a batch endpoint to the service. Never loop over items and call a service for each one.', status: 'choose', nodes: ['mbff', 'inv'], badges: { inv: ['batch, do not loop', 'info'] } }
         ]
       },
       {
-        id: 'fed', title: 'Alternative: GraphQL federation', tone: 'info',
+        id: 'fed', title: 'Another option: GraphQL federation', tone: 'info',
         steps: [
-          { text: 'Instead of one BFF per client, the clients send GraphQL queries to one <b>router</b>. Each client asks for exactly the fields it needs, so payload shaping moves into the query.', flow: [['web>gw', 'mob>gw'], 'gw>mbff'], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } } },
-          { text: 'Each service team publishes a <b>subgraph</b>: its part of one schema. <code>Product</code> is an entity with <code>@key(fields: "id")</code>; Reviews adds a <code>reviews</code> field to it without touching Catalog\'s code.', nodes: ['cat', 'inv', 'rev'], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' }, cat: { sub: 'subgraph: Product' }, rev: { sub: 'subgraph: +reviews' }, inv: { sub: 'subgraph: +price' } } },
-          { text: 'The router builds a <b>query plan</b>: fetch the product from Catalog, then ask Pricing and Reviews in parallel for their fields of that same product key, then merge.', flow: ['mbff>cat', ['mbff>inv', 'mbff>rev']], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } }, badges: { mbff: 'plan: 1 then 2 parallel' } },
-          { text: 'Partial failure is built into the format: a failed nullable field comes back as <code>null</code> with an entry in <code>errors</code>. The cost is a shared router and schema that need governance, and query cost limits.', flow: [['cat>mbff', 'inv>mbff'], 'mbff>gw'], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } }, warn: ['rev'], ok: ['mbff'], badges: { mbff: ['data + errors', 'ok'] } }
+          { text: 'Instead of one BFF per client, the clients send <b>GraphQL</b> queries to one <b>router</b>. A GraphQL query lists exactly the fields the client wants, so each client shapes its own response and no per-client backend is needed for that.', flow: [['web>gw', 'mob>gw'], 'gw>mbff'], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } } },
+          { text: 'Each service team publishes a <b>subgraph</b>: its part of one shared schema (the list of all types and fields). <code>Product</code> is identified by its id (<code>@key(fields: "id")</code>). Reviews adds a <code>reviews</code> field to it without touching the code of Catalog.', status: 'correct', nodes: ['cat', 'inv', 'rev'], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' }, cat: { sub: 'subgraph: Product' }, rev: { sub: 'subgraph: +reviews' }, inv: { sub: 'subgraph: +price' } } },
+          { text: 'The router builds a <b>query plan</b>: fetch the product from Catalog, then ask Pricing and Reviews at the same time for their fields of that same product, then merge. The router does the composition that a BFF would have done by hand.', status: 'correct', flow: ['mbff>cat', ['mbff>inv', 'mbff>rev']], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } }, badges: { mbff: 'plan: 1 then 2 parallel' } },
+          { text: 'Partial failure is built into the format: a field that failed and is allowed to be empty comes back as <code>null</code>, with an entry in <code>errors</code>. The cost: one router and one schema shared by everyone, which need agreed rules, and limits on how expensive a query may be.', status: 'tradeoff', flow: [['cat>mbff', 'inv>mbff'], 'mbff>gw'], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } }, warn: ['rev'], ok: ['mbff'], badges: { mbff: ['data + errors', 'ok'] } },
+          { text: '<b>Choose federation</b> when many teams supply data to many clients and the organisation can look after one shared schema. <b>Choose hand-written BFFs</b> for a few clients and teams: they are simpler to build and to debug. For one client, federation is too much machinery.', status: 'choose', nodes: ['mbff'], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } }, badges: { mbff: ['many teams, many clients', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Two questions pick the design: <b>how many kinds of client do you have, and how many services does one screen need?</b> Whatever the answer, the gateway stays thin.', status: 'choose', nodes: ['gw'], badges: { gw: ['generic work only', 'info'] } },
+          { text: '<b>One web app, a fast network, few services:</b> no BFF needed. A plain gateway route is enough, and the web app can join the data itself.', status: 'correct', nodes: ['web', 'gw'], hidden: ['mob', 'partner', 'wbff', 'mbff', 'pub'], ok: ['web'] },
+          { text: '<b>A mobile app, or several services per screen:</b> choose a <b>BFF</b>, owned by the team that builds that client. Give each kind of client its own when their needs differ.', status: 'correct', flow: ['mob>gw', 'gw>mbff', ['mbff>cat', 'mbff>inv', 'mbff>rev']], ok: ['mbff'], badges: { mbff: ['mobile team owns it', 'ok'] }, tone: 'ok' },
+          { text: '<b>Inside every BFF:</b> call the services at the same time, set a deadline, and decide for each part whether it is required (fail fast) or optional (drop it when late).', status: 'correct', nodes: ['mbff', 'inv', 'rev'], ok: ['mbff'], warn: ['rev'], badges: { mbff: ['parallel + deadline', 'ok'], rev: ['optional', 'warn'], inv: ['required', 'info'] } },
+          { text: '<b>Outside partners:</b> give them a separate, stable public API with versions. Do not let them call the BFFs, whose shapes change with every screen.', status: 'correct', flow: ['partner>gw', 'gw>pub', ['pub>cat', 'pub>inv']], ok: ['pub'], badges: { pub: ['stable, versioned', 'ok'] } },
+          { text: '<b>Many teams supplying many clients, and able to look after one schema:</b> choose <b>GraphQL federation</b> in place of several BFFs.', status: 'correct', flow: [['web>gw', 'mob>gw'], 'gw>mbff', ['mbff>cat', 'mbff>inv', 'mbff>rev']], hidden: ['wbff', 'pub', 'partner'], labels: { mbff: { label: 'GraphQL router', sub: 'query planner' } }, ok: ['mbff'] },
+          { text: '<b>Never</b>: business rules or joins in the gateway; calls one after another when they could run together; one call per list item (N+1); or a screen that fails completely because an optional part is down.', status: 'wrong', nodes: ['gw', 'rev'], err: ['gw'], badges: { gw: ['no business logic', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real decision for a product screen that needs three services. Latency numbers assume 40 ms p50 / 250 ms p99 per call and a 120 ms mobile round trip: <em>illustrative</em>, not benchmarks.',
+      intro: 'You are designing how a product screen gets its data from three services. Pick one option in each row, then read the diagram, the meters and the verdict below it. Every meter is a score: a long green bar is good and a short red bar is bad. The latency figures assume that one call typically takes 40 ms (the median, p50), takes 250 ms in its slow case (the 99th percentile, p99: only 1 call in 100 is slower), and that a round trip from a phone takes 120 ms. They are <em>illustrative</em>, not benchmarks.',
+      meterHelp: {
+        'Client round trips per screen': 'How many separate requests the app must send over its network to draw one screen. Lower is better; 1 is the goal.',
+        'Screen latency p99': 'How long the slowest 1% of screens take to load (the 99th percentile). Lower is better.',
+        'Partial-failure behaviour': 'What the user sees when one of the services is slow or down. A fuller bar means the screen still appears.',
+        'Team autonomy': 'Whether the team that builds a screen can change its API without waiting for another team. A fuller bar is better.',
+        'Duplicated logic': 'Whether the same joining code or rule has to be written in several places. A fuller bar means less duplication, which is better.',
+        'Edge blast radius': 'How much breaks when the code at the entrance gets a bad release. A fuller bar means less breaks, which is better.',
+        'Run cost': 'How much extra software you have to run and maintain. A fuller bar means less to run, which is better.'
+      },
       controls: [
-        { id: 'comp', label: 'Where the screen is composed', type: 'seg', value: 'bff', options: [
-          { v: 'client', l: 'In the client' }, { v: 'gwlogic', l: 'In gateway plugins' }, { v: 'bff', l: 'BFF per client' }, { v: 'fed', l: 'GraphQL federation' }] },
-        { id: 'own', label: 'Who owns the edge code', type: 'seg', value: 'product', options: [
-          { v: 'central', l: 'Central API team' }, { v: 'product', l: 'Client / product teams' }] },
-        { id: 'fan', label: 'Fan-out style', type: 'seg', value: 'deadline', options: [
-          { v: 'seq', l: 'Sequential' }, { v: 'par', l: 'Parallel' }, { v: 'deadline', l: 'Parallel + deadline + fallback' }] },
-        { id: 'clients', label: 'Client types', type: 'seg', value: 'many', options: [
-          { v: 'one', l: 'One (web only)' }, { v: 'many', l: 'Web + mobile + partners' }] }
+        { id: 'comp', label: 'Where the screen is composed', hint: 'Which component calls the three services and joins their answers into one screen.', type: 'seg', value: 'bff', options: [
+          { v: 'client', l: 'In the client', hint: 'The app calls each service itself and joins the data on the device. Nothing extra to run. The cost: one slow network trip per service, and every app re-writes the join.' }, { v: 'gwlogic', l: 'In gateway plugins', hint: 'The shared gateway joins the data in custom plugin code. One trip for the client. The cost: product logic now lives in the front door that every team depends on.' }, { v: 'bff', l: 'BFF per client', hint: 'A small backend for each kind of client (a Backend for Frontend) joins the data. One trip, a response shaped for that client. The cost: one more service per client type.' }, { v: 'fed', l: 'GraphQL federation', hint: 'Clients send queries that name the fields they want; one router fetches them from the services. One schema for everyone. The cost: a router and a shared schema that all teams must look after.' }] },
+        { id: 'own', label: 'Who owns the edge code', hint: 'Which team writes and releases the code that joins the data. "Edge" means the outer layer of the backend that clients talk to.', type: 'seg', value: 'product', options: [
+          { v: 'central', l: 'Central API team', hint: 'One shared team owns it for everyone. Consistent, but every screen change from every product team waits in that team\'s queue.' }, { v: 'product', l: 'Client / product teams', hint: 'The team that builds the screen also owns its backend code, so screen and API change together. The cost: rules can be copied between teams.' }] },
+        { id: 'fan', label: 'How the services are called', hint: 'Fan-out style: the order of the calls, and what happens when one is slow.', type: 'seg', value: 'deadline', options: [
+          { v: 'seq', l: 'Sequential', hint: 'One call after another. Simple to write. The waiting times add up, so it is the slowest option.' }, { v: 'par', l: 'Parallel', hint: 'All calls start together, so you wait only for the slowest. Fast on a good day. One slow service still holds up the whole screen.' }, { v: 'deadline', l: 'Parallel + deadline + fallback', hint: 'All calls start together, with a fixed time limit. Optional parts that are late are left out, so the screen still appears on time. The cost: you must decide which parts are optional.' }] },
+        { id: 'clients', label: 'Kinds of client', hint: 'How many different kinds of app use the backend. Different kinds want different data.', type: 'seg', value: 'many', options: [
+          { v: 'one', l: 'One (web only)', hint: 'A single web app on a fast network. The simplest case; little machinery is needed.' }, { v: 'many', l: 'Web + mobile + partners', hint: 'Three kinds of client with different screens, networks and release speeds. This is the case BFFs were made for.' }] }
       ],
       evaluate(s) {
         const C = s.comp, many = s.clients === 'many', central = s.own === 'central';
@@ -307,16 +345,16 @@
         if (s.fan === 'par') notes.push('Parallel is as slow as the slowest call. Without a deadline, a single slow dependency holds every request open.');
         if (s.fan === 'deadline') notes.push('Pass the remaining deadline to each call (gRPC deadlines, a timeout header) so services stop work the BFF no longer waits for.');
         let verdict;
-        if (C === 'gwlogic') verdict = '❌ <b>Overambitious gateway.</b> Screen logic in shared gateway plugins couples every team to one deploy and one failure domain. Move it into a BFF.';
-        else if (s.fan === 'seq') verdict = '⚠ <b>Sequential fan-out:</b> latency is the sum of the calls. Call in parallel unless one call needs another\'s result.';
-        else if (C === 'client' && many) verdict = '⚠ <b>Chatty clients:</b> three client types each make three slow calls and re-write the join. This is the case BFFs exist for.';
-        else if (C === 'bff' && central) verdict = '⚠ <b>A BFF without its frontend team</b> is one more shared API. Give each BFF to the team that owns that client.';
-        else if (C === 'fed' && !many) verdict = '⚠ <b>Federation for one client</b> is a lot of machinery. A single BFF or a plain gateway route does the job.';
-        else if (s.fan === 'par') verdict = '👍 <b>Workable, but unprotected:</b> add a deadline and decide which parts are optional before the first slow dependency decides for you.';
-        else if (C === 'bff' && many) verdict = '✅ <b>The standard shape:</b> thin gateway, one BFF per client owned by that client\'s team, parallel calls with a deadline and fallbacks.';
-        else if (C === 'bff') verdict = '👍 <b>One BFF for one client</b> is simply an API facade. Good. Add a second BFF when a second kind of client appears, not before.';
-        else if (C === 'fed') verdict = central ? '👍 <b>Federation works</b>, but let service teams own their subgraphs; keep the central team to the router and schema rules.' : '✅ <b>Federated graph:</b> one schema for all clients, each team owns its part. Invest in schema checks and query limits.';
-        else verdict = '👍 <b>Fine for one web client</b> on a fast network. Revisit when a mobile app or partner API arrives.';
+        if (C === 'gwlogic') verdict = '❌ <b>Bad for any system: an overambitious gateway.</b> Screen logic in shared gateway plugins ties every team to one release, and a bug there breaks every client. <b>To fix it:</b> move the joining into a BFF and keep the gateway generic.';
+        else if (s.fan === 'seq') verdict = '⚠ <b>Slow: the calls run one after another</b>, so the screen waits for the sum of them. <b>To fix it:</b> call the services in parallel. Call one after another only when one call needs another\'s result.';
+        else if (C === 'client' && many) verdict = '⚠ <b>Bad for mobile and for several clients.</b> Three kinds of client each make three slow network calls and each re-write the join. <b>To fix it:</b> compose in a BFF per client; this is the case BFFs exist for.';
+        else if (C === 'bff' && central) verdict = '⚠ <b>Risky: a BFF without its frontend team</b> is one more shared API, and screen changes queue at the central team. <b>To fix it:</b> give each BFF to the team that owns that client.';
+        else if (C === 'fed' && !many) verdict = '⚠ <b>Too much machinery for one client.</b> Federation pays off with many teams and many clients. <b>To fix it:</b> use a single BFF or a plain gateway route.';
+        else if (s.fan === 'par') verdict = '👍 <b>Good on a normal day, unprotected on a bad one.</b> One slow service still stalls the whole screen. <b>To fix it:</b> add a deadline and decide which parts are optional.';
+        else if (C === 'bff' && many) verdict = '✅ <b>Good: the standard shape for several kinds of client.</b> A thin gateway, one BFF per client owned by that client\'s team, parallel calls with a deadline and fallbacks. Watch for the same rule copied into two BFFs.';
+        else if (C === 'bff') verdict = '👍 <b>Good for one client.</b> One BFF for one client is simply a tidy API in front of the services. Add a second BFF when a second kind of client appears, not before.';
+        else if (C === 'fed') verdict = central ? '👍 <b>Good, with one change.</b> Federation works for many clients, but let the service teams own their subgraphs; keep the central team to the router and the schema rules.' : '✅ <b>Good for many teams and many clients.</b> One schema for all clients, and each team owns its part. Invest in automatic schema checks and limits on query cost.';
+        else verdict = '👍 <b>Good enough for one web client</b> on a fast network: nothing extra to run. <b>Wrong once</b> a mobile app or a partner API arrives; move to a BFF then.';
         const fedL = C === 'fed', direct = C === 'client' || C === 'gwlogic';
         const hide = [];
         if (direct) hide.push('wbff', 'mbff', 'pub');
@@ -348,7 +386,7 @@
 
     widget: {
       title: 'Fan-out lab: sequential, parallel, deadline',
-      caption: 'A BFF builds one screen from several services. <b>Send one request</b> to watch the calls as a waterfall, or <b>run 500</b> to see the p50 and p99. Make one service slow, switch between <b>sequential</b> and <b>parallel</b>, then add a <b>deadline</b>: optional parts that miss it are dropped (a partial response), a required part that misses it fails the screen.'
+      caption: 'You are looking at a BFF building one screen from five services. Each row is one call, drawn as a bar along a time axis; the bottom row, <b>Screen</b>, is how long the user waits. Solid bars are required parts (Catalog, Pricing, Stock) and pale bars are optional parts (Reviews, Recommendations). Try this order: press <b>Send 1 request</b> with the calls one after another, then all at once, and compare the bottom bar. Next make <b>Reviews</b> slow: without a deadline the whole screen waits for it, which is the problem. Switch to <b>All at once + deadline</b>: Reviews is dropped and the screen still arrives on time, which is the fix. Then make <b>Pricing</b> slow: a required part cannot be dropped, so the screen fails fast. Press <b>Run 500 requests</b> to see the typical time and the slow cases. The log says after each run whether the result is right or a problem.'
     },
 
     realWorld: {
@@ -390,22 +428,22 @@
     tradeoffs: {
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
-        ['Where to compose', '<b>In the client</b>: no extra backend; chatty, coupled to internals', '<b>Server side (BFF)</b>: one round trip, one more deployable', 'Client-side for one web app on a fast network; BFF once mobile or several services per screen appear'],
-        ['Edge API shape', '<b>One general-purpose API</b>: one thing to run; serves no client well', '<b>BFF per client type</b>: tailored; logic can duplicate', 'One API while clients are alike; split when their payloads or release cadence diverge'],
+        ['Where to compose', '<b>In the client</b>: no extra backend; many network calls, and the app depends on the internal service layout', '<b>Server side (BFF)</b>: one round trip, one more service to deploy', 'Client-side for one web app on a fast network; BFF once mobile or several services per screen appear'],
+        ['Shape of the API clients see', '<b>One general-purpose API</b>: one thing to run; serves no client well', '<b>BFF per client type</b>: tailored; logic can duplicate', 'One API while clients are alike; split when the data they need or their release pace starts to differ'],
         ['BFF granularity', '<b>Per interface type</b> (one for iOS + Android)', '<b>Per team / experience</b>', 'Follow the team boundary: one BFF per team that ships a client'],
-        ['Composition tech', '<b>Hand-written BFF</b> (REST/gRPC calls): explicit, simple to debug', '<b>GraphQL federation</b>: clients pick fields, one schema, shared router', 'BFFs for a few clients and teams; federation when many teams feed many clients and can govern one schema'],
-        ['Slow dependency', '<b>Wait</b>: complete data, unbounded latency', '<b>Deadline + partial response</b>: bounded latency, missing widgets', 'Always the deadline; mark a part required only if the screen is useless without it'],
+        ['Composition tech', '<b>Hand-written BFF</b> (REST/gRPC calls): explicit, simple to debug', '<b>GraphQL federation</b>: clients pick fields, one schema, shared router', 'BFFs for a few clients and teams; federation when many teams feed many clients and can agree rules for one schema'],
+        ['Slow dependency', '<b>Wait</b>: complete data, but no limit on how long the screen takes', '<b>Deadline + partial response</b>: the screen always arrives on time, sometimes with a part missing', 'Always the deadline; mark a part required only if the screen is useless without it'],
         ['Shared edge logic', '<b>Library</b> in each BFF: no extra hop; versions drift', '<b>Service</b> behind the BFFs: one copy; one more call', 'Library for stable helpers; service when all BFFs must change together']
       ]
     },
     failures: [
-      { f: 'Business logic in the gateway', detect: 'Gateway repo has product words (price, cart) in plugins; feature work needs a gateway release', fix: 'Move it into a BFF or the owning service; keep an allow-list of generic gateway concerns in an ADR.' },
-      { f: 'No deadline on fan-out', detect: 'BFF p99 tracks the worst dependency; in-flight requests and connection pools climb during a downstream incident', fix: 'Overall deadline per endpoint, per-call timeouts below it, propagate the deadline, circuit breakers per dependency.' },
-      { f: 'N+1 downstream calls', detect: 'Trace shows dozens of identical spans per request; calls per request grows with page size', fix: 'Batch endpoints in services; a batching loader in GraphQL; cap page size.' },
+      { f: 'Business logic in the gateway', detect: 'Gateway repo has product words (price, cart) in plugins; feature work needs a gateway release', fix: 'Move it into a BFF or the owning service; write the short list of things the gateway is allowed to do in an architecture decision record (ADR).' },
+      { f: 'No deadline on fan-out', detect: 'The slow-case latency (p99) of the BFF follows its slowest dependency; the number of unfinished requests and open connections climbs while a service behind it has an incident', fix: 'One overall deadline per endpoint, a shorter timeout on each call, pass the deadline on to the services, and a circuit breaker per dependency.' },
+      { f: 'N+1 downstream calls', detect: 'A trace shows dozens of identical calls per request; calls per request grow with page size', fix: 'Batch endpoints in services; a batching loader in GraphQL; cap page size.' },
       { f: 'All-or-nothing screen', detect: 'An outage in reviews or recommendations shows as an outage of the product page', fix: 'Classify each part as required or optional in a screen contract; test by injecting failure per dependency.' },
       { f: 'BFF logic duplicated and drifting', detect: 'Same bug fixed three times; web and mobile show different totals', fix: 'Move the shared rule into a service behind the BFFs; BFFs keep only shaping and composition.' },
-      { f: 'Retry amplification', detect: 'Downstream request rate jumps several-fold during a brown-out', fix: 'Retry at one layer only, with a retry budget; never retry when the deadline is nearly spent.' },
-      { f: 'Unbounded GraphQL queries', detect: 'A few deep queries dominate router CPU and subgraph load', fix: 'Depth and cost limits, persisted (allow-listed) queries for first-party clients, per-client rate limits.' }
+      { f: 'Retry amplification', detect: 'The request rate on a service jumps to several times normal while it is only slow, not down (a brown-out)', fix: 'Retry at one layer only, with a retry budget (a cap on retries); never retry when the deadline is nearly used up.' },
+      { f: 'Unbounded GraphQL queries', detect: 'A few deeply nested queries use most of the router CPU and most of the load on the subgraphs', fix: 'Limits on query depth and cost, a fixed list of approved (persisted) queries for your own apps, and rate limits per client.' }
     ],
 
     interview: [

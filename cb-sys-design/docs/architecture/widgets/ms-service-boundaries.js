@@ -64,7 +64,7 @@ SD.widget('ms-service-boundaries', function (root, ctx) {
         svg('rect', { x: 2, y: y + 2, width: narrow ? 22 : 28, height: cell - 4, rx: 7, fill: col }),
         T(narrow ? 13 : 16, y + cell / 2 + f * 0.36, SVC[assign[i]][0], 'middle', 'var(--surface)', 800),
         T(narrow ? 30 : 38, y + cell / 2 + f * 0.36, name, 'start'));
-      const move = () => { const before = crossShare(assign); assign[i] = (assign[i] + 1) % 3; draw(); say('Moved <b>' + name + '</b> to service ' + SVC[assign[i]][0] + '. Cross-service commits: ' + pct(before) + ' → <b>' + pct(crossShare(assign)) + '</b>.'); };
+      const move = () => { const before = crossShare(assign); assign[i] = (assign[i] + 1) % 3; draw(); const after = crossShare(assign); say('Moved <b>' + name + '</b> to service ' + SVC[assign[i]][0] + '. Commits that touch more than one service: ' + pct(before) + ' → <b>' + pct(after) + '</b>. ' + (after < before ? '✅ <b>Better:</b> fewer changes now need two services. This module changes together with its new neighbours.' : after > before ? '❌ <b>Worse:</b> more changes now need two services. This module changes together with code you moved it away from.' : 'No difference: this module changes about as often with either group.')); };
       g.addEventListener('click', move);
       g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); move(); } });
       S.append(g);
@@ -80,7 +80,7 @@ SD.widget('ms-service-boundaries', function (root, ctx) {
     });
     const cross = crossShare(assign);
     stats.innerHTML = '';
-    [['commits', commits.length], ['cross-service commits', pct(cross)], ['leaking pairs', leaks], ['sizes A/B/C', [0, 1, 2].map((k) => assign.filter((a) => a === k).length).join(' / ')]]
+    [['commits', commits.length], ['commits touching 2+ services (lower is better)', pct(cross)], ['leaking pairs (red cells)', leaks], ['modules in A/B/C', [0, 1, 2].map((k) => assign.filter((a) => a === k).length).join(' / ')]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: k + ': <b>' + v + '</b>' })));
     lastCross = cross;
   }
@@ -89,19 +89,19 @@ SD.widget('ms-service-boundaries', function (root, ctx) {
     root.innerHTML = '';
     const b = (t, fn, primary) => { const x = el('button', { class: 'btn' + (primary ? ' primary' : ''), text: t }); x.onclick = fn; return x; };
     root.append(el('div', { class: 'w-controls' },
-      b('Cluster by coupling', () => { const before = crossShare(assign); assign = cluster(); draw(); say('Grouped modules by average coupling degree into 3 services. Cross-service commits: ' + pct(before) + ' → <b>' + pct(lastCross) + '</b>. What remains is the cross-cutting work no cut removes.'); }, true),
-      b('First guess', () => { assign = GUESS.slice(); draw(); say('Back to the first guess: modules dealt out with no look at the history.'); }),
-      b('+40 commits', () => { addCommits(40); draw(); say('40 more commits. More history makes the pattern clearer; the hidden capabilities have not changed.'); }),
-      b('New history', () => { seed++; newHistory(); draw(); say('A new, random commit history over the same modules.'); })));
+      b('Group by measured coupling', () => { const before = crossShare(assign); assign = cluster(); draw(); say('✅ Put the modules that change together most into the same service (3 services). Commits that touch more than one service: ' + pct(before) + ' → <b>' + pct(lastCross) + '</b>. <b>This is the cut the evidence supports.</b> The share that remains is work that crosses any boundary; no cut removes it.'); }, true),
+      b('Back to first guess', () => { assign = GUESS.slice(); draw(); say('❌ Back to the first guess: modules dealt out without looking at the history. <b>This is the wrong way to cut</b>; look at the red cells.'); }),
+      b('Add 40 commits', () => { addCommits(40); draw(); say('Added 40 more commits. More history makes the pattern clearer. The business capabilities behind the changes are the same, so a good cut stays good.'); }),
+      b('New history', () => { seed++; newHistory(); draw(); say('A new, random commit history over the same modules. Check whether your services still fit it: red cells mean they do not.'); })));
     const stage = el('div', { class: 'w-stage' });
     S = svg('svg', { role: 'img', 'aria-label': 'Coupling degree between eight modules', style: 'max-width:' + (narrow ? 360 : 540) + 'px;margin:0 auto' });
     stage.append(S);
-    stage.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Each cell is the <b>coupling degree</b> of two modules: shared commits ÷ average commits, in %. A dot means fewer than ' + MIN_SHARED + ' shared commits. <b style="color:var(--ok)">Green</b>: strongly coupled (≥ ' + MIN_DEGREE + ' %) and in the same service. <b style="color:var(--err)">Red</b>: strongly coupled but split across services, so the boundary leaks. Letters A, B, C are the three services.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Each cell is the <b>coupling degree</b> of two modules: the commits that changed both, divided by the average number of commits of the two, in %. A higher number means the two change together more often. A dot means fewer than ' + MIN_SHARED + ' shared commits, too few to judge. <b style="color:var(--ok)">Green is good</b>: strongly coupled (≥ ' + MIN_DEGREE + ' %) and in the same service. <b style="color:var(--err)">Red is a problem</b>: strongly coupled but split across services, so the boundary leaks. To fix a red cell, move one of its two modules. Letters A, B, C are the three services.' }));
     stats = el('div', { class: 'w-stats' });
     log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stage, stats, log);
     draw();
-    say('First guess: <b>' + pct(lastCross) + '</b> of commits touch more than one service. Tap a module on the left to move it, or press <b>Cluster by coupling</b>.');
+    say('❌ First guess: <b>' + pct(lastCross) + '</b> of commits touch more than one service. That is too many: each one needs two services changed and deployed together. Tap a module on the left to move it, or press <b>Group by measured coupling</b>.');
   }
   newHistory();
   build();

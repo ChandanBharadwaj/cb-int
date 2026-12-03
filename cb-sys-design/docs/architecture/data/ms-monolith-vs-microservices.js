@@ -17,29 +17,29 @@
     examples: 'Shopify, Amazon Prime Video, Segment',
     tagline: 'Three ways to ship the same system: <b>one deployable</b>, <b>one deployable with enforced module walls</b>, or <b>many deployables</b>. The choice is about teams, release contention and operating cost, far more than about technology.',
     tldr: {
-      problem: 'Teams adopt microservices to move faster and end up slower: every call can fail, every feature spans databases, and there are more pipelines than people. Other teams stay in one tangled codebase until nobody can release without breaking someone else.',
-      idea: 'Treat it as a spectrum and move only when a <b>named pain</b> justifies the cost. Default to a <b>modular monolith</b>: one deployable, strict module boundaries checked in the build, data owned per module. <b>Extract a service</b> when a module needs its own owner, scaling, release pace or risk isolation.',
-      insight: 'Microservices trade <b>code complexity for operational complexity</b>. They pay off when the real bottleneck is many teams contending for one release. If you cannot deploy one service without the others, you have a <b>distributed monolith</b>: the costs of both and the benefits of neither.',
+      problem: 'Teams adopt <b>microservices</b> (many small programs that are released separately and talk over the network) to move faster, and end up slower: every call can fail, every feature spans several databases, and there are more build pipelines than people. Other teams stay in one tangled codebase until nobody can release without breaking someone else.',
+      idea: 'Treat it as a scale with three points and move along it only when a <b>named pain</b> justifies the cost. A <b>monolith</b> is the whole system built and released as one program. A <b>modular monolith</b> is still one program, but split inside into modules whose borders the build checks. <b>Microservices</b> are separately released programs, each with its own data. Default to the <b>modular monolith</b>. <b>Extract a service</b> (move one module out into its own program) when that module needs its own owning team, its own scaling, its own release pace or to be isolated because it is risky.',
+      insight: 'Microservices trade <b>complexity in the code for complexity in operations</b> (running, watching and releasing many programs). They pay off when the real bottleneck is many teams waiting for one shared release. If you cannot deploy one service without the others, you have a <b>distributed monolith</b>: the costs of both styles and the benefits of neither. In an interview, name the pain first, then the shape.',
       numbers: [
-        { v: '3 prerequisites', l: 'Fowler (2014): rapid provisioning, basic monitoring, rapid application deployment' },
-        { v: '1 − 0.97¹⁰ ≈ 26 %', l: 'chance that a batch of 10 changes holds a bad one, at 3 % each (arithmetic)' },
-        { v: '> 90 %', l: 'infrastructure cost cut when Prime Video merged one pipeline into a single process (2023)' }
+        { v: '3 prerequisites', l: 'Martin Fowler (2014): before microservices you need rapid provisioning (new servers in hours), basic monitoring, and rapid application deployment' },
+        { v: '1 − 0.97¹⁰ ≈ 26 %', l: 'chance that a batch of 10 changes holds at least one bad change, if each change is bad 3 % of the time (arithmetic)' },
+        { v: '> 90 %', l: 'infrastructure cost cut when Prime Video merged one pipeline of separate services into a single process (2023)' }
       ]
     },
 
     intro: {
-      what: 'A <b>monolith</b> is a system built and deployed as one unit. A <b>modular monolith</b> is still one unit, but its code is divided into modules with boundaries that the build enforces. <b>Microservices</b> split the system into separately deployed services, each with its own data, that talk over the network.',
+      what: 'To put software in front of users you <b>deploy</b> it: you build the code into a package and start that package on servers. A <b>deployable</b> is one such package, built, versioned and released as a whole. The question on this page is how many deployables your system should be.<br><br>A <b>monolith</b> is the whole system as <b>one deployable</b>. All the code runs in one process and usually uses one database. It is simple: one thing to build, test, release and watch. A call from one part to another is a plain method call, and one database transaction can cover a whole feature.<br><br>The trouble comes with growth. If nothing stops any piece of code from calling any other piece, the parts grow together into a tangle (a "big ball of mud"). And every team has to ship through the same single release, so teams wait for each other.<br><br>A <b>modular monolith</b> fixes the tangle and keeps the simplicity. It is still one deployable, but the code is divided into <b>modules</b> (for example checkout, catalog, inventory). Each module has a small public interface and private internals, and each owns its own tables. A check in the build fails when one module reaches into another, so the walls are enforced by a tool and not only by good intentions.<br><br><b>Microservices</b> go one step further: each module becomes its own deployable, called a service, with its own database, and the services talk over the network. Now each team can release on its own schedule, and one service can crash or be scaled without the others. But you start paying a price. A network call can be slow or fail where a method call could not. One transaction becomes several. And every service needs its own build pipeline, monitoring and on-call rota. Martin Fowler calls this extra cost the <b>microservice premium</b>.<br><br>The main idea: these are three points on one scale, and <b>splitting is a cost you pay to remove a specific pain</b>. The pain that microservices remove is mostly an organisational one: many teams blocked on one release. If you do not have that pain, you pay the premium and get nothing back.',
       analogy: {
         icon: '🍳',
         title: 'One kitchen, a kitchen with stations, or a food court',
         text: 'A small restaurant has one kitchen where everyone shares the stove. A bigger one keeps one kitchen but sets up <b>stations</b> (grill, pastry, salads) with their own tools and a pass between them. A food court has <b>separate kitchens</b>, each with its own staff, suppliers and opening hours. Separate kitchens can change their menu without asking, but a meal that needs three of them takes runners, tickets and waiting. The analogy leaves out one thing: separate services also need separate data.'
       },
-      problem: 'A start-up of six engineers copies the architecture of a company with two thousand. They now run fourteen services, a message broker and a tracing system, and a simple "add a field" change needs four pull requests. The question this page answers is <b>how far should you split, and what tells you it is time to split further?</b>',
+      problem: 'A start-up of six engineers copies the architecture of a company with two thousand. They now run <b>fourteen services</b>, a message broker (a server that passes messages between services) and a tracing system (a tool that follows one request across services).<br><br>Product asks for a small change: add one field to an order. The field is read by four services, so the change needs <b>four pull requests</b> (PRs) in four repositories, released in the right order. A pull request is one proposed code change sent for review. In one program it would have been one pull request and one release.<br><br>The split was meant to stop teams blocking each other. But there is only one team, so there was nothing to unblock. They pay the whole price of fourteen services, in pipelines, versions and network failures, and get no benefit. The question this page answers is <b>how far should you split, and what tells you it is time to split further?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Split everything from day one',
-          text: 'The team draws a box for every noun and makes each a service with its own repository and database. It feels modern, and each service is small and easy to read.',
+          text: 'The team draws a box for every noun and makes each a service with its own repository and database. It feels modern, and each service is small and easy to read. <b>This works until the first feature that needs two of the boxes</b>, which is almost every feature.',
           scene: {
             nodes: [
               { id: 't', label: 'One team', sub: '6 engineers', kind: 'team', at: [210, 0] },
@@ -55,7 +55,7 @@
         {
           stage: 'breaks',
           title: 'The costs arrive before the benefits',
-          text: 'The boundaries were guesses, so features cross them. A method call became a network call that can time out. One transaction became several. The six engineers spend their week on pipelines, versions and tracing instead of the product.',
+          text: 'The boundaries were guesses, so features cross them. A method call became a network call that can time out. One transaction became several. The six engineers spend their week on pipelines, versions and tracing instead of the product. <b>This is the problem:</b> they pay the full cost of many services, and with only one team there was no waiting between teams for the split to remove.',
           scene: {
             nodes: [
               { id: 't', label: 'One team', sub: 'busy with plumbing', kind: 'team', at: [210, 0] },
@@ -72,7 +72,7 @@
         {
           stage: 'fix',
           title: 'One deployable, real walls, extract on evidence',
-          text: 'Put the code back into <b>one deployable with enforced modules</b>. Calls are method calls again and one transaction covers a feature. When one module later needs its own team or its own scaling, it is extracted as a service along a wall that already exists.',
+          text: 'Put the code back into <b>one deployable with enforced modules</b> (a modular monolith). Calls are method calls again and one transaction covers a feature. When one module later needs its own team or its own scaling, it is extracted as a service along a wall that already exists. <b>This is the fix because</b> it keeps the clean boundaries and drops the running cost. Choose microservices instead when many teams are blocked on one shared release and you have the tooling to run many services.',
           scene: {
             nodes: [
               { id: 't', label: 'One team', sub: 'ships features', kind: 'team', at: [210, 0] },
@@ -100,13 +100,23 @@
         'Do not treat this as a comparison of styles in general: for that see <a href="architectural-styles.html">Architectural Styles</a>'
       ],
       glossary: [
-        { term: 'Deployable (deployment unit)', def: 'One artefact that is built, versioned and released as a whole, such as a JAR, a container image or a binary.' },
+        { term: 'Deploy', def: 'To release a new version of the software to the servers that real users reach (production).' },
+        { term: 'Deployable (deployment unit)', def: 'One package that is built, versioned and released as a whole, such as a Java archive (JAR) file, a container image or a binary.' },
+        { term: 'Monolith', def: 'A system that is built and deployed as one unit and runs as one process.' },
         { term: 'Modular monolith', def: 'One deployable whose internal modules have explicit public interfaces and private internals, checked by tooling.' },
+        { term: 'Microservices', def: 'A system split into small, separately deployed services, each with its own data, that talk over the network.' },
+        { term: 'Pipeline (CI/CD)', def: 'The automated steps that build, test and release a change. CI is continuous integration: every change is merged, built and tested automatically. CD is continuous delivery: every change that passes can be released automatically.' },
         { term: 'Microservice premium', def: 'Fowler\'s term for the extra cost and risk of running a set of services compared with one application.' },
         { term: 'Distributed monolith', def: 'Services that must be changed or deployed together, usually because they share data or call each other in long chains.' },
+        { term: 'Big ball of mud', def: 'A codebase with no enforced structure, where any part may call any other, so every change risks breaking something far away.' },
         { term: 'Independent deployability', def: 'Being able to release one service to production without releasing or re-testing any other.' },
+        { term: 'Release contention', def: 'Teams waiting for each other because all their changes must go out through the same release.' },
         { term: 'Merge queue', def: 'A system that tests changes in order before they reach the main branch, so the main branch always builds.' },
+        { term: 'ACID transaction', def: 'A group of database changes that either all happen or none happen. ACID stands for atomicity, consistency, isolation, durability.' },
+        { term: 'Saga', def: 'A way to do one business action across several databases: a chain of local transactions, each with an "undo" step (a compensating action) to run if a later one fails.' },
+        { term: 'Eventual consistency', def: 'Different services may disagree for a short time after a change, and agree again once all messages have been processed.' },
         { term: 'Partial failure', def: 'One part of a distributed system fails or slows down while the rest keeps running; it cannot happen with an in-process call.' },
+        { term: 'Distributed tracing', def: 'Recording the path and timing of one request across all the services it touches, so you can see where it was slow or failed.' },
         { term: 'Fitness function', def: 'An automated check that an architecture rule still holds, such as "no module imports another module\'s internals".' }
       ]
     },
@@ -115,21 +125,21 @@
       functional: [
         '<b>Boundaries before distribution</b>: get the module cut right while moving code is cheap',
         '<b>Name the pain</b> a split will remove, and measure it before and after',
-        '<b>Enforce module rules in the build</b>, not in a wiki: imports, cycles, data access',
+        '<b>Enforce module rules in the build</b>, not in a wiki: which module may import which, no circular dependencies, no access to another module\'s tables',
         '<b>Data ownership per module</b>, even inside one database (schema per module)',
         '<b>Extract one service at a time</b>, along an existing module boundary',
         '<b>Independent deployability is the test</b>: if services ship together, merge them or fix the coupling'
       ],
       nonFunctional: [
-        'Lead time from merge to production under 1 hour for a typical change (<em>example target</em>)',
+        'Lead time (the wait from merging a change to having it in production) under 1 hour for a typical change (<em>example target</em>)',
         'A change can be released without waiting for another team\'s change',
-        'Change failure rate stays flat as the number of engineers grows',
+        'Change failure rate (the share of releases that cause a problem) stays flat as the number of engineers grows',
         'Operations work per service is small and mostly automated (templates, shared pipeline)',
-        'A request crosses 3 or fewer synchronous network hops (<em>rule of thumb</em>)',
+        'A request crosses 3 or fewer synchronous network hops, meaning calls from one service to the next where the caller waits (<em>rule of thumb</em>)',
         'A new engineer runs the system locally on day one'
       ],
       outOfScope: [
-        '<b>Distributed monolith</b>: many services, one shared database, lockstep releases',
+        '<b>Distributed monolith</b>: many services, one shared database, and releases that must all go out together (lockstep)',
         '<b>Big ball of mud</b>: a monolith where any class may call any other',
         '<b>Résumé-driven architecture</b>: microservices because large companies use them',
         '<b>Big-bang rewrite</b> from monolith to services in one project',
@@ -138,32 +148,33 @@
     },
 
     calculator: {
+      intro: 'This compares two costs. On the <b>monolith</b> side, every change goes through one shared pipeline (the automated build, test and release). If more changes arrive in a day than pipeline runs fit, several changes must share one run as a <b>batch</b>, and one bad change makes the whole batch fail. On the <b>microservices</b> side, every service has a fixed <b>running cost</b> in hours per month. Enter your team size and pipeline time, then read the last line, <b>What this means</b>. Try this: set engineers to 200 and the pipeline time to 40 minutes. The batch grows to 10 and about one run in four fails. That is the pain that justifies splitting. Then set engineers to 6: there is no queue at all, so services would be pure cost.',
       inputs: [
-        { id: 'eng', label: 'Engineers', min: 3, max: 1000, value: 40, log: true },
-        { id: 'chg', label: 'Changes merged per engineer per week', min: 1, max: 10, value: 3 },
-        { id: 'pipe', label: 'Monolith pipeline time (build + test + deploy)', min: 5, max: 180, value: 25, unit: 'min' },
-        { id: 'fail', label: 'Chance one change breaks the build or release', min: 0.5, max: 15, value: 3, step: 0.5, unit: '%' },
-        { id: 'svc', label: 'Services if you split', min: 2, max: 300, value: 12, log: true },
-        { id: 'ops', label: 'Running cost per service per month', min: 2, max: 60, value: 12, unit: 'h' }
+        { id: 'eng', label: 'Engineers', help: 'How many engineers ship changes to this system.', min: 3, max: 1000, value: 40, log: true },
+        { id: 'chg', label: 'Changes merged per engineer per week', help: 'How many finished changes one engineer adds to the main code line in a week.', min: 1, max: 10, value: 3 },
+        { id: 'pipe', label: 'Monolith pipeline time (build + test + deploy)', help: 'How long one full run of the shared pipeline takes. Shorter is better: more runs fit in a day.', min: 5, max: 180, value: 25, unit: 'min' },
+        { id: 'fail', label: 'Chance one change breaks the build or release', help: 'How often a single change is bad enough to fail the run. Lower is better.', min: 0.5, max: 15, value: 3, step: 0.5, unit: '%' },
+        { id: 'svc', label: 'Services if you split', help: 'How many separate services you would have as microservices.', min: 2, max: 300, value: 12, log: true },
+        { id: 'ops', label: 'Running cost per service per month', help: 'Hours a month spent keeping one service healthy: its pipeline, library upgrades, on-call and dashboards. An estimate: put in your own.', min: 2, max: 60, value: 12, unit: 'h' }
       ],
       outputs: [
-        { label: 'Changes per working day', fmt: 'raw', f: (v) => r1(m(v).perDay) },
-        { label: 'Monolith: serial pipeline runs per 8 h day', fmt: 'raw', f: (v) => String(m(v).slots) },
-        { label: 'Monolith: changes that must share one run (batch size)', fmt: 'raw', f: (v) => String(m(v).batch) },
-        { label: 'Monolith: chance a run contains a bad change', fmt: 'pct', f: (v) => m(v).pBad },
-        { label: 'Microservices: running cost of the services', fmt: 'raw', f: (v) => r1(m(v).taxFte) + ' FTE (' + r1(m(v).taxPct * 100) + ' % of engineers)' },
-        { label: 'Reading', fmt: 'raw', f: (v) => { const x = m(v); return x.batch <= 2 && x.taxPct > 0.08 ? 'the monolith is not the bottleneck' : x.pBad > 0.4 ? 'release contention: modularise the build, then extract' : x.taxPct > 0.25 ? 'too many services for this team' : 'either works: decide on team structure'; } }
+        { label: 'Changes per working day', help: 'Engineers times changes per week, divided by 5 working days.', fmt: 'raw', f: (v) => r1(m(v).perDay) },
+        { label: 'Monolith: pipeline runs that fit in an 8-hour day', help: 'With runs one after another: 480 minutes divided by the pipeline time. Higher is better.', fmt: 'raw', f: (v) => String(m(v).slots) },
+        { label: 'Monolith: changes that must share one run (batch size)', help: 'Changes per day divided by runs per day, rounded up. 1 or 2 is healthy. A large batch means changes wait and fail together.', fmt: 'raw', f: (v) => String(m(v).batch) },
+        { label: 'Monolith: chance a run contains a bad change', help: 'The chance that at least one change in the batch is bad, which fails the run for everyone in it. Lower is better.', fmt: 'pct', f: (v) => m(v).pBad },
+        { label: 'Microservices: running cost of the services', help: 'Services times hours per service, shown as full-time equivalents (FTE): one FTE is one person working a 160-hour month. Lower is better.', fmt: 'raw', f: (v) => r1(m(v).taxFte) + ' FTE (' + r1(m(v).taxPct * 100) + ' % of engineers)' },
+        { label: 'What this means', help: 'A plain reading of the numbers above: is the shared release hurting, or would services only add cost?', fmt: 'raw', f: (v) => { const x = m(v); return x.batch <= 2 && x.taxPct > 0.08 ? 'stay in one deployable: the shared pipeline is not slowing you down, and services would cost a lot' : x.pBad > 0.4 ? 'the shared release is hurting: first make the build test only what changed, then extract services' : x.taxPct > 0.25 ? 'too many services for this team: merge some' : 'either shape works: decide by how your teams are organised'; } }
       ],
-      note: 'The monolith side models one <b>serial</b> pipeline: if more changes arrive per day than runs fit, changes are batched, and a batch fails when any change in it is bad (failures assumed independent). Real merge queues run speculative builds in parallel and modular builds test only what changed, which is why a modular monolith scales much further than this worst case. The microservice side is a flat cost per service for pipeline upkeep, dependency upgrades, on-call and dashboards: an <em>estimate</em>; measure your own. The thresholds in "Reading" are <em>rules of thumb</em>.'
+      note: '<b>How the numbers are worked out.</b> The monolith side models one pipeline that runs one job after another. If more changes arrive per day than runs fit, changes are batched, and a batch fails when any change in it is bad (each change is assumed to fail independently). This is a worst case. Real merge queues test several batches at the same time, and a modular build tests only the modules that changed, which is why a modular monolith copes with far more engineers than this shows. The microservice side is a flat cost per service for pipeline upkeep, dependency upgrades, on-call and dashboards: an <em>estimate</em>; measure your own. The limits used in "What this means" are <em>rules of thumb</em>. <b>What to notice:</b> with few engineers the batch size stays at 1 or 2, so splitting removes no pain. The case for services appears only when the batch size and the failure chance climb.'
     },
 
     api: [
       { m: 'ADR', p: 'ADR-012: Stay a modular monolith; extraction criteria', d: 'The default shape, and the list of reasons that justify extracting a module: separate owning team, scaling profile, release pace, runtime or language, compliance scope. Anything else stays in.' },
-      { m: 'POLICY', p: 'Module rules (checked in CI)', d: 'A module exposes one public package or API; internals are private; no dependency cycles; a module\'s tables are read and written only by that module. Violations fail the build.' },
+      { m: 'POLICY', p: 'Module rules (checked in CI)', d: 'Checked by the automated build, known as continuous integration (CI). A module exposes one public package or API; internals are private; no dependency cycles; a module\'s tables are read and written only by that module. Violations fail the build.' },
       { m: 'DOC', p: 'Service readiness checklist', d: 'What must exist before a new service goes live: owner, pipeline, dashboards and alerts, tracing, runbook, timeouts on every call, a contract test. This is the "microservice premium" made visible.' },
-      { m: 'SLO', p: 'Delivery metrics per team', d: 'Lead time for changes, deployment frequency, change failure rate, time to restore. The reason to change shape is a trend in these numbers, not a preference.' },
+      { m: 'SLO', p: 'Delivery metrics per team', d: 'A service level objective (SLO) is a measurable target you promise to keep. Here the targets are lead time for changes, deployment frequency, change failure rate, time to restore. The reason to change shape is a trend in these numbers, not a preference.' },
       { m: 'SQL', p: 'Lockstep-deploy report', d: 'From the deploy log: pairs of services released within the same 30 minutes, as a share of their releases. A high share is the signature of a distributed monolith.' },
-      { m: 'RFC', p: 'RFC: Extract Search from the shop', d: 'Evidence (load 50 times higher than the rest, different storage), the new contract, data ownership, rollout by traffic percentage, and the rollback plan. See <a href="strangler-fig.html">Strangler Fig</a>.' }
+      { m: 'RFC', p: 'RFC: Extract Search from the shop', d: 'A request for comments (RFC) is a written proposal that others review before work starts. It holds the evidence (load 50 times higher than the rest, different storage), the new contract, data ownership, rollout by traffic percentage, and the rollback plan. See <a href="strangler-fig.html">Strangler Fig</a>.' }
     ],
     dataModel: [
       { name: 'module_dependency', store: 'Generated in CI from the code', fields: [['from_module', 'text', 'pk'], ['to_module', 'text', 'pk'], ['via', 'api|internal|table'], ['allowed', 'boolean'], ['first_seen', 'date']], note: 'Rows with <code>via = internal</code> or <code>table</code> and <code>allowed = false</code> are violations. Start by freezing the count, then burn it down.' },
@@ -183,9 +194,9 @@
         { id: 'chk', label: 'checkout', sub: 'module or service', kind: 'service', wide: [470, 110], tall: [210, 210], tip: 'Calls catalog and inventory. In-process this is a method call; across services it is a network call with a timeout.' },
         { id: 'cat', label: 'catalog', sub: 'module or service', kind: 'service', wide: [660, 0], tall: [350, 210], tip: 'Read-heavy. A candidate for extraction when its load or release pace differs from the rest.' },
         { id: 'inv', label: 'inventory', sub: 'module or service', kind: 'service', wide: [660, 220], tall: [70, 315], tip: 'Stock reservations. In a monolith the reservation and the order commit in one transaction.' },
-        { id: 'db', label: 'Database', sub: 'schema per module', kind: 'store', wide: [850, 110], tall: [350, 315], tip: 'One database with a schema per module, or one database per service. Shared tables across owners create a distributed monolith.' },
+        { id: 'db', label: 'Database', sub: 'schema per module', kind: 'store', wide: [850, 110], tall: [350, 315], tip: 'The database (DB): one database with a schema per module, or one database per service. Shared tables across owners create a distributed monolith.' },
         { id: 'bus', label: 'Events', sub: 'in-process or broker', kind: 'queue', wide: [470, 330], tall: [210, 420], tip: 'In-process events inside a modular monolith; a broker such as Kafka between services.' },
-        { id: 'plat', label: 'Platform', sub: 'K8s · tracing · mesh', kind: 'compute', wide: [850, 330], tall: [70, 420], tip: 'What many services need to be operable: orchestration, service discovery, distributed tracing (OpenTelemetry), a paved road for new services.' }
+        { id: 'plat', label: 'Platform', sub: 'K8s · tracing · mesh', kind: 'compute', wide: [850, 330], tall: [70, 420], tip: 'What many services need to be operable: orchestration with a tool such as Kubernetes (K8s) that starts and restarts the services, service discovery (how services find each other), distributed tracing (OpenTelemetry), a paved road for new services.' }
       ],
       edges: [
         { from: 't1', to: 'ci' },
@@ -207,62 +218,86 @@
 
     scenarios: [
       {
-        id: 'modular', title: 'Modular monolith: one deploy, enforced walls', tone: 'ok',
+        id: 'modular', title: 'Modular monolith: one release, with walls the build checks', tone: 'ok',
         steps: [
-          { text: 'Two teams merge changes. <b>One pipeline</b> builds one artefact. Besides tests it runs the <b>module rules</b>: no cycles, no access to another module\'s internals or tables.', flow: [['t1>ci', 't2>ci']], hidden: ['plat'], badges: { ci: ['rules pass', 'ok'] } },
-          { text: 'The artefact is deployed as a few identical replicas. A request for checkout reaches any of them.', flow: ['ci>chk', 'user>lb', 'lb>chk'], hidden: ['plat'], labels: { chk: { label: 'checkout module', sub: 'same process' } } },
-          { text: 'Checkout calls catalog and inventory through their public interfaces. These are <b>method calls</b>: no serialisation, no timeout, no partial failure.', flow: [['chk>cat', 'chk>inv']], hidden: ['plat'], labels: { chk: { label: 'checkout module', sub: 'same process' }, cat: { label: 'catalog module', sub: 'public API' }, inv: { label: 'inventory module', sub: 'public API' } }, badges: { chk: 'in-process' } },
-          { text: 'The order and the stock reservation commit in <b>one database transaction</b>, each in its own schema. No saga, no compensation.', flow: [['chk>db', 'inv>db']], hidden: ['plat'], ok: ['db'], labels: { db: { label: 'One Postgres', sub: 'schema per module' } }, badges: { db: ['1 ACID tx', 'ok'] }, tone: 'ok' }
+          { text: 'Two teams merge changes. <b>One pipeline</b> (the automated build and test) produces one package. Besides the tests it runs the <b>module rules</b>: no circular dependencies, and no module may touch the internals or tables of another.', status: 'correct', flow: [['t1>ci', 't2>ci']], hidden: ['plat'], badges: { ci: ['rules pass', 'ok'] } },
+          { text: 'The package is deployed as a few identical copies (replicas). A request for checkout can reach any of them.', flow: ['ci>chk', 'user>lb', 'lb>chk'], hidden: ['plat'], labels: { chk: { label: 'checkout module', sub: 'same process' } } },
+          { text: 'Checkout calls catalog and inventory through their public interfaces. These are <b>method calls</b> inside one process. Nothing is sent over a network, so there is no timeout to set and no case where one side is up and the other is down.', status: 'correct', flow: [['chk>cat', 'chk>inv']], hidden: ['plat'], labels: { chk: { label: 'checkout module', sub: 'same process' }, cat: { label: 'catalog module', sub: 'public API' }, inv: { label: 'inventory module', sub: 'public API' } }, badges: { chk: 'in-process' } },
+          { text: 'The order and the stock reservation are saved in <b>one database transaction</b>: both happen or neither does (an ACID transaction). Each module writes to its own schema. No extra machinery is needed to undo half-finished work.', status: 'correct', flow: [['chk>db', 'inv>db']], hidden: ['plat'], ok: ['db'], labels: { db: { label: 'One Postgres', sub: 'schema per module' } }, badges: { db: ['1 ACID tx', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose the modular monolith as your default</b>: for one team up to many teams, and whenever you are still learning where the boundaries belong. You get clean boundaries at almost no running cost. Its limit: everything still ships in one release, and one bad bug can take the whole process down.', status: 'choose', nodes: ['ci', 'chk', 'db'], hidden: ['plat'], ok: ['ci'], badges: { ci: ['the default', 'ok'] } }
         ]
       },
       {
-        id: 'violation', title: 'A boundary violation is stopped in CI', tone: 'warn',
+        id: 'violation', title: 'A shortcut across a module wall is stopped by the build', tone: 'warn',
         steps: [
-          { text: 'A Catalog developer needs the customer\'s last order and imports a class from checkout\'s <b>internal</b> package. It compiles and the tests pass.', flow: ['t2>ci'], hidden: ['plat'], warn: ['cat'], badges: { cat: ['imports internals', 'warn'] } },
-          { text: 'Without a check this is how a monolith turns into a ball of mud: one shortcut at a time, each reasonable on its own.', nodes: ['cat', 'chk'], hidden: ['plat'], warn: ['cat', 'chk'], tone: 'warn' },
-          { text: 'The pipeline\'s module verification fails the build and names the offending dependency. The wall is a <b>fitness function</b>, not a convention.', nodes: ['ci'], hidden: ['plat'], err: ['ci'], badges: { ci: ['build failed', 'err'] }, tone: 'err' },
-          { text: 'The fix goes through the public interface: checkout exposes a small query, or publishes an event that catalog stores. The boundary stays clean enough to cut along later.', flow: ['chk>bus'], hidden: ['plat'], ok: ['ci', 'chk'], badges: { ci: ['green', 'ok'] }, tone: 'ok' }
+          { text: 'A Catalog developer needs the last order of a customer and imports a class from the <b>internal</b> package of checkout. It compiles and the tests pass.', status: 'problem', flow: ['t2>ci'], hidden: ['plat'], warn: ['cat'], badges: { cat: ['imports internals', 'warn'] } },
+          { text: 'Without a check, this is how a monolith turns into a big ball of mud: one shortcut at a time, each reasonable on its own. After a year no module can be changed or moved without breaking others.', status: 'wrong', nodes: ['cat', 'chk'], hidden: ['plat'], warn: ['cat', 'chk'], tone: 'warn' },
+          { text: 'Here the pipeline checks the module rules, fails the build and names the forbidden dependency. The failed build is the system working as intended. The wall is a <b>fitness function</b> (an automated check of an architecture rule), not a convention people must remember.', status: 'correct', nodes: ['ci'], hidden: ['plat'], err: ['ci'], badges: { ci: ['build failed', 'err'] }, tone: 'err' },
+          { text: 'The fix goes through the public interface: checkout offers a small query, or publishes an event (a message saying what happened) that catalog stores. The boundary stays clean enough to cut along later.', status: 'fix', flow: ['chk>bus'], hidden: ['plat'], ok: ['ci', 'chk'], badges: { ci: ['green', 'ok'] }, tone: 'ok' },
+          { text: '<b>Always enforce module boundaries with a tool in the build.</b> Boundaries that exist only as folders or in a wiki page do not hold. This check is what separates a modular monolith from a plain one.', status: 'choose', nodes: ['ci'], hidden: ['plat'], badges: { ci: ['rule in the build', 'info'] } }
         ]
       },
       {
         id: 'queue', title: 'Growth: the shared release becomes the bottleneck', tone: 'warn',
         steps: [
-          { text: 'The company grows to 200 engineers on one deployable. Around 120 changes a day arrive at a pipeline that takes 40 minutes (illustrative numbers).', flow: [['t1>ci', 't2>ci']], hidden: ['plat'], hot: ['ci'], labels: { t1: { label: '12 teams', sub: '120 changes / day' } }, badges: { ci: ['queue grows', 'warn'] } },
-          { text: 'Only 12 serial runs fit in a day, so changes ship in <b>batches of 10</b>. At 3 % failure per change, about one batch in four contains a bad change and everyone in it waits.', nodes: ['ci'], hidden: ['plat'], err: ['ci'], badges: { ci: ['1 in 4 fails', 'err'] }, tone: 'err' },
-          { text: 'First fix, still one deployable: build and test <b>only the modules a change touches</b>, and run the merge queue in parallel. This is what good module boundaries make possible.', nodes: ['ci', 'chk', 'cat'], hidden: ['plat'], ok: ['ci'], badges: { ci: ['affected modules only', 'ok'] } },
-          { text: 'Second fix, when a module\'s team still waits on others: <b>extract that module</b> as a service with its own pipeline. Checkout now ships whenever it is ready.', flow: ['t1>ci', 'ci>chk'], ok: ['chk'], labels: { chk: { label: 'checkout-svc', sub: 'own pipeline' } }, badges: { chk: ['independent', 'ok'] }, tone: 'ok' }
+          { text: 'The company grows to 200 engineers on one deployable. Around 120 changes a day arrive at a pipeline that takes 40 minutes (illustrative numbers).', status: 'problem', flow: [['t1>ci', 't2>ci']], hidden: ['plat'], hot: ['ci'], labels: { t1: { label: '12 teams', sub: '120 changes / day' } }, badges: { ci: ['queue grows', 'warn'] } },
+          { text: 'Only 12 runs, one after another, fit in a day, so changes ship in <b>batches of 10</b>. If each change is bad 3 % of the time, about one batch in four contains a bad change, the run fails, and everyone in that batch waits. This is the problem: teams block each other.', status: 'problem', nodes: ['ci'], hidden: ['plat'], err: ['ci'], badges: { ci: ['1 in 4 fails', 'err'] }, tone: 'err' },
+          { text: 'First fix, still one deployable: build and test <b>only the modules a change touches</b>, and let the merge queue test several batches at the same time. Runs get shorter and failures touch fewer people. Good module boundaries are what make this possible.', status: 'fix', nodes: ['ci', 'chk', 'cat'], hidden: ['plat'], ok: ['ci'], badges: { ci: ['affected modules only', 'ok'] } },
+          { text: 'Second fix, when the team of one module still waits on others: <b>extract that module</b> as a service with its own pipeline. Checkout now ships whenever it is ready.', status: 'fix', flow: ['t1>ci', 'ci>chk'], ok: ['chk'], labels: { chk: { label: 'checkout-svc', sub: 'own pipeline' } }, badges: { chk: ['independent', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose in this order.</b> First speed up the shared build, which is cheap. Extract a service only for the modules whose teams are still blocked after that. Do not split everything because one release queue is slow.', status: 'choose', nodes: ['ci', 'chk'], badges: { ci: ['fix the build first', 'info'] } }
         ]
       },
       {
-        id: 'premium', title: 'Microservices: what you start paying', tone: 'info',
+        id: 'premium', title: 'Microservices: the price you start paying', tone: 'info',
         steps: [
-          { text: 'Checkout is now a service. Its call to inventory crosses the <b>network</b>: add serialisation, a few milliseconds, and a timeout because the reply may never come.', flow: ['user>lb', 'lb>chk', 'chk>inv'], labels: { chk: { label: 'checkout-svc', sub: 'own pod' }, inv: { label: 'inventory-svc', sub: 'own pod' } }, badges: { inv: ['+ms, may fail', 'warn'] } },
-          { text: 'Order and reservation live in <b>different databases</b>. A failure between the two commits needs a saga with a compensating action. See <a href="event-driven-sagas.html">Sagas</a>.', flow: ['chk>db', 'chk>bus', 'bus>inv'], warn: ['db'], labels: { db: { label: 'DB per service', sub: 'no shared tx' } }, badges: { db: ['eventual', 'warn'] }, tone: 'warn' },
-          { text: 'Finding out why one request was slow now needs <b>distributed tracing</b>, central logs and a dashboard per service. The platform is no longer optional.', nodes: ['plat', 'chk', 'inv', 'cat'], hot: ['plat'], badges: { plat: ['required', 'info'] } },
-          { text: 'Each service has a pipeline, dependencies to upgrade and an on-call rota. This is the <b>microservice premium</b>. It is worth paying when it removes a larger cost: teams blocking teams.', flow: [['t1>ci', 't2>ci']], badges: { ci: ['× N pipelines', 'warn'] } }
+          { text: 'Checkout is now a service. Its call to inventory crosses the <b>network</b>. The data must be packed into a message and unpacked (serialisation), the call takes a few milliseconds longer, and it needs a timeout because the reply may never come.', status: 'tradeoff', flow: ['user>lb', 'lb>chk', 'chk>inv'], labels: { chk: { label: 'checkout-svc', sub: 'own pod' }, inv: { label: 'inventory-svc', sub: 'own pod' } }, badges: { inv: ['+ms, may fail', 'warn'] } },
+          { text: 'The order and the reservation now live in <b>different databases</b>, so one transaction cannot cover both. If something fails between the two saves, you need a <b>saga</b>: a chain of local transactions with an undo step (a compensating action) for each. See <a href="event-driven-sagas.html">Sagas</a>.', status: 'tradeoff', flow: ['chk>db', 'chk>bus', 'bus>inv'], warn: ['db'], labels: { db: { label: 'DB per service', sub: 'no shared tx' } }, badges: { db: ['eventual', 'warn'] }, tone: 'warn' },
+          { text: 'Finding out why one request was slow now needs <b>distributed tracing</b> (following one request across services), central logs and a dashboard per service. A shared platform that provides these is no longer optional.', status: 'tradeoff', nodes: ['plat', 'chk', 'inv', 'cat'], hot: ['plat'], badges: { plat: ['required', 'info'] } },
+          { text: 'Each service also has its own pipeline, its own libraries to upgrade and its own on-call rota. All of this together is the <b>microservice premium</b>.', status: 'tradeoff', flow: [['t1>ci', 't2>ci']], badges: { ci: ['× N pipelines', 'warn'] } },
+          { text: '<b>Choose microservices when the premium removes a larger cost</b>: many teams blocking each other on one release, or a part that must scale or fail on its own. <b>It is the wrong choice</b> for one small team or a new product, where there is no such cost to remove.', status: 'choose', nodes: ['plat', 'ci'], badges: { plat: ['worth it only with many teams', 'info'] } }
         ]
       },
       {
-        id: 'distmono', title: 'Distributed monolith: nothing ships alone', tone: 'err',
+        id: 'distmono', title: 'Distributed monolith: services that cannot ship alone', tone: 'err',
         steps: [
-          { text: 'Twelve services share one "common" library that holds the domain model, and all read the same tables. On the diagram they look independent.', nodes: ['chk', 'cat', 'inv', 'db'], warn: ['db'], labels: { db: { label: 'Shared DB', sub: 'everyone reads all' } }, badges: { db: ['shared', 'warn'] } },
-          { text: 'A field is added to the shared model. Every service must take the new library version and be <b>redeployed together</b>, or readers and writers disagree.', flow: [['ci>chk', 'ci>cat']], err: ['chk', 'cat', 'inv'], badges: { ci: ['12 deploys, 1 change', 'err'] }, tone: 'err' },
-          { text: 'One deploy fails half-way. Some services run the new version and some the old. Requests fail in ways no single team can explain.', flow: ['chk>cat', 'chk>inv'], err: ['inv'], badges: { inv: ['old version', 'err'] }, tone: 'err' },
-          { text: 'The test is simple: <b>can you deploy one service on its own, at any time?</b> If not, either remove the coupling (own data, versioned contracts) or merge the services back into one deployable.', nodes: ['chk', 'cat', 'inv'], ok: ['chk'], badges: { chk: ['merge or decouple', 'ok'] }, tone: 'ok' }
+          { text: 'Twelve services share one "common" library that holds the data model, and all of them read the same tables. On the diagram they look independent.', status: 'problem', nodes: ['chk', 'cat', 'inv', 'db'], warn: ['db'], labels: { db: { label: 'Shared DB', sub: 'everyone reads all' } }, badges: { db: ['shared', 'warn'] } },
+          { text: 'A field is added to the shared model. Every service must take the new library version and be <b>redeployed together</b>, or the services that write the data and the ones that read it disagree about its shape.', status: 'wrong', flow: [['ci>chk', 'ci>cat']], err: ['chk', 'cat', 'inv'], badges: { ci: ['12 deploys, 1 change', 'err'] }, tone: 'err' },
+          { text: 'One deploy fails half-way. Some services run the new version and some the old. Requests fail in ways no single team can explain. This is worse than a monolith, which at least is always on one version.', status: 'wrong', flow: ['chk>cat', 'chk>inv'], err: ['inv'], badges: { inv: ['old version', 'err'] }, tone: 'err' },
+          { text: 'The test is simple: <b>can you deploy one service on its own, at any time?</b> If not, there are two fixes. Remove the coupling: give each service its own data and a versioned contract. Or merge the services back into one deployable.', status: 'fix', nodes: ['chk', 'cat', 'inv'], ok: ['chk'], badges: { chk: ['merge or decouple', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never choose this shape.</b> You pay for many services (pipelines, network failures, tracing) and still release as one. If the services share data and cannot be separated, an honest monolith is cheaper and safer.', status: 'wrong', nodes: ['db', 'ci'], err: ['db'], badges: { db: ['no shared tables', 'err'] }, tone: 'err' }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask first: <b>which pain am I trying to remove?</b> If you cannot name one and measure it, do not split. More deployables always cost more to run, so each one needs a reason.', status: 'choose', nodes: ['ci'], hidden: ['plat'], badges: { ci: ['name the pain', 'info'] } },
+          { text: '<b>One or two teams, a new product:</b> choose a single deployable. A plain monolith is acceptable at the very start; add enforced modules before the second or third team arrives.', status: 'correct', nodes: ['t1', 'chk', 'db'], hidden: ['plat', 't2'], ok: ['chk', 'db'], tone: 'ok' },
+          { text: '<b>A few teams up to many teams, or boundaries still moving:</b> choose the <b>modular monolith</b>. Moving a wrongly placed boundary is a code change, not a migration between services.', status: 'correct', nodes: ['ci', 'chk', 'cat', 'inv', 'db'], hidden: ['plat'], ok: ['ci', 'db'], badges: { ci: ['module rules', 'ok'], db: ['1 transaction', 'ok'] }, tone: 'ok' },
+          { text: '<b>One module needs something the rest does not</b> (its own team, far more load, a faster release pace, stricter security rules): extract <b>that one module</b> as a service and keep the rest together.', status: 'correct', flow: ['t1>ci', 'ci>chk'], ok: ['chk'], labels: { chk: { label: 'checkout-svc', sub: 'own pipeline' } }, badges: { chk: ['extracted for a reason', 'ok'] } },
+          { text: '<b>Many teams whose main problem is waiting for each other, known boundaries, and a platform that makes a new service cheap:</b> choose mostly <b>microservices</b>. Now the premium buys independent releases.', status: 'correct', nodes: ['plat', 'chk', 'cat', 'inv'], ok: ['plat'], badges: { plat: ['in place', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never</b>: microservices to tidy up messy code (the mess moves to the network), microservices without automated deploys and monitoring, services that share tables, or a rewrite of everything in one project.', status: 'wrong', nodes: ['db', 'plat'], err: ['db'], badges: { db: ['no shared tables', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Set the shape and the situation. Meter values are <em>illustrative</em> judgements that combine the arguments on this page; they are not benchmarks.',
+      intro: 'You are choosing the shape of one system (a shop with checkout, catalog and inventory) for a given company. Pick the shape, then describe the situation: how many engineers, how much automation, and how well the business is understood. Read the diagram, the meters and the verdict. Every meter is a score: a long green bar is good and a short red bar is bad. The values are <em>illustrative</em> judgements that combine the arguments on this page; they are not benchmarks. Try each shape with 10 engineers, then with 300.',
+      meterHelp: {
+        'Delivery speed': 'How quickly a finished change reaches users. A fuller bar is better.',
+        'Deploy independence': 'Whether a team can release its part without releasing everyone else\'s. A fuller bar is better.',
+        'Operating cost': 'The effort of running the system: pipelines, servers, monitoring, on-call. A fuller bar means cheaper to run, which is better.',
+        'Data consistency': 'Whether one feature can save all its data in a single all-or-nothing transaction. A fuller bar means simpler and safer.',
+        'Fault isolation': 'Whether a crash or a memory leak in one part leaves the other parts running. A fuller bar is better.',
+        'Cost of a wrong boundary': 'How hard it is to move a boundary you put in the wrong place. A fuller bar means it is cheap to fix, which is better.'
+      },
       controls: [
-        { id: 'shape', label: 'Shape', type: 'seg', value: 'mod', options: [
-          { v: 'mono', l: 'Monolith, no walls' }, { v: 'mod', l: 'Modular monolith' }, { v: 'micro', l: 'Microservices' }] },
-        { id: 'eng', label: 'Engineers', type: 'range', min: 3, max: 400, step: 1, value: 40 },
-        { id: 'plat', label: 'Delivery platform', type: 'seg', value: 'cicd', options: [
-          { v: 'manual', l: 'Manual deploys' }, { v: 'cicd', l: 'CI/CD + monitoring' }, { v: 'full', l: 'Full platform + tracing' }] },
-        { id: 'dom', label: 'Domain knowledge', type: 'seg', value: 'known', options: [
-          { v: 'new', l: 'New product, boundaries unclear' }, { v: 'known', l: 'Boundaries well understood' }] }
+        { id: 'shape', label: 'Shape of the system', hint: 'How many separately released programs the system is, and whether anything enforces the borders inside it.', type: 'seg', value: 'mod', options: [
+          { v: 'mono', l: 'Monolith, no walls', hint: 'One program, and any code may call any other code. Simplest to start. As the team grows the code tangles and everyone waits on one release.' }, { v: 'mod', l: 'Modular monolith', hint: 'One program split into modules, with a build check that stops one module reaching into another. Clean boundaries at low running cost; still one shared release.' }, { v: 'micro', l: 'Microservices', hint: 'Each part is its own program with its own database and pipeline. Teams release alone. The cost: network failures, no shared transaction, and much more to operate.' }] },
+        { id: 'eng', label: 'Engineers', hint: 'How many engineers work on the system. More engineers means more teams and more changes per day competing for a release.', type: 'range', min: 3, max: 400, step: 1, value: 40 },
+        { id: 'plat', label: 'How releases and monitoring are done', hint: 'The tooling that builds, releases and watches the software. Microservices depend on it heavily.', type: 'seg', value: 'cicd', options: [
+          { v: 'manual', l: 'Manual deploys', hint: 'People release by hand and there is little monitoring. Workable for one program; every extra service multiplies the manual work.' }, { v: 'cicd', l: 'CI/CD + monitoring', hint: 'Changes are built, tested and released automatically (continuous integration and continuous delivery, CI/CD), and dashboards show the health of the system.' }, { v: 'full', l: 'Full platform + tracing', hint: 'A shared platform creates a new service from a template and traces each request across services. This is what makes many services affordable.' }] },
+        { id: 'dom', label: 'How well you know the business', hint: 'Whether you already know where the boundaries between the parts belong.', type: 'seg', value: 'known', options: [
+          { v: 'new', l: 'New product, boundaries unclear', hint: 'You are still learning the business, so your first boundaries will often be wrong. Wrong boundaries are costly to move between services.' }, { v: 'known', l: 'Boundaries well understood', hint: 'The product is mature and the borders between its parts have stopped moving, so they are safe to fix in place as services.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.04, Math.min(0.97, x));
@@ -293,15 +328,15 @@
         if (mod) notes.push('Boundaries are checked in the build and each module owns its schema, so extracting a service later is a move along an existing wall.');
         if (mod && e > 200) notes.push('This still works at several hundred engineers (Shopify is the public example) but needs investment in build tooling: affected-module tests and a parallel merge queue.');
         let verdict;
-        if (micro && pl === 0) verdict = '❌ <b>Microservices without automated delivery and monitoring.</b> Build the platform basics first; until then keep one deployable.';
-        else if (micro && s.dom === 'new') verdict = '⚠ <b>Too early.</b> Learn the domain in a modular monolith; split when the boundaries have stopped moving.';
-        else if (micro && e < 20) verdict = '⚠ <b>All premium, no pay-off</b> at this team size. A modular monolith gives the same boundaries for far less running cost.';
-        else if (micro && e >= 50 && pl === 2) verdict = '✅ <b>Microservices earn their cost here:</b> many teams, known boundaries and a platform that makes a service cheap.';
-        else if (micro) verdict = '👍 <b>Workable.</b> Keep the number of services close to the number of teams and invest in the platform.';
-        else if (mono && e > 40) verdict = '⚠ <b>Heading for a big ball of mud.</b> Enforce module boundaries now; that is cheaper than any split.';
-        else if (mono) verdict = '👍 <b>A simple monolith is a fine start.</b> Add enforced modules before the second or third team arrives.';
-        else if (e > 250) verdict = '👍 <b>A large modular monolith.</b> Sound, if you fund the build tooling; extract the modules whose teams still wait.';
-        else verdict = '✅ <b>The sensible default:</b> one deployable, enforced boundaries, and the option to extract a service when a module earns it.';
+        if (micro && pl === 0) verdict = '❌ <b>Bad: microservices without automated releases and monitoring.</b> Every service adds manual work, and failures are hard to find. <b>To fix it:</b> build the basics first (automated pipeline, monitoring); until then keep one deployable.';
+        else if (micro && s.dom === 'new') verdict = '⚠ <b>Too early for microservices.</b> In a new product the first boundaries are usually wrong, and moving them between services is costly. <b>To fix it:</b> learn the business in a modular monolith, and split when the boundaries have stopped moving.';
+        else if (micro && e < 20) verdict = '⚠ <b>Bad value at this team size: all cost, no gain.</b> So few engineers do not block each other, so there is no waiting to remove. <b>To fix it:</b> choose the modular monolith, which gives the same boundaries for far less running cost.';
+        else if (micro && e >= 50 && pl === 2) verdict = '✅ <b>Good: microservices earn their cost here.</b> Many teams, known boundaries and a platform that makes a service cheap. This is the situation they were made for.';
+        else if (micro) verdict = '👍 <b>Workable, with care.</b> Good enough for a mid-sized organisation with known boundaries. Keep the number of services close to the number of teams, and invest in the platform as you grow.';
+        else if (mono && e > 40) verdict = '⚠ <b>Risky: heading for a big ball of mud.</b> With this many engineers and no enforced borders the code will tangle. <b>To fix it:</b> switch to the modular monolith now; that is cheaper than any split into services.';
+        else if (mono) verdict = '👍 <b>Good for a small team at the start.</b> A simple monolith is cheap and fast. Add enforced modules before the second or third team arrives.';
+        else if (e > 250) verdict = '👍 <b>Good, if you pay for build tooling.</b> A large modular monolith is sound at this size, but it needs a build that tests only what changed. Extract the modules whose teams still wait for a release.';
+        else verdict = '✅ <b>Good: the sensible default for most teams.</b> One deployable, enforced boundaries, simple transactions, and the option to extract a service when a module earns it.';
         const svc = (n, sub) => (micro ? { label: n + '-svc', sub: sub || 'own pod + pipeline' } : mono ? { label: n, sub: 'package, no rules' } : { label: n + ' module', sub: 'public API' });
         const labels = {
           chk: svc('checkout'), cat: svc('catalog'), inv: svc('inventory'),
@@ -331,7 +366,7 @@
 
     widget: {
       title: 'Release lanes: one pipeline, many pipelines, or lockstep',
-      caption: 'A working day of changes flows through the delivery pipeline. In a <b>monolith</b> all changes share one lane and ship in batches; a batch with one bad change fails and is retried in halves. <b>Microservices</b> give each service a lane, but some changes span two services and every service has a running cost. A <b>distributed monolith</b> has many lanes that must all release together. Change the team size and compare lead time.'
+      caption: 'You are watching one working day of changes on their way to production. Each dot is a finished change waiting to ship, and the box on the right is the pipeline that tests and releases it. In a <b>monolith</b> all changes share one lane and ship in batches; a batch with one bad change fails as a whole and is retried in halves to find the culprit. A <b>modular monolith</b> tests only what changed, so runs are short. <b>Microservices</b> give each service its own lane, but some changes span two services (orange dots) and the services cost engineer time to keep running. A <b>distributed monolith</b> has many lanes that must all release together. Try this order: press <b>Run a day</b> for the monolith with 60 engineers, then raise the engineers to 200 and run each shape. Compare how many changes are left waiting and how long a change waits. The log says after each day whether that shape coped, and what to change if it did not. Notice that with few engineers every shape copes, so the simplest one wins.'
     },
 
     realWorld: {
@@ -374,22 +409,22 @@
     tradeoffs: {
       headers: ['Concern', 'Monolith', 'Modular monolith', 'Microservices'],
       rows: [
-        ['Call between parts', 'Method call, any class to any class', 'Method call through a public module API', 'Network call: latency, timeouts, partial failure'],
-        ['Transactions', 'One ACID transaction', 'One ACID transaction across module schemas', 'Local transactions plus sagas; eventual consistency'],
+        ['Call between parts', 'Method call, any class to any class', 'Method call through a public module API', 'Network call: slower, needs a timeout, and one side can be down while the other is up (partial failure)'],
+        ['Transactions', 'One all-or-nothing database transaction (ACID: atomicity, consistency, isolation, durability)', 'One ACID transaction across module schemas', 'One local transaction per service, tied together by sagas (chains with undo steps); services agree only after a short delay (eventual consistency)'],
         ['Release', 'One pipeline, everything together', 'One pipeline; can test only affected modules', 'One pipeline per service; contract tests between them'],
-        ['Fault isolation', 'A leak or crash takes all down', 'Same process, same fate', 'Good, if timeouts and bulkheads exist; cascades if not'],
+        ['Fault isolation', 'A leak or crash takes all down', 'Same process, same fate', 'Good, if every call has a timeout and each dependency has its own limited pool of resources (a bulkhead); without them one failure spreads from service to service'],
         ['Fixing a wrong boundary', 'No boundary to fix; untangle first', 'Move code and a schema; one refactor', 'Change contracts, migrate data, coordinate teams'],
         ['Fits when', '1–2 teams, early product', 'A few to many teams; domain still moving', 'Many teams blocked on one release; platform in place']
       ]
     },
     failures: [
       { f: 'Distributed monolith', detect: 'Services released together; a shared database or shared domain library; a version bump touches every repo', fix: 'Give each service its own data and versioned contracts, or merge the services back. Track the lockstep-deploy share.' },
-      { f: 'Big ball of mud', detect: 'No module rules; dependency cycles; any change breaks distant tests', fix: 'Introduce modules along capabilities, freeze new violations in CI, then burn down the existing ones.' },
-      { f: 'Premature split', detect: 'More services than engineers; most features need several PRs; boundaries keep moving', fix: 'Merge into a modular monolith; split again later with evidence.' },
+      { f: 'Big ball of mud', detect: 'No module rules; dependency cycles; any change breaks distant tests', fix: 'Introduce modules along business capabilities, make the build (continuous integration, CI) reject any new violation, then remove the existing ones step by step.' },
+      { f: 'Premature split', detect: 'More services than engineers; most features need several pull requests (PRs); boundaries keep moving', fix: 'Merge into a modular monolith; split again later with evidence.' },
       { f: 'Missing prerequisites', detect: 'Deploys are manual; no tracing; incidents take hours to locate', fix: 'Automate the pipeline, add metrics, logs and traces (OpenTelemetry) and a service template before adding services.' },
-      { f: 'Sync call chains', detect: 'A request crosses five or more services in sequence; availability falls with each hop', fix: 'Collapse chatty neighbours, move to events where a reply is not needed, add timeouts and breakers (<a href="resiliency-patterns.html">Resiliency Patterns</a>).' },
-      { f: 'Big-bang rewrite', detect: 'A multi-quarter project with no production traffic on the new system', fix: 'Migrate one slice at a time behind a router (<a href="strangler-fig.html">Strangler Fig</a>), with a rollback at every step.' },
-      { f: 'Modular in name only', detect: 'Modules exist as folders, but nothing fails when one imports another\'s internals', fix: 'Add a build check (Spring Modulith, ArchUnit, Packwerk, import-linter) and schema-level permissions.' }
+      { f: 'Long chains of synchronous calls', detect: 'A request crosses five or more services in sequence, each waiting for the next; the chance that all of them are up falls with each hop', fix: 'Merge services that call each other constantly, move to events where a reply is not needed, add timeouts and circuit breakers that stop calling a failing service (<a href="resiliency-patterns.html">Resiliency Patterns</a>).' },
+      { f: 'Big-bang rewrite', detect: 'A project lasting several quarters with no real user traffic on the new system', fix: 'Move one small piece at a time, with a router sending its traffic to the new code (<a href="strangler-fig.html">Strangler Fig</a>), with a rollback at every step.' },
+      { f: 'Modular in name only', detect: 'Modules exist as folders, but nothing fails when one imports another\'s internals', fix: 'Add a build check (Spring Modulith, ArchUnit, Packwerk, import-linter) and database permissions per schema, so one module cannot read the tables of another.' }
     ],
 
     interview: [

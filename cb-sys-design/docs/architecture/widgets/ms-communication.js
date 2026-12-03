@@ -67,15 +67,15 @@ SD.widget('ms-communication', function (root, ctx) {
     const dup = rows.reduce((s, q) => s + Math.max(0, q.charges.length - 1), 0), ghost = rows.filter((q) => !q.ok && q.charges.length).length;
     const slow = Math.round(Math.max.apply(null, rows.map((q) => q.end)));
     stats.innerHTML = '';
-    [['client saw success', ok + ' / ' + n], ['attempts sent', att + ' (×' + (att / n).toFixed(1) + ')'], ['duplicate charges', dup], ['"failed" but charged', ghost], ['slowest answer', slow + ' ms']]
+    [['client saw success', ok + ' / ' + n], ['attempts sent (load on the server)', att + ' (×' + (att / n).toFixed(1) + ')'], ['duplicate charges (must be 0)', dup], ['reported "failed" but charged', ghost], ['slowest answer', slow + ' ms']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: k + ': <b>' + v + '</b>' })));
     if (quiet) return;
-    let msg = 'Server <b>' + opt.server + '</b>, timeout ' + opt.timeout + ' ms, ' + opt.retries + ' retries' + (opt.retries ? ' (' + (opt.backoff === 'exp' ? 'backoff + jitter' : 'no backoff') + ')' : '') + ', key ' + (opt.key ? 'on' : 'off') + ': ';
-    if (dup) msg += '<b>' + dup + ' duplicate charge' + (dup > 1 ? 's' : '') + '</b>. The client timed out, but the server finished the first attempt anyway, and the retry charged again.';
-    else if (ghost) msg += ghost + ' request' + (ghost > 1 ? 's' : '') + ' reported as failed although the card <b>was charged</b>. A timeout means "unknown", not "failed".';
-    else if (ok < n) msg += (n - ok) + ' failed cleanly, with no charge.' + (opt.retries ? ' Retries are bounded, so some requests still fail.' : ' A retry would help here.');
-    else if (opt.key && att > n) msg += 'every request succeeded and each card was charged <b>once</b>: repeats got the stored result.';
-    else msg += 'all succeeded on the first attempt.';
+    let msg = 'Server <b>' + opt.server + '</b>, timeout ' + opt.timeout + ' ms, ' + opt.retries + ' retries' + (opt.retries ? ' (' + (opt.backoff === 'exp' ? 'waiting longer each time' : 'sent at once') + ')' : '') + ', idempotency key ' + (opt.key ? 'on' : 'off') + ': ';
+    if (dup) msg += '❌ <b>Wrong: ' + dup + ' duplicate charge' + (dup > 1 ? 's' : '') + '</b>. The client timed out, but the server finished the first attempt anyway, and the retry charged again. <b>To fix it:</b> switch the idempotency key on.';
+    else if (ghost) msg += '⚠ <b>Problem:</b> ' + ghost + ' request' + (ghost > 1 ? 's were' : ' was') + ' reported as failed although the card <b>was charged</b>. A timeout means "unknown", not "failed". <b>To fix it:</b> add retries together with the idempotency key, so the client learns the real result.';
+    else if (ok < n) msg += '⚠ ' + (n - ok) + ' failed cleanly, with no charge. Nothing is wrong in the data, but the user sees an error.' + (opt.retries ? ' Retries are limited, so some requests still fail; that is the price of not waiting for ever.' : ' <b>To fix it:</b> add a retry.');
+    else if (opt.key && att > n) msg += '✅ <b>Right:</b> every request succeeded and each card was charged <b>once</b>. Repeats were recognised by their key and got the stored result. This is the safe way to retry.';
+    else msg += '✅ All succeeded on the first attempt. No retries were needed with this server and timeout.';
     log.prepend(el('div', { html: msg })); while (log.children.length > 30) log.lastChild.remove();
   }
   function run(quiet) {
@@ -98,23 +98,23 @@ SD.widget('ms-communication', function (root, ctx) {
     range.addEventListener('input', () => { opt.timeout = +range.value; tOut.textContent = opt.timeout + ' ms'; run(true); now = Infinity; draw(); });
     range.addEventListener('change', () => run());
     const keyBtn = el('button', { class: 'btn' });
-    const syncKey = () => { keyBtn.textContent = '🔑 Idempotency key: ' + (opt.key ? 'on' : 'off'); keyBtn.classList.toggle('primary', opt.key); };
+    const syncKey = () => { keyBtn.textContent = '🔑 Idempotency key (mark repeats): ' + (opt.key ? 'on' : 'off'); keyBtn.classList.toggle('primary', opt.key); };
     keyBtn.onclick = () => { opt.key = !opt.key; syncKey(); run(); }; syncKey();
     const fresh = el('button', { class: 'btn', text: 'New traffic' }); fresh.onclick = () => { seed++; run(); };
     root.append(el('div', { class: 'w-controls' },
-      seg('Server', 'server', [['healthy', 'Healthy'], ['slow', 'Slow'], ['flaky', 'Flaky']]),
-      el('label', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center' } }, 'Timeout ', range, tOut),
+      seg('Server is', 'server', [['healthy', 'Healthy'], ['slow', 'Slow'], ['flaky', 'Failing sometimes']]),
+      el('label', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center' } }, 'Client waits at most ', range, tOut),
       seg('Retries', 'retries', [[0, '0'], [1, '1'], [2, '2'], [3, '3']]),
-      seg('Backoff', 'backoff', [['none', 'None'], ['exp', 'Exp + jitter']]),
+      seg('Before a retry', 'backoff', [['none', 'Retry at once'], ['exp', 'Wait longer each time (random)']]),
       keyBtn, fresh));
     const stage = el('div', { class: 'w-stage' });
     S = svg('svg', { role: 'img', 'aria-label': 'Timeline of attempts for each request' });
-    stage.append(S, el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Bars are attempts as the <b>client</b> sees them: <b style="color:var(--ok)">green</b> answered in time, <b style="color:var(--warn)">orange</b> timed out, <b style="color:var(--err)">red</b> failed fast. The thin grey bar is the <b>server</b> still working after the client gave up. ○ the card is charged; <b style="color:var(--err)">●</b> it is charged <b>again</b>.' }));
+    stage.append(S, el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Bars are attempts as the <b>client</b> sees them: <b style="color:var(--ok)">green</b> answered in time (good), <b style="color:var(--warn)">orange</b> timed out (the client gave up and does not know the result), <b style="color:var(--err)">red</b> failed at once with an error. The thin grey bar is the <b>server</b> still working after the client gave up. ○ the card is charged once, which is correct; <b style="color:var(--err)">●</b> it is charged <b>again</b>, which is the error to remove. "Wait longer each time (random)" is exponential backoff with jitter: the pause roughly doubles with each retry and is randomised.' }));
     stats = el('div', { class: 'w-stats' });
     log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stage, stats, log);
     run(true);
-    log.prepend(el('div', { html: 'The server is slow and the client waits 300 ms. Set <b>Retries</b> to 2 and count the duplicate charges. Then switch the <b>idempotency key</b> on.' }));
+    log.prepend(el('div', { html: 'The server is slow and the client waits at most 300 ms. Set <b>Retries</b> to 2 and count the duplicate charges (red dots): that is the wrong outcome. Then switch the <b>idempotency key</b> on to fix it.' }));
     loopH = ctx.loop((dt) => { if (now >= SPAN) return; now += dt * 0.9; if (now >= SPAN) now = Infinity; draw(); });
   }
   build();

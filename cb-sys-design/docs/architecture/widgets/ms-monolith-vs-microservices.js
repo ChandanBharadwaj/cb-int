@@ -3,10 +3,10 @@ SD.widget('ms-monolith-vs-microservices', function (root, ctx) {
   const { el, svg } = ctx;
   const TICK_MIN = 5, DAY = 96;                             // 96 ticks of 5 minutes = one 8 h working day
   const SHAPES = {
-    mono: { name: 'Monolith', lanes: 1, shared: true, run: 6, bad: 0.04, cap: 16, upkeep: 0, cross: 0, text: '<b>Monolith</b>: one pipeline of 30 min for everything. Whatever is waiting ships as one batch.' },
-    mod: { name: 'Modular monolith', lanes: 1, shared: true, run: 2, bad: 0.03, cap: 16, upkeep: 0, cross: 0, isolate: true, text: '<b>Modular monolith</b>: still one deployable, but the build tests only the modules a change touches. A run takes 10 min and a failure names the culprit, so the rest of the batch is not bisected.' },
-    micro: { name: 'Microservices', lanes: 6, shared: false, run: 2, bad: 0.03, cap: 16, upkeep: 0.45, cross: 0.2, text: '<b>Microservices</b>: six services, six pipelines. One change in five spans two services (orange) and must pass both. Upkeep of six services costs engineer time.' },
-    dist: { name: 'Distributed monolith', lanes: 6, shared: true, run: 9, bad: 0.06, cap: 24, upkeep: 0.45, cross: 0, text: '<b>Distributed monolith</b>: six services that share data, so all six release together in one 45 min train, and a change breaks more often.' }
+    mono: { name: 'Monolith', lanes: 1, shared: true, run: 6, bad: 0.04, cap: 16, upkeep: 0, cross: 0, text: '<b>Monolith</b>: one pipeline of 30 min for everything. Whatever is waiting ships as one batch. Fine while changes are few; with many engineers the batches grow, fail more often and everyone waits.' },
+    mod: { name: 'Modular monolith', lanes: 1, shared: true, run: 2, bad: 0.03, cap: 16, upkeep: 0, cross: 0, isolate: true, text: '<b>Modular monolith</b>: still one deployable, but the build tests only the modules a change touches. A run takes 10 min and a failure names the bad change, so the rest of the batch does not have to be retried in halves. Usually the best value: short waits and nothing extra to run.' },
+    micro: { name: 'Microservices', lanes: 6, shared: false, run: 2, bad: 0.03, cap: 16, upkeep: 0.45, cross: 0.2, text: '<b>Microservices</b>: six services, six pipelines. One change in five spans two services (orange) and must pass both pipelines. Keeping six services running costs engineer time. Worth it when many teams would otherwise queue for one pipeline.' },
+    dist: { name: 'Distributed monolith', lanes: 6, shared: true, run: 9, bad: 0.06, cap: 24, upkeep: 0.45, cross: 0, text: '<b>Distributed monolith</b>: six services that share data, so all six release together in one 45 min run, and a change breaks more often. The wrong shape: the cost of six services and the waiting of one release.' }
   };
   const opt = { shape: 'mono', eng: 60 };
   let sim, loopH, running = false, narrow = ctx.narrow, S, stats, log, legend, runBtn, acc = 0;
@@ -90,12 +90,20 @@ SD.widget('ms-monolith-vs-microservices', function (root, ctx) {
       if (c.shared && L > 1) S.append(T(px + pipeW / 2, cy + 24, 'all 6 together', 'middle', 'var(--text-3)', 500));
     });
     stats.innerHTML = '';
-    [['day', sim.day + (sim.tick % DAY ? 1 : 0) || 1], ['shipped', sim.lead.length], ['waiting', waiting()], ['lead time p50 / p90', quant(0.5) + ' / ' + quant(0.9)], ['failed runs', sim.fails + ' of ' + sim.runs], ['upkeep', c.upkeep ? c.upkeep + ' FTE' : 'none']]
+    [['day', sim.day + (sim.tick % DAY ? 1 : 0) || 1], ['shipped', sim.lead.length], ['still waiting (lower is better)', waiting()], ['wait to ship: half of changes within / 90 % within', quant(0.5) + ' / ' + quant(0.9)], ['failed pipeline runs', sim.fails + ' of ' + sim.runs], ['engineer time spent running services', c.upkeep ? c.upkeep + ' of one engineer' : 'none']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: k + ': <b>' + v + '</b>' })));
   }
   function endDay() {
     running = false; runBtn.disabled = false; sim.day++;
-    say('Day ' + sim.day + ' · <b>' + sim.cfg.name + '</b>, ' + opt.eng + ' engineers: ' + sim.dayMade + ' changes made, <b>' + sim.dayShipped + ' shipped</b>, ' + waiting() + ' left waiting. Lead time p50 ' + quant(0.5) + ', p90 ' + quant(0.9) + '.');
+    const left = waiting(), behind = left > sim.dayMade * 0.5;
+    const judge = opt.shape === 'dist'
+      ? ' ❌ <b>Wrong shape at any size:</b> it pays to run six services and still releases as one slow, fragile run. To fix it, give each service its own data so it can ship alone (Microservices), or merge them back (Modular monolith).'
+      : behind
+        ? ' ❌ <b>Problem: the pipeline cannot keep up.</b> Changes arrive faster than they ship, so the queue grows every day. ' + (opt.shape === 'mono' ? 'To fix it, try the Modular monolith (short runs that test only what changed).' : opt.shape === 'mod' ? 'At this size even short runs are not enough: try Microservices, so each team has its own pipeline.' : 'Even separate pipelines are full: this many engineers need more than six services.')
+        : opt.shape === 'micro'
+          ? ' ✅ <b>Keeps up:</b> each service ships on its own. The price is the engineer time spent running six services and the slower orange changes. Worth paying only if the single-pipeline shapes fall behind at this team size.'
+          : ' ✅ <b>Keeps up:</b> almost everything made today shipped today, with one pipeline and nothing extra to run. At this team size there is no reason to split further.';
+    say('Day ' + sim.day + ' · <b>' + sim.cfg.name + '</b>, ' + opt.eng + ' engineers: ' + sim.dayMade + ' changes made, <b>' + sim.dayShipped + ' shipped</b>, ' + left + ' left waiting. Half of the changes shipped within ' + quant(0.5) + ', 90 % within ' + quant(0.9) + '.' + judge);
     sim.dayMade = 0; sim.dayShipped = 0;
   }
   function runDay() {
@@ -109,7 +117,7 @@ SD.widget('ms-monolith-vs-microservices', function (root, ctx) {
     if (loopH) loopH.stop();
     root.innerHTML = '';
     const seg = el('div', { class: 'w-seg', role: 'group', 'aria-label': 'Shape' });
-    const btns = Object.keys(SHAPES).map((k) => { const b = el('button', { class: 'btn', text: SHAPES[k].name }); b.onclick = () => { opt.shape = k; sync(); restart('Switched to <b>' + SHAPES[k].name + '</b>. Press ▶ to run a day.'); }; b._k = k; seg.append(b); return b; });
+    const btns = Object.keys(SHAPES).map((k) => { const b = el('button', { class: 'btn', text: SHAPES[k].name }); b.onclick = () => { opt.shape = k; sync(); restart('Switched to <b>' + SHAPES[k].name + '</b>. Press ▶ Run a day and compare the changes left waiting with the other shapes.'); }; b._k = k; seg.append(b); return b; });
     const sync = () => btns.forEach((b) => b.classList.toggle('primary', b._k === opt.shape));
     sync();
     const out = el('b', { text: String(opt.eng) });
@@ -126,7 +134,7 @@ SD.widget('ms-monolith-vs-microservices', function (root, ctx) {
     stats = el('div', { class: 'w-stats' });
     log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stage, stats, log);
-    restart('Each dot is a change waiting to ship. A run that contains a bad change <b>fails as a whole</b>; the next run takes half as many to find it. Press ▶, then raise the engineers to 200 and compare the shapes.');
+    restart('Each dot is a change waiting to ship. A run that contains a bad change <b>fails as a whole</b>; the next run takes half as many to find it. Press ▶ Run a day, then raise the engineers to 200 and compare the shapes. Few changes left waiting at the end of the day is good; a growing queue is the problem to fix.');
     loopH = ctx.loop((dt) => {
       if (!running) return;
       acc += dt;

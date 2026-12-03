@@ -37,7 +37,7 @@ SD.widget('ms-edge-bff', function (root, ctx) {
     const H = TOP + (SVC.length + 1) * RH + 8, X0 = LW + 6, X1 = W - 12;
 
     const seg = el('div', { class: 'w-seg', role: 'group', 'aria-label': 'Fan-out mode' });
-    const segB = [['seq', 'Sequential'], ['par', 'Parallel'], ['dl', 'Parallel + deadline']].map(([v, l]) => {
+    const segB = [['seq', 'One after another'], ['par', 'All at once'], ['dl', 'All at once + deadline']].map(([v, l]) => {
       const b = el('button', { class: 'btn', text: l }); b._v = v;
       b.onclick = () => { opt.mode = v; sync(); agg = null; one(false); };
       seg.append(b); return b;
@@ -51,16 +51,16 @@ SD.widget('ms-edge-bff', function (root, ctx) {
     dlIn.addEventListener('input', () => { opt.deadline = +dlIn.value; dlOut.textContent = opt.deadline + ' ms'; agg = null; if (opt.mode === 'dl') one(false); });
     const dlLab = el('label', null, 'Deadline ', dlIn, ' ', dlOut);
     const sendB = el('button', { class: 'btn primary', text: '▶ Send 1 request' });
-    const runB = el('button', { class: 'btn', text: 'Run 500' });
+    const runB = el('button', { class: 'btn', text: 'Run 500 requests' });
     sendB.onclick = () => one(true);
     runB.onclick = () => many();
     function sync() { segB.forEach((b) => b.classList.toggle('primary', b._v === opt.mode)); dlLab.style.opacity = opt.mode === 'dl' ? 1 : 0.45; }
-    root.append(el('div', { class: 'w-controls' }, seg, el('label', null, 'Slow service ', slowSel), dlLab, sendB, runB));
+    root.append(el('div', { class: 'w-controls' }, seg, el('label', null, 'Make one service slow ', slowSel), dlLab, sendB, runB));
 
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'Waterfall of downstream calls for one screen request', style: narrow ? '' : 'max-width:860px;display:block;margin:0 auto' });
     stage.append(S);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b>Solid</b> bars are required parts, <b>pale</b> bars are optional. The dashed line is the deadline. The last row is what the client waits for.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b>Solid</b> bars are required parts: the screen is useless without them. <b>Pale</b> bars are optional parts (Recs = recommendations). The dashed line is the deadline: the longest the BFF will wait. The last row, <b>Screen</b>, is what the user waits for: <b style="color:var(--ok)">green</b> = complete (good), <b style="color:var(--warn)">orange</b> = on time with an optional part left out (acceptable), <b style="color:var(--err)">red</b> = a required part was too late, so the screen failed.' }));
     const stats = el('div', { class: 'w-stats' });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stage, stats, log);
@@ -101,13 +101,18 @@ SD.widget('ms-edge-bff', function (root, ctx) {
       stats.innerHTML = '';
       const add = (k, v) => stats.append(el('span', { class: 'w-stat', html: k + ': <b>' + v + '</b>' }));
       if (last) { add('this request', Math.round(last.total) + ' ms'); add('result', last.outcome === 'partial' ? 'partial (no ' + last.missing.join(', ') + ')' : last.outcome); }
-      if (agg) { add('p50', agg.p50 + ' ms'); add('p99', agg.p99 + ' ms'); add('full', agg.full + '%'); add('partial', agg.partial + '%'); add('failed', agg.failed + '%'); }
+      if (agg) { add('typical wait (median, p50)', agg.p50 + ' ms'); add('slowest 1% wait at least (p99)', agg.p99 + ' ms'); add('complete screens', agg.full + '%'); add('screens with a part left out', agg.partial + '%'); add('failed screens', agg.failed + '%'); }
     }
     function say(t) { if (my !== gen) return; log.prepend(el('div', { html: t })); while (log.children.length > 30) log.lastChild.remove(); }
     function explain(r) {
-      const m = opt.mode === 'seq' ? 'Sequential: the screen waits for the <b>sum</b> of the calls.' : opt.mode === 'par' ? 'Parallel: the screen waits for the <b>slowest</b> call.' : 'Deadline ' + opt.deadline + ' ms: late calls are cut.';
-      const o = r.outcome === 'full' ? '✅ full response' : r.outcome === 'partial' ? '⚠ <b>partial response</b>: ' + r.missing.join(', ') + ' dropped, screen still renders' : '❌ a <b>required</b> part missed the deadline: fast error instead of a long wait';
-      say(m + ' ' + Math.round(r.total) + ' ms → ' + o + '.');
+      const m = opt.mode === 'seq' ? 'One after another: the screen waits for the <b>sum</b> of the calls.' : opt.mode === 'par' ? 'All at once: the screen waits for the <b>slowest</b> call.' : 'Deadline ' + opt.deadline + ' ms: calls that are late are cut off.';
+      const o = r.outcome === 'full' ? '✅ complete screen' : r.outcome === 'partial' ? '✅ <b>partial response</b>: ' + r.missing.join(', ') + ' dropped, screen still appears on time' : '❌ a <b>required</b> part missed the deadline: a fast error instead of a long wait';
+      const j = opt.mode === 'seq' ? ' <b>This is the slow way.</b> The calls do not need each other, so switch to All at once.'
+        : opt.mode === 'par' ? (opt.slow >= 0 ? ' <b>Problem:</b> the whole screen waited for the slow ' + SVC[opt.slow].name + ' service. To fix it, add a deadline.' : ' <b>Right for a normal day.</b> But nothing limits the wait yet: make a service slow to see.')
+          : r.outcome === 'partial' ? ' <b>This is the right result</b> when an optional part is slow: the user gets the important parts without waiting.'
+            : r.outcome === 'failed' ? ' <b>This is the right behaviour for a required part</b>: a screen without it is useless, and a quick error is better than a long wait. The real fix is in the slow service.'
+              : ' <b>Right:</b> everything arrived inside the time limit.';
+      say(m + ' ' + Math.round(r.total) + ' ms → ' + o + '.' + j);
     }
     function one(animate) {
       last = simulate(); paintStats();
@@ -122,7 +127,11 @@ SD.widget('ms-edge-bff', function (root, ctx) {
       const pc = (k) => Math.round(c[k] / N * 1000) / 10;
       agg = { p50: Math.round(tot[N / 2]), p99: Math.round(tot[Math.floor(N * 0.99)]), full: pc('full'), partial: pc('partial'), failed: pc('failed') };
       last = r; anim = null; draw(r, Infinity); paintStats();
-      say('500 requests, <b>' + (opt.mode === 'seq' ? 'sequential' : opt.mode === 'par' ? 'parallel' : 'parallel + ' + opt.deadline + ' ms deadline') + '</b>' + (opt.slow >= 0 ? ', ' + SVC[opt.slow].name + ' slow' : '') + ': p50 <b>' + agg.p50 + ' ms</b>, p99 <b>' + agg.p99 + ' ms</b>, ' + agg.full + '% full, ' + agg.partial + '% partial, ' + agg.failed + '% failed.');
+      const verdict = opt.mode === 'seq' ? ' ❌ <b>Slowest option:</b> the call times add up. Compare with All at once.'
+        : opt.mode === 'par' ? (opt.slow >= 0 ? ' ❌ <b>Problem:</b> every screen waits for the slow service, even if that part is optional. Add a deadline.' : ' 👍 Fast when all services are healthy, but look at the slow cases: with five calls, one of them is often having a slow moment.')
+          : agg.failed > 5 ? ' ⚠ The wait is now limited to the deadline, but many screens fail because a <b>required</b> part is too slow. A deadline cannot hide that: fix the service, or allow more time.'
+            : ' ✅ <b>Right setup:</b> no screen waits longer than the deadline, and slow optional parts are left out instead of blocking the screen.';
+      say('500 requests, <b>' + (opt.mode === 'seq' ? 'one after another' : opt.mode === 'par' ? 'all at once' : 'all at once + ' + opt.deadline + ' ms deadline') + '</b>' + (opt.slow >= 0 ? ', ' + SVC[opt.slow].name + ' slow' : '') + ': typical wait (median) <b>' + agg.p50 + ' ms</b>, slowest 1% (p99) <b>' + agg.p99 + ' ms</b>, ' + agg.full + '% complete, ' + agg.partial + '% with a part left out, ' + agg.failed + '% failed.' + verdict);
     }
     loopH = ctx.loop((dt) => {
       if (!anim) return;
@@ -133,7 +142,7 @@ SD.widget('ms-edge-bff', function (root, ctx) {
     });
 
     sync(); one(false);
-    say('Send a request. Then make <b>Reviews</b> slow and compare <b>Parallel</b> with <b>Parallel + deadline</b>. Make <b>Pricing</b> slow to see a required part fail.');
+    say('Press <b>Send 1 request</b>. Then make <b>Reviews</b> slow and compare <b>All at once</b> (the screen waits: a problem) with <b>All at once + deadline</b> (Reviews is dropped: the fix). Make <b>Pricing</b> slow to see a required part fail fast.');
   }
   build(ctx.narrow);
   ctx.onResize(build);
