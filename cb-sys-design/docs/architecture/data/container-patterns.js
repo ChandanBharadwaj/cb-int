@@ -98,11 +98,12 @@ SD.register({
       { term: 'Native sidecar', def: 'An init container with <code>restartPolicy: Always</code>: it starts before the app, keeps running, and is stopped after the app.' },
       { term: 'Probe (startup, readiness)', def: 'A check Kubernetes runs against a container. The startup probe says "this container has finished starting". The readiness probe says "this Pod can take traffic now".' },
       { term: 'Request and limit', def: 'The request is the CPU and memory a container reserves; Kubernetes uses it to decide which node has room. The limit is the most it may use. A container over its memory limit is killed.' },
-      { term: 'OOMKilled', def: 'Out of memory killed: the system stopped a container because it used more memory than its limit.' },
+      { term: 'OOMKilled', def: 'Out of memory (OOM) killed: the system stopped a container because it used more memory than its limit.' },
       { term: 'CPU throttling', def: 'When a container has used up its CPU limit for the current short time slice, the system pauses it until the next slice. Requests wait during the pause.' },
       { term: 'TLS and mTLS', def: 'Transport Layer Security: encryption for network connections (the "s" in https). In mutual TLS (mTLS) both sides also prove who they are.' },
       { term: 'QoS class', def: 'Quality of service class: Guaranteed, Burstable or BestEffort, derived from requests and limits; decides who is evicted first when a node runs short of memory.' },
-      { term: 'HPA / VPA / KEDA', def: 'Horizontal Pod Autoscaler (more replicas), Vertical Pod Autoscaler (bigger requests), and KEDA, which drives scaling from event sources such as queue lag.' },
+      { term: 'HPA / VPA / KEDA', def: 'Horizontal Pod Autoscaler (more replicas), Vertical Pod Autoscaler (bigger requests), and KEDA, which drives scaling from event sources such as queue lag. KEDA adds its own object types to Kubernetes, called custom resource definitions (CRDs).' },
+      { term: 'Ingress / load balancer (LB)', def: 'The entry point that receives requests from outside and passes each one to a Pod that is ready.' },
       { term: 'DaemonSet', def: 'A Kubernetes object that runs exactly one copy of a Pod on every node, used for node-wide helpers such as log collectors.' },
       { term: 'PodDisruptionBudget (PDB)', def: 'A rule that says how many replicas must stay running while nodes are emptied for maintenance.' },
       { term: 'Blast radius', def: 'How many things are affected when one change or one failure happens.' }
@@ -130,7 +131,7 @@ SD.register({
       '<b>Fat sidecar</b>: a 2 GiB model sidecar on every replica of an app that only needs 5 % of requests scored',
       '<b>Startup race</b>: app starts before its proxy or model is ready and fails its first requests',
       '<b>Sidecar sprawl</b>: five helpers per Pod, nobody owns their versions or resource limits',
-      '<b>Tight CPU limits on latency-sensitive containers</b>: the Linux scheduler (the Completely Fair Scheduler, CFS) pauses a container that has used its limit, which makes the slowest requests much slower even at low average CPU',
+      '<b>Tight CPU limits on latency-sensitive containers</b>: the Linux scheduler, called the Completely Fair Scheduler (CFS), pauses a container that has used its limit, which makes the slowest requests much slower even at low average CPU',
       '<b>Distributed monolith in a Pod</b>: two business services put in one Pod because they call each other a lot'
     ]
   },
@@ -233,7 +234,7 @@ SD.register({
       steps: [
         { text: 'A new model version is 30 % larger. Nobody raised the sidecar\'s memory <b>limit</b>, the most memory it may use. Its memory use crosses the limit, and the operating system kills the container. Kubernetes reports this as <code>OOMKilled</code> (out of memory killed), exit code 137.', status: 'problem', nodes: ['ml'], err: ['ml'], badges: { ml: ['OOMKilled', 'err'] }, tone: 'err' },
         { text: 'The kubelet restarts <b>only the sidecar</b>, waiting a little longer after each failed try. The app keeps running, which is the benefit of separate containers. But until the model is back, every scoring call is refused, so the app must give up quickly and use a fallback score.', status: 'tradeoff', flow: ['app>ml'], err: ['ml'], warn: ['app'], badges: { app: ['fallback score', 'warn'] }, tone: 'err' },
-        { text: 'A second problem: the app container has a CPU <b>limit</b> of 500m, half a core. Linux enforces this in slices of 100 ms: the app may use 50 ms of CPU in each slice. When the Java runtime cleans up memory (garbage collection, GC) it uses those 50 ms early and is then <b>paused</b> for the rest of the slice. This is CPU throttling. The slowest requests get much slower although average CPU use is only 30 %.', status: 'problem', nodes: ['app'], err: ['app'], badges: { app: ['throttled 40 %', 'err'] }, tone: 'err' },
+        { text: 'A second problem: the app container has a CPU <b>limit</b> of 500m, half a core. Linux enforces this in slices of 100 ms: the app may use 50 ms of CPU in each slice. When the Java runtime cleans up memory, called garbage collection (GC), it uses those 50 ms early and is then <b>paused</b> for the rest of the slice. This is CPU throttling. The slowest requests get much slower although average CPU use is only 30 %.', status: 'problem', nodes: ['app'], err: ['app'], badges: { app: ['throttled 40 %', 'err'] }, tone: 'err' },
         { text: 'The fixes. For memory: set the sidecar\'s request equal to its limit, with spare room above real use, and raise an alert before it reaches the limit. For CPU: remove or raise the CPU limit on containers where response time matters, keep the request, and size the request from measured use (the Vertical Pod Autoscaler can recommend a value).', status: 'fix', nodes: ['ml', 'app'], ok: ['ml', 'app'], badges: { ml: ['limit 3Gi', 'ok'], app: ['no CPU limit', 'ok'] }, tone: 'ok' },
         { text: '<b>Always set a memory request and limit on every container</b>, sidecars included: one without a limit can get the whole Pod removed from the node. <b>Be careful with CPU limits</b> on anything where response time matters; a CPU request alone is usually the better choice there.', status: 'choose', nodes: ['ml', 'app'], badges: { ml: ['memory limit: always', 'ok'], app: ['CPU limit: careful', 'info'] } }
       ]
@@ -312,7 +313,7 @@ SD.register({
         { k: 'Ops complexity', v: { lib: 'one container', sidecar: 'probes + limits per container', ds: 'node agent, host access, shared by all Pods', remote: 'service, targets, breaker, autoscaler' }[s.mode], s: { lib: 0.9, sidecar: 0.65, ds: 0.45, remote: 0.4 }[s.mode] }
       ];
       const notes = [];
-      if (s.mode === 'lib' && diff) notes.push('Running a Python model inside a Java virtual machine (JVM) means converting it to the ONNX format, writing glue code to native code (called JNI or FFI), or starting a child process. All three tie model releases to app releases.');
+      if (s.mode === 'lib' && diff) notes.push('Running a Python model inside a Java virtual machine (JVM) means converting it to the ONNX format, writing glue code to native code through the Java Native Interface (JNI) or a foreign function interface (FFI), or starting a child process. All three tie model releases to app releases.');
       if (s.mode === 'sidecar' && div) notes.push('Only a few requests need the model, but every one of ' + R + ' replicas pays for a copy. That is the classic case for a <b>separate service</b>.');
       if (s.mode === 'sidecar' && !div) notes.push('Model load and app traffic move together, so scaling them together is fine. Use a native sidecar with a startup probe so the app never starts before the model is loaded.');
       if (s.mode === 'remote') notes.push('Add a timeout shorter than the time allowed for the request, a circuit breaker and a fallback score. Scale it on requests in progress or GPU use, not on the app\'s CPU.');

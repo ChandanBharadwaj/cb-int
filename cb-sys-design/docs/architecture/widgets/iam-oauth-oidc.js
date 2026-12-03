@@ -13,7 +13,7 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
   const tabsBar = el('div', { class: 'seg', role: 'tablist', style: { marginBottom: '12px' } });
   const body = el('div');
   root.append(tabsBar, body);
-  const TABS = [['pkce', '① Code + PKCE flow'], ['jwt', '② JWT validator'], ['policy', '③ RBAC vs ABAC']];
+  const TABS = [['pkce', '① Sign-in flow (code + PKCE)'], ['jwt', '② Token checker (JWT)'], ['policy', '③ Permission rules (RBAC vs ABAC)']];
   function renderTabs() {
     tabsBar.innerHTML = '';
     TABS.forEach(([id, l]) => tabsBar.append(el('button', { class: tab === id ? 'on' : '', role: 'tab', text: l, onclick: () => { tab = id; show(); } })));
@@ -27,18 +27,18 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
     const st = pk || (pk = { i: 0, verifier: '', challenge: '', state: rand(9), code: '', attack: null });
     const W = narrow ? 360 : 620, LX = narrow ? [52, 180, 308] : [90, 310, 530], F = 14, FL = narrow ? 13.5 : 13.5, ROW = narrow ? 34 : 32, TOP = 48;
     const STEPS = [
-      { a: [[0, 0, 'make verifier']], t: () => `<b>1 · Client</b> makes a random <code>code_verifier</code> (32 random bytes → base64url = 43 chars) and keeps it secret.<div style="${css(mono)}">code_verifier = ${st.verifier}</div>` },
-      { a: [[0, 0, 'SHA-256 → b64url']], t: () => `<b>2 · Client</b> computes <code>code_challenge = BASE64URL(SHA256(verifier))</code> with your browser's real SHA-256.<div style="${css(mono)}">code_challenge = ${st.challenge}</div>` },
-      { a: [[0, 1, '302 redirect'], [1, 2, 'GET /authorize']], t: () => `<b>3 · Redirect.</b> Only the <b>challenge</b> travels through the browser, with <code>state</code> against CSRF.<div style="${css(mono)}">GET https://login.example.com/authorize?response_type=code&amp;client_id=shop-bff&amp;redirect_uri=https://shop.example.com/callback&amp;scope=openid%20orders:read&amp;state=${st.state}&amp;code_challenge=${st.challenge}&amp;code_challenge_method=S256</div>` },
-      { a: [[1, 2, 'login + consent'], [2, 2, 'store challenge']], t: () => '<b>4 · User authenticates</b> at the auth server (password, passkey, MFA, or federated SAML/OIDC). The server stores the challenge with the code it is about to issue.' },
-      { a: [[2, 1, '302 ?code=…'], [1, 0, 'GET /callback']], t: () => `<b>5 · Code returns</b> via the browser to the exact <code>redirect_uri</code>. Anything on this path (a malicious app, a log, a proxy) might see the code. The client checks <code>state</code>.<div style="${css(mono)}">GET /callback?code=${st.code}&amp;state=${st.state}</div>` },
-      { a: [[0, 2, 'POST /token + verifier']], t: () => `<b>6 · Back channel.</b> The client sends <code>code</code> + <code>code_verifier</code>. The server hashes the verifier and compares it with the stored challenge.<div style="${css(mono)}">SHA256(verifier) → ${st.recomputed}\nstored challenge → ${st.challenge}\n${st.recomputed === st.challenge ? '✓ match' : '✗ mismatch'}</div>` },
-      { a: [[2, 0, 'tokens (JSON)']], t: () => `<b>7 · Tokens.</b> The client validates the ID token (signature, iss, aud, nonce) and keeps tokens server-side (BFF).<div style="${css(mono)}">{ "access_token": "eyJhbGciOi… (JWT, see tab ②)",\n  "id_token": "eyJhbGciOi…",\n  "refresh_token": "${rand(12)}…",\n  "token_type": "Bearer", "expires_in": 600 }</div>` }
+      { a: [[0, 0, 'make verifier']], t: () => `<b>1 · The app</b> makes a random secret, the <code>code_verifier</code> (32 random bytes written as 43 characters), and keeps it to itself.<div style="${css(mono)}">code_verifier = ${st.verifier}</div>` },
+      { a: [[0, 0, 'SHA-256 → b64url']], t: () => `<b>2 · The app</b> hashes the secret: <code>code_challenge = BASE64URL(SHA256(verifier))</code>, computed with the real SHA-256 of your browser. A hash cannot be turned back into the secret, so the challenge is safe to show.<div style="${css(mono)}">code_challenge = ${st.challenge}</div>` },
+      { a: [[0, 1, '302 redirect'], [1, 2, 'GET /authorize']], t: () => `<b>3 · The browser is sent to the login server.</b> Only the <b>challenge</b> (the hash) travels through the browser, never the secret. The random <code>state</code> value lets the app recognise its own request when the answer comes back.<div style="${css(mono)}">GET https://login.example.com/authorize?response_type=code&amp;client_id=shop-bff&amp;redirect_uri=https://shop.example.com/callback&amp;scope=openid%20orders:read&amp;state=${st.state}&amp;code_challenge=${st.challenge}&amp;code_challenge_method=S256</div>` },
+      { a: [[1, 2, 'login + consent'], [2, 2, 'store challenge']], t: () => '<b>4 · The user logs in</b> at the auth server (password, passkey, a second factor, or the company login). The app sees none of this. The server stores the challenge next to the code it is about to issue.' },
+      { a: [[2, 1, '302 ?code=…'], [1, 0, 'GET /callback']], t: () => `<b>5 · A one-time code comes back</b> through the browser to the exact registered address. <b>This is the weak point:</b> anything on this path (a malicious app, a log, a proxy) might see the code. The app checks that <code>state</code> is the value it sent.<div style="${css(mono)}">GET /callback?code=${st.code}&amp;state=${st.state}</div>` },
+      { a: [[0, 2, 'POST /token + verifier']], t: () => `<b>6 · The app swaps the code for tokens,</b> directly server to server, and now shows the secret: <code>code</code> + <code>code_verifier</code>. The server hashes the verifier and compares it with the stored challenge. Only the party that started the flow can pass this check.<div style="${css(mono)}">SHA256(verifier) → ${st.recomputed}\nstored challenge → ${st.challenge}\n${st.recomputed === st.challenge ? '✓ match: this is the right result' : '✗ mismatch'}</div>` },
+      { a: [[2, 0, 'tokens (JSON)']], t: () => `<b>7 · Tokens arrive.</b> The app checks the ID token (signature, issuer, audience, nonce) and keeps all tokens on its server (the BFF), out of reach of browser JavaScript. <b>Sign-in is complete and the app never saw a password.</b><div style="${css(mono)}">{ "access_token": "eyJhbGciOi… (JWT, see tab ②)",\n  "id_token": "eyJhbGciOi…",\n  "refresh_token": "${rand(12)}…",\n  "token_type": "Bearer", "expires_in": 600 }</div>` }
     ];
     function css(o) { return Object.entries(o).map(([k, v]) => k.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase()) + ':' + v).join(';'); }
     const next = el('button', { class: 'btn primary', text: '▶ Next step' });
     const reset = el('button', { class: 'btn', text: '↺ Restart' });
-    const att = el('button', { class: 'btn', text: '🕵 Attacker uses stolen code' });
+    const att = el('button', { class: 'btn', text: '🕵 Attacker tries a stolen code' });
     body.append(el('div', { class: 'w-controls' }, next, reset, att));
     const H = TOP + STEPS.reduce((n, x) => n + x.a.length, 0) * ROW + 4;
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Authorization code with PKCE sequence' });
@@ -46,7 +46,7 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
     const detail = el('div', { class: 'w-log', 'aria-live': 'polite', style: { maxHeight: 'none', fontFamily: 'var(--sans)', fontSize: '14px', lineHeight: '1.5' } });
     const stats = el('div', { class: 'w-stats' });
     body.append(stage, detail, stats);
-    ['Client (BFF)', 'Browser', 'Auth server'].forEach((l, k) => {
+    ['App server (BFF)', 'Browser', 'Auth server'].forEach((l, k) => {
       S.append(svg('rect', { x: LX[k] - (narrow ? 50 : 70), y: 4, width: narrow ? 100 : 140, height: 30, rx: 8, fill: 'var(--surface-2)', stroke: 'var(--border)' }));
       S.append(svg('text', { x: LX[k], y: 24, 'text-anchor': 'middle', fill: 'var(--text)', style: `font:700 ${F}px var(--sans)`, text: l }));
       S.append(svg('line', { x1: LX[k], y1: 34, x2: LX[k], y2: H - 4, stroke: 'var(--border)', 'stroke-dasharray': '4 4' }));
@@ -81,10 +81,10 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
     function paint(animateLast) {
       gArrows.innerHTML = '';
       for (let i = 0; i < st.i; i++) STEPS[i].a.forEach((x, k) => arrow(i, x, k, animateLast && i === st.i - 1));
-      detail.innerHTML = st.i ? STEPS[st.i - 1].t() : 'Press <b>Next step</b> to run the flow. Every value below is computed live in your browser.';
-      if (st.attack) detail.innerHTML += `<p style="margin:8px 0 0;color:var(--err)"><b>Attack:</b> the attacker intercepted the code but not the verifier, so it sends its own guess. SHA256(guess) = <code>${st.attack.slice(0, 22)}…</code> ≠ stored challenge → <b>invalid_grant</b>. Without PKCE this code alone would have bought tokens.</p>`;
+      detail.innerHTML = st.i ? STEPS[st.i - 1].t() : 'Press <b>Next step</b> to run the sign-in flow, one message at a time. Every value below is computed live in your browser. After step 5, try the attacker button.';
+      if (st.attack) detail.innerHTML += `<p style="margin:8px 0 0;color:var(--err)"><b>Attack blocked, which is the right result.</b> The attacker saw the code on its way through the browser, but not the verifier, so it sends a guess. SHA256(guess) = <code>${st.attack.slice(0, 22)}…</code> does not equal the stored challenge, and the server answers <b>invalid_grant</b>. Without PKCE, the stolen code alone would have been enough to get tokens.</p>`;
       stats.innerHTML = '';
-      [['step', st.i + ' / ' + STEPS.length], ['verifier', st.verifier ? st.verifier.length + ' chars' : '–'], ['challenge', st.challenge ? 'S256' : '–'], ['code', st.code ? 'one-time, ~60 s' : '–']].forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
+      [['step', st.i + ' / ' + STEPS.length], ['secret (verifier)', st.verifier ? st.verifier.length + ' chars' : '–'], ['challenge', st.challenge ? 'SHA-256 hash (S256)' : '–'], ['code', st.code ? 'one-time, valid ~60 s' : '–']].forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
       next.disabled = st.i >= STEPS.length; att.disabled = st.i < 5;
     }
     next.onclick = async () => {
@@ -133,23 +133,23 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
     }
     const aud = [].concat(p.aud || []);
     const checks = [
-      ['alg on the allow-list', algOk, algOk ? h.alg + ' (this demo issuer)' : `"${h.alg}" rejected before anything else`],
-      ['signature verifies (HMAC-SHA256)', sigOk, !algOk ? 'not attempted: never trust alg "none"' : sigOk ? 'computed with crypto.subtle.verify' : 'bytes changed or wrong key'],
-      ['iss = ' + ISS, p.iss === ISS, p.iss],
-      ['aud contains ' + AUD, aud.includes(AUD), aud.join(', ')],
-      ['exp in the future (±30 s skew)', p.exp + skew > now, (p.exp - now) + ' s left'],
-      ['nbf / iat not in the future', (p.nbf || 0) - skew <= now && (p.iat || 0) - skew <= now, 'issued ' + (now - p.iat) + ' s ago']
+      ['algorithm (alg) is on the allowed list', algOk, algOk ? h.alg + ' (this demo issuer)' : `"${h.alg}" rejected before anything else`],
+      ['signature is valid (HMAC-SHA256)', sigOk, !algOk ? 'not attempted: never trust alg "none"' : sigOk ? 'computed with crypto.subtle.verify' : 'the content was changed, or the wrong key signed it'],
+      ['issuer: iss = ' + ISS, p.iss === ISS, p.iss],
+      ['meant for this API: aud contains ' + AUD, aud.includes(AUD), aud.join(', ')],
+      ['not expired: exp in the future (±30 s for clock difference)', p.exp + skew > now, (p.exp - now) + ' s left'],
+      ['not from the future: nbf / iat', (p.nbf || 0) - skew <= now && (p.iat || 0) - skew <= now, 'issued ' + (now - p.iat) + ' s ago']
     ];
     return { h, p, checks, ok: checks.every((c) => c[1]) };
   }
   function jwtTab() {
-    const modes = [['valid', '✓ Valid token'], ['expired', 'Expired'], ['aud', 'Wrong aud'], ['tamper', 'Edit payload (sub → admin)'], ['wrongkey', 'Signed with wrong key'], ['none', 'alg: none']];
+    const modes = [['valid', '✓ Valid token'], ['expired', 'Expired'], ['aud', 'Meant for another API (wrong aud)'], ['tamper', 'Content edited (sub → admin)'], ['wrongkey', 'Signed with the wrong key'], ['none', 'No signature (alg: none)']];
     const ctl = el('div', { class: 'seg', style: { marginBottom: '10px' } });
     const tokenBox = el('div', { style: Object.assign({}, mono, { fontSize: '13px' }) });
     const parts = el('div', { style: { display: 'grid', gridTemplateColumns: ctx.narrow ? '1fr' : '1fr 1fr', gap: '8px' } });
     const list = el('div', { style: { marginTop: '10px', display: 'grid', gap: '6px' } });
     const verdict = el('div', { class: 'w-stats' });
-    const note = el('p', { class: 'muted', style: { fontSize: '13.5px', margin: '10px 0 0' }, html: 'Demo key is a shared <b>HS256</b> secret so your browser can verify it. Real issuers sign with <b>RS256/ES256</b> private keys; your API picks the <b>public</b> key from the issuer\'s <b>JWKS</b> by <code>kid</code> and verifies with it. With a shared HMAC secret, every verifier could also mint tokens.' });
+    const note = el('p', { class: 'muted', style: { fontSize: '13.5px', margin: '10px 0 0' }, html: 'The token is the coloured text: header, payload and signature, separated by dots. An API must pass <b>all six checks</b> before it trusts the payload. This demo signs with a shared <b>HS256</b> secret so that your browser can check it. Real issuers sign with a private key (<b>RS256 or ES256</b>). Your API takes the matching <b>public</b> key from the <b>JWKS</b> of the issuer, chosen by the key ID <code>kid</code>, and verifies with that. With a shared secret, every API that can check tokens could also create them, which is why real systems do not use one.' });
     body.append(ctl, tokenBox, parts, list, verdict, note);
     function renderCtl() { ctl.innerHTML = ''; modes.forEach(([m, l]) => ctl.append(el('button', { class: jw.mode === m ? 'on' : '', text: l, onclick: () => { jw.mode = m; run(); } }))); }
     async function run() {
@@ -166,8 +166,17 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
         el('b', { text: ok ? '✓' : '✗', style: { color: ok ? 'var(--ok)' : 'var(--err)', minWidth: '14px' } }),
         el('span', { html: `<b>${esc(k)}</b> <span class="muted">· ${esc(why)}</span>` }))));
       verdict.innerHTML = '';
+      const WHY = {
+        valid: '<b>Right to accept:</b> all six checks passed, so the API can trust who the user is and what the token allows.',
+        expired: '<b>Right to reject:</b> the token is past its expiry time. The app must get a new one with its refresh token. Short lifetimes are what limit a stolen token.',
+        aud: '<b>Right to reject:</b> this token was issued for billing-api, not for this API. Accepting it would let a token taken from one API be used at every other one.',
+        tamper: '<b>Right to reject:</b> someone changed the payload after it was signed, so the signature no longer fits. This is what stops a user from making themselves admin.',
+        wrongkey: '<b>Right to reject:</b> the token was signed by someone who does not have the key of the issuer. Anyone can write a token; only the issuer can sign one.',
+        none: '<b>Right to reject:</b> "alg: none" means there is no signature at all. A library that accepts it lets anyone forge any token. Always use a fixed list of allowed algorithms.'
+      }[jw.mode];
       verdict.append(el('span', { class: 'w-stat', html: r.ok ? 'result: <b style="color:var(--ok)">200 · accepted</b>' : 'result: <b style="color:var(--err)">401 · rejected</b>' }),
-        el('span', { class: 'w-stat', html: `decoding needs: <b>no key</b>` }), el('span', { class: 'w-stat', html: 'claims are <b>signed, not encrypted</b>' }));
+        el('span', { class: 'w-stat', html: `reading the token needs: <b>no key</b>` }), el('span', { class: 'w-stat', html: 'the content is <b>signed, not encrypted</b>: do not put secrets in it' }));
+      verdict.append(el('p', { style: { margin: '8px 0 0', fontSize: '14px', flexBasis: '100%' }, html: WHY }));
     }
     run();
   }
@@ -206,10 +215,10 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
     };
     const row = (l, s) => el('label', { style: { display: 'grid', gap: '4px', fontSize: '13px', color: 'var(--text-2)' } }, l, s);
     body.append(el('div', { style: { display: 'grid', gridTemplateColumns: ctx.narrow ? '1fr' : '1fr 1fr', gap: '8px', marginBottom: '10px' } },
-      row('Subject (from token claims)', sel(Object.values(USERS).map((u) => [u.id, u.l]), 'u')),
-      row('Resource (loaded by the service)', sel(Object.values(RES).map((r) => [r.id, r.l]), 'r')),
+      row('Who is asking (from the token)', sel(Object.values(USERS).map((u) => [u.id, u.l]), 'u')),
+      row('What they want to use (loaded by the service)', sel(Object.values(RES).map((r) => [r.id, r.l]), 'r')),
       row('Action', sel([['read', 'read'], ['cancel', 'cancel'], ['refund', 'refund']], 'a')),
-      row('Environment: time now', sel([[10, '10:00 UTC'], [22, '22:00 UTC']], 'hour'))));
+      row('Time now', sel([[10, '10:00 UTC'], [22, '22:00 UTC']], 'hour'))));
     const out = el('div', { style: { display: 'grid', gridTemplateColumns: ctx.narrow ? '1fr' : '1fr 1.4fr', gap: '10px' } });
     const verdict = el('div', { class: 'w-log', style: { fontFamily: 'var(--sans)', fontSize: '14px', maxHeight: 'none' } });
     body.append(out, verdict);
@@ -226,18 +235,18 @@ SD.widget('iam-oauth-oidc', function (root, ctx) {
       const ab = el('div', { style: { fontSize: '14px', marginTop: '6px', display: 'grid', gap: '5px' } });
       A.rules.forEach((x) => ab.append(el('div', { html: `<b style="color:${x.match ? (x.deny ? 'var(--err)' : 'var(--ok)') : 'var(--text-3)'}">${x.match ? '●' : '○'}</b> ${esc(x.n)}<br><span class="muted" style="font-size:12.5px">${esc(x.why)}</span>` })));
       ab.append(el('div', { style: { marginTop: '4px', fontWeight: 700, color: A.allowed ? 'var(--ok)' : 'var(--err)' }, text: A.allowed ? 'ALLOW' : (A.rules[0].match ? 'DENY (deny overrides)' : 'DENY (default deny)') }));
-      out.append(card('RBAC: roles → permissions', rb), card('ABAC: rules over subject, resource, action, time', ab));
+      out.append(card('RBAC: decides by role only', rb), card('ABAC: rules over who, what, action and time', ab));
       let msg;
       if (rbacAllow && !A.allowed) {
         const role = grants[0];
         const ruleIdx = A.rules[0].match ? 0 : role === 'admin' ? 1 : role === 'customer' ? 2 : a === 'refund' ? 4 : 3;
         const why = ruleIdx === 0 ? 'the order belongs to another tenant' : A.rules[ruleIdx].why;
         const ex = { customer: 'customer_own_unshipped', support: 'support_eu_business_hours', admin: 'admin_tenant_acme' }[role];
-        msg = `<b style="color:var(--err)">RBAC over-grants.</b> The role only says "${role} may ${a}". It cannot see the attribute that matters here: <b>${esc(why)}</b>. Encoding that in RBAC means roles like <code>${ex}</code>: role explosion.`;
+        msg = `<b style="color:var(--err)">RBAC allows too much here. The ABAC answer (deny) is the right one.</b> The role only says "${role} may ${a}". It cannot see the fact that matters: <b>${esc(why)}</b>. To express that with roles you would need roles like <code>${ex}</code>, one for every combination. That is called role explosion. Fix: keep the role, and add an attribute rule in the service.`;
       }
-      else if (!rbacAllow && A.allowed) msg = '<b style="color:var(--warn)">RBAC under-grants.</b> ABAC allows it from attributes no role captures.';
-      else if (A.allowed) msg = '<b style="color:var(--ok)">Both allow.</b> Try another user, Order 77, or 22:00 to see where they disagree.';
-      else msg = '<b>Both deny.</b> ' + (A.rules[0].match ? 'The cross-tenant deny rule wins regardless of role.' : 'No rule matches, so the default is deny.');
+      else if (!rbacAllow && A.allowed) msg = '<b style="color:var(--warn)">RBAC blocks too much here. The ABAC answer (allow) is the right one.</b> The rules allow it from facts that no role captures.';
+      else if (A.allowed) msg = '<b style="color:var(--ok)">Both allow, and that is correct.</b> For this case roles are enough. Try another user, Order 77, or 22:00 to see where the two disagree.';
+      else msg = '<b>Both deny, and that is correct.</b> ' + (A.rules[0].match ? 'The order belongs to another customer company (tenant), and that deny rule wins whatever the role.' : 'No rule matches, and the safe default is to deny.');
       verdict.innerHTML = msg + '<br><span class="muted">ReBAC (Zanzibar) would instead ask: is there a path <code>user:' + s.id + ' → owner → order:' + r.id.slice(1) + '</code> in the relationship graph?</span>';
     }
     run();

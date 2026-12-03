@@ -3,31 +3,31 @@ SD.register({
   domain: 7,
   title: 'Identity & Access: OAuth, OIDC, JWT',
   examples: 'Keycloak, Okta, Spring Security, Zanzibar',
-  tagline: 'Prove <b>who</b> the user is once, hand apps a <b>short-lived, narrow token</b> instead of a password, and let every service check that token and its own <b>policy</b> on every call.',
+  tagline: 'Check <b>who</b> the user is once, in one trusted place. Give each app a <b>token that expires soon and allows only a few things</b>, and never the password. Let every service check that token, and its own <b>rules</b>, on every call.',
   tldr: {
-    problem: 'Many apps and services need to know who is calling and what they may do. Sharing passwords, or letting each service invent its own login, leaks credentials and makes "disable this user" impossible.',
-    idea: 'One <b>authorization server</b> authenticates the user (<b>OIDC</b>) and issues <b>scoped, short-lived access tokens</b> (<b>OAuth 2.0</b>), usually signed <b>JWTs</b>. Each API validates the token locally with the published keys (JWKS), then a <b>policy</b> (RBAC, ABAC or ReBAC) decides the action.',
-    insight: 'OAuth is <b>delegated authorisation</b>, not login. OIDC adds the login (the ID token). Say "Authorization Code + PKCE for every user-facing client, client credentials for machines, tokens out of the browser with a BFF, 5–15 minute JWTs, and authorisation enforced in the service, not only at the gateway".',
+    problem: 'Many apps and services need to know who is calling and what that caller may do. If apps pass passwords around, or each service builds its own login, passwords leak, and a simple request like "disable this user everywhere" becomes impossible.',
+    idea: 'One trusted service, the <b>authorization server</b>, logs the user in and hands out <b>access tokens</b>: short-lived passes that name the user, the app and what the app may do (its <b>scopes</b>). Three standards describe this. <b>OAuth 2.0</b> defines how an app gets a token without ever seeing the password. <b>OpenID Connect (OIDC)</b> adds the login itself: it tells the app who the user is. A <b>JSON Web Token (JWT)</b> is the usual token format: signed JSON. Each API checks the signature itself, using public keys that the server publishes as a JSON Web Key Set (JWKS). Then a <b>policy</b> decides the specific action. The three common policy styles are role-based (RBAC), attribute-based (ABAC) and relationship-based (ReBAC) access control.',
+    insight: 'OAuth is about <b>letting an app act for you with limited rights</b> (delegated authorisation). It is not a login protocol. OIDC adds the login, through a second token called the ID token. A good interview answer: "Authorization Code flow with PKCE (Proof Key for Code Exchange, said pixy) for every app a person uses; client credentials for programs with no user; keep tokens out of the browser with a backend for frontend (BFF); JWTs that live 5 to 15 minutes; and the permission check done inside each service, not only at the gateway."',
     numbers: [
-      { v: '4 roles', l: 'resource owner, client, authorization server, resource server (RFC 6749, 2012)' },
-      { v: '43–128', l: 'characters in a PKCE code_verifier (RFC 7636, 2015)' },
-      { v: '< 10 ms', l: 'Zanzibar p95 check latency, trillions of ACLs (Google, USENIX ATC 2019)' }
+      { v: '4 roles', l: 'resource owner (the user), client (the app), authorization server, resource server (the API). Defined in RFC 6749 (2012); a Request for Comments (RFC) is an internet standard document' },
+      { v: '43–128', l: 'characters in a PKCE code_verifier, the one-time secret the app creates (RFC 7636, 2015)' },
+      { v: '< 10 ms', l: 'time within which 95% of permission checks finish (the 95th percentile, p95) in Zanzibar, the authorisation system at Google, over trillions of access control lists (ACLs) (Google, USENIX ATC 2019)' }
     ]
   },
 
   intro: {
-    what: 'Identity and access management is how a system answers two questions on every request: <b>who is this?</b> (authentication) and <b>are they allowed to do this?</b> (authorisation). OAuth 2.0, OpenID Connect and JSON Web Tokens are the open standards almost every login button and API uses to answer them.',
+    what: 'Every request to a system raises two questions. <b>Authentication</b>: who is this? <b>Authorisation</b>: are they allowed to do this? Identity and access management (IAM) is the part of a system that answers both. The simplest answer is a username and password checked by each app. That stops working as soon as there are several apps, or apps written by other companies.<br><br>The modern answer has four roles. The <b>resource owner</b> is the user who owns the data. The <b>client</b> is the app that wants to use that data. The <b>resource server</b> is the API that holds the data. The <b>authorization server</b> is the one trusted place where users log in. Keycloak, Okta and "Sign in with Google" are authorization servers.<br><br><b>OAuth 2.0</b> is the standard that connects them. The app sends the user to the authorization server. The user logs in <i>there</i> and approves what the app asks for. The app gets back an <b>access token</b>: a pass that says which user, which app, which permissions (<b>scopes</b>, such as <code>photos:read</code>) and until when. The app shows the token to the API. The app never sees the password.<br><br>OAuth alone only says what the app may do. <b>OpenID Connect (OIDC)</b> is a small layer on top that adds login. Besides the access token, the app gets an <b>ID token</b> that states who the user is. That is what a "Sign in with…" button uses.<br><br>Most tokens are <b>JSON Web Tokens (JWTs)</b>: a piece of JSON signed by the authorization server. The API checks the signature with the public keys of the server, so it needs no network call to validate a token. The price: a signed token stays valid until it expires, even if the user was disabled a minute ago. So access tokens are kept short-lived (5 to 15 minutes), and a longer-lived <b>refresh token</b> is used to get new ones.<br><br>A valid token only proves who is calling. Whether Ana may cancel order 42 is a separate decision, made by a <b>policy</b>: by roles (RBAC), by attributes such as owner and region (ABAC), or by relationships such as "is a member of the team that owns this folder" (ReBAC). Why all this matters: get it right once and every app gets single sign-on, limited access and one place to switch a user off. Get it wrong and one leaked token or one missing check exposes every user.',
     analogy: {
       icon: '🏨',
       title: 'A hotel key card',
       text: 'At check-in the <b>front desk</b> checks your passport once (authentication). It gives you a <b>key card</b> that opens your room and the gym, and stops working at checkout (an access token with scopes and an expiry). Each <b>door checks the card itself</b> without phoning the desk (local token validation). The analogy breaks in one important way: a lost card keeps working until it expires unless the desk can reach every lock, which is exactly the revocation problem with self-contained tokens.'
     },
-    problem: 'A photo-printing app wants your pictures from a cloud drive. The naive way is to give it your drive password. Now it can read your mail too, it keeps working forever, and you cannot cut off just that one app without changing your password everywhere. <b>How do you let an app act for a user with limited, revocable rights, without ever seeing the password?</b>',
+    problem: 'A photo-printing app wants your pictures from a cloud drive. The naive way is to type your drive password into the printing app.<br><br><b>What goes wrong.</b> The password opens everything, so the app can also read your mail. It works for ever, not just for this one order. If the printing app is broken into, your password is stolen. And the only way to cut off this one app is to change your password, which cuts off every other app too.<br><br><b>With OAuth</b> the app sends you to the login page of the cloud drive. You log in there and approve "read photos". The app receives a token that allows only <code>photos:read</code> and expires after 10 minutes. It cannot read mail. You can cancel this one app in your account settings, and your password was never shared.<br><br>The question: <b>how do you let an app act for a user with limited rights that can be taken back, without the app ever seeing the password?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Give the app your password',
-        text: 'The app asks for your <b>username and password</b>, stores them, and sends them with every API call. Each API checks the password against the user database. It works on day one and needs no extra servers.',
+        text: 'The app asks for your <b>username and password</b>, stores them, and sends them with every API call. Each API checks the password against the user database (DB). It needs no extra servers. <b>This works until</b> a second app or a second service appears, or the app is broken into: then the password is everywhere.',
         scene: {
           nodes: [
             { id: 'user', label: 'You', sub: 'type password', kind: 'person', at: [70, 0] },
@@ -41,7 +41,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Full access, forever, everywhere',
-        text: 'The app can now do <b>anything you can</b>, in every service that accepts that password. A breach of the app leaks your password. Multi-factor login cannot work, and the only way to revoke one app is to change your password for all of them.',
+        text: 'The app can now do <b>anything you can</b>, in every service that accepts that password, including your mail. If the app is breached, your password leaks. A second login step, called multi-factor authentication (MFA), cannot work, because the app logs in without you. <b>This is the problem:</b> a password gives all rights, for ever, and the only way to cancel one app is to change the password for all of them.',
         scene: {
           nodes: [
             { id: 'user', label: 'You', sub: 'cannot revoke', kind: 'person', at: [70, 0] },
@@ -58,7 +58,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'A trusted desk issues narrow tokens',
-        text: 'The app sends you to the <b>authorization server</b>. You log in there (with MFA), approve "read photos", and the app gets a <b>short-lived token</b> limited to that scope. The API checks the token\'s signature and scope. The app never sees your password, and you can revoke it alone.',
+        text: 'The app sends you to the <b>authorization server</b>. You log in there (with a second factor), approve "read photos", and the app gets a <b>short-lived token</b> limited to that scope. The API checks the signature and the scope of the token. <b>This is the fix because</b> the app never sees your password, can do only what you approved, and can be cancelled alone. <b>Choose otherwise</b> for one web app with one database and no outside apps: a plain login with a session cookie is simpler and easy to cancel.',
         scene: {
           nodes: [
             { id: 'user', label: 'You', sub: 'log in + consent', kind: 'person', at: [70, 0] },
@@ -81,40 +81,53 @@ SD.register({
     ],
     whenNot: [
       'One server-rendered app with one database: a plain session cookie is simpler and easy to revoke',
-      'Network-level identity between workloads is the real need (see <a href="zero-trust.html">Zero Trust Architecture</a>: mTLS and SPIFFE)',
+      'The real need is identity between programs at the network level (see <a href="zero-trust.html">Zero Trust Architecture</a>: mutual TLS and SPIFFE (a standard for giving each program an identity))',
       'Storing secrets or encryption keys: that is <a href="secrets-kms.html">Secrets &amp; Key Management</a>, not OAuth'
     ],
     glossary: [
-      { term: 'Access token', def: 'A credential an app sends to an API. It says which user, which app, which scopes, and until when.' },
-      { term: 'ID token', def: 'An OpenID Connect JWT that tells the app who logged in. It is for the app, never for calling APIs.' },
-      { term: 'Scope', def: 'A named slice of access the user granted to the app, such as <code>orders:read</code>.' },
-      { term: 'PKCE', def: 'Proof Key for Code Exchange: a one-time secret that stops a stolen authorization code being swapped for tokens.' },
-      { term: 'JWT', def: 'JSON Web Token: base64url header, claims and signature joined by dots, verifiable without a database lookup.' },
-      { term: 'JWKS', def: 'JSON Web Key Set: the public keys an authorization server publishes so APIs can verify its token signatures.' },
+      { term: 'Authentication / authorisation', def: 'Authentication proves who is calling. Authorisation decides what that caller may do.' },
+      { term: 'Authorization server', def: 'The trusted service where users log in and that issues tokens. Often called the auth server or identity provider (IdP).' },
+      { term: 'Client', def: 'In OAuth, the app that asks for a token. A <b>public</b> client (browser or mobile app) cannot keep a secret. A <b>confidential</b> client (a server) can.' },
+      { term: 'Resource server', def: 'The API that holds the data and checks the token on each call.' },
+      { term: 'Grant (flow)', def: 'One of the defined ways for a client to get a token. Authorization Code is for apps with a user. Client credentials is for programs with no user.' },
+      { term: 'Access token', def: 'The pass an app sends to an API. It says which user, which app, which scopes, and until when. A "bearer" token works for whoever holds it.' },
+      { term: 'ID token', def: 'An OpenID Connect JWT that tells the app who logged in. It is for the app. It is never used to call APIs.' },
       { term: 'Refresh token', def: 'A longer-lived credential the client uses to get new access tokens without asking the user to log in again.' },
-      { term: 'Policy engine', def: 'A component (OPA, Cedar, OpenFGA) that answers "may subject S do action A on resource R?" from rules and data.' }
+      { term: 'Scope', def: 'A named piece of access that the user granted to the app, such as <code>orders:read</code>.' },
+      { term: 'PKCE', def: 'Proof Key for Code Exchange. The app makes a one-time secret, sends only its hash at the start, and shows the secret at the end. A stolen authorization code is then useless to a thief.' },
+      { term: 'JWT', def: 'JSON Web Token: three parts joined by dots (header, claims, signature), each encoded as base64url text. Anyone can read it. Only the issuer can sign it. It can be checked without a database lookup.' },
+      { term: 'Claim', def: 'One field inside a token. <code>iss</code> = who issued it, <code>sub</code> = the user (subject), <code>aud</code> = which API it is for (audience), <code>exp</code> = when it expires.' },
+      { term: 'JWKS', def: 'JSON Web Key Set: the public keys that an authorization server publishes so APIs can check its signatures. Each key has an ID, the <code>kid</code>.' },
+      { term: 'RS256 / ES256 / HS256', def: 'Signature algorithms for JWTs. RS256 (RSA with SHA-256) and ES256 (elliptic curve with SHA-256) sign with a private key and verify with a public key. HS256 (HMAC with SHA-256) uses one shared secret for both. RSA (named after its inventors Rivest, Shamir and Adleman) is a public-key algorithm. HMAC (hash-based message authentication code) is a keyed hash. SHA stands for Secure Hash Algorithm.' },
+      { term: 'Opaque token / introspection', def: 'An opaque token is a random string with no readable content. The API must ask the authorization server what it means. That call is named introspection.' },
+      { term: 'BFF (backend for frontend)', def: 'A small server that belongs to one web app. It keeps the tokens and gives the browser only a session cookie.' },
+      { term: 'SPA (single-page application)', def: 'A web app that runs as JavaScript in the browser.' },
+      { term: 'SSO (single sign-on)', def: 'Log in once and be signed in to many apps.' },
+      { term: 'RBAC / ABAC / ReBAC', def: 'Three ways to write permission rules. Role-based access control: "support may refund". Attribute-based: "support may refund up to €100 in their own region". Relationship-based: "anyone who can view the folder can view the files in it".' },
+      { term: 'Policy engine', def: 'A component that answers "may subject S do action A on resource R?" from rules and data. Examples: Open Policy Agent (OPA), Cedar, OpenFGA.' },
+      { term: 'XSS / CSRF', def: 'Two browser attacks. Cross-site scripting (XSS): the attacker gets their JavaScript to run in your page. Cross-site request forgery (CSRF): another site makes the browser of the user send a request the user did not intend.' }
     ]
   },
 
   requirements: {
     functional: [
       'Authenticate <b>once</b>, at the authorization server; apps never handle the user\'s password',
-      '<b>Authorization Code + PKCE</b> for every client that acts for a user (web, SPA, mobile, CLI)',
-      '<b>Client credentials</b> (with a private-key or mTLS client secret) for machine-to-machine calls',
+      '<b>Authorization Code + PKCE</b> for every client that acts for a user: web app, single-page app, mobile app, command-line interface (CLI) tool',
+      '<b>Client credentials</b> for calls between programs with no user. The program proves itself with a private key or a mutual TLS (mTLS) certificate, not with a shared password',
       'Every resource server <b>validates the token itself</b>: signature, <code>iss</code>, <code>aud</code>, <code>exp</code>, allowed <code>alg</code>',
-      '<b>Least privilege</b>: narrow scopes and audiences; exchange tokens (RFC 8693) when crossing services',
+      '<b>Least privilege</b>: narrow scopes and audiences. When one service calls another, swap the token for a narrower one (token exchange, RFC 8693)',
       'Coarse checks at the edge, <b>fine-grained authorisation in the service</b> from one policy model'
     ],
     nonFunctional: [
-      'Local token check <b>&lt; 1 ms</b> p99 with the JWKS cached (<em>rule of thumb</em>)',
-      'A stolen access token is useful for at most its TTL: <b>5–15 min</b> (<em>rule of thumb</em>)',
-      'Disabling a user stops new tokens at once and old access tokens within one TTL',
-      'Authorization server availability at least the product\'s login SLO (it is on every sign-in)',
+      'Local token check in <b>under 1 ms</b> for 99% of requests (the 99th percentile, p99) with the JWKS keys cached (<em>rule of thumb</em>)',
+      'A stolen access token is useful for at most its lifetime, also called its time to live (TTL): <b>5–15 min</b> (<em>rule of thumb</em>)',
+      'Disabling a user stops new tokens at once, and old access tokens within one TTL',
+      'The authorization server is at least as available as the login target of the product, its service level objective (SLO), because every sign-in depends on it',
       'Signing-key rotation with <b>zero downtime</b>: old and new keys overlap in the JWKS',
       'Every allow/deny is <b>auditable</b>: subject, action, resource, policy version'
     ],
     outOfScope: [
-      '<b>Implicit</b> or <b>resource-owner password</b> grants in new apps (deprecated by RFC 9700)',
+      '<b>Implicit</b> or <b>resource-owner password</b> grants in new apps: two old flows that RFC 9700, the OAuth security best current practice (BCP), tells you not to use',
       'Hours-long JWTs with no revocation story',
       'Access or refresh tokens in <code>localStorage</code>',
       'Using the <b>ID token</b> as an API access token',
@@ -123,32 +136,33 @@ SD.register({
   },
 
   calculator: {
+    intro: 'This models the load on the authorization server and the risk of a stolen token. There are two token styles. A <b>JWT</b> is checked by each API itself, so the authorization server is only called when a token is renewed (a <b>refresh</b>). An <b>opaque token</b> must be looked up at the authorization server on every API call (an <b>introspection</b> call). The <b>access-token lifetime</b> ties the two together: a shorter lifetime means a stolen token is useful for less time, and more refreshes. Compare the first two outputs. Try this: lower the lifetime from 10 to 5 minutes and watch refreshes double while the stolen-token window halves.',
     inputs: [
-      { id: 'rps', label: 'API requests per second (all services)', min: 100, max: 1000000, value: 20000, log: true },
-      { id: 'users', label: 'Concurrently signed-in sessions', min: 1000, max: 10000000, value: 200000, log: true },
-      { id: 'ttl', label: 'Access-token lifetime', min: 1, max: 60, value: 10, unit: 'min' },
-      { id: 'jwks', label: 'JWKS cache TTL per instance', min: 1, max: 60, value: 10, unit: 'min' },
-      { id: 'pods', label: 'Instances validating tokens', min: 1, max: 1000, value: 80, log: true },
-      { id: 'intro', label: 'Introspection round trip (opaque tokens)', min: 1, max: 50, value: 8, unit: 'ms' }
+      { id: 'rps', label: 'API requests per second (all services)', help: 'Every one of these requests carries a token that must be checked.', min: 100, max: 1000000, value: 20000, log: true },
+      { id: 'users', label: 'Users signed in at the same time', help: 'Each signed-in session renews its access token once per token lifetime.', min: 1000, max: 10000000, value: 200000, log: true },
+      { id: 'ttl', label: 'Access-token lifetime', help: 'How long a token is valid. Shorter is safer if a token is stolen and means more refresh calls.', min: 1, max: 60, value: 10, unit: 'min' },
+      { id: 'jwks', label: 'How long each API instance keeps the public keys (JWKS cache)', help: 'An API downloads the signing keys and reuses them for this long. Longer means fewer downloads and slower pickup of a new key.', min: 1, max: 60, value: 10, unit: 'min' },
+      { id: 'pods', label: 'API instances that check tokens', help: 'Each running copy of an API keeps its own copy of the keys.', min: 1, max: 1000, value: 80, log: true },
+      { id: 'intro', label: 'Time for one lookup at the authorization server (opaque tokens)', help: 'The round trip of one introspection call. It is added to every API request when tokens are opaque. Lower is better.', min: 1, max: 50, value: 8, unit: 'ms' }
     ],
     outputs: [
-      { label: 'Refresh-token grants / s at the auth server', f: (v) => v.users / (v.ttl * 60) },
-      { label: 'Introspection calls / s if tokens are opaque and uncached', f: (v) => v.rps },
-      { label: 'Introspection calls in flight (Little\'s law: rate × latency)', f: (v) => v.rps * v.intro / 1000 },
-      { label: 'JWKS fetches / hour across all instances', f: (v) => v.pods * 60 / v.jwks },
-      { label: 'CPU for local RS256 verifies (~30 µs each, estimate)', fmt: 'raw', f: (v) => (v.rps * 30e-6).toFixed(v.rps * 30e-6 < 1 ? 2 : 1) + ' cores' },
-      { label: 'Max use window of a stolen JWT (no denylist)', fmt: 'raw', f: (v) => v.ttl + ' min' }
+      { label: 'Token renewals per second at the authorization server', help: 'Signed-in sessions ÷ token lifetime. With JWTs this is nearly all the load the authorization server sees. Lower is better.', f: (v) => v.users / (v.ttl * 60) },
+      { label: 'Lookups per second if tokens are opaque and not cached', help: 'One per API request. Compare with the line above: this is the price of being able to cancel a token at once.', f: (v) => v.rps },
+      { label: 'Lookups in progress at any moment', help: 'Rate × time per lookup (Little\'s law). The authorization server must handle this many at once.', f: (v) => v.rps * v.intro / 1000 },
+      { label: 'Key downloads per hour, all instances together', help: 'Each instance fetches the public keys again when its cache expires. A tiny load.', f: (v) => v.pods * 60 / v.jwks },
+      { label: 'CPU used to check JWT signatures locally', help: 'About 30 microseconds per check with the RS256 algorithm (an estimate). The cost of not calling the authorization server.', fmt: 'raw', f: (v) => (v.rps * 30e-6).toFixed(v.rps * 30e-6 < 1 ? 2 : 1) + ' cores' },
+      { label: 'Longest time a stolen JWT keeps working', help: 'Equal to the token lifetime, when there is no list of cancelled tokens. Lower is better.', fmt: 'raw', f: (v) => v.ttl + ' min' }
     ],
-    note: 'The point of the model: with <b>JWTs</b> the auth server only sees <b>refreshes</b> (sessions ÷ TTL) and a trickle of JWKS fetches, while every API check is a local signature verify. With <b>opaque tokens</b> every API call becomes an <b>introspection call</b> (RFC 7662), unless you cache results, and a cache brings back a revocation delay. Halving the TTL halves the stolen-token window and doubles refresh load. The RSA verify cost is an <em>estimate</em> for 2048-bit keys on one modern core; measure your own.'
+    note: '<b>How the numbers are worked out.</b> With <b>JWTs</b> the authorization server only sees <b>renewals</b> (sessions ÷ token lifetime) and a few key downloads, while every API check is a local signature check. With <b>opaque tokens</b> every API call becomes an <b>introspection call</b> (RFC 7662), unless you cache the answers, and a cache brings back a delay before a cancelled token stops working. Lookups in progress = rate × time per lookup. The signature cost is an <em>estimate</em> for 2048-bit RSA keys on one modern core; measure your own. <b>What to notice:</b> at the default values JWTs cause about 333 calls per second to the authorization server and opaque tokens cause 20,000. Halving the token lifetime halves the time a stolen token works and doubles the renewals.'
   },
 
   api: [
     { m: 'HTTP', p: 'GET /authorize', d: '<code>response_type=code</code>, <code>client_id</code>, exact <code>redirect_uri</code>, <code>scope=openid orders:read</code>, <code>state</code>, <code>nonce</code>, <code>code_challenge</code>, <code>code_challenge_method=S256</code>.' },
     { m: 'POST', p: '/token (authorization_code)', d: '<code>code</code>, <code>redirect_uri</code>, <code>code_verifier</code>, plus client authentication for confidential clients. Returns <code>access_token</code>, <code>id_token</code>, <code>refresh_token</code>, <code>expires_in</code>.' },
-    { m: 'GET', p: '/.well-known/\u200bopenid-configuration', d: 'OIDC Discovery: <code>issuer</code>, <code>authorization_endpoint</code>, <code>token_endpoint</code>, <code>jwks_uri</code>, supported algs. Resource servers read <code>jwks_uri</code> from here.' },
-    { m: 'POST', p: '/introspect (RFC 7662)', d: 'For opaque tokens: the API (authenticated) sends the token and gets <code>{active, sub, scope, aud, exp}</code>. Inactive means revoked or expired.' },
+    { m: 'GET', p: '/.well-known/​openid-configuration', d: 'OIDC Discovery: one document that lists the <code>issuer</code>, <code>authorization_endpoint</code>, <code>token_endpoint</code>, <code>jwks_uri</code> and the supported signature algorithms. APIs read <code>jwks_uri</code> from here to find the public keys.' },
+    { m: 'POST', p: '/introspect (RFC 7662)', d: 'For opaque tokens: the API identifies itself, sends the token and gets back <code>{active, sub, scope, aud, exp}</code>. <code>active: false</code> means the token was cancelled or has expired.' },
     { m: 'POST', p: '/token (token-exchange, RFC 8693)', d: '<code>grant_type=urn:ietf:params:<wbr>oauth:grant-type:<wbr>token-exchange</code>, <code>subject_token</code>, <code>audience=billing-api</code>. Returns a narrower token for the next hop, optionally with an <code>act</code> (actor) claim.' },
-    { m: 'POLICY', p: 'authz.rego / policy.cedar', d: 'Versioned, code-reviewed authorisation rules: who may do which action on which resource, under which conditions. Tested in CI like code.' }
+    { m: 'POLICY', p: 'authz.rego / policy.cedar', d: 'Permission rules kept as files with versions and code review: who may do which action on which resource, under which conditions. Tested automatically in the continuous integration (CI) pipeline, like code.' }
   ],
   dataModel: [
     { name: 'access_token (JWT claims)', store: 'Signed JWT (RFC 9068 profile)', fields: [['iss', 'issuer URL', 'pk'], ['sub', 'user or client id', 'idx'], ['aud', 'target API'], ['exp / iat / nbf', 'epoch seconds'], ['scope', 'space-separated'], ['client_id', 'string'], ['jti', 'unique id']], note: 'Header carries <code>alg</code> and <code>kid</code>. Keep claims small: they ride on every request.' },
@@ -161,16 +175,16 @@ SD.register({
     title: 'OAuth 2.0 + OIDC with a BFF, gateway and policy engine',
     nodes: [
       { id: 'user', label: 'Resource owner', sub: 'the human user', kind: 'person', wide: [90, 0], tall: [70, 0], tip: 'The person who owns the data and grants the app access. Logs in and consents only at the authorization server.' },
-      { id: 'idp', label: 'Enterprise IdP', sub: 'SAML 2.0 / OIDC', kind: 'external', wide: [290, 0], tall: [210, 0], tip: 'A customer\'s corporate identity provider (Entra ID, Okta, ADFS). The authorization server federates to it so employees use company SSO.' },
+      { id: 'idp', label: 'Enterprise IdP', sub: 'SAML 2.0 / OIDC', kind: 'external', wide: [290, 0], tall: [210, 0], tip: 'The identity provider (IdP) of a customer company: Entra ID, Okta, or Active Directory Federation Services (ADFS). The authorization server passes the login on to it, so employees use their company single sign-on. This hand-over is called federation. It uses OIDC or the older Security Assertion Markup Language (SAML).' },
       { id: 'as', label: 'Auth server', sub: 'OAuth 2.0 + OIDC', kind: 'policy', wide: [490, 0], tall: [210, 105], tip: 'Keycloak, Okta, Auth0, Entra ID. Authenticates users, records consent, issues ID, access and refresh tokens, publishes discovery and JWKS.' },
-      { id: 'jwks', label: 'JWKS', sub: 'public keys by kid', kind: 'cache', wide: [690, 0], tall: [350, 0], tip: 'The /certs (jwks_uri) document. Resource servers cache it and select the key by the token header kid. Private keys never leave the auth server (or its HSM/KMS).' },
+      { id: 'jwks', label: 'JWKS', sub: 'public keys by kid', kind: 'cache', wide: [690, 0], tall: [350, 0], tip: 'The key document at jwks_uri. APIs cache it and pick the key by the kid in the token header. The private keys never leave the authorization server, or the hardware security module (HSM) or key management service (KMS) that guards them.' },
       { id: 'spa', label: 'Browser SPA', sub: 'public client', kind: 'client', wide: [90, 110], tall: [70, 105], tip: 'JavaScript cannot keep a secret. With a BFF it only holds an HttpOnly, SameSite session cookie, never a token.' },
       { id: 'bff', label: 'BFF', sub: 'cookie ↔ tokens', kind: 'edge', wide: [290, 110], tall: [70, 210], tip: 'Backend-for-frontend: a confidential OAuth client. Runs the code flow with PKCE, keeps tokens server-side, and attaches the access token to API calls.' },
       { id: 'batch', label: 'Billing job', sub: 'client credentials', kind: 'compute', wide: [890, 110], tall: [350, 315], tip: 'A backend with no user. Authenticates as itself (private_key_jwt or mTLS) and gets a token for a specific audience.' },
       { id: 'gw', label: 'API gateway', sub: 'verify JWT + scope', kind: 'edge', wide: [290, 220], tall: [350, 105], tip: 'Rejects bad tokens early (signature, iss, aud, exp) and enforces coarse scopes and rate limits. Never the only check.' },
       { id: 'api', label: 'Orders API', sub: 'resource server', kind: 'service', wide: [490, 220], tall: [210, 315], tip: 'Validates the token again (defence in depth) and asks the policy engine about the specific resource: may Ana cancel order 42?' },
-      { id: 'pdp', label: 'Policy engine', sub: 'OPA · Cedar · FGA', kind: 'policy', wide: [690, 220], tall: [70, 315], tip: 'Policy decision point. RBAC, ABAC (Rego, Cedar) or ReBAC (Zanzibar-style OpenFGA, SpiceDB). Often a local sidecar for sub-millisecond decisions.' },
-      { id: 'db', label: 'Orders DB', sub: 'row-level security', kind: 'store', wide: [490, 330], tall: [210, 420], tip: 'Last line of defence: tenant and owner filters in every query, or Postgres RLS keyed on a session variable set from the token.' },
+      { id: 'pdp', label: 'Policy engine', sub: 'OPA · Cedar · FGA', kind: 'policy', wide: [690, 220], tall: [70, 315], tip: 'The policy decision point. It can use roles (RBAC), attributes (ABAC, with rule languages such as Rego or Cedar) or relationships (ReBAC, in Zanzibar-style systems such as OpenFGA and SpiceDB; FGA stands for fine-grained authorization). Often runs beside the service for decisions in under a millisecond.' },
+      { id: 'db', label: 'Orders DB', sub: 'row-level security', kind: 'store', wide: [490, 330], tall: [210, 420], tip: 'The last line of defence: every query filters by tenant and owner, or Postgres row-level security (RLS) does it, keyed on a session variable set from the token.' },
       { id: 'inv', label: 'Billing API', sub: 'aud = billing-api', kind: 'service', wide: [690, 330], tall: [350, 420], tip: 'A downstream resource server. Accepts only tokens whose aud is billing-api, so a token minted for the Orders API is rejected here.' }
     ],
     edges: [
@@ -193,69 +207,93 @@ SD.register({
 
   scenarios: [
     {
-      id: 'login', title: 'Login: Authorization Code + PKCE', tone: 'ok',
+      id: 'login', title: 'A user signs in (Authorization Code flow with PKCE)', tone: 'ok',
       steps: [
-        { text: 'The user clicks <b>Sign in</b>. The BFF creates a random <code>code_verifier</code>, <code>state</code> and <code>nonce</code>, and computes <code>code_challenge = BASE64URL(SHA256(verifier))</code>.', flow: ['user>spa', 'spa>bff'], badges: { bff: 'verifier kept' } },
-        { text: 'The browser is redirected to <code>/authorize</code> with the <b>challenge</b>, never the verifier. The user logs in at the auth server, here federated to the company IdP over SAML or OIDC.', flow: ['bff>as', 'as>idp', 'idp>as'], badges: { idp: 'MFA ✓' } },
-        { text: 'The auth server redirects back to the exact <code>redirect_uri</code> with a one-time <b>code</b> and the same <code>state</code>. The BFF checks <code>state</code> to block CSRF.', flow: ['as>bff'], badges: { bff: 'code + state' } },
-        { text: 'The BFF posts <code>code</code> + <code>code_verifier</code> (plus its client credential) to <code>/token</code>. The server hashes the verifier and compares it to the stored challenge. A thief holding only the code fails here.', flow: ['bff>as', 'as>bff'], ok: ['as'], badges: { as: ['S256 match', 'ok'] }, tone: 'ok' },
-        { text: 'The BFF validates the <b>ID token</b> (signature, <code>iss</code>, <code>aud</code> = its client_id, <code>nonce</code>), stores the tokens server-side, and gives the browser only an <b>HttpOnly, Secure, SameSite</b> session cookie.', flow: ['bff>spa'], ok: ['bff'], badges: { spa: ['cookie only', 'ok'] }, tone: 'ok' }
+        { text: 'The user clicks <b>Sign in</b>. The backend of the web app (the BFF) creates three random values: a secret called <code>code_verifier</code>, and two check values called <code>state</code> and <code>nonce</code>. It hashes the secret: <code>code_challenge = BASE64URL(SHA256(verifier))</code>.', flow: ['user>spa', 'spa>bff'], badges: { bff: 'verifier kept' } },
+        { text: 'The browser is sent to <code>/authorize</code> at the auth server with the <b>challenge</b> (the hash), never the secret. The user logs in there. Here the auth server passes the login on to the company identity provider, using SAML or OIDC. The app never sees a password.', status: 'correct', flow: ['bff>as', 'as>idp', 'idp>as'], badges: { idp: 'MFA ✓' } },
+        { text: 'The auth server sends the browser back to the exact registered address (<code>redirect_uri</code>) with a one-time <b>code</b> and the same <code>state</code>. The BFF checks that <code>state</code> matches what it sent. This blocks cross-site request forgery (CSRF), where an attacker tries to plant their own login in the session of the user.', status: 'correct', flow: ['as>bff'], badges: { bff: 'code + state' } },
+        { text: 'The BFF sends <code>code</code> + <code>code_verifier</code> (plus its own client credential) to <code>/token</code>, directly from server to server. The auth server hashes the verifier and compares it with the challenge it stored. A thief who saw only the code in the browser fails here, because they do not have the verifier. This is what PKCE is for.', status: 'correct', flow: ['bff>as', 'as>bff'], ok: ['as'], badges: { as: ['S256 match', 'ok'] }, tone: 'ok' },
+        { text: 'The BFF checks the <b>ID token</b> (signature, issuer <code>iss</code>, audience <code>aud</code> = its own client ID, and the <code>nonce</code>). It keeps the tokens on the server and gives the browser only a session cookie marked <b>HttpOnly, Secure, SameSite</b>, which JavaScript cannot read.', status: 'correct', flow: ['bff>spa'], ok: ['bff'], badges: { spa: ['cookie only', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose this flow for every app that a person uses:</b> web, single-page, mobile and command-line. <b>Choose client credentials</b> when there is no user. <b>Never choose</b> the old implicit or password flows for new work.', status: 'choose', nodes: ['bff', 'as'], ok: ['as'], badges: { as: ['code + PKCE', 'info'] } }
       ]
     },
     {
-      id: 'call', title: 'API call: validate locally, decide per resource', tone: 'info',
+      id: 'call', title: 'An API call: check the token, then check the permission', tone: 'info',
       steps: [
-        { text: 'The SPA calls <code>/orders/42/cancel</code> with its cookie. The BFF looks up the session and attaches <code>Authorization: Bearer &lt;access token&gt;</code>.', flow: ['spa>bff', 'bff>gw'] },
-        { text: 'The gateway reads <code>kid</code> from the JWT header and verifies the signature with the cached <b>JWKS</b> key. No call to the auth server.', flow: ['gw>jwks'], badges: { jwks: 'cache hit' } },
-        { text: 'It checks <code>iss</code>, <code>aud</code> = orders-api, <code>exp</code>/<code>nbf</code> with small clock skew, an <b>alg allow-list</b> (RS256/ES256) and the coarse scope <code>orders:write</code>.', nodes: ['gw'], ok: ['gw'], badges: { gw: ['valid · 0.1 ms', 'ok'] } },
-        { text: 'The Orders API validates again (never trust the network) and asks the <b>policy engine</b>: may <code>sub=ana</code> cancel order 42, owned by ana, status open, tenant acme?', flow: ['gw>api', 'api>pdp'], badges: { pdp: ['allow', 'ok'] } },
-        { text: 'The query still carries the tenant filter (or Postgres <b>row-level security</b>), so a bug in the policy cannot leak another tenant\'s rows.', flow: ['api>db'], ok: ['db'], tone: 'ok' }
+        { text: 'The browser app calls <code>/orders/42/cancel</code> with its cookie. The BFF finds the session and adds the header <code>Authorization: Bearer &lt;access token&gt;</code>.', flow: ['spa>bff', 'bff>gw'] },
+        { text: 'The gateway reads the key ID (<code>kid</code>) from the header of the JWT and checks the signature with the matching public key from its cached <b>JWKS</b>. It makes no call to the auth server. That is why JWT checks are fast.', status: 'correct', flow: ['gw>jwks'], badges: { jwks: 'cache hit' } },
+        { text: 'A valid signature is not enough. The gateway also checks the issuer (<code>iss</code>); that the token is meant for this API (<code>aud</code> = orders-api); that it is not expired (<code>exp</code>, <code>nbf</code>, allowing a few seconds of clock difference); that the algorithm is on a fixed list (RS256 or ES256); and that it has the broad scope <code>orders:write</code>.', status: 'correct', nodes: ['gw'], ok: ['gw'], badges: { gw: ['valid · 0.1 ms', 'ok'] } },
+        { text: 'The Orders API checks the token again, because it must not trust the network. Then it asks the <b>policy engine</b> the specific question: may user <code>ana</code> cancel order 42, which belongs to ana, is still open and is in tenant acme? A scope cannot answer that. Only the service knows the order.', status: 'correct', flow: ['gw>api', 'api>pdp'], badges: { pdp: ['allow', 'ok'] } },
+        { text: 'The database query still filters by tenant (or Postgres <b>row-level security</b> does). So even a mistake in the policy cannot return rows of another customer.', status: 'correct', flow: ['api>db'], ok: ['db'], tone: 'ok' },
+        { text: '<b>Use all three layers:</b> the gateway rejects bad tokens early, the service decides for each resource, and the data layer filters by tenant. <b>A check only at the gateway is the common mistake:</b> the gateway knows the token, but not who owns order 42.', status: 'choose', nodes: ['gw', 'api', 'db'], ok: ['api'], badges: { api: ['decides per resource', 'info'] } }
       ]
     },
     {
-      id: 'm2m', title: 'Service to service: client credentials and token exchange', tone: 'info',
+      id: 'm2m', title: 'A program calls an API: no user, or acting for a user', tone: 'info',
       steps: [
-        { text: 'The nightly billing job has no user. It authenticates <b>as itself</b> with <code>grant_type=client_credentials</code>, using a signed JWT assertion (<code>private_key_jwt</code>) or mTLS instead of a shared secret.', flow: ['batch>as', 'as>batch'], badges: { batch: 'aud=billing-api' } },
-        { text: 'It calls the Billing API, which accepts the token because <code>aud</code> matches and the client has scope <code>billing:run</code>.', flow: ['batch>inv'], ok: ['inv'] },
-        { text: 'Separately, the Orders API must call Billing <b>for Ana</b>. Forwarding Ana\'s orders-api token would fail the <code>aud</code> check, and that is the point.', nodes: ['api', 'inv'], warn: ['inv'], badges: { inv: ['aud mismatch', 'warn'] }, tone: 'warn' },
-        { text: '<b>Token exchange (RFC 8693)</b>: Orders sends Ana\'s token as <code>subject_token</code> and asks for <code>audience=billing-api</code>. It gets a new, narrower token with <code>sub=ana</code> and <code>act={sub: orders-api}</code>.', flow: ['api>as', 'as>api'], badges: { as: 'exchange' } },
-        { text: 'Billing sees <b>who the user is and who is acting</b>, can apply its own policy, and audit logs show the full delegation chain.', flow: ['api>inv'], ok: ['inv'], tone: 'ok' }
+        { text: 'The nightly billing job has no user. It logs in <b>as itself</b> with <code>grant_type=client_credentials</code>. It proves who it is with a statement signed by its private key (<code>private_key_jwt</code>) or with a mutual TLS certificate, not with a shared password that could be copied.', status: 'correct', flow: ['batch>as', 'as>batch'], badges: { batch: 'aud=billing-api' } },
+        { text: 'It calls the Billing API. The API accepts the token because the audience (<code>aud</code>) is billing-api and the client has the scope <code>billing:run</code>.', status: 'correct', flow: ['batch>inv'], ok: ['inv'] },
+        { text: 'A different case: the Orders API must call Billing <b>for Ana</b>. The easy way is to pass on the token Ana came with. Billing rejects it, because its audience is orders-api. That rejection is right: otherwise any API that receives a token could use it at every other API.', status: 'problem', nodes: ['api', 'inv'], warn: ['inv'], badges: { inv: ['aud mismatch', 'warn'] }, tone: 'warn' },
+        { text: '<b>The fix is token exchange (RFC 8693).</b> Orders sends the token of Ana to the auth server as <code>subject_token</code> and asks for <code>audience=billing-api</code>. It gets a new, narrower token that says <code>sub=ana</code> (the user) and <code>act={sub: orders-api}</code> (who is acting for her).', status: 'fix', flow: ['api>as', 'as>api'], badges: { as: 'exchange' } },
+        { text: 'Billing now sees <b>who the user is and which service is acting</b>. It can apply its own rules, and the audit log shows the whole chain.', status: 'correct', flow: ['api>inv'], ok: ['inv'], tone: 'ok' },
+        { text: '<b>Choose client credentials</b> when a program acts for itself. <b>Choose token exchange</b> when a service acts for a user at another service. <b>Never pass one token along a chain of services:</b> one token that every API accepts is as dangerous as a password.', status: 'choose', nodes: ['batch', 'api', 'inv'], ok: ['inv'], badges: { inv: ['one audience per API', 'info'] } }
       ]
     },
     {
-      id: 'rotate', title: 'Signing-key rotation at 20K req/s', tone: 'warn',
+      id: 'rotate', title: 'Changing the signing key without breaking 20,000 requests per second', tone: 'warn',
       steps: [
-        { text: 'Security policy says rotate the signing key. The auth server <b>publishes the new public key in the JWKS first</b>, while still signing with the old one.', flow: ['as>jwks'], badges: { jwks: 'kid A + kid B' } },
-        { text: 'After at least one JWKS cache TTL, it starts signing with key B. Gateways see an <b>unknown kid</b> only if their cache is older than the pre-publish window.', nodes: ['gw', 'jwks'], warn: ['gw'], badges: { gw: ['kid B?', 'warn'] }, tone: 'warn' },
-        { text: 'On an unknown kid, a validator refetches the JWKS <b>once, rate-limited and single-flight</b>. Without that, 80 instances × thousands of requests would stampede the auth server.', flow: ['gw>jwks'], badges: { jwks: 'refetch ×1' } },
-        { text: 'Key A stays in the JWKS until every token it signed has expired (one access-token TTL), then is removed. Zero failed requests.', nodes: ['jwks', 'gw', 'api'], ok: ['gw', 'api'], badges: { jwks: ['kid B only', 'ok'] }, tone: 'ok' }
+        { text: 'The security policy says the signing key must be replaced regularly (rotated). The auth server <b>first publishes the new public key in the JWKS</b>, while it still signs with the old one. Now every API can learn key B before any token uses it.', status: 'correct', flow: ['as>jwks'], badges: { jwks: 'kid A + kid B' } },
+        { text: 'It waits at least as long as the APIs cache the keys, then starts signing with key B. A gateway sees an <b>unknown key ID</b> only if its cached copy is older than that waiting time. Without the waiting time, every API would reject the new tokens.', status: 'problem', nodes: ['gw', 'jwks'], warn: ['gw'], badges: { gw: ['kid B?', 'warn'] }, tone: 'warn' },
+        { text: 'When a validator meets an unknown key ID, it downloads the JWKS again: <b>once, with a rate limit, and with all waiting requests sharing that one download</b> (single-flight). Without this, 80 instances × thousands of requests would all hit the auth server at the same moment.', status: 'fix', flow: ['gw>jwks'], badges: { jwks: 'refetch ×1' } },
+        { text: 'Key A stays in the JWKS until every token signed with it has expired (one access-token lifetime). Then it is removed. No request failed.', status: 'correct', nodes: ['jwks', 'gw', 'api'], ok: ['gw', 'api'], badges: { jwks: ['kid B only', 'ok'] }, tone: 'ok' },
+        { text: '<b>Always rotate in this order:</b> publish the new key, wait one cache period, sign with it, wait one token lifetime, remove the old key. <b>The wrong way</b> is to swap the key in one step: every API then rejects every new token until its cache expires.', status: 'choose', nodes: ['as', 'jwks'], ok: ['jwks'], badges: { jwks: ['publish, wait, switch', 'info'] } }
       ]
     },
     {
-      id: 'stolen', title: 'Failure: stolen token, user disabled', tone: 'err',
+      id: 'stolen', title: 'A token is stolen and the user is disabled', tone: 'err',
       steps: [
-        { text: 'An XSS bug in a page that kept tokens in <code>localStorage</code> sends an access token and refresh token to an attacker.', nodes: ['spa'], err: ['spa'], badges: { spa: ['tokens stolen', 'err'] }, tone: 'err' },
-        { text: 'The admin disables the account at the auth server. But the gateway validates <b>self-contained JWTs locally</b>, so the stolen access token keeps working until <code>exp</code>.', flow: ['gw>api'], err: ['gw'], badges: { gw: ['still valid', 'err'] }, tone: 'err' },
-        { text: 'The attacker tries the stolen <b>refresh token</b>. It was already rotated, so the auth server detects <b>reuse</b> and revokes the whole token family. No new access tokens.', flow: ['bff>as'], ok: ['as'], badges: { as: ['family revoked', 'ok'] }, tone: 'warn' },
-        { text: 'Exposure is bounded by the access-token TTL (5–15 min). For high-risk APIs, add <b>introspection</b> or a short <code>jti</code>/<code>sub</code> denylist, or sender-constrain tokens with <b>DPoP</b> or mTLS so a copy is useless.', nodes: ['gw', 'as'], warn: ['gw'], tone: 'warn' },
-        { text: 'Root cause fix: a <b>BFF</b> so tokens never reach JavaScript, plus a strict Content Security Policy.', nodes: ['bff', 'spa'], ok: ['bff', 'spa'], badges: { bff: ['tokens server-side', 'ok'] }, tone: 'ok' }
+        { text: 'A web page kept its tokens in <code>localStorage</code>, a browser store that any JavaScript on the page can read. An attacker gets their own script to run on the page (cross-site scripting, XSS) and it sends the access token and the refresh token to the attacker.', status: 'problem', nodes: ['spa'], err: ['spa'], badges: { spa: ['tokens stolen', 'err'] }, tone: 'err' },
+        { text: 'The admin disables the account at the auth server. But the gateway checks <b>JWTs by itself</b> and never asks the auth server. So the stolen access token keeps working until it expires (<code>exp</code>). This is the price of fast local checks.', status: 'problem', flow: ['gw>api'], err: ['gw'], badges: { gw: ['still valid', 'err'] }, tone: 'err' },
+        { text: 'The attacker tries the stolen <b>refresh token</b>. Refresh tokens are replaced at every use (rotation), and this one was already used by the real app. The auth server sees a used token come back, treats it as theft, and cancels the whole chain of tokens. No new access tokens for anyone holding that chain.', status: 'correct', flow: ['bff>as'], ok: ['as'], badges: { as: ['family revoked', 'ok'] }, tone: 'warn' },
+        { text: 'So the damage is limited to one access-token lifetime (5–15 min). For high-risk APIs that is too long. There, add <b>introspection</b> (ask the auth server on each call), or a short list of cancelled token IDs or users, or bind the token to a key of the client with <b>DPoP</b> (Demonstrating Proof of Possession) or mutual TLS, so that a copied token is useless. Each of these costs extra calls or complexity.', status: 'tradeoff', nodes: ['gw', 'as'], warn: ['gw'], tone: 'warn' },
+        { text: '<b>The fix for the root cause:</b> a <b>BFF</b>, so that tokens never reach JavaScript at all, plus a strict Content Security Policy that limits which scripts may run.', status: 'fix', nodes: ['bff', 'spa'], ok: ['bff', 'spa'], badges: { bff: ['tokens server-side', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose short JWTs (5–15 min) with refresh-token rotation</b> for most APIs. <b>Choose opaque tokens or introspection</b> for payments and admin functions, where a token must stop working at once. <b>Never keep tokens in localStorage.</b>', status: 'choose', nodes: ['bff', 'gw', 'as'], ok: ['bff'], badges: { gw: ['short tokens', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Three questions decide the design: <b>is a person involved? How fast must a cancelled token stop working? How detailed are the permission rules?</b>', status: 'choose', nodes: ['as'], badges: { as: ['3 questions', 'info'] } },
+        { text: '<b>A person uses the app:</b> Authorization Code + PKCE. For a browser app, add a BFF so that the browser holds only a cookie.', status: 'correct', flow: ['user>spa', 'spa>bff', 'bff>as'], ok: ['bff', 'as'], badges: { bff: ['code + PKCE', 'ok'] }, tone: 'ok' },
+        { text: '<b>No person, a program calls an API:</b> client credentials, proven with a private key or mutual TLS. If it acts for a user at another service, use token exchange.', status: 'correct', flow: ['batch>as', 'batch>inv'], ok: ['batch', 'inv'], badges: { batch: ['client credentials', 'ok'] }, tone: 'ok' },
+        { text: '<b>Token format:</b> JWTs that live 5–15 minutes for most APIs, because they are checked locally and fast. Opaque tokens with introspection for the few APIs where a cancelled token must stop at once, and you accept a call to the auth server on every request.', status: 'tradeoff', flow: ['gw>jwks'], ok: ['gw'], badges: { gw: ['JWT by default', 'info'] } },
+        { text: '<b>Permission rules:</b> roles (RBAC) for admin screens and internal tools. Attributes (ABAC) when rules depend on owner, region, amount or time. Relationships (ReBAC) for sharing, folders and teams. Whichever you pick, enforce it in the service and back it with a filter in the database.', status: 'correct', flow: ['api>pdp', 'api>db'], ok: ['pdp', 'db'], badges: { pdp: ['in the service', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never:</b> the implicit or password flows; tokens in <code>localStorage</code>; JWTs that live for hours with no way to cancel them; the ID token used to call an API; a missing audience check; or a permission check only at the gateway.', status: 'wrong', nodes: ['spa', 'gw'], err: ['spa'], badges: { spa: ['no tokens in the browser', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Pick the client, the grant, the token format, the authorisation model and the token lifetime. Watch the request path and the meters. Scores are illustrative judgements grounded in RFC 9700, not measurements.',
+    intro: 'You are designing sign-in and access for one application. Choose what kind of app it is, how it gets its token (the <b>grant</b>), what the token looks like, how permission rules are written, and how long a token lives. Then read the request path, the meters and the verdict. A long green bar is good and a short red bar is bad. Some combinations are simply wrong, and the verdict says so. The scores are illustrative judgements based on RFC 9700, not measurements.',
     diagram: null,
+    meterHelp: {
+      'Security': 'How well this combination protects passwords and tokens. A longer bar is better.',
+      'User experience': 'How smooth sign-in is for the person. A longer bar is better.',
+      'Validation latency': 'Time an API needs to check one token. A longer bar means a faster check.',
+      'Revocation speed': 'How quickly a cancelled token or a disabled user really loses access. A longer bar means sooner.',
+      'Auth-server load': 'How often the authorization server is called. A longer bar means less load.',
+      'Policy expressiveness': 'How detailed the permission rules can be. A longer bar means finer rules are possible.'
+    },
     controls: [
-      { id: 'client', label: 'Client type', type: 'seg', value: 'spa', options: [
-        { v: 'spa', l: 'Browser SPA (+BFF)' }, { v: 'mobile', l: 'Mobile app' }, { v: 'web', l: 'Server web app' }, { v: 'svc', l: 'Backend service' }] },
-      { id: 'grant', label: 'Grant type', type: 'seg', value: 'pkce', options: [
-        { v: 'pkce', l: 'Auth code + PKCE' }, { v: 'cc', l: 'Client credentials' }, { v: 'implicit', l: 'Implicit (legacy)' }, { v: 'password', l: 'Password (legacy)' }] },
-      { id: 'format', label: 'Access-token format', type: 'seg', value: 'jwt', options: [
-        { v: 'jwt', l: 'JWT (local verify)' }, { v: 'opaque', l: 'Opaque + introspection' }] },
-      { id: 'model', label: 'Authorisation model', type: 'seg', value: 'rbac', options: [
-        { v: 'rbac', l: 'RBAC (roles)' }, { v: 'abac', l: 'ABAC (attributes)' }, { v: 'rebac', l: 'ReBAC (relationships)' }] },
-      { id: 'ttl', label: 'Access-token lifetime', type: 'range', min: 1, max: 60, step: 1, value: 10, unit: 'min' }
+      { id: 'client', label: 'What kind of app is asking', hint: 'The main question is whether a person is involved and whether the app can keep a secret.', type: 'seg', value: 'spa', options: [
+        { v: 'spa', l: 'Browser SPA (+BFF)', hint: 'A single-page app in the browser with a small backend (BFF) that holds the tokens. The browser gets only a cookie. Needs that extra server.' }, { v: 'mobile', l: 'Mobile app', hint: 'An app on a phone. It cannot hide a secret, because anyone can take the app apart. It keeps its tokens on the device.' }, { v: 'web', l: 'Server web app', hint: 'Pages are built on a server. The server can keep a secret and the tokens.' }, { v: 'svc', l: 'Backend service', hint: 'A program with no person, such as a nightly job. It can keep a secret. There is nobody to send to a login page.' }] },
+      { id: 'grant', label: 'How the app gets its token (grant type)', hint: 'OAuth defines several flows. The right one depends on the kind of app.', type: 'seg', value: 'pkce', options: [
+        { v: 'pkce', l: 'Auth code + PKCE', hint: 'The user logs in at the authorization server and the app receives a one-time code, protected by a one-time secret (PKCE). The standard for every app with a user. Needs a redirect through the browser.' }, { v: 'cc', l: 'Client credentials', hint: 'The program logs in as itself with its own key. Right for programs with no user. It cannot log a person in.' }, { v: 'implicit', l: 'Implicit (legacy)', hint: 'Old browser flow: the token comes back in the page address, where it leaks into history and logs. Do not use.' }, { v: 'password', l: 'Password (legacy)', hint: 'The user types the password into the app, and the app sends it on. This is the problem OAuth was made to remove. Do not use.' }] },
+      { id: 'format', label: 'What the access token looks like', hint: 'Can the API check the token alone, or must it ask the authorization server?', type: 'seg', value: 'jwt', options: [
+        { v: 'jwt', l: 'JWT (local verify)', hint: 'Signed JSON that the API checks by itself in microseconds. Fast, and no load on the authorization server. It cannot be cancelled before it expires.' }, { v: 'opaque', l: 'Opaque + introspection', hint: 'A random string. The API asks the authorization server on every call. Cancelling works at once. Every request pays an extra network call.' }] },
+      { id: 'model', label: 'How permission rules are written', hint: 'After the token is valid, a rule decides whether this user may do this action on this item.', type: 'seg', value: 'rbac', options: [
+        { v: 'rbac', l: 'RBAC (roles)', hint: 'Role-based access control: users get roles and roles get permissions. Easy to understand and audit. Cannot express "only their own orders" without inventing many roles.' }, { v: 'abac', l: 'ABAC (attributes)', hint: 'Attribute-based access control: rules over facts such as owner, region, amount and time. Fine-grained. The rules need testing like code.' }, { v: 'rebac', l: 'ReBAC (relationships)', hint: 'Relationship-based access control: permissions follow links such as "member of team" and "team owns folder". Best for sharing. Needs its own data store to run.' }] },
+      { id: 'ttl', label: 'How long an access token is valid', hint: 'Shorter means a stolen token is useful for less time, and more refresh calls. 5 to 15 minutes is the usual range for JWTs.', type: 'range', min: 1, max: 60, step: 1, value: 10, unit: 'min' }
     ],
     evaluate(s) {
       const c01 = (x) => Math.max(0, Math.min(1, x));
@@ -294,13 +332,13 @@ SD.register({
       if (s.model === 'rbac') notes.push('RBAC is easy to audit, but rules like "owner may edit, only in their region, before shipping" become roles like <code>editor_eu_unshipped</code>: <b>role explosion</b>.');
       if (s.model === 'rebac') notes.push('ReBAC (Zanzibar, OpenFGA, SpiceDB) stores tuples like <code>doc:42#viewer@user:ana</code>; great for sharing and folders, but it is a new, consistency-sensitive service to run.');
       let verdict;
-      if (s.grant === 'password') verdict = '❌ <b>Password grant is forbidden by the OAuth 2.0 Security BCP (RFC 9700).</b> Use Authorization Code + PKCE.';
-      else if (s.grant === 'implicit') verdict = '❌ <b>Implicit grant is deprecated.</b> Tokens in the URL leak. Switch to Authorization Code + PKCE.';
-      else if (mismatch) verdict = '❌ <b>Grant does not match the client.</b> Users get Authorization Code + PKCE; machines get client credentials.';
-      else if (jwt && s.ttl > 30) verdict = '⚠ <b>Right flow, but long-lived JWTs.</b> Shorten to 5–15 min or add introspection for sensitive APIs.';
-      else if (!jwt && s.ttl <= 15) verdict = '👍 <b>Safe and instantly revocable</b>, at the cost of an auth-server call per request. Fine for high-risk or low-volume APIs.';
-      else if (s.client === 'spa' && s.model !== 'rbac') verdict = '✅ <b>Current best practice:</b> BFF + code flow with PKCE, short JWTs, and fine-grained policy in the service.';
-      else verdict = '✅ <b>Sound design.</b> Check the policy-model meter against how complex your sharing rules really are.';
+      if (s.grant === 'password') verdict = '❌ <b>Bad for every system: the app handles the password of the user.</b> The OAuth 2.0 Security Best Current Practice (RFC 9700) forbids the password grant. <b>To fix it:</b> choose "Auth code + PKCE".';
+      else if (s.grant === 'implicit') verdict = '❌ <b>Bad for every system: the implicit grant is deprecated.</b> The token travels in the page address and leaks. <b>To fix it:</b> choose "Auth code + PKCE".';
+      else if (mismatch) verdict = '❌ <b>Wrong: the grant does not fit the app.</b> ' + (user ? 'Client credentials has no user in it, and this kind of app has a person to log in.' : 'A backend service has no person to send to a login page.') + ' <b>To fix it:</b> ' + (user ? 'choose "Auth code + PKCE".' : 'choose "Client credentials".');
+      else if (jwt && s.ttl > 30) verdict = '⚠ <b>Right flow, risky token lifetime.</b> A stolen JWT keeps working for up to ' + s.ttl + ' minutes and cannot be cancelled. <b>To fix it:</b> shorten the lifetime to 5–15 minutes, or switch sensitive APIs to "Opaque + introspection".';
+      else if (!jwt && s.ttl <= 15) verdict = '👍 <b>Good for high-risk or low-traffic APIs</b> such as payments and admin. Safe, and a cancelled token stops at the next call. The cost: one call to the authorization server on every request. For high-traffic APIs, JWTs are the better choice.';
+      else if (s.client === 'spa' && s.model !== 'rbac') verdict = '✅ <b>Good: current best practice for a browser app.</b> A BFF with the code flow and PKCE, short JWTs, and fine-grained rules checked inside the service.';
+      else verdict = '✅ <b>Good, a sound design.</b> One thing to check: look at the "Policy expressiveness" meter. Roles are enough for admin tools; rules about owners, regions or sharing need ABAC or ReBAC.';
       const grantSub = { pkce: 'code + PKCE (S256)', cc: 'client_credentials', implicit: 'implicit: token in URL', password: 'password grant' }[s.grant];
       const labels = {
         as: { label: 'Auth server', sub: grantSub },
@@ -330,7 +368,7 @@ SD.register({
 
   widget: {
     title: 'PKCE flow, JWT validator and RBAC vs ABAC',
-    caption: 'Three real mechanisms. <b>PKCE</b>: generate a verifier and compute the actual S256 challenge with the browser\'s SHA-256. <b>JWT</b>: decode a token, check its claims and verify a real HS256 signature, then tamper with it. <b>Policy</b>: pick a user, a resource and an action and see which RBAC and ABAC rules allow or deny.'
+    caption: 'Three tabs, each a real mechanism that runs in your browser. <b>① Sign-in flow:</b> press <b>Next step</b> seven times and watch what each party sends. Then press the attacker button: the stolen code is refused, which is the right result and the reason PKCE exists. <b>② Token checker:</b> a real signed token (a JWT) and the six checks an API must make. Click each kind of bad token and see which check fails; every rejection there is correct. <b>③ Permission rules:</b> pick a user, an order, an action and a time. The left card decides by role only (RBAC), the right card by rules over facts (ABAC). Where they disagree, the text below says which answer is right and why.'
   },
 
   realWorld: {
@@ -371,22 +409,22 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['Access-token format', '<b>JWT</b>: local verify, no auth-server hop, revocation waits for <code>exp</code>', '<b>Opaque + introspection</b>: instant revocation, auth server on every call', 'JWT with 5–15 min TTL by default; opaque (or JWT + introspection) for payments, admin and other high-risk APIs'],
-      ['Tokens for browser apps', '<b>SPA holds tokens</b> (PKCE, in memory): simple, no server', '<b>BFF</b>: tokens server-side, HttpOnly cookie in the browser', 'BFF for anything handling personal or financial data; in-SPA tokens only for low-risk apps with a strict CSP'],
-      ['Authorisation model', '<b>RBAC</b>: roles map to permissions; easy to audit', '<b>ABAC / ReBAC</b>: attributes or relationships; fine-grained', 'RBAC for admin consoles and internal tools; ABAC for context rules (region, time, risk); ReBAC for sharing, folders and orgs'],
-      ['Where to enforce', '<b>Gateway</b>: one place, coarse (valid token, scope)', '<b>Service + data layer</b>: knows the resource, owner, tenant', 'Both: authenticate and coarse-filter at the edge, decide per resource in the service, and back it with tenant filters or RLS'],
-      ['Enterprise SSO', '<b>SAML 2.0</b>: XML assertions, browser POST, mature in enterprises', '<b>OIDC</b>: JSON/JWT, works for SPAs, mobile and APIs', 'Speak SAML to customers\' IdPs where they require it, but issue OIDC/OAuth tokens inside your platform'],
-      ['Build or buy the auth server', '<b>Self-host</b> (Keycloak): control, data residency, ops burden', '<b>SaaS</b> (Okta, Auth0, Entra ID): fast, compliant, per-user cost', 'Never write your own token server; choose by residency, cost per MAU and enterprise federation needs']
+      ['Access-token format', '<b>JWT</b>: checked locally, no call to the authorization server, cannot be cancelled before it expires (<code>exp</code>)', '<b>Opaque + introspection</b>: cancelled at once, but the authorization server is called on every request', 'JWT with a 5–15 minute lifetime by default. Opaque (or JWT plus introspection) for payments, admin and other high-risk APIs.'],
+      ['Tokens for browser apps', '<b>The single-page app holds the tokens</b> (PKCE, in memory): simple, no server', '<b>Backend for frontend (BFF)</b>: tokens stay on the server, the browser has an HttpOnly cookie', 'A BFF for anything that handles personal or financial data. Tokens in the browser only for low-risk apps with a strict Content Security Policy (CSP).'],
+      ['Authorisation model', '<b>RBAC</b> (role-based): roles map to permissions; easy to audit', '<b>ABAC / ReBAC</b> (attribute-based / relationship-based): fine-grained', 'RBAC for admin consoles and internal tools. ABAC for rules that depend on context (region, time, risk). ReBAC for sharing, folders and organisations.'],
+      ['Where to enforce', '<b>Gateway</b>: one place, coarse (valid token, scope)', '<b>Service + data layer</b>: knows the resource, its owner and its tenant', 'Both. Check the token and the broad scope at the edge, decide per resource in the service, and back it with tenant filters or row-level security (RLS).'],
+      ['Enterprise single sign-on (SSO)', '<b>SAML 2.0</b> (Security Assertion Markup Language): signed XML statements posted through the browser; long established in large companies', '<b>OpenID Connect (OIDC)</b>: JSON and JWTs; works for browser apps, mobile apps and APIs', 'Speak SAML to the identity providers of customers where they require it, but issue OIDC and OAuth tokens inside your own platform.'],
+      ['Build or buy the auth server', '<b>Run it yourself</b> (Keycloak): control, you choose where data is stored, you carry the operations work', '<b>Hosted service</b> (Okta, Auth0, Entra ID): quick to start, certified, priced per user', 'Never write your own token server. Choose by where data must be stored, cost per monthly active user (MAU), and how much company SSO your customers need.']
     ]
   },
   failures: [
-    { f: '<code>alg</code> confusion or <code>alg: none</code> accepted', detect: 'Security tests that send unsigned tokens, or HS256 tokens signed with the public RSA key', fix: 'Fixed allow-list of algorithms per issuer; take the key from the JWKS by kid and check its type; use a maintained library (RFC 8725 JWT BCP).' },
-    { f: 'Missing <code>aud</code> check: token for API A replayed to API B', detect: 'Pen test, audit logs with tokens from unexpected clients', fix: 'Every resource server requires its own audience; use token exchange to mint per-hop tokens.' },
-    { f: 'Tokens stolen from <code>localStorage</code> via XSS', detect: 'Refresh-token reuse alerts, logins from new devices or ASNs', fix: 'BFF with HttpOnly cookies, strict CSP, refresh-token rotation with reuse detection, sender-constrained tokens (DPoP, mTLS).' },
-    { f: 'Key rotation breaks every API (unknown <code>kid</code>)', detect: 'Spike in 401s right after rotation', fix: 'Pre-publish the new key for ≥ one JWKS cache TTL; single-flight refetch on unknown kid; keep the old key for one token TTL.' },
-    { f: 'Auth server outage', detect: 'Login and refresh error rate, synthetic logins', fix: 'Run it multi-AZ as a tier-0 service. JWT validation keeps working from cached keys; introspection-based APIs need a fallback plan.' },
-    { f: '<b>Role explosion</b> and forgotten permissions', detect: 'Hundreds of roles, users with dozens of roles, failed access reviews', fix: 'Move context rules into ABAC policy or relationships; periodic access reviews; roles for jobs, attributes for conditions.' },
-    { f: 'Open redirect / code injection on the callback', detect: 'Unexpected redirect_uri values in auth-server logs', fix: 'Exact redirect URI matching, PKCE, <code>state</code> and <code>nonce</code> checks, and <code>iss</code> in the response (RFC 9207).' }
+    { f: 'Algorithm confusion, or <code>alg: none</code> accepted', detect: 'Security tests that send unsigned tokens, or tokens signed with HS256 using the public RSA key as the shared secret', fix: 'A fixed list of allowed algorithms per issuer. Take the key from the JWKS by its key ID and check its type. Use a maintained library (RFC 8725, the JWT best current practice).' },
+    { f: 'Missing audience (<code>aud</code>) check: a token for API A is replayed to API B', detect: 'Security test; audit logs that show tokens from unexpected clients', fix: 'Every API requires its own audience. Use token exchange to create a separate token for each hop.' },
+    { f: 'Tokens stolen from <code>localStorage</code> by cross-site scripting (XSS)', detect: 'Alerts for a reused refresh token; logins from new devices or unfamiliar networks', fix: 'A BFF with HttpOnly cookies, a strict Content Security Policy, refresh-token rotation with reuse detection, and tokens bound to the client (DPoP, mutual TLS).' },
+    { f: 'Key rotation breaks every API (unknown <code>kid</code>)', detect: 'A jump in 401 responses right after the rotation', fix: 'Publish the new key at least one JWKS cache period before using it. On an unknown key ID, download the keys once and share the result. Keep the old key for one token lifetime.' },
+    { f: 'Authorization server outage', detect: 'Error rate of logins and refreshes; automated test logins', fix: 'Run it in several availability zones, as a system everything depends on (tier 0). JWT checks keep working from cached keys. APIs that use introspection need a fallback plan.' },
+    { f: '<b>Role explosion</b> and forgotten permissions', detect: 'Hundreds of roles, users with dozens of roles, failed access reviews', fix: 'Move rules that depend on context into ABAC policy or relationships. Review access regularly. Use roles for job functions and attributes for conditions.' },
+    { f: 'Open redirect or code injection on the callback', detect: 'Unexpected redirect_uri values in the logs of the authorization server', fix: 'Exact matching of the redirect address, PKCE, checks of <code>state</code> and <code>nonce</code>, and the issuer (<code>iss</code>) in the response (RFC 9207).' }
   ],
 
   interview: [
