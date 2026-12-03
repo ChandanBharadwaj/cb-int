@@ -29,14 +29,14 @@ SD.widget('ms-antipatterns-migration', function (root, ctx) {
     dbBtn.textContent = 'Shared database: ' + (sharedDb ? 'on' : 'off'); dbBtn.classList.toggle('primary', sharedDb);
     libBtn.textContent = 'Shared domain library: ' + (sharedLib ? 'on' : 'off'); libBtn.classList.toggle('primary', sharedLib);
   };
-  dbBtn.onclick = () => { sharedDb = !sharedDb; down.delete('DB'); say(sharedDb ? 'All five services use one schema again: a column change is a joint release, and one database outage stops everything.' : 'Each service now owns its database. Schema changes stay inside one service.'); render(); };
-  libBtn.onclick = () => { sharedLib = !sharedLib; say(sharedLib ? 'Orders, Payments, Inventory and Shipping exchange classes from <code>common-domain</code>: a new version means upgrading all four together.' : 'Each service defines its own types and maps at its boundary. The library no longer ties releases together.'); render(); };
-  const fix = el('button', { class: 'btn', text: '✓ Decouple all' });
-  fix.onclick = () => { sharedDb = false; sharedLib = false; down.clear(); E.forEach((e) => { e.sync = e.a === 'O' && e.b === 'I'; }); say('Own data, no shared domain library, and only the stock check stays a blocking call. Now take Payments down.'); render(); };
-  const heal = el('button', { class: 'btn', text: 'Heal all' });
-  heal.onclick = () => { down.clear(); render(); };
+  dbBtn.onclick = () => { sharedDb = !sharedDb; down.delete('DB'); say(sharedDb ? '❌ <b>Problem:</b> all five services use one set of tables again. A column change now needs a joint release, and one database outage stops everything. Tap the Shared DB box to see it.' : '✅ <b>Fix:</b> each service now owns its database. A table change stays inside one service, and a database outage hits one service only.'); render(); };
+  libBtn.onclick = () => { sharedLib = !sharedLib; say(sharedLib ? '❌ <b>Problem:</b> Orders, Payments, Inventory and Shipping exchange business classes from <code>common-domain</code>. A new library version means upgrading and releasing all four together.' : '✅ <b>Fix:</b> each service defines its own types and converts at its edge. The library no longer ties releases together.'); render(); };
+  const fix = el('button', { class: 'btn', text: '✓ Apply all fixes' });
+  fix.onclick = () => { sharedDb = false; sharedLib = false; down.clear(); E.forEach((e) => { e.sync = e.a === 'O' && e.b === 'I'; }); say('✅ <b>All fixes applied:</b> each service owns its data, no shared library of business classes, and only the stock check is still a waiting call (checkout needs that answer at once). Now tap <b>Payments</b> to take it down: checkout stays up.'); render(); };
+  const heal = el('button', { class: 'btn', text: 'Bring all back up' });
+  heal.onclick = () => { down.clear(); say('All services are running again.'); render(); };
   const rs = el('button', { class: 'btn', text: '↺ Reset' });
-  rs.onclick = () => { reset(); log.innerHTML = ''; say('Back to the distributed monolith: every call blocks, one database, one domain library.'); render(); };
+  rs.onclick = () => { reset(); log.innerHTML = ''; say('Back to the start, a distributed monolith: every call waits, one database, one library of business classes. This is the bad design to repair.'); render(); };
   root.append(el('div', { class: 'w-controls' }, dbBtn, libBtn, fix, heal, rs));
   const stage = el('div', { class: 'w-stage' });
   const verdict = el('p', { style: { margin: '8px 0 0', fontSize: '14px' } });
@@ -61,11 +61,11 @@ SD.widget('ms-antipatterns-migration', function (root, ctx) {
       V.append(svg('line', { x1, y1, x2, y2, stroke: col, 'stroke-width': e.sync ? 3.5 : 2.5, 'stroke-dasharray': e.sync ? 'none' : '6 5' }));
       V.append(svg('circle', { cx: x2, cy: y2, r: 5, fill: col }));
       const mx = (x1 + x2) / 2 + (dx === 0 ? 28 : dx < 0 ? -16 : 16), my = (y1 + y2) / 2 + 5;
-      V.append(T(mx, my, e.sync ? 'blocks' : 'event', 13, 700, col, { style: 'font:700 13px var(--sans);paint-order:stroke;stroke:var(--surface);stroke-width:5px' }));
+      V.append(T(mx, my, e.sync ? 'waits' : 'event', 13, 700, col, { style: 'font:700 13px var(--sans);paint-order:stroke;stroke:var(--surface);stroke-width:5px' }));
       const hit = svg('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 30, style: 'cursor:pointer' });
       hit.addEventListener('click', () => {
         e.sync = !e.sync;
-        say(e.sync ? '<b>' + SVC[e.a] + ' → ' + SVC[e.b] + '</b> is a blocking call again: ' + SVC[e.a] + ' is only up and fast when ' + SVC[e.b] + ' is.' : '<b>' + SVC[e.a] + ' → ' + SVC[e.b] + '</b> is now an event: ' + SVC[e.a] + ' publishes and moves on. If ' + SVC[e.b] + ' is down, its work queues up.');
+        say(e.sync ? '⚠ <b>' + SVC[e.a] + ' → ' + SVC[e.b] + '</b> is a waiting (blocking) call again: ' + SVC[e.a] + ' is only up and fast when ' + SVC[e.b] + ' is. Right only when ' + SVC[e.a] + ' needs the answer before it can go on.' : '✅ <b>' + SVC[e.a] + ' → ' + SVC[e.b] + '</b> is now an event: ' + SVC[e.a] + ' sends a message and moves on. If ' + SVC[e.b] + ' is down, its work waits in a queue and is done later. Right when the result can arrive a moment later.');
         render();
       });
       V.append(hit);
@@ -77,7 +77,7 @@ SD.widget('ms-antipatterns-migration', function (root, ctx) {
       g.append(T(p[0], p[1] - 3, name, 15, 700));
       g.append(T(p[0], p[1] + 15, sub, 13, 600, tone ? col : 'var(--text-3)'));
       g.addEventListener('click', () => {
-        if (down.has(k)) down.delete(k); else { down.add(k); const ff = failed(); say('💥 <b>' + name + '</b> is down. Failing with it: ' + ([...ff].filter((x) => x !== k).map((x) => SVC[x]).join(', ') || 'nothing else') + '. Checkout is <b>' + (ff.has('O') ? 'down' : 'still up') + '</b>.'); }
+        if (down.has(k)) down.delete(k); else { down.add(k); const ff = failed(); say('💥 <b>' + name + '</b> is down. Failing with it: ' + ([...ff].filter((x) => x !== k).map((x) => SVC[x]).join(', ') || 'nothing else') + '. Checkout is <b>' + (ff.has('O') ? 'down' : 'still up') + '</b>. ' + (ff.has('O') ? (k === 'O' ? 'Orders is checkout itself, so no design can help here.' : k === 'DB' ? '❌ This is the problem: every service depends on the one database. Switch off the shared database.' : '❌ This is the problem: checkout waits, directly or through another service, on the part that failed. Turn that waiting call into an event.') : '✅ This is the goal: the failure stays where it happened.')); }
         render();
       });
       V.append(g);
@@ -87,24 +87,24 @@ SD.widget('ms-antipatterns-migration', function (root, ctx) {
       const sub = isDown ? 'DOWN' : fails ? 'failing' : (sharedDb ? 'shared DB' : 'own DB') + (sharedLib && LIB.includes(k) ? ' · lib' : '');
       node(k, SVC[k], sub, isDown || fails ? 'err' : lock.includes(k) ? 'warn' : 'ok', isDown);
     });
-    if (sharedDb) node('DB', 'Shared DB', down.has('DB') ? 'DOWN' : 'all 5 write here', down.has('DB') ? 'err' : 'warn', down.has('DB'));
+    if (sharedDb) node('DB', 'Shared DB', down.has('DB') ? 'DOWN' : 'all 5 use it', down.has('DB') ? 'err' : 'warn', down.has('DB'));
     stage.innerHTML = ''; stage.append(V);
 
     const n = w.size, avail = Math.pow(A, n), up = !f.has('O');
     stats.innerHTML = '';
-    [['checkout now', '<b style="color:var(--' + (up ? 'ok' : 'err') + ')">' + (up ? 'UP' : 'DOWN') + '</b>'],
+    [['checkout right now', '<b style="color:var(--' + (up ? 'ok' : 'err') + ')">' + (up ? 'UP' : 'DOWN') + '</b>'],
       ['checkout waits on', '<b>' + n + '</b> service' + (n > 1 ? 's' : '')],
-      ['availability', '<b>' + (avail * 100).toFixed(2) + '%</b> ≈ ' + Math.round((1 - avail) * 43200) + ' min down / month'],
-      ['time waiting', '<b>' + latency('O') + ' ms</b>'],
-      ['released together', '<b style="color:var(--' + (lock.length > 1 ? 'err' : 'ok') + ')">' + Math.max(1, lock.length) + '</b>']]
+      ['checkout is up', '<b>' + (avail * 100).toFixed(2) + '%</b> ≈ ' + Math.round((1 - avail) * 43200) + ' min down / month'],
+      ['time to answer', '<b>' + latency('O') + ' ms</b>'],
+      ['services released together', '<b style="color:var(--' + (lock.length > 1 ? 'err' : 'ok') + ')">' + Math.max(1, lock.length) + '</b>']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: k + ': ' + v })));
     verdict.innerHTML = lock.length > 1
-      ? '❌ <b>Distributed monolith:</b> ' + lock.length + ' services must be changed and released together (' + (sharedDb ? 'shared database' : 'shared domain library') + ').'
-      : n >= 4 ? '⚠ <b>Deployable alone, fragile at run time:</b> checkout blocks on ' + n + ' services. Tap an arrow to turn a call into an event.'
-        : '✅ <b>Loosely coupled:</b> each service releases alone and checkout waits on ' + n + '.';
+      ? '❌ <b>Bad: a distributed monolith.</b> ' + lock.length + ' services must be changed and released together because of the ' + (sharedDb ? 'shared database' : 'shared domain library') + '. <b>To fix it:</b> switch off "' + (sharedDb ? 'Shared database' : 'Shared domain library') + '".'
+      : n >= 4 ? '⚠ <b>Half fixed.</b> Each service can now be released alone (good), but checkout still waits on ' + n + ' services, so it is down whenever any of them is (bad). <b>To fix it:</b> tap an arrow to turn a waiting call into an event.'
+        : '✅ <b>Good: loosely coupled.</b> Each service is released alone, and checkout waits on only ' + n + ' service' + (n > 1 ? 's' : '') + ' (itself included). Take a service down to check that the failure stays contained.';
   }
 
   reset(); render();
-  say('Tap <b>Shipping</b>: it is two calls away from checkout, yet checkout goes down. Then tap the arrows and the two toggles until the verdict turns green.');
+  say('Start here: tap <b>Shipping</b> to take it down. It is two calls away from checkout, yet checkout goes down too. That is the problem. Then tap the arrows and the two buttons until the line under the picture turns green.');
   ctx.onResize((nw) => { narrow = nw; render(); });
 });

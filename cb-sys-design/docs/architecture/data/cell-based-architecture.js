@@ -16,31 +16,31 @@
     domain: 4,
     title: 'Cell-Based Architecture',
     examples: 'AWS, Slack, DoorDash',
-    tagline: 'Run <b>many complete copies</b> of your stack, called cells. A thin <b>cell router</b> sends each customer to one cell, so a crash, a bad deploy or a poison request hurts <b>1/N of customers</b>, not all of them.',
+    tagline: 'Run <b>many complete copies</b> of your whole system, called cells. A thin <b>cell router</b> sends each customer to one cell, so a crash, a bad release or a harmful request hurts <b>1/N of customers</b> (one cell out of N), not all of them.',
     tldr: {
-      problem: 'One big shared stack has one big blast radius. A bad deploy, a corrupt config, a runaway tenant or a full database takes <b>every customer</b> down together, and the stack keeps growing past sizes anyone has tested.',
-      idea: 'Split the workload into <b>cells</b>: each cell is a full, independent copy of the service (compute, queues, database) with a <b>fixed maximum size</b>. A <b>partition key</b> (usually tenant ID) decides which cell a customer lives in. A thin <b>router</b> forwards requests; a <b>control plane</b> creates cells and moves tenants.',
-      insight: 'Cells are <b>bulkheads for the whole stack</b>. They limit failures that redundancy cannot: bugs, bad deploys and poison requests follow the traffic into every replica, but not into another cell. The price is a router that everyone shares, cross-cell work that gets harder, and N of everything to run.',
+      problem: 'Most services run as one shared system (one <b>stack</b>: servers, queues and a database) that every customer uses. Then one failure can hurt everyone. The share of customers hurt by one failure is called the <b>blast radius</b>, and here it is 100%. A bad release, a wrong configuration, one customer that overloads the system or a full database takes <b>every customer</b> down together. The stack also keeps growing past any size anyone has tested.',
+      idea: 'Split the workload into <b>cells</b>. Each cell is a full, independent copy of the service (servers, queues, database) with a <b>fixed maximum size</b>. One value in every request, the <b>partition key</b> (usually the customer\'s ID, called the tenant ID), decides which cell a customer lives in. A thin <b>router</b> forwards each request to that cell. A separate management system, the <b>control plane</b>, creates cells and moves customers between them.',
+      insight: 'Cells are walls around whole copies of the system, like the watertight walls (<b>bulkheads</b>) in a ship. They limit failures that spare servers cannot: a bug, a bad release or a harmful request reaches every identical server, but it does not reach another cell. The price is a router that everyone shares, work across cells that gets harder, and N copies of everything to run.',
       numbers: [
         { v: '1 / N', l: 'share of customers hit when one of N equal cells fails (math)' },
-        { v: 'C(8,2) = 28', l: 'shuffle shards from 8 workers taken 2 at a time (math)' },
-        { v: '2,048', l: 'virtual name servers Route 53 shuffles customers across (AWS Builders\' Library)' }
+        { v: 'C(8,2) = 28', l: 'ways to pick 2 workers out of 8, written C(8,2). Give each customer its own pair (shuffle sharding) and two customers rarely share both (math)' },
+        { v: '2,048', l: 'virtual name servers that Route 53, the DNS service of Amazon Web Services (AWS), shuffles customers across (AWS Builders\' Library)' }
       ]
     },
 
     intro: {
-      what: 'A <b>cell</b> is a complete, independent copy of your service: its own application servers, queues and database. A <b>cell-based architecture</b> runs many such copies side by side and gives each customer a home in exactly one of them. A small <b>cell router</b> in front looks at each request and forwards it to the right cell.',
+      what: 'A service normally runs as one <b>stack</b>: a load balancer, a group of identical application servers (replicas), queues and a database (DB). Every customer uses the same stack. A customer of such a shared service is called a <b>tenant</b>. Extra replicas protect you when one machine dies, because another identical machine takes over.<br><br>Some failures are not stopped by extra replicas. A release with a bug, a wrong configuration, or a <b>poison request</b> (a request that crashes or overloads whatever handles it) hits every replica, because every replica is the same. These failures <b>follow the traffic</b>. The share of customers hurt by one failure is the <b>blast radius</b>. For one shared stack it is 100%.<br><br>A <b>cell</b> is a complete, independent copy of the service: its own application servers, queues and database, with a fixed maximum size. A <b>cell-based architecture</b> runs many cells side by side and gives each customer a home in exactly one of them. The value that decides the home is the <b>partition key</b>, usually the tenant ID. A small <b>cell router</b> in front reads the key from each request and forwards the request to the right cell.<br><br>The main idea: <b>a failure stops at the wall of its cell.</b> With N equal cells, a crash, a bad release or a poison request hurts about 1/N of customers. With 20 cells that is 5%. Cells also give you a safe way to release: put the new version on one cell first, watch it, then continue.<br><br>Two more terms. The <b>data plane</b> is the part that serves customer requests: the router and the cells. The <b>control plane</b> is the management system that creates cells, places customers and moves them. The data plane must keep working when the control plane is down. This property is called <b>static stability</b>.<br><br>Why it matters: it turns "everyone is down" into "a small, known group is down". The price is real. The router is shared by all cells, so it must stay very simple. Anything that needs data from many cells gets harder. And you run N copies of everything, which only works with automation.',
       analogy: {
         icon: '🚢',
         title: 'Watertight compartments in a ship',
         text: 'A ship\'s hull is divided by walls called bulkheads. If one compartment floods, the walls stop the water and the ship stays afloat. Cells do the same for software: a failure fills one cell and stops at its wall. The comparison breaks down in one place: a ship has no router. In software, the thing that sends customers to their cell is shared by all of them, so it must be very simple and very reliable.'
       },
-      problem: 'A team ships a release with a memory leak. It runs on one shared fleet, so within an hour every server is restarting and every customer sees errors. Adding more servers or more zones would not have helped: the bug was on all of them. The question this page answers is <b>how do you make sure one failure can only ever hurt a small, known fraction of customers?</b>',
+      problem: 'A service has 200,000 customers on one shared stack of 60 identical servers. The team ships release v42, which has a memory leak (it slowly uses up memory until the server restarts).<br><br><b>On one shared stack:</b> the release goes to all 60 servers. Within an hour every server is restarting and all 200,000 customers see errors. More servers or more data centres would not have helped: the bug was on all of them.<br><b>With 20 cells:</b> each cell holds about 10,000 customers. The release goes to one cell first. That cell starts failing, its alarm stops the rollout, and 10,000 customers (5%) had a bad half hour. The other 190,000 never ran v42.<br><br>The question this page answers is <b>how do you make sure one failure can only ever hurt a small, known fraction of customers?</b>',
       story: [
         {
           stage: 'naive',
           title: 'One shared stack for everyone',
-          text: 'All customers use the same load balancer, the same service fleet and the same database. It is the cheapest thing to build and to run, and extra replicas protect against a dead machine.',
+          text: 'All customers use the same load balancer, the same group of servers and the same database. It is the cheapest thing to build and to run, and extra replicas protect against a dead machine. <b>This works until</b> a failure arrives that is the same on every replica, such as a bad release or one customer\'s heavy query.',
           scene: {
             nodes: [
               { id: 'u', label: 'All customers', sub: 'tenants A…Z', kind: 'client', at: [210, 0] },
@@ -54,8 +54,8 @@
         },
         {
           stage: 'breaks',
-          title: 'One bad deploy, 100% outage',
-          text: 'A bad release, a poison request or one tenant\'s heavy query reaches every replica, because every replica is the same. Redundancy does not help against a failure that <b>follows the traffic</b>. Everyone is down at once.',
+          title: 'One bad release, everyone is down',
+          text: 'A bad release, a poison request or one tenant\'s heavy query reaches every replica, because every replica is the same. Extra replicas do not help against a failure that <b>follows the traffic</b>. <b>This is the problem:</b> the blast radius is 100%, so every customer is down at the same moment.',
           scene: {
             nodes: [
               { id: 'u', label: 'All customers', sub: 'all see errors', kind: 'client', at: [210, 0] },
@@ -71,7 +71,7 @@
         {
           stage: 'fix',
           title: 'Many small copies behind a router',
-          text: 'Split the stack into cells. Each customer lives in one cell. Deploy to one cell first. When cell 2 breaks, only its customers notice, and the other cells never see the bad release or the bad request.',
+          text: 'Split the stack into cells. Each customer lives in one cell, and the router sends requests there. Release to one cell first. When cell 2 breaks, only its customers notice. <b>This is the fix because</b> the other cells never receive the bad release or the bad request, so the damage is 1/3 here and 1/N in general. <b>Choose otherwise</b> for a small product or team: N copies of everything cost real money and work, so start with one stack and per-customer limits.',
           scene: {
             nodes: [
               { id: 'u', label: 'All customers', sub: 'tenant ID in request', kind: 'client', at: [210, 0] },
@@ -99,30 +99,40 @@
         'You only need to survive a region loss: that is <a href="disaster-recovery.html">disaster recovery</a> and <a href="../../system-design/systems/multi-region.html">multi-region</a> design. Cells help with bugs and overload, not geography'
       ],
       glossary: [
-        { term: 'Cell', def: 'A complete, independent instance of the workload with its own compute and data, serving a fixed subset of customers.' },
-        { term: 'Partition key', def: 'The request attribute, usually tenant or account ID, that decides which cell handles the request.' },
+        { term: 'Stack', def: 'Everything needed to run the service: load balancer, application servers, queues, caches and database.' },
+        { term: 'Tenant', def: 'One customer (a company, account or workspace) of a service that many customers share.' },
+        { term: 'Replica', def: 'One of several identical copies of a server. Replicas protect against a dead machine, not against a bug they all contain.' },
+        { term: 'Cell', def: 'A complete, independent copy of the service with its own servers and data, serving a fixed subset of customers.' },
+        { term: 'Partition key', def: 'The value in a request, usually the tenant or account ID, that decides which cell handles the request.' },
         { term: 'Cell router', def: 'The thin shared layer that maps a partition key to a cell and forwards the request, and does nothing else.' },
-        { term: 'Blast radius', def: 'The share of customers or requests affected by one failure.' },
-        { term: 'Control plane', def: 'The global management system that creates cells, places tenants, moves them and rolls out deployments.' },
+        { term: 'Blast radius', def: 'The share of customers or requests affected by one failure. Smaller is better.' },
+        { term: 'Poison request', def: 'A request that crashes or overloads whatever handles it. Retrying it elsewhere spreads the damage.' },
+        { term: 'Noisy neighbour', def: 'A tenant whose heavy load slows down the other tenants that share the same servers.' },
+        { term: 'Control plane', def: 'The global management system that creates cells, places tenants, moves them and rolls out releases.' },
         { term: 'Data plane', def: 'The part that serves customer requests: the router and the cells. It must keep working when the control plane is down.' },
+        { term: 'Static stability', def: 'The system keeps serving from what it already has (for example a cached routing table) when the control plane is unavailable.' },
+        { term: 'Canary cell, bake time, wave', def: 'A release goes to one cell first (the canary). You wait and watch its alarms (bake time). Then it goes to growing groups of cells (waves).' },
+        { term: 'Shared fate', def: 'Parts that fail together because they depend on the same thing. The router is shared fate for every cell.' },
         { term: 'Shuffle sharding', def: 'Giving each customer its own random combination of workers so that two customers rarely share all of them.' },
-        { term: 'Bulkhead', def: 'Any wall that keeps a failure in one compartment from spreading to the others.' }
+        { term: 'C(n, k)', def: 'The number of different ways to choose k items out of n. C(8, 2) = 28.' },
+        { term: 'Bulkhead', def: 'Any wall that keeps a failure in one compartment from spreading to the others.' },
+        { term: 'Service level objective (SLO)', def: 'A measurable target you promise to keep, such as "99.9% of requests succeed".' }
       ]
     },
 
     requirements: {
       functional: [
         '<b>A cell is a full copy</b>: its own compute, queues, caches and database. No cell calls another cell on the request path',
-        '<b>One partition key</b> decides the cell, and it is present in every request (header, host name or token claim)',
+        '<b>One partition key</b> decides the cell, and it is present in every request (in a header, in the host name or inside the login token)',
         '<b>Thin router</b>: map key to cell and forward. No business logic, no per-request database call',
         '<b>Fixed maximum cell size</b>, tested to its limit. Grow by adding cells, not by growing cells',
-        '<b>Deploy cell by cell</b>: one cell, bake time, then waves. A cell is also a deployment unit',
+        '<b>Release cell by cell</b>: one cell first, a waiting period to watch it (bake time), then growing groups of cells (waves). A cell is also the unit you deploy to',
         '<b>Global things live in the control plane</b> and are off the request path: cell creation, tenant placement, migration'
       ],
       nonFunctional: [
         'Blast radius of one cell failure ≤ 1/N of customers, e.g. ≤ 5% with 20 cells (<em>example target</em>)',
-        'Router availability at least one "nine" above the cells, e.g. 99.99% vs 99.9% (<em>rule of thumb</em>)',
-        'Data plane keeps serving with the control plane down (static stability)',
+        'The router is up ten times more reliably than a cell (one more "nine"), e.g. 99.99% against 99.9% (<em>rule of thumb</em>)',
+        'The router and the cells (the data plane) keep serving when the control plane is down. This is called static stability',
         'Tenant migration between cells with &lt; 1 min of write pause per tenant (<em>example target</em>)',
         'A new cell is created from code in under an hour, with no manual steps',
         'Every dashboard and alert is sliced per cell, so "cell 7 is unhealthy" is visible in seconds'
@@ -132,35 +142,36 @@
         '<b>Smart router</b>: business rules, joins or synchronous lookups in the one layer everyone shares',
         '<b>Cross-cell calls on the request path</b>: one slow cell then slows the others',
         '<b>All-cells-at-once deploys</b>: throws away the main benefit',
-        '<b>Snowflake cells</b>: cells that drift apart in version or config until none can be reasoned about'
+        '<b>Snowflake cells</b>: cells that drift apart in version or configuration until each one is a special case nobody fully understands'
       ]
     },
 
     calculator: {
+      intro: 'This models a service split into equal cells. Set the <b>number of cells</b>, how many <b>tenants</b> (customers) you have, the <b>peak load</b> of the whole service and the <b>tested limit</b> of one cell. The first rows show how many customers one failing cell hurts and whether the cells have enough room. The last two inputs model <b>shuffle sharding</b> inside one cell: each tenant gets its own small set of workers (servers), so one harmful tenant takes few others down with it. One thing to try: set "Workers per tenant" to 1. That is plain sharding, and the number of tenants taken fully down by one poison tenant jumps from about 357 to about 1,250.',
       inputs: [
-        { id: 'cells', label: 'Number of cells', min: 1, max: 200, value: 20 },
-        { id: 'tenants', label: 'Tenants (customers)', min: 100, max: 10000000, value: 200000, log: true, fmt: 'num' },
-        { id: 'rps', label: 'Peak load, whole service', min: 100, max: 2000000, value: 60000, log: true, unit: 'req/s', fmt: 'num' },
-        { id: 'cap', label: 'Tested limit of one cell', min: 500, max: 100000, value: 5000, log: true, unit: 'req/s', fmt: 'num' },
-        { id: 'workers', label: 'Workers per cell (for shuffle sharding)', min: 4, max: 100, value: 8 },
-        { id: 'shard', label: 'Workers per tenant (shard size)', min: 1, max: 6, value: 2 }
+        { id: 'cells', label: 'Number of cells', help: 'How many full copies of the stack you run. More cells means a smaller share of customers hurt by one failure, and more to operate.', min: 1, max: 200, value: 20 },
+        { id: 'tenants', label: 'Tenants (customers)', help: 'A tenant is one customer (a company or account) of the service. They are spread evenly over the cells.', min: 100, max: 10000000, value: 200000, log: true, fmt: 'num' },
+        { id: 'rps', label: 'Peak load of the whole service', help: 'The busiest moment for all cells together, in requests per second (req/s).', min: 100, max: 2000000, value: 60000, log: true, unit: 'req/s', fmt: 'num' },
+        { id: 'cap', label: 'Tested limit of one cell', help: 'The highest load at which you have really load-tested one cell. A cell must stay below it.', min: 500, max: 100000, value: 5000, log: true, unit: 'req/s', fmt: 'num' },
+        { id: 'workers', label: 'Workers in each cell (for shuffle sharding)', help: 'The servers inside one cell that handle requests. Each tenant is given a few of them.', min: 4, max: 100, value: 8 },
+        { id: 'shard', label: 'Workers given to each tenant', help: 'How many of the cell\'s workers one tenant may use. 1 is plain sharding. 2 or more gives many more combinations, so two tenants rarely share all their workers.', min: 1, max: 6, value: 2 }
       ],
       outputs: [
-        { label: 'Blast radius: one cell fails or gets a bad deploy', fmt: 'raw', f: (v) => pct(1 / Math.round(v.cells)) + ' of tenants (' + big(v.tenants / Math.round(v.cells)) + ')' },
-        { label: 'Load per cell at peak · share of tested limit', fmt: 'raw', f: (v) => { const l = v.rps / Math.round(v.cells); return big(l) + ' req/s · ' + Math.round(l / v.cap * 100) + '%' + (l > v.cap ? ' ⚠ over limit' : ''); } },
-        { label: 'Cells needed for peak at 60% utilisation, plus one spare', fmt: 'raw', f: (v) => (Math.ceil(v.rps / (v.cap * 0.6)) + 1) + ' cells' },
-        { label: 'Shuffle shards inside a cell: C(workers, shard size)', fmt: 'raw', f: (v) => big(comb(v.workers, Math.min(v.shard, v.workers))) + ' combinations' },
-        { label: 'Tenants taken fully down by one poison tenant (expected)', fmt: 'raw', f: (v) => { const k = Math.min(Math.round(v.shard), Math.round(v.workers)); const per = v.tenants / Math.round(v.cells); const share = 1 / comb(v.workers, k); const n = (per - 1) * share; return (n >= 10 ? big(n) : n.toFixed(2)) + ' of ' + big(per) + ' in the cell (' + pct(share / Math.round(v.cells)) + ' of all tenants)'; } },
-        { label: 'Tenants that share at least one worker with the poison tenant', fmt: 'raw', f: (v) => { const n = Math.round(v.workers), k = Math.min(Math.round(v.shard), n); return pct(1 - comb(n - k, k) / comb(n, k)) + ' of the cell (degraded, not down)'; } }
+        { label: 'Customers hurt when one cell fails or gets a bad release (blast radius)', help: 'One cell out of all cells: 1 divided by the number of cells. Lower is better.', fmt: 'raw', f: (v) => pct(1 / Math.round(v.cells)) + ' of tenants (' + big(v.tenants / Math.round(v.cells)) + ')' },
+        { label: 'Load on each cell at peak · share of its tested limit', help: 'The peak load divided evenly over the cells. It must stay under 100%. About 60% leaves room to take in tenants from another cell.', fmt: 'raw', f: (v) => { const l = v.rps / Math.round(v.cells); return big(l) + ' req/s · ' + Math.round(l / v.cap * 100) + '%' + (l > v.cap ? ' ⚠ over limit' : ''); } },
+        { label: 'Cells needed to carry the peak at 60% load, plus one spare', help: 'How many cells you should run. If this is more than your number of cells, add cells.', fmt: 'raw', f: (v) => (Math.ceil(v.rps / (v.cap * 0.6)) + 1) + ' cells' },
+        { label: 'Different worker sets inside a cell: C(workers, workers per tenant)', help: 'C(n, k) is the number of ways to choose k workers out of n. More combinations means two tenants are less likely to get exactly the same workers. Higher is better.', fmt: 'raw', f: (v) => big(comb(v.workers, Math.min(v.shard, v.workers))) + ' combinations' },
+        { label: 'Tenants taken fully down by one poison tenant (expected)', help: 'A poison tenant crashes all of its own workers. Another tenant is fully down only if it was given exactly the same workers. Lower is better.', fmt: 'raw', f: (v) => { const k = Math.min(Math.round(v.shard), Math.round(v.workers)); const per = v.tenants / Math.round(v.cells); const share = 1 / comb(v.workers, k); const n = (per - 1) * share; return (n >= 10 ? big(n) : n.toFixed(2)) + ' of ' + big(per) + ' in the cell (' + pct(share / Math.round(v.cells)) + ' of all tenants)'; } },
+        { label: 'Tenants that share at least one worker with the poison tenant', help: 'These tenants lose some of their workers. They are slower but keep working if their requests are tried again on their other workers. Lower is better.', fmt: 'raw', f: (v) => { const n = Math.round(v.workers), k = Math.min(Math.round(v.shard), n); return pct(1 - comb(n - k, k) / comb(n, k)) + ' of the cell (degraded, not down)'; } }
       ],
-      note: 'Cells are assumed equal in size, and tenants are spread evenly. With shuffle sharding each tenant gets a random set of <i>k</i> workers out of <i>n</i>. A poison tenant kills its own <i>k</i> workers; another tenant is <b>fully</b> down only if it drew the same <i>k</i> workers, with probability 1 / C(n, k). Tenants that share some workers lose capacity but keep working if clients retry on their other workers. The 60% utilisation target is a <em>rule of thumb</em>: it leaves room to absorb a neighbour cell\'s tenants during a migration. Try shard size 1: that is plain sharding, and the blast radius inside the cell jumps to 1 / workers.'
+      note: '<b>How the numbers are worked out.</b> All cells are the same size and tenants are spread evenly, so one failing cell hurts 1 / (number of cells) of the tenants. With shuffle sharding each tenant gets a random set of <i>k</i> workers out of the <i>n</i> in its cell. A poison tenant crashes its own <i>k</i> workers. Another tenant is <b>fully</b> down only if it drew exactly the same <i>k</i> workers, and the chance of that is 1 / C(n, k). Tenants that share only some workers lose capacity but keep working if clients retry on their other workers. The 60% load target is a <em>rule of thumb</em>: it leaves room to take in tenants from a neighbouring cell during a move. <b>What to notice:</b> more cells shrink the blast radius in a straight line (20 cells give 5%), while giving each tenant 2 workers in place of 1 shrinks the damage inside a cell much faster (from 1 in 8 to 1 in 28).'
     },
 
     api: [
-      { m: 'ADR', p: 'ADR: Partition key and cell boundary', d: 'The key (<code>tenant_id</code>), where it travels (host name, JWT claim, header), which data is per-cell, which is global, and which features need cross-cell reads and how they get them (async copy, not a live call).' },
+      { m: 'ADR', p: 'ADR: Partition key and cell boundary', d: 'The key (<code>tenant_id</code>), where it travels (the host name, a field inside the login token, which is a JSON Web Token (JWT), or a header), which data is per-cell, which is global, and which features need to read data from other cells and how they get it (a copy made in the background, not a live call).' },
       { m: 'HTTP', p: 'GET /internal/routing/v1/tenants/{id}', d: 'Control-plane lookup used to build the router\'s map: <code>{ "tenant": "t-812", "cell": "cell-07", "state": "ACTIVE", "version": 41 }</code>. Routers cache the whole map and keep serving the last good copy if this API is down.' },
-      { m: 'YAML', p: 'cell-spec.yaml', d: 'The stamp for one cell: region and zones, instance counts, database size, quotas, <b>maximum tenants and maximum req/s</b>. Every cell is created from the same file by the pipeline; no hand edits.' },
-      { m: 'POLICY', p: 'Deployment wave policy', d: 'Wave 0: one canary cell with internal tenants. Bake 1 hour on per-cell SLO alarms. Then 5%, 25%, 100% of cells, never two regions in one wave, automatic rollback of the wave on alarm.' },
+      { m: 'YAML', p: 'cell-spec.yaml', d: 'The template (stamp) for one cell: region and zones, instance counts, database size, quotas, <b>maximum tenants and maximum req/s</b>. Every cell is created from the same file by the pipeline; no hand edits.' },
+      { m: 'POLICY', p: 'Deployment wave policy', d: 'Wave 0: one canary cell with internal tenants. Wait 1 hour (the bake time) and watch that cell\'s alarms. The alarms are based on its service level objective (SLO), a measurable target such as 99.9% of requests succeeding. Then 5%, 25%, 100% of cells, never two regions in one wave, automatic rollback of the wave on alarm.' },
       { m: 'DOC', p: 'Tenant migration runbook', d: 'Copy data to the target cell, replicate changes, pause writes for the tenant, verify, flip the routing entry, resume, keep the old copy for a rollback window, then delete.' },
       { m: 'SLO', p: 'Per-cell and router SLOs', d: 'Each cell: 99.9% availability, measured per cell, not averaged. Router: 99.99%. Alert when any single cell burns budget, even if the global average looks fine.' }
     ],
@@ -175,7 +186,7 @@
       title: 'Router, three cells, and a control plane off the request path',
       nodes: [
         { id: 'client', label: 'Clients', sub: 'tenant in host / token', kind: 'client', wide: [90, 170], tall: [210, 0], tip: 'Every request carries the partition key, for example acme.app.example.com or a tenant claim in the token.' },
-        { id: 'edge', label: 'DNS / edge', sub: 'TLS · WAF', kind: 'edge', wide: [285, 170], tall: [350, 0], tip: 'Global entry point. Some designs route here with one DNS name per cell, so there is no separate router hop.' },
+        { id: 'edge', label: 'DNS / edge', sub: 'TLS · WAF', kind: 'edge', wide: [285, 170], tall: [350, 0], tip: 'Global entry point. TLS (transport layer security) is the encryption used by HTTPS; the WAF (web application firewall) blocks malicious requests. Some designs route here with one DNS name per cell, so there is no separate router hop.' },
         { id: 'router', label: 'Cell router', sub: 'key → cell, forward', kind: 'edge', wide: [490, 170], tall: [350, 105], tip: 'The thinnest possible layer. Holds the tenant-to-cell map in memory. Stateless, horizontally scaled, changes rarely. It is the one component every cell shares.' },
         { id: 'map', label: 'Routing map', sub: 'tenant → cell snapshot', kind: 'store', wide: [490, 40], tall: [210, 105], tip: 'A versioned snapshot written by the control plane. Routers poll it and keep the last good copy, so a control-plane outage does not stop traffic.' },
         { id: 'cell1', label: 'Cell 1', sub: 'app · queue · DB', kind: 'compute', wide: [700, 40], tall: [70, 210], tip: 'A complete copy of the stack with its own database. Fixed maximum size. Usually spans several availability zones itself.' },
@@ -204,65 +215,87 @@
 
     scenarios: [
       {
-        id: 'route', title: 'Route a request to its cell', tone: 'ok',
+        id: 'route', title: 'Normal request: the router finds the customer\'s cell', tone: 'ok',
         steps: [
-          { text: 'Tenant <b>acme</b> calls the API. The tenant ID is in the host name and in the token, so the partition key is known before any business code runs.', flow: ['client>edge', 'edge>router'], badges: { client: 'tenant = acme' } },
-          { text: 'The router looks up <code>acme → cell-2</code> in its <b>in-memory map</b>. No database call, no business logic: a hash-map read and a forward.', flow: ['map>router'], nodes: ['router'], badges: { router: ['acme → cell 2', 'info'] } },
-          { text: 'Cell 2 handles the whole request with its own app servers, queue and database. It does not call cell 1 or cell 3.', flow: ['router>cell2'], ok: ['cell2'], badges: { cell2: ['200 OK', 'ok'] } },
-          { text: 'The control plane was not involved. If it were down right now, routing would still work from the last good map. This is <b>static stability</b>.', nodes: ['cp', 'map'], badges: { cp: ['not on request path', 'info'] }, tone: 'ok' }
+          { text: 'Tenant <b>acme</b> calls the API. The tenant ID is in the host name and in the login token, so the partition key is known before any business code runs.', flow: ['client>edge', 'edge>router'], badges: { client: 'tenant = acme' } },
+          { text: 'The router looks up <code>acme → cell-2</code> in a table it keeps <b>in its own memory</b>. It makes no database call and runs no business logic: one table read, then forward. This is right: the less the router does, the less can go wrong in the one part every customer shares.', status: 'correct', flow: ['map>router'], nodes: ['router'], badges: { router: ['acme → cell 2', 'info'] } },
+          { text: 'Cell 2 handles the whole request with its own application servers, queue and database. It does not call cell 1 or cell 3. This is right: a cell that needs another cell would fail when that other cell fails.', status: 'correct', flow: ['router>cell2'], ok: ['cell2'], badges: { cell2: ['200 OK', 'ok'] } },
+          { text: 'The control plane was not involved. If it were down right now, the router would still work from its last good copy of the table. This is <b>static stability</b>: serving requests does not depend on the system that manages changes.', status: 'correct', nodes: ['cp', 'map'], badges: { cp: ['not on request path', 'info'] }, tone: 'ok' },
+          { text: '<b>The result:</b> one table read and one forward per request. <b>Choose a cached table</b> (tenant → cell) for the router in almost every design, because one customer can be moved by changing one entry. Choose a pure formula such as hash(key) mod N only while cells are few and no customer ever needs to move.', status: 'choose', nodes: ['router', 'map'], badges: { map: ['cached table', 'info'] } }
         ]
       },
       {
-        id: 'deploy', title: 'Bad deploy stops at one cell', tone: 'err',
+        id: 'deploy', title: 'A bad release stops at one cell', tone: 'err',
         steps: [
-          { text: 'Release v42 has a memory leak. The pipeline deploys it to <b>wave 0 only</b>: cell 1, which holds internal and low-risk tenants.', flow: ['pipe>cp', 'cp>cell1'], badges: { cell1: 'v42', pipe: 'wave 0' } },
-          { text: 'After 20 minutes cell 1\'s servers start restarting. Its error rate climbs. Cells 2 and 3 still run v41 and are untouched.', flow: [['router>cell1', 'router>cell2', 'router>cell3']], err: ['cell1'], ok: ['cell2', 'cell3'], badges: { cell1: ['errors ↑', 'err'], cell2: ['v41', 'ok'], cell3: ['v41', 'ok'] }, tone: 'err' },
-          { text: 'The <b>per-cell alarm</b> fires during the bake time. The pipeline halts the rollout and rolls cell 1 back. No human had to decide.', flow: ['cell1>cp', 'cp>pipe', 'cp>cell1'], warn: ['cell1'], badges: { pipe: ['halt + rollback', 'warn'] }, tone: 'warn' },
-          { text: 'Result: about <b>1/3</b> of tenants had a bad half hour, in the cell chosen to take that risk. In a single shared stack the same leak reaches 100% of customers.', ok: ['cell1', 'cell2', 'cell3'], badges: { cell1: ['v41 again', 'ok'] }, tone: 'ok' }
+          { text: 'Release v42 has a memory leak. The pipeline deploys it to <b>wave 0 only</b>: cell 1, the <b>canary cell</b>, which holds internal and low-risk tenants. Releasing to one cell first is the right way to start.', status: 'correct', flow: ['pipe>cp', 'cp>cell1'], badges: { cell1: 'v42', pipe: 'wave 0' } },
+          { text: 'After 20 minutes the servers in cell 1 start restarting and its error rate climbs. Cells 2 and 3 still run v41 and are untouched.', status: 'problem', flow: [['router>cell1', 'router>cell2', 'router>cell3']], err: ['cell1'], ok: ['cell2', 'cell3'], badges: { cell1: ['errors ↑', 'err'], cell2: ['v41', 'ok'], cell3: ['v41', 'ok'] }, tone: 'err' },
+          { text: 'The pipeline is still in its waiting period (the <b>bake time</b>). The alarm for cell 1 fires. The pipeline stops the rollout and puts v41 back on cell 1. No human had to decide.', status: 'fix', flow: ['cell1>cp', 'cp>pipe', 'cp>cell1'], warn: ['cell1'], badges: { pipe: ['halt + rollback', 'warn'] }, tone: 'warn' },
+          { text: '<b>The result:</b> about <b>1/3</b> of tenants had a bad half hour, in the cell chosen to take that risk. On one shared stack the same leak reaches 100% of customers.', status: 'tradeoff', ok: ['cell1', 'cell2', 'cell3'], badges: { cell1: ['v41 again', 'ok'] }, tone: 'ok' },
+          { text: '<b>Always release cell by cell</b>: one cell, wait, then growing groups of cells (waves). It is slower, and with many cells it can take days. <b>Releasing to all cells at once is the wrong choice</b>: it throws away the main benefit of having cells, because most outages are caused by changes.', status: 'choose', nodes: ['pipe', 'cell1'], badges: { pipe: ['one cell first', 'info'] } }
         ]
       },
       {
-        id: 'poison', title: 'Poison tenant contained', tone: 'warn',
+        id: 'poison', title: 'One customer\'s harmful request stays in its cell', tone: 'warn',
         steps: [
-          { text: 'One tenant in cell 3 sends a request that triggers a pathological query. Every retry does it again. This is a <b>poison request</b>: it follows the traffic to whatever serves it.', flow: ['client>edge', 'edge>router', 'router>cell3'], warn: ['cell3'], badges: { cell3: ['DB CPU 100%', 'warn'] }, tone: 'warn' },
-          { text: 'Cell 3\'s database saturates. Its tenants see timeouts. The router keeps sending that tenant to cell 3, <b>never</b> failing it over to another cell, so the poison cannot spread.', flow: ['router>cell3'], err: ['cell3'], ok: ['cell1', 'cell2'], badges: { cell3: ['degraded', 'err'], router: ['no failover', 'info'] }, tone: 'err' },
-          { text: 'Inside the cell, <b>shuffle sharding</b> narrows it further: each tenant uses its own 2 of 8 workers, so most neighbours share at most one worker with the bad tenant and keep working.', nodes: ['cell3'], badges: { cell3: ['2 of 8 workers hit', 'warn'] }, tone: 'warn' },
-          { text: 'Operators throttle or isolate the one tenant. The lesson to say in an interview: <b>retrying a poison request in another cell turns a 1/N failure into N/N</b>.', ok: ['cell3'], badges: { cell3: ['tenant throttled', 'ok'] }, tone: 'ok' }
+          { text: 'One tenant in cell 3 sends a request that makes the database run an extremely expensive query. Every retry does it again. This is a <b>poison request</b>: it harms whatever serves it, wherever it is sent.', status: 'problem', flow: ['client>edge', 'edge>router', 'router>cell3'], warn: ['cell3'], badges: { cell3: ['DB CPU 100%', 'warn'] }, tone: 'warn' },
+          { text: 'The database of cell 3 is overloaded and its tenants see timeouts. The router keeps sending that tenant to cell 3. It <b>never</b> moves the tenant to another cell on its own. This is correct, even though cell 3 is unhealthy: the poison cannot spread. Cells 1 and 2 are fine.', status: 'correct', flow: ['router>cell3'], err: ['cell3'], ok: ['cell1', 'cell2'], badges: { cell3: ['degraded', 'err'], router: ['no failover', 'info'] }, tone: 'err' },
+          { text: 'Inside the cell, <b>shuffle sharding</b> narrows the damage further. Each tenant uses its own 2 of the 8 workers. Most neighbours share at most one worker with the bad tenant, so they keep working on their other worker.', status: 'fix', nodes: ['cell3'], badges: { cell3: ['2 of 8 workers hit', 'warn'] }, tone: 'warn' },
+          { text: 'Operators slow down (throttle) or isolate the one tenant, and cell 3 recovers.', status: 'fix', ok: ['cell3'], badges: { cell3: ['tenant throttled', 'ok'] }, tone: 'ok' },
+          { text: '<b>The rule:</b> never send a tenant to another cell automatically because its cell looks unhealthy. Retrying a poison request in another cell turns a failure of 1 cell into a failure of all N. Move a tenant only by a deliberate action of the control plane. Add shuffle sharding inside a cell when workers keep no data of their own and clients retry.', status: 'choose', nodes: ['router', 'cell3'], badges: { router: ['never auto-move', 'info'] } }
         ]
       },
       {
-        id: 'grow', title: 'Cell is full: add a cell, move a tenant', tone: 'warn',
+        id: 'grow', title: 'A cell is full: add a cell and move one customer', tone: 'warn',
         steps: [
-          { text: 'Cell 2 reaches 80% of its tested limit because one tenant grew fast. Cells do not scale up past their limit. The control plane sees it in the per-cell health data.', flow: ['cell2>cp'], hot: ['cell2'], badges: { cell2: ['80% of limit', 'warn'] }, tone: 'warn' },
-          { text: 'The control plane creates a new cell from the same template and marks it ACTIVE. New tenants are placed there from now on.', flow: ['cp>cell3'], labels: { cell3: { label: 'Cell 4 (new)', sub: 'empty · same template' } }, ok: ['cell3'], badges: { cell3: ['created from code', 'ok'] } },
-          { text: 'It then migrates the big tenant: copy its data to the new cell, replicate changes, <b>pause that tenant\'s writes</b> for a few seconds, and verify.', flow: ['cell2>cell3'], labels: { cell3: { label: 'Cell 4 (new)', sub: 'copy + catch up' } }, warn: ['cell2'], badges: { cell2: ['tenant write-paused', 'warn'] } },
-          { text: 'The routing entry flips to the new cell and a new map version is published. Routers pick it up within seconds. The old copy is kept for a rollback window.', flow: ['cp>map', 'map>router', 'router>cell3'], labels: { cell3: { label: 'Cell 4 (new)', sub: 'serving big tenant' } }, ok: ['cell3', 'cell2'], badges: { map: ['v42 published', 'ok'] }, tone: 'ok' }
+          { text: 'Cell 2 reaches 80% of its tested limit because one tenant grew fast. A cell is not allowed to grow past its limit, because nobody has tested it at that size. The control plane sees the load in the health data of each cell.', status: 'problem', flow: ['cell2>cp'], hot: ['cell2'], badges: { cell2: ['80% of limit', 'warn'] }, tone: 'warn' },
+          { text: 'The control plane creates a new cell from the same template and marks it as active. New tenants are placed there from now on. Growing by adding cells is right: every cell stays at a size that has been tested.', status: 'correct', flow: ['cp>cell3'], labels: { cell3: { label: 'Cell 4 (new)', sub: 'empty · same template' } }, ok: ['cell3'], badges: { cell3: ['created from code', 'ok'] } },
+          { text: 'It then moves the big tenant. Copy its data to the new cell, keep copying new changes, <b>pause that tenant\'s writes</b> for a few seconds, and check that both copies match. The short pause is the price of not losing or doubling a write.', status: 'tradeoff', flow: ['cell2>cell3'], labels: { cell3: { label: 'Cell 4 (new)', sub: 'copy + catch up' } }, warn: ['cell2'], badges: { cell2: ['tenant write-paused', 'warn'] } },
+          { text: 'The control plane changes the tenant\'s entry in the routing table to the new cell and publishes a new version of the table. Routers pick it up within seconds. The old copy is kept for a while in case the move must be undone.', status: 'fix', flow: ['cp>map', 'map>router', 'router>cell3'], labels: { cell3: { label: 'Cell 4 (new)', sub: 'serving big tenant' } }, ok: ['cell3', 'cell2'], badges: { map: ['v42 published', 'ok'] }, tone: 'ok' },
+          { text: '<b>Scale by adding cells, never by growing a cell past its tested limit.</b> This only works if moving a tenant is built from day one and the router uses a table. Give your largest tenants a cell of their own, so they cannot crowd their neighbours.', status: 'choose', nodes: ['cp', 'map', 'cell3'], labels: { cell3: { label: 'Cell 4 (new)', sub: 'serving big tenant' } }, badges: { cp: ['add cells, move tenants', 'info'] } }
         ]
       },
       {
-        id: 'shared', title: 'Shared fate: the router and global services', tone: 'err',
+        id: 'shared', title: 'The weak spot: what all cells still share', tone: 'err',
         steps: [
-          { text: 'A config change adds a per-request call from the router to a global permissions service. It looked harmless and made a feature easier.', flow: ['edge>router', 'router>glob'], warn: ['router'], badges: { router: ['now calls a service', 'warn'] }, tone: 'warn' },
-          { text: 'The permissions service slows down. Router threads pile up waiting. Every cell is perfectly healthy and <b>nobody can reach any of them</b>.', flow: ['router>glob'], err: ['router', 'glob'], ok: ['cell1', 'cell2', 'cell3'], badges: { router: ['100% blast radius', 'err'] }, tone: 'err' },
-          { text: 'Fix: move the check into the cells, behind a cache. The router goes back to a map lookup. Global services are called from inside a cell, with timeouts and a cached last answer.', flow: ['router>cell2', 'cell2>glob'], ok: ['router', 'cell2'], badges: { cell2: ['cached answer', 'ok'] }, tone: 'ok' },
-          { text: 'Rule: anything shared by all cells (router, routing map, identity, the deploy pipeline itself) gets the strictest change control you have, and each one is listed as a <b>known shared-fate risk</b>.', nodes: ['router', 'map', 'glob', 'pipe'], badges: { pipe: ['can break all cells', 'warn'] } }
+          { text: 'A configuration change makes the router call a global permissions service on every request. It looked harmless and made a feature easier. It is the wrong choice: the router now depends on a live call.', status: 'wrong', flow: ['edge>router', 'router>glob'], warn: ['router'], badges: { router: ['now calls a service', 'warn'] }, tone: 'warn' },
+          { text: 'The permissions service slows down. The router\'s request threads pile up waiting for it. Every cell is perfectly healthy and <b>nobody can reach any of them</b>. The blast radius is back to 100%.', status: 'problem', flow: ['router>glob'], err: ['router', 'glob'], ok: ['cell1', 'cell2', 'cell3'], badges: { router: ['100% blast radius', 'err'] }, tone: 'err' },
+          { text: 'The fix: move the check into the cells, behind a cache. The router goes back to one table read. Global services are called from inside a cell, with a time limit and a saved last answer to fall back on.', status: 'fix', flow: ['router>cell2', 'cell2>glob'], ok: ['router', 'cell2'], badges: { cell2: ['cached answer', 'ok'] }, tone: 'ok' },
+          { text: '<b>The rule:</b> anything shared by all cells can take all of them down together. This is called <b>shared fate</b>. The router, the routing table, the identity service and the deploy pipeline itself are such parts. Keep that list short, change those parts with the strictest care you have, and write each one down as a known risk. <b>Never put business logic or a live lookup in the router.</b>', status: 'choose', nodes: ['router', 'map', 'glob', 'pipe'], badges: { pipe: ['can break all cells', 'warn'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask two questions. <b>Is an outage for every customer at once unacceptable?</b> And <b>is there one key, such as the tenant ID, that most requests stay inside?</b> The answers pick the design.', status: 'choose', nodes: ['router'], badges: { router: ['which key?', 'info'] } },
+          { text: '<b>Small product or small team:</b> stay with one shared stack and add limits per customer (quotas). N copies of everything are a real cost. Put the tenant ID in every request and table now, so you can split later. Also stay with one stack when most requests need data from many customers at once.', status: 'correct', flow: ['client>edge', 'edge>router', 'router>cell1'], ok: ['cell1'], badges: { cell1: ['one stack + quotas', 'ok'] }, tone: 'ok' },
+          { text: '<b>A global outage is unacceptable and you have a clear key:</b> choose cells, with each customer pinned to one cell. Size a cell to what you can load-test and to your largest customer, and aim for a blast radius the business accepts (often 5–10%).', status: 'correct', flow: ['client>edge', 'edge>router', ['router>cell1', 'router>cell2', 'router>cell3']], ok: ['cell1', 'cell2', 'cell3'], badges: { cell2: ['1/N per failure', 'ok'] }, tone: 'ok' },
+          { text: '<b>Inside that design:</b> route with a cached table (not a formula) so tenants can be moved. Release one cell at a time. Keep only the control plane global. Add shuffle sharding inside a cell when workers keep no data and clients retry.', status: 'correct', flow: ['cp>map', 'map>router'], nodes: ['pipe'], ok: ['map', 'router'], badges: { pipe: ['cell by cell', 'ok'], map: ['cached table', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> cells that share one database; business logic or live lookups in the router; moving a tenant to another cell automatically when its cell is unhealthy; releasing to all cells at once. And do not use cells to survive the loss of a region: that needs a multi-region design.', status: 'wrong', nodes: ['router', 'glob', 'pipe'], err: ['glob'], badges: { glob: ['no shared database', 'err'], router: ['keep it thin', 'warn'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real design choice for a cell-based system. Meter values are <em>illustrative</em> judgements, not benchmarks; the blast-radius numbers are plain arithmetic.',
+      intro: 'You are designing a service for many customers (tenants) and deciding how to split it into cells. Each row is one real design choice. Pick one option in each row, then read the diagram, the meters and the verdict below. For every meter a longer, greener bar is better and a short red bar is bad. The meter values are <em>illustrative</em> judgements, not benchmarks; the blast-radius numbers are plain arithmetic (1 divided by the number of cells).',
+      meterHelp: {
+        'Blast radius: cell failure': 'The share of customers hurt when one cell crashes. A longer bar means fewer customers hurt, which is better.',
+        'Blast radius: bad deploy': 'The share of customers who receive a bad release before it is stopped. A longer bar means fewer customers, which is better.',
+        'Noisy / poison tenant isolation': 'How well one heavy or harmful customer is kept away from the others. A longer bar is better.',
+        'Moving one tenant': 'How easily one customer can be moved to another cell, for example when it outgrows its cell. A longer bar is easier, which is better.',
+        'Router risk (shared fate)': 'How likely the router is to fail and take every cell down with it. A longer bar means a safer router, which is better.',
+        'Cost & operations': 'How cheap the design is to run. A longer bar means fewer stacks and less work, which is better.'
+      },
       controls: [
-        { id: 'key', label: 'Partition key', type: 'seg', value: 'tenant', options: [
-          { v: 'tenant', l: 'Tenant / account ID' }, { v: 'geo', l: 'Region' }, { v: 'rand', l: 'Random per request' }] },
-        { id: 'cells', label: 'Number of cells', type: 'seg', value: 20, options: [
-          { v: 1, l: '1' }, { v: 4, l: '4' }, { v: 20, l: '20' }, { v: 100, l: '100' }] },
-        { id: 'router', label: 'Router', type: 'seg', value: 'map', options: [
-          { v: 'hash', l: 'Stateless hash mod N' }, { v: 'map', l: 'Cached mapping table' }, { v: 'smart', l: 'Lookup + logic per request' }] },
-        { id: 'deploy', label: 'Deployment', type: 'seg', value: 'wave', options: [
-          { v: 'big', l: 'All cells at once' }, { v: 'wave', l: 'One cell, bake, then waves' }] },
-        { id: 'shared', label: 'Shared state', type: 'seg', value: 'cp', options: [
-          { v: 'db', l: 'Cells share a database' }, { v: 'cp', l: 'Only control plane is global' }] }
+        { id: 'key', label: 'What decides a request\'s cell (partition key)', hint: 'The value in each request that the router uses to pick a cell.', type: 'seg', value: 'tenant', options: [
+          { v: 'tenant', l: 'Tenant / account ID', hint: 'Each customer lives in exactly one cell. A failure or a harmful customer stays in that cell. Needs the tenant ID in every request.' }, { v: 'geo', l: 'Region', hint: 'One cell per geographic region. Good for keeping data inside a country and close to its users, but a whole region is a very large cell.' }, { v: 'rand', l: 'Random per request', hint: 'Any request can go to any cell. Load is spread evenly, but this is plain load balancing: a harmful request reaches every cell.' }] },
+        { id: 'cells', label: 'Number of cells', hint: 'How many full copies of the stack you run. One failing cell hurts 1 / N of the customers.', type: 'seg', value: 20, options: [
+          { v: 1, l: '1', hint: 'One shared stack. The cheapest. Any failure can hurt every customer.' }, { v: 4, l: '4', hint: 'One failing cell hurts 25% of customers. Few enough to run partly by hand.' }, { v: 20, l: '20', hint: 'One failing cell hurts 5% of customers. Everything must be automated.' }, { v: 100, l: '100', hint: 'One failing cell hurts 1% of customers. Running this is a full-time job for a platform team.' }] },
+        { id: 'router', label: 'How the router finds the cell', hint: 'The router is shared by every cell, so the less it does, the safer the whole system is.', type: 'seg', value: 'map', options: [
+          { v: 'hash', l: 'Stateless hash mod N', hint: 'A formula: turn the key into a number (a hash) and take the remainder after dividing by the number of cells. Nothing stored, so nothing to fail. But you cannot move one customer, and adding a cell moves most customers.' }, { v: 'map', l: 'Cached mapping table', hint: 'A table "tenant → cell" kept in the router\'s memory and refreshed in the background. Fast, and one customer can be moved by changing one entry.' }, { v: 'smart', l: 'Lookup + logic per request', hint: 'The router asks a database or runs business rules on every request. Flexible, but when that lookup is slow, no cell can be reached.' }] },
+        { id: 'deploy', label: 'How a new release is rolled out', hint: 'Most outages are caused by changes, so the order of a rollout matters.', type: 'seg', value: 'wave', options: [
+          { v: 'big', l: 'All cells at once', hint: 'Fast and simple. A bad release reaches every customer before anyone can react.' }, { v: 'wave', l: 'One cell, bake, then waves', hint: 'Release to one cell (the canary), wait and watch its alarms (the bake time), then continue in growing groups (waves). Slower, but a bad release stops at the first cell.' }] },
+        { id: 'shared', label: 'What the cells share', hint: 'Anything shared by all cells can take all of them down together.', type: 'seg', value: 'cp', options: [
+          { v: 'db', l: 'Cells share a database', hint: 'One database behind all cells. Cheaper, and queries across customers are easy, but the cells are no longer independent.' }, { v: 'cp', l: 'Only control plane is global', hint: 'Each cell has its own database. Only the management system (the control plane) is global, and requests do not pass through it.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -283,26 +316,26 @@
           { k: 'Noisy / poison tenant isolation', v: noisy >= 0.6 ? 'contained in its cell' : noisy >= 0.3 ? 'whole region shares it' : 'reaches every cell', s: clamp(noisy) },
           { k: 'Moving one tenant', v: N === 1 ? 'nothing to move' : K === 'rand' ? 'no tenant has a home' : R === 'hash' ? 'cannot: hash decides' : 'flip one map entry', s: clamp(move) },
           { k: 'Router risk (shared fate)', v: R === 'smart' ? 'high: depends on a live lookup' : R === 'map' ? 'low: serves from memory' : 'lowest: pure function', s: rr },
-          { k: 'Cost & operations', v: N === 1 ? 'one stack to run' : N <= 4 ? 'a few stacks, manual is possible' : N <= 20 ? 'needs full automation' : 'a platform team\'s full-time job', s: cost, hint: 'lower bar = more overhead' }
+          { k: 'Cost & operations', v: N === 1 ? 'one stack to run' : N <= 4 ? 'a few stacks, manual is possible' : N <= 20 ? 'needs full automation' : 'a platform team\'s full-time job', s: cost, hint: 'shorter bar = more overhead' }
         ];
         const notes = [];
         if (N === 1) notes.push('One cell is just a normal stack. That is a fine place to start: add the tenant ID to every request and table now so that splitting later is possible.');
         if (S === 'db') notes.push('A <b>shared database</b> means the cells are not independent. A lock storm, a full disk or a bad migration there takes all of them down, whatever the cell count.');
         if (K === 'rand' && N > 1) notes.push('Random routing is load balancing, not cells. A poison request or heavy tenant reaches <b>every</b> cell, and state cannot live in one place.');
-        if (K === 'geo' && N > 1) notes.push('Region as the key gives data residency and latency, but a region is a very large cell. Most designs use region first, then tenant-keyed cells inside each region.');
+        if (K === 'geo' && N > 1) notes.push('Region as the key keeps data in its country (data residency) and close to its users (low latency), but a region is a very large cell. Most designs use region first, then tenant-keyed cells inside each region.');
         if (R === 'hash' && N > 1) notes.push('<code>hash(tenant) mod N</code> needs no state, but adding a cell remaps most tenants, and you cannot move one hot tenant on its own. Consistent hashing reduces the first problem only.');
-        if (R === 'smart') notes.push('A router that calls a database or holds business rules is a <b>single shared failure domain</b> in front of every cell. Keep the map in memory and the logic in the cells.');
-        if (D === 'big' && N > 1) notes.push('Deploying everywhere at once makes a bad release a global outage. With N cells you already have N natural canary stages.');
+        if (R === 'smart') notes.push('A router that calls a database or holds business rules is <b>one shared point of failure</b> in front of every cell. Keep the table in memory and the logic in the cells.');
+        if (D === 'big' && N > 1) notes.push('Releasing everywhere at once makes a bad release a global outage. With N cells you already have N natural stages for a careful rollout.');
         if (D === 'wave' && N >= 100) notes.push('With 100 cells, waves with bake time can take days. Group cells into waves that grow (1, 5, 25, the rest) and automate the gate.');
         let verdict;
-        if (N === 1) verdict = '👍 <b>A single stack.</b> Simple and cheap; blast radius is 100% by design. Make it cell-ready (key everywhere) before you need cells.';
-        else if (S === 'db') verdict = '❌ <b>Cells in name only.</b> The shared database is the real blast radius. Give each cell its own data first.';
-        else if (R === 'smart') verdict = '❌ <b>The router is now your monolith.</b> Every cell shares its fate. Make it a cached map lookup and nothing else.';
-        else if (K === 'rand') verdict = '⚠ <b>This is a load balancer with extra steps.</b> Pick a key that pins a customer to one cell, or failures follow the traffic everywhere.';
-        else if (D === 'big') verdict = '⚠ <b>Isolated at runtime, not at deploy time.</b> Most outages come from changes: roll out cell by cell.';
-        else if (R === 'hash') verdict = '👍 <b>Good isolation, rigid placement.</b> Fine while cells are few and even; move to a mapping table before the first hot tenant.';
-        else if (N >= 100) verdict = '✅ <b>Very small blast radius</b>, at the price of heavy automation. Right for very large multi-tenant services; too much for most teams.';
-        else verdict = '✅ <b>A sound cell design:</b> tenant-keyed cells, a thin cached router, wave deployments, and only the control plane is global.';
+        if (N === 1) verdict = '👍 <b>Good for a small product or team: a single stack.</b> Simple and cheap, but any failure can hurt 100% of customers. <b>To prepare:</b> put the tenant ID in every request and table now, so you can split into cells later. <b>To shrink the blast radius:</b> raise the number of cells.';
+        else if (S === 'db') verdict = '❌ <b>Bad: cells in name only.</b> All cells depend on one database, so one database problem still hurts 100% of customers. <b>To fix it:</b> choose "Only control plane is global", so that each cell has its own data.';
+        else if (R === 'smart') verdict = '❌ <b>Bad: the router can now take every cell down.</b> It waits on a lookup for every request, and every cell shares that risk. <b>To fix it:</b> choose "Cached mapping table" and keep the logic inside the cells.';
+        else if (K === 'rand') verdict = '⚠ <b>Bad for isolation: this is load balancing, not cells.</b> A harmful request or a heavy customer reaches every cell. <b>To fix it:</b> choose a key that pins each customer to one cell, usually the tenant ID.';
+        else if (D === 'big') verdict = '⚠ <b>Only half protected.</b> A crash stays in one cell (good), but a bad release still reaches all cells at once (bad), and most outages come from changes. <b>To fix it:</b> choose "One cell, bake, then waves".';
+        else if (R === 'hash') verdict = '👍 <b>Good while cells are few and evenly loaded.</b> Isolation is strong and the router has nothing that can fail. The weakness: you cannot move one heavy customer, and adding a cell moves most customers. <b>To fix it:</b> switch to "Cached mapping table" before the first customer outgrows its cell.';
+        else if (N >= 100) verdict = '✅ <b>Good for very large services with many customers.</b> One failure hurts about 1% of customers. The cost is heavy automation and a team that does only this. <b>Too much for most teams:</b> 20 cells give 5% for far less work.';
+        else verdict = '✅ <b>Good: a sound cell design for a service where an outage for every customer is unacceptable.</b> Customers are pinned to cells by ' + (K === 'geo' ? 'region (a region is a very large cell, so most designs add tenant-keyed cells inside each region)' : 'tenant ID') + ', the router only reads a cached table, releases go cell by cell, and only the control plane is global. The cost: ' + N + ' stacks to run, and work that spans customers gets harder.';
         const labels = {
           router: { label: 'Cell router', sub: R === 'hash' ? 'hash(key) mod N' : R === 'map' ? 'in-memory map' : 'DB lookup + rules' },
           cell1: { label: N === 1 ? 'The stack' : 'Cell 1', sub: D === 'wave' && N > 1 ? 'canary cell' : 'app · queue · DB' },
@@ -329,8 +362,8 @@
     },
 
     widget: {
-      title: 'Blast-radius lab: no isolation, cells, shuffle sharding',
-      caption: 'Each dot is a customer; each box is a worker. Pick how customers are assigned to workers, then <b>tap a customer</b> to make it send poison requests that crash every worker it uses. Count who is fully down, who is degraded and who never noticed. The lab compares the result with the formula 1 / C(n, k).'
+      title: 'Blast-radius lab: one harmful customer, three ways to share workers',
+      caption: 'Each box at the top is a worker (a server). Each dot below is a customer. First pick how customers are given workers: <b>no isolation</b> (everyone uses every worker), <b>fixed groups</b> (cells: a customer lives in one group of workers) or <b>shuffle sharding</b> (each customer gets its own random set). Then <b>tap a customer</b>. It becomes a poison customer whose requests crash every worker it uses. Red customers are fully down, orange ones lost some of their workers and still work, green ones noticed nothing. Try the three modes in that order with the same numbers: everyone down, then one whole group down, then almost nobody down. Tap a worker to break one machine and see that this kind of failure does not spread. <b>Run 500 trials</b> to check the result against the formula 1 / C(n, k), where C(n, k) is the number of ways to choose k workers out of n. The log says after each action whether the result is good or bad.'
     },
 
     realWorld: {
@@ -369,22 +402,22 @@
     tradeoffs: {
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
-        ['Isolation unit', '<b>Shared stack + quotas</b>: one fleet, per-tenant limits', '<b>Cells</b>: N full copies, tenant pinned to one', 'Quotas first. Cells when a global outage is no longer acceptable and you can automate N stacks'],
-        ['Routing', '<b>Hash mod N</b>: no state, no lookup', '<b>Mapping table</b>: explicit tenant → cell, cached in the router', 'Mapping table almost always: you need to move single tenants and add cells without reshuffling'],
+        ['Isolation unit', '<b>Shared stack + quotas</b>: one group of servers, with limits per customer (tenant)', '<b>Cells</b>: N full copies, tenant pinned to one', 'Quotas first. Cells when an outage for everyone is no longer acceptable and you can automate running N stacks'],
+        ['Routing', '<b>Hash mod N</b>: a formula on the key (hash, then remainder after dividing by the number of cells); nothing stored, nothing to look up', '<b>Mapping table</b>: explicit tenant → cell, cached in the router', 'Mapping table almost always: you need to move single tenants, and to add cells without moving everyone else'],
         ['Cell size', '<b>Few large cells</b>: cheaper, less to operate, bigger blast radius', '<b>Many small cells</b>: tiny blast radius, more overhead, big tenants may not fit', 'Size a cell to what you can load-test and to your largest tenant; aim for a blast radius the business accepts (often 5–10%)'],
-        ['Inside a cell', '<b>Plain shards</b>: tenant → one worker group', '<b>Shuffle sharding</b>: tenant → its own combination of workers', 'Shuffle sharding when workers are stateless and clients retry; plain shards when each tenant\'s data lives on specific nodes'],
-        ['Cross-cell needs', '<b>Live call</b> to another cell or a global service', '<b>Async copy</b> of the data into each cell', 'Async copy by default. A live call only from inside a cell, with a timeout and a cached fallback'],
-        ['Tenant placement', '<b>Fill cell by cell</b>: dense, cheap', '<b>Spread evenly</b>, keep headroom, isolate "whales"', 'Spread with headroom; give the largest tenants a dedicated cell so they cannot crowd neighbours']
+        ['Inside a cell', '<b>Plain shards</b>: tenant → one fixed group of workers', '<b>Shuffle sharding</b>: tenant → its own combination of workers', 'Shuffle sharding when workers keep no data of their own (stateless) and clients retry; plain shards when each tenant\'s data lives on specific machines'],
+        ['Cross-cell needs', '<b>Live call</b> to another cell or a global service', '<b>Background (asynchronous) copy</b> of the data into each cell', 'Background copy by default. A live call only from inside a cell, with a time limit and a saved answer to fall back on'],
+        ['Tenant placement', '<b>Fill cell by cell</b>: dense, cheap', '<b>Spread evenly</b>, keep spare room, isolate the very largest tenants ("whales")', 'Spread with spare room; give the largest tenants a cell of their own so they cannot crowd their neighbours']
       ]
     },
     failures: [
-      { f: 'Router is a single point of failure', detect: 'All cells healthy on their own dashboards while global error rate is 100%; router latency tracks a dependency', fix: 'In-memory map with last-known-good fallback; no per-request dependencies; strict change control; or DNS-per-cell so there is no router hop.' },
-      { f: 'Hidden shared dependency', detect: 'Several cells degrade at the same minute; trace shows the same global service or database', fix: 'Inventory every cross-cell resource; move it into the cells or cache its answers; accept and document the few that must stay global.' },
+      { f: 'Router is a single point of failure', detect: 'All cells healthy on their own dashboards while global error rate is 100%; router latency tracks a dependency', fix: 'Keep the table in memory and fall back to the last good copy; let the router call nothing per request; change it with strict care; or give each cell its own DNS name so there is no router at all.' },
+      { f: 'Hidden shared dependency', detect: 'Several cells degrade at the same minute; trace shows the same global service or database', fix: 'List every resource that more than one cell uses; move it into the cells or cache its answers; accept and write down the few that must stay global.' },
       { f: 'Failing over a poison tenant to another cell', detect: 'Cells fail one after another, minutes apart, following one tenant', fix: 'Never reroute a tenant automatically because its cell is unhealthy. Throttle the tenant; migrate only by a deliberate control-plane action.' },
       { f: 'Cell drift', detect: 'An incident reproduces in cell 9 only; config diff shows hand edits; cells run 4 different releases', fix: 'Create every cell from one template; block manual changes; pipeline must finish or roll back a wave within a fixed time.' },
       { f: 'Whale tenant outgrows its cell', detect: 'One tenant is &gt; 30% of a cell\'s load; cell utilisation near its tested limit', fix: 'Dedicated cell for large tenants; per-tenant quotas; placement that weighs tenant size, not tenant count.' },
-      { f: 'Migration loses or duplicates writes', detect: 'Row counts or checksums differ between source and target after the flip', fix: 'Pause the tenant\'s writes during the flip; verify before switching; fence the old cell (reject writes for that tenant); keep a rollback window.' },
-      { f: 'Control plane outage stops traffic', detect: 'Routing errors when the placement API is down', fix: 'Static stability: routers and cells run from local copies of what they need. The control plane is only needed to change things.' }
+      { f: 'Migration loses or duplicates writes', detect: 'Row counts or checksums differ between source and target after the flip', fix: 'Pause the tenant\'s writes during the flip; verify before switching; make the old cell reject writes for that tenant (fencing); keep the old copy for a while so the move can be undone.' },
+      { f: 'Control plane outage stops traffic', detect: 'Routing errors when the placement API is down', fix: 'Static stability: routers and cells run from their own local copies of what they need. The control plane is needed only to change things.' }
     ],
 
     interview: [

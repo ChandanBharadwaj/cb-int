@@ -10,31 +10,31 @@
     domain: 4,
     title: 'Durable Execution & Workflow Engines',
     examples: 'Temporal, AWS Step Functions, Uber Cadence',
-    tagline: 'Write a long-running business process as <b>ordinary code</b>. The engine records every step in an <b>event history</b>, so after a crash it <b>replays</b> the code and continues exactly where it stopped, even if that is thirty days later.',
+    tagline: 'Write a long-running business process as <b>ordinary code</b>. A workflow engine records the result of every step in a log called the <b>event history</b>. After a crash it runs the code again and answers each finished step from that log (a <b>replay</b>), so the process continues exactly where it stopped, even if that is thirty days later.',
     tldr: {
-      problem: 'A process such as "reserve stock, charge the card, wait three days for approval, ship" outlives any one request, pod or deploy. Kept in memory it dies with the process. Hand-built with queues, status columns and cron jobs it turns into scattered code nobody can follow.',
-      idea: 'Split the code in two. A <b>workflow</b> is deterministic code that only decides what to do next. <b>Activities</b> do the real work (calls, writes). The engine stores each result in an append-only <b>event history</b>. To recover, it runs the workflow code again from the top and feeds it the recorded results instead of repeating the work.',
-      insight: 'The engine does not save your variables; it <b>rebuilds them by replay</b>. That is why workflow code must be <b>deterministic</b>, why changing the code of a running workflow needs <b>versioning</b>, and why activities, which run <b>at least once</b>, must be <b>idempotent</b>.',
+      problem: 'A process such as "reserve stock, charge the card, wait three days for approval, ship" lasts longer than any one request, any one running copy of a service (a pod), or any one release. If its progress is kept in memory, it dies with the process. If it is built by hand from queues, status columns and scheduled clean-up jobs (cron jobs), it turns into scattered code that nobody can follow.',
+      idea: 'Split the code in two. A <b>workflow</b> is code that only decides what to do next, and decides the same way every time it is run (it is <b>deterministic</b>). <b>Activities</b> do the real work, such as calling another service or writing to a database. The engine stores each result in an <b>event history</b>, a log that is only ever added to. To recover, it runs the workflow code again from the top and hands it the recorded results, so no finished work is repeated.',
+      insight: 'The engine does not save your variables; it <b>rebuilds them by replay</b>. Three rules follow. Workflow code must be <b>deterministic</b>, or the replay takes a different path. Changing the code of a workflow that is still running needs <b>versioning</b>, or the new code no longer matches the old history. And activities run <b>at least once</b> (sometimes twice), so they must be <b>idempotent</b>: safe to run again with no extra effect.',
       numbers: [
         { v: '51,200', l: 'events before Temporal terminates a workflow; warns at 10,240 (Temporal docs)' },
-        { v: '1 year', l: 'maximum run time of a Step Functions Standard execution; 25,000 events (AWS docs)' },
-        { v: '≥ 1', l: 'times an activity runs when retries are on: at-least-once, never exactly-once' }
+        { v: '1 year', l: 'maximum run time of a Step Functions Standard execution; 25,000 events (Amazon Web Services (AWS) docs)' },
+        { v: '≥ 1', l: 'times an activity runs when retries are on. This is called at-least-once. No engine can promise exactly once' }
       ]
     },
 
     intro: {
-      what: '<b>Durable execution</b> means a function keeps its progress even when the machine running it dies. You write the business process as normal code, called a <b>workflow</b>. A <b>workflow engine</b> records each completed step in a log. If the process crashes, another machine reads the log and carries on from the same line, with the same variables.',
+      what: 'Some business processes take days and many steps. An order is reserved, paid, approved by a person and shipped. A normal program keeps its progress, meaning which line it is on and the values of its variables, in the memory of one machine. But machines do not live that long. Services are restarted by every release (deploy) and by every crash, and the memory is lost with them.<br><br><b>Durable execution</b> means a function keeps its progress even when the machine running it dies. You write the process as normal code, called a <b>workflow</b>. A <b>workflow engine</b> is a separate service that records each completed step in a log, the <b>event history</b>. If the machine dies, another machine reads the log and carries on from the same line, with the same variables.<br><br>The code is split into two kinds. <b>Workflow code</b> only decides what happens next: "reserve stock, then charge, then wait". <b>Activities</b> do the real work and cause <b>side effects</b>, which are changes outside the program such as a charged card or a sent email. The engine runs each activity, retries it when it fails, and writes its result into the history.<br><br>Recovery works by <b>replay</b>. The engine does not store your variables. A new worker runs the workflow code again from the first line. Each time the code asks for a step that is already in the history, it gets the saved result at once and the step is not done again. When the history runs out, the code is on the same line as before the crash, with the same variables, and continues.<br><br>Three rules follow from replay. Workflow code must be <b>deterministic</b>: given the same history it must ask for the same steps in the same order, so it may not read the clock or pick random numbers by itself. Changing the code while workflows are still running needs <b>versioning</b>. And an activity can run more than once (<b>at least once</b>), so it must be <b>idempotent</b>: a second run has no extra effect.<br><br>Why it matters: waiting three days becomes one line of code (a <b>durable timer</b> stored in the engine, not a sleeping thread). The whole process is readable in one place. And for every running order you can see which step it is on and why it is stuck.',
       analogy: {
         icon: '🎮',
         title: 'A game that saves after every move',
         text: 'Picture a board game app that writes down every move. If your phone dies, the app replays the list of moves on a fresh board and you are back in the same position. A workflow engine does this for code: it writes down the result of every step and rebuilds the state by replaying them. The comparison has one catch. Replay only works if the rules give the same result each time, so workflow code must not read the clock or roll dice on its own.'
       },
-      problem: 'An order service charges a card and then sleeps for three days waiting for a manager to approve a large order. On day two the service is redeployed. The sleeping thread is gone, and so is the knowledge that this order was half done. The question this page answers is <b>how do you run a process that takes days and many steps when no single machine lives that long?</b>',
+      problem: 'An order service handles a large order in one method. It reserves stock, charges the card $40, and then sleeps for three days while a manager approves. After approval it calls shipping.<br><br>On day two the team releases a new version, and the service is restarted. The sleeping thread is gone. So is the knowledge that this order was half done.<br><br><b>What the customer sees:</b> $40 was taken, and nothing ships. <b>What the system knows:</b> nothing. No row, no log entry and no timer says "order 812 is waiting for approval and must ship on day three".<br><br>Retrying the whole method from the top is not safe either, because it would charge the card a second time. The question this page answers is <b>how do you run a process that takes days and many steps when no single machine lives that long?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Keep the process in memory',
-          text: 'One method runs the whole process: call stock, call payments, <code>sleep</code>, call shipping. The state lives in local variables on one pod. It reads well and passes every test.',
+          text: 'One method runs the whole process: call stock, call payments, <code>sleep</code>, call shipping. The progress lives in local variables in the memory of one pod (one running copy of the service). It reads well and passes every test. <b>This works until</b> that pod restarts in the middle, and over three days it will.',
           scene: {
             nodes: [
               { id: 'svc', label: 'Order service', sub: 'one long method', kind: 'service', at: [210, 0] },
@@ -49,7 +49,7 @@
         {
           stage: 'breaks',
           title: 'The pod restarts on day two',
-          text: 'A deploy or a crash kills the pod. The card was charged, the three-day wait is lost and shipping is never called. Teams patch this with status columns, queues and cron sweepers until the process is spread over ten places.',
+          text: 'A release or a crash kills the pod. The card was charged, the three-day wait is lost and shipping is never called. Teams patch this with status columns, queues and scheduled jobs that look for stuck orders, until the process is spread over ten places. <b>This is the problem:</b> progress that lives only in memory is lost on every restart, and nobody can see which orders are half done.',
           scene: {
             nodes: [
               { id: 'svc', label: 'Order service', sub: 'restarted', kind: 'service', at: [210, 0] },
@@ -65,7 +65,7 @@
         {
           stage: 'fix',
           title: 'Record every step, replay to resume',
-          text: 'The engine writes each step\'s result to an <b>event history</b>. A new worker runs the same code from the top. Steps already in the history return their saved result at once; the code reaches the same line and continues.',
+          text: 'The engine writes the result of each step to an <b>event history</b>. A new worker runs the same code from the top. Steps already in the history return their saved result at once, so the card is not charged again. The code reaches the same line and continues. <b>This is the fix because</b> progress now lives in a durable log, not in one machine\'s memory. <b>Choose otherwise</b> for a process of two or three steps that ends in seconds: a queue and a status column are enough.',
           scene: {
             nodes: [
               { id: 'svc', label: 'Workflow code', sub: 'new worker, replay', kind: 'service', at: [70, 0] },
@@ -92,36 +92,48 @@
         'Very high rate, sub-millisecond logic, or large data moving between steps: use a stream processor and keep the engine for control flow. For the cross-service consistency pattern itself, see <a href="event-driven-sagas.html">sagas</a>'
       ],
       glossary: [
-        { term: 'Workflow', def: 'Deterministic code that describes the order of steps; it decides what to do next and performs no side effects itself.' },
+        { term: 'Durable execution', def: 'Running code so that its progress survives crashes and restarts of the machine it runs on.' },
+        { term: 'Workflow', def: 'Deterministic code that describes the order of steps. It decides what to do next and causes no side effects itself.' },
+        { term: 'Workflow engine', def: 'The service that stores histories, hands out work to workers, retries activities and fires timers.' },
         { term: 'Activity', def: 'One unit of real work, such as an HTTP call or a database write, which may fail and is retried by the engine.' },
-        { term: 'Event history', def: 'The append-only log of everything that happened to one workflow run: steps scheduled, results, timers, signals.' },
+        { term: 'Side effect', def: 'A change outside the program: a charged card, a sent email, a written row.' },
+        { term: 'Event history', def: 'The log of everything that happened to one workflow run: steps scheduled, results, timers, signals. Entries are only added, never changed (append-only).' },
         { term: 'Replay', def: 'Running the workflow code again from the start and answering each step from the history, to rebuild its state.' },
-        { term: 'Deterministic', def: 'Given the same history, the code issues the same steps in the same order every time.' },
+        { term: 'Deterministic', def: 'Given the same history, the code asks for the same steps in the same order every time.' },
+        { term: 'Non-determinism error', def: 'During replay the code asks for a step that does not match the next one in the history. The run stops until code and history agree again.' },
+        { term: 'Worker', def: 'Your own process that runs workflow code or activity code. It asks the engine for tasks; the engine never calls it.' },
+        { term: 'Task queue', def: 'The list of work waiting for workers: "decide the next step" tasks and "do this activity" tasks.' },
         { term: 'Durable timer', def: 'A sleep stored in the engine, not in a thread, so it survives restarts and can last months.' },
         { term: 'Signal', def: 'A message delivered to a running workflow from outside, such as "manager approved".' },
-        { term: 'Idempotent', def: 'Safe to run twice: the second run has no extra effect.' }
+        { term: 'At-least-once', def: 'A step is run one or more times, never zero. A retry after a lost answer makes it run twice.' },
+        { term: 'Idempotent', def: 'Safe to run twice: the second run has no extra effect.' },
+        { term: 'Idempotency key', def: 'An ID that is the same on every attempt of one step, so the receiver can recognise a repeat and do the work only once.' },
+        { term: 'Versioning (patching, pinning)', def: 'Ways to change workflow code while old runs exist. Patching keeps the old path in the code behind a version check. Pinning keeps old runs on workers with the old code.' },
+        { term: 'Continue-as-new', def: 'Ending a run and starting a fresh one with the same ID and a short summary of its state, so the history does not grow without limit.' },
+        { term: 'Software development kit (SDK)', def: 'The library from the engine vendor that you use in your code. It does the replay and gives safe versions of the clock, random numbers and sleep.' },
+        { term: 'Pod', def: 'One running copy of a service in a container. Pods are replaced on every release.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Workflow code is deterministic</b>: no wall clock, random numbers, threads or I/O; use the engine\'s versions of each',
+        '<b>Workflow code is deterministic</b>: it does not read the clock, pick random numbers, start threads or do input/output by itself; it uses the engine\'s versions of each',
         '<b>All side effects live in activities</b>, each with a timeout and a retry policy',
         '<b>Activities are idempotent</b>: they run at least once, so a repeat must be harmless',
         '<b>Waiting is done with durable timers and signals</b>, never with a thread that sleeps',
-        '<b>Every change to workflow code is versioned</b> so that runs already in flight still replay',
-        '<b>History stays bounded</b>: long or endless workflows restart with a fresh history (continue-as-new)'
+        '<b>Every change to workflow code is versioned</b> so that runs that have already started can still be replayed',
+        '<b>History stays limited in size</b>: long or endless workflows restart with a fresh history (continue-as-new)'
       ],
       nonFunctional: [
         'No lost progress: a worker crash delays a workflow by seconds, never loses a completed step',
         'Zero duplicate business effects under activity retry tests (charges, emails, shipments)',
-        'Workflow task latency p99 &lt; 200 ms on warm workers (<em>example target</em>)',
+        'A worker decides the next step in under 200 ms for 99% of tasks (written p99 &lt; 200 ms; p99 is the 99th percentile), on workers that already hold the run in memory (<em>example target</em>)',
         'Every run inspectable: current step, full history, failure reason, in one UI',
-        'Replay test in CI: recorded production histories must replay against the new build',
+        'Replay test in the automated build, called continuous integration (CI): histories recorded in production must replay against the new build',
         'History per run well under the engine limit, e.g. &lt; 20% of it (<em>rule of thumb</em>)'
       ],
       outOfScope: [
-        '<b>Side effects in workflow code</b>: an HTTP call or DB write there repeats on every replay',
+        '<b>Side effects in workflow code</b>: an HTTP call or database (DB) write there is repeated on every replay',
         '<b>Non-idempotent activities</b> with retries on: double charges after a timeout',
         '<b>Deploying changed workflow code with no versioning</b>: running workflows fail to replay',
         '<b>Megabyte payloads in the history</b>: pass a reference to object storage instead',
@@ -130,32 +142,33 @@
     },
 
     calculator: {
+      intro: 'This estimates how much history a workflow engine has to store and re-read. Every activity, timer and signal adds a few <b>events</b> to the history of its workflow. Set how many workflows start per day, how many activities and waits each one has, and how long a workflow stays open. Look at two things: how close one workflow comes to the history limit of the engine, and how much storage all histories need. One thing to try: slide "Activities per workflow" to 2,000, as in a loop over many items. One workflow then has about 12,000 events and gets a warning to split it.',
       inputs: [
-        { id: 'starts', label: 'Workflows started per day', min: 100, max: 100000000, value: 200000, log: true, fmt: 'num' },
-        { id: 'acts', label: 'Activities per workflow', min: 1, max: 2000, value: 8, log: true },
-        { id: 'waits', label: 'Timers + signals per workflow', min: 0, max: 500, value: 2 },
-        { id: 'ev', label: 'Average event size (inputs + results)', min: 200, max: 200000, value: 1500, log: true, fmt: 'bytes' },
-        { id: 'life', label: 'How long a workflow stays open', min: 0.01, max: 365, value: 3, step: 0.01, unit: 'days', log: true },
-        { id: 'keep', label: 'History kept after completion', min: 1, max: 90, value: 7, unit: 'days' }
+        { id: 'starts', label: 'Workflows started per day', help: 'How many new processes (for example orders) begin each day.', min: 100, max: 100000000, value: 200000, log: true, fmt: 'num' },
+        { id: 'acts', label: 'Activities per workflow', help: 'How many steps of real work (calls, writes) one workflow does. Each adds about 6 events to its history.', min: 1, max: 2000, value: 8, log: true },
+        { id: 'waits', label: 'Timers + signals per workflow', help: 'How many times one workflow sleeps or waits for a message from outside. Each adds about 5 events.', min: 0, max: 500, value: 2 },
+        { id: 'ev', label: 'Average size of one event (inputs + results)', help: 'The data stored with each event. Smaller is better: store large data elsewhere and keep only a reference.', min: 200, max: 200000, value: 1500, log: true, fmt: 'bytes' },
+        { id: 'life', label: 'How long a workflow stays open', help: 'From start to finish, including the time it sleeps. Longer means more workflows open at once.', min: 0.01, max: 365, value: 3, step: 0.01, unit: 'days', log: true },
+        { id: 'keep', label: 'Days the history is kept after a workflow ends', help: 'Kept so you can inspect finished runs. Longer costs more storage.', min: 1, max: 90, value: 7, unit: 'days' }
       ],
       outputs: [
-        { label: 'Events per workflow (estimate)', fmt: 'raw', f: (v) => big(evPerWf(v)) + ' events · ' + bytes(evPerWf(v) * v.ev) },
-        { label: 'Share of history limit: Temporal 51,200 · Step Functions 25,000', fmt: 'raw', f: (v) => { const e = evPerWf(v); const a = e / 51200 * 100, b = e / 25000 * 100; const f = (x) => (x < 1 ? x.toFixed(2) : Math.round(x)) + '%'; return f(a) + ' · ' + f(b) + (e > 10240 ? ' ⚠ split the workflow' : ''); } },
-        { label: 'Workflows open at the same time', fmt: 'raw', f: (v) => big(v.starts * v.life) },
-        { label: 'Events written per second (engine load)', fmt: 'raw', f: (v) => big(v.starts * evPerWf(v) / 86400) + ' / s' },
-        { label: 'History storage: open + retained runs', fmt: 'raw', f: (v) => bytes(v.starts * (v.life / 2 + v.keep) * evPerWf(v) * v.ev) },
-        { label: 'Events re-read when a cold worker replays one run (average)', fmt: 'raw', f: (v) => big(evPerWf(v) / 2) + ' events · ' + bytes(evPerWf(v) / 2 * v.ev) }
+        { label: 'Events in one workflow (estimate)', help: 'The length and size of the history of one run. Lower is better: a worker that takes over must re-read it.', fmt: 'raw', f: (v) => big(evPerWf(v)) + ' events · ' + bytes(evPerWf(v) * v.ev) },
+        { label: 'Share of the history limit used: Temporal 51,200 events · Step Functions 25,000 events', help: 'An engine stops a run that reaches its limit. Stay far below 100%; a warning appears above 10,240 events.', fmt: 'raw', f: (v) => { const e = evPerWf(v); const a = e / 51200 * 100, b = e / 25000 * 100; const f = (x) => (x < 1 ? x.toFixed(2) : Math.round(x)) + '%'; return f(a) + ' · ' + f(b) + (e > 10240 ? ' ⚠ split the workflow' : ''); } },
+        { label: 'Workflows open at the same time', help: 'Starts per day times days open. Sleeping workflows use storage only, no threads and no worker memory.', fmt: 'raw', f: (v) => big(v.starts * v.life) },
+        { label: 'Events written per second (load on the engine)', help: 'How many history entries the engine must store each second. This decides the size of the engine\'s database.', fmt: 'raw', f: (v) => big(v.starts * evPerWf(v) / 86400) + ' / s' },
+        { label: 'Storage for all histories: open runs + finished runs still kept', help: 'Total disk space for histories. Lower is better.', fmt: 'raw', f: (v) => bytes(v.starts * (v.life / 2 + v.keep) * evPerWf(v) * v.ev) },
+        { label: 'Events re-read when a new worker replays one run (average)', help: 'A worker that does not have the run in memory reads the history so far and replays it. Lower is better: long histories make every recovery slower.', fmt: 'raw', f: (v) => big(evPerWf(v) / 2) + ' events · ' + bytes(evPerWf(v) / 2 * v.ev) }
       ],
-      note: 'Event counts are an <em>estimate</em> in the style of Temporal: about 6 history events per activity (scheduled, started, completed, plus the workflow task that reacts to it) and about 5 per timer or signal. Step Functions counts differently but lands in the same range per state. Open runs are assumed to be half way through on average. The limits are from vendor documentation: Temporal terminates a run at 51,200 events or 50 MB and warns at 10,240; Step Functions Standard fails an execution at 25,000 events. Slide <b>Activities</b> to 2,000 to see why a loop over many items needs child workflows or continue-as-new.'
+      note: '<b>How the numbers are worked out.</b> Event counts are an <em>estimate</em> in the style of Temporal: about 6 history events per activity (scheduled, started, completed, plus the workflow task that reacts to it), about 5 per timer or signal, plus 5 fixed events per run. Step Functions counts differently but lands in the same range per state. Open runs are assumed to be half way through on average. The limits are from vendor documentation: Temporal terminates a run at 51,200 events or 50 MB and warns at 10,240; Step Functions Standard fails an execution at 25,000 events. <b>What to notice:</b> an ordinary workflow uses well under 1% of the limit, but a loop over many items reaches it quickly. Such a workflow must be split into child workflows or restarted with a fresh history (continue-as-new).'
     },
 
     api: [
-      { m: 'RPC', p: 'StartWorkflow(workflowId, type, input)', d: 'The <b>workflow ID is a business key</b> (<code>order-812</code>). The engine allows one open run per ID, so a client that retries the start cannot create two workflows. This is idempotency at the front door.' },
+      { m: 'RPC', p: 'StartWorkflow(workflowId, type, input)', d: 'A remote procedure call (RPC) to the engine that starts a run. The <b>workflow ID is a business key</b> (<code>order-812</code>). The engine allows one open run per ID, so a client that retries the start cannot create two workflows. This makes the start itself idempotent.' },
       { m: 'RPC', p: 'Signal(workflowId, name, payload)', d: 'Delivers an outside event such as <code>approve</code> to a running workflow. It is appended to the history and wakes the workflow. <b>Query</b> reads state without changing it.' },
-      { m: 'DOC', p: 'Activity contract', d: 'For each activity: input, result, <b>idempotency key</b>, start-to-close timeout, retry policy (initial interval, backoff, max attempts) and which errors are <b>not</b> retried (card declined).' },
-      { m: 'POLICY', p: 'Workflow change policy', d: 'Any change that adds, removes or reorders steps needs a version guard or a new worker version. CI replays a sample of recorded histories against the new build and blocks the merge on a mismatch.' },
-      { m: 'YAML', p: 'State machine definition (Step Functions ASL)', d: 'The alternative to workflow-as-code: states, <code>Retry</code> and <code>Catch</code> blocks, <code>Wait</code> states and task tokens for callbacks, written as JSON or YAML and versioned with the infrastructure.' },
-      { m: 'SLO', p: 'Workflow health', d: '99.9% of order workflows finish within 4 days; schedule-to-start latency of the task queue p99 &lt; 1 s; zero workflows stuck on a non-determinism error for more than 15 minutes.' }
+      { m: 'DOC', p: 'Activity contract', d: 'For each activity: input, result, <b>idempotency key</b>, the time limit for one attempt (start-to-close timeout), the retry policy (first wait, how the wait grows, maximum attempts) and which errors are <b>not</b> retried (card declined).' },
+      { m: 'POLICY', p: 'Workflow change policy', d: 'Any change that adds, removes or reorders steps needs a version check in the code or a new worker version. The automated build (CI) replays a sample of recorded histories against the new build and blocks the merge when one does not match.' },
+      { m: 'YAML', p: 'State machine definition (Step Functions ASL)', d: 'The alternative to writing the workflow as code: describe it as data in the Amazon States Language (ASL). You list states, <code>Retry</code> and <code>Catch</code> blocks, <code>Wait</code> states and task tokens for callbacks, as JSON or YAML, and version the file with the infrastructure.' },
+      { m: 'SLO', p: 'Workflow health', d: 'A service level objective (SLO) is a measurable target you promise to keep. Here: 99.9% of order workflows finish within 4 days; a task waits in the queue for a worker less than 1 s for 99% of tasks (schedule-to-start latency, p99 &lt; 1 s); zero workflows stuck on a non-determinism error for more than 15 minutes.' }
     ],
     dataModel: [
       { name: 'history_event', store: 'Engine store (Cassandra, Postgres, MySQL…)', fields: [['workflow_id', 'text', 'pk'], ['run_id', 'uuid', 'pk'], ['event_id', 'bigint', 'sk'], ['type', 'ActivityTaskScheduled|…Completed|TimerFired|SignalReceived|MarkerRecorded'], ['payload', 'bytes'], ['ts', 'timestamptz']], note: 'Append-only, ordered per run. This is the source of truth; workflow state is whatever the code computes when it replays these rows.' },
@@ -196,65 +209,88 @@
 
     scenarios: [
       {
-        id: 'happy', title: 'One step, end to end', tone: 'ok',
+        id: 'happy', title: 'Normal run: one step from start to saved result', tone: 'ok',
         steps: [
-          { text: 'The order service starts workflow <code>order-812</code>. The engine appends <b>WorkflowStarted</b> to a new history and puts a <b>workflow task</b> on the queue. The caller gets an answer straight away.', flow: ['client>api', 'api>hist', 'hist>tq'], badges: { hist: '1 event' } },
-          { text: 'A workflow worker picks up the task and runs your code. The code reaches <code>chargeCard()</code>. The worker does <b>not</b> call anything; it returns a command: "schedule activity chargeCard".', flow: ['tq>wf', 'wf>hist'], badges: { wf: ['command: schedule', 'info'] } },
-          { text: 'The engine appends <b>ActivityTaskScheduled</b> and queues an activity task. An activity worker takes it and calls the payment API.', flow: ['hist>tq', 'tq>act', 'act>ext'], badges: { act: 'attempt 1' } },
-          { text: 'The activity returns. The engine appends <b>ActivityTaskCompleted</b> with the result and queues a new workflow task. The result is now durable.', flow: ['act>tq', 'tq>hist'], ok: ['act', 'hist'], badges: { hist: ['result saved', 'ok'] } },
-          { text: 'The workflow worker continues from <code>chargeCard()</code> with the saved result and issues the next command. Each step is this same loop: <b>decide, record, do, record</b>.', flow: ['hist>tq', 'tq>wf'], ok: ['wf'], tone: 'ok' }
+          { text: 'The order service starts workflow <code>order-812</code>. The engine adds the event <b>WorkflowStarted</b> to a new history and puts a <b>workflow task</b> ("decide what is next") on the task queue. The caller gets an answer straight away.', flow: ['client>api', 'api>hist', 'hist>tq'], badges: { hist: '1 event' } },
+          { text: 'A workflow worker picks up the task and runs your code. The code reaches <code>chargeCard()</code>. The worker does <b>not</b> call the payment system. It returns a command to the engine: "schedule the activity chargeCard". This is correct: workflow code only decides, so running it again later can do no harm.', status: 'correct', flow: ['tq>wf', 'wf>hist'], badges: { wf: ['command: schedule', 'info'] } },
+          { text: 'The engine adds <b>ActivityTaskScheduled</b> to the history and queues an activity task. An activity worker takes it and calls the payment API. The real work happens here.', flow: ['hist>tq', 'tq>act', 'act>ext'], badges: { act: 'attempt 1' } },
+          { text: 'The activity returns. The engine adds <b>ActivityTaskCompleted</b> with the result and queues a new workflow task. The result is now <b>durable</b>: it is stored in the history and survives any crash.', status: 'correct', flow: ['act>tq', 'tq>hist'], ok: ['act', 'hist'], badges: { hist: ['result saved', 'ok'] } },
+          { text: 'The workflow worker continues after <code>chargeCard()</code> with the saved result and returns the next command. Every step is this same loop: <b>decide, record, do, record</b>.', status: 'correct', flow: ['hist>tq', 'tq>wf'], ok: ['wf'], tone: 'ok' },
+          { text: '<b>The result:</b> every decision and every result is written down before the next thing happens. That costs several writes and queue hops per step. <b>Choose this</b> for processes with many steps or long waits that must finish. <b>Do not choose it</b> for very fast, very frequent work, where the extra writes cost more than the safety is worth.', status: 'choose', nodes: ['hist', 'tq'], badges: { hist: ['every step recorded', 'info'] } }
         ]
       },
       {
-        id: 'crash', title: 'Worker crashes: replay', tone: 'err',
+        id: 'crash', title: 'The worker dies: replay brings the process back', tone: 'err',
         steps: [
-          { text: 'Three activities are done and recorded. The workflow worker pod is killed by a deploy. Its memory, including the workflow\'s local variables, is gone.', nodes: ['wf', 'hist'], err: ['wf'], badges: { wf: ['pod killed', 'err'], hist: '3 results stored' }, tone: 'err' },
-          { text: 'Nothing is lost. The workflow task times out and goes back on the queue. Another worker picks it up and receives the <b>full event history</b>.', flow: ['hist>tq', 'tq>wf'], warn: ['wf'], badges: { wf: ['new worker', 'info'] } },
-          { text: 'It runs the workflow code <b>from the first line</b>. At each activity call the SDK finds the matching event in the history and returns the saved result at once. <b>No activity runs again.</b>', flow: ['hist>wf'], nodes: ['wf'], ok: ['wf'], badges: { wf: ['replaying…', 'info'], act: ['not called', 'ok'] } },
-          { text: 'After the third call the history is exhausted. The code is now at the same line with the same variables as before the crash, and issues the fourth command as if nothing happened.', flow: ['wf>hist', 'hist>tq', 'tq>act'], ok: ['wf', 'hist'], badges: { wf: ['resumed', 'ok'] }, tone: 'ok' }
+          { text: 'Three activities are done and recorded. Then a release kills the pod that runs the workflow worker. Its memory is gone, including the line the workflow was on and its local variables.', status: 'problem', nodes: ['wf', 'hist'], err: ['wf'], badges: { wf: ['pod killed', 'err'], hist: '3 results stored' }, tone: 'err' },
+          { text: 'Nothing is lost. The workflow task was not finished in time, so the engine puts it back on the queue. Another worker picks it up and receives the <b>full event history</b>.', status: 'fix', flow: ['hist>tq', 'tq>wf'], warn: ['wf'], badges: { wf: ['new worker', 'info'] } },
+          { text: 'The new worker runs the workflow code <b>from the first line</b>. At each activity call, the engine\'s library (the SDK) finds the matching event in the history and returns the saved result at once. <b>No activity runs again</b>, so the card is not charged a second time.', status: 'correct', flow: ['hist>wf'], nodes: ['wf'], ok: ['wf'], badges: { wf: ['replaying…', 'info'], act: ['not called', 'ok'] } },
+          { text: 'After the third call there are no more events in the history. The code is now on the same line with the same variables as before the crash. It returns the fourth command as if nothing had happened.', status: 'correct', flow: ['wf>hist', 'hist>tq', 'tq>act'], ok: ['wf', 'hist'], badges: { wf: ['resumed', 'ok'] }, tone: 'ok' },
+          { text: '<b>The result:</b> a crash costs a few seconds and no progress. This only works if the workflow code is <b>deterministic</b>. If it read the clock or a random number by itself, the second run could take a different path than the first. Always use the engine\'s own functions for time, random numbers and sleeping.', status: 'choose', nodes: ['wf', 'hist'], badges: { wf: ['same input, same path', 'info'] } }
         ]
       },
       {
-        id: 'dup', title: 'Activity runs twice', tone: 'warn',
+        id: 'dup', title: 'A step runs twice: why activities must be safe to repeat', tone: 'warn',
         steps: [
-          { text: 'The activity worker calls the payment API. The charge <b>succeeds</b>. Before the worker can report back, it crashes.', flow: ['tq>act', 'act>ext'], err: ['act'], ok: ['ext'], badges: { ext: ['charged', 'ok'], act: ['died before ack', 'err'] }, tone: 'err' },
-          { text: 'The engine cannot tell "never ran" from "ran, but the answer was lost". After the start-to-close timeout it <b>retries</b> the activity. This is at-least-once execution, and no engine can avoid it.', flow: ['timer>tq', 'tq>act'], warn: ['act'], badges: { act: ['attempt 2', 'warn'] }, tone: 'warn' },
-          { text: 'Without protection the card is charged twice. With an <b>idempotency key</b> (workflow ID + activity ID, identical on every attempt) the activity finds its earlier row, and the payment API recognises the key.', flow: ['act>db', 'act>ext'], ok: ['db', 'ext'], badges: { db: ['key seen', 'ok'], ext: ['same charge returned', 'ok'] }, tone: 'ok' },
-          { text: 'The completion is recorded once. What to say in an interview: the engine gives <b>exactly-once recording of the result</b>, and at-least-once execution of the work.', flow: ['act>tq', 'tq>hist'], ok: ['hist'], badges: { hist: ['1 completion', 'ok'] } }
+          { text: 'The activity worker calls the payment API. The charge <b>succeeds</b>. Before the worker can report the result to the engine, it crashes.', status: 'problem', flow: ['tq>act', 'act>ext'], err: ['act'], ok: ['ext'], badges: { ext: ['charged', 'ok'], act: ['died before ack', 'err'] }, tone: 'err' },
+          { text: 'The engine cannot tell "never ran" from "ran, but the answer was lost". When the time limit for the attempt passes (the start-to-close timeout), it <b>runs the activity again</b>. This is <b>at-least-once</b> execution, and no engine can avoid it.', status: 'tradeoff', flow: ['timer>tq', 'tq>act'], warn: ['act'], badges: { act: ['attempt 2', 'warn'] }, tone: 'warn' },
+          { text: 'Without protection the card is charged twice. That is wrong. The fix is an <b>idempotency key</b>: an ID built from the workflow ID and the activity ID, which is the same on every attempt. The activity finds its earlier row under that key, and the payment API recognises the key and returns the first charge.', status: 'fix', flow: ['act>db', 'act>ext'], ok: ['db', 'ext'], badges: { db: ['key seen', 'ok'], ext: ['same charge returned', 'ok'] }, tone: 'ok' },
+          { text: 'The completion is recorded once. What to say in an interview: the engine records each result <b>exactly once</b>, and runs the work <b>at least once</b>.', status: 'correct', flow: ['act>tq', 'tq>hist'], ok: ['hist'], badges: { hist: ['1 completion', 'ok'] } },
+          { text: '<b>The rule:</b> make every activity idempotent before anything else, whichever engine or queue you use. Use an idempotency key for anything that moves money, sends a message or creates a record. Mark business refusals such as "card declined" as errors that are not retried.', status: 'choose', nodes: ['act', 'db'], badges: { db: ['idempotency key', 'info'] } }
         ]
       },
       {
-        id: 'version', title: 'Code change breaks replay', tone: 'err',
+        id: 'version', title: 'New code meets an old history: replay fails', tone: 'err',
         steps: [
-          { text: 'Thousands of order workflows are sleeping for three days. A developer adds a <code>fraudCheck()</code> activity before <code>chargeCard()</code> and deploys.', nodes: ['wf', 'timer'], badges: { timer: 'runs asleep', wf: ['new code v2', 'info'] } },
-          { text: 'A timer fires. The new worker replays an old history. The code asks for <b>fraudCheck</b>; the history says the next step was <b>chargeCard</b>. The SDK raises a <b>non-determinism error</b>.', flow: ['timer>tq', 'tq>wf', 'hist>wf'], err: ['wf'], badges: { wf: ['history ≠ code', 'err'] }, tone: 'err' },
-          { text: 'The workflow cannot make progress. Every old run hits the same wall as it wakes up. Nothing is corrupted, but they are stuck until the code can replay them again.', nodes: ['wf', 'ui'], err: ['wf'], warn: ['ui'], badges: { ui: ['stuck runs ↑', 'warn'] }, tone: 'err' },
-          { text: 'Fix 1, <b>patching</b>: guard the new step with a version check. Old runs have no marker in their history and take the old branch; new runs record a marker and take the new one.', flow: ['hist>wf', 'wf>hist'], ok: ['wf'], badges: { wf: ['if version ≥ 1', 'ok'] }, tone: 'ok' },
-          { text: 'Fix 2, <b>worker versioning</b>: keep v1 workers running for old runs and send new runs to v2 workers. Simpler code, but old workers must live as long as the longest workflow.', flow: [['tq>wf', 'tq>act']], ok: ['wf', 'tq'], badges: { tq: ['v1 + v2 pinned', 'ok'] }, tone: 'ok' }
+          { text: 'Thousands of order workflows are sleeping for three days. A developer adds a <code>fraudCheck()</code> activity before <code>chargeCard()</code> and deploys the new code. Deploying it with no version check is the wrong move, as the next steps show.', status: 'wrong', nodes: ['wf', 'timer'], badges: { timer: 'runs asleep', wf: ['new code v2', 'info'] } },
+          { text: 'A timer fires. The new worker replays an old history. The code asks for <b>fraudCheck</b>, but the history says the next step was <b>chargeCard</b>. Code and history disagree, so the SDK raises a <b>non-determinism error</b>.', status: 'problem', flow: ['timer>tq', 'tq>wf', 'hist>wf'], err: ['wf'], badges: { wf: ['history ≠ code', 'err'] }, tone: 'err' },
+          { text: 'The workflow cannot continue. Every old run hits the same wall when it wakes up. No data is damaged, but the runs are stuck until the code can replay them again.', status: 'problem', nodes: ['wf', 'ui'], err: ['wf'], warn: ['ui'], badges: { ui: ['stuck runs ↑', 'warn'] }, tone: 'err' },
+          { text: 'Fix 1, <b>patching</b>: put the new step behind a version check in the code. Old runs have no version marker in their history and take the old path. New runs record a marker and take the new path. The cost: both paths stay in the code until the old runs have finished.', status: 'fix', flow: ['hist>wf', 'wf>hist'], ok: ['wf'], badges: { wf: ['if version ≥ 1', 'ok'] }, tone: 'ok' },
+          { text: 'Fix 2, <b>worker versioning</b> (pinning): keep workers with the old code (v1) running for the old runs, and send new runs to workers with the new code (v2). The code stays simple. The cost: the old workers must live as long as the longest workflow.', status: 'fix', flow: [['tq>wf', 'tq>act']], ok: ['wf', 'tq'], badges: { tq: ['v1 + v2 pinned', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose worker versioning</b> when workflows end in minutes or hours, so the old workers can be removed soon. <b>Choose patching</b> when runs last weeks or months. <b>Never</b> add, remove or reorder steps with neither. Test every build by replaying recorded histories against it.', status: 'choose', nodes: ['wf', 'tq'], badges: { wf: ['version every change', 'info'] } }
         ]
       },
       {
-        id: 'scale', title: 'A million sleepers and a huge history', tone: 'warn',
+        id: 'scale', title: 'A million sleeping workflows and a history that grows too long', tone: 'warn',
         steps: [
-          { text: 'A subscription workflow sleeps 30 days between charges. One million subscribers means one million open workflows. They use <b>no threads and no worker memory</b>: each is a timer row and a stored history.', nodes: ['timer', 'hist'], hot: ['timer'], badges: { timer: ['1M timers', 'info'] } },
-          { text: 'On the first of the month many timers fire together. Workflow tasks pile up on the queue. <b>Schedule-to-start latency</b> rises: this is the signal to add workers.', flow: ['timer>tq', ['tq>wf', 'tq>act']], hot: ['tq'], warn: ['tq'], badges: { tq: ['backlog', 'warn'] }, tone: 'warn' },
-          { text: 'Activity workers hammer the payment API. Protect it with a rate limit on the task queue and a cap on concurrent activities, not by hoping retries sort it out.', flow: ['act>ext'], warn: ['ext'], badges: { act: ['max 50 concurrent', 'info'] } },
-          { text: 'After years the same workflow has a very long history. Each replay gets slower and the engine\'s limit approaches. The workflow calls <b>continue-as-new</b>: it ends this run and starts a fresh one with the same ID and a compact state.', flow: ['wf>hist'], ok: ['hist', 'wf'], badges: { hist: ['fresh history', 'ok'] }, tone: 'ok' }
+          { text: 'A subscription workflow sleeps 30 days between charges. One million subscribers means one million open workflows. They use <b>no threads and no worker memory</b>: each one is a timer row and a stored history. This is fine, and it is what durable timers are for.', status: 'correct', nodes: ['timer', 'hist'], hot: ['timer'], badges: { timer: ['1M timers', 'info'] } },
+          { text: 'On the first of the month many timers fire together. Workflow tasks pile up on the queue. The time a task waits for a free worker, called <b>schedule-to-start latency</b>, rises. That number is the signal to add workers.', status: 'problem', flow: ['timer>tq', ['tq>wf', 'tq>act']], hot: ['tq'], warn: ['tq'], badges: { tq: ['backlog', 'warn'] }, tone: 'warn' },
+          { text: 'The activity workers now send a flood of calls to the payment API. Protect it with a rate limit on the task queue and a cap on how many activities run at once. Do not rely on retries to sort it out.', status: 'fix', flow: ['act>ext'], warn: ['ext'], badges: { act: ['max 50 concurrent', 'info'] } },
+          { text: 'After years the same workflow has a very long history. Each replay gets slower and the engine\'s limit comes closer. The fix is <b>continue-as-new</b>: the workflow ends this run and starts a fresh one with the same ID and a short summary of its state.', status: 'fix', flow: ['wf>hist'], ok: ['hist', 'wf'], badges: { hist: ['fresh history', 'ok'] }, tone: 'ok' },
+          { text: '<b>The result:</b> sleeping is cheap, waking up all at once is not. Add workers when tasks wait too long in the queue. Use continue-as-new for workflows that run for months or loop without end. Use child workflows when one workflow would handle thousands of items.', status: 'choose', nodes: ['tq', 'hist', 'timer'], badges: { tq: ['watch waiting time', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask two questions about the process. <b>How long does it run, and does it wait</b> for a timer, a person or another system? And <b>how many steps</b> must either all finish or be undone? The answers pick the tool.', status: 'choose', nodes: ['tq', 'timer'], badges: { timer: ['does it wait?', 'info'] } },
+          { text: '<b>Two or three steps that end in seconds:</b> use a message queue, a status column and a consumer that is safe to repeat. A workflow engine would be more machinery than the job needs.', status: 'correct', flow: ['client>api', 'api>tq', 'tq>act', 'act>db'], ok: ['tq', 'db'], badges: { tq: ['a queue is enough', 'ok'] }, tone: 'ok' },
+          { text: '<b>Days, waits and many steps:</b> use a workflow engine. Write the workflow as code (Temporal and similar) when the logic has loops and branches and you want unit tests. Use a managed state machine (Step Functions and similar) when the flow mostly connects cloud services and you want nothing to operate.', status: 'correct', flow: ['client>api', 'api>hist', 'hist>tq', 'tq>wf'], nodes: ['timer'], ok: ['hist', 'wf'], badges: { hist: ['engine + history', 'ok'] }, tone: 'ok' },
+          { text: '<b>In every case:</b> make activities idempotent with an idempotency key, because every option runs a step at least once. With workflow code, version every change: pin short runs to old workers, patch long ones.', status: 'correct', flow: ['tq>act', 'act>db', 'act>ext'], ok: ['db'], badges: { db: ['idempotency key', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> a call or a database write inside workflow code (it repeats on every replay); retries on an activity that is not idempotent; a changed workflow deployed with no versioning; megabytes of data in the history. Each of these fails only later, in production.', status: 'wrong', nodes: ['wf', 'ext', 'hist'], err: ['wf'], badges: { wf: ['no side effects here', 'err'], ext: ['no blind retries', 'warn'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real choice for a multi-step business process. Meter values are <em>illustrative</em> judgements, not benchmarks.',
+      intro: 'You are building a business process with several steps, such as handling an order. Each row is one real choice: what runs the process, how long it lasts, whether its steps are safe to repeat, and how you change it while runs are in progress. Pick one option in each row, then read the diagram, the meters and the verdict below. For every meter a longer, greener bar is better and a short red bar is bad. The meter values are <em>illustrative</em> judgements, not benchmarks.',
+      meterHelp: {
+        'Crash recovery': 'What happens to a running process when a machine dies. A longer bar means it continues by itself at the same step, which is better.',
+        'Duplicate side effects': 'The risk that a retried step does its work twice, such as charging a card twice. A longer bar means less risk, which is better.',
+        'Visibility of each run': 'How easily you can see where one process is and why it is stuck. A longer bar is better.',
+        'Changing code safely': 'How safely you can release new code while old runs are still in progress. A longer bar is better.',
+        'Long waits and timers': 'How well waits of hours or months are supported. A longer bar is better.',
+        'Build & run cost': 'How cheap the solution is to build and operate. A longer bar means lower cost, which is better.'
+      },
       controls: [
-        { id: 'how', label: 'How the process is run', type: 'seg', value: 'code', options: [
-          { v: 'queue', l: 'Queue + status column' }, { v: 'sm', l: 'Managed state machine' }, { v: 'code', l: 'Workflow-as-code engine' }] },
-        { id: 'len', label: 'Process shape', type: 'seg', value: 'long', options: [
-          { v: 'short', l: 'Seconds, 2–3 steps' }, { v: 'long', l: 'Days, waits, many steps' }] },
-        { id: 'idem', label: 'Activities', type: 'seg', value: 'keys', options: [
-          { v: 'none', l: 'Not idempotent' }, { v: 'keys', l: 'Idempotency keys' }] },
-        { id: 'chg', label: 'Changing a running process', type: 'seg', value: 'patch', options: [
-          { v: 'deploy', l: 'Just deploy' }, { v: 'patch', l: 'Version guard in code' }, { v: 'pin', l: 'Pin runs to a version' }] }
+        { id: 'how', label: 'What runs the process', hint: 'The machinery that remembers which step each process is on.', type: 'seg', value: 'code', options: [
+          { v: 'queue', l: 'Queue + status column', hint: 'Built by hand: each row has a status, a message queue triggers the next step. Nothing new to run and easy for short flows. For long flows you must build timers, retries and repair tools yourself.' }, { v: 'sm', l: 'Managed state machine', hint: 'A cloud service such as AWS Step Functions. You describe the steps as data (JSON) and the service runs them. Nothing to operate and every run is visible. Complex logic is awkward in JSON and each step costs a fee.' }, { v: 'code', l: 'Workflow-as-code engine', hint: 'An engine such as Temporal. You write the process as normal code and the engine replays it after a crash. Loops, functions and unit tests work. You must follow the determinism rules and run or pay for the engine.' }] },
+        { id: 'len', label: 'How long the process runs', hint: 'Short processes finish before anything can go wrong; long ones must survive restarts and releases.', type: 'seg', value: 'long', options: [
+          { v: 'short', l: 'Seconds, 2–3 steps', hint: 'Done almost at once. Old runs are gone before the next release, so recovery and versioning matter little.' }, { v: 'long', l: 'Days, waits, many steps', hint: 'Waits for timers, people or other systems. It will meet crashes and new releases while it runs.' }] },
+        { id: 'idem', label: 'Are the steps safe to repeat?', hint: 'Every option here can run a step twice after a lost answer.', type: 'seg', value: 'keys', options: [
+          { v: 'none', l: 'Not idempotent', hint: 'A repeated step does its work again. Less to build, but a timeout followed by a retry charges the card twice.' }, { v: 'keys', l: 'Idempotency keys', hint: 'Each step sends an ID that is the same on every attempt, so a repeat is recognised and has no extra effect. Costs one small table and a little code.' }] },
+        { id: 'chg', label: 'How you change a process that is still running', hint: 'What happens to runs that started on the old code when you release new code.', type: 'seg', value: 'patch', options: [
+          { v: 'deploy', l: 'Just deploy', hint: 'Release the new code and do nothing else. Simplest. With a workflow engine, old runs can fail to replay.' }, { v: 'patch', l: 'Version guard in code', hint: 'The code checks a version: old runs take the old path, new runs the new one. Safe for long runs, but both paths stay in the code for a while.' }, { v: 'pin', l: 'Pin runs to a version', hint: 'Old runs stay on workers with the old code, new runs go to new workers. Clean code, but the old workers must live until the last old run ends.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -281,26 +317,26 @@
           { k: 'Visibility of each run', v: vis >= 0.8 ? 'full history per run' : vis >= 0.35 ? 'one status column' : 'grep logs across services', s: vis },
           { k: 'Changing code safely', v: chgV, s: clamp(chg) },
           { k: 'Long waits and timers', v: wait >= 0.8 ? 'built in, months are fine' : wait >= 0.5 ? 'delay queue is enough' : 'cron + due-date column, hand-built', s: wait },
-          { k: 'Build & run cost', v: cost >= 0.8 ? 'a table and a queue' : cost >= 0.55 ? 'moderate: engine or per-step fees' : 'high for what you get', s: cost, hint: 'lower bar = more cost' }
+          { k: 'Build & run cost', v: cost >= 0.8 ? 'a table and a queue' : cost >= 0.55 ? 'moderate: engine or per-step fees' : 'high for what you get', s: cost, hint: 'shorter bar = more cost' }
         ];
         const notes = [];
-        if (H === 'queue' && L) notes.push('Timers, retries with backoff, timeouts, "where is order 812?", compensation: you will build each one. That is a workflow engine, written by accident and without a replay test.');
-        if (H === 'queue' && !L) notes.push('For a short flow, a <code>status</code> column, <code>SELECT … FOR UPDATE SKIP LOCKED</code> and an idempotent consumer are easy to reason about and have no new moving parts.');
+        if (H === 'queue' && L) notes.push('Timers, retries with growing waits, timeouts, "where is order 812?", undoing finished steps: you will build each one. That is a workflow engine, written by accident and without a replay test.');
+        if (H === 'queue' && !L) notes.push('For a short flow, a <code>status</code> column, <code>SELECT … FOR UPDATE SKIP LOCKED</code> (a query that lets several consumers take different rows) and a consumer that is safe to repeat are easy to reason about and add no new moving parts.');
         if (H === 'sm') notes.push('A managed state machine (Step Functions Standard) keeps the definition as data. Running executions continue on the definition they started with, so there is no replay problem, but complex branching in JSON gets hard to read and test.');
         if (H === 'code') notes.push('Workflow-as-code gives loops, functions and unit tests, at the price of the <b>determinism rules</b> and an engine to run or pay for.');
         if (!I) notes.push('Every option here runs steps <b>at least once</b>. Without idempotency keys a timeout followed by a retry repeats the side effect.');
-        if (H === 'code' && C === 'deploy' && L) notes.push('Adding, removing or reordering steps changes the commands the code emits. Old histories no longer match, and every sleeping run fails when it wakes.');
-        if (H === 'code' && C === 'pin' && L) notes.push('Pinning is the cleanest code, but a 90-day workflow needs v1 workers for 90 days. Combine it with patching or upgrade at continue-as-new.');
-        if (H === 'code' && !L) notes.push('For a flow that ends in seconds, old runs drain before the next deploy, so versioning matters much less. So does the engine.');
+        if (H === 'code' && C === 'deploy' && L) notes.push('Adding, removing or reordering steps changes the commands the code returns. Old histories no longer match, and every sleeping run fails when it wakes.');
+        if (H === 'code' && C === 'pin' && L) notes.push('Pinning gives the cleanest code, but a 90-day workflow needs workers with the old code (v1) for 90 days. Combine it with patching, or move a run to the new code when it restarts with continue-as-new.');
+        if (H === 'code' && !L) notes.push('For a flow that ends in seconds, the old runs have finished before the next release, so versioning matters much less. So does the engine.');
         let verdict;
-        if (!I) verdict = '❌ <b>Duplicate effects are a matter of time.</b> Make every activity idempotent before choosing anything else.';
-        else if (H === 'code' && C === 'deploy' && L) verdict = '❌ <b>The next deploy strands every running workflow.</b> Guard the change with a version, or pin old runs to old workers.';
-        else if (H === 'queue' && L) verdict = '⚠ <b>You are building a workflow engine by hand.</b> Long waits, many steps and repair tooling are exactly what an engine provides.';
-        else if (H === 'queue') verdict = '✅ <b>A queue and a state machine are enough here.</b> Do not add an engine for a two-step flow.';
-        else if (H === 'code' && !L) verdict = '👍 <b>Works, but heavy for the job.</b> Sensible only if the team already runs the engine for bigger workflows.';
-        else if (H === 'sm' && L) verdict = '✅ <b>Good fit for integration-heavy flows</b> on one cloud: waits, retries and visibility with nothing to operate. Watch the JSON grow.';
-        else if (H === 'sm') verdict = '👍 <b>Fine.</b> Per-transition pricing and a second language for logic are the costs to weigh for a short flow.';
-        else verdict = '✅ <b>Durable execution used as intended:</b> long-lived code, idempotent activities and a versioning plan for in-flight runs.';
+        if (!I) verdict = '❌ <b>Bad for any process that charges, ships or sends something.</b> Every option here runs a step at least once, so sooner or later a retry does the work twice. <b>To fix it:</b> choose "Idempotency keys" before you change anything else.';
+        else if (H === 'code' && C === 'deploy' && L) verdict = '❌ <b>Bad: the next release leaves every running workflow stuck.</b> The new code no longer matches the old histories, so replay fails with a non-determinism error. <b>To fix it:</b> choose "Version guard in code", or "Pin runs to a version".';
+        else if (H === 'queue' && L) verdict = '⚠ <b>Bad fit for a long process: you are building a workflow engine by hand.</b> Long waits, many steps and tools to repair stuck runs are exactly what an engine provides. <b>To fix it:</b> choose a managed state machine or a workflow-as-code engine.';
+        else if (H === 'queue') verdict = '✅ <b>Good for a short process of two or three steps.</b> A queue and a status column are enough, are easy to understand and add nothing new to run. Do not add an engine here. <b>Change it</b> once the process starts to wait for hours or days.';
+        else if (H === 'code' && !L) verdict = '👍 <b>Works, but heavy for a short process.</b> Sensible only if the team already runs the engine for bigger workflows. <b>Otherwise:</b> choose "Queue + status column", which costs far less.';
+        else if (H === 'sm' && L) verdict = '✅ <b>Good for a long process that mostly connects cloud services</b>, on one cloud. You get waits, retries and a view of every run with nothing to operate. The cost: logic written as JSON gets hard to read as it grows. <b>Choose workflow-as-code instead</b> when the logic has many branches and loops.';
+        else if (H === 'sm') verdict = '👍 <b>Fine for a short process, with two costs.</b> You pay a fee per step, and the logic lives in a second language (JSON) beside your code. <b>If that bothers you:</b> a queue and a status column do this job for less.';
+        else verdict = '✅ <b>Good for a long process with waits and many steps.</b> This is durable execution used as intended: the process is ordinary code that survives crashes, its steps are safe to repeat, and there is a plan for changing code while runs are in progress. The cost: an engine to run or pay for, and the determinism rules for workflow code.';
         const q = H === 'queue';
         const labels = {
           api: q ? { label: 'Your service', sub: 'status column + outbox' } : H === 'sm' ? { label: 'State machine API', sub: 'StartExecution' } : { label: 'Engine API', sub: 'start · signal · query' },
@@ -328,8 +364,8 @@
     },
 
     widget: {
-      title: 'Replay lab: crash a worker, retry an activity, deploy new code',
-      caption: 'A four-step order workflow and its event history. <b>Step</b> through it, then <b>crash the worker</b> and watch the code replay from line 1 without repeating any side effect. Make an activity die after doing its work to see <b>at-least-once</b> execution, with and without idempotency. Then <b>deploy v2</b> mid-run to trigger a non-determinism error, and fix it with a patch.'
+      title: 'Replay lab: crash the worker, run a step twice, release new code',
+      caption: 'On the left is the code of an order workflow with four steps. On the right is its <b>event history</b>, the log the engine keeps. Try this order. (1) Press <b>Step</b> twice, then <b>Crash worker</b>: the code runs again from line 1, every finished step is answered from the history, and nothing is charged twice. That is the correct behaviour. (2) Switch on <b>Next activity crashes after its work</b> with <b>Steps safe to repeat</b> switched off, and step again: the retry does the work a second time, which is the problem. Switch safe-to-repeat back on to see the fix. (3) In the middle of a run, deploy <b>v2: add step</b>: the new code does not match the old history and the workflow is stuck. Deploy <b>v2 + patch</b> to repair it. The log tells you after each action whether the result is right or wrong and what fixes it.'
     },
 
     realWorld: {
@@ -373,22 +409,22 @@
     tradeoffs: {
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
-        ['Build or adopt', '<b>Queue + state machine</b>: status column, consumer, cron sweeper', '<b>Workflow engine</b>: history, timers, retries and UI built in', 'Queue for a few steps that finish in seconds. Engine once there are long waits, many steps, or people asking "where is it stuck?"'],
-        ['Definition style', '<b>Workflow as code</b> (Temporal, Cadence, Durable Functions, Restate)', '<b>State machine as data</b> (Step Functions ASL, BPMN)', 'Code for complex logic, loops and unit tests. Data when the flow is mostly service integrations or non-developers must read it'],
+        ['Build or adopt', '<b>Queue + state machine</b>: a status column, a consumer, and a scheduled job (cron) that looks for stuck rows', '<b>Workflow engine</b>: history, timers, retries and UI built in', 'Queue for a few steps that finish in seconds. Engine once there are long waits, many steps, or people asking "where is it stuck?"'],
+        ['Definition style', '<b>Workflow as code</b> (Temporal, Cadence, Durable Functions, Restate)', '<b>State machine as data</b> (Step Functions with its Amazon States Language, ASL; or diagrams in Business Process Model and Notation, BPMN)', 'Code for complex logic, loops and unit tests. Data when the flow mostly connects existing services, or people who are not developers must read it'],
         ['Run it yourself', '<b>Self-hosted engine</b>: cluster + database to operate', '<b>Managed</b>: cloud service or vendor cloud, pay per action', 'Managed unless you have a platform team and a reason (cost at scale, data location)'],
-        ['Changing live code', '<b>Patch / version guard</b>: both paths in one code base', '<b>Worker versioning</b>: old runs stay on old workers', 'Versioning for short-lived workflows. Patching, or upgrade at continue-as-new, when runs last weeks'],
-        ['Step granularity', '<b>Few large activities</b>: small history, coarse retries', '<b>Many small activities</b>: fine retries, large history', 'One activity per external side effect. Split when a retry would repeat something expensive'],
-        ['Passing data', '<b>Payload in history</b>: simple, visible in the UI', '<b>Reference to object storage</b>: small history, extra hop', 'Reference for anything beyond a few kilobytes or anything sensitive']
+        ['Changing live code', '<b>Patch / version guard</b>: both paths in one code base', '<b>Worker versioning</b>: old runs stay on old workers', 'Worker versioning for workflows that end soon. Patching, or switching to the new code when a run restarts with continue-as-new, when runs last weeks'],
+        ['Size of a step', '<b>Few large activities</b>: small history, but a retry repeats a lot of work', '<b>Many small activities</b>: a retry repeats little, but the history is large', 'One activity per external side effect. Split when a retry would repeat something expensive'],
+        ['Passing data', '<b>Payload in history</b>: simple, visible in the UI', '<b>Reference to object storage</b>: small history, extra hop', 'A reference for anything larger than a few kilobytes, and for anything sensitive']
       ]
     },
     failures: [
-      { f: 'Non-determinism error after a deploy', detect: 'Workflow tasks fail repeatedly with a history mismatch; count of stuck runs climbs as timers fire', fix: 'Roll back the worker; add a version guard or pin old runs; add a CI step that replays recorded histories against every build.' },
-      { f: 'Duplicate side effect from activity retry', detect: 'Two charges or emails with the same workflow and activity ID; activity attempt &gt; 1 in the history', fix: 'Idempotency key = workflow ID + activity ID, stored in your DB and passed to external APIs; mark business rejections as non-retryable.' },
-      { f: 'History grows without bound', detect: 'Event count warning; replay time and workflow task latency rising for old runs', fix: 'Continue-as-new at a safe point; child workflows for fan-out; references instead of large payloads.' },
-      { f: 'Side effect inside workflow code', detect: 'The same HTTP call or log line appears once per replay; behaviour differs after a worker restart', fix: 'Move it into an activity. Use the SDK\'s time, random and UUID functions, and a replay-aware logger.' },
-      { f: 'Activity hangs forever', detect: 'Runs stuck on one activity with no timeout; schedule-to-close unlimited', fix: 'Always set start-to-close; add heartbeats for long activities so a dead worker is noticed in seconds, not hours.' },
-      { f: 'Retry storm on a downstream system', detect: 'Payment API rate-limits; thousands of activities in backoff at once', fix: 'Exponential backoff with a cap; task-queue rate limit; limit concurrent activities per worker; circuit-break at the client.' },
-      { f: 'Worker backlog', detect: 'Schedule-to-start latency grows while workers show spare CPU or are too few', fix: 'Scale workers on schedule-to-start latency; separate task queues for slow and fast activities.' }
+      { f: 'Non-determinism error after a deploy', detect: 'Workflow tasks fail repeatedly with a history mismatch; count of stuck runs climbs as timers fire', fix: 'Roll back the worker; add a version check in the code or pin old runs to old workers; add a step to the automated build (CI) that replays recorded histories against every build.' },
+      { f: 'Duplicate side effect from activity retry', detect: 'Two charges or emails with the same workflow and activity ID; activity attempt &gt; 1 in the history', fix: 'Idempotency key = workflow ID + activity ID, stored in your database and passed to external APIs; mark business refusals (such as card declined) as errors that are not retried.' },
+      { f: 'History grows without bound', detect: 'Event count warning; replay time and workflow task latency rising for old runs', fix: 'Restart with a fresh history (continue-as-new) at a safe point; child workflows when one step fans out to many items; references in place of large data.' },
+      { f: 'Side effect inside workflow code', detect: 'The same HTTP call or log line appears once per replay; behaviour differs after a worker restart', fix: 'Move it into an activity. Use the SDK\'s functions for time, random numbers and unique IDs (UUIDs), and a logger that stays silent during replay.' },
+      { f: 'Activity hangs forever', detect: 'Runs stuck on one activity that has no time limit set', fix: 'Always set a time limit per attempt (start-to-close timeout); for long activities add heartbeats (regular "still alive" messages), so a dead worker is noticed in seconds, not hours.' },
+      { f: 'Retry storm on a downstream system', detect: 'Payment API rate-limits; thousands of activities in backoff at once', fix: 'Wait longer after each failed attempt (exponential backoff), up to a maximum; a rate limit on the task queue; a limit on activities running at once per worker; a circuit breaker in the client that stops calling a failing system.' },
+      { f: 'Worker backlog', detect: 'Tasks wait longer and longer in the queue for a worker (schedule-to-start latency grows), while workers show spare CPU or are too few', fix: 'Add workers when schedule-to-start latency rises; use separate task queues for slow and fast activities.' }
     ],
 
     interview: [

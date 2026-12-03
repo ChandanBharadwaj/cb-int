@@ -20,31 +20,31 @@
     domain: 6,
     title: 'Serverless & Event-Driven Compute',
     examples: 'AWS Lambda, Cloud Run, Azure Functions',
-    tagline: 'Hand the provider your code or container and pay <b>only while it runs</b>. It scales from <b>zero</b> to thousands of instances by itself. In return you accept <b>cold starts</b>, hard limits, at-least-once events and a database that can drown in connections.',
+    tagline: 'Hand the cloud provider your code or container and pay <b>only while it runs</b>. The provider starts running copies of it (instances) as requests arrive, from <b>zero</b> to thousands, by itself. In return you accept <b>cold starts</b> (a delay while a new instance starts), hard limits, events that can arrive twice, and a database that can run out of connections.',
     tldr: {
-      problem: 'Most services sit idle most of the time, yet you pay for servers around the clock and still have to patch them, size them and scale them. Spiky or rare workloads make this worse: capacity for the peak is wasted the rest of the day.',
-      idea: 'Let the platform run one <b>instance per unit of demand</b>. A <b>function</b> handles one event at a time; a <b>serverless container</b> handles many requests per instance. With no traffic the platform keeps <b>zero</b> instances, and you are billed by requests and milliseconds, not by server hours.',
-      insight: 'Serverless trades a <b>fixed cost for a variable one</b>, and trades control for limits. It wins when traffic is low or spiky. It loses when load is steady and high, when latency must be consistently low, or when every instance opens its own connection to a relational database.',
+      problem: 'Most services sit idle most of the time. Yet you pay for their servers around the clock, and you still have to update them, choose their size and add more when traffic grows. Workloads that are rare or come in sudden bursts (spiky) make this worse: the capacity bought for the peak is wasted the rest of the day.',
+      idea: 'Let the platform run exactly as many <b>instances</b> (running copies of your code) as the traffic needs right now. A <b>function</b> instance handles one event at a time. A <b>serverless container</b> instance handles many requests at once. With no traffic the platform keeps <b>zero</b> instances, and you are billed per request and per millisecond of run time, not per server hour.',
+      insight: 'Serverless swaps a <b>fixed cost for a variable one</b>, and swaps control for limits. It wins when traffic is low or spiky. It loses when load is steady and high, when every single request must be fast, or when every instance opens its own connection to a relational database such as Postgres.',
       numbers: [
-        { v: '1,000', l: 'default concurrent executions per region on AWS Lambda; can be raised (AWS docs)' },
-        { v: '15 min', l: 'maximum run time of one Lambda invocation: 900 s, not adjustable (AWS docs)' },
-        { v: '80', l: 'default concurrent requests per Cloud Run instance; up to 1,000 (Google Cloud docs)' }
+        { v: '1,000', l: 'function instances that may run at the same time per region on AWS Lambda, the function service of Amazon Web Services (AWS), by default; can be raised (AWS docs)' },
+        { v: '15 min', l: 'maximum run time of one Lambda call (invocation): 900 s, cannot be changed (AWS docs)' },
+        { v: '80', l: 'requests one Cloud Run container instance handles at the same time by default; up to 1,000 (Google Cloud docs)' }
       ]
     },
 
     intro: {
-      what: '<b>Serverless</b> means you deploy code and the cloud provider owns the servers: it starts instances when requests arrive, adds more under load, and removes them all when it is quiet. There are still servers, but you do not manage or pay for idle ones. <b>Event-driven</b> means the code runs in response to something that happened: an HTTP request, a message on a queue, a file upload, a timer.',
+      what: 'The traditional way to run a service is to rent servers that are always on. You pay for every hour, busy or idle. You also update them, choose their size, and add more when traffic grows.<br><br><b>Serverless</b> means you hand over only your code, and the cloud provider owns the servers. One running copy of your code is called an <b>instance</b>. The provider starts instances when requests arrive, adds more under load, and removes them all when it is quiet. This is <b>scale to zero</b>. There are still servers, but you do not manage them and you do not pay for idle ones. The bill counts requests and milliseconds of run time.<br><br>There are two common forms. A <b>function</b> (Function as a Service, FaaS) is one small piece of code, and each instance handles one request at a time, so 300 requests in progress means 300 instances. A <b>serverless container</b> is a packaged application, and each instance handles many requests at once. <b>Event-driven</b> means the code runs because something happened: an HTTP request, a message on a queue, a file upload, a timer. That "something" is an <b>event</b>.<br><br>The convenience has a price in four places. A request that needs a new instance waits while it starts: a <b>cold start</b>. The platform sets <b>hard limits</b>, such as 15 minutes per run on AWS Lambda. The same event can be delivered twice (<b>at-least-once delivery</b>), so your code must be safe to run twice (<b>idempotent</b>). And hundreds of instances each open their own connection to the database (DB), while a database such as Postgres allows 100 by default.<br><br>The money works like a taxi against owning a car. Pay-per-use costs nothing when idle but more per unit of work. Always-on servers cost the same every month but less per request when busy. The traffic level where both cost the same is the <b>crossover</b>.<br><br>Why it matters: the choice is made per workload, not once per company. Rare or spiky work is cheaper and simpler serverless. Steady, heavy work is cheaper on always-on servers. Most mature systems use both.',
       analogy: {
         icon: '🚕',
         title: 'Taxi instead of owning a car',
         text: 'A car you own costs money every day, even parked. A taxi costs nothing until you ride, then you pay per kilometre at a higher rate. If you travel rarely, the taxi is far cheaper. If you drive all day, every day, owning wins. And sometimes you wait a few minutes for the taxi to arrive: that wait is the <b>cold start</b>. The comparison is fair on cost and waiting, but a taxi does not forget everything between rides, while a function instance may.'
       },
-      problem: 'An image-resize service is busy for ten minutes after each marketing email and idle the rest of the week. Sized for the peak, it wastes money all week. Sized for the average, it falls over on the peak. The question this page answers is <b>when should compute scale to zero and bill per request, and what does that choice cost you elsewhere?</b>',
+      problem: 'An image-resize service is busy for ten minutes after each marketing email and idle the rest of the week. It handles 5 million requests a month. Each takes 120 ms and uses 512 MB of memory.<br><br><b>On always-on servers:</b> you need at least 2 servers so one can fail, at $60 a month each. That is $120 a month, and on average about 1% of their capacity is used. If a burst is bigger than planned, starting more servers takes minutes and requests fail in the meantime.<br><b>On pay-per-use functions:</b> the same traffic costs about $6 a month (illustrative 2025 list prices), about 20 times less, and the platform starts instances for the burst within seconds.<br><br>But the answer flips as traffic grows. At about 100 million requests a month (about 38 per second, day and night) both cost the same, and above that the always-on servers are cheaper. The question this page answers is <b>when should compute scale to zero and bill per request, and what does that choice cost you elsewhere?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Servers sized for the peak',
-          text: 'Run a fixed fleet big enough for the busiest hour. It is simple to reason about and responses are always fast, because every server is already running with warm caches and open database connections.',
+          text: 'Run a fixed group of servers big enough for the busiest hour. It is simple to reason about, and responses are always fast, because every server is already running with its data in memory and its database connections open. <b>This works until</b> traffic is spiky: then most of what you pay for stands idle, and a bigger spike than planned still overloads it.',
           scene: {
             nodes: [
               { id: 'u', label: 'Traffic', sub: 'spiky, mostly idle', kind: 'client', at: [210, 0] },
@@ -59,7 +59,7 @@
         {
           stage: 'breaks',
           title: 'Idle most of the day, short at the peak',
-          text: 'For most of the day the fleet is mostly idle and still fully paid for. When a spike is bigger than planned, autoscaling new servers takes minutes and requests fail meanwhile. Someone also has to patch and right-size all of it.',
+          text: 'For most of the day the servers are mostly idle and still fully paid for. When a spike is bigger than planned, starting new servers automatically (autoscaling) takes minutes, and requests fail meanwhile with error 503 (service unavailable). Someone also has to update all of it and keep choosing the right size. <b>This is the problem:</b> fixed capacity is both too much (paid for and idle 90% of the time) and too little (overloaded at the peak).',
           scene: {
             nodes: [
               { id: 'u', label: 'Traffic', sub: '10× spike', kind: 'client', at: [210, 0] },
@@ -75,7 +75,7 @@
         {
           stage: 'fix',
           title: 'Instances follow demand, down to zero',
-          text: 'The platform starts an instance when an event arrives and adds more as concurrency grows. When it is quiet it keeps none. You pay per request. A pooler in front of the database keeps hundreds of short-lived instances from each opening a connection.',
+          text: 'The platform starts an instance when an event arrives and adds more as more requests are in progress. When it is quiet it keeps none, and you pay per request. A <b>connection pooler</b> in front of the database lets hundreds of short-lived instances share a few real connections. <b>This is the fix because</b> capacity now follows demand in both directions, up in seconds and down to zero. <b>Choose otherwise</b> when load is steady and high or every request must be fast: then always-on servers are cheaper and never have a cold start.',
           scene: {
             nodes: [
               { id: 'u', label: 'Traffic', sub: 'events + requests', kind: 'client', at: [210, 0] },
@@ -101,31 +101,46 @@
       whenNot: [
         '<b>Steady, high load</b>: an always-on container fleet is cheaper per request. Work out the crossover with <a href="finops.html">FinOps</a> numbers',
         '<b>Strict low latency on every request</b> with a slow-starting runtime, or long-lived connections and in-memory state',
-        'Work that runs for hours, needs GPUs or special hardware, or a team that already runs Kubernetes well: see <a href="container-patterns.html">container patterns</a>'
+        'Work that runs for hours, needs graphics processors (GPUs) or other special hardware, or a team that already runs Kubernetes well: see <a href="container-patterns.html">container patterns</a>'
       ],
       glossary: [
-        { term: 'Function as a Service (FaaS)', def: 'You deploy a single function; the platform runs one instance per concurrent event and bills per request and duration.' },
+        { term: 'Serverless', def: 'You deploy code; the provider owns the servers, starts and stops instances for you, and bills for use, not for idle time.' },
+        { term: 'Instance', def: 'One running copy of your code. The platform creates and removes instances as traffic changes.' },
+        { term: 'Event, event-driven', def: 'An event is a record that something happened (a request, a queue message, a file upload, a timer). Event-driven code runs in response to events.' },
+        { term: 'Function as a Service (FaaS)', def: 'You deploy a single function; the platform runs one instance per request in progress and bills per request and run time.' },
         { term: 'Serverless container', def: 'You deploy a container image; the platform scales the number of instances with traffic, each handling many requests at once.' },
         { term: 'Scale to zero', def: 'With no traffic the platform keeps no instances running, so the compute cost is zero.' },
-        { term: 'Cold start', def: 'The extra delay when a request needs a new instance: fetch the code, start the runtime, run your initialisation.' },
-        { term: 'Concurrency', def: 'The number of requests being handled at the same moment; it decides how many instances exist.' },
+        { term: 'Cold start', def: 'The extra delay when a request needs a new instance: fetch the code, start the runtime, run your start-up code.' },
+        { term: 'Warm instance', def: 'An instance that is already started and waiting. A request sent to it has no cold start.' },
+        { term: 'Concurrency', def: 'The number of requests being handled at the same moment. It decides how many instances exist.' },
+        { term: 'Concurrency cap (reserved concurrency)', def: 'A limit you set on how many instances of one function may run at once, to protect what is behind it.' },
         { term: 'Provisioned / minimum instances', def: 'Instances you pay to keep warm so that some requests never see a cold start.' },
+        { term: 'Snapshot, native image', def: 'Two ways to start faster. A snapshot is a saved copy of the already-started program that is restored. A native image is the program compiled ahead of time so it starts in milliseconds.' },
+        { term: 'Java virtual machine (JVM)', def: 'The program that runs Java code. Fast once warmed up, slow to start.' },
         { term: 'Event source', def: 'What triggers the code: HTTP gateway, queue, stream, object-storage notification, schedule.' },
-        { term: 'At-least-once delivery', def: 'The platform may deliver the same event more than once, so handlers must be idempotent.' }
+        { term: 'At-least-once delivery', def: 'The platform may deliver the same event more than once, so handlers must be idempotent.' },
+        { term: 'Idempotent', def: 'Safe to run twice: the second run has no extra effect.' },
+        { term: 'Dead-letter queue (DLQ)', def: 'A separate queue where events are parked after they failed every retry, so they are not lost and stop blocking others.' },
+        { term: 'Poison message', def: 'An event that fails every time it is processed, for example because its data is malformed.' },
+        { term: 'Connection pooler', def: 'A small service in front of the database. Many instances connect to it, and it shares a few real database connections among them.' },
+        { term: 'Back-pressure', def: 'Slowing down or holding back incoming work so that a slower part behind is not overloaded.' },
+        { term: 'Crossover', def: 'The traffic level at which pay-per-use and always-on servers cost the same.' },
+        { term: 'GB-second', def: 'The billing unit for run time: one gigabyte of memory used for one second.' },
+        { term: 'p50 and p99', def: 'p50 is the median: half of the requests are faster. p99 is the 99th percentile: only the slowest 1% take longer.' }
       ]
     },
 
     requirements: {
       functional: [
-        '<b>Stateless instances</b>: any instance can vanish; state lives in a database, cache or object store (<a href="twelve-factor.html">twelve-factor</a> processes)',
-        '<b>Fast, cheap start-up</b>: small package, lazy or snapshotted initialisation, no heavy work per cold start',
+        '<b>Stateless instances</b>: an instance keeps nothing that must survive, because any instance can vanish; such data (state) lives in a database, cache or object store (<a href="twelve-factor.html">twelve-factor</a> processes)',
+        '<b>Fast, cheap start-up</b>: a small package, start-up work done only when needed or restored from a snapshot, and no heavy work on each cold start',
         '<b>Idempotent handlers</b>: every event may arrive twice; a duplicate must have no extra effect',
-        '<b>Bounded concurrency</b>: a cap per function so a burst cannot exhaust the database or a downstream API',
+        '<b>Limited concurrency</b>: a cap per function on how many instances run at once, so a burst cannot use up the database or overload an API behind it',
         '<b>Pooled data access</b>: a connection pooler, an HTTP data API or a store built for many short connections',
-        '<b>Failures are routed, not lost</b>: retries with backoff, then a dead-letter queue with alerting'
+        '<b>Failures are routed, not lost</b>: retries with a growing wait between attempts (backoff), then a dead-letter queue with an alert'
       ],
       nonFunctional: [
-        'Cold-start p99 inside the latency budget, e.g. &lt; 1 s for user-facing paths (<em>example target</em>)',
+        'Even the slowest 1% of cold starts (the 99th percentile, p99) fit inside the time you allow for a response, e.g. &lt; 1 s for requests a user waits on (<em>example target</em>)',
         'Cost follows traffic: near $0 at zero requests; reviewed against the always-on alternative every quarter',
         'Database connections stay below 80% of the limit at peak concurrency (<em>rule of thumb</em>)',
         'Zero duplicate business effects in redelivery tests',
@@ -133,41 +148,42 @@
         'Deploy to production in minutes, with instant rollback to the previous version'
       ],
       outOfScope: [
-        '<b>Lambda pinball</b>: logic scattered over dozens of functions that call each other synchronously',
+        '<b>Lambda pinball</b>: logic scattered over dozens of functions that call each other and wait for the answer',
         '<b>A function per HTTP route by default</b>: more cold starts and deploy units, no benefit',
         '<b>Opening a database connection per invocation</b> with no pooler',
-        '<b>Assuming exactly-once events</b> or ordering the source does not promise',
+        '<b>Assuming every event arrives exactly once</b>, or in an order that the source does not promise',
         '<b>"Serverless is always cheaper"</b>: never checking the crossover as traffic grows'
       ]
     },
 
     calculator: {
+      intro: 'This compares two ways to pay for the same workload. <b>Pay-per-use</b> (functions) bills each request and each millisecond it runs. <b>Always-on</b> servers cost a fixed amount per month, used or not. Set how many requests you get per month, how long one takes, and how spiky the traffic is. Then read which is cheaper, where the two cost the same (the crossover), and how many database connections the functions would open at the peak. One thing to try: drag "Requests per month" up from 5 million towards 1 billion and watch the answer flip from pay-per-use to always-on at about 100 million.',
       inputs: [
-        { id: 'req', label: 'Requests per month', min: 10000, max: 10000000000, value: 5000000, log: true, fmt: 'num' },
-        { id: 'dur', label: 'Average duration per request', min: 5, max: 5000, value: 120, log: true, unit: 'ms' },
-        { id: 'mem', label: 'Memory per function instance', min: 128, max: 4096, value: 512, step: 128, unit: 'MB' },
-        { id: 'peak', label: 'Peak ÷ average traffic', min: 1, max: 50, value: 5 },
-        { id: 'vm', label: 'One always-on instance, per month', min: 10, max: 500, value: 60, unit: '$' },
-        { id: 'vmrps', label: 'Requests/s one always-on instance handles', min: 5, max: 2000, value: 150, log: true }
+        { id: 'req', label: 'Requests per month', help: 'How many requests the service handles in a month. 5 million a month is about 2 per second on average.', min: 10000, max: 10000000000, value: 5000000, log: true, fmt: 'num' },
+        { id: 'dur', label: 'Average run time of one request', help: 'How long your code runs for one request. You are billed for this time, so shorter is cheaper.', min: 5, max: 5000, value: 120, log: true, unit: 'ms' },
+        { id: 'mem', label: 'Memory per function instance', help: 'Memory given to each instance. The price per millisecond grows with it.', min: 128, max: 4096, value: 512, step: 128, unit: 'MB' },
+        { id: 'peak', label: 'How spiky: busiest moment ÷ average', help: '5 means the peak is five times the average. 1 means perfectly even traffic. Spiky traffic has a high value.', min: 1, max: 50, value: 5 },
+        { id: 'vm', label: 'Price of one always-on server, per month', help: 'What one server or container that runs all the time costs, used or not.', min: 10, max: 500, value: 60, unit: '$' },
+        { id: 'vmrps', label: 'Requests per second one always-on server can handle', help: 'Decides how many servers the peak needs. At least 2 are always counted, so that one can fail.', min: 5, max: 2000, value: 150, log: true }
       ],
       outputs: [
-        { label: 'Average load · peak concurrency (function instances)', fmt: 'raw', f: (v) => { const x = m(v); return big(x.rps) + ' req/s · ' + big(Math.max(1, Math.ceil(x.conc))) + ' at once'; } },
-        { label: 'Pay-per-use bill per month', fmt: 'raw', f: (v) => usd(m(v).fn) },
-        { label: 'Always-on fleet for the peak (min 2 instances)', fmt: 'raw', f: (v) => { const x = m(v); return x.inst + ' × ' + usd(v.vm) + ' = ' + usd(x.on) + ' · ' + Math.max(1, Math.round(x.rps / (x.inst * v.vmrps) * 100)) + '% used on average'; } },
-        { label: 'Which is cheaper at this traffic', fmt: 'raw', f: (v) => { const x = m(v); const r = x.fn / x.on; return r < 1 ? 'pay-per-use, ' + (1 / r >= 10 ? Math.round(1 / r) : (1 / r).toFixed(1)) + '× cheaper' : 'always-on, ' + (r >= 10 ? Math.round(r) : r.toFixed(1)) + '× cheaper'; } },
-        { label: 'Crossover against the 2-instance minimum', fmt: 'raw', f: (v) => { const x = m(v); const be = 2 * v.vm / x.perReq; return big(be) + ' requests / month (' + big(be / MONTH_S) + ' req/s average)'; } },
-        { label: 'Database connections at peak, one per function instance', fmt: 'raw', f: (v) => { const c = Math.max(1, Math.ceil(m(v).conc)); return big(c) + (c > 100 ? ' ⚠ over Postgres default of 100' : ' (Postgres default limit: 100)'); } }
+        { label: 'Average load · requests in progress at the peak (= function instances needed)', help: 'A function instance handles one request at a time, so the number of requests in progress at once is the number of instances. It is peak requests per second × run time.', fmt: 'raw', f: (v) => { const x = m(v); return big(x.rps) + ' req/s · ' + big(Math.max(1, Math.ceil(x.conc))) + ' at once'; } },
+        { label: 'Pay-per-use bill per month', help: 'Requests × (fee per request + run time × memory × fee per GB-second). A GB-second is one gigabyte of memory used for one second. Lower is better.', fmt: 'raw', f: (v) => usd(m(v).fn) },
+        { label: 'Always-on servers sized for the peak (at least 2)', help: 'Servers needed × monthly price, and the share of their capacity used on average. A low percentage means you mostly pay for idle servers.', fmt: 'raw', f: (v) => { const x = m(v); return x.inst + ' × ' + usd(v.vm) + ' = ' + usd(x.on) + ' · ' + Math.max(1, Math.round(x.rps / (x.inst * v.vmrps) * 100)) + '% used on average'; } },
+        { label: 'Which is cheaper at this traffic', help: 'Compares the two bills above.', fmt: 'raw', f: (v) => { const x = m(v); const r = x.fn / x.on; return r < 1 ? 'pay-per-use, ' + (1 / r >= 10 ? Math.round(1 / r) : (1 / r).toFixed(1)) + '× cheaper' : 'always-on, ' + (r >= 10 ? Math.round(r) : r.toFixed(1)) + '× cheaper'; } },
+        { label: 'Traffic at which both cost the same (against 2 always-on servers)', help: 'The crossover. Below it pay-per-use is cheaper; above it always-on servers are.', fmt: 'raw', f: (v) => { const x = m(v); const be = 2 * v.vm / x.perReq; return big(be) + ' requests / month (' + big(be / MONTH_S) + ' req/s average)'; } },
+        { label: 'Database connections at the peak, one per function instance', help: 'Each function instance opens its own connection. Postgres allows 100 by default; above the limit new connections are refused. Lower is better.', fmt: 'raw', f: (v) => { const c = Math.max(1, Math.ceil(m(v).conc)); return big(c) + (c > 100 ? ' ⚠ over Postgres default of 100' : ' (Postgres default limit: 100)'); } }
       ],
-      note: 'Pay-per-use cost = requests × (request fee + duration × memory × GB-second fee), using <em>illustrative</em> AWS Lambda x86 list prices as published in 2025 ($0.20 per million requests, $0.0000166667 per GB-second). The free tier, gateway fees, data transfer and provisioned concurrency are left out; check the current price page. Peak concurrency uses Little\'s law: requests per second × duration. The always-on side assumes at least two instances for availability and a fleet sized for the peak. It ignores the engineering time to run that fleet, which for a small team is often the larger number. Drag <b>Requests per month</b> up to watch the answer flip.'
+      note: '<b>How the numbers are worked out.</b> Pay-per-use cost = requests × (fee per request + run time × memory × fee per GB-second), using <em>illustrative</em> AWS Lambda list prices for x86 processors as published in 2025 ($0.20 per million requests, $0.0000166667 per GB-second). The free tier, gateway fees, data transfer and provisioned concurrency are left out; check the current price page. Requests in progress at the peak = requests per second × run time (a rule known as Little\'s law). The always-on side assumes at least two servers, so that one can fail, and enough servers for the peak. It ignores the engineering time to run those servers, which for a small team is often the larger number. <b>What to notice:</b> at low or spiky traffic pay-per-use wins by a wide margin, because always-on servers stand idle. As traffic grows and becomes steady, the bill grows in a straight line and passes the fixed price of the servers.'
     },
 
     api: [
-      { m: 'ADR', p: 'ADR: Compute model per workload', d: 'For each service: functions, serverless containers or always-on. Recorded with the traffic shape, the latency budget, the cost crossover and the trigger for revisiting the choice (e.g. average above 30 req/s).' },
-      { m: 'EVENT', p: 'Queue event envelope', d: '<code>id</code> (stable, used as the dedupe key), <code>type</code>, <code>source</code>, <code>time</code>, <code>data</code>. The handler contract says: may arrive more than once, may arrive out of order unless the source is a FIFO queue or a partitioned stream.' },
+      { m: 'ADR', p: 'ADR: Compute model per workload', d: 'For each service: functions, serverless containers or always-on. Recorded with the traffic shape, the latency budget, the cost crossover and the sign that the choice should be looked at again (e.g. an average above 30 requests per second, req/s).' },
+      { m: 'EVENT', p: 'Queue event envelope', d: '<code>id</code> (stable, used as the dedupe key), <code>type</code>, <code>source</code>, <code>time</code>, <code>data</code>. The handler contract says: may arrive more than once, may arrive out of order unless the source is a first-in, first-out (FIFO) queue or a stream that keeps order per key.' },
       { m: 'YAML', p: 'Function / service configuration', d: 'Memory, timeout, <b>maximum concurrency</b>, minimum instances, retry count, dead-letter target, batch size and whether partial batch failures are reported. These settings are part of the design, not deployment detail.' },
-      { m: 'POLICY', p: 'Cold-start budget', d: 'User-facing paths: p99 cold start under 1 s, enforced by a start-up test in CI. JVM services must use a snapshot (SnapStart / CRaC), a native image, or minimum instances.' },
-      { m: 'SQL', p: 'Connection budget', d: 'Per database: <code>max_connections</code>, the share each service may use, and the pooler in front. Reserved concurrency × connections per instance must fit the share.' },
-      { m: 'SLO', p: 'Event processing', d: '99% of queue events processed within 30 s; dead-letter depth 0 at end of day; duplicate-effect rate 0 in the weekly redelivery test.' }
+      { m: 'POLICY', p: 'Cold-start budget', d: 'For requests a user waits on: the slowest 1% of cold starts (p99) stay under 1 s, enforced by a start-up test in the automated build, called continuous integration (CI). Services on the Java virtual machine (JVM) must use a snapshot (Lambda SnapStart, or Coordinated Restore at Checkpoint, CRaC), a native image, or minimum instances.' },
+      { m: 'SQL', p: 'Connection budget', d: 'Per database: <code>max_connections</code>, the share each service may use, and the pooler in front. The cap on instances (reserved concurrency) × connections per instance must fit inside that share.' },
+      { m: 'SLO', p: 'Event processing', d: 'A service level objective (SLO) is a measurable target you promise to keep. Here: 99% of queue events processed within 30 s; nothing left in the dead-letter queue at the end of the day; no duplicate effect in the weekly test that delivers events twice.' }
     ],
     dataModel: [
       { name: 'processed_event', store: 'Postgres', fields: [['handler', 'text', 'pk'], ['event_id', 'text', 'pk'], ['processed_at', 'timestamptz', 'idx']], note: 'Insert with <code>ON CONFLICT DO NOTHING</code> in the same transaction as the effect. No row inserted means the event is a duplicate. Purge after the source\'s redelivery window.' },
@@ -179,15 +195,15 @@
       title: 'Request path, event path, and the database behind both',
       nodes: [
         { id: 'client', label: 'Clients', sub: 'web · mobile', kind: 'client', wide: [90, 170], tall: [70, 0], tip: 'Synchronous callers. They feel cold starts directly as latency.' },
-        { id: 'gw', label: 'HTTP gateway', sub: 'auth · throttle', kind: 'edge', wide: [290, 170], tall: [70, 105], tip: 'Terminates TLS, authenticates and throttles. Has its own timeout, usually shorter than the function\'s.' },
+        { id: 'gw', label: 'HTTP gateway', sub: 'auth · throttle', kind: 'edge', wide: [290, 170], tall: [70, 105], tip: 'Ends the encrypted connection, which uses transport layer security (TLS), checks who the caller is and limits the request rate (throttles). Has its own timeout, usually shorter than the function\'s.' },
         { id: 'fn', label: 'Functions', sub: '1 request per instance', kind: 'compute', wide: [500, 40], tall: [70, 210], tip: 'Function as a Service. The platform runs one instance per concurrent request, so 300 requests in flight means 300 instances.' },
         { id: 'ctr', label: 'Serverless container', sub: 'many requests each', kind: 'compute', wide: [500, 170], tall: [210, 210], tip: 'A container image scaled by the platform, such as Cloud Run or Knative. One instance serves many concurrent requests, so fewer instances and fewer cold starts.' },
         { id: 'snap', label: 'Warm capacity', sub: 'snapshot · min instances', kind: 'cache', wide: [710, 40], tall: [70, 315], tip: 'Ways to hide cold starts: restore from a memory snapshot, compile to a native image, or pay to keep some instances ready.' },
-        { id: 'obj', label: 'Event sources', sub: 'uploads · schedule · CDC', kind: 'external', wide: [90, 300], tall: [210, 0], tip: 'Things that emit events: object storage, schedulers, database change streams, other services.' },
+        { id: 'obj', label: 'Event sources', sub: 'uploads · schedule · CDC', kind: 'external', wide: [90, 300], tall: [210, 0], tip: 'Things that emit events: object storage, schedulers, database change streams, known as change data capture (CDC), other services.' },
         { id: 'q', label: 'Queue / event bus', sub: 'at-least-once', kind: 'queue', wide: [290, 300], tall: [210, 105], tip: 'Buffers events and drives the workers. May deliver an event more than once. Absorbs bursts so workers can run at a capped concurrency.' },
         { id: 'wfn', label: 'Worker functions', sub: 'batch · idempotent', kind: 'compute', wide: [500, 300], tall: [350, 210], tip: 'Asynchronous handlers pulled from the queue in batches. Cold starts matter little here; duplicates and poison messages matter a lot.' },
         { id: 'dlq', label: 'Dead-letter queue', sub: 'failed after retries', kind: 'queue', wide: [290, 410], tall: [350, 105], tip: 'Events that failed every retry are parked here with the error, so they stop blocking others and are not lost.' },
-        { id: 'pool', label: 'Connection pooler', sub: 'many in · few out', kind: 'edge', wide: [710, 170], tall: [210, 315], tip: 'PgBouncer, RDS Proxy or similar. Thousands of short-lived client connections share a small set of real database connections.' },
+        { id: 'pool', label: 'Connection pooler', sub: 'many in · few out', kind: 'edge', wide: [710, 170], tall: [210, 315], tip: 'PgBouncer, Amazon RDS Proxy or similar. Thousands of short-lived client connections share a small set of real database connections.' },
         { id: 'db', label: 'Postgres', sub: 'max_connections', kind: 'store', wide: [910, 170], tall: [210, 420], tip: 'Each Postgres connection is a process with real memory. The default limit is 100. It does not scale the way functions do.' }
       ],
       edges: [
@@ -208,68 +224,91 @@
 
     scenarios: [
       {
-        id: 'warm', title: 'Warm request', tone: 'ok',
+        id: 'warm', title: 'Normal request: an instance is already running', tone: 'ok',
         steps: [
-          { text: 'A request arrives at the gateway. An instance that served a request a moment ago is still alive and idle: a <b>warm</b> instance.', flow: ['client>gw', 'gw>fn'], ok: ['fn'], badges: { fn: ['warm', 'ok'] } },
-          { text: 'The handler runs at once. Objects created at start-up, such as the HTTP client and the database connection, are <b>reused</b> from the previous invocation.', flow: ['fn>pool', 'pool>db'], ok: ['pool', 'db'], badges: { fn: 'reuses connection' } },
-          { text: 'The response returns in normal time. You are billed for this request and its duration. When requests stop, the platform keeps the instance for a while, then removes it.', flow: ['db>pool', 'pool>fn', 'fn>gw', 'gw>client'], ok: ['client'], badges: { client: ['fast', 'ok'] }, tone: 'ok' },
-          { text: 'After a quiet period there are <b>zero</b> instances and the compute bill is zero. The price of that comes on the next request.', nodes: ['fn'], labels: { fn: { label: 'Functions', sub: '0 instances' } }, badges: { fn: ['scaled to zero', 'info'] } }
+          { text: 'A request arrives at the gateway. An instance that served a request a moment ago is still alive and idle. This is a <b>warm</b> instance.', flow: ['client>gw', 'gw>fn'], ok: ['fn'], badges: { fn: ['warm', 'ok'] } },
+          { text: 'The handler (your code for one request) runs at once. Objects created when the instance started, such as the HTTP client and the database connection, are <b>reused</b> from the previous request. This is the right way to write it: create expensive things once per instance, not once per request.', status: 'correct', flow: ['fn>pool', 'pool>db'], ok: ['pool', 'db'], badges: { fn: 'reuses connection' } },
+          { text: 'The response returns in normal time. You are billed for this request and its run time. When requests stop, the platform keeps the instance for a while, then removes it.', status: 'correct', flow: ['db>pool', 'pool>fn', 'fn>gw', 'gw>client'], ok: ['client'], badges: { client: ['fast', 'ok'] }, tone: 'ok' },
+          { text: 'After a quiet period there are <b>zero</b> instances and the compute bill is zero. That is the benefit. The price is paid by the next request, which must wait for a new instance.', status: 'tradeoff', nodes: ['fn'], labels: { fn: { label: 'Functions', sub: '0 instances' } }, badges: { fn: ['scaled to zero', 'info'] } },
+          { text: '<b>Choose scale to zero</b> when traffic is rare or spiky and an occasional slow first request is acceptable. <b>Do not choose it</b> when every request must be fast: keep some instances always running.', status: 'choose', nodes: ['fn', 'gw'], labels: { fn: { label: 'Functions', sub: '0 instances' } }, badges: { fn: ['$0 when idle', 'info'] } }
         ]
       },
       {
-        id: 'cold', title: 'Cold start from zero', tone: 'warn',
+        id: 'cold', title: 'First request after a quiet time: the cold start', tone: 'warn',
         steps: [
-          { text: 'A request arrives and no instance is free. The platform must create one: allocate a sandbox, fetch the code or image, start the runtime.', flow: ['client>gw', 'gw>fn'], warn: ['fn'], labels: { fn: { label: 'Functions', sub: 'creating instance…' } }, badges: { fn: ['cold start', 'warn'] }, tone: 'warn' },
-          { text: 'Then <b>your</b> initialisation runs: load classes, build the dependency-injection context, open connections. For a JVM with Spring Boot this is commonly the largest part, often seconds.', nodes: ['fn'], warn: ['fn', 'client'], badges: { fn: ['init: your code', 'warn'], client: ['waiting…', 'warn'] }, tone: 'warn' },
-          { text: 'Only now does the handler run. The user saw start-up time plus normal time. Under a burst, <b>every new instance</b> pays this, so a traffic spike shows up as a latency spike.', flow: ['fn>pool', 'pool>db', 'fn>gw', 'gw>client'], badges: { client: ['slow first hit', 'warn'] } },
-          { text: 'Fix 1: restore from a <b>snapshot</b> taken after initialisation (Lambda SnapStart, CRaC), or compile a <b>native image</b> that starts in milliseconds.', flow: ['snap>fn'], ok: ['snap', 'fn'], badges: { snap: ['restore, not boot', 'ok'] }, tone: 'ok' },
-          { text: 'Fix 2: pay for <b>minimum / provisioned instances</b> that stay warm, or use a serverless container so one instance absorbs many requests. Each fix costs money or build complexity.', flow: ['gw>ctr'], ok: ['ctr', 'snap'], badges: { ctr: ['80 requests / instance', 'ok'] }, tone: 'ok' }
+          { text: 'A request arrives and no instance is free. The platform must create one: set up an isolated environment (a sandbox), fetch the code or image, and start the language runtime. This waiting is the <b>cold start</b>.', status: 'problem', flow: ['client>gw', 'gw>fn'], warn: ['fn'], labels: { fn: { label: 'Functions', sub: 'creating instance…' } }, badges: { fn: ['cold start', 'warn'] }, tone: 'warn' },
+          { text: 'Then <b>your</b> start-up code runs: load classes, wire the application together, open connections. For Java on the JVM with the Spring Boot framework this is commonly the largest part, often seconds.', status: 'problem', nodes: ['fn'], warn: ['fn', 'client'], badges: { fn: ['init: your code', 'warn'], client: ['waiting…', 'warn'] }, tone: 'warn' },
+          { text: 'Only now does the handler run. The user waited for the start-up time plus the normal time. In a burst, <b>every new instance</b> pays this, so a spike in traffic shows up as a spike in response time.', status: 'problem', flow: ['fn>pool', 'pool>db', 'fn>gw', 'gw>client'], badges: { client: ['slow first hit', 'warn'] } },
+          { text: 'Fix 1: start faster. Restore from a <b>snapshot</b> taken after start-up (Lambda SnapStart, CRaC), or compile a <b>native image</b> that starts in milliseconds. The cost is extra build work and some libraries that do not support it.', status: 'fix', flow: ['snap>fn'], ok: ['snap', 'fn'], badges: { snap: ['restore, not boot', 'ok'] }, tone: 'ok' },
+          { text: 'Fix 2: avoid new instances. Pay for <b>minimum (provisioned) instances</b> that stay warm, or use a serverless container, where one instance takes many requests. The cost is money for idle instances.', status: 'fix', flow: ['gw>ctr'], ok: ['ctr', 'snap'], badges: { ctr: ['80 requests / instance', 'ok'] }, tone: 'ok' },
+          { text: '<b>A cold start is harmless</b> for background work that reads from a queue: nobody is waiting. <b>It is a problem</b> for a request a user waits on, most of all with a slow-starting runtime. Choose a snapshot or native image for Java services with bursts. Choose minimum instances when the normal load is small and known.', status: 'choose', nodes: ['snap', 'fn'], badges: { snap: ['pick a fix per path', 'info'] } }
         ]
       },
       {
-        id: 'conn', title: 'Burst exhausts the database', tone: 'err',
+        id: 'conn', title: 'A sudden rush: 600 instances, 100 database connections', tone: 'err',
         steps: [
-          { text: 'A push notification sends 600 users to the app in the same second. The platform does its job: it starts about <b>600 function instances</b>.', flow: ['client>gw', 'gw>fn'], hot: ['fn'], hidden: ['pool'], badges: { fn: ['600 instances', 'warn'] }, tone: 'warn' },
-          { text: 'Each instance opens its own database connection. Postgres allows 100 by default, and each one is a server process. Connection 101 is refused: <code>too many clients already</code>.', flow: ['fn>db'], err: ['db'], hidden: ['pool'], badges: { db: ['100 / 100', 'err'] }, tone: 'err' },
-          { text: 'Requests fail, clients retry, more instances start. The compute tier scaled perfectly and <b>moved the bottleneck</b> to the one component that cannot scale that way.', flow: ['client>gw', 'gw>fn', 'fn>db'], err: ['db', 'fn'], hidden: ['pool'], badges: { fn: ['500s + retries', 'err'] }, tone: 'err' },
-          { text: 'Fix 1: a <b>connection pooler</b>. Instances connect to the pooler; it shares a small set of real connections, one per active transaction.', flow: ['fn>pool', 'pool>db'], ok: ['pool', 'db'], badges: { pool: ['600 in → 40 out', 'ok'] }, tone: 'ok' },
-          { text: 'Fix 2: <b>cap concurrency</b> for the function and put a queue in front of work that can wait. The cap is the back-pressure that the platform does not apply for you.', flow: ['ctr>q', 'q>wfn', 'wfn>pool'], ok: ['q', 'wfn'], badges: { wfn: ['max 20 at once', 'ok'] }, tone: 'ok' }
+          { text: 'A push notification sends 600 users to the app in the same second. The platform does its job: it starts about <b>600 function instances</b>, one per request in progress.', flow: ['client>gw', 'gw>fn'], hot: ['fn'], hidden: ['pool'], badges: { fn: ['600 instances', 'warn'] }, tone: 'warn' },
+          { text: 'Each instance opens its own database connection. Postgres allows 100 by default, and each connection is a separate process on the database server. Connection number 101 is refused with the error <code>too many clients already</code>.', status: 'problem', flow: ['fn>db'], err: ['db'], hidden: ['pool'], badges: { db: ['100 / 100', 'err'] }, tone: 'err' },
+          { text: 'Requests fail, clients retry, and more instances start. The compute layer scaled perfectly and <b>moved the bottleneck</b> to the one part that cannot scale that way. Letting every instance connect directly was the wrong design.', status: 'wrong', flow: ['client>gw', 'gw>fn', 'fn>db'], err: ['db', 'fn'], hidden: ['pool'], badges: { fn: ['500s + retries', 'err'] }, tone: 'err' },
+          { text: 'Fix 1: a <b>connection pooler</b>. Instances connect to the pooler. It holds a small set of real database connections and lends one out only while a transaction is running.', status: 'fix', flow: ['fn>pool', 'pool>db'], ok: ['pool', 'db'], badges: { pool: ['600 in → 40 out', 'ok'] }, tone: 'ok' },
+          { text: 'Fix 2: <b>cap the concurrency</b> of the function, and put a queue in front of work that can wait. The cap holds work back so the database is not flooded (back-pressure). The platform does not do this for you.', status: 'fix', flow: ['ctr>q', 'q>wfn', 'wfn>pool'], ok: ['q', 'wfn'], badges: { wfn: ['max 20 at once', 'ok'] }, tone: 'ok' },
+          { text: '<b>The rule:</b> the platform scales your code, not the things your code depends on. With a relational database, always use a pooler and a cap. Choose a queue in front when the caller does not need the result at once. For extremely many instances, choose a database with an HTTP API or one built for many short connections.', status: 'choose', nodes: ['pool', 'db', 'q'], badges: { pool: ['always with functions', 'info'] } }
         ]
       },
       {
-        id: 'event', title: 'Duplicate and poison events', tone: 'warn',
+        id: 'event', title: 'An event arrives twice, and one event that always fails', tone: 'warn',
         steps: [
-          { text: 'A file upload emits an event to the queue. A worker function receives a batch of 10 messages.', flow: ['obj>q', 'q>wfn'], badges: { wfn: 'batch of 10' } },
-          { text: 'The worker processes message 7 and writes the result, then times out before the batch is acknowledged. The queue makes the messages visible again and <b>redelivers</b> them.', flow: ['wfn>pool', 'pool>db', 'q>wfn'], warn: ['wfn'], badges: { wfn: ['same event again', 'warn'] }, tone: 'warn' },
-          { text: 'The handler inserts the event ID into a <code>processed_event</code> table in the same transaction as its effect. The insert conflicts, so the duplicate is <b>skipped</b>.', flow: ['wfn>pool', 'pool>db'], ok: ['db', 'wfn'], badges: { db: ['duplicate → skip', 'ok'] }, tone: 'ok' },
-          { text: 'Message 3 is malformed and fails every time. Reporting <b>partial batch failure</b> returns only that one to the queue. After the retry limit it moves to the <b>dead-letter queue</b>.', flow: ['q>dlq'], warn: ['dlq'], badges: { dlq: ['1 parked', 'warn'] }, tone: 'warn' },
-          { text: 'An alert fires on dead-letter depth. Someone fixes the cause and replays the message. The other nine were never blocked.', flow: ['dlq>q', 'q>wfn'], ok: ['wfn', 'q'], badges: { wfn: ['replayed', 'ok'] }, tone: 'ok' }
+          { text: 'A file upload puts an event on the queue. A worker function receives a batch of 10 messages.', flow: ['obj>q', 'q>wfn'], badges: { wfn: 'batch of 10' } },
+          { text: 'The worker processes message 7 and writes the result. Then it runs out of time before it can confirm the batch to the queue. The queue cannot know the work was done, so it <b>delivers the messages again</b>. This is at-least-once delivery.', status: 'problem', flow: ['wfn>pool', 'pool>db', 'q>wfn'], warn: ['wfn'], badges: { wfn: ['same event again', 'warn'] }, tone: 'warn' },
+          { text: 'The fix is an idempotent handler. It inserts the event ID into a <code>processed_event</code> table in the same database transaction as its real work. The second time, the insert finds the ID already there, so the duplicate is <b>skipped</b> and nothing happens twice.', status: 'fix', flow: ['wfn>pool', 'pool>db'], ok: ['db', 'wfn'], badges: { db: ['duplicate → skip', 'ok'] }, tone: 'ok' },
+          { text: 'Message 3 is malformed and fails every time: a <b>poison message</b>. The worker reports a <b>partial batch failure</b>, which returns only that one message to the queue. After the retry limit it moves to the <b>dead-letter queue</b>.', status: 'fix', flow: ['q>dlq'], warn: ['dlq'], badges: { dlq: ['1 parked', 'warn'] }, tone: 'warn' },
+          { text: 'An alert fires because the dead-letter queue is not empty. Someone fixes the cause and sends the message through again. The other nine were never blocked.', status: 'correct', flow: ['dlq>q', 'q>wfn'], ok: ['wfn', 'q'], badges: { wfn: ['replayed', 'ok'] }, tone: 'ok' },
+          { text: '<b>The rule for every event handler:</b> expect each event to arrive twice and make that harmless, and give failing events a dead-letter queue with an alert. <b>Never</b> assume an event arrives exactly once, or in order, unless the source promises it.', status: 'choose', nodes: ['wfn', 'dlq', 'db'], badges: { wfn: ['safe to run twice', 'info'] } }
         ]
       },
       {
-        id: 'cost', title: 'Traffic grows past the crossover', tone: 'info',
+        id: 'cost', title: 'Traffic becomes steady: pay-per-use stops being cheap', tone: 'info',
         steps: [
-          { text: 'The product succeeds. Traffic is no longer spiky: it is hundreds of requests per second, day and night. Functions are busy almost all the time.', flow: ['client>gw', 'gw>fn'], hot: ['fn'], badges: { fn: ['busy 24 × 7', 'warn'] } },
-          { text: 'Pay-per-use now means paying the per-millisecond premium on every millisecond. An always-on fleet at 60% utilisation would cost a fraction. The <b>crossover</b> has been passed.', nodes: ['fn'], warn: ['fn'], badges: { fn: ['bill ↑ linear', 'warn'] }, tone: 'warn' },
-          { text: 'Move the steady, hot path to a <b>serverless container</b> with minimum instances, or to an always-on cluster. The code is packaged as a container, so the handler logic does not change.', flow: ['gw>ctr', 'ctr>pool', 'pool>db'], ok: ['ctr'], badges: { ctr: ['steady path', 'ok'] }, tone: 'ok' },
-          { text: 'Keep functions for what they are best at: spiky event handlers, scheduled jobs, glue. Most mature systems end up with <b>both</b>, chosen per workload.', flow: ['obj>q', 'q>wfn'], ok: ['wfn', 'ctr'], badges: { wfn: ['spiky path', 'ok'] }, tone: 'ok' }
+          { text: 'The product succeeds. Traffic is no longer spiky: it is hundreds of requests per second, day and night. The functions are busy almost all the time.', flow: ['client>gw', 'gw>fn'], hot: ['fn'], badges: { fn: ['busy 24 × 7', 'warn'] } },
+          { text: 'Pay-per-use charges a higher price per millisecond than a server you rent by the month. Now you pay that higher price on every millisecond of the day. An always-on group of servers that is 60% busy would cost a fraction. The <b>crossover</b> has been passed.', status: 'problem', nodes: ['fn'], warn: ['fn'], badges: { fn: ['bill ↑ linear', 'warn'] }, tone: 'warn' },
+          { text: 'The fix: move the steady, busy part to a <b>serverless container</b> with minimum instances, or to an always-on cluster. If the code is packaged as a container, the handler logic does not change.', status: 'fix', flow: ['gw>ctr', 'ctr>pool', 'pool>db'], ok: ['ctr'], badges: { ctr: ['steady path', 'ok'] }, tone: 'ok' },
+          { text: 'Keep functions for what they are best at: handlers for spiky events, scheduled jobs, and small pieces of code that connect services. Most mature systems end up with <b>both</b>.', status: 'correct', flow: ['obj>q', 'q>wfn'], ok: ['wfn', 'ctr'], badges: { wfn: ['spiky path', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose pay-per-use</b> below the crossover or when you cannot predict the traffic. <b>Choose always-on</b> for steady, heavy load. Work out the crossover for each workload and check it again as traffic grows.', status: 'choose', nodes: ['fn', 'ctr'], badges: { ctr: ['steady load', 'info'], fn: ['spiky load', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask three questions for each workload. <b>Is the traffic spiky or steady?</b> <b>Is a user waiting for the answer?</b> <b>What does the code depend on</b> that cannot scale as fast as it can? The answers pick the design.', status: 'choose', nodes: ['gw', 'q'], badges: { gw: ['per workload', 'info'] } },
+          { text: '<b>Spiky or rare work that reacts to events</b> (file uploads, scheduled jobs, webhooks): choose <b>functions</b>. Put a queue in front, make the handler safe to run twice, and add a dead-letter queue.', status: 'correct', flow: ['obj>q', 'q>wfn'], ok: ['wfn', 'q'], badges: { wfn: ['functions', 'ok'] }, tone: 'ok' },
+          { text: '<b>A web service with changing traffic</b>: choose a <b>serverless container</b>. One instance serves many requests, so there are fewer cold starts and fewer database connections, and the same image can run elsewhere later.', status: 'correct', flow: ['client>gw', 'gw>ctr', 'ctr>pool', 'pool>db'], ok: ['ctr', 'pool'], badges: { ctr: ['serverless container', 'ok'] }, tone: 'ok' },
+          { text: '<b>Steady, heavy load, or every request must be fast</b>: choose <b>always-on</b> containers or servers. They have the lowest cost per request when busy and no cold starts. You pay around the clock and you run the platform.', status: 'correct', flow: ['client>gw', 'gw>ctr'], hot: ['ctr'], labels: { ctr: { label: 'Container fleet', sub: 'always on' } }, ok: ['ctr'], badges: { ctr: ['always on', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> functions that each open a direct database connection with no pooler and no cap; a handler that assumes an event arrives exactly once; chains of functions that call each other and wait; the belief that serverless is always cheaper. Each of these works in a test and fails under real load.', status: 'wrong', nodes: ['fn', 'db'], hidden: ['pool'], err: ['db'], badges: { db: ['no direct connections', 'err'], fn: ['cap + pooler', 'warn'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real choice for one workload. Meter values and start-up times are <em>illustrative</em> orders of magnitude, not benchmarks; measure your own service.',
+      intro: 'You are choosing how to run one workload, for example an API that talks to a Postgres database. Each row is one real choice. Pick one option in each row, then read the diagram, the meters and the verdict below. For every meter a longer, greener bar is better and a short red bar is bad. Meter values and start-up times are <em>illustrative</em> orders of magnitude, not benchmarks; measure your own service.',
+      meterHelp: {
+        'Cold start a user can see': 'The longest extra wait a user can get because a new instance had to start. A longer bar means a shorter wait, which is better.',
+        'Cost at this traffic': 'How cheap this way of running is for the chosen traffic. A longer bar means a lower bill, which is better.',
+        'Operations burden': 'How much there is to install, update and watch. A longer bar means less work for the team, which is better.',
+        'Database connection risk': 'How likely the database is to run out of connections in a burst. A longer bar means less risk, which is better.',
+        'Reaction to a burst': 'How quickly extra capacity appears when traffic jumps. A longer bar means faster, which is better.',
+        'Portability': 'How easily the code can move to another platform or provider. A longer bar is easier, which is better.'
+      },
       controls: [
-        { id: 'model', label: 'Compute model', type: 'seg', value: 'faas', options: [
-          { v: 'faas', l: 'Functions (FaaS)' }, { v: 'sc', l: 'Serverless containers' }, { v: 'k8s', l: 'Always-on containers' }] },
-        { id: 'traffic', label: 'Traffic shape', type: 'seg', value: 'spiky', options: [
-          { v: 'spiky', l: 'Spiky, mostly idle' }, { v: 'steady', l: 'Steady and high' }] },
-        { id: 'rt', label: 'Runtime', type: 'seg', value: 'jvm', options: [
-          { v: 'jvm', l: 'JVM + Spring Boot' }, { v: 'py', l: 'Node / Python' }, { v: 'go', l: 'Go / Rust' }] },
-        { id: 'cold', label: 'Cold-start mitigation', type: 'seg', value: 'none', options: [
-          { v: 'none', l: 'None' }, { v: 'snap', l: 'Snapshot / native image' }, { v: 'warm', l: 'Minimum instances' }] },
-        { id: 'dbc', label: 'Database access', type: 'seg', value: 'pool', options: [
-          { v: 'direct', l: 'Direct connections' }, { v: 'pool', l: 'Pooler / proxy' }] }
+        { id: 'model', label: 'How the code is run', hint: 'Who starts and stops the instances, and how much one instance handles.', type: 'seg', value: 'faas', options: [
+          { v: 'faas', l: 'Functions (FaaS)', hint: 'Function as a Service. You deploy one function; the platform runs one instance per request in progress and removes them when idle. The least to operate. Tight limits, and many instances mean many database connections.' }, { v: 'sc', l: 'Serverless containers', hint: 'You deploy a container image; the platform scales it, also down to zero. One instance handles many requests at once, so there are fewer instances and fewer cold starts. It runs anywhere containers run.' }, { v: 'k8s', l: 'Always-on containers', hint: 'A fixed group of containers that always runs, for example on Kubernetes. Steady speed and the lowest cost per request when busy. You pay when idle, and you operate the cluster.' }] },
+        { id: 'traffic', label: 'Shape of the traffic', hint: 'How requests arrive over the day. This decides which way of paying is cheaper.', type: 'seg', value: 'spiky', options: [
+          { v: 'spiky', l: 'Spiky, mostly idle', hint: 'Short bursts with long quiet periods. Servers sized for the burst would stand idle most of the time.' }, { v: 'steady', l: 'Steady and high', hint: 'Many requests per second, day and night. Instances are almost never idle.' }] },
+        { id: 'rt', label: 'Language runtime', hint: 'How long your code needs to start in a new instance.', type: 'seg', value: 'jvm', options: [
+          { v: 'jvm', l: 'JVM + Spring Boot', hint: 'Java on the Java virtual machine (JVM) with the Spring Boot framework. Fast once running, but a new instance needs seconds to start.' }, { v: 'py', l: 'Node / Python', hint: 'Interpreted languages that start in a few hundred milliseconds.' }, { v: 'go', l: 'Go / Rust', hint: 'Compiled programs that start in milliseconds.' }] },
+        { id: 'cold', label: 'How you reduce cold starts', hint: 'A cold start is the delay when a request needs a brand-new instance.', type: 'seg', value: 'none', options: [
+          { v: 'none', l: 'None', hint: 'Do nothing. Free and simple; some requests wait for the full start-up.' }, { v: 'snap', l: 'Snapshot / native image', hint: 'Restore a saved copy of the started program (a snapshot), or compile to a native program that starts fast. A much shorter start, for extra build work and some compatibility limits.' }, { v: 'warm', l: 'Minimum instances', hint: 'Pay to keep a few instances always running. No code change. You pay for them while idle, and a burst beyond them still starts cold.' }] },
+        { id: 'dbc', label: 'How instances reach the database', hint: 'A relational database allows only a limited number of connections.', type: 'seg', value: 'pool', options: [
+          { v: 'direct', l: 'Direct connections', hint: 'Every instance opens its own connection. Simple. With many instances the database runs out of connections.' }, { v: 'pool', l: 'Pooler / proxy', hint: 'Instances connect to a pooler, which shares a small, fixed number of real database connections. One more part to run, but the database is protected.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -297,26 +336,26 @@
           { k: 'Portability', v: port >= 0.8 ? 'high: plain containers' : port >= 0.6 ? 'good: a container image' : 'low: provider event formats and triggers', s: port }
         ];
         const notes = [];
-        if (!on && R === 'jvm' && C === 'none') notes.push('A JVM pays for class loading, JIT warm-up and the Spring context on every cold start. Options: a snapshot (Lambda SnapStart, CRaC), a GraalVM native image, or minimum instances.');
-        if (C === 'snap' && R === 'jvm') notes.push('A snapshot is taken <b>after</b> initialisation and restored on start. Anything unique or time-bound captured in it (random seeds, connections, credentials) must be refreshed in an after-restore hook.');
+        if (!on && R === 'jvm' && C === 'none') notes.push('A JVM pays on every cold start for loading classes, for warming up its just-in-time (JIT) compiler and for building the Spring application. Options: a snapshot (Lambda SnapStart, CRaC), a GraalVM native image, or minimum instances.');
+        if (C === 'snap' && R === 'jvm') notes.push('A snapshot is taken <b>after</b> start-up and restored when a new instance is needed. Anything unique or short-lived that was captured in it (random seeds, connections, credentials) must be renewed in code that runs right after the restore.');
         if (C === 'snap' && R === 'go') notes.push('Go and Rust binaries already start in milliseconds, so a snapshot buys almost nothing here.');
         if (C === 'warm' && !on) notes.push('Minimum instances remove the cold start from zero to one, but a burst beyond the warm pool still starts cold instances. You also pay for them while idle.');
-        if (C === 'warm' && on) notes.push('On an always-on fleet, "minimum instances" just means extra replicas: more headroom, more idle cost.');
+        if (C === 'warm' && on) notes.push('On an always-on group of containers, "minimum instances" just means extra copies: more spare capacity, more idle cost.');
         if (!pooled && M === 'faas') notes.push('Functions handle one request per instance, so connections grow with concurrency. Without a pooler or a concurrency cap, a burst can exhaust <code>max_connections</code>.');
         if (M === 'faas' && steady) notes.push('At steady high load the function is always busy. You pay the per-millisecond rate around the clock, which is usually several times the cost of a well-used always-on instance.');
-        if (on && !steady) notes.push('A fleet sized for the peak sits mostly idle on spiky traffic, and autoscaling pods and nodes reacts in minutes, not seconds.');
+        if (on && !steady) notes.push('A group of containers sized for the peak stands mostly idle on spiky traffic, and adding containers and machines automatically takes minutes, not seconds.');
         if (M === 'sc') notes.push('Serverless containers run many requests per instance, so they need fewer instances and fewer connections than functions, and the same image runs on Knative or any cluster.');
         let verdict;
-        if (!pooled && M === 'faas') verdict = '❌ <b>The database is the first thing to fall over.</b> Add a pooler or proxy and cap the function\'s concurrency.';
-        else if (M === 'faas' && steady) verdict = '⚠ <b>Past the cost crossover.</b> Steady, high load belongs on containers; keep functions for the spiky edges.';
-        else if (on && !steady) verdict = '⚠ <b>Paying for idle and slow to burst.</b> This traffic shape is what scale-to-zero is for.';
-        else if (!on && R === 'jvm' && C === 'none') verdict = '⚠ <b>Multi-second cold starts reach users.</b> Use a snapshot, a native image or minimum instances, or keep this path off scale-to-zero.';
-        else if (M === 'sc') verdict = '✅ <b>A balanced default:</b> scale to zero, many requests per instance, a portable image, and cold starts under control.';
-        else if (on) verdict = '✅ <b>Right for steady load:</b> predictable latency and the lowest cost per request, in exchange for running the platform.';
-        else verdict = '✅ <b>Functions used where they shine:</b> spiky traffic, near-zero idle cost, pooled data access.';
+        if (!pooled && M === 'faas') verdict = '❌ <b>Bad: the database will fail first.</b> Functions run one instance per request in progress and each opens its own connection, so a burst uses up the database\'s connections. <b>To fix it:</b> choose "Pooler / proxy", and also cap how many instances may run at once.';
+        else if (M === 'faas' && steady) verdict = '⚠ <b>Bad for cost: past the crossover.</b> With steady, high load the functions never rest, so you pay the higher per-millisecond price all day. <b>To fix it:</b> move this workload to serverless containers or always-on containers, and keep functions for spiky work.';
+        else if (on && !steady) verdict = '⚠ <b>Bad fit for spiky traffic: you pay for idle servers and react slowly to a burst.</b> A fixed group sized for the peak is mostly unused, and adding containers takes minutes. <b>To fix it:</b> choose functions or serverless containers, which scale to zero.';
+        else if (!on && R === 'jvm' && C === 'none') verdict = '⚠ <b>Bad for users who wait: cold starts of several seconds.</b> Acceptable only for background jobs. <b>To fix it:</b> choose "Snapshot / native image" or "Minimum instances", or a runtime that starts faster.';
+        else if (M === 'sc') verdict = '✅ <b>Good default for most web services.</b> It scales to zero, one instance serves many requests (so few cold starts and few database connections), and the same container image runs elsewhere.' + (steady ? ' <b>At this steady load,</b> compare the bill with always-on containers, which are usually cheaper per request.' : ' The cost: a little more to set up than a function.');
+        else if (on) verdict = '✅ <b>Good for steady, high load.</b> Speed is predictable and the cost per request is the lowest. The cost: you run the platform yourself and pay for it around the clock.';
+        else verdict = '✅ <b>Good for spiky or rare work.</b> Functions cost almost nothing while idle and react to a burst in seconds, and the pooler protects the database. The cost: platform limits, and code tied to one provider\'s event formats.';
         const labels = {
           fn: { label: 'Functions', sub: M === 'faas' ? '1 request per instance' : 'not used' },
-          ctr: on ? { label: 'Container fleet', sub: 'fixed replicas + HPA' } : { label: 'Serverless container', sub: 'many requests each' },
+          ctr: on ? { label: 'Container fleet', sub: 'fixed copies + autoscaler' } : { label: 'Serverless container', sub: 'many requests each' },
           snap: { label: 'Warm capacity', sub: C === 'snap' ? (R === 'jvm' ? 'snapshot restore' : 'native / small package') : C === 'warm' ? 'minimum instances' : 'none' },
           pool: { label: 'Connection pooler', sub: 'many in · few out' }
         };
@@ -342,8 +381,8 @@
     },
 
     widget: {
-      title: 'Scale-to-zero lab: cold starts, concurrency and database connections',
-      caption: 'A live autoscaler. Requests arrive at the rate you set; each needs a free instance slot, or the platform starts a new instance and the request waits for the cold start. Idle instances are removed. Send a <b>burst</b>, switch between a <b>function</b> (1 request per instance) and a <b>container</b> (10 per instance), shorten the cold start, and watch the <b>database connections</b> with and without a pooler.'
+      title: 'Scale-to-zero lab: cold starts, instances and database connections',
+      caption: 'A small working model of a serverless platform. Each box is a place for one <b>instance</b> (a running copy of your code); a dashed box is empty. Requests arrive at the rate you set with the slider. Each request needs a free place on a running instance. If there is none, the platform starts a new instance and the request waits for the <b>cold start</b>. Idle instances are removed again. The bar at the bottom shows database connections in use. Try this order: (1) press <b>Burst of 40</b> with the default settings and watch many instances start slowly and the database bar turn red: that is the problem. (2) Switch the database to <b>Through a pooler</b> and send the burst again: no more database errors. (3) Choose a shorter start-up time, or <b>Container</b>, and compare how long the slowest requests wait. (4) Move the slider to 0 and watch the instances disappear: nothing left to pay for. The line under the picture says whether the current result is good or bad and what to change.'
     },
 
     realWorld: {
@@ -389,22 +428,22 @@
     tradeoffs: {
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
-        ['Unit of deployment', '<b>Function</b>: one event per instance, per-ms billing, tight limits', '<b>Serverless container</b>: many requests per instance, any runtime, portable image', 'Functions for event handlers and glue. Containers for HTTP services, heavy runtimes and anything you may move later'],
-        ['Serverless or always-on', '<b>Scale to zero</b>: variable cost, cold starts', '<b>Always-on</b>: fixed cost, steady latency', 'Scale to zero below the crossover or when traffic is unpredictable. Always-on for steady load and strict latency'],
-        ['Cold-start fix', '<b>Snapshot / native image</b>: fast start, build and compatibility work', '<b>Minimum instances</b>: no code change, pay for idle', 'Snapshot or native for JVM services with bursts. Minimum instances when the baseline is known and small'],
-        ['JVM start-up', '<b>Snapshot (SnapStart, CRaC)</b>: keeps the JIT and normal Java, restore hooks needed', '<b>GraalVM native image</b>: tiny start and memory, long builds, reflection limits', 'Snapshot first: least change. Native when memory footprint also matters and the libraries support it'],
-        ['Database access', '<b>Pooler / proxy</b> in front of Postgres', '<b>HTTP data API or serverless-native store</b>', 'Pooler when you keep a relational database. A connectionless API or key-value store for very high fan-out'],
-        ['Sync or async', '<b>Synchronous</b>: caller waits, cold start is visible', '<b>Queue in front</b>: caller gets 202, worker runs at capped concurrency', 'Async for anything that can wait: it hides cold starts and gives back-pressure for free']
+        ['Unit of deployment', '<b>Function</b>: one event per instance, billed per millisecond, tight limits', '<b>Serverless container</b>: many requests per instance, any runtime, portable image', 'Functions for event handlers and small connecting code. Containers for HTTP services, slow-starting runtimes and anything you may move later'],
+        ['Serverless or always-on', '<b>Scale to zero</b>: variable cost, cold starts', '<b>Always-on</b>: fixed cost, steady response time', 'Scale to zero below the crossover or when traffic is unpredictable. Always-on for steady load and when every request must be fast'],
+        ['Cold-start fix', '<b>Snapshot / native image</b>: fast start, build and compatibility work', '<b>Minimum instances</b>: no code change, pay for idle', 'Snapshot or native image for Java (JVM) services with bursts. Minimum instances when the normal load is known and small'],
+        ['JVM start-up', '<b>Snapshot (SnapStart, CRaC)</b>: keeps normal Java and its just-in-time (JIT) compiler; needs code that runs after a restore', '<b>GraalVM native image</b>: very fast start and little memory, but long builds and limits on some Java features (reflection)', 'Snapshot first: it needs the least change. Native image when memory use also matters and your libraries support it'],
+        ['Database access', '<b>Pooler / proxy</b> in front of Postgres', '<b>A database reached over HTTP, or a store built for serverless</b> (no long-lived connections)', 'Pooler when you keep a relational database. A database with an HTTP API or a key-value store when the number of instances is very high'],
+        ['Sync or async', '<b>Synchronous</b>: the caller waits for the answer, so a cold start is felt', '<b>Queue in front (asynchronous)</b>: the caller gets "202 Accepted" at once, and a worker does the job later with a cap on how many run at once', 'The queue for anything that can wait: it hides cold starts and protects what is behind it from overload (back-pressure) at no extra effort']
       ]
     },
     failures: [
-      { f: 'Connection storm on the database', detect: '"too many clients" errors rising with function concurrency; DB connection count at its limit', fix: 'Connection pooler or proxy; reserved concurrency sized to the connection budget; one connection per instance, opened outside the handler.' },
-      { f: 'Cold-start latency spikes', detect: 'p99 far above p50; init duration in traces; spikes after deploys and quiet periods', fix: 'Trim dependencies and init work; snapshot or native image; minimum instances for the baseline; move heavy paths behind a queue.' },
-      { f: 'Duplicate processing', detect: 'Double emails or charges; the same event ID appears twice in logs', fix: 'Dedupe table keyed by event ID in the same transaction as the effect; idempotency keys on external calls.' },
-      { f: 'Poison message blocks a batch', detect: 'The same batch retried repeatedly; oldest-message age grows; healthy messages delayed', fix: 'Report partial batch failures; bounded retries; dead-letter queue with alert and replay tooling.' },
-      { f: 'Recursive trigger / runaway cost', detect: 'Invocation count and bill climb with no traffic; a function writes to the bucket or topic that triggers it', fix: 'Separate input and output resources; concurrency cap; budget alarms; loop detection where the platform offers it.' },
+      { f: 'Connection storm on the database', detect: '"too many clients" errors that rise with the number of function instances; the database (DB) connection count at its limit', fix: 'A connection pooler or proxy; a cap on instances (reserved concurrency) that fits the connections you may use; one connection per instance, opened once at start-up and not per request.' },
+      { f: 'Cold-start latency spikes', detect: 'The slowest 1% of requests (p99) are far slower than the typical one (p50); start-up time shows in request traces; spikes after releases and quiet periods', fix: 'Remove unused libraries and start-up work; use a snapshot or native image; keep minimum instances for the normal load; move slow work behind a queue.' },
+      { f: 'Duplicate processing', detect: 'Double emails or charges; the same event ID appears twice in logs', fix: 'A table of processed event IDs, written in the same transaction as the real work; an idempotency key (an ID that is the same on every attempt) on calls to outside systems.' },
+      { f: 'Poison message blocks a batch', detect: 'The same batch retried repeatedly; oldest-message age grows; healthy messages delayed', fix: 'Report which messages of a batch failed (partial batch failure); limit the retries; a dead-letter queue with an alert and a tool to send messages through again.' },
+      { f: 'A function that triggers itself / runaway cost', detect: 'Invocation count and bill climb with no traffic; a function writes to the bucket or topic that triggers it', fix: 'Write output to a different place than the input comes from; a concurrency cap; budget alarms; loop detection where the platform offers it.' },
       { f: 'Function timeout shorter than the work', detect: 'Invocations end at exactly the timeout; partial writes; retries repeat the first half', fix: 'Break the work into steps on a queue or a workflow engine; make each step idempotent; move long jobs to containers.' },
-      { f: 'Downstream overwhelmed by scale-out', detect: 'A partner API or legacy service rate-limits or falls over during bursts', fix: 'Queue plus capped worker concurrency; rate limiter; circuit breaker. The platform scales you, not your dependencies.' }
+      { f: 'A system behind you is overwhelmed when you scale out', detect: 'A partner API or an old internal service refuses requests or falls over during bursts', fix: 'A queue plus a cap on workers; a rate limiter; a circuit breaker that stops calling a failing system. The platform scales you, not the systems you depend on.' }
     ],
 
     interview: [

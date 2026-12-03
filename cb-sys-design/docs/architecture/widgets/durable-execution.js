@@ -56,17 +56,17 @@ SD.widget('durable-execution', function (root, ctx) {
     const W = narrow ? 360 : 700;
     const stepB = el('button', { class: 'btn primary', text: '▶ Step' });
     const crashB = el('button', { class: 'btn', text: '💥 Crash worker' });
-    const resetB = el('button', { class: 'btn', text: 'Reset' });
+    const resetB = el('button', { class: 'btn', text: '↺ Reset' });
     const verWrap = el('div', { class: 'w-seg', role: 'group', 'aria-label': 'Deployed code' });
-    const verBtns = [['v1', 'v1'], ['v2', 'v2: add step'], ['v2p', 'v2 + patch']].map(([v, l]) => {
+    const verBtns = [['v1', 'v1 (original)'], ['v2', 'v2: add step'], ['v2p', 'v2 + patch']].map(([v, l]) => {
       const b = el('button', { class: 'btn', text: l }); b._v = v;
       b.onclick = () => { if (busy || opt.ver === v) return; opt.ver = v; syncCtl(); deploy(); };
       verWrap.append(b); return b;
     });
     const tog = (label, key) => { const b = el('button', { class: 'btn' }); b._sync = () => { b.textContent = label + ': ' + (opt[key] ? 'on' : 'off'); b.classList.toggle('primary', !!opt[key]); }; b.onclick = () => { opt[key] = !opt[key]; b._sync(); }; b._sync(); return b; };
-    const idemB = tog('🛡 Idempotent activities', 'idem'), flakyB = tog('⚡ Next activity dies after its work', 'flaky');
+    const idemB = tog('🛡 Steps safe to repeat (idempotent)', 'idem'), flakyB = tog('⚡ Next activity crashes after its work', 'flaky');
     root.append(el('div', { class: 'w-controls' }, stepB, crashB,
-      el('label', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, 'Deploy ', verWrap), flakyB, idemB, resetB));
+      el('label', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, 'Deploy code ', verWrap), flakyB, idemB, resetB));
     const stage = el('div', { class: 'w-stage' });
     const stats = el('div', { class: 'w-stats' });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
@@ -105,12 +105,12 @@ SD.widget('durable-execution', function (root, ctx) {
         if (bg) S.append(svg('rect', { x: 6, y: y + 2, width: cw - 12, height: lh - 4, rx: 6, fill: bg, 'fill-opacity': 0.14 }));
         S.append(T(22, y + 21, mark, 14, 700, col, 'middle'));
         S.append(T(38, y + 21, lineText(op), 14, 600, op.isNew ? 'var(--accent)' : 'var(--text)', 'start', true));
-        const tag = !shown || memory === 'lost' ? '' : isErr ? 'mismatch' : st === 'done' ? (view === 'replayed' ? 'from history' : 'done') : st === 'skip' ? 'old path' : isCur && r.waiting ? 'asleep' : '';
+        const tag = !shown || memory === 'lost' ? '' : isErr ? 'does not match history' : st === 'done' ? (view === 'replayed' ? 'from history' : 'done') : st === 'skip' ? 'old path' : isCur && r.waiting ? 'asleep' : '';
         if (tag) S.append(T(cw - 12, y + 21, tag, 13, 600, col, 'end'));
       });
       // history panel
       S.append(svg('rect', { x: histX + 1, y: histY + 1, width: colW - 2, height: 34 + maxEv * evH + 6, rx: 10, fill: 'var(--surface)', stroke: 'var(--border)', 'stroke-width': 2 }));
-      S.append(T(histX + 12, histY + 23, 'Event history · append-only', 14, 700, 'var(--text-3)'));
+      S.append(T(histX + 12, histY + 23, 'Event history · only ever added to', 14, 700, 'var(--text-3)'));
       history.forEach((e, i) => {
         const y = histY + 34 + i * evH;
         const hit = r.error && e === history.filter((x) => x.k === 'sched' || x.k === 'tstart' || x.k === 'marker')[r.error.cursorIdx];
@@ -121,11 +121,11 @@ SD.widget('durable-execution', function (root, ctx) {
       stage.innerHTML = ''; stage.append(S);
       stats.innerHTML = '';
       const dupe = fx.chargeCard > 1 || fx.reserveStock > 1 || fx.shipOrder > 1 || fx.fraudCheck > 1;
-      [['worker memory', memory === 'lost' ? '✖ lost' : memory === 'rebuilt' ? 'rebuilt by replay' : 'in RAM'],
+      [['worker memory', memory === 'lost' ? '✖ lost' : memory === 'rebuilt' ? 'rebuilt by replay' : 'in memory'],
         ['card charged', fx.chargeCard + '×' + (fx.chargeCard > 1 ? ' ⚠' : '')],
         ['stock reserved', fx.reserveStock + '×'], ['shipped', fx.shipOrder + '×'],
-        ['activity runs', counters.runs], ['steps replayed', counters.replayed],
-        ['status', r.error ? 'STUCK: non-determinism' : history.some((e) => e.k === 'end') ? (dupe ? 'DONE, with duplicates' : 'DONE') : r.waiting ? 'sleeping (no worker needed)' : 'running']
+        ['times an activity ran', counters.runs], ['steps answered from history', counters.replayed],
+        ['status', r.error ? 'STUCK: code does not match history' : history.some((e) => e.k === 'end') ? (dupe ? 'DONE, with duplicates' : 'DONE') : r.waiting ? 'sleeping (no worker needed)' : 'running']
       ].forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
       const fin = history.some((e) => e.k === 'end');
       stepB.disabled = busy || fin || !!r.error || memory === 'lost';
@@ -140,11 +140,11 @@ SD.widget('durable-execution', function (root, ctx) {
       once(); fx[name]++;
       if (opt.flaky) {
         opt.flaky = false; syncCtl();
-        say(`⚡ <code>${name}</code> did its work, then the activity worker died <b>before reporting</b>. The engine sees a timeout, not a result.`);
+        say(`⚡ <code>${name}</code> did its work, then the activity worker crashed <b>before reporting</b>. The engine sees a timeout, not a result. It cannot know the work was done, so it must try again.`);
         once();
-        if (opt.idem) say(`↻ Retry, attempt 2, with the same idempotency key <code>order-812:${name}</code>. The key is already stored, so <b>no second effect</b>.`);
-        else { fx[name]++; say(`↻ Retry, attempt 2. No idempotency key, so the work happens <b>again</b>${name === 'chargeCard' ? ': the customer is charged twice' : ''}.`); }
-      } else say(`▶ <code>${name}</code> scheduled, ran once, result recorded.`);
+        if (opt.idem) say(`↻ Retry, attempt 2, with the same idempotency key <code>order-812:${name}</code>. The key is already stored, so <b>no second effect</b>. ✅ This is correct: the step ran twice and its work happened once.`);
+        else { fx[name]++; say(`↻ Retry, attempt 2. No idempotency key, so the work happens <b>again</b>${name === 'chargeCard' ? ': the customer is charged twice' : ''}. ❌ This is the problem with steps that are not safe to repeat. <b>Fix:</b> switch on "Steps safe to repeat".`); }
+      } else say(`▶ <code>${name}</code> scheduled, ran once, result recorded in the history. From now on a replay will not run it again.`);
       history.push({ k: 'done', name });
     }
     function step() {
@@ -152,12 +152,12 @@ SD.widget('durable-execution', function (root, ctx) {
       view = null; if (memory === 'rebuilt') memory = 'fresh';
       const r = evaluate(opt.ver, true);
       if (r.error || memory === 'lost') return draw();
-      if (r.finished) { if (!history.some((e) => e.k === 'end')) { history.push({ k: 'end' }); say('✅ Workflow completed. ' + (fx.chargeCard > 1 ? 'But the card was charged <b>' + fx.chargeCard + ' times</b>.' : 'Every side effect happened exactly once.')); } return draw(); }
-      if (r.waiting) { history.push({ k: 'tfire' }); say('⏰ Three days later the engine appends <b>TimerFired</b> and queues a workflow task. Any worker can pick it up.'); }
-      else if (r.next.op.op === 'timer') { history.push({ k: 'tstart' }); say('😴 <code>sleep(3 days)</code>: the worker returns a <b>start timer</b> command and forgets the workflow. Nothing is held in memory.'); }
+      if (r.finished) { if (!history.some((e) => e.k === 'end')) { history.push({ k: 'end' }); say((fx.chargeCard > 1 ? '❌ Workflow completed, but the card was charged <b>' + fx.chargeCard + ' times</b>. Wrong result.' : '✅ Workflow completed. Every side effect happened exactly once: the correct result.')); } return draw(); }
+      if (r.waiting) { history.push({ k: 'tfire' }); say('⏰ Three days later the engine adds <b>TimerFired</b> to the history and queues a workflow task. Any worker can pick it up.'); }
+      else if (r.next.op.op === 'timer') { history.push({ k: 'tstart' }); say('😴 <code>sleep(3 days)</code>: the worker returns a <b>start timer</b> command and forgets the workflow. Nothing is held in memory, so a restart during these three days does no harm. ✅ This is the right way to wait.'); }
       else runActivity(r.next.op.name);
       const r2 = evaluate(opt.ver, false);
-      if (r2.finished) { history.push({ k: 'end' }); say('✅ Workflow completed. ' + (fx.chargeCard > 1 ? 'But the card was charged <b>' + fx.chargeCard + ' times</b>: turn idempotency on and try again.' : 'Every side effect happened exactly once.')); }
+      if (r2.finished) { history.push({ k: 'end' }); say((fx.chargeCard > 1 ? '❌ Workflow completed, but the card was charged <b>' + fx.chargeCard + ' times</b>. Wrong result. <b>Fix:</b> reset, switch on "Steps safe to repeat" and try again.' : '✅ Workflow completed. Every side effect happened exactly once: the correct result.')); }
       draw();
     }
     async function recover(why) {
@@ -172,19 +172,19 @@ SD.widget('durable-execution', function (root, ctx) {
       }
       const n = r.trace.filter((x) => x === 'done').length; counters.replayed += n;
       busy = false; draw();
-      if (r.error) say(`✖ <b>Non-determinism error.</b> The code asked for <code>${r.error.want.name}</code>, but the next command in the history is <code>${r.error.got.name || r.error.got.k}</code>. The workflow is stuck until the code matches its history again: deploy <b>v2 + patch</b> or go back to <b>v1</b>.`);
-      else say(`↺ Replayed from line 1: <b>${n}</b> step${n === 1 ? '' : 's'} answered from the history, <b>0</b> activities re-run. The code is back on the same line.`);
+      if (r.error) say(`✖ <b>Non-determinism error.</b> The code asked for <code>${r.error.want.name}</code>, but the next command in the history is <code>${r.error.got.name || r.error.got.k}</code>. ❌ This is the problem with changing workflow code that has runs in progress. The workflow is stuck until the code matches its history again. <b>Fix:</b> deploy <b>v2 + patch</b> (old runs skip the new step) or go back to <b>v1</b>.`);
+      else say(`↺ Replayed from line 1: <b>${n}</b> step${n === 1 ? '' : 's'} answered from the history, <b>0</b> activities run again. The code is back on the same line with the same variables. ✅ This is correct: no progress lost and no work repeated.`);
     }
     function deploy() {
       const started = history.length > 1;
-      if (!started) { say(`🚀 Deployed <b>${opt.ver}</b>. No workflow is running yet, so nothing to replay.`); return draw(); }
-      recover(`🚀 Deployed <b>${opt.ver === 'v1' ? 'v1' : opt.ver === 'v2' ? 'v2 (adds fraudCheck, no guard)' : 'v2 with a patch guard'}</b>. Workers restart; the open workflow must replay against the new code.`);
+      if (!started) { say(`🚀 Deployed <b>${opt.ver}</b>. No workflow is running yet, so there is nothing to replay and any version is safe.`); return draw(); }
+      recover(`🚀 Deployed <b>${opt.ver === 'v1' ? 'v1' : opt.ver === 'v2' ? 'v2 (adds fraudCheck, no guard)' : 'v2 with a patch (a version check around the new step)'}</b>. Workers restart, and the open workflow must be replayed with the new code.`);
     }
     stepB.onclick = step;
-    crashB.onclick = () => { if (!busy) recover('💥 Workflow worker killed. Its memory (line number, local variables) is gone. A new worker receives the event history.'); };
+    crashB.onclick = () => { if (!busy) recover('💥 Workflow worker killed. Its memory (the current line and the local variables) is gone. A new worker receives the event history and replays it.'); };
     resetB.onclick = () => { opt.ver = 'v1'; opt.flaky = false; reset(); syncCtl(); log.innerHTML = ''; build(ctx.narrow); };
     syncCtl(); draw();
-    say('Press <b>▶ Step</b> twice, then <b>💥 Crash worker</b>. Next: turn on <b>⚡</b> with idempotency off. Then, mid-run, deploy <b>v2: add step</b>.');
+    say('Start: press <b>▶ Step</b> twice, then <b>💥 Crash worker</b> and watch the replay. Next: switch on <b>⚡</b> with <b>🛡</b> switched off and step again. Then, in the middle of a run, deploy <b>v2: add step</b>.');
   }
   reset();
   build(ctx.narrow);
