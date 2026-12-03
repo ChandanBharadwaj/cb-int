@@ -49,9 +49,11 @@ for (const slug of slugs) {
     if (!r.verdict) err.push('no verdict for the default state');
   }
   // abbreviations: every all-caps token should be expanded somewhere on the page, e.g. "recovery point objective (RPO)"
-  const raw = fs.readFileSync(file, 'utf8');
-  const cut = raw.search(/\n\s*realWorld:\s*\{/);
-  const text = strip(cut > 0 ? raw.slice(0, cut) : raw);
+  // Everything a reader sees except the sourced history (realWorld) and the code samples,
+  // so the trade-off and failure tables and the interview answers are checked too.
+  const shown = Object.assign({}, D); delete shown.realWorld; delete shown.code; delete shown.related;
+  const text = strip(JSON.stringify(shown, (k, v) => (typeof v === 'function' ? v.toString() : v)))
+    .replace(/\\n/g, ' ').replace(/\\'/g, '\'').replace(/\\"/g, '"');
   const seen = new Set();
   (text.match(/\b[A-Z][A-Z0-9]{1,5}s?\b/g) || []).forEach((t) => {
     const a = t.replace(/s$/, '');
