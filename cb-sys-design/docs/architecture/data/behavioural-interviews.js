@@ -405,32 +405,32 @@
 
     interview: [
       { q: 'Tell me about a time you took ownership of a problem that was outside your area.', a: star(
-        'A nightly settlement batch had no owner after a reorg. It failed about twice a month and finance fixed the numbers by hand.',
+        'A nightly settlement batch had no owner after a reorganisation. It failed about twice a month and finance fixed the numbers by hand.',
         'Nobody asked me to fix it. I decided to treat it as mine until it had a real owner.',
-        'I read the failure logs and found one long transaction holding locks while the reporting job ran. I split the batch into 5,000-row chunks with idempotent upserts, added a retry and an alert, and wrote a runbook. Then I proposed in planning that my team adopt the job formally.',
+        'I read the failure logs and found one long transaction holding locks while the reporting job ran. I split the batch into 5,000-row chunks. Each chunk was an idempotent upsert (an insert-or-update that is safe to run twice). I added a retry and an alert, and wrote a runbook (a step-by-step guide for whoever is on call). Then I proposed in planning that my team adopt the job formally.',
         'No failed runs in the next six months. Finance got back about three hours per incident. The job is now in the service catalogue under my team. What I learned: ownerless systems stay broken until someone names an owner.'),
         fu: 'What did you stop doing to make time for this? Why had nobody fixed it before?', lvl: 'core' },
       { q: 'Tell me about a time you disagreed with a colleague about a technical approach.', a: star(
         'A peer wanted to put a Redis cache in front of a slow product-search endpoint. I thought the query itself was the problem.',
         'Agree an approach within the sprint, three weeks before a sales event, without a standoff.',
-        'I asked what he was optimising for: p99 during the event. I proposed one day each: he prototyped the cache, I ran <code>EXPLAIN ANALYZE</code>. I found a missing composite index and an N+1 query from the ORM. I shared the plans and numbers, and we agreed: index and fetch join first, cache only if p99 stayed above 200 ms.',
+        'I asked what he was optimising for: the 99th percentile response time (p99, the slowest 1% of requests) during the event. I proposed one day each: he prototyped the cache, and I ran <code>EXPLAIN ANALYZE</code> to see the query plan. I found a missing composite index and an N+1 query (one extra query per row) from the object-relational mapper (ORM). I shared the plans and numbers. We agreed: index and fetch join first, cache only if p99 stayed above 200 ms.',
         'p99 went from 1.8 s to 140 ms with no cache to operate. He presented the result at the demo with me. I learned to ask for the goal before arguing about the solution.'),
         fu: 'What if the numbers had supported his option? (Then we ship the cache; say so.) See also the Conflict Resolution page.', lvl: 'core' },
       { q: 'Tell me about a time you failed.', a: star(
         'I shipped a migration that created an index on the orders table (about 400 million rows) without <code>CONCURRENTLY</code>. Writes were blocked for 11 minutes at midday.',
         'Restore service, then make sure this class of mistake could not happen again.',
-        'I saw the lock alert, cancelled the statement and confirmed checkouts recovered. I wrote the postmortem myself and named my change as the cause. I added a CI check that rejects non-concurrent index creation and requires a <code>lock_timeout</code> in every migration, and I ran a short session on safe migrations.',
+        'I saw the lock alert, cancelled the statement and confirmed checkouts recovered. I wrote the postmortem myself and named my change as the cause. I added a check in continuous integration (CI), the automated tests on every change, that rejects non-concurrent index creation and requires a <code>lock_timeout</code> in every migration, and I ran a short session on safe migrations.',
         'The cost was 11 minutes of failed checkouts. The CI check blocked six risky migrations the next quarter, and we had no migration lock incidents in the following year. I learned that a staging database with 1% of the data hides this kind of problem; I now test migrations on a production-sized copy.'),
         fu: 'Whose fault was it? (Mine; review missed it too, which is why I changed the process.) What did it cost the business?', lvl: 'core' },
       { q: 'Tell me about a time you had to work with unclear requirements.', a: star(
         'Product asked for "real-time inventory for partners". There was no definition of real-time and no volume estimate.',
         'Turn the request into something we could build within the quarter.',
-        'I talked to three partner integrators and to support. For most uses "real-time" meant "within a minute". I wrote one page with two options, webhooks from an outbox or a polling API with ETags, listed my assumptions, and got the product manager to sign off "fresh within 60 seconds". I built a thin slice for one partner in two weeks to test the assumptions.',
+        'I talked to three partner integrators and to support. For most uses "real-time" meant "within a minute". I wrote one page with two options, webhooks from an outbox, or a polling API with entity tags (ETags) so unchanged data is not resent. I listed my assumptions, and got the product manager to sign off "fresh within 60 seconds". I built a thin slice for one partner in two weeks to test the assumptions.',
         'We shipped in seven weeks; the streaming design first proposed was estimated at a full quarter. Stale-inventory tickets fell from about 40 a month to 5. One assumption was wrong (payload size) and we fixed it in version 2.'),
         fu: 'How did you decide when you had enough information to start?', lvl: 'core' },
       { q: 'Tell me about a time you influenced a team you had no authority over.', a: star(
-        'Five teams had each written their own Kafka consumer retry logic. Duplicate processing caused three incidents in one quarter.',
-        'Get the teams onto one shared idempotent-consumer library. I managed none of them.',
+        'Five teams had each written their own retry logic for reading from Kafka. Duplicate processing caused three incidents in one quarter.',
+        'Get the teams onto one shared idempotent-consumer library (one that handles a repeated message safely). I managed none of them.',
         'I collected the incident data first. I built the library against the service of the team with the most pain and paired with them on the migration. I wrote a guide with an honest estimate of one day per service. Before the guild meeting I asked each tech lead for objections, and I changed the API after two of them.',
         'Four of five teams adopted it within a quarter. Duplicate-processing incidents went from three to zero over the next two quarters. The fifth team declined for a good reason, a different broker, and I documented that.'),
         fu: 'What did you do about the team that said no? What would you do if two teams had refused?', lvl: 'deep' },
@@ -443,19 +443,19 @@
       { q: 'Tell me about a time you delivered under a tight deadline.', a: star(
         'A new legal invoice format became mandatory on a fixed date five weeks away. Our estimate was eight weeks.',
         'I led delivery with three engineers. The date could not move.',
-        'I split must-haves (legal fields, PDF and XML output) from nice-to-haves (self-service reissue) and agreed the cut with product in writing. I put the new format behind a feature flag and ran it in shadow mode against 10,000 real orders, comparing old and new. I held a ten-minute risk check every day and took the riskiest integration myself.',
+        'I split must-haves (legal fields, PDF and XML output) from nice-to-haves (self-service reissue) and agreed the cut with product in writing. I put the new format behind a feature flag (a switch that turns it on without a deploy) and ran it in shadow mode against 10,000 real orders, comparing old and new. I held a ten-minute risk check every day and took the riskiest integration myself.',
         'We went live three days early. The shadow run found 14 rounding mismatches before any customer did. The feature we cut shipped four weeks later. Nobody worked a weekend; we had one planned release evening.'),
         fu: 'What did you cut, and who was unhappy about it? What would you have done at week four if you were behind?', lvl: 'core' },
       { q: 'Tell me about a time you disagreed with a decision and committed to it anyway.', a: star(
         'I proposed extracting billing from our monolith into its own service. The architect decided to keep the monolith and modularise it.',
         'I still disagreed. My job was to make the chosen path work, not to reopen the argument.',
-        'I wrote my concern once in the RFC with a number: the 40-minute deploy queue. I asked for a revisit trigger. Then I built what the decision needed: module boundary tests with ArchUnit, a separate schema for billing, and a split build.',
+        'I wrote my concern once in the request for comments (RFC), the written design proposal, with a number: the 40-minute deploy queue. I asked for a revisit trigger. Then I built what the decision needed: module boundary tests with ArchUnit, a separate schema for billing, and a split build.',
         'Deploy time went from 40 to 15 minutes after the build split. The revisit trigger was not hit in the following year. In the retrospective I said I had been wrong about how urgent the extraction was.'),
         fu: 'How did the people who agreed with you react when you switched sides? When would you refuse to commit?', lvl: 'deep' },
       { q: 'Tell me about a time you had to dig deep to find a root cause.', a: star(
-        'The p99 of our order API rose to 3 seconds every day around 14:00. The database dashboards looked healthy.',
+        'The 99th percentile response time (p99, the slowest 1% of requests) of our order API rose to 3 seconds every day around 14:00. The database dashboards looked healthy.',
         'I was on call. I wanted the cause, not another restart.',
-        'I took snapshots of <code>pg_stat_activity</code> during the spike and found connections sitting idle in transaction. They belonged to a reporting job that shared our HikariCP pool and held connections while it built files. I reproduced it in staging. I moved reports to a read replica, set <code>idle_in_transaction_session_timeout</code>, and added an alert on pool wait time.',
+        'I took snapshots of <code>pg_stat_activity</code> during the spike and found connections sitting idle in transaction. They belonged to a reporting job that shared our HikariCP pool and held connections while it built files. I reproduced it in staging. I moved reports to a read replica (a read-only copy of the database), set <code>idle_in_transaction_session_timeout</code>, and added an alert on pool wait time.',
         'The daily spike disappeared and p99 returned to about 220 ms. Two months later the same alert caught a similar leak in five minutes.'),
         fu: 'What did you rule out first, and how? Why did the dashboards not show it?', lvl: 'deep' },
       { q: 'Tell me about a time you made a decision without all the information.', a: star(
@@ -473,7 +473,7 @@
       { q: 'What is the project you are most proud of, and what exactly was your part?', a: star(
         'Our checkout service called four downstream services synchronously. One slow dependency had taken checkout down twice in a quarter.',
         'I was tech lead of four engineers. The goal: checkout stays up when a downstream service is down.',
-        'I wrote the design and chose an outbox with asynchronous delivery for non-critical calls, and circuit breakers (Resilience4j) for the critical ones. I wrote the outbox relay myself and delegated the breakers. I ran a game day where we switched off each dependency in staging.',
+        'I wrote the design and chose an outbox with asynchronous delivery for non-critical calls, and circuit breakers (Resilience4j), which stop calling a failing service for a while, for the critical ones. I wrote the outbox relay myself and delegated the breakers. I ran a game day (a planned failure drill) where we switched off each dependency in staging.',
         'At the next downstream outage checkout stayed up. No orders were lost; 2,300 confirmation emails were delayed by 20 minutes. Availability went from 99.7% to 99.95% over two quarters. For the long version of an answer like this, see <a href="design-leadership-story.html">Telling the Story of a Design You Led</a>.'),
         fu: 'Which part would have happened without you? What would you design differently now?', lvl: 'deep' }
     ],

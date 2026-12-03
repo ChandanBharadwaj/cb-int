@@ -67,7 +67,7 @@
             nodes: [
               { id: 'q', label: 'Question', sub: '"a time you failed"', kind: 'policy', at: [70, 0] },
               { id: 'you', label: 'You', sub: '"my change caused it"', kind: 'person', at: [350, 0] },
-              { id: 'chg', label: 'What I changed', sub: 'guardrail in CI', kind: 'service', at: [350, 110] },
+              { id: 'chg', label: 'What I changed', sub: 'automatic check', kind: 'service', at: [350, 110] },
               { id: 'ans', label: 'Answer', sub: 'own · cost · fix', kind: 'compute', at: [210, 110] },
               { id: 'rub', label: 'Rubric', sub: 'accountability', kind: 'policy', at: [210, 220] }
             ],
@@ -119,7 +119,7 @@
       nonFunctional: [
         '<b>Real stakes</b>: a failure with a visible cost to users, the team or the business. Trivial failures score low (rule of thumb)',
         '<b>Not disqualifying</b>: no hidden errors, no repeated identical mistakes, no harm to people or data you concealed',
-        '<b>Distance</b>: long enough ago that the fix has a track record; ideally 6 months to 3 years (rule of thumb)',
+        '<b>Distance</b>: long enough ago that the fix has a track record; ideally 6 months to about 5 years (rule of thumb)',
         '<b>Balance</b>: under a third of the answer on the failure itself, the rest on response, change and lesson (rule of thumb)',
         '<b>Follow-up depth</b>: a specific answer to "what would you do differently?" and "whose fault was it?"',
         '<b>Level fit</b>: at staff level, the change should outlive you: adopted by other teams or written into a standard'
@@ -258,7 +258,7 @@
         id: 'choose', title: 'So which do you choose?', tone: 'info',
         steps: [
           { text: 'Prepare a separate story for each question type, because one story rarely fits two. Listen for the key word: <b>failed</b>, <b>wrong</b>, <b>disagreed</b>, or <b>beyond your role</b>.', status: 'choose', flow: ['int>q', 'q>you', 'you>pick'], badges: { q: ['which type?', 'info'] } },
-          { text: '<b>"A time you failed":</b> choose a mistake that was yours, with a real cost, that was contained and fixed, ideally 6 months to 3 years ago. Open with your decision in one sentence.', status: 'correct', flow: ['pick>own', 'own>fix', 'fix>change'], ok: ['own', 'change'], badges: { own: ['"I chose…"', 'ok'] }, tone: 'ok' },
+          { text: '<b>"A time you failed":</b> choose a mistake that was yours, with a real cost, that was contained and fixed, ideally 6 months to about 5 years ago. Open with your decision in one sentence.', status: 'correct', flow: ['pick>own', 'own>fix', 'fix>change'], ok: ['own', 'change'], badges: { own: ['"I chose…"', 'ok'] }, tone: 'ok' },
           { text: '<b>"A time you were wrong":</b> choose a time when evidence changed your mind. Name the evidence and what you did next. <b>"A time you disagreed":</b> choose a time when you raised the concern once, with evidence, and then helped the chosen plan succeed.', status: 'correct', nodes: ['pick', 'fix', 'lesson'], ok: ['fix', 'lesson'], tone: 'ok' },
           { text: '<b>Which change to describe?</b> Choose a fix in the system (a check, an alert, a test) whenever one exists. Describe a personal habit only when the mistake was purely a matter of judgement, and then give an example of using the habit since.', status: 'tradeoff', nodes: ['change', 'lesson'], ok: ['change'], badges: { change: ['system first', 'ok'] } },
           { text: '<b>How much blame to take?</b> Own your decision fully in the first sentence. Then name the other causes as gaps, never as people. Claiming every cause as yours is not the goal either: it can hide gaps that also needed fixing.', status: 'tradeoff', nodes: ['own', 'flags'], badges: { own: ['mine first, gaps second', 'info'] } },
@@ -381,7 +381,7 @@
         ['The change you describe', '<b>Personal habit</b>: "I double-check now". Honest but weak', '<b>Systemic guardrail</b>: a check or process that works for anyone', 'Systemic whenever one exists. A habit only when the mistake was purely judgement, and then give an example of using it'],
         ['"Were you right?" in a disagree story', '<b>Claim vindication</b>: tempting, sounds like you never really committed', '<b>Honest mixed outcome</b>: credit what worked in the chosen plan', 'Always honest. If you were right, say what you did to limit the damage, not "I told them so"'],
         ['Disagree and commit vs escalate', '<b>Commit</b>: speed, trust, a team that stays together', '<b>Escalate</b> (take it to someone more senior): needed for data loss, security, legal or safety risks', 'Commit when the decision can be reversed or is a matter of judgement. Escalate, in writing and openly, when the harm is serious and cannot be undone'],
-        ['Recency', '<b>Recent</b> (under 6 months): vivid, but the fix has no track record', '<b>Older</b> (1–3 years): proven fix, still relevant', 'Older, unless the recent one is clearly the best story and the fix is already in place (rule of thumb)']
+        ['Recency', '<b>Recent</b> (under 6 months): vivid, but the fix has no track record', '<b>Older</b> (6 months to about 5 years): proven fix, still relevant', 'Older, unless the recent one is clearly the best story and the fix is already in place (rule of thumb)']
       ]
     },
 
@@ -397,15 +397,15 @@
 
     interview: [
       { q: 'Tell me about a time you failed.', a: star(
-        'I changed the consumer group configuration of our notification service to speed up a backlog. My change reset offsets to the earliest position and replayed two days of order events.',
+        'I changed the Kafka consumer group configuration of our notification service to speed up a backlog. (A consumer group is the set of readers of a message queue; its offsets record how far it has read.) My change reset the offsets to the earliest position, so it replayed two days of order events.',
         'Stop the damage, then make replays harmless.',
-        'I saw the send rate spike on the dashboard, paused the consumer within six minutes and told support and product in the incident channel. I wrote the customer apology copy with product. Afterwards I added an <b>idempotency key</b> (event id) checked against a Postgres table before every send, and a CI check that rejects <code>auto.offset.reset=earliest</code> on existing groups.',
+        'I saw the send rate spike on the dashboard, paused the consumer within six minutes and told support and product in the incident channel. I wrote the customer apology copy with product. Afterwards I added an <b>idempotency key</b> (the event id), checked against a Postgres table before every send, so the same email cannot go out twice. I also added a check in continuous integration (CI), the automated tests on every change, that rejects <code>auto.offset.reset=earliest</code> on existing groups.',
         'About 30,000 duplicate emails went out; that was the cost. In the following year we replayed topics twice on purpose with no duplicates. The lesson I apply since: consumers will see events again, so every side effect must be idempotent.'),
         fu: 'Whose fault was it? (Mine. Review missed it too, so I added a checklist, but I made the change.)', lvl: 'core' },
       { q: 'Tell me about a mistake you made that reached production.', a: star(
-        'I raised the HikariCP pool size from 10 to 50 in our Spring Boot order service to fix timeouts, without checking how many instances we ran.',
+        'I raised the HikariCP connection pool size (the number of database connections each instance keeps open) from 10 to 50 in our Spring Boot order service to fix timeouts. I did not check how many instances we ran.',
         'Restore service and find out why my fix made things worse.',
-        'At the next autoscale event, 24 instances × 50 connections exceeded Postgres <code>max_connections</code> and new connections were refused for 9 minutes. I rolled the setting back, then calculated the real budget per instance, added PgBouncer in transaction mode and put the connection budget in the service\'s README and a startup check.',
+        'At the next autoscale event (when extra instances start automatically under load), 24 instances × 50 connections exceeded Postgres <code>max_connections</code>, and new connections were refused for 9 minutes. I rolled the setting back. Then I calculated the real budget per instance, added PgBouncer (a connection pooler in front of Postgres) in transaction mode, and put the connection budget in the service\'s README and in a startup check.',
         'Timeouts were really caused by a slow query, which I fixed next. No connection exhaustion since. I learned to treat pool size as a <b>shared resource</b>: the number that matters is instances × pool size.'),
         fu: 'How did you find the real cause of the timeouts?', lvl: 'core' },
       { q: 'Tell me about a time you were wrong about a technical decision.', a: star(
@@ -417,7 +417,7 @@
       { q: 'Tell me about a time you changed your mind because of a junior engineer.', a: star(
         'I asked a junior engineer to add retries with exponential backoff to a payment call. She questioned it in the pull request.',
         'Decide whether retries were safe.',
-        'Her point was that the provider\'s endpoint was not idempotent, so a timeout followed by a retry could charge twice. I checked the provider docs: she was right. I thanked her in the PR thread, we added an idempotency key header the provider supported, and I asked her to present the finding at our weekly review.',
+        'Her point was that the provider\'s endpoint was not idempotent, so a timeout followed by a retry could charge twice. I checked the provider docs: she was right. I thanked her in the pull request (PR) thread, we added an idempotency key header the provider supported, and I asked her to present the finding at our weekly review.',
         'No duplicate charges, and she later led the idempotency work on two other endpoints. I learned to ask "is this safe to repeat?" before adding any retry, and to make it easy for juniors to challenge me.'),
         fu: 'How do you make it safe for juniors to disagree with you?', lvl: 'core' },
       { q: 'Tell me about a time you disagreed with your manager and committed anyway.', a: star(
@@ -433,7 +433,7 @@
         'The security lead agreed; the redacted logging shipped the same week and solved the integration bug. This is my line: data loss, security, legal or safety risks get escalated in writing, everything else I disagree and commit.'),
         fu: 'How did you keep the relationship with that team?', lvl: 'deep' },
       { q: 'Tell me about a time you took ownership of something outside your remit.', a: star(
-        'Our shared CI pipeline had become flaky: about one build in five failed for reasons unrelated to the change. It belonged to a platform team that was short-staffed.',
+        'Our shared continuous integration (CI) pipeline, which builds and tests every change, had become flaky: about one build in five failed for reasons unrelated to the change. It belonged to a platform team that was short-staffed.',
         'I was not the owner, but it was costing every team time. I decided to fix it and hand it back properly.',
         'I tagged failures for two weeks and found three causes: a shared Postgres test container reused across jobs, a Gradle cache race and one test with a fixed port. I fixed the first two with the platform team\'s agreement, quarantined the flaky test, and added a dashboard of failure causes.',
         'Unrelated failures dropped from about 20% to under 2%. The platform team adopted the dashboard. I handed over with a written note rather than becoming the permanent owner.'),
@@ -442,7 +442,7 @@
         'I estimated four weeks to move our reporting queries to a read replica. It took nine.',
         'Deliver the migration and keep stakeholders able to plan.',
         'I had not accounted for replication lag: some reports read data written seconds earlier. I told the product manager in week three, not week four, with a new estimate and two options. We chose to route lag-sensitive reports to the primary. I started tracking estimate against actual for my tasks.',
-        'Shipped in nine weeks; primary CPU fell by about a third. Since then I add a spike for unknowns and report risk early. My estimate accuracy over the next two quarters was within 25%.'),
+        'Shipped in nine weeks; processor (CPU) load on the primary database fell by about a third. Since then I add a spike (a short, time-boxed investigation) for unknowns and report risk early. My estimate accuracy over the next two quarters was within 25%.'),
         fu: 'What did the delay cost, and who was affected?', lvl: 'core' },
       { q: 'Tell me about a project you led that failed or was cancelled.', a: star(
         'I led a six-month effort to replace our in-house job scheduler with a workflow engine. After four months it was cancelled.',
@@ -466,7 +466,7 @@
         'I led the move of our checkout service from synchronous calls to an outbox with asynchronous delivery.',
         'Be honest about what I would change, not just what went well.',
         'Three things: I would have built the <b>reconciliation job</b> (comparing orders and delivered events) first, not last, because it would have found two bugs earlier. I would have agreed the latency targets with product in writing before starting. And I would have paired another engineer on the relay code, which only I understood for months.',
-        'The project succeeded, but those three choices cost about three weeks and a bus-factor risk. I now build the check that proves correctness before the feature, and I plan knowledge-sharing from week one.'),
+        'The project succeeded, but those three choices cost about three weeks and a bus-factor risk (only one person understood a critical part). I now build the check that proves correctness before the feature, and I plan knowledge-sharing from week one.'),
         fu: 'Why did you not do those things at the time?', lvl: 'deep' }
     ],
 
