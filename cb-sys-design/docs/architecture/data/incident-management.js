@@ -22,7 +22,7 @@ SD.register({
       title: 'A fire brigade at a building fire',
       text: `One officer takes <b>command</b> and does not hold a hose. Crews are assigned tasks, a radio operator keeps the log, and a spokesperson talks to the press and residents. Their first job is to <b>stop the fire spreading</b>, not to find out who left the stove on. The investigation comes later and is about fixing building codes, not punishing the cook. The analogy breaks in one place: in software you can often <b>undo</b> the cause (roll back a deploy) in minutes, which a fire brigade never can.`
     },
-    problem: `A team releases a new version of the checkout service at 14:02. From that moment, <b>30% of payments fail</b>.<br><br>No alert watches payments, so customers notice first and complain on social media. Engineers argue in a busy chat channel. Two of them restart different services at the same time. The chief technology officer (CTO) messages everyone asking for updates. Nobody puts the old version back, because nobody is clearly in charge of that decision. The group hunts for the exact cause and finds it at 15:40. The outage lasted <b>98 minutes</b>.<br><br>A rollback would have taken a few minutes. With an alert, a person in charge and a rollback, the same outage ends at 14:20, after <b>18 minutes</b>. So the question this topic answers is: <b>how do we shorten the outage, keep everyone informed, and make sure it does not happen the same way again?</b>`,
+    problem: `A team releases a new version of the checkout service at 14:02. From that moment, <b>30% of payments fail</b>.<br><br>No alert watches payments, so customers notice first and complain on social media. Engineers argue in a busy chat channel. Two of them restart different services at the same time. The chief technology officer (CTO) messages everyone asking for updates. Nobody puts the old version back, because nobody is clearly in charge of that decision. The group hunts for the exact cause and finds it at 15:42. The outage lasted <b>100 minutes</b>.<br><br>A rollback would have taken a few minutes. With an alert, a person in charge and a rollback, the same outage ends at 14:20, after <b>18 minutes</b>. So the question this topic answers is: <b>how do we shorten the outage, keep everyone informed, and make sure it does not happen the same way again?</b>`,
     story: [
       {
         stage: 'naive',
@@ -43,7 +43,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Nobody is in charge',
-        text: `Two people change production at the same time and make it worse: errors rise from 30% to 60%. Nobody updates customers, so support staff and executives interrupt the engineers. The fix waits until the cause is found, and a rollback that would have worked in 5 minutes is never tried. <b>This is the problem:</b> the outage lasts 98 minutes, and most of that time is confusion, not fixing.`,
+        text: `Two people change production at the same time and make it worse: errors rise from 30% to 60%. Nobody updates customers, so support staff and executives interrupt the engineers. The fix waits until the cause is found, and a rollback that would have worked in 5 minutes is never tried. <b>This is the problem:</b> the outage lasts 100 minutes, and most of that time is confusion, not fixing.`,
         scene: {
           nodes: [
             { id: 'svc', label: 'Checkout', sub: 'now 60% errors', kind: 'service', at: [210, 0] },
@@ -55,7 +55,7 @@ SD.register({
           edges: [{ from: 'b', to: 'svc' }, { from: 'c', to: 'svc' }, { from: 'cto', to: 'a' }, { from: 'cto', to: 'b' }, { from: 'cto', to: 'c' }],
           flow: [['b>svc', 'c>svc'], ['cto>a', 'cto>b', 'cto>c']],
           err: ['svc'], warn: ['a', 'b', 'c'],
-          badges: { svc: ['98 min', 'err'], cto: ['interrupting', 'warn'] }
+          badges: { svc: ['100 min', 'err'], cto: ['interrupting', 'warn'] }
         }
       },
       {
@@ -224,8 +224,8 @@ SD.register({
         { text: 'No alert watches what users feel. The first signal is <b>customer complaints</b> to the support team, 22 minutes after the release. <b>This is the first problem:</b> customers are doing the monitoring.', status: 'problem', nodes: ['users', 'svc'], err: ['svc'], warn: ['users'], badges: { users: ['tweeting', 'err'] }, hidden: ['ic', 'comms', 'scribe'] },
         { text: 'Support posts in a busy chat channel. Five engineers start <b>debugging at the same time</b>, and two of them change production at once. <b>This is wrong:</b> their changes can clash, and nobody knows which change did what.', status: 'wrong', flow: ['stake>ops', 'ops>svc'], err: ['svc'], warn: ['ops'], badges: { ops: ['5 people', 'warn'] }, hidden: ['ic', 'comms', 'scribe'] },
         { text: 'Executives and support ask "any update?" every few minutes. <b>Each interruption</b> pulls an engineer off the problem. Nobody has the job of sending updates.', status: 'problem', flow: ['stake>ops'], warn: ['stake', 'ops'], badges: { stake: ['interrupting', 'warn'] }, hidden: ['ic', 'comms', 'scribe'] },
-        { text: 'Nobody owns the decision to roll back, so the group hunts for the <b>root cause</b> while users keep failing. A quick repair (a hot-fix) ships 98 minutes after the start. Nobody wrote down what happened.', status: 'wrong', flow: ['ops>svc'], err: ['svc', 'pm'], badges: { svc: ['98 min', 'err'], pm: ['no timeline', 'err'] }, hidden: ['ic', 'comms', 'scribe'], tone: 'err' },
-        { text: '<b>The result: 98 minutes instead of 18, and nothing recorded to learn from.</b> The engineers were not slow. The time went on noticing late, clashing and waiting for a decision. <b>To fix it:</b> add an alert on user errors, name one Incident Commander, roll back first, and give one person the updates. Never run a customer-facing outage this way.', status: 'wrong', nodes: ['svc', 'ops', 'pm'], err: ['svc'], badges: { svc: ['98 min vs 18', 'err'] }, hidden: ['ic', 'comms', 'scribe'], tone: 'err' }
+        { text: 'Nobody owns the decision to roll back, so the group hunts for the <b>root cause</b> while users keep failing. A quick repair (a hot-fix) ships 100 minutes after the start. Nobody wrote down what happened.', status: 'wrong', flow: ['ops>svc'], err: ['svc', 'pm'], badges: { svc: ['100 min', 'err'], pm: ['no timeline', 'err'] }, hidden: ['ic', 'comms', 'scribe'], tone: 'err' },
+        { text: '<b>The result: 100 minutes instead of 18, and nothing recorded to learn from.</b> The engineers were not slow. The time went on noticing late, clashing and waiting for a decision. <b>To fix it:</b> add an alert on user errors, name one Incident Commander, roll back first, and give one person the updates. Never run a customer-facing outage this way.', status: 'wrong', nodes: ['svc', 'ops', 'pm'], err: ['svc'], badges: { svc: ['100 min vs 18', 'err'] }, hidden: ['ic', 'comms', 'scribe'], tone: 'err' }
       ]
     },
     {

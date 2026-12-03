@@ -244,7 +244,7 @@ SD.register({
     {
       id: 'usl', title: 'Adding nodes: less and less gain, then a loss', tone: 'warn',
       steps: [
-        { text: 'You run load tests at 1, 2, 4 and 8 nodes and measure 1,000, 1,900, 3,500 and 5,900 requests a second. Eight nodes give 5.9×, not 8×. Fitting the USL curve to these points gives contention <b>α ≈ 3%</b> and coherency <b>β ≈ 0.0005</b>.', flow: ['q>workers'], badges: { workers: 'fit α, β' } },
+        { text: 'You run load tests at 1, 2, 4 and 8 nodes and measure 1,000, 1,940, 3,650 and 6,460 requests a second. Eight nodes give about 6.5×, not 8×. Fitting the USL curve to these points gives contention <b>α ≈ 3%</b> and coherency <b>β ≈ 0.0005</b>.', flow: ['q>workers'], badges: { workers: 'fit α, β' } },
         { text: 'α is the <b>shared lock</b>: every request updates the same inventory row, one at a time. By Amdahl\'s law it caps the speed-up at 1/α ≈ 33×, however many nodes you add.', status: 'problem', flow: ['workers>lock'], warn: ['lock'], badges: { lock: ['α 3%', 'warn'] } },
         { text: 'β is <b>coherency</b>: on every write, each node tells every other node to drop its cached copy. The number of such messages grows with the number of pairs of nodes, N × (N − 1).', status: 'problem', flow: ['workers>coh'], warn: ['coh'], badges: { coh: ['grows with N²', 'warn'] } },
         { text: 'The curve peaks at N* = √((1 − α) ÷ β) ≈ <b>44 nodes</b>. At 64 nodes throughput is <b>lower</b> than at 44, because each added node now costs more in cross-talk than it contributes in work. This is called <b>retrograde scaling</b>. <b>Buying more nodes here is wrong.</b>', status: 'wrong', nodes: ['workers', 'coh'], err: ['coh', 'workers'], badges: { workers: ['64 nodes < 44 nodes', 'err'] }, tone: 'err' },
