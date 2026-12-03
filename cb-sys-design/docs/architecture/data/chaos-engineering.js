@@ -6,35 +6,35 @@ SD.register({
   examples: 'Chaos Monkey, Gremlin, AWS FIS',
   tagline: 'Breaking things <b>on purpose, in a controlled way</b>: state a hypothesis about steady state, inject a real-world fault into a small slice of production, and abort the moment customers notice. You learn about the weakness <b>before</b> 3 a.m. teaches you.',
   tldr: {
-    problem: 'Resilience features (timeouts, fallbacks, failover, autoscaling) are code paths that almost never run. Untested, they rot: the fallback throws, the failover runbook is stale, the timeout is the library default. You find out during the real outage.',
-    idea: 'Run <b>experiments</b>, not random breakage: define a <b>steady-state</b> metric customers feel, <b>hypothesise</b> it holds when a fault hits, inject the fault into a <b>small blast radius</b> with an <b>automatic abort</b> tied to the SLO, compare against a control group, and turn every surprise into a fix and a regression experiment.',
-    insight: 'Chaos engineering is <i>not</i> "breaking production for fun". It is the scientific method applied to reliability: the goal is to <b>disprove</b> a claim of resilience cheaply, while the cost is a few seconds of error budget on 1% of traffic.',
+    problem: 'The features that keep a system running through a failure are code that almost never runs: timeouts (give up waiting after a set time), fallbacks (a second way to answer), failover (switching to a spare) and autoscaling. Code that never runs is never tested, so it rots: the fallback throws an error, the failover instructions are out of date, the timeout is still the library default. You find out during the real outage.',
+    idea: 'Run <b>experiments</b>, not random breakage. Define a <b>steady state</b>: a number customers feel, such as successful checkouts per second. State a <b>hypothesis</b>: that number holds when a given fault hits. Inject the fault into a <b>small blast radius</b> (a small share of users), with an <b>automatic abort</b> tied to the service level objective (SLO), the reliability target of the service. Compare against a control group that gets no fault. Turn every surprise into a fix, and into a repeat experiment that guards against the bug coming back.',
+    insight: 'Chaos engineering is <i>not</i> "breaking production for fun". It is the scientific method applied to reliability. The goal is to <b>disprove</b> a claim of resilience cheaply. The cost is a few seconds of error budget (the amount of failure the SLO allows) on 1% of traffic.',
     numbers: [
       { v: '2011', l: 'Netflix publishes "The Netflix Simian Army", describing Chaos Monkey (Netflix Tech Blog)' },
-      { v: '0.3%', l: 'share of traffic Netflix\'s ChAP diverted into experiments in its 2016 paper (Basiri et al.)' },
+      { v: '0.3%', l: 'share of traffic that ChAP, the Chaos Automation Platform of Netflix, diverted into experiments in its 2016 paper (Basiri et al.)' },
       { v: '5', l: 'advanced principles on principlesofchaos.org: hypothesis, real-world events, production, automation, blast radius' }
     ]
   },
 
   intro: {
-    what: 'Chaos engineering is the practice of <b>deliberately injecting failures</b> (a server dies, a network link slows down, a dependency returns errors) into a running system to check that it keeps serving users. Each run is an <b>experiment</b> with a written hypothesis, a limited scope and a stop button. The output is not an outage: it is a list of weaknesses found while everyone is awake and watching.',
+    what: 'Production systems are built to survive failures. A request that waits too long gives up (a <b>timeout</b>). If the cache is down, the code reads from the database instead (a <b>fallback</b>). If a server dies, another takes over (<b>failover</b>). The trouble is that these paths only run when something breaks, so most of the time nobody knows whether they still work.<br><br><b>Chaos engineering</b> is the practice of <b>deliberately injecting failures</b> into a running system to check that it keeps serving users: a server dies, a network link slows down, a dependency returns errors. Causing the failure on purpose is called <b>fault injection</b>.<br><br>Each run is an <b>experiment</b> with four parts.<br>• <b>Steady state</b>: a number that shows users are being served normally, such as the error rate or the 99th percentile latency (p99: the time that the slowest 1% of requests exceed).<br>• <b>Hypothesis</b>: a claim that can be proved false, such as "p99 stays under 300 ms when one cache node dies".<br>• <b>Blast radius</b>: the share of users or servers the experiment can affect. Start with about 1%.<br>• <b>Abort condition</b>: a rule that stops the experiment and removes the fault automatically when users start to feel it.<br><br>To see the effect clearly, traffic is split into two equal slices. The <b>experiment group</b> gets the fault; the <b>control group</b> does not. If only the experiment group gets worse, the fault caused it.<br><br>The output of an experiment is not an outage. Either the hypothesis holds, and you have evidence that the system is resilient. Or it fails, and you have found a weakness while everyone is awake and watching, on a small share of users, for a few seconds. Then you fix it and run the same experiment again.<br><br>This matters because the alternative is to learn the same thing from a real failure, at 3 a.m., on all users. Chaos engineering needs two things first: good telemetry, so you can see steady state, and a system that is expected to survive the fault. If you already know it will fail, fix that first.',
     analogy: {
       icon: '🚒',
       title: 'A fire drill, not an arson',
       text: 'A school does not wait for a real fire to learn that one exit is locked. It runs a <b>drill</b>: announced to the right people, on one building first, with a teacher ready to stop it. Chaos experiments are drills for software: a small, controlled "fire" (a killed node) checks that the exits (failover, fallbacks, alerts) really work. Where the analogy breaks: a drill fakes the fire, while a chaos experiment injects a <b>real</b> fault, which is why it needs an automatic stop.'
     },
-    problem: 'Your shop has a Redis cache in front of the product database, and the design doc says "if the cache is down we fall back to the database". Nobody has ever tested it. One evening a cache node dies: every request that hashes to it waits 30 s on the client\'s default timeout, threads pile up, and checkout goes down for 40 minutes. The question chaos engineering answers is: <b>does the system really behave the way we believe when something fails, and how do we find out safely?</b>',
+    problem: 'Your shop has a Redis cache in front of the product database. The design document says "if the cache is down we fall back to the database". Nobody has ever tested it. One evening a cache node dies.<br><br><b>What the design says:</b> requests for that node fail fast, the fallback reads from the database, and users notice nothing.<br><b>What happens:</b> the cache client was left on its default timeout, so every request for that node waits 30 s. No error is raised while it waits, so the fallback does not run. Waiting requests use up the worker threads, and checkout goes down for 40 minutes.<br><br>The fallback code was correct. It was never reached. The question chaos engineering answers is: <b>does the system really behave the way we believe when something fails, and how do we find out safely?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Trust the design doc and the unit tests',
-        text: 'The team writes a fallback, unit-tests it with a mock that throws, and ships. Staging runs one cache node with no real traffic. Everyone <b>believes</b> the system is resilient, because nothing has broken yet.',
+        text: 'The team writes a fallback and tests it with a unit test in which a fake cache (a mock) throws an error. Then it ships. Staging, the test environment, runs one cache node with no real traffic. Everyone <b>believes</b> the system is resilient, because nothing has broken yet. <b>This works until</b> a real cache node fails in a way the fake one never did: by not answering at all.',
         scene: {
           nodes: [
             { id: 'u', label: 'Users', sub: 'browse · buy', kind: 'client', at: [70, 0] },
             { id: 'app', label: 'Shop service', sub: 'fallback: untested', kind: 'service', at: [210, 110] },
             { id: 'c', label: 'Cache cluster', sub: '6 nodes', kind: 'cache', at: [70, 220] },
-            { id: 'db', label: 'Product DB', sub: 'source of truth', kind: 'store', at: [350, 220] }
+            { id: 'db', label: 'Product database', sub: 'source of truth', kind: 'store', at: [350, 220] }
           ],
           edges: [{ from: 'u', to: 'app' }, { from: 'app', to: 'c' }, { from: 'app', to: 'db', dashed: true }],
           flow: ['u>app', 'app>c'],
@@ -44,13 +44,13 @@ SD.register({
       {
         stage: 'breaks',
         title: 'A real node dies at 3 a.m.',
-        text: 'One cache node fails. The client has no timeout, so requests for its keys <b>hang</b>; the fallback never runs because no exception is ever thrown. Threads fill up and the whole shop stalls. The fallback was correct code on an <b>unreachable path</b>.',
+        text: 'One cache node fails. The client has no timeout, so requests for its keys <b>hang</b>. The fallback never runs, because no error is ever thrown. Threads fill up and the whole shop stalls. <b>This is the problem:</b> the fallback was correct code on a path that <b>could not be reached</b>, and only a real failure showed it.',
         scene: {
           nodes: [
             { id: 'u', label: 'Users', sub: 'spinners', kind: 'client', at: [70, 0] },
             { id: 'app', label: 'Shop service', sub: 'threads stuck', kind: 'service', at: [210, 110] },
             { id: 'c', label: 'Cache cluster', sub: '1 node dead', kind: 'cache', at: [70, 220] },
-            { id: 'db', label: 'Product DB', sub: 'never called', kind: 'store', at: [350, 220] }
+            { id: 'db', label: 'Product database', sub: 'never called', kind: 'store', at: [350, 220] }
           ],
           edges: [{ from: 'u', to: 'app' }, { from: 'app', to: 'c' }, { from: 'app', to: 'db', dashed: true }],
           flow: [['u>app', 'u>app'], 'app>c'],
@@ -62,13 +62,13 @@ SD.register({
       {
         stage: 'fix',
         title: 'Run the failure on purpose, small and watched',
-        text: 'The team writes a hypothesis ("p99 stays under 300 ms when one cache node dies"), kills one node for <b>1% of traffic</b> on a Tuesday afternoon, and arms an <b>auto-abort</b> on the SLO. The experiment fails in seconds, the abort fires, a timeout is added, and the rerun passes.',
+        text: 'The team writes a hypothesis ("p99 stays under 300 ms when one cache node dies"), kills one node for <b>1% of traffic</b> on a Tuesday afternoon, and arms an <b>automatic abort</b> on the SLO. The experiment fails within seconds, the abort fires, a timeout is added, and the rerun passes. <b>This is the fix because</b> the weakness is found on purpose, on a small share of users, with a stop button. <b>Choose otherwise</b> when you cannot yet measure steady state, or you already know the system will fail: build the telemetry or fix the known gap first.',
         scene: {
           nodes: [
             { id: 'u', label: 'Users', sub: '1% in experiment', kind: 'client', at: [70, 0] },
             { id: 'app', label: 'Shop service', sub: 'timeout 50 ms', kind: 'service', at: [210, 110] },
             { id: 'c', label: 'Cache cluster', sub: '1 node killed', kind: 'cache', at: [70, 220] },
-            { id: 'db', label: 'Product DB', sub: 'fallback works', kind: 'store', at: [350, 220] },
+            { id: 'db', label: 'Product database', sub: 'fallback works', kind: 'store', at: [350, 220] },
             { id: 'g', label: 'Abort guard', sub: 'SLO watch', kind: 'policy', at: [350, 0] }
           ],
           edges: [{ from: 'u', to: 'app' }, { from: 'app', to: 'c' }, { from: 'app', to: 'db' }, { from: 'g', to: 'app', dashed: true }],
@@ -91,74 +91,81 @@ SD.register({
       'The error budget is already spent: freeze risky work and recover the SLO (see <a href="slo-error-budgets.html">SLOs &amp; Error Budgets</a>)'
     ],
     glossary: [
-      { term: 'Steady state', def: 'A measurable, customer-facing output that shows the system is behaving normally, such as successful checkouts per second or p99 latency.' },
-      { term: 'Hypothesis', def: 'A falsifiable claim such as "steady state does not change when one cache node dies"; the experiment tries to disprove it.' },
+      { term: 'Resilience', def: 'The ability of a system to keep serving users when one of its parts fails.' },
+      { term: 'Timeout, fallback, failover', def: 'Timeout: stop waiting after a set time. Fallback: a second way to answer when the first fails. Failover: switching to a spare server or site.' },
+      { term: 'Steady state', def: 'A measurable output customers can see that shows the system is behaving normally, such as successful checkouts per second or p99 latency.' },
+      { term: 'p99', def: 'The 99th percentile: the value that the slowest 1% of requests exceed. It shows what the unlucky users experience.' },
+      { term: 'Hypothesis', def: 'A claim that can be proved false, such as "steady state does not change when one cache node dies"; the experiment tries to disprove it.' },
       { term: 'Blast radius', def: 'The share of users, requests, hosts or regions an experiment can affect.' },
       { term: 'Control / experiment group', def: 'Two equally sized slices of traffic; only the experiment group gets the fault, so differences are caused by it.' },
       { term: 'Abort (stop) condition', def: 'An automatic rule, usually an SLO alarm, that ends the experiment and removes the fault when customers start to feel it.' },
       { term: 'Fault injection', def: 'The mechanism that causes a failure: killing a process, adding latency, dropping packets, returning errors from a library call.' },
-      { term: 'Game day', def: 'A scheduled, team-wide exercise where a larger failure is injected and people practise detection and response together.' },
-      { term: 'Error budget', def: 'The amount of unreliability an SLO allows (for example 0.1% of requests a month), which chaos experiments spend on purpose.' }
+      { term: 'Staging and canary slice', def: 'Staging is a test copy of production with no real users. A canary slice is a small share of real production traffic used to try something first.' },
+      { term: 'Game day', def: 'A scheduled exercise for the whole team where a larger failure is injected and people practise detection and response together.' },
+      { term: 'SLO and SLI', def: 'A service level objective (SLO) is a reliability target, such as 99.9% of requests succeed. A service level indicator (SLI) is the measurement it is checked against.' },
+      { term: 'Error budget', def: 'The amount of unreliability an SLO allows (for example 0.1% of requests a month), which chaos experiments spend on purpose.' },
+      { term: 'Regression experiment', def: 'An experiment that once found a bug, kept and run again regularly so the bug cannot come back unnoticed.' }
     ]
   },
 
   requirements: {
     functional: [
-      'Define <b>steady state</b> from customer-visible outputs (throughput, error rate, latency percentiles), not CPU or internal counters',
-      'Write a <b>falsifiable hypothesis</b> before injecting anything, with the abort thresholds next to it',
-      'Inject <b>real-world events</b> weighted by likelihood and impact: instance loss, latency, dependency errors, network partition, zone or region loss',
-      'Run where the truth is: <b>production</b> (a small slice) once staging experiments pass, because staging traffic and config differ',
-      '<b>Minimise blast radius</b> and grow it in steps: 1 host or 1% of traffic, then 5%, 25%, a zone, a region',
-      '<b>Automate</b> experiments to run continuously (in CI/CD or on a schedule) and feed every finding into a tracked fix'
+      'Define <b>steady state</b> from outputs customers can see (requests served, error rate, latency percentiles), not from processor load or internal counters',
+      'Write a <b>hypothesis that can be proved false</b> before injecting anything, with the abort thresholds next to it',
+      'Inject <b>real-world events</b>, weighted by how likely and how damaging they are: loss of a server, latency, errors from a dependency, a network partition (parts that cannot reach each other), loss of a zone or region',
+      'Run where the truth is: a small slice of <b>production</b>, once the experiment passes in staging, because staging traffic and configuration differ',
+      '<b>Keep the blast radius small</b> and grow it in steps: 1 host or 1% of traffic, then 5%, 25%, a zone, a region',
+      '<b>Automate</b> experiments so they run continuously, from the pipeline for continuous integration (CI) and continuous delivery (CD) or on a schedule, and turn every finding into a tracked fix'
     ],
     nonFunctional: [
       'Abort within <b>seconds</b> of an SLO breach (target: detection + rollback ≤ 60 s) and remove the fault automatically',
       'Chaos spends ≤ <b>10–20%</b> of the monthly error budget (team policy, <em>rule of thumb</em>)',
-      'Every critical service has at least one <b>automated</b> experiment per release or per week',
-      'Each experiment produces an outcome record: hypothesis held / failed / aborted, plus linked tickets',
-      'Findings from failed experiments are fixed within an agreed SLA (e.g. high-severity within 2 sprints)',
-      'Experiments are <b>opt-in</b>, scheduled, announced, and auditable (who ran what, where, when)'
+      'Every critical service has at least one <b>automated</b> experiment for each release or each week',
+      'Each experiment produces a record of its outcome: hypothesis held / failed / aborted, plus linked tickets',
+      'Findings from failed experiments are fixed within an agreed time (e.g. high-severity ones within 2 sprints)',
+      'Experiments are <b>opt-in</b> (the owning team agrees), scheduled, announced, and auditable (who ran what, where, when)'
     ],
     outOfScope: [
-      '<b>Random breakage without a hypothesis</b>: you cause pain but learn nothing measurable',
-      '<b>Chaos without observability</b>: if you cannot see steady state you cannot abort, or tell what happened',
+      '<b>Random breakage without a hypothesis</b>: you cause pain and learn nothing you can measure',
+      '<b>Chaos without observability</b>: if you cannot see steady state, you cannot abort or tell what happened',
       '<b>Starting in broad production</b> with no stop condition ("let\'s kill a region and see")',
       '<b>Findings with no owner</b>: experiments that fail every week and nobody fixes',
-      'Treating a passed experiment as <b>proof forever</b>: systems drift, so experiments must rerun'
+      'Treating a passed experiment as <b>proof for ever</b>: systems change, so experiments must run again'
     ]
   },
 
   calculator: {
+    intro: 'This estimates what a chaos programme finds and what it costs. The first three inputs describe the programme: how many experiments you run, and how often one finds a problem. The last three describe one experiment: its <b>blast radius</b> (the share of traffic exposed to the fault), the traffic, and the <b>time to abort</b> (how long a failing experiment hurts users before it is stopped). Compare "problems found" with "share of the error budget spent". Try this: move the blast radius from 1% to 100%, then the time to abort from 60 s to 900 s, and watch the cost grow in direct proportion.',
     inputs: [
-      { id: 'svc', label: 'Services under chaos', min: 1, max: 500, value: 40, log: true },
-      { id: 'exp', label: 'Experiments per month (all services)', min: 1, max: 1000, value: 60, log: true },
-      { id: 'pf', label: 'Experiments that find an issue (estimate)', min: 1, max: 60, value: 15, unit: '%' },
-      { id: 'br', label: 'Blast radius (share of traffic)', min: 0.1, max: 100, step: 0.1, value: 1, unit: '%' },
-      { id: 'rps', label: 'Service traffic', min: 10, max: 100000, value: 2000, log: true, unit: 'req/s' },
-      { id: 'det', label: 'Abort detection + rollback time', min: 5, max: 900, value: 60, unit: 's' }
+      { id: 'svc', label: 'Services included in chaos testing', help: 'How many services have experiments. It is used to show how often each one is tested.', min: 1, max: 500, value: 40, log: true },
+      { id: 'exp', label: 'Experiments per month (all services)', help: 'How many experiment runs happen each month in total. More runs find more problems and spend more budget.', min: 1, max: 1000, value: 60, log: true },
+      { id: 'pf', label: 'Share of experiments that find a problem (estimate)', help: 'How often a hypothesis fails. Each failure is a weakness found, and also the only time users are hurt.', min: 1, max: 60, value: 15, unit: '%' },
+      { id: 'br', label: 'Blast radius (share of traffic exposed)', help: 'The share of requests that the fault can hit. Lower is safer.', min: 0.1, max: 100, step: 0.1, value: 1, unit: '%' },
+      { id: 'rps', label: 'Traffic of the service', help: 'Requests per second of the service under test. More traffic puts more requests inside the blast radius.', min: 10, max: 100000, value: 2000, log: true, unit: 'req/s' },
+      { id: 'det', label: 'Time to notice and abort', help: 'Seconds from the first harm until the fault is removed. Lower is safer. An automatic abort takes seconds; people take minutes.', min: 5, max: 900, value: 60, unit: 's' }
     ],
     outputs: [
-      { label: 'Issues found per year', fmt: 'num', f: (v) => Math.round(v.exp * 12 * v.pf / 100) },
-      { label: 'Experiments per service per quarter', f: (v) => (v.exp * 3 / v.svc).toFixed(1) },
-      { label: 'Worst case: requests hurt by one failing experiment (rps × radius × abort time)', fmt: 'num', f: (v) => Math.round(v.rps * v.br / 100 * v.det) },
-      { label: 'Expected bad requests per month from chaos', fmt: 'num', f: (v) => Math.round(v.exp * v.pf / 100 * v.rps * v.br / 100 * v.det) },
-      { label: 'Monthly error budget at 99.9% (requests)', fmt: 'num', f: (v) => Math.round(v.rps * 2592000 * 0.001) },
-      { label: 'Share of that budget spent by chaos', fmt: 'pct', f: (v) => (v.exp * v.pf / 100 * v.br / 100 * v.det) / (2592000 * 0.001) }
+      { label: 'Problems found per year', help: 'Experiments per year × the share that fail. Each one is a weakness found before a real outage. Higher is better.', fmt: 'num', f: (v) => Math.round(v.exp * 12 * v.pf / 100) },
+      { label: 'Experiments for each service per quarter', help: 'How often an average service is tested. Higher leaves less time for a weakness to creep back in.', f: (v) => (v.exp * 3 / v.svc).toFixed(1) },
+      { label: 'Worst case: requests hurt by one failing experiment', help: 'Traffic × blast radius × time to abort. Lower is better.', fmt: 'num', f: (v) => Math.round(v.rps * v.br / 100 * v.det) },
+      { label: 'Expected failed requests per month caused by chaos', help: 'Failing experiments per month × the worst case of each. Lower is better.', fmt: 'num', f: (v) => Math.round(v.exp * v.pf / 100 * v.rps * v.br / 100 * v.det) },
+      { label: 'Error budget for a month at a 99.9% SLO (requests)', help: 'How many requests may fail in 30 days if 99.9% must succeed. The cost of chaos is compared with this.', fmt: 'num', f: (v) => Math.round(v.rps * 2592000 * 0.001) },
+      { label: 'Share of that budget spent by chaos', help: 'Expected failed requests ÷ the monthly budget. Lower is better.', fmt: 'pct', f: (v) => (v.exp * v.pf / 100 * v.br / 100 * v.det) / (2592000 * 0.001) }
     ],
-    note: 'Model: a failing experiment (rate <em>estimate</em>) breaks <b>every</b> request in its blast radius until the abort fires; passing experiments cost nothing. That is pessimistic: a real failure usually hurts only part of the slice. The budget line assumes all experiments target one service with this traffic, a 30-day month and a 99.9% request SLO. Read it backwards: the two cheapest levers are <b>blast radius</b> and <b>abort time</b>, both linear. Going from 100% to 1% radius, or from a 15-minute human abort to a 60 s automatic one, cuts the cost by 100× and 15×.'
+    note: '<b>How the numbers are worked out.</b> A failing experiment (the failure rate is an <em>estimate</em>) is assumed to break <b>every</b> request in its blast radius until the abort fires. Passing experiments cost nothing. That is pessimistic: a real failure usually hurts only part of the slice. The budget line assumes that all experiments target one service with this traffic, a 30-day month and an SLO of 99.9% of requests. <b>What to notice:</b> the two cheapest ways to cut the cost are the <b>blast radius</b> and the <b>time to abort</b>, and both act in direct proportion. Going from a 100% to a 1% radius cuts the cost by 100×. Going from a 15-minute abort by a person to a 60 s automatic one cuts it by 15×.'
   },
 
   api: [
-    { m: 'DOC', p: 'Experiment brief (one per experiment)', d: 'Steady-state metric, <b>hypothesis</b>, fault and target, blast radius, <b>abort conditions</b>, duration, owner, who is on call, rollback steps, comms. Reviewed before the first run, like a change request.' },
-    { m: 'SLO', p: 'Abort conditions = SLO guardrails', d: 'E.g. "stop if experiment-group error rate &gt; 1% for 30 s, or p99 &gt; 300 ms for 60 s, or a P1 alert fires". Wired to the tool (FIS stop condition, Litmus probe with <code>stopOnFailure</code>, Gremlin halt).' },
-    { m: 'YAML', p: 'ChaosEngine / NetworkChaos / FIS template', d: 'The experiment as code: target selector (labels, tags, <b>opt-in</b> tag), fault parameters, duration, stop conditions. Versioned and run from CI or a scheduler.' },
-    { m: 'POLICY', p: 'Chaos policy', d: 'Which environments and services may be targeted, maximum blast radius per tier, <b>allowed hours</b> (business hours, no freezes, no peak events), approvals for zone/region faults, and error-budget limits.' },
-    { m: 'DOC', p: 'Game day plan', d: 'Scenario, injected failures and their order, roles (facilitator, observers, responders), success criteria, "stop the game" word, and a blameless debrief template.' },
-    { m: 'DOC', p: 'Findings report', d: 'Result per hypothesis, timeline, what was surprising, tickets with owners and due dates, and the <b>regression experiment</b> to add once fixed.' }
+    { m: 'DOC', p: 'Experiment brief (one per experiment)', d: 'The steady-state metric, the <b>hypothesis</b>, the fault and its target, the blast radius, the <b>abort conditions</b>, the duration, the owner, who is on call, the rollback steps and who must be told. Reviewed before the first run, like a change request.' },
+    { m: 'SLO', p: 'Abort conditions = SLO guardrails', d: 'E.g. "stop if the error rate of the experiment group is &gt; 1% for 30 s, or p99 &gt; 300 ms for 60 s, or a top-priority (P1) alert fires". Connected to the tool: a stop condition in the Fault Injection Service (FIS) of Amazon Web Services (AWS), a Litmus probe with <code>stopOnFailure</code>, or a Gremlin halt.' },
+    { m: 'YAML', p: 'ChaosEngine / NetworkChaos / FIS template', d: 'The experiment written as code: which targets to select (labels, tags, an <b>opt-in</b> tag), the fault settings, the duration and the stop conditions. Kept in version control and run from the build pipeline or a scheduler.' },
+    { m: 'POLICY', p: 'Chaos policy', d: 'Which environments and services may be targeted, the maximum blast radius for each tier, the <b>allowed hours</b> (working hours, not during change freezes or peak events), the approvals needed for zone or region faults, and the error-budget limits.' },
+    { m: 'DOC', p: 'Game day plan', d: 'The scenario, the failures to inject and their order, the roles (facilitator, observers, responders), the success criteria, the word that stops the game, and a template for a blameless debrief (a review that looks for causes, not for someone to blame).' },
+    { m: 'DOC', p: 'Findings report', d: 'The result for each hypothesis, a timeline, what was surprising, tickets with owners and due dates, and the <b>regression experiment</b> to add once the fix is in.' }
   ],
   dataModel: [
-    { name: 'experiment', store: 'Chaos platform DB', fields: [['experiment_id', 'uuid', 'pk'], ['service', 'text', 'idx'], ['fault_type', 'enum'], ['target_selector', 'jsonb'], ['blast_radius_pct', 'numeric'], ['hypothesis', 'text'], ['abort_conditions', 'jsonb'], ['schedule', 'text'], ['owner', 'text']], note: 'The definition. Fault types: instance kill, latency, packet loss, partition, CPU/memory stress, dependency error, clock skew, DNS failure, zone/region evacuation.' },
-    { name: 'experiment_run', store: 'Chaos platform DB', fields: [['run_id', 'uuid', 'pk'], ['experiment_id', 'uuid', 'fk'], ['env', 'enum'], ['started_at', 'timestamptz', 'idx'], ['ended_at', 'timestamptz'], ['outcome', 'enum'], ['abort_reason', 'text'], ['bad_requests', 'bigint'], ['budget_spent_pct', 'numeric']], note: 'Outcome: passed / hypothesis failed / aborted / inconclusive. <code>budget_spent_pct</code> lets the SLO owner see what chaos costs.' },
+    { name: 'experiment', store: 'Chaos platform database', fields: [['experiment_id', 'uuid', 'pk'], ['service', 'text', 'idx'], ['fault_type', 'enum'], ['target_selector', 'jsonb'], ['blast_radius_pct', 'numeric'], ['hypothesis', 'text'], ['abort_conditions', 'jsonb'], ['schedule', 'text'], ['owner', 'text']], note: 'The definition. Fault types: instance kill, latency, packet loss, partition, CPU/memory stress, dependency error, clock skew, DNS failure, zone/region evacuation.' },
+    { name: 'experiment_run', store: 'Chaos platform database', fields: [['run_id', 'uuid', 'pk'], ['experiment_id', 'uuid', 'fk'], ['env', 'enum'], ['started_at', 'timestamptz', 'idx'], ['ended_at', 'timestamptz'], ['outcome', 'enum'], ['abort_reason', 'text'], ['bad_requests', 'bigint'], ['budget_spent_pct', 'numeric']], note: 'Outcome: passed / hypothesis failed / aborted / inconclusive. <code>budget_spent_pct</code> lets the SLO owner see what chaos costs.' },
     { name: 'finding', store: 'Issue tracker', fields: [['finding_id', 'text', 'pk'], ['run_id', 'uuid', 'fk'], ['severity', 'enum'], ['description', 'text'], ['owner_team', 'text', 'idx'], ['due', 'date'], ['status', 'enum'], ['regression_experiment_id', 'uuid', 'fk']], note: 'Closing the loop: a finding is done only when its regression experiment passes.' }
   ],
 
@@ -169,12 +176,12 @@ SD.register({
       { id: 'router', label: 'Traffic router', sub: 'sticky 1% + 1%', kind: 'edge', wide: [280, 150], tall: [350, 105], tip: 'Gateway or service mesh that routes equal-sized slices to a control and an experiment cluster (Netflix used Zuul for this in ChAP).' },
       { id: 'control', label: 'Control group', sub: 'no fault', kind: 'service', wide: [480, 40], tall: [70, 210], tip: 'Same code, same config, same traffic share, no fault. The baseline for comparison.' },
       { id: 'exp', label: 'Experiment group', sub: 'fault injected', kind: 'service', wide: [480, 260], tall: [350, 315], tip: 'Same as control, except the fault is injected here (killed node, added latency, failed calls).' },
-      { id: 'cache', label: 'Cache cluster', sub: 'dependency', kind: 'cache', wide: [480, 370], tall: [350, 420], tip: 'The dependency the hypothesis is about. The fault can be at the infrastructure (kill a node) or in the client library (FIT-style).' },
-      { id: 'obs', label: 'Observability', sub: 'SLIs per group', kind: 'store', wide: [680, 150], tall: [210, 315], tip: 'Metrics split by group: error rate, p99, business KPIs (Netflix: stream starts per second). Without this split you cannot see the effect.' },
+      { id: 'cache', label: 'Cache cluster', sub: 'dependency', kind: 'cache', wide: [480, 370], tall: [350, 420], tip: 'The dependency the hypothesis is about. The fault can be at the infrastructure (kill a node) or inside the client library, as in the Failure Injection Testing (FIT) platform of Netflix.' },
+      { id: 'obs', label: 'Observability', sub: 'SLIs per group', kind: 'store', wide: [680, 150], tall: [210, 315], tip: 'Service level indicators (SLIs), the measurements behind the SLO, split by group: error rate, p99 and business numbers (Netflix: stream starts per second). Without this split you cannot see the effect.' },
       { id: 'guard', label: 'Abort guardrail', sub: 'SLO thresholds', kind: 'policy', wide: [880, 150], tall: [70, 105], tip: 'Evaluates abort conditions every few seconds. On breach it stops the experiment and removes the fault: an FIS stop condition, a Litmus probe or a Gremlin halt.' },
       { id: 'hyp', label: 'Hypothesis', sub: 'p99 < 300 ms', kind: 'policy', wide: [680, 40], tall: [210, 0], tip: 'Written before the run: the steady-state metric, the expected result and the abort thresholds.' },
       { id: 'team', label: 'Service owners', sub: 'opt-in · on call', kind: 'team', wide: [880, 40], tall: [70, 0], tip: 'The team that owns the service opts in, picks a time and watches. Chaos is done with them, not to them.' },
-      { id: 'orch', label: 'Fault injector', sub: 'FIS · Litmus · Gremlin', kind: 'compute', wide: [680, 260], tall: [210, 210], tip: 'Executes the fault: terminates instances, adds tc/netem latency, drops packets, stresses CPU, fails library calls.' },
+      { id: 'orch', label: 'Fault injector', sub: 'FIS · Litmus · Gremlin', kind: 'compute', wide: [680, 260], tall: [210, 210], tip: 'Executes the fault: terminates instances, adds network latency (with the Linux tools tc and netem), drops packets, stresses CPU, fails library calls.' },
       { id: 'backlog', label: 'Findings backlog', sub: 'fix → rerun', kind: 'queue', wide: [880, 260], tall: [210, 105], tip: 'Every failed hypothesis becomes a ticket with an owner and a regression experiment.' }
     ],
     edges: [
@@ -195,55 +202,78 @@ SD.register({
 
   scenarios: [
     {
-      id: 'pass', title: 'Experiment passes: hypothesis holds', tone: 'ok',
+      id: 'pass', title: 'Experiment passes: the system copes as claimed', tone: 'ok',
       steps: [
-        { text: 'The cart team opts in and writes the hypothesis: <b>"p99 &lt; 300 ms and errors &lt; 1% when one cache node dies"</b>. Abort thresholds are the same numbers.', flow: ['team>hyp', 'hyp>guard'], badges: { hyp: 'written first' } },
-        { text: 'The router sends a sticky <b>1% of users</b> to the control group and another 1% to the experiment group. Everyone else is untouched.', flow: ['users>router', ['router>control', 'router>exp']], badges: { router: '1% + 1%' } },
-        { text: 'The injector <b>kills one cache node</b> used by the experiment group only.', flow: ['orch>exp', 'exp>cache'], warn: ['cache'], badges: { cache: ['1 node down', 'warn'] } },
-        { text: 'Requests for that node\'s keys time out in 50 ms and <b>fall back</b> to the database. Both groups report the same SLIs.', flow: [['control>obs', 'exp>obs']], ok: ['exp'], badges: { obs: 'Δ p99 +12 ms' } },
-        { text: 'After 10 minutes the guardrail never fired. Outcome: <b>hypothesis held</b>. Confidence goes up, and the experiment is scheduled to run weekly.', nodes: ['guard', 'hyp'], ok: ['guard', 'hyp', 'exp'], badges: { guard: ['passed', 'ok'] }, tone: 'ok' }
+        { text: 'The cart team agrees to the experiment and writes the hypothesis first: <b>"p99 &lt; 300 ms and errors &lt; 1% when one cache node dies"</b>. The abort thresholds are the same numbers.', status: 'correct', flow: ['team>hyp', 'hyp>guard'], badges: { hyp: 'written first' } },
+        { text: 'The router sends <b>1% of users</b> to the control group and another 1% to the experiment group. The split is sticky: a user stays in the same group. Everyone else is untouched.', status: 'correct', flow: ['users>router', ['router>control', 'router>exp']], badges: { router: '1% + 1%' } },
+        { text: 'The injector <b>kills one cache node</b> that only the experiment group uses.', flow: ['orch>exp', 'exp>cache'], warn: ['cache'], badges: { cache: ['1 node down', 'warn'] } },
+        { text: 'Requests for the keys of that node time out after 50 ms and <b>fall back</b> to the database. Both groups report almost the same numbers: the p99 of the experiment group is only 12 ms higher.', status: 'correct', flow: [['control>obs', 'exp>obs']], ok: ['exp'], badges: { obs: 'Δ p99 +12 ms' } },
+        { text: 'After 10 minutes the guardrail has never fired. Outcome: <b>the hypothesis held</b>. Confidence goes up, and the experiment is scheduled to run every week.', status: 'correct', nodes: ['guard', 'hyp'], ok: ['guard', 'hyp', 'exp'], badges: { guard: ['passed', 'ok'] }, tone: 'ok' },
+        { text: '<b>A pass is evidence, not proof for ever.</b> The right next steps are to widen the blast radius and to keep the experiment on a schedule, because systems change. <b>Wrong:</b> running it once and calling the service resilient.', status: 'choose', nodes: ['hyp', 'router'], badges: { router: ['next: 5%', 'info'] } }
       ]
     },
     {
-      id: 'abort', title: 'Hypothesis fails: SLO abort fires', tone: 'err',
+      id: 'abort', title: 'Experiment fails: the automatic abort limits the damage', tone: 'err',
       steps: [
-        { text: 'Same experiment, but this service\'s cache client has <b>no timeout</b>. The killed node\'s requests hang.', flow: ['orch>exp', 'exp>cache'], err: ['cache'], badges: { cache: ['hangs', 'err'] } },
-        { text: 'Experiment-group p99 jumps to 2 s and errors to 15%; the control group is flat. The <b>difference</b> between groups is the signal.', flow: [['control>obs', 'exp>obs']], err: ['exp'], ok: ['control'], badges: { exp: ['p99 2 s', 'err'], control: ['p99 90 ms', 'ok'] } },
-        { text: 'The guardrail sees errors &gt; 1% for 10 s and <b>aborts</b>: the injector restores the node and the router stops sending users to the experiment group.', flow: ['obs>guard', 'guard>orch'], err: ['guard'], badges: { guard: ['ABORT', 'err'] }, tone: 'err' },
-        { text: 'Cost: about 1% of users for ~15 s. A real node loss would have hit <b>100%</b> of users until someone woke up. A finding is filed with the cart team.', flow: ['guard>backlog'], warn: ['backlog'], badges: { backlog: ['+1 finding', 'warn'] } },
-        { text: 'The fix (client timeout + fallback) ships; the <b>same experiment</b> is rerun and passes, and becomes a regression check in CI.', nodes: ['exp', 'backlog'], ok: ['exp', 'backlog'], badges: { backlog: ['closed', 'ok'] }, tone: 'ok' }
+        { text: 'The same experiment on another service, whose cache client has <b>no timeout</b>. Requests for the killed node hang.', status: 'problem', flow: ['orch>exp', 'exp>cache'], err: ['cache'], badges: { cache: ['hangs', 'err'] } },
+        { text: 'In the experiment group p99 jumps to 2 s and errors to 15%. The control group stays flat. The <b>difference</b> between the groups is the signal: the fault caused it, not something else.', status: 'problem', flow: [['control>obs', 'exp>obs']], err: ['exp'], ok: ['control'], badges: { exp: ['p99 2 s', 'err'], control: ['p99 90 ms', 'ok'] } },
+        { text: 'The guardrail sees errors &gt; 1% for 10 s and <b>aborts</b>: the injector restores the node, and the router stops sending users to the experiment group.', status: 'fix', flow: ['obs>guard', 'guard>orch'], err: ['guard'], badges: { guard: ['aborted', 'err'] }, tone: 'err' },
+        { text: 'The cost: about 1% of users for about 15 s. A real node loss would have hit <b>100%</b> of users until someone woke up. A finding is filed with the cart team.', status: 'tradeoff', flow: ['guard>backlog'], warn: ['backlog'], badges: { backlog: ['+1 finding', 'warn'] } },
+        { text: 'The fix (a client timeout plus the fallback) ships. The <b>same experiment</b> is run again and passes. It then runs in the build pipeline as a regression check, so the bug cannot return unnoticed.', status: 'fix', nodes: ['exp', 'backlog'], ok: ['exp', 'backlog'], badges: { backlog: ['closed', 'ok'] }, tone: 'ok' },
+        { text: '<b>A failed hypothesis is the useful result:</b> a weakness found for the price of 1% of users for a few seconds. That price is only this low because of the automatic abort. <b>Never run in production with people watching dashboards as the only way to stop.</b>', status: 'choose', nodes: ['guard', 'orch'], badges: { guard: ['always automatic', 'info'] } }
       ]
     },
     {
-      id: 'grow', title: 'Growing the blast radius at scale', tone: 'warn',
+      id: 'grow', title: 'Growing the blast radius: what small runs cannot show', tone: 'warn',
       steps: [
-        { text: 'The experiment passed at 1%. The next step is <b>5%</b>, then <b>25%</b>, then a whole availability zone. Each step needs a clean pass at the previous one.', nodes: ['router'], badges: { router: '1% → 5% → 25%' } },
-        { text: 'At 25% the fallback sends <b>far more reads to the database</b> than it has ever seen. Latency rises in <b>both</b> groups because they share the DB.', flow: ['router>exp', 'exp>cache'], warn: ['exp', 'control'], badges: { control: ['p99 ↑', 'warn'] } },
-        { text: 'This is a <b>scale finding</b>: the fallback works for one node but not for many. Small experiments could never show it.', nodes: ['obs'], warn: ['obs'], badges: { obs: ['shared DB hot', 'warn'] } },
-        { text: 'The guardrail stops at the SLO line. The fix is capacity planning (DB read replicas, a stale-cache fallback) before trying zone loss.', flow: ['obs>guard', 'guard>orch', 'guard>backlog'], warn: ['guard'], badges: { guard: ['stopped at 25%', 'warn'] }, tone: 'warn' }
+        { text: 'The experiment passed at 1%. The next step is <b>5%</b>, then <b>25%</b>, then a whole availability zone (one data centre of a region). Each step needs a clean pass at the one before.', status: 'correct', nodes: ['router'], badges: { router: '1% → 5% → 25%' } },
+        { text: 'At 25% the fallback sends <b>far more reads to the database</b> than it has ever seen. Latency rises in <b>both</b> groups, because they share the database.', status: 'problem', flow: ['router>exp', 'exp>cache'], warn: ['exp', 'control'], badges: { control: ['p99 ↑', 'warn'] } },
+        { text: 'This is a <b>finding about scale</b>: the fallback works when one node is lost, but not when many are. Small experiments could never show it.', status: 'problem', nodes: ['obs'], warn: ['obs'], badges: { obs: ['shared database hot', 'warn'] } },
+        { text: 'The guardrail stops the run at the SLO line. The fix is more capacity (read replicas, which are extra copies of the database that serve reads, or a fallback that serves a slightly old cached value) before trying the loss of a zone.', status: 'fix', flow: ['obs>guard', 'guard>orch', 'guard>backlog'], warn: ['guard'], badges: { guard: ['stopped at 25%', 'warn'] }, tone: 'warn' },
+        { text: '<b>Grow in steps, and only after a clean pass at the smaller size.</b> Small runs are safe but cannot show limits that only appear at scale. Large runs can, and they cost more. <b>Wrong:</b> jumping from 1% straight to a whole zone.', status: 'choose', nodes: ['router', 'guard'], badges: { router: ['step by step', 'info'] } }
       ]
     },
     {
       id: 'gameday', title: 'Game day: practising the people part', tone: 'info',
       steps: [
-        { text: 'A scheduled <b>game day</b>: the facilitator plans a zone failure for the payments stack. Owners, on-call and support are in one room or call.', nodes: ['team', 'hyp'], badges: { team: 'facilitator + on-call' } },
-        { text: 'The injector blocks traffic to one zone. Responders must <b>detect</b> it from dashboards and alerts, not from the facilitator.', flow: ['orch>exp', 'exp>cache'], warn: ['exp', 'cache'], badges: { exp: ['zone lost', 'warn'] } },
-        { text: 'Findings are often <b>human</b>: an alert routed to an old rota, a runbook that names a deleted dashboard, a failover needing an admin who is on leave.', flow: ['exp>obs', 'obs>guard'], warn: ['obs'], badges: { obs: ['alert late', 'warn'] } },
-        { text: 'A blameless debrief turns each surprise into a ticket. The automated version of the scenario is added so it runs <b>without</b> a room full of people next time.', flow: ['guard>backlog'], ok: ['backlog'], badges: { backlog: ['6 findings', 'ok'] }, tone: 'ok' }
+        { text: 'A scheduled <b>game day</b>: the facilitator plans the failure of a zone for the payments systems. The owners, the on-call engineers and support are in one room or on one call.', nodes: ['team', 'hyp'], badges: { team: 'facilitator + on-call' } },
+        { text: 'The injector blocks traffic to one zone. The responders must <b>detect</b> it from their dashboards and alerts, not from the facilitator.', status: 'correct', flow: ['orch>exp', 'exp>cache'], warn: ['exp', 'cache'], badges: { exp: ['zone lost', 'warn'] } },
+        { text: 'The findings are often about <b>people</b>: an alert sent to an old on-call list, a runbook (written procedure) that names a deleted dashboard, a failover that needs an administrator who is on leave.', status: 'problem', flow: ['exp>obs', 'obs>guard'], warn: ['obs'], badges: { obs: ['alert late', 'warn'] } },
+        { text: 'A blameless debrief (a review that looks for causes, not for someone to blame) turns each surprise into a ticket. An automated version of the scenario is added, so that next time it runs <b>without</b> a room full of people.', status: 'fix', flow: ['guard>backlog'], ok: ['backlog'], badges: { backlog: ['6 findings', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a game day</b> for large failures such as losing a zone, and to test people, alerts and runbooks. <b>Choose automated experiments</b> for everything that should be checked every week. A game day costs several teams a day, so use it where people have to take part.', status: 'choose', nodes: ['team', 'orch'], badges: { team: ['people in the loop', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Chaos testing is a ladder. Start on the lowest step that can disprove your hypothesis, and climb only after a clean pass.', status: 'choose', nodes: ['hyp'], badges: { hyp: ['hypothesis first', 'info'] } },
+        { text: '<b>Tests with a faked failure, and staging:</b> choose these first for every new experiment, and as a check on every release. There is no customer risk. They cannot prove how production behaves.', status: 'correct', nodes: ['orch', 'exp'], ok: ['orch'], badges: { exp: ['staging first', 'info'] }, tone: 'ok' },
+        { text: '<b>A small slice of production with a control group and an automatic abort:</b> choose this as the main practice. Real traffic, 1–5% of users, stopped within seconds.', status: 'correct', nodes: ['router', 'control', 'exp', 'guard'], ok: ['guard', 'control'], badges: { router: ['1–5%', 'ok'], guard: ['automatic abort', 'ok'] }, tone: 'ok' },
+        { text: '<b>A wider radius, or the loss of a zone:</b> choose it only after the smaller runs pass, and run it as an announced game day with spare capacity ready.', status: 'tradeoff', nodes: ['team', 'exp'], warn: ['exp'], badges: { team: ['game day', 'info'] } },
+        { text: '<b>Which fault:</b> killing a server is the easy test, and most mature systems pass it. A slow dependency and partial errors find more bugs, because nothing throws an error and only timeouts protect you.', status: 'correct', nodes: ['orch', 'cache'], ok: ['orch'] },
+        { text: '<b>Never:</b> an experiment without a written hypothesis; production without an automatic abort; chaos when you cannot see steady state or the error budget is already spent; findings that nobody owns.', status: 'wrong', nodes: ['guard', 'backlog'], err: ['guard'], badges: { guard: ['no abort = no run', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'You are planning one experiment on a checkout service at 2,000 req/s with a 99.9% SLO (≈ 5.2 M "bad request" budget per month). Pick where to run it, what to inject, how big, and how it stops. Numbers are an <em>illustrative model</em>; the directions are what matter.',
+    intro: 'You are planning one experiment on a checkout service that handles 2,000 requests per second and has a 99.9% SLO. That SLO allows about 5.2 million failed requests a month: the error budget. Pick where to run the experiment, what to break, how many users to expose and how it stops. Then read the meters and the verdict below them. A green bar is good and a red bar is bad. The numbers are an <em>illustrative model</em>; the directions are what matter.',
+    meterHelp: {
+      'Learning value': 'How much the experiment can teach you about real production behaviour. Higher is better.',
+      'Customer risk': 'How likely and how badly real users are hurt if the hypothesis fails. Lower is better.',
+      'Confidence in result': 'How far a pass can be trusted to hold in real production. Higher is better.',
+      'Effort to run safely': 'How much planning, people and tooling the run needs. Lower is better.',
+      'Error budget used': 'Share of the monthly allowance of failed requests that this run is expected to spend. Lower is better.',
+      'Time to stop harm': 'How long users are hurt before the fault is removed, if the experiment goes wrong. Lower is better.'
+    },
     controls: [
-      { id: 'env', label: 'Environment', type: 'seg', value: 'canary', options: [
-        { v: 'staging', l: 'Staging' }, { v: 'canary', l: 'Prod canary slice' }, { v: 'broad', l: 'Prod broad' }] },
-      { id: 'fault', label: 'Fault type', type: 'seg', value: 'kill', options: [
-        { v: 'kill', l: 'Instance / node kill' }, { v: 'latency', l: 'Dependency latency' }, { v: 'dep', l: 'Dependency errors' }, { v: 'region', l: 'Zone / region loss' }] },
-      { id: 'br', label: 'Blast radius', type: 'range', min: 1, max: 100, step: 1, value: 5, unit: '%', kind: 'pct', fmt: (v) => v + '%' },
-      { id: 'abort', label: 'Abort automation', type: 'seg', value: 'slo', options: [
-        { v: 'none', l: 'None (humans watch)' }, { v: 'slo', l: 'SLO-based auto-abort' }] }
+      { id: 'env', label: 'Where to run it', hint: 'The closer to real production, the more you learn and the more you risk.', type: 'seg', value: 'canary', options: [
+        { v: 'staging', l: 'Staging (test environment)', hint: 'A test copy of production with synthetic traffic. No customer risk. Its traffic and configuration differ, so a pass proves less.' }, { v: 'canary', l: 'Small slice of production', hint: 'Real users, limited here to at most 10% of traffic (a canary slice). A lot of learning for a small risk.' }, { v: 'broad', l: 'Broad production', hint: 'Real users, with no limit on the share exposed. The most realistic and the most dangerous.' }] },
+      { id: 'fault', label: 'What to break (fault type)', hint: 'The failure you inject. Pick failures that really happen.', type: 'seg', value: 'kill', options: [
+        { v: 'kill', l: 'Kill a server or node', hint: 'Stop one machine. Cheap and well understood; most mature systems pass it.' }, { v: 'latency', l: 'Slow dependency', hint: 'A dependency answers late. Nothing throws an error, so it finds missing timeouts quickly.' }, { v: 'dep', l: 'Dependency returns errors', hint: 'Some calls to a dependency fail. It tests retries and fallbacks.' }, { v: 'region', l: 'Lose a zone or region', hint: 'A whole data centre or area disappears. The most valuable and the most expensive test; it needs spare capacity.' }] },
+      { id: 'br', label: 'Blast radius (share of users exposed)', hint: 'How many users can be hit if the hypothesis fails. Start small and grow in steps.', type: 'range', min: 1, max: 100, step: 1, value: 5, unit: '%', kind: 'pct', fmt: (v) => v + '%' },
+      { id: 'abort', label: 'How the experiment is stopped', hint: 'What removes the fault when users start to be hurt.', type: 'seg', value: 'slo', options: [
+        { v: 'none', l: 'People watching', hint: 'Someone watches dashboards and stops it by hand. Expect about 10 minutes of harm before that happens.' }, { v: 'slo', l: 'Automatic abort on the SLO', hint: 'A rule removes the fault about 30 seconds after the SLO is breached. It has to be built and tested first.' }] }
     ],
     evaluate(s) {
       const realism = { staging: 0.35, canary: 0.85, broad: 1 }[s.env];
@@ -259,28 +289,28 @@ SD.register({
       const confidence = Math.min(1, realism * (s.fault === 'region' ? 0.95 : 0.8) * (br >= 5 ? 1 : 0.8));
       const effort = 0.3 + (s.fault === 'region' ? 0.35 : 0) + (s.abort === 'slo' ? 0.15 : 0) + (s.env === 'broad' ? 0.1 : 0);
       const metrics = [
-        { k: 'Learning value', v: learn >= 0.7 ? 'high' : learn >= 0.4 ? 'medium' : 'low', s: learn, hint: s.env === 'staging' ? 'staging ≠ prod' : '' },
+        { k: 'Learning value', v: learn >= 0.7 ? 'high' : learn >= 0.4 ? 'medium' : 'low', s: learn, hint: s.env === 'staging' ? 'staging differs from production' : '' },
         { k: 'Customer risk', v: !prod ? 'none' : risk < 0.05 ? 'low' : risk < 0.25 ? 'moderate' : 'high', s: 1 - risk, hint: prod ? Math.round(br) + '% of users exposed' : '' },
         { k: 'Confidence in result', v: Math.round(confidence * 100) + '%', s: confidence },
         { k: 'Effort to run safely', v: effort > 0.75 ? 'game-day scale' : effort > 0.5 ? 'planned' : 'routine', s: 1 - Math.min(1, effort) },
-        { k: 'Error budget used', v: prod ? (budget * 100 < 0.1 ? '< 0.1%' : (budget * 100).toFixed(1) + '%') : '0%', s: budget < 0.01 ? 0.95 : budget < 0.1 ? 0.6 : budget < 0.3 ? 0.3 : 0.05, hint: '≈ ' + SD.fmt.num(Math.round(harm)) + ' bad req' },
+        { k: 'Error budget used', v: prod ? (budget * 100 < 0.1 ? '< 0.1%' : (budget * 100).toFixed(1) + '%') : '0%', s: budget < 0.01 ? 0.95 : budget < 0.1 ? 0.6 : budget < 0.3 ? 0.3 : 0.05, hint: '≈ ' + SD.fmt.num(Math.round(harm)) + ' failed requests' },
         { k: 'Time to stop harm', v: !prod ? 'n/a' : s.abort === 'slo' ? '≈ 30 s (automatic)' : '≈ 10 min (humans)', s: !prod ? 0.9 : s.abort === 'slo' ? 0.9 : 0.25 }
       ];
       const notes = [];
-      if (s.env === 'staging') notes.push('Staging is the right <b>first</b> step, but its traffic, data volume and config differ from production. The principles say to sample real traffic for a reason.');
-      if (s.env === 'canary' && s.br > 10) notes.push('A canary slice is capped at 10% here; to go wider you are running <b>broad</b> production chaos.');
-      if (s.env === 'broad' && s.abort === 'none') notes.push('Broad production with no automatic stop is how chaos engineering gets <b>banned</b> at a company. Always wire abort conditions to the SLO.');
-      if (s.fault === 'region') notes.push('Zone or region loss is the most valuable and most expensive test: it needs spare capacity and a rehearsed evacuation (Netflix\'s Chaos Kong). Run it as a <b>game day</b> first.');
-      if (s.fault === 'kill') notes.push('Instance kills are cheap and well understood since Chaos Monkey; most mature systems pass them. <b>Latency</b> and partial dependency failure find more bugs.');
-      if (s.fault === 'latency') notes.push('Latency is nastier than a crash: nothing throws, so timeouts and breakers are the only defence. It finds missing timeouts quickly.');
-      if (budget > 0.2) notes.push('This plan could burn <b>' + Math.round(budget * 100) + '%</b> of the monthly error budget. Shrink the radius or automate the abort.');
+      if (s.env === 'staging') notes.push('Staging is the right <b>first</b> step, but its traffic, data volume and configuration differ from production. That is why the principles of chaos engineering say to run on real traffic.');
+      if (s.env === 'canary' && s.br > 10) notes.push('A small slice is capped at 10% here. To go wider you are running <b>broad</b> production chaos.');
+      if (s.env === 'broad' && s.abort === 'none') notes.push('Broad production with no automatic stop is how chaos engineering gets <b>banned</b> at a company. Always connect the abort conditions to the SLO.');
+      if (s.fault === 'region') notes.push('Losing a zone or region is the most valuable and the most expensive test: it needs spare capacity and a rehearsed move of traffic to another region (Chaos Kong at Netflix). Run it as a <b>game day</b> first.');
+      if (s.fault === 'kill') notes.push('Killing servers is cheap and has been well understood since Chaos Monkey; most mature systems pass it. <b>Latency</b> and partial failure of a dependency find more bugs.');
+      if (s.fault === 'latency') notes.push('Latency is nastier than a crash: nothing throws an error, so timeouts and circuit breakers (switches that stop calling a failing dependency) are the only defence. It finds missing timeouts quickly.');
+      if (budget > 0.2) notes.push('This plan could use <b>' + Math.round(budget * 100) + '%</b> of the monthly error budget. Shrink the radius or automate the abort.');
       let verdict;
-      if (s.env === 'broad' && s.abort === 'none') verdict = '❌ <b>Reckless:</b> real users, wide radius and no automatic stop. One bad hypothesis becomes an incident.';
-      else if (prod && s.abort === 'none') verdict = '⚠ <b>Risky:</b> production but stopped only by people watching dashboards. Automate the abort before you widen the radius.';
-      else if (s.env === 'staging') verdict = '👍 <b>Safe rehearsal.</b> Good for a first run and for CI regression, but it will not prove production behaviour.';
-      else if (s.env === 'broad' && s.br > 25) verdict = '⚠ <b>Big step.</b> Only do this after the same experiment passed at smaller radii, ideally as an announced game day.';
-      else if (s.fault === 'region') verdict = '👍 <b>High value, high effort.</b> Make it a planned game day with capacity reserved and every owner present.';
-      else verdict = '✅ <b>Textbook:</b> real production traffic, a small slice, a realistic fault and an SLO-based abort. Maximum learning per unit of risk.';
+      if (s.env === 'broad' && s.abort === 'none') verdict = '❌ <b>Bad for any real service: reckless.</b> Real users, a wide radius and no automatic stop. One wrong hypothesis becomes an incident. <b>To fix it:</b> switch on the automatic abort and start with a small slice.';
+      else if (prod && s.abort === 'none') verdict = '⚠ <b>Risky for a service with real users.</b> It runs in production but is stopped only by people watching dashboards, which takes minutes. <b>To fix it:</b> choose the automatic abort before you widen the radius.';
+      else if (s.env === 'staging') verdict = '👍 <b>Good for a first run and for a check on every release.</b> No customer risk. <b>Not enough to prove how production behaves:</b> once it passes, move to a small slice of production.';
+      else if (s.env === 'broad' && s.br > 25) verdict = '⚠ <b>A big step: acceptable only after the same experiment passed at smaller sizes.</b> <b>To make it safer:</b> lower the radius to 25% or less, or run it as an announced game day.';
+      else if (s.fault === 'region') verdict = '👍 <b>Good for proving zone or region failover: high value, high effort.</b> <b>To run it safely:</b> make it a planned game day, with capacity reserved and every owner present.';
+      else verdict = '✅ <b>Good for routine experiments on a production service.</b> Real traffic, a small slice, a realistic fault and an automatic abort on the SLO: the most learning for the least risk.';
       return {
         metrics, verdict, notes,
         labels: {
@@ -299,7 +329,7 @@ SD.register({
 
   widget: {
     title: 'Experiment runner: hypothesis, fault, blast radius, auto-abort',
-    caption: 'Hypothesis: <b>"p99 &lt; 300 ms and errors &lt; 1% in the experiment group when one cache node fails"</b>. Pick a fault and a blast radius, then <b>Run</b>. Each tick simulates real requests to a 6-node cache: those that hash to the faulty node behave as the fault says. Without a fallback the hypothesis fails and the <b>SLO auto-abort</b> removes the fault after 3 s of breach. Turn on <b>Fix: timeout + fallback</b> and rerun.'
+    caption: 'A live experiment on a cache with 6 nodes. The hypothesis is: <b>"p99 &lt; 300 ms and errors &lt; 1% in the experiment group when one cache node fails"</b>. The chart shows the p99 latency and the error rate of two groups: the control group (grey, no fault) and the experiment group (blue, gets the fault during the shaded time). The dashed red lines are the limits of the hypothesis. Each tick simulates real requests; those that land on the faulty node behave as the fault says. Try this order: pick a fault and a blast radius and press <b>Run experiment</b> with the fix off. The blue line crosses a limit, so the hypothesis fails, and after 3 s of breach the <b>SLO auto-abort</b> removes the fault. That is the system being wrong and the safety net being right. Then switch on <b>Fix: timeout + fallback</b> and run again: the hypothesis holds. Last, switch the automatic abort off, or raise the blast radius, and compare "bad requests": that is what the abort and the small radius save you.'
   },
 
   realWorld: {
@@ -340,22 +370,22 @@ SD.register({
   tradeoffs: {
     headers: ['Approach', 'Realism', 'Customer risk', 'Effort', 'Best for'],
     rows: [
-      ['<b>Unit / integration tests with fault doubles</b> (Toxiproxy, mocks)', 'Low: one component, fake traffic', 'None', 'Low; runs in CI', 'Proving a timeout or fallback code path exists and works'],
-      ['<b>Staging chaos</b> (Litmus, Chaos Mesh in a pre-prod cluster)', 'Medium: real infra, synthetic load', 'None', 'Low–medium', 'First run of every experiment; regression checks per release'],
-      ['<b>Production canary slice</b> with control group and auto-abort', 'High: real traffic and config', 'Low (1–5% for seconds)', 'Medium: routing, per-group metrics', 'The core practice; continuous automated experiments (ChAP-style)'],
-      ['<b>Game day</b> (planned, people in the loop)', 'High, includes humans and runbooks', 'Medium, announced', 'High: a day of several teams', 'Zone/region failover, incident response, new systems before launch'],
-      ['<b>Random always-on chaos</b> (Chaos Monkey style)', 'High', 'Low for stateless fleets', 'Low once in place', 'Keeping "any instance can die" true forever as a cultural forcing function']
+      ['<b>Unit / integration tests with a faked failure</b> (Toxiproxy, mocks)', 'Low: one component, fake traffic', 'None', 'Low; runs in continuous integration (CI), the automated build', 'Proving that the code path for a timeout or a fallback exists and works'],
+      ['<b>Staging chaos</b> (Litmus or Chaos Mesh in a test cluster)', 'Medium: real infrastructure, synthetic load', 'None', 'Low–medium', 'The first run of every experiment; a regression check on every release'],
+      ['<b>Small production slice</b> (a canary) with a control group and automatic abort', 'High: real traffic and configuration', 'Low (1–5% of users for seconds)', 'Medium: routing, and metrics for each group', 'The core practice; continuous automated experiments, in the style of the Chaos Automation Platform (ChAP) of Netflix'],
+      ['<b>Game day</b> (planned, with people taking part)', 'High; includes people and runbooks (written procedures)', 'Medium, announced', 'High: a day of several teams', 'Zone or region failover, incident response, new systems before launch'],
+      ['<b>Random always-on chaos</b> (in the style of Chaos Monkey)', 'High', 'Low for fleets of stateless servers (servers that keep no data of their own)', 'Low once in place', 'Keeping "any server can die" true for ever: teams must design for it because it happens every day']
     ]
   },
 
   failures: [
-    { f: '<b>No hypothesis</b>: "let\'s break stuff and see"', detect: 'Experiments have no written expected outcome or abort thresholds; results are anecdotes.', fix: 'Template every experiment: steady state, hypothesis, abort conditions, owner. No template, no run.' },
-    { f: '<b>Abort that does not stop</b>', detect: 'The fault (a tc rule, a stopped instance, a stress process) stays after the abort; nobody tested the rollback.', fix: 'Test the abort path itself in staging; prefer faults with a built-in duration; keep a manual kill switch.' },
-    { f: '<b>Blast radius bigger than planned</b>', detect: 'Control group metrics move too; shared dependencies (DB, cache, quota) spread the fault.', fix: 'Pick targets by opt-in tag, cap count/percentage in the tool, and include shared dependencies in abort conditions.' },
-    { f: '<b>Findings never fixed</b>', detect: 'The same experiment fails week after week; the backlog of findings grows.', fix: 'Findings get owners and SLAs, tracked like postmortem actions; pause new experiments on a service with stale findings.' },
-    { f: '<b>Chaos fatigue / loss of trust</b>', detect: 'Teams opt out, or an experiment caused an incident and chaos was banned.', fix: 'Opt-in, business hours, announced runs, start small, publish wins (bugs found before customers did).' },
-    { f: '<b>Testing only easy faults</b>', detect: 'Every experiment is an instance kill and everything passes.', fix: 'Weight faults by real incident history: latency, partial errors, DNS, clock skew, quota exhaustion, zone loss.' },
-    { f: '<b>Blind experiments</b>', detect: 'Metrics are not split by group, or dashboards lag by minutes.', fix: 'Make per-group SLIs and fast (≤ 10 s) aggregation a prerequisite; that is maturity level one.' }
+    { f: '<b>No hypothesis</b>: "let\'s break stuff and see"', detect: 'Experiments have no written expected outcome and no abort thresholds; the results are stories, not measurements.', fix: 'Use a template for every experiment: steady state, hypothesis, abort conditions, owner. No template, no run.' },
+    { f: '<b>An abort that does not stop the fault</b>', detect: 'The fault (a network rule, a stopped server, a process that generates load) is still there after the abort; nobody tested the rollback.', fix: 'Test the abort itself in staging; prefer faults that end by themselves after a set time; keep a manual kill switch.' },
+    { f: '<b>Blast radius bigger than planned</b>', detect: 'The metrics of the control group move too: shared dependencies (the database, a cache, a quota) spread the fault.', fix: 'Pick targets by an opt-in tag, cap the count or percentage in the tool, and include shared dependencies in the abort conditions.' },
+    { f: '<b>Findings never fixed</b>', detect: 'The same experiment fails week after week; the backlog of findings grows.', fix: 'Give findings owners and deadlines, tracked like the actions from an incident review; pause new experiments on a service with old unfixed findings.' },
+    { f: '<b>Chaos fatigue and loss of trust</b>', detect: 'Teams opt out, or an experiment caused an incident and chaos testing was banned.', fix: 'Opt-in, working hours, announced runs, start small, and publish the wins (bugs found before customers found them).' },
+    { f: '<b>Testing only easy faults</b>', detect: 'Every experiment kills a server, and everything passes.', fix: 'Choose faults from your real incident history: latency, partial errors, failures of name lookup (DNS), clocks that disagree, quotas used up, loss of a zone.' },
+    { f: '<b>Blind experiments</b>', detect: 'Metrics are not split by group, or dashboards are minutes behind.', fix: 'Require service level indicators (SLIs) for each group, updated within 10 s, before any experiment runs. That is the first level of maturity.' }
   ],
 
   interview: [

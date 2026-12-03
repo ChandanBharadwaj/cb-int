@@ -7,7 +7,7 @@ SD.widget('chaos-engineering', function (root, ctx) {
   const FAULTS = {
     kill: { l: 'Kill 1 node', d: 'node refuses → client waits for its timeout' },
     latency: { l: '+400 ms latency', d: 'node answers, but 400 ms late' },
-    loss: { l: '30% packet loss', d: 'TCP retransmits (≥ 200 ms RTO), some resets' }
+    loss: { l: '30% packet loss', d: 'lost packets are sent again after ≥ 200 ms; some connections are reset' }
   };
   let fault = 'kill', radius = 5, fixed = false, autoAbort = true, loopH = null, gen = 0;
 
@@ -54,7 +54,7 @@ SD.widget('chaos-engineering', function (root, ctx) {
       faultBtns.forEach(([k, b]) => b.classList.toggle('primary', k === fault));
       radBtns.forEach(([r, b]) => b.classList.toggle('primary', r === radius));
       fixBtn.textContent = 'Fix: timeout + fallback ' + (fixed ? 'ON' : 'OFF'); fixBtn.classList.toggle('primary', fixed);
-      abBtn.textContent = 'SLO auto-abort ' + (autoAbort ? 'ON' : 'OFF'); abBtn.classList.toggle('primary', autoAbort);
+      abBtn.textContent = 'SLO auto-abort (automatic stop) ' + (autoAbort ? 'ON' : 'OFF'); abBtn.classList.toggle('primary', autoAbort);
     }
     root.append(hyp,
       el('div', { class: 'w-controls' }, el('span', { class: 'muted', text: 'Fault:' }), ...faultBtns.map((x) => x[1])),
@@ -66,7 +66,7 @@ SD.widget('chaos-engineering', function (root, ctx) {
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'p99 latency and error rate over time for control and experiment groups' });
     stage.append(S); root.append(stage);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--text-3)">━</b> control group · <b style="color:var(--accent)">━</b> experiment group · dashed = hypothesis threshold · shaded = fault active. p99 and error rate over a sliding 2 s window.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--text-3)">━</b> control group · <b style="color:var(--accent)">━</b> experiment group · dashed = hypothesis threshold · shaded = fault active. p99 and error rate over a sliding 2 s window. If the blue line crosses a dashed line while the fault is active, the hypothesis has failed.' }));
     const stats = el('div', { class: 'w-stats' }), log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stats, log);
 
@@ -118,7 +118,7 @@ SD.widget('chaos-engineering', function (root, ctx) {
       R.breach = breached && faultOn ? R.breach + TICK : 0;
       if (R.breach >= ABORT_AFTER && autoAbort && !R.aborted) {
         R.aborted = R.t;
-        say(`<b style="color:var(--err)">${R.t.toFixed(1)} s · ABORT</b>: ${E.p > P99_MAX ? 'p99 ' + Math.round(E.p) + ' ms' : 'errors ' + E.e.toFixed(1) + '%'} breached for ${ABORT_AFTER} s. Fault removed, experiment group returned to normal routing.`);
+        say(`<b style="color:var(--err)">${R.t.toFixed(1)} s · ABORT</b>: ${E.p > P99_MAX ? 'p99 ' + Math.round(E.p) + ' ms' : 'errors ' + E.e.toFixed(1) + '%'} breached for ${ABORT_AFTER} s. Fault removed, experiment group returned to normal routing. <b>The abort did its job:</b> the harm stops here instead of lasting the full 20 s.`);
       }
     }
     function line(p, pts, f) { p.setAttribute('points', pts.map(([t, v]) => xOf(t).toFixed(1) + ',' + f(v).toFixed(1)).join(' ')); }
@@ -133,17 +133,17 @@ SD.widget('chaos-engineering', function (root, ctx) {
       } else { abortMark.setAttribute('opacity', 0); abortTxt.setAttribute('opacity', 0); }
       const last = R.pts.e[R.pts.e.length - 1], lastE = R.pts.ee[R.pts.ee.length - 1];
       setStats({
-        'exp p99': last ? Math.round(last[1]) + ' ms' : '—',
-        'exp errors': lastE ? lastE[1].toFixed(1) + '%' : '—',
+        'experiment group p99': last ? Math.round(last[1]) + ' ms' : '—',
+        'experiment group errors': lastE ? lastE[1].toFixed(1) + '%' : '—',
         'users exposed': radius + '%',
         'bad requests': ctx.fmt.num(Math.round(R.badExp)),
-        'budget used': (100 * R.badExp / (RPS * 2592000 * 0.001)).toFixed(3) + '%'
+        'error budget used': (100 * R.badExp / (RPS * 2592000 * 0.001)).toFixed(3) + '%'
       });
     }
     function finish() {
       const held = R.worstP99 < P99_MAX && R.worstErr < ERR_MAX;
-      if (held) say(`<b style="color:var(--ok)">Hypothesis held.</b> Worst p99 ${Math.round(R.worstP99)} ms, worst errors ${R.worstErr.toFixed(1)}%. ${radius < 25 ? 'Next step: widen the blast radius.' : 'Schedule it to run continuously.'}`);
-      else say(`<b style="color:var(--err)">Hypothesis failed</b>: worst p99 ${Math.round(R.worstP99)} ms, errors ${R.worstErr.toFixed(1)}%. ${Math.round(R.badExp)} bad requests at ${radius}% radius${R.aborted ? ', cut short by the abort' : ', with no abort the fault ran the full 20 s'}. ${fixed ? '' : 'File a finding, turn on the fix and rerun.'}`);
+      if (held) say(`<b style="color:var(--ok)">✅ Hypothesis held: the system copes with this fault.</b> Worst p99 ${Math.round(R.worstP99)} ms, worst errors ${R.worstErr.toFixed(1)}%. This is the result you want. ${radius < 25 ? 'Next step: widen the blast radius.' : 'Schedule it to run continuously, because systems change.'}`);
+      else say(`<b style="color:var(--err)">❌ Hypothesis failed: this is a weakness in the system.</b> Worst p99 ${Math.round(R.worstP99)} ms, errors ${R.worstErr.toFixed(1)}%. ${Math.round(R.badExp)} bad requests at ${radius}% radius${R.aborted ? ', cut short by the abort. Finding it this way is the point of the experiment' : '. <b>Problem:</b> with no automatic abort the fault ran the full 20 s. Switch the abort back on'}. ${fixed ? '' : '<b>To fix it:</b> file a finding, turn on the timeout + fallback fix and run again.'}`);
     }
     function run() {
       if (my !== gen) return;
@@ -160,7 +160,7 @@ SD.widget('chaos-engineering', function (root, ctx) {
       });
     }
     R = fresh(); paint();
-    say('Press <b>Run experiment</b> with the fix OFF: the hypothesis fails and the abort fires. Then turn the fix ON and run again.');
+    say('Press <b>Run experiment</b> with the fix OFF: the hypothesis fails (a weakness is found) and the abort fires (the safety net works). Then turn the fix ON and run again: the hypothesis should hold.');
   }
   build(ctx.narrow);
   ctx.onResize(build);
