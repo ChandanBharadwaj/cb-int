@@ -5,19 +5,19 @@ SD.widget('rfcs-adrs', function (root, ctx) {
   const ST = [
     { id: 'sec', role: 'Security', concern: 'shared tokens across tenants', needs: 'address', fix: 'per-tenant credentials, threat model reviewed' },
     { id: 'fin', role: 'Finance', concern: 'will it double the bill?', needs: 'bench', fix: 'cost model from the benchmark' },
-    { id: 'ops', role: 'SRE', concern: 'who is on call, p99 at peak?', needs: 'bench', fix: 'load test at 2x peak, runbook added' },
+    { id: 'ops', role: 'Operations (SRE)', concern: 'who is on call, and is it fast enough at the busiest hour?', needs: 'bench', fix: 'load test at 2x peak, runbook added' },
     { id: 'prod', role: 'Product', concern: 'migration steals roadmap time', needs: 'prewire', fix: 'migration phased behind Q2 launch' }
   ];
   // stance: -2 public objection, -1 concern, 0 neutral, 1 supports, 2 signed off; 'commit' = disagree & commit
   let S, day, sel, bench, deadline, escalated, done, outcome, log0;
-  const LBL = { '-2': 'Objects (public)', '-1': 'Has concern', '0': 'Undecided', '1': 'Supportive', '2': 'Signed off', c: 'Disagree & commit' };
+  const LBL = { '-2': 'Objects in public', '-1': 'Has a concern', '0': 'Undecided', '1': 'Supportive', '2': 'Signed off', c: 'Disagrees, commits' };
   const TONE = { '-2': 'var(--err)', '-1': 'var(--warn)', '0': 'var(--text-3)', '1': 'var(--accent)', '2': 'var(--ok)', c: '#a855f7' };
 
   function reset() {
     S = ST.map((s) => ({ ...s, stance: 0, known: false, met: false, pre: false, commit: false }));
     day = 0; sel = 0; bench = false; deadline = null; escalated = false; done = false; outcome = null; log0 = [];
     log.innerHTML = '';
-    say('A proposal: <b>replace three job queues with one standard</b>. Each stakeholder has a hidden concern. Tap a card, then act.');
+    say('Your proposal: <b>replace three job queues with one standard</b>. Each of the four stakeholders has a concern you cannot see yet. Tap a card, then press an action. Goal: all four signed off (green) in as few days as possible. Good first move: <b>Talk in private</b>.');
     render();
   }
 
@@ -25,9 +25,9 @@ SD.widget('rfcs-adrs', function (root, ctx) {
   const B = {};
   const mk = (k, t, fn, primary) => (B[k] = el('button', { class: 'btn' + (primary ? ' primary' : ''), text: t, onclick: () => { if (done) return; fn(); if (!done && deadline && fn !== review && fn !== escalate) { finishIfReady(); render(); } } }));
   const ctlA = el('div', { class: 'w-controls' },
-    mk('pre', '🤝 Pre-wire (2 d)', prewire), mk('bench', '📊 Add benchmark (4 d)', addBench), mk('addr', '✍ Address objection (2 d)', address));
+    mk('pre', '🤝 Talk in private (2 d)', prewire), mk('bench', '📊 Add a measurement (4 d)', addBench), mk('addr', '✍ Answer in writing (2 d)', address));
   const ctlB = el('div', { class: 'w-controls' },
-    mk('review', '📣 Publish for review (5 d)', review, true), mk('dl', '⏱ Set deadline (+10 d)', setDeadline), mk('esc', '⬆ Escalate to decider', escalate),
+    mk('review', '📣 Send out for review (5 d)', review, true), mk('dl', '⏱ Set a deadline (+10 d)', setDeadline), mk('esc', '⬆ Ask the decider to decide (3 d)', escalate),
     el('button', { class: 'btn', text: '↺ Reset', onclick: () => reset() }));
   root.append(ctlA, ctlB);
   const stage = el('div', { class: 'w-stage', style: { background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '10px', padding: '4px' } });
@@ -36,7 +36,7 @@ SD.widget('rfcs-adrs', function (root, ctx) {
   const detail = el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '14px' } });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   const adr = el('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '13px', background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '8px', padding: '10px', margin: '10px 0 0', overflowX: 'auto' } });
-  root.append(detail, stats, log, el('p', { style: { margin: '10px 0 0', fontSize: '13px', fontWeight: '600' }, text: 'Generated ADR (updates as you act)' }), adr);
+  root.append(detail, stats, log, el('p', { style: { margin: '10px 0 0', fontSize: '13px', fontWeight: '600' }, text: 'The decision record (ADR) written from your actions. It updates as you act.' }), adr);
   function say(t) { log.prepend(el('div', { html: `<b>Day ${day}</b> · ${t}` })); while (log.children.length > 30) log.lastChild.remove(); }
 
   const key = (s) => (s.commit ? 'c' : String(s.stance));
@@ -45,41 +45,41 @@ SD.widget('rfcs-adrs', function (root, ctx) {
   // ---- actions (the mechanism)
   function prewire() {
     const s = cur(); day += 2;
-    if (s.pre) { say(`Already met ${s.role}. Repeated meetings add days, not support.`); return render(); }
+    if (s.pre) { say(`⚠ <b>Wasted 2 days.</b> You already met ${s.role}. A second meeting adds days, not support.`); return render(); }
     s.pre = true; s.known = true;
-    if (s.needs === 'prewire') { s.stance = Math.max(s.stance, 1); s.met = true; say(`🤝 ${s.role} shares the concern privately: "${s.concern}". You agree a fix: <b>${s.fix}</b>. Supportive.`); }
-    else { s.stance = s.stance === -2 ? -1 : Math.max(s.stance, 0); say(`🤝 ${s.role} tells you privately: "${s.concern}". Now you can answer it in the doc before anyone objects in public.`); }
+    if (s.needs === 'prewire') { s.stance = Math.max(s.stance, 1); s.met = true; say(`🤝 ✅ <b>Good move.</b> ${s.role} tells you the concern in private: "${s.concern}". You agree a fix: <b>${s.fix}</b>. ${s.role} is now supportive.`); }
+    else { s.stance = s.stance === -2 ? -1 : Math.max(s.stance, 0); say(`🤝 ✅ <b>Good move.</b> ${s.role} tells you in private: "${s.concern}". Now you can answer it in the document before anyone objects in public. Next: ${s.needs === 'bench' ? 'add a measurement' : 'answer it in writing'}.`); }
     render();
   }
   function addBench() {
-    if (bench) { say('The benchmark is already in the doc.'); return; }
+    if (bench) { say('The measurement is already in the document.'); return; }
     bench = true; day += 4;
     S.forEach((s) => { if (s.needs === 'bench' && (s.known || s.stance < 0)) { s.met = true; s.stance = Math.max(s.stance + 2, 1); } });
-    say('📊 Spike + load test added: p99 within target at 2x peak, cost model attached. Data answers <b>cost and ops</b> questions, not security ones.');
+    say('📊 ✅ <b>Good move.</b> You built a short prototype (a spike) and tested it under load: 99% of jobs finish within the target time (p99) at twice the busiest load, and a cost calculation is attached. Data answers <b>cost and operations</b> questions for the people whose concern is already known. It does not answer a security concern.');
     render();
   }
   function address() {
     const s = cur(); day += 2;
-    if (!s.known) { say(`You do not know ${s.role}\'s concern yet. Pre-wire or publish first.`); return render(); }
-    if (s.needs === 'bench' && !bench) { say(`${s.role} wants <b>numbers</b>, not reassurance. Add a benchmark.`); return render(); }
-    if (s.met && s.stance >= 1) { s.stance = 2; say(`✍ ${s.role}\'s concern is answered in the doc: <b>${s.fix}</b>. Signed off.`); }
-    else { s.met = true; s.stance = Math.min(2, s.stance + (s.stance === -2 ? 2 : 3)); say(`✍ Wrote a section answering ${s.role}: <b>${s.fix}</b>. ${s.stance >= 2 ? 'Signed off.' : 'Softened, but public objections take longer to withdraw.'}`); }
+    if (!s.known) { say(`⚠ <b>Wasted 2 days.</b> You do not know the concern of ${s.role} yet, so you cannot answer it. Talk in private first (better), or send the proposal out and hear it in public.`); return render(); }
+    if (s.needs === 'bench' && !bench) { say(`⚠ <b>Wasted 2 days.</b> ${s.role} wants <b>numbers</b>, not reassurance. Add a measurement first.`); return render(); }
+    if (s.met && s.stance >= 1) { s.stance = 2; say(`✍ ✅ <b>Right.</b> The concern of ${s.role} is answered in the document: <b>${s.fix}</b>. Signed off.`); }
+    else { s.met = true; s.stance = Math.min(2, s.stance + (s.stance === -2 ? 2 : 3)); say(`✍ Wrote a section answering ${s.role}: <b>${s.fix}</b>. ${s.stance >= 2 ? '✅ Signed off.' : '⚠ Softer now, but not signed off: an objection made in public takes longer to withdraw. Talking in private first would have avoided this.'}`); }
     render();
   }
   function review() {
     day += 5;
     S.forEach((s) => {
-      if (!s.known && s.needs === 'bench' && bench) { s.known = true; s.met = true; s.stance = 1; say(`📣 ${s.role} reads the benchmark first; their question is already answered. Supportive.`); }
-      else if (!s.known) { s.known = true; s.stance = -2; say(`📣 ${s.role} sees the design for the first time and <b>objects in the thread</b>: "${s.concern}".`); }
+      if (!s.known && s.needs === 'bench' && bench) { s.known = true; s.met = true; s.stance = 1; say(`📣 ✅ ${s.role} reads the measurement first, and it already answers their question. Supportive.`); }
+      else if (!s.known) { s.known = true; s.stance = -2; say(`📣 ❌ <b>A problem.</b> ${s.role} sees the design for the first time and <b>objects in public</b>: "${s.concern}". A private talk first would have avoided this.`); }
       else if (s.met && s.stance >= 1) { s.stance = 2; }
       else if (!s.met) { s.stance = Math.min(s.stance, -1); }
     });
-    say('📣 Review round complete. ' + (S.every((s) => s.stance === 2) ? 'Everyone signed off.' : 'Unresolved concerns remain.'));
+    say('📣 Review round finished. ' + (S.every((s) => s.stance === 2) ? '✅ Everyone signed off.' : '⚠ Some concerns are still open. Select each card that is not green and answer its concern.'));
     finishIfReady(); render();
   }
   function setDeadline() {
     if (deadline) { say('A deadline is already set.'); return; }
-    deadline = day + 10; say(`⏱ Comment period closes on <b>day ${deadline}</b>; the decider will call it then.`);
+    deadline = day + 10; say(`⏱ Comments close on <b>day ${deadline}</b>, and the decider decides then. Right choice: a deadline stops the review from running forever. Make sure at most one concern is still open by that day.`);
     render();
   }
   function escalate() {
@@ -87,11 +87,11 @@ SD.widget('rfcs-adrs', function (root, ctx) {
     const blockers = S.filter((s) => s.stance < 1);
     if (blockers.filter((s) => s.stance === -2 && !s.met).length >= 2) {
       done = true; outcome = 'stalled';
-      say('⬆ The decider will not overrule <b>two unanswered public objections</b>: "come back with answers". <b>Stalled.</b>');
+      say('⬆ ❌ <b>Wrong moment to escalate.</b> The decider will not overrule <b>two public objections that nobody answered</b>: "come back with answers". <b>Stalled.</b>');
     } else {
       blockers.forEach((s) => { s.commit = true; });
       done = true; outcome = 'accepted';
-      say(`⬆ Decider accepts. ${blockers.length ? blockers.map((s) => s.role).join(', ') + ' record <b>disagree and commit</b>; buy-in is lower.' : 'No one needed overruling.'}`);
+      say(`⬆ The decider accepts. ${blockers.length ? blockers.map((s) => s.role).join(', ') + ' record <b>disagree and commit</b>: they disagree and will support it. This is a valid outcome, but support (buy-in) is lower than a real sign-off.' : '✅ Nobody had to be overruled.'}`);
     }
     render();
   }
@@ -99,9 +99,9 @@ SD.widget('rfcs-adrs', function (root, ctx) {
     if (S.every((s) => s.stance === 2)) { done = true; outcome = 'accepted'; }
     else if (deadline && day >= deadline) {
       const open = S.filter((s) => s.stance < 1);
-      if (open.length <= 1) { open.forEach((s) => { s.commit = true; }); done = true; outcome = 'accepted'; say(`⏱ Deadline reached. Decider accepts${open.length ? '; ' + open[0].role + ' disagrees and commits' : ''}.`); }
-      else { done = true; outcome = 'stalled'; say(`⏱ Deadline reached with <b>${open.length} unresolved objections</b>. The decider rejects for now. <b>Stalled.</b>`); }
-    } else if (day > 45) { done = true; outcome = 'stalled'; say('⌛ Six weeks with no decision: people stop reading the thread. <b>Stalled</b> (analysis paralysis).'); }
+      if (open.length <= 1) { open.forEach((s) => { s.commit = true; }); done = true; outcome = 'accepted'; say(`⏱ Deadline reached. The decider accepts${open.length ? '; ' + open[0].role + ' disagrees and commits' : ''}.`); }
+      else { done = true; outcome = 'stalled'; say(`⏱ ❌ Deadline reached with <b>${open.length} concerns still open</b>. The decider rejects for now. <b>Stalled.</b> A deadline only helps if the concerns are answered before it.`); }
+    } else if (day > 45) { done = true; outcome = 'stalled'; say('⌛ ❌ Six weeks with no decision: people stop reading the thread. <b>Stalled.</b> This is analysis paralysis: a review with no deadline and no decision.'); }
   }
 
   // ---- drawing
@@ -115,7 +115,7 @@ SD.widget('rfcs-adrs', function (root, ctx) {
       g.append(svg('rect', { x, y, width: cw, height: ch, rx: 10, fill: `color-mix(in srgb, ${c} 14%, var(--surface))`, stroke: on ? 'var(--text)' : c, 'stroke-width': on ? 3.5 : 2 }));
       g.append(svg('text', { x: x + 12, y: y + 26, fill: 'var(--text)', style: 'font:700 17px var(--sans)', text: s.role }));
       if (s.pre) g.append(svg('text', { x: x + cw - 12, y: y + 26, 'text-anchor': 'end', style: 'font:600 15px var(--sans)', text: '🤝' }));
-      g.append(svg('text', { x: x + 12, y: y + 52, fill: 'var(--text-2)', style: 'font:500 14px var(--sans)', text: s.known ? 'Concern known' : 'Concern hidden' }));
+      g.append(svg('text', { x: x + 12, y: y + 52, fill: 'var(--text-2)', style: 'font:500 14px var(--sans)', text: s.known ? 'Concern known' : 'Concern not known yet' }));
       // stance bar −2..+2
       const bx = x + 12, bw = cw - 24, by = y + 68;
       g.append(svg('rect', { x: bx, y: by, width: bw, height: 12, rx: 6, fill: 'var(--surface-2)', stroke: 'var(--border)' }));
@@ -154,16 +154,16 @@ SD.widget('rfcs-adrs', function (root, ctx) {
   function render() {
     draw();
     const s = cur();
-    detail.innerHTML = `<b>${s.role}</b>: ` + (s.known ? `concern "<i>${s.concern}</i>". Needs: <b>${{ address: 'a written answer (address objection)', bench: 'data (benchmark) then a written answer', prewire: 'a private conversation (pre-wire)' }[s.needs]}</b>.` : 'concern unknown. Pre-wire to learn it privately, or publish and hear it in public.');
+    detail.innerHTML = `<b>${s.role}</b>: ` + (s.known ? `concern "<i>${s.concern}</i>". Needs: <b>${{ address: 'a written answer (Answer in writing)', bench: 'data (Add a measurement), then a written answer', prewire: 'a private conversation (Talk in private)' }[s.needs]}</b>.` : 'concern not known yet. Talk in private to learn it quietly (better), or send the proposal out and hear it in public (worse).');
     const signed = S.filter((x) => x.stance === 2 && !x.commit).length, commits = S.filter((x) => x.commit).length;
     const buy = Math.max(0, Math.round((S.reduce((a, x) => a + (x.commit ? 0.3 : (x.stance + 2) / 4), 0) / 4) * 100));
     stats.innerHTML = '';
-    [['Day', day], ['Signed off', signed + ' / 4'], ['Disagree & commit', commits], ['Buy-in', buy + '%'], ['Outcome', outcome || 'in review']]
+    [['Day (lower is better)', day], ['Signed off', signed + ' / 4'], ['Disagree & commit', commits], ['Support / buy-in (higher is better)', buy + '%'], ['Outcome', outcome || 'in review']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     Object.values(B).forEach((b) => { b.disabled = done; });
     B.bench.disabled = done || bench; B.dl.disabled = done || !!deadline;
     adr.textContent = genADR();
-    if (done && !log0.includes('end')) { log0.push('end'); say(outcome === 'accepted' ? `✅ <b>Accepted</b> in ${day} days with ${buy}% buy-in. ADR-0042 written below.` : `❌ <b>Stalled</b> after ${day} days. Try pre-wiring before you publish.`); }
+    if (done && !log0.includes('end')) { log0.push('end'); say(outcome === 'accepted' ? `✅ <b>Accepted</b> in ${day} days with ${buy}% support. ` + (buy >= 80 ? 'This is a good result: people will follow the decision.' : 'The decision was made, but support is low, so expect slow adoption. Reset and try talking in private and answering each concern before the review.') + ' ADR-0042 is written below.' : `❌ <b>Stalled</b> after ${day} days: no decision, which is the worst outcome. Reset, then talk to each stakeholder in private before you send the proposal out.`); }
   }
 
   ctx.onResize(() => draw());

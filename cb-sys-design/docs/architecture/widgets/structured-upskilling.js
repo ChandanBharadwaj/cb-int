@@ -21,9 +21,9 @@ SD.widget('structured-upskilling', function (root, ctx) {
   const info = el('div', { class: 'muted', style: { fontSize: '13px', margin: '0 0 6px' } });
   const mk = (t, f, primary) => el('button', { class: 'btn' + (primary ? ' primary' : ''), text: t, onclick: f });
   const ctlA = el('div', { class: 'w-controls' },
-    el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'Plan:' }),
+    el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'Training plan for the selected cell:' }),
     mk('Pair with expert (6 wk)', () => addPlan('pair')),
-    mk('Workshop only', () => addPlan('ws')),
+    mk('Workshop only (1 day)', () => addPlan('ws')),
     mk('Workshop + katas (6 wk)', () => addPlan('kata')),
     mk('Start guild', () => addPlan('guild')));
   const ctlB = el('div', { class: 'w-controls' },
@@ -50,20 +50,20 @@ SD.widget('structured-upskilling', function (root, ctx) {
     const { p, s } = sel;
     if (kind === 'pair') {
       const m = expertFor(s, p);
-      if (m < 0) { say(`⚠ Nobody is at level 4+ in <b>${SK[s]}</b> to pair with. Try a workshop + katas or a guild first.`); return; }
-      if (plans.some((x) => x.kind === 'pair' && x.m === m)) { say(`⚠ ${PEOPLE[m]} is already pairing. Experts can mentor one person at a time without stopping delivery.`); return; }
+      if (m < 0) { say(`⚠ <b>Not possible.</b> Pairing needs an expert, and nobody else is at level 4 or above in <b>${SK[s]}</b>. Choose a workshop + katas or a guild, which need no expert.`); return; }
+      if (plans.some((x) => x.kind === 'pair' && x.m === m)) { say(`⚠ <b>Not possible.</b> ${PEOPLE[m]} is already pairing. An expert can teach one person at a time and still get their own work done. This is why pairing is slow to spread to many people.`); return; }
       plans.push({ kind, p, s, m, left: 6 });
-      say(`Pair <b>${PEOPLE[m]}</b> (level ${L[m][s].toFixed(1)}) with <b>${PEOPLE[p]}</b> on real ${SK[s]} tickets, learner driving, for 6 weeks.`);
+      say(`✅ <b>Good choice for a critical skill.</b> <b>${PEOPLE[m]}</b> (level ${L[m][s].toFixed(1)}) pairs with <b>${PEOPLE[p]}</b> on real ${SK[s]} tasks for 6 weeks, with the learner typing. Practice on real work every week is the fastest way to grow. Now advance the weeks.`);
     } else if (kind === 'ws') {
       plans.push({ kind, s, left: 1 });
-      say(`One-day workshop on <b>${SK[s]}</b> for everyone below level 3 next week. No follow-up practice scheduled.`);
+      say(`⚠ <b>Risky choice.</b> A one-day workshop on <b>${SK[s]}</b> for everyone below level 3 next week, with no practice planned after it. Expect a quick jump that fades. Advance several weeks and watch.`);
     } else if (kind === 'kata') {
       plans.push({ kind, s, left: 6 });
-      say(`Workshop on <b>${SK[s]}</b> followed by a 1-hour kata every week for 6 weeks.`);
+      say(`✅ <b>Good choice when there is no expert to pair with.</b> A workshop on <b>${SK[s]}</b>, then a 1-hour kata (a small practice exercise) every week for 6 weeks. The weekly practice stops the forgetting. Now advance the weeks.`);
     } else {
       if (plans.some((x) => x.kind === 'guild' && x.s === s)) { say(`A ${SK[s]} guild already exists.`); return; }
       plans.push({ kind, s, left: Infinity });
-      say(`<b>${SK[s]} guild</b> started: voluntary, 1 hour a week, show-and-tell and incident reviews. Runs until you reset.`);
+      say(`✅ <b>Good for keeping a skill alive.</b> <b>${SK[s]} guild</b> started: voluntary, 1 hour a week, people show their work and review incidents. Growth is slow, but nothing is forgotten while it runs. It runs until you reset.`);
     }
     render();
   }
@@ -98,7 +98,8 @@ SD.widget('structured-upskilling', function (root, ctx) {
     for (let k = 0; k < n; k++) step();
     const after = busFactors();
     const ch = SK.map((s, i) => after[i] !== before[i] ? `${s} ${before[i]}→${after[i]}` : '').filter(Boolean);
-    say(`Week ${week}: ${ch.length ? 'bus factor ' + ch.join(', ') : 'no bus-factor change'}. ` + (plans.length ? '' : 'No active plans: unpractised gains are decaying.'));
+    const up = SK.some((s, i) => after[i] > before[i]), down = SK.some((s, i) => after[i] < before[i]);
+    say(`Week ${week}: ${ch.length ? 'bus factor ' + ch.join(', ') : 'no change in any bus factor'}. ` + (up ? '✅ <b>Good:</b> more people can now do the skill alone (level 3 or above). ' : '') + (down ? '❌ <b>Bad:</b> someone dropped below level 3 because the skill was not practised. ' : '') + (plans.length ? '' : '⚠ No training plan is running: anything learned and not used at work is being forgotten.'));
     render();
   }
 
@@ -123,7 +124,7 @@ SD.widget('structured-upskilling', function (root, ctx) {
       });
     });
     const yb = Y0 + RH * PEOPLE.length + 8, bf = busFactors();
-    svgEl.append(svg('text', { x: 8, y: yb + 24, fill: 'var(--text-2)', style: 'font:700 14px var(--sans)', text: 'Bus f.' }));
+    svgEl.append(svg('text', { x: 8, y: yb + 24, fill: 'var(--text-2)', style: 'font:700 14px var(--sans)', text: 'Bus fac.' }));
     bf.forEach((n, j) => {
       const tone = n >= 3 ? 'var(--ok)' : n === 2 ? 'var(--warn)' : 'var(--err)';
       svgEl.append(svg('rect', { x: X0 + CW * j + 6, y: yb + 4, width: CW - 12, height: 30, rx: 15, fill: `color-mix(in srgb, ${tone} 22%, var(--surface))`, stroke: tone, 'stroke-width': 2 }));
@@ -134,17 +135,17 @@ SD.widget('structured-upskilling', function (root, ctx) {
   function render() {
     draw();
     const m = expertFor(sel.s, sel.p);
-    info.innerHTML = `Selected: <b>${PEOPLE[sel.p]}</b> · <b>${SK[sel.s]}</b> (level ${L[sel.p][sel.s].toFixed(1)}). Pairing mentor: ${m >= 0 ? '<b>' + PEOPLE[m] + '</b>' : 'none at level 4+'}. * = critical skill.`;
-    planBox.innerHTML = plans.length ? 'Active: ' + plans.map((pl) => ({ pair: `pair ${PEOPLE[pl.m]}→${PEOPLE[pl.p]} ${SK[pl.s]}`, ws: `workshop ${SK[pl.s]}`, kata: `katas ${SK[pl.s]}`, guild: `${SK[pl.s]} guild` }[pl.kind]) + (pl.left !== Infinity ? ` (${pl.left} wk)` : '')).join(' · ') : 'No active plans.';
+    info.innerHTML = `Selected: <b>${PEOPLE[sel.p]}</b> · <b>${SK[sel.s]}</b> (level ${L[sel.p][sel.s].toFixed(1)}). Expert available to pair with: ${m >= 0 ? '<b>' + PEOPLE[m] + '</b>' : 'none (nobody else is at level 4 or above)'}. * = critical skill. Levels: 1 novice, 3 competent (can do it alone), 5 expert. Bottom row: bus factor = people at level 3 or above; red is a risk, green is safe.`;
+    planBox.innerHTML = plans.length ? 'Plans running: ' + plans.map((pl) => ({ pair: `pair ${PEOPLE[pl.m]}→${PEOPLE[pl.p]} ${SK[pl.s]}`, ws: `workshop ${SK[pl.s]}`, kata: `katas ${SK[pl.s]}`, guild: `${SK[pl.s]} guild` }[pl.kind]) + (pl.left !== Infinity ? ` (${pl.left} wk)` : '')).join(' · ') : 'No training plan is running.';
     const bf = busFactors(), avg = L.flat().reduce((a, b) => a + b, 0) / (L.length * SK.length);
     const critOk = bf.filter((n, j) => CRIT[j] && n >= 3).length;
     stats.innerHTML = '';
-    [['Week', week], ['Average level', avg.toFixed(2)], ['Critical skills with bus factor ≥ 3', critOk + ' / ' + CRIT.filter(Boolean).length], ['Learning hours spent', Math.round(hours)]]
+    [['Week', week], ['Average level (higher is better)', avg.toFixed(2)], ['Critical skills that 3 or more people can do (goal: all)', critOk + ' / ' + CRIT.filter(Boolean).length], ['Learning hours spent (the cost)', Math.round(hours)]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
   }
 
   function say(t) { log.prepend(el('div', { html: t })); while (log.children.length > 30) log.lastChild.remove(); }
 
   reset(); render();
-  say('Try: select Fay · Kafka, run "Workshop only" and advance 8 weeks (gains fade). Then reset and "Pair with expert": the skill sticks because it is used.');
+  say('Goal: get every critical skill (marked *) to a bus factor of 3. Try this first: select Fay · Kafka, press "Workshop only" and advance 8 weeks. The gain fades: the wrong choice. Then press Reset and use "Pair with expert" twice (6 weeks each): Fay passes level 3 because the skill is practised on real work. Add a guild to keep it.');
 });

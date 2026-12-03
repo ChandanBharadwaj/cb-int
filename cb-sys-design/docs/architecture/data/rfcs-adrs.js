@@ -3,31 +3,31 @@ SD.register({
   domain: 9,
   title: 'Leading Without Authority: RFCs & ADRs',
   examples: 'Nygard ADRs, Uber/Google RFCs',
-  tagline: 'Get a technical decision <b>made</b>, <b>written down</b> and <b>adopted</b> by people who do not report to you: an RFC to decide, an ADR to remember, and a paved road to make the decision the easy path.',
+  tagline: 'Get a technical decision <b>made</b>, <b>written down</b> and <b>adopted</b> by people who do not report to you: a written proposal (RFC) to decide, a short record (ADR) to remember, and a "paved road" that makes the decision the easy path.',
   tldr: {
-    problem: 'Big technical decisions get made in hallways, Slack threads or by whoever shouts last. Six months later nobody remembers why, the decision is reopened, and half the teams never adopted it anyway.',
-    idea: 'Separate three jobs. An <b>RFC / design doc</b> gathers input and forces trade-offs into the open, with a named decider and a deadline. An <b>ADR</b> (Architecture Decision Record) records the outcome in a few hundred words next to the code. An <b>adoption plan</b> (paved road, migration tooling, deprecation date) makes the decision real.',
-    insight: 'Influence without authority is mostly <b>preparation</b>: pre-wire the people who can block you, bring evidence instead of opinion, answer objections in writing, then ask for <b>"disagree and commit"</b>. The review meeting should confirm a decision, not discover objections.',
+    problem: 'Big technical decisions get made in hallways, in chat threads, or by whoever argues longest. Six months later nobody remembers why, the decision is argued again, and half the teams never followed it anyway.',
+    idea: 'Separate three jobs. An <b>RFC</b> (request for comments, also called a <b>design doc</b>) is a written proposal: it collects input and puts the trade-offs in the open, with one named person who decides (the <b>decider</b>) and a deadline. An <b>ADR</b> (Architecture Decision Record) records the outcome in a few hundred words, stored next to the code. An <b>adoption plan</b> makes the decision real: a <b>paved road</b> (a ready-made, supported way to do the new thing), tools that do the migration work, and a date after which the old way is switched off.',
+    insight: 'Influence without authority is mostly <b>preparation</b>. Talk in private to the people who can block you before the review (this is called <b>pre-wiring</b>). Bring evidence instead of opinion. Answer objections in writing. Then ask the people who still disagree to <b>"disagree and commit"</b>: say so, and support the decision anyway. The review meeting should confirm a decision, not be the place where objections are first heard.',
     numbers: [
-      { v: '2011', l: 'Michael Nygard\'s "Documenting Architecture Decisions" (title, status, context, decision, consequences)' },
-      { v: '10 days', l: 'Rust RFC final comment period, so it spans at least 5 business days (Rust RFC book)' },
+      { v: '2011', l: 'Michael Nygard\'s "Documenting Architecture Decisions": an ADR has five parts (title, status, context, decision, consequences)' },
+      { v: '10 days', l: 'Rust RFC final comment period (the last chance to object), so it spans at least 5 business days (Rust RFC book)' },
       { v: '10–20 pages', l: 'Typical length of a larger Google design doc (Malte Ubl, "Design Docs at Google")' }
     ]
   },
 
   intro: {
-    what: 'An <b>RFC</b> ("request for comments") or <b>design doc</b> is a written proposal that asks other engineers to review an idea before it is built. An <b>ADR</b> (Architecture Decision Record) is a short note that records one decision that was made, why, and what it costs. Together they let an engineer with <b>no formal power</b> over other teams get a decision made, remembered and adopted.',
+    what: 'In a company with many teams, some technical decisions affect more than one team: which database everyone uses, how services talk to each other, which tool runs background work. Senior engineers (often with the title <b>staff</b> or <b>principal</b> engineer) are expected to drive such decisions. But they are not the manager of the other teams. They have <b>no authority</b>: they cannot order anyone to agree or to change their code. They can only persuade.<br><br>The people whose agreement or work you need are called <b>stakeholders</b>. Typical ones are the security team, the finance team, the team that keeps production running, and the product managers who plan features. Each cares about something different.<br><br>The first tool is the <b>RFC</b>, short for "request for comments". Many companies call it a <b>design doc</b>. It is a written proposal sent to other engineers <b>before</b> anything is built. It states the problem, the options (including "do nothing"), the option you recommend, and the costs. It names one <b>decider</b>, the person who makes the final call if reviewers disagree, and a <b>deadline</b> for comments.<br><br>The second tool is the <b>ADR</b>, short for Architecture Decision Record. It is a short note, one or two pages, that records <b>one decision that was made</b>: what the situation was, what was decided, and what it costs. It is stored in the code repository and is never rewritten. If the decision changes later, a new ADR replaces it and the old one is marked <b>superseded</b>.<br><br>The third part is <b>adoption</b>: getting teams to really follow the decision. A decision that nobody follows changes nothing. The usual way is a <b>paved road</b>: a ready-made template and tools that make the new way easier than the old way, plus a published date when the old way ends.<br><br>Why it matters: without a written proposal, objections arrive late and in public. Without a record, the same argument returns every few months. Without an adoption plan, the decision stays on paper.',
     analogy: {
       icon: '🏛️',
       title: 'A town planning application',
       text: 'To build something that affects the neighbours, you file a planning application (the RFC). Neighbours get a fixed period to object, and a named official decides (the decider and deadline). The decision is filed in the public register with its reasons (the ADR), so nobody re-argues it next year. A smart applicant talks to the neighbours <b>before</b> filing. The analogy breaks in one place: inside a company the "official" is often a peer, and the decision only matters if teams then choose to adopt it.'
     },
-    problem: 'A staff engineer wants every team to move from three home-grown job queues to one standard. She posts it in a big channel. Security asks about secrets, finance asks about cost, SRE asks who is on call, and the thread dies after 200 messages with no decision. A year later two more queues exist. <b>How do you get a cross-team technical decision made, written down and actually adopted when nobody has to listen to you?</b>',
+    problem: 'A company has 30 teams and <b>three home-grown job queues</b>. A job queue is a system that holds background tasks, such as sending emails, until a worker program runs them. Three different queues mean three sets of bugs and three things to learn.<br><br>A staff engineer wants every team to move to <b>one standard queue</b>. She posts the idea in a big chat channel. The security team asks how passwords and keys will be handled. Finance asks what it will cost. The operations team asks who will be woken up when it breaks. Nobody is named to decide and there is no deadline. The thread dies after <b>200 messages with no decision</b>.<br><br>A year later, two more teams have built their own queues. The company now has <b>five</b>. The idea was good; the way it was proposed failed. So the question is: <b>how do you get a cross-team technical decision made, written down and really adopted when nobody has to listen to you?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Decide it in the hallway',
-        text: 'The author and two friends agree in a meeting, and the author announces it in chat. It feels fast: no documents, no process, no waiting for reviewers.',
+        text: 'The author and two friends agree in a meeting, and the author announces the decision in chat. It feels fast: no documents, no process, no waiting for reviewers. <b>This works until</b> the decision touches a team that was not in the room.',
         scene: {
           nodes: [
             { id: 'au', label: 'Author', sub: 'staff engineer', kind: 'person', at: [70, 0] },
@@ -41,14 +41,14 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Surprise objections and no record',
-        text: 'Security and SRE first hear about it after the fact and <b>object in public</b>. Positions harden. There is no document to answer them in, no decider and no deadline, so the thread stalls. Nobody can later say what was decided or why.',
+        text: 'The security team and the operations team first hear about it after the fact and <b>object in public</b>. A public objection is hard to take back, so both sides dig in. There is no document in which to answer them, no decider and no deadline, so the thread stalls. <b>This is the problem:</b> nothing was decided, nothing was recorded, and two more queues get built.',
         scene: {
           nodes: [
             { id: 'au', label: 'Author', sub: 'defending', kind: 'person', at: [70, 0] },
             { id: 'hall', label: 'Hallway chat', sub: 'no record', kind: 'policy', at: [210, 0] },
             { id: 'tm', label: 'Other teams', sub: 'ignore it', kind: 'team', at: [350, 0] },
             { id: 'sec', label: 'Security', sub: 'objects', kind: 'person', at: [70, 110] },
-            { id: 'ops', label: 'SRE', sub: 'objects', kind: 'person', at: [210, 110] }
+            { id: 'ops', label: 'Operations', sub: 'objects', kind: 'person', at: [210, 110] }
           ],
           edges: [{ from: 'au', to: 'hall' }, { from: 'hall', to: 'tm' }, { from: 'sec', to: 'hall' }, { from: 'ops', to: 'hall' }],
           flow: [['sec>hall', 'ops>hall'], 'hall>tm'],
@@ -59,14 +59,14 @@ SD.register({
       {
         stage: 'fix',
         title: 'Pre-wire, write, decide, record, pave',
-        text: 'The author talks to Security and SRE <b>one to one first</b>, writes an RFC with options and a benchmark, and names a decider and a deadline. The outcome becomes an <b>ADR</b>, and a paved road with migration tooling makes the new queue the easy choice.',
+        text: 'The author talks to Security and Operations <b>one to one first</b> (pre-wiring), writes an RFC with the options and a measurement, and names a decider and a deadline. The outcome is saved as an <b>ADR</b>. A paved road with migration tools makes the new queue the easy choice. <b>This is the fix because</b> objections are answered before they become public, one person decides on a known date, and the reason is on record. <b>Choose otherwise</b> for a cheap choice inside one team that is easy to undo: just do it.',
         scene: {
           nodes: [
             { id: 'au', label: 'Author', sub: 'pre-wires', kind: 'person', at: [70, 0] },
             { id: 'hall', label: 'RFC + deadline', sub: 'named decider', kind: 'policy', at: [210, 0] },
             { id: 'tm', label: 'Other teams', sub: 'migrate', kind: 'team', at: [350, 220] },
             { id: 'sec', label: 'Security', sub: 'concern met', kind: 'person', at: [70, 110] },
-            { id: 'ops', label: 'SRE', sub: 'concern met', kind: 'person', at: [210, 110] },
+            { id: 'ops', label: 'Operations', sub: 'concern met', kind: 'person', at: [210, 110] },
             { id: 'adr', label: 'ADR-0042', sub: 'accepted', kind: 'store', at: [350, 110] },
             { id: 'pv', label: 'Paved road', sub: 'template + tool', kind: 'service', at: [210, 220] }
           ],
@@ -79,80 +79,95 @@ SD.register({
     ],
     usedBy: ['Google (design docs)', 'Uber (RFCs)', 'Oxide Computer (RFDs)', 'Rust language (RFCs)', 'HashiCorp (PRDs and RFCs)', 'UK Government Digital Service (ADRs)', 'Many teams via adr-tools and MADR'],
     whenToUse: [
-      'The decision affects <b>more than one team</b>, or is expensive to reverse (a "one-way door")',
+      'The decision affects <b>more than one team</b>, or is expensive to undo (a "one-way door": once you walk through, you cannot easily come back)',
       'You need people <b>outside your reporting line</b> to agree, review or change their code',
       'The same question has been <b>argued before</b> and will be argued again unless the answer is written down'
     ],
     whenNot: [
-      'A cheap, reversible choice inside one team: just do it, and write a one-paragraph ADR if it is architecturally significant',
+      'A cheap choice inside one team that is easy to undo: just do it, and write a one-paragraph ADR if it changes the structure of the system',
       'An emergency: decide, act, and write the record afterwards (see the incident process, not an RFC)',
       'A deep values conflict between senior people: a document will not fix it; see <a href="conflict-resolution.html">Conflict Resolution</a>'
     ],
     glossary: [
-      { term: 'RFC / design doc', def: 'A written proposal that describes a problem, options and a recommendation, circulated for comments before a decision.' },
-      { term: 'ADR', def: 'Architecture Decision Record: a short, numbered, immutable note of one decision, its context and its consequences.' },
+      { term: 'RFC / design doc', def: 'RFC is short for "request for comments". A written proposal that describes a problem, the options and a recommendation, sent out for comments before a decision.' },
+      { term: 'ADR', def: 'Architecture Decision Record: a short, numbered note of one decision, its context and its consequences. It is immutable: never rewritten after it is accepted.' },
+      { term: 'Stakeholder', def: 'Anyone whose agreement or work the decision needs: for example security, finance, operations or product.' },
+      { term: 'Staff / principal engineer', def: 'Senior engineer titles. These people lead technical work across teams but do not manage those teams.' },
       { term: 'Decider', def: 'The one named person (or small group) who makes the call when reviewers disagree.' },
-      { term: 'Pre-wiring', def: 'Meeting key stakeholders one to one before the formal review so their concerns are in the document, not raised as a surprise.' },
-      { term: 'Disagree and commit', def: 'Voicing disagreement before a decision, then fully supporting it once it is made.' },
-      { term: 'Superseded', def: 'ADR status meaning a later ADR replaced this one; the old record is kept, not edited.' },
-      { term: 'Paved road', def: 'The supported, well-tooled default way of doing something, which teams choose because it is easiest.' },
-      { term: 'Spike', def: 'A short, time-boxed prototype built to answer one question with evidence.' }
+      { term: 'Consultation, not consensus', def: 'Everyone is asked and heard (consultation), but the decision does not need everyone to agree (consensus).' },
+      { term: 'Pre-wiring', def: 'Meeting key stakeholders one to one before the formal review, so their concerns are in the document and are not raised as a surprise.' },
+      { term: 'Disagree and commit', def: 'Saying you disagree before a decision, then fully supporting it once it is made.' },
+      { term: 'Superseded', def: 'ADR status meaning a later ADR replaced this one. The old record is kept, not edited.' },
+      { term: 'Paved road', def: 'The supported, well-tooled default way of doing something, which teams choose because it is the easiest.' },
+      { term: 'Mandate', def: 'An order from management that teams must do something, usually by a date.' },
+      { term: 'Codemod', def: 'A script that rewrites source code automatically, for example replacing every call to the old queue with a call to the new one.' },
+      { term: 'Deprecation date', def: 'The published date after which the old way is no longer supported or is switched off.' },
+      { term: 'Champion', def: 'A person inside a department who knows the new way well and helps nearby teams move to it.' },
+      { term: 'Spike / benchmark', def: 'A spike is a short prototype with a fixed time limit, built to answer one question with evidence. A benchmark is a measurement of speed or cost.' },
+      { term: 'One-way door / two-way door', def: 'A one-way door is a decision that is very expensive to undo. A two-way door is easy to undo, so it can be made quickly.' },
+      { term: 'Blast radius', def: 'How many teams or systems a decision (or a mistake) affects.' },
+      { term: 'p99', def: 'The 99th percentile: the time within which 99% of requests finish. It describes the slowest 1%.' },
+      { term: 'SRE', def: 'Site reliability engineering (or engineer): the people who keep production running and answer alerts.' },
+      { term: 'PRD', def: 'Product requirements document: a document that defines the problem to solve, written before the RFC that proposes a solution.' },
+      { term: 'MADR', def: 'Markdown Architectural Decision Records: a popular ADR template that adds the options considered and their pros and cons.' },
+      { term: 'CI', def: 'Continuous integration: the automated system that builds and checks the code on every change.' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Write it down</b>: any decision that is cross-team, costly or hard to reverse gets an RFC before and an ADR after',
-      'Every RFC names a <b>decider</b>, the <b>reviewers</b> and a <b>comment deadline</b>; consultation, not consensus',
-      'Show <b>options considered</b> (including "do nothing") with trade-offs, and keep rejected ideas with the reason',
-      'Bring <b>evidence</b>: a benchmark, spike or cost model for the claim that matters most',
-      '<b>Pre-wire</b> people who can block or must implement, before the formal review',
-      'Records are <b>immutable</b>: change a decision with a new ADR that supersedes the old one'
+      '<b>Write it down</b>: any decision that crosses teams, is costly or is hard to undo gets an RFC before it and an ADR after it',
+      'Every RFC names a <b>decider</b>, the <b>reviewers</b> and a <b>comment deadline</b>. Everyone is consulted; not everyone has to agree',
+      'Show the <b>options considered</b> (including "do nothing") with their trade-offs, and keep the rejected ideas with the reason',
+      'Bring <b>evidence</b>: a benchmark, a short prototype (a spike) or a cost model for the claim that matters most',
+      '<b>Pre-wire</b> the people who can block the decision or must implement it, before the formal review',
+      'Records are <b>immutable</b> (never rewritten): change a decision with a new ADR that supersedes the old one'
     ],
     nonFunctional: [
       '<b>Time to decision</b> for a typical RFC ≤ 2–3 weeks (rule of thumb; Rust uses a 10-day final comment period)',
       'ADR length: <b>one to two pages</b> (Nygard); readable in 5 minutes',
-      '<b>100%</b> of accepted cross-team decisions have an ADR linked from the repo',
-      '<b>Reopen rate</b>: a decision is re-argued only with new information, tracked as a superseding ADR',
+      '<b>100%</b> of accepted cross-team decisions have an ADR linked from the code repository',
+      '<b>Reopen rate</b>: a decision is argued again only when there is new information, and the result is a new ADR that supersedes the old one',
       '<b>Adoption</b>: ≥ 80% of target teams migrated by the published deprecation date',
-      'Every RFC ends in an explicit state: accepted, rejected, withdrawn or postponed; <b>none open &gt; 60 days</b> (rule of thumb)'
+      'Every RFC ends in a clear state: accepted, rejected, withdrawn or postponed; <b>none open &gt; 60 days</b> (rule of thumb)'
     ],
     outOfScope: [
       '<b>RFC as bureaucracy</b>: a mandatory 15-page template for every small change',
-      '<b>Decisions without records</b>: made in meetings or chat, then forgotten and re-argued',
-      '<b>Analysis paralysis</b>: endless comment rounds with no deadline and no decider',
+      '<b>Decisions without records</b>: made in meetings or chat, then forgotten and argued again',
+      '<b>Analysis paralysis</b>: endless rounds of comments with no deadline and no decider',
       '<b>Reopening settled decisions</b> without new information',
       '<b>Decide and walk away</b>: an accepted RFC with no adoption plan, tooling or owner'
     ]
   },
 
   calculator: {
+    intro: 'This models the two slow parts of a cross-team decision. The <b>first three inputs</b> describe the review: how many stakeholders must agree, how long one round of review takes, and how many rounds you need. They give the <b>time to decision</b>. The <b>last three inputs</b> describe adoption: how many teams must move, how much work that is for each, and what share of the teams that have not started begin each month. They give the <b>time until 80% of teams have moved</b>. What to look for: adoption usually takes far longer than the decision. Try this: raise the monthly share from 20% to 40% (what a paved road with good tooling does) and watch the months to 80% fall by more than half.',
     inputs: [
-      { id: 'stk', label: 'Stakeholders who must sign off', min: 1, max: 20, value: 6 },
-      { id: 'rev', label: 'Review time per round', min: 1, max: 20, value: 5, unit: 'days' },
-      { id: 'rnd', label: 'Review rounds', min: 1, max: 6, value: 2 },
-      { id: 'teams', label: 'Teams that must migrate', min: 1, max: 200, value: 30, log: true },
-      { id: 'wk', label: 'Migration effort per team', min: 0.5, max: 12, step: 0.5, value: 2, unit: 'weeks' },
-      { id: 'rate', label: 'Share of remaining teams starting each month', min: 5, max: 80, value: 20, unit: '%' }
+      { id: 'stk', label: 'Stakeholders who must agree', help: 'People or teams whose sign-off you need. More people means more private conversations first and more possible disagreements.', min: 1, max: 20, value: 6 },
+      { id: 'rev', label: 'Length of one review round', help: 'Working days reviewers get to read and comment each time the proposal is sent out. Shorter is faster but gives people less time.', min: 1, max: 20, value: 5, unit: 'days' },
+      { id: 'rnd', label: 'Number of review rounds', help: 'How many times the proposal goes out for comments. Fewer is better. Each surprise objection tends to add a round.', min: 1, max: 6, value: 2 },
+      { id: 'teams', label: 'Teams that must migrate', help: 'How many teams have to change their code to follow the decision.', min: 1, max: 200, value: 30, log: true },
+      { id: 'wk', label: 'Migration work per team', help: 'Weeks of work for one team to move. Lower is better. Migration tools reduce it.', min: 0.5, max: 12, step: 0.5, value: 2, unit: 'weeks' },
+      { id: 'rate', label: 'Share of not-yet-started teams that start each month', help: 'Of the teams that have not begun, the percentage that begin in a given month. Higher is better. A mandate or an easy path raises it.', min: 5, max: 80, value: 20, unit: '%' }
     ],
     outputs: [
-      { label: 'Time to decision (pre-wiring + review rounds)', unit: 'days', f: (v) => Math.round(Math.ceil(v.stk / 3) * 2 + v.rnd * v.rev) },
-      { label: 'Stakeholder pairs who may disagree: n(n−1)/2', f: (v) => v.stk * (v.stk - 1) / 2 },
-      { label: 'Months until 80% of teams have started', f: (v) => Math.round(Math.log(0.2) / Math.log(1 - v.rate / 100) * 10) / 10 },
-      { label: 'Months until 80% have finished migrating', f: (v) => Math.round((Math.log(0.2) / Math.log(1 - v.rate / 100) + v.wk / 4.33) * 10) / 10 },
-      { label: 'Total migration effort', unit: 'team-weeks', f: (v) => Math.round(v.teams * v.wk * 10) / 10 },
-      { label: 'Divergent work while undecided (estimate)', unit: 'team-weeks', f: (v) => Math.round(v.teams * 0.05 * (Math.ceil(v.stk / 3) * 2 + v.rnd * v.rev) / 5 * 10) / 10 }
+      { label: 'Time to decision (private talks + review rounds)', help: 'Working days from the first conversation to a decision. Lower is better.', unit: 'days', f: (v) => Math.round(Math.ceil(v.stk / 3) * 2 + v.rnd * v.rev) },
+      { label: 'Pairs of stakeholders who may disagree: n(n−1)/2', help: 'With n people there are n(n−1)/2 pairs. It grows fast, which is why you need one decider and not full agreement.', f: (v) => v.stk * (v.stk - 1) / 2 },
+      { label: 'Months until 80% of teams have started', help: 'How long until four teams in five have begun migrating. Lower is better.', f: (v) => Math.round(Math.log(0.2) / Math.log(1 - v.rate / 100) * 10) / 10 },
+      { label: 'Months until 80% have finished migrating', help: 'The line above plus the migration work per team. Lower is better.', f: (v) => Math.round((Math.log(0.2) / Math.log(1 - v.rate / 100) + v.wk / 4.33) * 10) / 10 },
+      { label: 'Total migration work', help: 'Teams × weeks per team. This is the real cost of the decision. Lower is better.', unit: 'team-weeks', f: (v) => Math.round(v.teams * v.wk * 10) / 10 },
+      { label: 'Work wasted while undecided (estimate)', help: 'Work teams do during the wait that they will have to redo after the decision. Lower is better; a faster decision reduces it.', unit: 'team-weeks', f: (v) => Math.round(v.teams * 0.05 * (Math.ceil(v.stk / 3) * 2 + v.rnd * v.rev) / 5 * 10) / 10 }
     ],
-    note: 'Pre-wiring assumes about <em>2 working days per 3 stakeholders</em> (an <em>estimate</em>). Adoption is modelled as a constant monthly hazard: if a share <i>r</i> of the teams that have not started begin each month, the started fraction after <i>m</i> months is 1 − (1 − r)<sup>m</sup>, so 80% takes ln(0.2) ÷ ln(1 − r) months, plus the per-team effort. A mandate raises <i>r</i>; a paved road with migration tooling raises <i>r</i> <b>and</b> cuts the weeks per team. <b>Cost of not deciding</b> assumes each team spends about <em>5% of a week, per week of delay</em> building things it will later redo (a <em>rule of thumb</em>; measure it from your own rework).'
+    note: '<b>How the numbers are worked out.</b> Time to decision is the private talks plus the review rounds. The private talks (pre-wiring) are assumed to take about <em>2 working days per 3 stakeholders</em> (an <em>estimate</em>). Adoption assumes the same share <i>r</i> of the teams that have not started begins each month. After <i>m</i> months the share that has started is 1 − (1 − r)<sup>m</sup>, so reaching 80% takes ln(0.2) ÷ ln(1 − r) months, plus the work per team (4.33 weeks to a month). The wasted work assumes each team spends about <em>5% of a week, per week of delay</em> building things it will later redo (a <em>rule of thumb</em>; measure it from your own rework). <b>What to notice:</b> a mandate raises <i>r</i>. A paved road with migration tooling raises <i>r</i> <b>and</b> cuts the weeks per team, so it helps twice. And with the default values, deciding takes 14 days while 80% adoption takes more than 7 months: plan the adoption, not only the decision.'
   },
 
   api: [
-    { m: 'RFC', p: 'RFC / design doc', d: 'Problem, context, <b>goals and non-goals</b>, options considered (including "do nothing"), recommendation, trade-offs, rollout and migration plan, risks, <b>open questions</b>. Header: author, <b>decider</b>, reviewers, status, comment deadline.' },
-    { m: 'ADR', p: 'docs/adr/NNNN-title.md', d: 'Nygard\'s five parts: <b>title, status, context, decision, consequences</b>. MADR adds decision drivers, considered options and pros/cons. One decision per file, numbered, never rewritten.' },
-    { m: 'DOC', p: 'Y-statement', d: 'One sentence (Zimmermann, 2012): <i>In the context of</i> X, <i>facing</i> Y, <i>we decided for</i> A <i>and against</i> B, <i>to achieve</i> Q, <i>accepting</i> D. Good for the ADR title block or a decision log row.' },
-    { m: 'POLICY', p: 'Decision process (when to write what)', d: 'Which decisions need an RFC, which need only an ADR, who decides each class, default comment period, and how to <b>escalate</b> when reviewers deadlock.' },
-    { m: 'DOC', p: 'Adoption plan', d: 'Paved-road template, migration tool or codemod, champions per org, a <b>deprecation timeline</b> with dates, and the adoption metric and dashboard.' },
-    { m: 'YAML', p: 'Decision log index', d: 'Generated table of every ADR: number, title, status, date, superseded-by. Built in CI from the files, never edited by hand.' }
+    { m: 'RFC', p: 'RFC / design doc', d: 'Problem, context, <b>goals and non-goals</b> (what the proposal will and will not try to do), options considered (including "do nothing"), recommendation, trade-offs, rollout and migration plan, risks, <b>open questions</b>. Header: author, <b>decider</b>, reviewers, status, comment deadline.' },
+    { m: 'ADR', p: 'docs/adr/NNNN-title.md', d: 'NNNN (the number of the record, for example 0042) keeps the files in order. Nygard\'s five parts: <b>title, status, context, decision, consequences</b>. The MADR template adds the reasons that drove the decision, the options considered and their pros and cons. One decision per file, numbered, never rewritten.' },
+    { m: 'DOC', p: 'Y-statement', d: 'A whole decision in one sentence (Zimmermann, 2012): <i>In the context of</i> X, <i>facing</i> Y, <i>we decided for</i> A <i>and against</i> B, <i>to achieve</i> Q, <i>accepting</i> D. Good for the top of an ADR or a row in a list of decisions.' },
+    { m: 'POLICY', p: 'Decision process (when to write what)', d: 'Which decisions need an RFC, which need only an ADR, who decides each kind, the default comment period, and how to <b>escalate</b> (take it to a higher decider) when reviewers cannot agree.' },
+    { m: 'DOC', p: 'Adoption plan', d: 'A paved-road template, a migration tool or codemod (a script that rewrites code), a champion in each department, a <b>deprecation timeline</b> with dates, and the number that measures adoption with a dashboard to show it.' },
+    { m: 'YAML', p: 'Decision log index', d: 'A generated table of every ADR: number, title, status, date, superseded-by. Built automatically from the files by continuous integration (CI), never edited by hand.' }
   ],
   dataModel: [
     { name: 'adr', store: 'Markdown in the repo (docs/adr/)', fields: [['number', 'int', 'pk'], ['title', 'text'], ['status', 'proposed | accepted | rejected | deprecated | superseded', 'idx'], ['date', 'date'], ['deciders', 'text[]'], ['superseded_by', 'int', 'fk']], note: 'Immutable once accepted, except the status line and a link to the superseding record.' },
@@ -171,7 +186,7 @@ SD.register({
       { id: 'dec', label: 'Decider', sub: 'named, one person', kind: 'person', wide: [900, 40], tall: [350, 220], tip: 'Makes the call when reviewers disagree. Consultation, not consensus.' },
       { id: 'sec', label: 'Security', sub: 'threat model?', kind: 'person', wide: [200, 150], tall: [70, 110], tip: 'Concern: new attack surface, secrets, data access.' },
       { id: 'fin', label: 'Finance / FinOps', sub: 'what will it cost?', kind: 'person', wide: [400, 150], tall: [210, 110], tip: 'Concern: run cost and licence cost versus today.' },
-      { id: 'ops', label: 'SRE / Ops', sub: 'who is on call?', kind: 'person', wide: [600, 150], tall: [350, 110], tip: 'Concern: operability, runbooks, failure modes.' },
+      { id: 'ops', label: 'SRE / Ops', sub: 'who is on call?', kind: 'person', wide: [600, 150], tall: [350, 110], tip: 'Site reliability engineering (SRE) and operations: the people who keep production running. Concern: can we operate it, are there instructions for failures, how does it fail.' },
       { id: 'prod', label: 'Product', sub: 'roadmap impact?', kind: 'person', wide: [800, 150], tall: [70, 220], tip: 'Concern: migration time taken from features.' },
       { id: 'adr', label: 'ADR log', sub: 'docs/adr/0042', kind: 'store', wide: [100, 260], tall: [70, 330], tip: 'The record: title, status, context, decision, consequences.' },
       { id: 'pave', label: 'Paved road', sub: 'template + codemod', kind: 'service', wide: [450, 260], tall: [210, 330], tip: 'Makes the decision the easiest path: templates, libraries, migration tooling.' },
@@ -194,63 +209,87 @@ SD.register({
 
   scenarios: [
     {
-      id: 'happy', title: 'A pre-wired RFC gets accepted', tone: 'ok',
+      id: 'happy', title: 'A well-prepared proposal gets accepted', tone: 'ok',
       steps: [
-        { text: 'The author builds a <b>two-day spike</b>: the new queue handles the peak load with a p99 under target. That number goes into the doc.', flow: ['au>spike', 'spike>rfc'], badges: { spike: 'p99 ✓' } },
-        { text: 'Before publishing, she meets Security and SRE <b>one to one</b>. Their concerns (secrets handling, on-call ownership) become sections of the RFC.', flow: ['au>sec'], nodes: ['ops'], ok: ['sec'], badges: { sec: 'pre-wired' } },
-        { text: 'The RFC goes out with a <b>named decider</b> and a 10-day comment deadline. Comments are clarifications, not surprises.', flow: [['rfc>sec', 'rfc>fin', 'rfc>ops', 'rfc>prod']], ok: ['sec', 'ops'], badges: { rfc: '10 days' } },
-        { text: 'The review forum confirms; the decider accepts. The outcome is written as <b>ADR-0042</b> with status Accepted.', flow: ['rfc>board', 'board>dec', 'dec>adr'], ok: ['dec', 'adr'], badges: { adr: ['accepted', 'ok'] }, tone: 'ok' }
+        { text: 'The author builds a <b>two-day prototype</b> (a spike) and measures it. The new queue handles the busiest hour, and 99% of jobs finish within the target time (the 99th percentile, written p99). <b>This is right:</b> the main claim is now a number in the document, not an opinion.', status: 'correct', flow: ['au>spike', 'spike>rfc'], badges: { spike: 'p99 ✓' } },
+        { text: 'Before publishing, she meets the security team and the operations team (SRE) <b>one to one</b>. This is pre-wiring. Their concerns, how secrets are stored and who is on call, become sections of the RFC with an answer.', status: 'correct', flow: ['au>sec'], nodes: ['ops'], ok: ['sec'], badges: { sec: 'pre-wired' } },
+        { text: 'The RFC goes out with a <b>named decider</b> and a 10-day deadline for comments. The comments ask for clarification. Nobody is surprised, because the people who could block it have already been heard.', status: 'correct', flow: [['rfc>sec', 'rfc>fin', 'rfc>ops', 'rfc>prod']], ok: ['sec', 'ops'], badges: { rfc: '10 days' } },
+        { text: 'The review forum confirms and the decider accepts. The outcome is written as <b>ADR-0042</b> with the status Accepted.', status: 'correct', flow: ['rfc>board', 'board>dec', 'dec>adr'], ok: ['dec', 'adr'], badges: { adr: ['accepted', 'ok'] }, tone: 'ok' },
+        { text: '<b>The result: a decision in about two weeks, with support and a record.</b> Use this full path (evidence, pre-wiring, RFC with decider and deadline, then ADR) when a decision crosses teams or is expensive to undo. For a small choice inside one team it is too much: write a one-paragraph ADR.', status: 'choose', nodes: ['rfc', 'adr'], ok: ['rfc', 'adr'], badges: { rfc: ['cross-team', 'info'] } }
       ]
     },
     {
-      id: 'ambush', title: 'Ambushed in the review meeting', tone: 'err',
+      id: 'ambush', title: 'No preparation: surprised in the review meeting', tone: 'err',
       steps: [
-        { text: 'The author skips pre-wiring and presents straight to the architecture board.', flow: ['au>spike', 'spike>rfc', 'rfc>board'] },
-        { text: 'Security sees the design <b>for the first time</b> and objects in front of 15 people: tokens are shared across tenants. SRE agrees.', flow: [['sec>board', 'ops>board']], err: ['sec', 'ops'], badges: { sec: ['objects', 'err'], ops: ['objects', 'err'] } },
-        { text: 'A public objection is harder to withdraw than a private one. With no decider named, the board asks for "more analysis". <b>Stalled</b>.', nodes: ['board', 'dec'], err: ['board'], badges: { board: ['come back later', 'err'] }, tone: 'err' },
-        { text: 'Meanwhile two teams ship their own queues. No ADR exists, so the next proposal starts from zero.', nodes: ['teams', 'adr'], warn: ['teams'], badges: { teams: ['+2 queues', 'warn'], adr: ['nothing', 'warn'] }, tone: 'err' }
+        { text: 'The author skips the private conversations and presents straight to the <b>architecture board</b>, a committee of senior engineers that reviews designs in a meeting.', status: 'problem', flow: ['au>spike', 'spike>rfc', 'rfc>board'] },
+        { text: 'Security sees the design <b>for the first time</b> and objects in front of 15 people: access tokens are shared between customers (tenants). The operations team agrees. <b>This is the problem:</b> a real flaw is raised in the worst possible place.', status: 'problem', flow: [['sec>board', 'ops>board']], err: ['sec', 'ops'], badges: { sec: ['objects', 'err'], ops: ['objects', 'err'] } },
+        { text: 'An objection made in public is harder to take back than one made in private. No decider was named, so the board asks for "more analysis". The proposal is <b>stalled</b>.', status: 'wrong', nodes: ['board', 'dec'], err: ['board'], badges: { board: ['come back later', 'err'] }, tone: 'err' },
+        { text: 'Meanwhile two teams build their own queues. No ADR exists, so the next person who proposes a standard starts from zero.', status: 'wrong', nodes: ['teams', 'adr'], warn: ['teams'], badges: { teams: ['+2 queues', 'warn'], adr: ['nothing', 'warn'] }, tone: 'err' },
+        { text: '<b>What went wrong:</b> the design may have been fine, but the people who could block it heard it first in public. <b>To fix it:</b> meet each of them alone before the review, put their concern and your answer in the document, and name a decider. Never use a review meeting to find out who objects.', status: 'wrong', nodes: ['au', 'sec', 'ops'], err: ['board'], badges: { au: ['pre-wire first', 'warn'] }, tone: 'err' }
       ]
     },
     {
-      id: 'objection', title: 'Turning an objection into a requirement', tone: 'info',
+      id: 'objection', title: 'Someone objects: turn it into a requirement', tone: 'info',
       steps: [
-        { text: 'Finance comments: "this doubles our message bill". It is a <b>legitimate concern</b>, not obstruction.', flow: ['fin>rfc'], warn: ['fin'], badges: { fin: ['cost?', 'warn'] } },
-        { text: 'The author answers <b>in the doc</b>: a cost model from the spike (batching cuts requests 10×), and a new non-goal: no cross-region replication in v1.', flow: ['au>spike', 'spike>rfc'], badges: { rfc: 'cost section' } },
-        { text: 'Finance moves from <b>object</b> to <b>support</b>. Product still prefers to wait; it records "disagree and commit" and the decider accepts.', flow: ['rfc>board', 'board>dec'], ok: ['fin'], warn: ['prod'], badges: { prod: ['commits', 'info'] } },
-        { text: 'The ADR\'s <b>consequences</b> section lists the accepted downside (no multi-region yet) so nobody is surprised later.', flow: ['dec>adr'], ok: ['adr'], tone: 'ok' }
+        { text: 'Finance comments on the RFC: "this doubles our message bill". This is a <b>fair concern</b>, not an attempt to block. Treat it as a question that needs an answer.', status: 'problem', flow: ['fin>rfc'], warn: ['fin'], badges: { fin: ['cost?', 'warn'] } },
+        { text: 'The author answers <b>in the document</b>, not in a chat argument. She adds a cost calculation based on the prototype: sending messages in batches cuts the number of requests 10×. She also adds a <b>non-goal</b>, something the first version will not do: no copies in a second region.', status: 'fix', flow: ['au>spike', 'spike>rfc'], badges: { rfc: 'cost section' } },
+        { text: 'Finance moves from <b>object</b> to <b>support</b>. Product would still prefer to wait. It records "disagree and commit": it disagrees and will support the decision. The decider accepts.', status: 'correct', flow: ['rfc>board', 'board>dec'], ok: ['fin'], warn: ['prod'], badges: { prod: ['commits', 'info'] } },
+        { text: 'The <b>consequences</b> section of the ADR lists the downside that was accepted (no second region yet), so nobody is surprised later.', status: 'correct', flow: ['dec>adr'], ok: ['adr'], tone: 'ok' },
+        { text: '<b>Answer with evidence and a written change</b> when an objection is about facts: cost, speed, security. <b>Ask for "disagree and commit"</b> when it is about priorities and one person still prefers another path. <b>Do not wait for everyone to agree:</b> the decider decides.', status: 'choose', nodes: ['dec', 'rfc'], badges: { dec: ['decider decides', 'info'] } }
       ]
     },
     {
-      id: 'adopt', title: 'At scale: adoption across 30 teams', tone: 'warn',
+      id: 'adopt', title: 'Decided, but 30 teams still have to move', tone: 'warn',
       steps: [
-        { text: 'The decision is accepted, but adoption is <b>voluntary</b>. After two months, only 4 of 30 teams have moved.', flow: ['adr>pave', 'pave>teams'], warn: ['teams'], badges: { teams: ['13%', 'warn'] }, tone: 'warn' },
-        { text: 'The author builds a <b>paved road</b>: a service template on the new queue and a codemod that rewrites the old client calls.', nodes: ['pave'], ok: ['pave'], badges: { pave: 'codemod' } },
-        { text: 'A <b>champion</b> in each org pairs with teams; the ADR publishes a <b>deprecation timeline</b>: old queues read-only in 6 months.', flow: ['pave>teams'], badges: { teams: 'champions' } },
-        { text: 'The adoption dashboard shows the curve bend upward; 80% done before the date. The rest get an <b>exemption with an owner</b>.', flow: ['teams>dash'], ok: ['teams', 'dash'], badges: { dash: ['80%', 'ok'] }, tone: 'ok' }
+        { text: 'The decision is accepted, but moving is <b>voluntary</b> and every team has other work. After two months only 4 of 30 teams have moved. <b>This is the problem:</b> a decision on paper has changed almost nothing.', status: 'problem', flow: ['adr>pave', 'pave>teams'], warn: ['teams'], badges: { teams: ['13%', 'warn'] }, tone: 'warn' },
+        { text: 'The author builds a <b>paved road</b>: a ready-made service template that uses the new queue, and a <b>codemod</b>, a script that rewrites the calls to the old queue automatically. Moving now takes much less work.', status: 'fix', nodes: ['pave'], ok: ['pave'], badges: { pave: 'codemod' } },
+        { text: 'A <b>champion</b> in each department sits with teams and helps them move. The ADR publishes a <b>deprecation timeline</b>: in 6 months the old queues stop accepting new jobs.', status: 'fix', flow: ['pave>teams'], badges: { teams: 'champions' } },
+        { text: 'The adoption dashboard shows more teams moving each month, and 80% are done before the date. Each remaining team gets a written <b>exemption with a named owner</b>, so no one is simply forgotten.', status: 'correct', flow: ['teams>dash'], ok: ['teams', 'dash'], badges: { dash: ['80%', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a paved road first:</b> when the new way is the easiest way, teams move without being pushed. <b>Add a date</b> (a soft mandate) once the road exists. <b>A mandate alone</b> is right only for something urgent such as a security fix, because each team then does the work by hand and resents it.', status: 'choose', nodes: ['pave', 'teams'], ok: ['pave'], badges: { pave: ['easy path first', 'ok'] } }
       ]
     },
     {
-      id: 'reopen', title: 'Someone reopens a settled decision', tone: 'info',
+      id: 'reopen', title: 'Someone wants to argue a settled decision again', tone: 'info',
       steps: [
-        { text: 'A new tech lead joins and asks "why are we not on Kafka?" in a big channel. The thread starts to grow.', nodes: ['prod', 'ops'], warn: ['ops'] },
-        { text: 'Answer with a link: <b>ADR-0042</b> lists the context, the options considered, and why Kafka lost (team size, ops cost).', flow: ['au>adr'], ok: ['adr'], badges: { adr: 'link it' } },
-        { text: 'Rule: reopen only with <b>new information</b>. Here there is some: traffic grew 8×. That earns a new RFC, not a rewrite of the old ADR.', flow: ['au>spike', 'spike>rfc'], badges: { rfc: 'RFC v2' } },
-        { text: 'If accepted, <b>ADR-0057 supersedes ADR-0042</b>. The old record stays, with its status changed and a link forward.', flow: ['rfc>board', 'board>dec', 'dec>adr'], ok: ['adr'], badges: { adr: ['0042 → 0057', 'ok'] }, tone: 'ok' }
+        { text: 'A new technical lead joins and asks in a big channel: "why are we not on Kafka?" (Kafka is another well-known system for passing messages between programs.) The thread starts to grow. Without a record, the whole argument would start again.', status: 'problem', nodes: ['prod', 'ops'], warn: ['ops'] },
+        { text: 'Answer with a link: <b>ADR-0042</b> lists the situation at the time, the options considered, and why Kafka was not chosen (team size, cost to operate). <b>This is right:</b> the argument is answered in one message.', status: 'correct', flow: ['au>adr'], ok: ['adr'], badges: { adr: 'link it' } },
+        { text: 'The rule: reopen a decision only with <b>new information</b>. Here there is some: traffic has grown 8×. That earns a new RFC. It does not earn an edit of the old ADR.', status: 'correct', flow: ['au>spike', 'spike>rfc'], badges: { rfc: 'RFC v2' } },
+        { text: 'If the new RFC is accepted, <b>ADR-0057 supersedes ADR-0042</b>. The old record stays, with its status changed and a link to the new one. Anyone can still see why things were built the old way.', status: 'correct', flow: ['rfc>board', 'board>dec', 'dec>adr'], ok: ['adr'], badges: { adr: ['0042 → 0057', 'ok'] }, tone: 'ok' },
+        { text: '<b>Reopen</b> when the facts have changed (load, cost, team size, a new requirement). <b>Do not reopen</b> because a new person has a different taste: point to the ADR. <b>Never edit an accepted ADR</b> to change the decision: write a new one that supersedes it.', status: 'choose', nodes: ['adr', 'rfc'], ok: ['adr'], badges: { adr: ['supersede, not edit', 'ok'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Ask two questions about the decision: <b>how many teams does it affect, and how expensive is it to undo?</b> The answers pick how much process to use. Too little process loses the record; too much slows every small change.', status: 'choose', nodes: ['au', 'rfc'], badges: { au: ['how big? how reversible?', 'info'] } },
+        { text: '<b>One team, easy to undo:</b> just decide. If it changes the structure of the system, write a one-paragraph ADR. No RFC and no board.', status: 'correct', flow: ['au>adr'], ok: ['adr'], badges: { adr: ['ADR only', 'ok'] }, hidden: ['board'] },
+        { text: '<b>Several teams, or hard to undo:</b> RFC first, with evidence, pre-wiring, a named decider and a comment deadline. Then an ADR for the outcome. Review in writing by default.', status: 'correct', flow: ['au>sec', 'au>spike', 'spike>rfc', 'dec>adr'], ok: ['rfc', 'adr'], badges: { rfc: ['RFC + deadline', 'ok'] }, hidden: ['board'] },
+        { text: '<b>Very hard to undo, or it needs budget or backing from executives:</b> take the RFC to an architecture board as well. Pre-wire first, so the meeting confirms the decision.', status: 'correct', flow: ['rfc>board', 'board>dec'], ok: ['board', 'dec'], badges: { board: ['big, one-way decisions', 'info'] } },
+        { text: '<b>To get it adopted:</b> build the paved road and the migration tools first, then publish an end date for the old way. Track the share of teams that have moved.', status: 'correct', flow: ['adr>pave', 'pave>teams', 'teams>dash'], ok: ['pave', 'teams'], badges: { dash: ['track it', 'info'] } },
+        { text: '<b>Never:</b> decide a cross-team matter in a hallway with no record; wait for every person to agree; let an RFC stay open with no deadline; or edit an old ADR. Each of these brings the same argument back later.', status: 'wrong', nodes: ['rfc', 'adr'], err: ['rfc'], badges: { rfc: ['no deadline = no decision', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Four real choices when you drive a cross-team decision for about 30 teams. The meters are <em>illustrative</em>, built from the review-round and adoption reasoning in the calculator; watch which steps appear on the path.',
+    intro: 'You want about 30 teams to follow one technical decision, and none of them report to you. Each row is one choice about how you run it; pick one option per row. Then read the diagram (it shows which steps exist on your path), the meters and the verdict. A green bar is good and a red bar is bad. The numbers are <em>illustrative</em>, built from the review-round and adoption reasoning in the calculator.',
+    meterHelp: {
+      'Time to decision': 'Days from the first step until someone has decided. Lower is better, but a very fast decision with no review is not a good one.',
+      'Buy-in': 'How much the people affected really support the decision. Higher is better; low buy-in means quiet resistance later.',
+      'Decision quality': 'How likely the decision is to be the right one, given the review and the evidence behind it. Higher is better.',
+      'Time to 80% adoption': 'Months until four teams in five have finished moving. Lower is better.',
+      'Migration effort per team': 'Weeks of work each team needs to move. Lower is better.',
+      'Reversibility (record + context)': 'How safely you can revisit the decision later, because the reasons and rejected options were written down. Higher is better.'
+    },
     controls: [
-      { id: 'proc', label: 'Decision process', type: 'seg', value: 'rfc', options: [
-        { v: 'hall', l: 'Hallway / chat' }, { v: 'rfc', l: 'RFC with deadline' }, { v: 'board', l: 'Architecture board' }, { v: 'adr', l: 'ADR + async review' }] },
-      { id: 'pre', label: 'Pre-wiring', type: 'seg', value: 'key', options: [
-        { v: 'none', l: 'None' }, { v: 'key', l: 'Key stakeholders' }] },
-      { id: 'ev', label: 'Evidence', type: 'seg', value: 'proto', options: [
-        { v: 'opinion', l: 'Opinion' }, { v: 'proto', l: 'Benchmark / prototype' }] },
-      { id: 'adopt', label: 'Adoption strategy', type: 'seg', value: 'paved', options: [
-        { v: 'mandate', l: 'Mandate' }, { v: 'paved', l: 'Paved road + migration tooling' }] }
+      { id: 'proc', label: 'How the decision is made', hint: 'The process you use to reach a decision.', type: 'seg', value: 'rfc', options: [
+        { v: 'hall', l: 'Hallway / chat', hint: 'A few people agree in conversation and announce it. Fastest. No review, no record, and other teams feel ignored.' }, { v: 'rfc', l: 'RFC with deadline', hint: 'A written proposal with a named decider and a date when comments close. Good review and support; takes about two weeks.' }, { v: 'board', l: 'Architecture board', hint: 'A committee of senior engineers reviews it in a meeting. Carries authority, but it is slow and puts objections in front of an audience.' }, { v: 'adr', l: 'ADR + written review', hint: 'A short decision record is proposed and people comment in writing in their own time. Light and well recorded; best for medium-sized decisions.' }] },
+      { id: 'pre', label: 'Private talks first (pre-wiring)', hint: 'Whether you meet the people who can block the decision one to one before the formal review.', type: 'seg', value: 'key', options: [
+        { v: 'none', l: 'None', hint: 'Skip the private talks. Saves a few days now. Objections then arrive as surprises, in public, and cost a whole review round.' }, { v: 'key', l: 'Key stakeholders', hint: 'Meet the two or three people who can block it. Costs about 3 days. Their concerns are answered in the document before anyone objects.' }] },
+      { id: 'ev', label: 'What backs your claim', hint: 'Whether the main claim in the proposal rests on a measurement or on your word.', type: 'seg', value: 'proto', options: [
+        { v: 'opinion', l: 'Opinion', hint: 'You argue from experience. No extra work, but it is your opinion against theirs, and the debate drags on.' }, { v: 'proto', l: 'Benchmark / prototype', hint: 'A short prototype (a spike) or a measurement. Costs about 4 days. Data usually ends the debate and improves the decision.' }] },
+      { id: 'adopt', label: 'How teams are moved to the new way', hint: 'What makes teams actually migrate after the decision.', type: 'seg', value: 'paved', options: [
+        { v: 'mandate', l: 'Mandate', hint: 'Management orders every team to migrate. Teams start quickly, but each does the work by hand (3 weeks) and resents it.' }, { v: 'paved', l: 'Paved road + migration tooling', hint: 'You provide a template and a script that does most of the work (1 week per team). Teams move because it is easy. You have to build the tooling.' }] }
     ],
     evaluate(s) {
       const clamp = (x) => Math.max(0, Math.min(1, x));
@@ -276,20 +315,20 @@ SD.register({
         { k: 'Reversibility (record + context)', v: lvl(rev), s: rev, hint: 'can you revisit it safely?' }
       ];
       const notes = [];
-      if (s.proc === 'hall') notes.push('Fastest to "decide", but there is <b>no record</b> and no review: expect the decision to be reopened and silently ignored.');
-      if (s.proc === 'board') notes.push('A board adds a calendar slot and an audience. Without pre-wiring it becomes the place where <b>objections are discovered</b> instead of resolved.');
-      if (s.proc === 'adr') notes.push('ADR + async review: the proposed ADR is the RFC. Lightweight and well recorded; best for decisions of moderate blast radius.');
-      if (!pre && s.proc !== 'hall') notes.push('No pre-wiring: each surprise objection costs about a <b>review round</b>, and public objections harden.');
-      if (!ev) notes.push('Opinion versus opinion is decided by rank or stamina. A <b>2–5 day spike</b> usually ends the debate.');
-      if (s.adopt === 'mandate') notes.push('A mandate starts migrations, but each team does the work by hand and resents it. Pair it with tooling.');
-      if (paved) notes.push('A paved road plus a codemod cuts per-team effort and makes adoption <b>the easy path</b>; publish a deprecation date.');
+      if (s.proc === 'hall') notes.push('Fastest to "decide", but there is <b>no record</b> and no review: expect the decision to be argued again and quietly ignored.');
+      if (s.proc === 'board') notes.push('A board adds a meeting slot and an audience. Without private talks first, it becomes the place where <b>objections are first heard</b> instead of settled.');
+      if (s.proc === 'adr') notes.push('ADR + written review: the proposed ADR does the job of the RFC. Light and well recorded; best for decisions that affect a moderate number of teams.');
+      if (!pre && s.proc !== 'hall') notes.push('No private talks first: each surprise objection costs about one <b>review round</b>, and people who object in public rarely back down.');
+      if (!ev) notes.push('Opinion against opinion is settled by rank or by who lasts longest. A <b>2–5 day prototype</b> usually ends the debate.');
+      if (s.adopt === 'mandate') notes.push('A mandate gets migrations started, but each team does the work by hand and resents it. Pair it with tooling.');
+      if (paved) notes.push('A paved road plus a codemod (a script that rewrites the code) cuts the work per team and makes adoption <b>the easy path</b>. Publish an end date for the old way too.');
       let verdict;
-      if (s.proc === 'hall') verdict = '❌ <b>Fast but fragile.</b> A hallway decision has no reviewers, no record and no adoption plan; it will be reopened.';
-      else if (!pre && s.proc === 'board') verdict = '⚠ <b>Expect an ambush.</b> Unprepared boards turn into the first time stakeholders see the design.';
-      else if (!ev) verdict = '⚠ <b>Process without evidence.</b> Add a benchmark or prototype for the claim that matters most.';
-      else if (s.adopt === 'mandate') verdict = '👍 <b>Good decision, slow adoption.</b> Build migration tooling so the mandate is cheap to follow.';
-      else if (pre) verdict = '✅ <b>Influence done right:</b> pre-wired, evidence-based, recorded, and adopted through a paved road.';
-      else verdict = '👍 <b>Solid, but slower than needed.</b> Pre-wire the two or three people who can block it.';
+      if (s.proc === 'hall') verdict = '❌ <b>Bad for any decision that affects other teams: fast but fragile.</b> A hallway decision has no reviewers, no record and no support, so it will be argued again. Fine only for a small choice inside one team. <b>To fix it:</b> choose "RFC with deadline" or "ADR + written review".';
+      else if (!pre && s.proc === 'board') verdict = '⚠ <b>Risky: expect to be surprised in the meeting.</b> The board will be the first time stakeholders see the design, and they will object in front of everyone. <b>To fix it:</b> set private talks to "Key stakeholders".';
+      else if (!ev) verdict = '⚠ <b>Weak: a process with no evidence.</b> The debate is your opinion against theirs. <b>To fix it:</b> set "What backs your claim" to "Benchmark / prototype" for the claim that matters most.';
+      else if (s.adopt === 'mandate') verdict = '👍 <b>Good decision, costly adoption.</b> Right for something urgent such as a security fix. For anything else teams do 3 weeks of work by hand. <b>To improve it:</b> choose the paved road so the order is cheap to follow.';
+      else if (pre) verdict = '✅ <b>Good for a cross-team decision that is hard to undo.</b> Concerns were heard in private, the claim is backed by data, the reasons are recorded, and teams move because the new way is easy. The cost: a few extra days of preparation and the work of building the tooling.';
+      else verdict = '👍 <b>Good, but slower than it needs to be.</b> Surprise objections add a review round. <b>To fix it:</b> talk first to the two or three people who can block it.';
       const hide = [];
       if (s.proc !== 'board') hide.push('board');
       if (!ev) hide.push('spike');
@@ -319,7 +358,7 @@ SD.register({
 
   widget: {
     title: 'RFC lifecycle simulator',
-    caption: 'Four stakeholders review your proposal, each with a hidden concern. <b>Tap a card</b> to select a stakeholder, then choose actions: pre-wire them, add a benchmark, address their objection, set a deadline, or escalate to the decider. Every action costs days. Watch sign-off states change, then read the <b>ADR generated</b> from what you did.'
+    caption: 'You are proposing to replace three job queues with one standard. Four stakeholders must sign off: Security, Finance, the operations team (site reliability engineering, SRE) and Product. Each has a concern you cannot see yet. <b>Tap a card</b> to select a stakeholder, then press an action. Every action costs days, shown on the bar at the bottom. The dot on each card moves right (towards "Signed off", good) or left (towards "Objects", bad). Try this order first: press <b>Send out for review</b> straight away and watch everyone object in public. Then press Reset and do it properly: <b>Talk in private</b> to each person, <b>Add a measurement</b>, <b>Answer in writing</b>, then send it out. The log says after each action whether it helped and why. What to notice: the well-prepared run is accepted with far more support. The decision record (ADR) at the bottom is rewritten from what you did.'
   },
 
   realWorld: {
@@ -363,23 +402,23 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['Artefact', '<b>RFC / design doc</b>: rich, invites comments before deciding', '<b>ADR</b>: short record of the outcome', 'Both for big cross-team decisions (RFC first, ADR after); ADR alone for team-local significant choices'],
-      ['Who decides', '<b>Consensus</b>: everyone must agree', '<b>Consultation + named decider</b>', 'Decider almost always; consensus only in tiny groups or for values-level principles'],
-      ['Review forum', '<b>Architecture board</b>: synchronous, authoritative', '<b>Async comment period</b> with deadline', 'Async by default; board for one-way doors that need executive cover or budget'],
-      ['Template weight', '<b>Heavy</b> (15 sections, mandatory)', '<b>Light</b> (Nygard\'s 5 parts, MADR minimal)', 'Light, scaled to blast radius; heavy templates turn RFCs into bureaucracy'],
-      ['Adoption', '<b>Mandate</b> with deadline', '<b>Paved road</b>: tooling, templates, champions', 'Paved road first; add a deprecation date (a soft mandate) once the road exists'],
-      ['Changing a decision', '<b>Edit</b> the old record', '<b>Supersede</b> with a new ADR', 'Always supersede: the old context explains why things look the way they do']
+      ['What you write', '<b>RFC / design doc</b>: detailed, invites comments before deciding', '<b>ADR</b>: short record of the outcome', 'Both for big cross-team decisions (RFC first, ADR after). An ADR alone for important choices inside one team'],
+      ['Who decides', '<b>Consensus</b>: everyone must agree', '<b>Consultation + named decider</b>: everyone is heard, one person decides', 'A decider almost always. Consensus only in very small groups or for basic principles and values'],
+      ['Where it is reviewed', '<b>Architecture board</b>: a meeting, carries authority', '<b>Written comment period</b> with a deadline (asynchronous: people comment in their own time)', 'Written review by default. A board for decisions that are very hard to undo (one-way doors) and need budget or backing from executives'],
+      ['Size of the template', '<b>Heavy</b> (15 sections, mandatory)', '<b>Light</b> (Nygard\'s 5 parts, or the minimal MADR template)', 'Light, and sized to how many teams the decision affects. Heavy templates turn RFCs into bureaucracy'],
+      ['Adoption', '<b>Mandate</b> with a deadline', '<b>Paved road</b>: tooling, templates, champions', 'Paved road first. Add a deprecation date (a soft mandate) once the road exists'],
+      ['Changing a decision', '<b>Edit</b> the old record', '<b>Supersede</b> it with a new ADR', 'Always supersede: the old context explains why things look the way they do']
     ]
   },
 
   failures: [
-    { f: '<b>RFC as bureaucracy</b>: every change needs a long doc and a board slot', detect: 'Small RFCs wait weeks; engineers route around the process; template has unused sections', fix: 'Tier by blast radius: one-paragraph ADR for local choices, RFC only for cross-team or one-way doors; publish a target time to decision' },
-    { f: '<b>Decisions without records</b>', detect: 'Same debate every quarter; new joiners ask "why?" and nobody knows; decisions live in chat', fix: 'ADR for every accepted RFC, linked from the repo; CI-generated decision log; answer "why?" with a link' },
-    { f: '<b>Analysis paralysis</b>', detect: 'RFC open &gt; 60 days, third comment round, "needs more analysis" with no question named', fix: 'Set a comment deadline and a decider; turn open questions into a time-boxed spike; for two-way doors decide with about 70% of the information' },
-    { f: '<b>Reopening settled decisions</b>', detect: 'A senior newcomer relitigates in a big channel; people quietly ignore an accepted ADR', fix: 'Reopen only with new information, via a new RFC that may supersede; ask dissenters to record "disagree and commit"' },
-    { f: '<b>Review-meeting ambush</b>', detect: 'Stakeholders first see the design in the meeting; objections are public and personal', fix: 'Pre-wire blockers one to one; put their concerns in the doc with your answer before the review' },
-    { f: '<b>Decide and walk away</b>', detect: 'ADR accepted, adoption flat after a quarter; old and new systems both growing', fix: 'Adoption plan in the RFC: paved road, codemod, champions, deprecation date, adoption dashboard' },
-    { f: '<b>Design by committee</b>', detect: 'Every reviewer\'s pet feature is added; the doc grows, the design loses its point', fix: 'Goals and <b>non-goals</b> up front; the decider owns coherence; park extras as future work' }
+    { f: '<b>RFC as bureaucracy</b>: every change needs a long document and a slot at the board', detect: 'Small RFCs wait weeks; engineers work around the process; the template has sections nobody fills in', fix: 'Scale the process to how many teams are affected: a one-paragraph ADR for local choices, an RFC only for cross-team or hard-to-undo decisions. Publish a target time to decision' },
+    { f: '<b>Decisions without records</b>', detect: 'The same debate every quarter; new joiners ask "why?" and nobody knows; decisions live in chat', fix: 'An ADR for every accepted RFC, linked from the code repository; a list of decisions generated automatically by continuous integration (CI); answer "why?" with a link' },
+    { f: '<b>Analysis paralysis</b> (studying forever, never deciding)', detect: 'An RFC open &gt; 60 days, a third round of comments, "needs more analysis" with no question named', fix: 'Set a comment deadline and a decider. Turn open questions into a short prototype with a time limit. For decisions that are easy to undo, decide with about 70% of the information' },
+    { f: '<b>Reopening settled decisions</b>', detect: 'A senior newcomer argues it again in a big channel; people quietly ignore an accepted ADR', fix: 'Reopen only with new information, through a new RFC that may supersede the old ADR. Ask those who disagree to record "disagree and commit"' },
+    { f: '<b>Surprised in the review meeting</b>', detect: 'Stakeholders first see the design in the meeting; objections are public and personal', fix: 'Talk to the people who can block it one to one first (pre-wiring). Put their concerns in the document with your answer before the review' },
+    { f: '<b>Decide and walk away</b>', detect: 'The ADR is accepted but adoption is flat after three months; the old and the new systems are both growing', fix: 'An adoption plan in the RFC: paved road, codemod, champions, deprecation date, adoption dashboard' },
+    { f: '<b>Design by committee</b>', detect: 'Every reviewer gets a favourite feature added; the document grows and the design loses its point', fix: 'State goals and <b>non-goals</b> (what you will not do) at the start. The decider keeps the design coherent. Move extras to future work' }
   ],
 
   interview: [

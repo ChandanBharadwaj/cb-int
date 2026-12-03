@@ -3,31 +3,31 @@ SD.register({
   domain: 9,
   title: 'Conway\'s Law & Team Topologies',
   examples: 'Conway 1968, Team Topologies',
-  tagline: 'Your system ends up shaped like the <b>communication structure</b> of the organisation that builds it, so design the teams and the architecture <b>together</b>.',
+  tagline: 'A software system ends up shaped like the <b>way the teams that build it talk to each other</b>. So design the teams and the architecture <b>together</b>.',
   tldr: {
-    problem: 'Teams are cut by skill (frontend, backend, DBA, ops), so every feature crosses four teams, waits in four queues, and the code grows the same four tightly coupled layers.',
-    idea: 'Accept <b>Conway\'s Law</b> and use it on purpose: give each <b>stream-aligned team</b> a slice of the domain it owns end to end, back it with a <b>platform</b> it consumes as a service, and keep <b>cognitive load</b> within what one team of 5–9 people can hold.',
-    insight: 'You cannot draw service boundaries that cut across team boundaries and expect them to last. The <b>Inverse Conway Manoeuvre</b>: change the team structure first, and the architecture follows.',
+    problem: 'Teams are split by skill: a frontend team (screens), a backend team (server logic), a database administrator (DBA) team and an operations (ops) team. Every feature then needs all four teams and waits in four queues. The code grows the same four layers, tightly tied together.',
+    idea: '<b>Conway\'s Law</b> (Melvin Conway, 1968) says a system copies the communication structure of the organisation that builds it. Accept it and use it on purpose. Give each <b>stream-aligned team</b> one slice of the business that it owns from end to end: screens, server logic and data. Support these teams with a <b>platform</b>: shared tools, such as release pipelines, that they use by themselves without asking anyone. And keep the <b>cognitive load</b>, the amount a team must hold in its head, within what one team of 5–9 people can manage.',
+    insight: 'You cannot draw boundaries between services that cut across the boundaries between teams and expect them to last: the code drifts back to match the teams. The answer is the <b>Inverse Conway Manoeuvre</b>: change the team structure first, to match the architecture you want, and the architecture follows.',
     numbers: [
-      { v: '1968', l: 'Conway\'s "How Do Committees Invent?" published in Datamation' },
-      { v: '4 · 3', l: 'team types · interaction modes (Team Topologies, Skelton & Pais, 2019)' },
-      { v: 'up to 6×', l: 'less modular code from tightly coupled orgs in matched pairs (MacCormack et al., 2012)' }
+      { v: '1968', l: 'Conway\'s "How Do Committees Invent?" published in Datamation magazine' },
+      { v: '4 · 3', l: '4 kinds of team · 3 ways for teams to work together (Team Topologies, Skelton & Pais, 2019)' },
+      { v: 'up to 6×', l: 'less modular code from tightly coupled organisations, comparing matched pairs of products (MacCormack et al., 2012)' }
     ]
   },
 
   intro: {
-    what: 'Conway\'s Law says that the structure of a software system <b>copies the way the people who build it talk to each other</b>. Teams that talk all day build parts that are tightly connected; teams that rarely talk build parts joined by a thin, formal interface. <b>Team Topologies</b> is a practical method that uses this: it designs teams, their boundaries and how they interact so the architecture you want is the easy one to build.',
+    what: 'A company with many engineers splits them into <b>teams</b>, and each team owns part of the software. How you split them looks like a management question. It is also an architecture question, because of an observation made by Melvin Conway in 1968.<br><br><b>Conway\'s Law</b> says: the structure of a software system <b>copies the way the people who build it talk to each other</b>. People who sit in one team talk all day, so the parts they build become closely tied together. Two teams that rarely talk agree on a small, formal connection between their parts, called an <b>interface</b>. So the lines between teams become the lines between the parts of the system.<br><br>This matters because of <b>hand-offs</b>. A hand-off is a point where work must stop and wait for another team. If one feature needs three teams, it waits in three lists of pending work (three <b>backlogs</b>), and most of its <b>lead time</b>, the time from request to release, is waiting.<br><br><b>Team Topologies</b> (a 2019 book by Matthew Skelton and Manuel Pais) is a practical method built on Conway\'s Law. It names four kinds of team:<br>• A <b>stream-aligned team</b> owns one slice of the business, such as checkout, from end to end. Most teams should be this kind.<br>• A <b>platform team</b> provides shared tools (release pipelines, monitoring) that other teams use by themselves.<br>• An <b>enabling team</b> coaches other teams in a new skill for a few weeks, then leaves.<br>• A <b>complicated-subsystem team</b> owns one part that needs rare specialists, such as fraud detection.<br><br>It also names three ways two teams can work together: <b>collaboration</b> (working closely for a limited time), <b>X-as-a-Service</b> (one team uses what the other provides, with almost no talking) and <b>facilitating</b> (one team coaches the other).<br><br>The main idea: decide the architecture you want, then shape the teams to match it. This is the <b>Inverse Conway Manoeuvre</b>. And size what each team owns to its <b>cognitive load</b>: how much a team of 5–9 people can keep in their heads.',
     analogy: {
       icon: '🏗️',
       title: 'Building a house with three separate trades',
       text: 'Hire one company for walls, another for plumbing and a third for wiring, and make them talk only through formal change requests. You get a house where the pipes and cables run exactly where the contracts said, and every change needs all three companies to agree. A small crew that builds the whole kitchen together moves faster, and the kitchen fits together better. The analogy has a limit: software teams can also share a <i>platform</i> (like a shared toolbox) without having to coordinate on every job.'
     },
-    problem: 'A company splits engineering into a <b>frontend team</b>, a <b>backend team</b> and a <b>database team</b>. A simple feature such as "save for later" needs a button, an endpoint and a column, so it waits in three backlogs. The code also ends up in three layers that must release together. The question this topic answers is: <b>how should we cut the teams so that most changes need only one team?</b>',
+    problem: 'A company splits its engineers into a <b>frontend team</b>, a <b>backend team</b> and a <b>database team</b>. Product asks for a small feature: a "save for later" button in the shopping cart.<br><br>The feature needs three things: a button (frontend), a server endpoint (backend) and a new column in a table (database). So it sits in <b>three backlogs</b> and passes through <b>two hand-offs</b>. The hands-on work is about 5 days. If each hand-off waits about 4 days for the next team to have time, the feature takes 5 + 2 × 4 = <b>13 days</b>, and 8 of them are waiting.<br><br>The code suffers too. It ends up as three layers, one per team, that can only be released together.<br><br>If one team owned the cart from end to end, the same feature would take the 5 days of work and no hand-offs. So the question this topic answers is: <b>how should we split the teams so that most changes need only one team?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Organise by skill: one team per layer',
-        text: 'It feels efficient: specialists sit together, share standards and review each other\'s work. Each team owns one <b>technical layer</b> of the system.',
+        text: 'It feels efficient: specialists sit together, share standards and review each other\'s work. Each team owns one <b>technical layer</b> of the system: screens, server logic or data. <b>This works until</b> a feature needs more than one layer, and almost every feature does.',
         scene: {
           nodes: [
             { id: 'pm', label: 'Product', sub: 'new feature', kind: 'person', at: [210, 0] },
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Every feature becomes a relay race',
-        text: 'One feature now needs <b>three teams</b>, three backlogs and two hand-offs. Each hand-off waits for the next team\'s sprint. The code mirrors the org: a UI layer, an API layer and a shared database that all have to <b>release together</b>.',
+        text: 'One feature now needs <b>three teams</b>, three backlogs and two hand-offs. At each hand-off the work waits until the next team has time. The code mirrors the organisation: a screen layer, a server layer and a shared database that all have to <b>release together</b>. <b>This is the problem:</b> most of the time a feature takes is waiting between teams, not work.',
         scene: {
           nodes: [
             { id: 'pm', label: 'Product', sub: 'waiting…', kind: 'person', at: [210, 0] },
@@ -60,7 +60,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Organise by flow: one team per slice of the business',
-        text: 'A <b>stream-aligned team</b> owns "Checkout" end to end: UI, API and data. A <b>platform team</b> offers deployment and monitoring as a <b>self-service product</b>. Most features now need one team and zero hand-offs.',
+        text: 'A <b>stream-aligned team</b> owns "Checkout" from end to end: screens, server logic and data. A <b>platform team</b> offers releasing and monitoring as tools the other teams use by themselves (<b>self-service</b>). <b>This is the fix because</b> most features now need one team and zero hand-offs. <b>Choose otherwise</b> when one team of 5–9 people builds everything: then there are no team boundaries to fix, and one well-organised application is fine.',
         scene: {
           nodes: [
             { id: 'pm', label: 'Product', sub: 'new feature', kind: 'person', at: [210, 0] },
@@ -89,71 +89,88 @@ SD.register({
     ],
     glossary: [
       { term: 'Conway\'s Law', def: 'Organisations produce system designs that copy their own communication structure.' },
-      { term: 'Inverse Conway Manoeuvre', def: 'Changing team structure on purpose so the desired architecture emerges.' },
-      { term: 'Stream-aligned team', def: 'A team aligned to one flow of change (a product, journey or user segment) that delivers end to end.' },
-      { term: 'Platform team', def: 'A team that offers internal services (deploy, observability, data) that stream-aligned teams consume with little coordination.' },
+      { term: 'Inverse Conway Manoeuvre', def: 'Changing the team structure on purpose so that the architecture you want appears.' },
+      { term: 'Team Topologies', def: 'A 2019 book and method by Skelton and Pais: four kinds of team and three ways for teams to interact.' },
+      { term: 'Stream-aligned team', def: 'A team aligned to one flow of change (a product, a user journey or a group of users) that delivers it from end to end.' },
+      { term: 'Component team / layer team', def: 'A team that owns one technical layer (all screens, or all databases) for every feature. The opposite of a stream-aligned team.' },
+      { term: 'Platform team', def: 'A team that offers internal services (releasing, monitoring, data) that stream-aligned teams use with little coordination.' },
       { term: 'Enabling team', def: 'Specialists who coach other teams in a new skill for a limited time, then step away.' },
-      { term: 'Cognitive load', def: 'How much a team must keep in its head to do its work; Team Topologies splits it into intrinsic, extraneous and germane.' },
-      { term: 'Fracture plane', def: 'A natural seam along which to split a system and its team, such as a business domain, a regulatory boundary or a different rate of change.' },
-      { term: 'Hand-off', def: 'A point where work must wait for another team before it can continue.' }
+      { term: 'Complicated-subsystem team', def: 'A small team of specialists that owns one part too difficult for a stream-aligned team to carry, such as fraud scoring.' },
+      { term: 'Interaction modes', def: 'Three ways two teams work together. Collaboration: closely, for a limited time. X-as-a-Service (XaaS): one uses what the other provides, like a product. Facilitating: one coaches the other.' },
+      { term: 'Cognitive load', def: 'How much a team must keep in its head to do its work. Team Topologies splits it into intrinsic (the skill itself), extraneous (chores around the work, such as setting up tools) and germane (the business problem, the useful part).' },
+      { term: 'Fracture plane', def: 'A natural line along which to split a system and its team, such as a business area, a legal boundary or parts that change at different speeds.' },
+      { term: 'Bounded context', def: 'A term from domain-driven design: one part of the business with its own clear language and model, such as "orders" or "search". A good line for a team boundary.' },
+      { term: 'Hand-off', def: 'A point where work must wait for another team before it can continue.' },
+      { term: 'Backlog / sprint', def: 'A backlog is the list of work a team has not started. A sprint is a fixed period, often two weeks, for which a team plans its work.' },
+      { term: 'Lead time', def: 'The time from asking for a change to having it released. It is one of the delivery measures from DevOps Research and Assessment (DORA).' },
+      { term: 'DORA', def: 'DevOps Research and Assessment: a research group known for four measures of software delivery, including lead time.' },
+      { term: 'Flow efficiency', def: 'Hands-on work time divided by total lead time. Low values mean the work mostly waits.' },
+      { term: 'Coupling', def: 'How strongly two parts depend on each other. Tightly coupled parts must change and be released together.' },
+      { term: 'Monolith / distributed monolith', def: 'A monolith is one application released as a whole. A distributed monolith is the worst of both: separate services that still have to be released together.' },
+      { term: 'Self-service', def: 'A team can get what it needs (a database, a release pipeline) by itself, without filing a request and waiting.' },
+      { term: 'Thinnest Viable Platform', def: 'The smallest platform that helps: it can be a page of documentation and a few templates.' },
+      { term: 'DBA / DB', def: 'Database administrator: a specialist who looks after databases. DB is short for database.' },
+      { term: 'CI/CD', def: 'Continuous integration and continuous delivery: the automated pipeline that builds, tests and releases code.' },
+      { term: 'SLO / SLA', def: 'A service level objective (SLO) is a measurable target a team sets for its service. A service level agreement (SLA) is such a promise made formally to customers.' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Design teams and architecture together</b>: every service boundary should match a team boundary',
-      'Cut teams along <b>fracture planes</b>: business domain (bounded context), regulation, change cadence, risk, user persona',
-      'Default to <b>stream-aligned teams</b>; add platform, enabling and complicated-subsystem teams only to reduce their load',
-      'Give every team a <b>team API</b>: what it owns, how to ask it for things, how it communicates',
-      'Choose an <b>interaction mode</b> per team pair: collaboration (time-boxed), X-as-a-Service or facilitating',
-      'Size the scope to the team: limit <b>cognitive load</b>, not just headcount (5–9 people per team)'
+      '<b>Design teams and architecture together</b>: every boundary between services should match a boundary between teams',
+      'Split teams along <b>fracture planes</b> (natural lines): business area (bounded context), regulation, how often things change, risk, type of user',
+      'Default to <b>stream-aligned teams</b>; add platform, enabling and complicated-subsystem teams only to reduce the load on them',
+      'Give every team a <b>team API</b>: a one-page description of what it owns, how to ask it for things, and how it communicates',
+      'Choose an <b>interaction mode</b> for each pair of teams: collaboration (for a limited time), X-as-a-Service or facilitating',
+      'Size what a team owns to the team: limit <b>cognitive load</b>, not just the number of people (5–9 per team)'
     ],
     nonFunctional: [
       '<b>Hand-offs per feature</b> ≤ 1 for most work (measure from tickets)',
-      '<b>Lead time</b> for change measured and falling (a DORA metric)',
-      '<b>Cross-team dependency edges</b> &lt; ~20% of all service edges (rule of thumb)',
-      'Every service and repo has <b>exactly one owning team</b> in the catalog',
-      'Platform onboarding is <b>self-service</b>: a new service reaches production without a ticket',
-      'Collaboration periods have an <b>end date</b> (e.g. 1–3 months, rule of thumb)'
+      '<b>Lead time</b> for a change (request to release) measured and falling; it is one of the DevOps Research and Assessment (DORA) metrics',
+      '<b>Dependencies that cross a team boundary</b> &lt; ~20% of all dependencies between services (rule of thumb)',
+      'Every service and code repository has <b>exactly one owning team</b> in the service catalog (the list of all services)',
+      'Joining the platform is <b>self-service</b>: a new service reaches production without filing a ticket',
+      'Collaboration periods have an <b>end date</b> (for example 1–3 months, rule of thumb)'
     ],
     outOfScope: [
       '<b>Component / layer teams</b> for product work: every feature becomes a relay race',
-      'A shared <b>"integration" team</b> that wires other teams\' changes together',
-      'A <b>platform run as a ticket queue</b> instead of a product',
-      'A <b>distributed monolith</b>: services that must deploy together because the teams were never separated',
-      'Copying the <b>"Spotify model"</b> names (squads, tribes) without its context'
+      'A shared <b>"integration" team</b> that joins together the changes of other teams',
+      'A <b>platform run as a ticket queue</b> (file a request and wait) instead of as a product',
+      'A <b>distributed monolith</b>: services that must be released together because the teams were never separated',
+      'Copying the names of the <b>"Spotify model"</b> (squads, tribes) without its context'
     ]
   },
 
   calculator: {
+    intro: 'This shows why teams exist at all, and what hand-offs between them cost. The first two inputs are the number of engineers and the size of a team. They give the number of <b>communication paths</b>: pairs of people (or teams) who may need to talk. The other three inputs describe a typical feature: how many <b>other teams</b> it needs, how long the work <b>waits</b> each time it is handed to another team, and how many days of real <b>work</b> it contains. What to look for: the <b>flow efficiency</b>, the share of the total time that is real work. Try this: lower "Other teams a typical feature needs" from 1.5 to 0.5, which is what stream-aligned teams do, and watch flow efficiency rise from 45% to 71%.',
     inputs: [
-      { id: 'eng', label: 'Engineers in the product group', min: 5, max: 1000, value: 120, log: true },
-      { id: 'size', label: 'Team size', min: 3, max: 15, value: 8, unit: 'people' },
-      { id: 'deps', label: 'Other teams a typical feature needs', min: 0, max: 6, step: 0.5, value: 1.5 },
-      { id: 'delay', label: 'Wait per hand-off (queue + sprint alignment)', min: 0.5, max: 20, step: 0.5, value: 4, unit: 'days' },
-      { id: 'work', label: 'Hands-on work per feature', min: 1, max: 30, value: 5, unit: 'days' }
+      { id: 'eng', label: 'Engineers in the product group', help: 'Everyone who builds this product.', min: 5, max: 1000, value: 120, log: true },
+      { id: 'size', label: 'People per team', help: 'Team Topologies recommends 5 to 9. Smaller teams cannot cover everything they own; larger ones split up informally.', min: 3, max: 15, value: 8, unit: 'people' },
+      { id: 'deps', label: 'Other teams a typical feature needs', help: 'On average, how many teams besides the owning team must do something. Lower is better. Layer teams push it up; stream-aligned teams push it towards 0.', min: 0, max: 6, step: 0.5, value: 1.5 },
+      { id: 'delay', label: 'Wait per hand-off', help: 'Days the work sits in the queue of another team until that team has time for it. Lower is better.', min: 0.5, max: 20, step: 0.5, value: 4, unit: 'days' },
+      { id: 'work', label: 'Hands-on work per feature', help: 'Days of real work the feature needs, with no waiting counted.', min: 1, max: 30, value: 5, unit: 'days' }
     ],
     outputs: [
-      { label: 'Number of teams', f: (v) => Math.ceil(v.eng / v.size) },
-      { label: 'Paths if everyone talks to everyone: n(n−1)/2', f: (v) => v.eng * (v.eng - 1) / 2 },
-      { label: 'Paths in a team-of-teams (inside teams + between teams)', f: (v) => { const t = Math.ceil(v.eng / v.size); return t * v.size * (v.size - 1) / 2 + t * (t - 1) / 2; } },
-      { label: 'Lead time added by hand-offs', unit: 'days', f: (v) => Math.round(v.deps * v.delay * 10) / 10 },
-      { label: 'Flow efficiency (work ÷ total lead time)', fmt: 'pct', f: (v) => v.work / (v.work + v.deps * v.delay) },
-      { label: 'Features needing cross-team coordination', fmt: 'pct', f: (v) => 1 - Math.exp(-v.deps) }
+      { label: 'Number of teams', help: 'Engineers divided by people per team, rounded up.', f: (v) => Math.ceil(v.eng / v.size) },
+      { label: 'Paths if everyone talks to everyone: n(n−1)/2', help: 'Pairs of people with no team structure. It grows very fast with headcount, which is why large groups must split into teams.', f: (v) => v.eng * (v.eng - 1) / 2 },
+      { label: 'Paths with teams (inside teams + between teams)', help: 'Pairs inside each team plus pairs of teams. Far lower than the line above; lower is easier to manage.', f: (v) => { const t = Math.ceil(v.eng / v.size); return t * v.size * (v.size - 1) / 2 + t * (t - 1) / 2; } },
+      { label: 'Waiting added by hand-offs', help: 'Other teams needed × wait per hand-off. Days in which nobody works on the feature. Lower is better.', unit: 'days', f: (v) => Math.round(v.deps * v.delay * 10) / 10 },
+      { label: 'Flow efficiency (work ÷ total time)', help: 'Share of the total time that is real work. Higher is better; a low value means the feature mostly waits.', fmt: 'pct', f: (v) => v.work / (v.work + v.deps * v.delay) },
+      { label: 'Features that need at least one other team', help: 'Share of features that cannot be finished by one team alone. Lower is better.', fmt: 'pct', f: (v) => 1 - Math.exp(-v.deps) }
     ],
-    note: 'Communication paths use the classic <b>n(n−1)/2</b> from Brooks: 120 people have 7,140 possible pairs, but 15 teams of 8 have 420 inside teams plus 105 between teams. The coordination share assumes the number of other teams per feature is <em>Poisson-distributed</em> with the mean you set, so P(≥ 1) = 1 − e<sup>−mean</sup>. Wait per hand-off and work days are <em>estimates</em>: measure your own from ticket timestamps.'
+    note: '<b>How the numbers are worked out.</b> Communication paths use the classic formula <b>n(n−1)/2</b>, known from Fred Brooks: 120 people have 7,140 possible pairs, but 15 teams of 8 have 420 pairs inside teams plus 105 pairs of teams. Waiting is the number of other teams times the wait per hand-off, and flow efficiency is work ÷ (work + waiting). The last output assumes the number of other teams per feature varies randomly around the average you set (a <em>Poisson distribution</em>), so the chance of needing at least one is 1 − e<sup>−average</sup>. The wait per hand-off and the work days are <em>estimates</em>: measure your own from the timestamps on your tickets. <b>What to notice:</b> with the default values a feature has 5 days of work and 6 days of waiting. Faster engineers would not fix that; fewer hand-offs would.'
   },
 
   api: [
-    { m: 'DOC', p: 'Team API (one page per team)', d: 'Mission, the services and repos it owns, its <b>interaction mode</b> with each neighbour, how to request work, on-call rota, chat channel, roadmap, SLOs it promises, and its working agreements.' },
+    { m: 'DOC', p: 'Team API (one page per team)', d: 'A description of a team for other teams: its mission, the services and repositories it owns, its <b>interaction mode</b> with each neighbour, how to request work, who is on call, its chat channel, its roadmap, the service level objectives (SLOs, measurable targets) it promises, and its working agreements.' },
     { m: 'DOC', p: 'Team interaction map', d: 'A diagram of all teams by type (stream-aligned, platform, enabling, complicated-subsystem) with arrows labelled <b>collaboration</b> (with an end date), <b>X-as-a-Service</b> or <b>facilitating</b>. Reviewed every quarter.' },
-    { m: 'YAML', p: 'Ownership map: catalog-info.yaml + CODEOWNERS', d: 'Every component has one <code>owner</code> team, a <code>system</code> and a <code>domain</code> in the service catalog; CODEOWNERS makes that owner a required reviewer. No owner, no deploy.' },
-    { m: 'DOC', p: 'RACI per capability', d: 'For shared concerns (auth, payments, data retention): who is <b>R</b>esponsible, <b>A</b>ccountable (exactly one), <b>C</b>onsulted, <b>I</b>nformed. Use it to kill "everyone and no one owns it".' },
-    { m: 'ADR', p: 'Reorg / team boundary ADR', d: 'The decision record for a team change: the fracture plane chosen, the cognitive-load evidence, the expected effect on hand-offs and lead time, and the date you will review it.' },
-    { m: 'SLO', p: 'Platform service SLOs', d: 'The platform as a product: "a new service reaches production in &lt; 1 day, self-service", "CI p50 &lt; 10 min". Measured and published like any external SLA.' }
+    { m: 'YAML', p: 'Ownership map: catalog-info.yaml + CODEOWNERS', d: 'Every component has one <code>owner</code> team, a <code>system</code> and a <code>domain</code> in the service catalog. The CODEOWNERS file makes that owner a required reviewer of changes. No owner, no release.' },
+    { m: 'DOC', p: 'RACI per capability', d: 'A RACI (responsible, accountable, consulted, informed) table for shared concerns such as login, payments or data retention: who is <b>R</b>esponsible (does the work), <b>A</b>ccountable (answers for it; exactly one), <b>C</b>onsulted, <b>I</b>nformed. Use it to end "everyone and no one owns it".' },
+    { m: 'ADR', p: 'Reorg / team boundary ADR', d: 'An architecture decision record (ADR) for a change to the teams (a reorganisation): the fracture plane chosen, the evidence about cognitive load, the expected effect on hand-offs and lead time, and the date you will review it.' },
+    { m: 'SLO', p: 'Platform service SLOs', d: 'The platform treated as a product with targets: "a new service reaches production in &lt; 1 day, self-service", "half of all automated builds (CI) finish in &lt; 10 min (the median, p50)". Measured and published like a service level agreement (SLA) with an outside customer.' }
   ],
   dataModel: [
-    { name: 'teams', store: 'Service catalog (Backstage Group)', fields: [['team_id', 'text', 'pk'], ['type', 'stream | platform | enabling | complicated', 'idx'], ['size', 'int'], ['mission', 'text'], ['channel', 'text'], ['oncall_rota', 'text']], note: 'The source of truth for the team API. HR systems model reporting lines, not ownership.' },
+    { name: 'teams', store: 'Service catalog (Backstage Group)', fields: [['team_id', 'text', 'pk'], ['type', 'stream | platform | enabling | complicated', 'idx'], ['size', 'int'], ['mission', 'text'], ['channel', 'text'], ['oncall_rota', 'text']], note: 'The source of truth for the team API. Human resources (HR) systems record who reports to whom, not who owns what.' },
     { name: 'service_ownership', store: 'Service catalog (Component)', fields: [['service_id', 'text', 'pk'], ['owner_team', 'text', 'fk'], ['system', 'text', 'idx'], ['domain', 'text', 'idx'], ['lifecycle', 'enum']], note: 'Exactly one owner per service. Shared ownership means no ownership.' },
     { name: 'service_dependency', store: 'Catalog relations / tracing', fields: [['from_service', 'text', 'pk'], ['to_service', 'text', 'pk'], ['kind', 'sync | async | data'], ['calls_per_day', 'bigint']], note: 'Join with ownership to find edges that cross team boundaries: the coupling Conway warns about.' },
     { name: 'team_interaction', store: 'Team interaction map', fields: [['team_a', 'text', 'pk'], ['team_b', 'text', 'pk'], ['mode', 'collab | xaas | facilitating'], ['started', 'date'], ['review_by', 'date', 'idx']], note: 'Collaboration rows must have a <code>review_by</code> date; a collaboration that never ends is a missing boundary.' }
@@ -172,7 +189,7 @@ SD.register({
       { id: 'svc2', label: 'Search svc', sub: 'owned by Search', kind: 'service', wide: [480, 260], tall: [210, 220], tip: 'Its own index and API.' },
       { id: 'risk', label: 'Fraud scoring', sub: 'API: score(order)', kind: 'service', wide: [670, 260], tall: [350, 220], tip: 'Consumed by Checkout as a service through a stable, versioned API.' },
       { id: 'db1', label: 'Orders DB', sub: 'private to Checkout', kind: 'store', wide: [100, 370], tall: [70, 330], tip: 'No other team reads it directly. Shared databases are the most common hidden cross-team coupling.' },
-      { id: 'pp', label: 'Internal platform', sub: 'CI/CD · k8s · obs', kind: 'service', wide: [480, 370], tall: [210, 330], tip: 'Self-service: templates, pipelines, runtime, dashboards. Consumed X-as-a-Service.' },
+      { id: 'pp', label: 'Internal platform', sub: 'CI/CD · k8s · obs', kind: 'service', wide: [480, 370], tall: [210, 330], tip: 'Self-service: templates, build and release pipelines (CI/CD), a place to run services (Kubernetes, k8s), dashboards (observability). Used X-as-a-Service.' },
       { id: 'plat', label: 'Platform team', sub: 'X-as-a-Service', kind: 'team', wide: [860, 370], tall: [350, 330], tip: 'Runs the platform as a product with users (the stream teams), a roadmap and SLOs.' }
     ],
     edges: [
@@ -194,54 +211,70 @@ SD.register({
 
   scenarios: [
     {
-      id: 'flow', title: 'A feature in a stream-aligned team', tone: 'ok',
+      id: 'flow', title: 'One team owns the whole feature', tone: 'ok',
       steps: [
-        { text: 'Product asks for "pay later at checkout". It goes to <b>one team</b>: Checkout owns the whole buy flow.', flow: ['prod>s1'], badges: { s1: 'owns it' } },
-        { text: 'The team changes its UI, API and <b>its own database</b> in one sprint. No other team\'s backlog is involved.', flow: ['s1>svc1', 'svc1>db1'], ok: ['s1'] },
-        { text: 'It calls Fraud scoring through a <b>stable, versioned API</b> (X-as-a-Service). No meeting is needed for a new field that is optional.', flow: ['svc1>risk'], badges: { risk: 'v2 API' } },
-        { text: 'Deployment is <b>self-service</b> on the internal platform: pipeline template, canary, dashboards. No ticket to an ops team.', flow: ['svc1>pp'], ok: ['pp', 'svc1'], badges: { s1: ['0 hand-offs', 'ok'] }, tone: 'ok' }
+        { text: 'Product asks for "pay later at checkout". The request goes to <b>one team</b>: the Checkout team owns the whole buying flow. It is a <b>stream-aligned team</b>.', status: 'correct', flow: ['prod>s1'], badges: { s1: 'owns it' } },
+        { text: 'The team changes its screens, its server logic and <b>its own database</b> in one sprint (one planning period). <b>This is right:</b> the backlog of no other team is involved, so nothing waits.', status: 'correct', flow: ['s1>svc1', 'svc1>db1'], ok: ['s1'] },
+        { text: 'Checkout calls the Fraud scoring service through a <b>stable, versioned interface</b>. The two teams interact as X-as-a-Service: Checkout uses what Fraud provides. A new optional field needs no meeting.', status: 'correct', flow: ['svc1>risk'], badges: { risk: 'v2 API' } },
+        { text: 'Releasing is <b>self-service</b> on the internal platform: a ready-made pipeline, a gradual release to a few users first (a canary), and dashboards. No request to an operations team.', status: 'correct', flow: ['svc1>pp'], ok: ['pp', 'svc1'], badges: { s1: ['0 hand-offs', 'ok'] }, tone: 'ok' },
+        { text: '<b>The result: one team, zero hand-offs, the feature takes only its work time.</b> Choose stream-aligned teams for product work whenever several teams build one product. The cost: each team must cover every skill it needs, so it needs a platform to take the chores away.', status: 'choose', nodes: ['s1', 'pp'], ok: ['s1'], badges: { s1: ['stream-aligned', 'ok'] } }
       ]
     },
     {
-      id: 'layers', title: 'Conway in action: layer teams', tone: 'err',
+      id: 'layers', title: 'Teams split by skill: Conway\'s Law in action', tone: 'err',
       steps: [
-        { text: 'Same org chart, but cut <b>by skill</b>: a frontend, a backend and a DBA team, plus an ops team that takes tickets.', nodes: ['s1', 's2', 'cs', 'plat'] },
-        { text: 'The feature starts in Frontend, then is <b>handed off</b> to Backend, which waits for its next sprint.', flow: ['prod>s1', 's1>s2'], warn: ['s2'], badges: { s2: ['next sprint', 'warn'] } },
-        { text: 'Backend needs a column, so a ticket goes to the DBA team, and then a deploy ticket goes to Ops. <b>Three hand-offs</b> for one small feature.', flow: ['s2>cs', 'cs>plat'], err: ['cs', 'plat'], badges: { cs: ['ticket', 'err'], plat: ['ticket', 'err'] } },
-        { text: 'The code copies the org: <b>UI layer → API layer → shared schema</b>. Every release touches all three and must ship together. This is Conway\'s Law, not bad luck.', nodes: ['svc1', 'svc2', 'risk'], err: ['svc1', 'svc2', 'risk'], badges: { svc2: ['lockstep', 'err'] }, tone: 'err' }
+        { text: 'The same people, but split <b>by skill</b>: a frontend team, a backend team and a database administrator (DBA) team, plus an operations (ops) team that works from requests (tickets).', status: 'problem', nodes: ['s1', 's2', 'cs', 'plat'] },
+        { text: 'The feature starts in the Frontend team. Then it is <b>handed off</b> to the Backend team, where it waits for the next sprint.', status: 'problem', flow: ['prod>s1', 's1>s2'], warn: ['s2'], badges: { s2: ['next sprint', 'warn'] } },
+        { text: 'Backend needs a new column, so a ticket goes to the DBA team. Then a release ticket goes to Ops. That is <b>three hand-offs</b> for one small feature, and the work waits at each one.', status: 'wrong', flow: ['s2>cs', 'cs>plat'], err: ['cs', 'plat'], badges: { cs: ['ticket', 'err'], plat: ['ticket', 'err'] } },
+        { text: 'The code copies the organisation: <b>a screen layer → a server layer → a shared database schema</b>. Every release touches all three, and they must go out together. This is Conway\'s Law at work, not bad luck.', status: 'wrong', nodes: ['svc1', 'svc2', 'risk'], err: ['svc1', 'svc2', 'risk'], badges: { svc2: ['lockstep', 'err'] }, tone: 'err' },
+        { text: '<b>What went wrong:</b> the team boundaries cut across every feature. <b>To fix it:</b> split the teams by slice of the business, not by skill. <b>Teams by skill are still right</b> for rare specialists who serve everyone, such as a small database-expert group that coaches others, but not for everyday product work.', status: 'wrong', nodes: ['s1', 's2', 'cs'], err: ['s2', 'cs'], badges: { s1: ['split by business slice', 'warn'] }, tone: 'err' }
       ]
     },
     {
-      id: 'inverse', title: 'Inverse Conway Manoeuvre', tone: 'info',
+      id: 'inverse', title: 'Change the teams first (Inverse Conway Manoeuvre)', tone: 'info',
       steps: [
-        { text: 'Leadership picks the <b>target architecture first</b>: services per business capability (bounded contexts), each with its own data.', nodes: ['lead'], badges: { lead: 'target' } },
-        { text: 'Then it draws <b>teams along the same fracture planes</b>: one stream-aligned team per capability, each 5–9 people, each owning its services and data.', flow: ['lead>s1', 'lead>s2'], ok: ['s1', 's2'] },
-        { text: 'An <b>enabling team</b> coaches the new teams in things they never owned before (on-call, observability, database migrations) for a fixed period.', flow: ['lead>en', 'en>s1'], badges: { en: '8 weeks' } },
-        { text: 'Old shared code is split as the teams take ownership. The org now <b>pulls</b> the architecture toward the target instead of fighting it.', flow: ['s1>svc1', 's2>svc2'], ok: ['svc1', 'svc2', 'db1'], tone: 'ok' }
+        { text: 'Management picks the <b>architecture it wants first</b>: one group of services per business area (per bounded context), each with its own data.', nodes: ['lead'], badges: { lead: 'target' } },
+        { text: 'Then it draws the <b>teams along the same lines</b>: one stream-aligned team per business area, each with 5–9 people, each owning its services and its data. <b>This is the fix:</b> team boundaries and service boundaries now match.', status: 'fix', flow: ['lead>s1', 'lead>s2'], ok: ['s1', 's2'] },
+        { text: 'The new teams must now do things they never did before: answer alerts, monitor, change the database safely. An <b>enabling team</b> coaches them for a fixed period, here 8 weeks, and then leaves.', status: 'fix', flow: ['lead>en', 'en>s1'], badges: { en: '8 weeks' } },
+        { text: 'The old shared code is split up as the teams take ownership. The organisation now <b>pulls</b> the architecture towards the target, where before it pulled it away.', status: 'correct', flow: ['s1>svc1', 's2>svc2'], ok: ['svc1', 'svc2', 'db1'], tone: 'ok' },
+        { text: '<b>Choose this</b> when you want a different architecture and the current teams keep rebuilding the old one. Move one team and its services at a time. <b>Do not reorganise</b> to fix a problem that is really an unclear product direction: new team names will not help.', status: 'choose', nodes: ['lead', 's1', 's2'], badges: { lead: ['teams first', 'info'] } }
       ]
     },
     {
-      id: 'queue', title: 'At scale: platform becomes a ticket queue', tone: 'warn',
+      id: 'queue', title: 'Growing: the platform team becomes a waiting line', tone: 'warn',
       steps: [
-        { text: 'The company grows to 20 stream teams. The platform team still provisions databases and pipelines <b>by ticket</b>.', flow: [['svc1>pp', 'svc2>pp', 'risk>pp']], warn: ['plat'], badges: { plat: ['40 open tickets', 'warn'] }, tone: 'warn' },
-        { text: 'Every stream team now has a <b>hidden hand-off</b> on every new service. Lead time grows while the platform team burns out.', nodes: ['s1', 's2', 'plat'], err: ['plat'], warn: ['s1', 's2'], badges: { s1: ['waiting', 'warn'] }, tone: 'err' },
-        { text: 'Fix: treat the platform as a <b>product</b>. Start with the <b>Thinnest Viable Platform</b> (docs and templates), then automate the most common requests into self-service.', flow: ['plat>pp'], ok: ['pp'], badges: { pp: ['self-service', 'ok'] } },
-        { text: 'The interaction mode becomes true <b>X-as-a-Service</b>: stream teams use the platform without talking to the platform team. The team\'s backlog is the roadmap, not tickets.', flow: ['svc1>pp', 'svc2>pp'], ok: ['plat', 's1', 's2'], tone: 'ok' }
+        { text: 'The company grows to 20 stream-aligned teams. The platform team still creates every database and every pipeline by hand, <b>on request (by ticket)</b>.', status: 'problem', flow: [['svc1>pp', 'svc2>pp', 'risk>pp']], warn: ['plat'], badges: { plat: ['40 open tickets', 'warn'] }, tone: 'warn' },
+        { text: 'Every stream-aligned team now has a <b>hidden hand-off</b> each time it needs a new service. Lead time grows, and the platform team is exhausted. <b>This is the problem:</b> the queue grows with the number of teams.', status: 'problem', nodes: ['s1', 's2', 'plat'], err: ['plat'], warn: ['s1', 's2'], badges: { s1: ['waiting', 'warn'] }, tone: 'err' },
+        { text: '<b>The fix:</b> treat the platform as a <b>product</b> whose users are the other teams. Start with the <b>Thinnest Viable Platform</b>: documentation and templates. Then automate the most common requests so teams can do them alone.', status: 'fix', flow: ['plat>pp'], ok: ['pp'], badges: { pp: ['self-service', 'ok'] } },
+        { text: 'The interaction is now real <b>X-as-a-Service</b>: stream-aligned teams use the platform without talking to the platform team. The platform team works on its own plan of improvements, not on tickets.', status: 'correct', flow: ['svc1>pp', 'svc2>pp'], ok: ['plat', 's1', 's2'], tone: 'ok' },
+        { text: '<b>Tickets are acceptable</b> for rare, risky requests in a small company. <b>Choose self-service</b> for anything teams ask for often. Start thin, and add to the platform only when several teams ask for the same thing.', status: 'choose', nodes: ['plat', 'pp'], ok: ['pp'], badges: { pp: ['self-service for common needs', 'ok'] } }
       ]
     },
     {
-      id: 'distmono', title: 'Distributed monolith (org smell)', tone: 'err',
+      id: 'distmono', title: 'Separate services that cannot be released apart', tone: 'err',
       steps: [
-        { text: 'Checkout calls Fraud scoring <b>synchronously</b>, and both read the same order tables. The teams talk daily to keep them in step.', flow: ['svc1>risk', 'svc1>db1'], warn: ['risk'] },
-        { text: 'Fraud changes a field. Checkout breaks in production. Now every release of either service <b>needs both teams</b> in the room.', nodes: ['risk', 'svc1', 'cs', 's1'], err: ['svc1', 'risk'], badges: { svc1: ['broken', 'err'] }, tone: 'err' },
-        { text: 'The services are separate, but the <b>teams never were</b>: a permanent "collaboration" with no end date. Conway predicts exactly this coupling.', flow: ['s1>s2'], warn: ['s1', 'cs'] },
-        { text: 'Fix both sides: a <b>versioned contract</b> with consumer-driven tests, Fraud owns its own data, and the team interaction becomes <b>X-as-a-Service</b>.', flow: ['cs>risk', 'svc1>risk'], ok: ['risk', 'svc1'], badges: { risk: ['contract v2', 'ok'] }, tone: 'ok' }
+        { text: 'Checkout calls Fraud scoring and waits for the answer (a <b>synchronous</b> call), and both services read the same order tables. The two teams talk daily to keep the services in step.', status: 'problem', flow: ['svc1>risk', 'svc1>db1'], warn: ['risk'] },
+        { text: 'The Fraud team changes a field. Checkout breaks in production. From now on, every release of either service <b>needs both teams</b> in the room.', status: 'wrong', nodes: ['risk', 'svc1', 'cs', 's1'], err: ['svc1', 'risk'], badges: { svc1: ['broken', 'err'] }, tone: 'err' },
+        { text: 'This is a <b>distributed monolith</b>: the services are separate, but the <b>teams never were</b>. They are in a permanent "collaboration" with no end date. Conway\'s Law predicts exactly this: teams that talk all day build parts that are tied together.', status: 'problem', flow: ['s1>s2'], warn: ['s1', 'cs'] },
+        { text: '<b>Fix both sides.</b> In the code: a <b>versioned contract</b> (an agreed interface that only changes in announced versions), with automatic tests written by the team that uses it, and Fraud gets its own data. In the organisation: the two teams switch to <b>X-as-a-Service</b>.', status: 'fix', flow: ['cs>risk', 'svc1>risk'], ok: ['risk', 'svc1'], badges: { risk: ['contract v2', 'ok'] }, tone: 'ok' },
+        { text: '<b>Close collaboration is right</b> for a limited time, while two teams are still finding out where the boundary should be. <b>It is wrong as a permanent state:</b> give it an end date, then move to a stable interface. Splitting the code without separating the teams never lasts.', status: 'choose', nodes: ['s1', 'cs', 'risk'], badges: { risk: ['stable interface', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Ask one question: <b>how many teams does a typical feature need?</b> If the answer is more than one, the team boundaries are in the wrong place. The choices below move them.', status: 'choose', nodes: ['prod', 's1'], badges: { prod: ['teams per feature?', 'info'] } },
+        { text: '<b>One team of 5–9 builds everything:</b> change nothing. One well-organised application (a monolith) is fine, and it is what Conway\'s Law predicts for one team.', status: 'correct', nodes: ['s1', 'svc1'], ok: ['s1'], badges: { s1: ['one team: keep it simple', 'ok'] } },
+        { text: '<b>Several teams on one product:</b> make them <b>stream-aligned</b>. Each owns one slice of the business from end to end, with its own data. Never split everyday product work by skill.', status: 'correct', flow: ['prod>s1', 's1>svc1', 'svc1>db1'], ok: ['s1', 's2'], badges: { s2: ['stream-aligned', 'ok'] } },
+        { text: '<b>Teams keep rebuilding the same tools:</b> add a <b>platform team</b> and make its tools self-service. <b>Teams lack a skill:</b> add an <b>enabling team</b> that coaches and leaves. <b>One part needs rare experts:</b> give it to a <b>complicated-subsystem team</b>.', status: 'correct', flow: ['svc1>pp', 'en>s1', 'cs>risk'], ok: ['pp', 'en', 'cs'], badges: { pp: ['shared tools', 'info'], en: ['coaching', 'info'], cs: ['rare experts', 'info'] } },
+        { text: '<b>Between two teams:</b> choose X-as-a-Service when the boundary is clear, collaboration for a limited time while it is not, and facilitating when one team is teaching the other.', status: 'correct', flow: ['svc1>risk'], ok: ['risk'], badges: { risk: ['X-as-a-Service', 'ok'] } },
+        { text: '<b>Never:</b> layer teams for product work; a platform that is only a ticket queue; a collaboration with no end date; or new team names with the old ownership. Each keeps the hand-offs in place.', status: 'wrong', nodes: ['plat', 's1', 's2'], err: ['plat'], badges: { plat: ['no ticket queue', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'Each control is a real organisational choice for a 60-engineer product group. Watch which teams appear, the path a feature takes, and the meters. Numbers are <em>illustrative</em>, built from hand-off counts and the cognitive-load reasoning in Team Topologies.',
+    intro: 'You are organising a product group of 60 engineers. Each row is one real choice about the teams; pick an option or move the slider. The diagram shows which teams exist and the path one feature takes to production (the live system). Then read the meters and the verdict. A green bar is good and a red bar is bad. The numbers are <em>illustrative</em>, built from counting hand-offs and from the cognitive-load reasoning in Team Topologies.',
     diagram: {
       title: 'How a feature reaches production',
       nodes: [
@@ -262,14 +295,23 @@ SD.register({
         { from: 'sa', to: 'plat' }, { from: 'sb', to: 'plat' }, { from: 'plat', to: 'prodn' }, { from: 'en', to: 'sa', dashed: true, bend: 0.3 }
       ]
     },
+    meterHelp: {
+      'Lead time per feature': 'Days from asking for a feature to having it released, including waiting between teams. Lower is better.',
+      'Cross-team hand-offs': 'How many times a typical feature must wait for another team. Lower is better.',
+      'Cognitive load (per team)': 'How much each team must keep in its head. Lower is better; a fuller bar means lower load.',
+      'Architectural coupling': 'How strongly the parts of the system depend on each other, so that they must change and be released together. Lower is better; a fuller bar means less coupling.',
+      'Team autonomy': 'How much a team can finish and release without asking another team. Higher is better.',
+      'Consistency of standards': 'How similar the tools and practices are across teams. Higher is better.',
+      'Teams (60 engineers)': 'How many teams the 60 engineers form at the chosen size. Green when the size is in the recommended range of 5 to 9 people.'
+    },
     controls: [
-      { id: 'org', label: 'Org structure', type: 'seg', value: 'platform', options: [
-        { v: 'layer', l: 'Component / layer teams' }, { v: 'stream', l: 'Stream-aligned teams' }, { v: 'platform', l: 'Stream + platform' }, { v: 'enabling', l: '+ enabling team' }] },
-      { id: 'mode', label: 'Main interaction mode between teams', type: 'seg', value: 'xaas', options: [
-        { v: 'collab', l: 'Collaboration' }, { v: 'xaas', l: 'X-as-a-Service' }, { v: 'facil', l: 'Facilitating' }] },
-      { id: 'mat', label: 'Platform / infra maturity', type: 'seg', value: 'tvp', options: [
-        { v: 'tickets', l: 'Tickets' }, { v: 'tvp', l: 'Thinnest viable (docs + templates)' }, { v: 'self', l: 'Self-service product' }] },
-      { id: 'size', label: 'Team size', type: 'range', min: 3, max: 15, step: 1, value: 7, unit: 'people' }
+      { id: 'org', label: 'How the teams are split', hint: 'The basic shape of the organisation: what each team owns.', type: 'seg', value: 'platform', options: [
+        { v: 'layer', l: 'Component / layer teams', hint: 'One team per skill: frontend, backend, database, operations. Specialists sit together and standards are consistent. Every feature crosses all the teams.' }, { v: 'stream', l: 'Stream-aligned teams', hint: 'Each team owns one slice of the business from end to end. Few hand-offs. With no platform, every team also builds its own tooling, which is a heavy load.' }, { v: 'platform', l: 'Stream + platform', hint: 'Stream-aligned teams plus a platform team that provides shared tools. Few hand-offs and a lighter load per team. The platform team costs people.' }, { v: 'enabling', l: '+ enabling team', hint: 'As the previous option, plus a small team that coaches the others in new skills and then steps away. Best consistency; a few more people not building features.' }] },
+      { id: 'mode', label: 'Main way teams work with each other', hint: 'The usual interaction mode between two teams, in Team Topologies terms.', type: 'seg', value: 'xaas', options: [
+        { v: 'collab', l: 'Collaboration', hint: 'Teams work closely together day to day. Good for exploring something new. As a permanent habit it costs time and ties the teams and their code together.' }, { v: 'xaas', l: 'X-as-a-Service', hint: 'One team uses what another provides through a clear interface, with almost no talking. Least coordination; needs a boundary that is already well understood.' }, { v: 'facil', l: 'Facilitating', hint: 'One team coaches another until it can do the work alone. Spreads skills and standards; works best with a dedicated enabling team.' }] },
+      { id: 'mat', label: 'How teams get infrastructure', hint: 'How a team obtains a database, a release pipeline or a server.', type: 'seg', value: 'tvp', options: [
+        { v: 'tickets', l: 'Tickets', hint: 'File a request and wait for another team to do it. Cheap to set up. It is a hand-off on every change.' }, { v: 'tvp', l: 'Thinnest viable (docs + templates)', hint: 'Documentation and ready-made templates that teams follow themselves. Cheap, and removes most of the waiting.' }, { v: 'self', l: 'Self-service product', hint: 'Automated tools: a team gets what it needs in minutes without asking. Least waiting and most consistency; costs the most to build.' }] },
+      { id: 'size', label: 'People per team', hint: 'Team Topologies recommends 5 to 9. Below 5 a team cannot cover its area and its alerts. Above 9 it has too many people to coordinate inside and tends to split informally.', type: 'range', min: 3, max: 15, step: 1, value: 7, unit: 'people' }
     ],
     evaluate(s) {
       const E = 60;
@@ -304,22 +346,22 @@ SD.register({
         { k: 'Teams (60 engineers)', v: teams + ' teams of ' + s.size, s: s.size >= 5 && s.size <= 9 ? 0.9 : 0.4, hint: '5–9 sweet spot' }
       ];
       const notes = [];
-      if (s.org === 'layer') notes.push('Every feature crosses Frontend → Backend → DBA → Ops. Conway predicts a <b>layered system</b> where all layers release together.');
-      if (s.org === 'stream') notes.push('Stream teams own their code, but with no platform each team rebuilds pipelines and monitoring: <b>extraneous cognitive load</b> and drifting standards.');
+      if (s.org === 'layer') notes.push('Every feature crosses Frontend → Backend → database team → Ops. Conway\'s Law predicts a <b>layered system</b> in which all layers are released together.');
+      if (s.org === 'stream') notes.push('Stream-aligned teams own their code, but with no platform each team rebuilds release pipelines and monitoring. That is <b>extraneous cognitive load</b> (chores around the real work), and standards drift apart.');
       if (hasPlat && s.mat === 'tickets') notes.push('A platform that works by ticket is a <b>hidden hand-off</b> on every change. Make the most common requests self-service first.');
-      if (s.mat === 'tvp') notes.push('A <b>Thinnest Viable Platform</b> can be a wiki page and a few templates. Grow it only when stream teams pull for more.');
-      if (s.mode === 'collab') notes.push('Collaboration is great for discovery but expensive. <b>Time-box it</b>; a collaboration with no end date usually means a boundary is missing.');
-      if (s.mode === 'facil' && s.org !== 'enabling') notes.push('Facilitating works best with a dedicated <b>enabling team</b> that leaves once the skill has transferred.');
-      if (small) notes.push('Teams under 5 cannot carry on-call plus a domain; services get split to fit teams and coupling rises.');
-      if (big) notes.push('A team of ' + s.size + ' has ' + (s.size * (s.size - 1) / 2) + ' internal communication paths and tends to split informally. Split along a fracture plane.');
+      if (s.mat === 'tvp') notes.push('A <b>Thinnest Viable Platform</b> can be a wiki page and a few templates. Grow it only when the stream-aligned teams ask for more.');
+      if (s.mode === 'collab') notes.push('Collaboration is very good for exploring something new, but it is expensive. <b>Give it an end date.</b> A collaboration with no end date usually means a boundary is missing.');
+      if (s.mode === 'facil' && s.org !== 'enabling') notes.push('Facilitating works best with a dedicated <b>enabling team</b> that leaves once the skill has been passed on.');
+      if (small) notes.push('Teams of fewer than 5 cannot cover both their alerts and a business area. Services then get split to fit the small teams, and coupling rises.');
+      if (big) notes.push('A team of ' + s.size + ' has ' + (s.size * (s.size - 1) / 2) + ' pairs of people who may need to talk, and it tends to split informally. Split it along a fracture plane (a natural line in the business).');
       let verdict;
-      if (s.org === 'layer') verdict = '❌ <b>Component teams make every feature a relay race</b> (' + handoffs.toFixed(1) + ' hand-offs). Re-cut the teams along business streams.';
-      else if (hasPlat && s.mat === 'tickets' && s.mode === 'xaas') verdict = '⚠ <b>"X-as-a-Service" over tickets is a queue, not a service.</b> Invest in self-service before calling it a platform.';
-      else if (s.size < 4 || s.size > 11) verdict = '⚠ <b>Team size is outside the 5–9 range</b> that Team Topologies recommends. Fix the size before tuning anything else.';
-      else if (s.mode === 'collab') verdict = '⚠ <b>Collaboration as the default</b> keeps teams coupled. Use it for a fixed discovery period, then move to X-as-a-Service.';
-      else if (s.org === 'enabling' && s.mat === 'self') verdict = '✅ <b>Close to the Team Topologies target:</b> stream-aligned teams, a self-service platform and an enabling team that coaches and leaves.';
-      else if (hasPlat) verdict = '👍 <b>Good shape.</b> Stream teams own flow, the platform removes extraneous load. Keep maturing the platform as a product.';
-      else verdict = '👍 <b>Fast flow, but each team carries too much.</b> Add a platform team when teams start rebuilding the same infrastructure.';
+      if (s.org === 'layer') verdict = '❌ <b>Bad for product work: teams split by skill make every feature a relay race</b> (' + handoffs.toFixed(1) + ' hand-offs). Acceptable only when one small group builds everything. <b>To fix it:</b> set "How the teams are split" to stream-aligned teams.';
+      else if (hasPlat && s.mat === 'tickets' && s.mode === 'xaas') verdict = '⚠ <b>Misleading: "X-as-a-Service" through tickets is a waiting line, not a service.</b> Teams still wait for the platform team on every change. <b>To fix it:</b> set "How teams get infrastructure" to templates or self-service.';
+      else if (s.size < 4 || s.size > 11) verdict = '⚠ <b>Risky: the team size is far outside the 5–9 range</b> that Team Topologies recommends. ' + (s.size < 4 ? 'Teams this small cannot cover what they own.' : 'Teams this large split up informally.') + ' <b>To fix it:</b> move "People per team" to between 5 and 9 before changing anything else.';
+      else if (s.mode === 'collab') verdict = '⚠ <b>Costly: collaboration as the normal state keeps teams and their code tied together.</b> It is right only for a limited period of exploring. <b>To fix it:</b> set the interaction to X-as-a-Service once the boundary is clear.';
+      else if (s.org === 'enabling' && s.mat === 'self') verdict = '✅ <b>Good for a product group of this size: close to the Team Topologies target.</b> Stream-aligned teams, a self-service platform, and an enabling team that coaches and leaves. The cost: people on the platform and enabling teams who do not build features.';
+      else if (hasPlat) verdict = '👍 <b>Good shape for most product groups.</b> Stream-aligned teams own the flow of features, and the platform takes the chores away. <b>To improve it:</b> keep moving the platform towards self-service.';
+      else verdict = '👍 <b>Good for speed, but each team carries too much.</b> Fine for a few teams. <b>To fix it as you grow:</b> add a platform team when teams start rebuilding the same infrastructure.';
       const hide = { layer: ['sa', 'sb', 'plat', 'en'], stream: ['fe', 'be', 'dba', 'plat', 'en'], platform: ['fe', 'be', 'dba', 'ops', 'en'], enabling: ['fe', 'be', 'dba', 'ops'] }[s.org];
       let flow;
       if (s.org === 'layer') flow = ['prod>fe', 'fe>be', 'be>dba', 'dba>ops', 'ops>prodn'];
@@ -341,7 +383,7 @@ SD.register({
 
   widget: {
     title: 'Org chart vs dependency graph: Conway alignment',
-    caption: 'Left: the <b>teams</b> and how much they must talk. Right: the <b>services</b> and their dependencies, coloured by owning team. Red dashed edges cross a team boundary. Pick a reorganisation, or <b>tap a service</b> to move it to another team, then press <b>Ship feature</b> to count the hand-offs.'
+    caption: 'Two pictures of one online shop. <b>Right:</b> its 10 services, with arrows for which service depends on which. The colour of a box is the team that owns it. A thick arrow joins two services that usually change together for one feature; a thin arrow is a stable call that rarely changes. A <b style="color:var(--err)">red dashed</b> arrow crosses a team boundary: that is where work has to be handed to another team. <b>Left:</b> the teams, and a number on each line for how many dependencies join them. Try this order: with <b>Teams by layer</b> selected, press <b>Build this feature</b> for "Save for later": 2 hand-offs. Then press <b>Teams by business slice</b> and build it again: 0 hand-offs. Then try <b>One big team</b>: no hand-offs, but one team owns too much. You can also <b>tap a service</b> to move it to another team. What to notice: the <b>Conway alignment</b> score is high (good) when the services that change together belong to the same team. The log says after each action whether the result is good or bad.'
   },
 
   realWorld: {
@@ -378,21 +420,21 @@ SD.register({
   tradeoffs: {
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
-      ['Team boundary', '<b>Component / layer teams</b>: deep specialism, consistent standards', '<b>Stream-aligned teams</b>: end-to-end ownership, few hand-offs', 'Stream-aligned for product work; keep specialists in enabling or complicated-subsystem teams'],
-      ['Interaction mode', '<b>Collaboration</b>: fast discovery, shared ownership', '<b>X-as-a-Service</b>: low coordination, clear contract', 'Collaborate while the boundary is unknown (time-boxed), then switch to XaaS'],
-      ['Platform scope', '<b>Thinnest Viable Platform</b>: docs, templates, a few paved paths', '<b>Full internal platform</b>: self-service infra, data, observability', 'Start thin; grow only when several stream teams pull for the same thing'],
-      ['Team size', '<b>Small (4–6)</b>: fast decisions, fewer paths', '<b>Larger (8–9)</b>: can carry on-call and a bigger domain', 'Size to the domain\'s cognitive load, within 5–9; split along a fracture plane beyond that'],
-      ['Change approach', '<b>Big-bang reorg</b>: one clear moment', '<b>Incremental Inverse Conway</b>: move one team and its services at a time', 'Incremental, unless the current structure is blocking almost every feature']
+      ['Team boundary', '<b>Component / layer teams</b>: deep specialists, consistent standards', '<b>Stream-aligned teams</b>: own a slice from end to end, few hand-offs', 'Stream-aligned for product work. Keep specialists in enabling or complicated-subsystem teams'],
+      ['Interaction mode', '<b>Collaboration</b>: fast exploring, shared ownership', '<b>X-as-a-Service (XaaS)</b>: little coordination, a clear interface', 'Collaborate for a limited time while the boundary is unknown, then switch to XaaS'],
+      ['Platform scope', '<b>Thinnest Viable Platform</b>: documentation, templates, a few ready-made paths', '<b>Full internal platform</b>: self-service infrastructure, data and monitoring', 'Start thin. Grow only when several stream-aligned teams ask for the same thing'],
+      ['Team size', '<b>Small (4–6)</b>: fast decisions, fewer people to coordinate', '<b>Larger (8–9)</b>: can cover its alerts and a bigger business area', 'Size the team to the cognitive load of its area, within 5–9. Beyond that, split along a fracture plane'],
+      ['Change approach', '<b>Big-bang reorganisation</b>: everything changes at one clear moment', '<b>Step-by-step Inverse Conway</b>: move one team and its services at a time', 'Step by step, unless the current structure blocks almost every feature']
     ]
   },
   failures: [
-    { f: 'Component teams: every feature is a relay', detect: 'Tickets show 2+ teams per feature; flow efficiency &lt; 20%', fix: 'Re-cut into stream-aligned teams along business capabilities; move layer specialists into enabling roles.' },
-    { f: 'Shared "integration" team', detect: 'A team whose backlog is other teams\' merges and releases', fix: 'Give integration to the stream teams with contract tests; disband or turn it into an enabling team.' },
-    { f: 'Platform as a ticket queue', detect: 'Platform backlog grows with the number of teams; long waits for infra', fix: 'Run the platform as a product: user research, roadmap, SLOs and self-service for the top requests.' },
-    { f: 'Distributed monolith', detect: 'Services must deploy together; cross-team sync calls and shared DB tables', fix: 'Align service and team boundaries, own data per service, versioned contracts, async events where possible.' },
-    { f: 'Cognitive overload', detect: 'Team owns too many services; on-call burnout; slow onboarding', fix: 'Move extraneous load to the platform, hand a subdomain to a new team, or add an enabling team for a while.' },
-    { f: 'Copying the "Spotify model"', detect: 'New names (squads, tribes) but the same hand-offs and approvals', fix: 'Measure hand-offs and lead time, not titles; change ownership and interaction modes, not labels.' },
-    { f: 'Reorg without architecture', detect: 'Teams renamed, but services and repos still shared across them', fix: 'Pair every team change with an ownership map update (catalog + CODEOWNERS) and a migration plan for the code.' }
+    { f: 'Component teams: every feature is a relay', detect: 'Tickets show 2 or more teams per feature; flow efficiency (work time ÷ total time) &lt; 20%', fix: 'Re-split into stream-aligned teams along business areas; move layer specialists into enabling roles.' },
+    { f: 'Shared "integration" team', detect: 'A team whose backlog is merging and releasing the work of other teams', fix: 'Give integration to the stream-aligned teams, with contract tests (automatic checks of the agreed interface); disband the team or turn it into an enabling team.' },
+    { f: 'Platform as a ticket queue', detect: 'The platform backlog grows with the number of teams; long waits for infrastructure', fix: 'Run the platform as a product: ask its users what they need, keep a roadmap, set service level objectives (SLOs), and make the most common requests self-service.' },
+    { f: 'Distributed monolith', detect: 'Services must be released together; calls between teams that wait for an answer (synchronous) and shared database tables', fix: 'Make service and team boundaries match, give each service its own data, use versioned contracts, and send events that do not wait for an answer (asynchronous) where possible.' },
+    { f: 'Cognitive overload', detect: 'A team owns too many services; on-call engineers are exhausted; new people take long to become useful', fix: 'Move the chores (extraneous load) to the platform, hand part of the business area to a new team, or add an enabling team for a while.' },
+    { f: 'Copying the "Spotify model"', detect: 'New names (squads, tribes) but the same hand-offs and approvals', fix: 'Measure hand-offs and lead time, not titles; change who owns what and how teams interact, not the labels.' },
+    { f: 'Reorganisation without architecture', detect: 'Teams renamed, but services and repositories still shared between them', fix: 'Pair every team change with an update of the ownership map (service catalog + CODEOWNERS file) and a plan to move the code.' }
   ],
 
   interview: [

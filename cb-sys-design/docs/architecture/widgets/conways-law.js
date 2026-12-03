@@ -18,8 +18,8 @@ SD.widget('conways-law', function (root, ctx) {
     ['chk', 'cat', 1], ['chk', 'acc', 1], ['chk', 'pay', 1], ['cui', 'cat', 1]
   ];
   const PRESETS = {
-    layer: { name: 'By layer', teams: ['Frontend', 'Backend', 'Data / DBA', 'Team D'], own: { bui: 0, cui: 0, aui: 0, cat: 1, chk: 1, acc: 1, pay: 1, cdb: 2, odb: 2, udb: 2 } },
-    stream: { name: 'By stream', teams: ['Browse', 'Checkout', 'Account', 'Payments'], own: { bui: 0, cat: 0, cdb: 0, cui: 1, chk: 1, odb: 1, aui: 2, acc: 2, udb: 2, pay: 3 } },
+    layer: { name: 'Teams by layer', teams: ['Frontend', 'Backend', 'Database', 'Team D'], own: { bui: 0, cui: 0, aui: 0, cat: 1, chk: 1, acc: 1, pay: 1, cdb: 2, odb: 2, udb: 2 } },
+    stream: { name: 'Teams by business slice', teams: ['Browse', 'Checkout', 'Account', 'Payments'], own: { bui: 0, cat: 0, cdb: 0, cui: 1, chk: 1, odb: 1, aui: 2, acc: 2, udb: 2, pay: 3 } },
     one: { name: 'One big team', teams: ['Everyone', 'Team B', 'Team C', 'Team D'], own: { bui: 0, cui: 0, aui: 0, cat: 0, chk: 0, acc: 0, pay: 0, cdb: 0, odb: 0, udb: 0 } }
   };
   const FEATURES = [
@@ -32,12 +32,12 @@ SD.widget('conways-law', function (root, ctx) {
 
   // ---- controls
   const presetBtns = {};
-  const ctlA = el('div', { class: 'w-controls' }, el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'Reorganise:' }));
+  const ctlA = el('div', { class: 'w-controls' }, el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'How to split the teams:' }));
   Object.entries(PRESETS).forEach(([k, p]) => { const b = el('button', { class: 'btn', text: p.name, onclick: () => applyPreset(k) }); presetBtns[k] = b; ctlA.append(b); });
   const featBtns = {};
-  const ctlB = el('div', { class: 'w-controls' }, el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'Feature:' }));
+  const ctlB = el('div', { class: 'w-controls' }, el('span', { class: 'muted', style: { fontSize: '13px' }, text: 'Feature to build:' }));
   FEATURES.forEach((f) => { const b = el('button', { class: 'btn', text: f.l, onclick: () => { if (busy) return; feature = f; render(); } }); featBtns[f.id] = b; ctlB.append(b); });
-  const shipBtn = el('button', { class: 'btn primary', text: '▶ Ship feature', onclick: () => ship() });
+  const shipBtn = el('button', { class: 'btn primary', text: '▶ Build this feature', onclick: () => ship() });
   ctlB.append(shipBtn);
   root.append(ctlA, ctlB);
 
@@ -47,9 +47,9 @@ SD.widget('conways-law', function (root, ctx) {
   const T = svg('svg', { viewBox: '0 0 360 270', role: 'img', 'aria-label': 'Team communication graph' });
   const S = svg('svg', { viewBox: '0 0 360 282', role: 'img', 'aria-label': 'Service dependency graph' });
   const wrap = (s) => el('div', { style: { background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '10px', padding: '4px' } }, s);
-  grid.append(el('div', null, head('Teams: who must talk to whom'), wrap(T)), el('div', null, head('Services: who depends on whom (tap to move)'), wrap(S)));
+  grid.append(el('div', null, head('Teams: who must talk to whom (fewer, thinner lines = better)'), wrap(T)), el('div', null, head('Services: who depends on whom (tap a box to move it to the next team)'), wrap(S)));
   root.append(el('div', { class: 'w-stage' }, grid));
-  root.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Box colour = owning team. <b style="color:var(--err)">Red dashed</b> = dependency crossing a team boundary; thick edges change together often (same feature), thin ones are stable API calls. The number on a team link = dependencies between those teams.' }));
+  root.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Box colour = the team that owns the service. A box with a dot is part of the selected feature. <b style="color:var(--err)">Red dashed</b> arrow = a dependency that crosses a team boundary, so a change there needs two teams (bad when the arrow is thick). Thick arrows join services that usually change together for one feature; thin arrows are stable calls that rarely change. The number on a line between teams = how many dependencies join those two teams. UI = user interface (screens); DB = database; svc = service.' }));
   const stats = el('div', { class: 'w-stats' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   root.append(stats, log);
@@ -107,7 +107,7 @@ SD.widget('conways-law', function (root, ctx) {
       g.append(svg('rect', { x: s.x - BW / 2, y: s.y - BH / 2, width: BW, height: BH, rx: 8, fill: tint(c, on ? 45 : 20), stroke: c, 'stroke-width': on ? 4 : inF ? 2.6 : 1.4, 'stroke-dasharray': inF && !on ? '' : '' }));
       g.append(svg('text', { x: s.x, y: s.y + 5, 'text-anchor': 'middle', fill: 'var(--text)', style: `font:${inF ? 700 : 500} 14.5px var(--sans)`, text: s.l }));
       if (inF) g.append(svg('circle', { cx: s.x + BW / 2 - 4, cy: s.y - BH / 2 + 4, r: 5, fill: 'var(--text)' }));
-      const move = () => { if (busy) return; own[s.id] = (own[s.id] + 1) % 4; preset = 'custom'; say(`Moved <b>${s.l}</b> to <b style="color:${COL[own[s.id]]}">${teams[own[s.id]]}</b>.`); render(); };
+      const move = () => { if (busy) return; const before = analyse().score; own[s.id] = (own[s.id] + 1) % 4; preset = 'custom'; say(`Moved <b>${s.l}</b> to <b style="color:${COL[own[s.id]]}">${teams[own[s.id]]}</b>. ` + ((a) => a > before ? `✅ Better: alignment rose to ${Math.round(a * 100)}%. More of the services that change together now share a team.` : a < before ? `❌ Worse: alignment fell to ${Math.round(a * 100)}%. A dependency now crosses a team boundary, or one team owns too much.` : `No change in alignment (${Math.round(a * 100)}%).`)(analyse().score)); render(); };
       g.addEventListener('click', move);
       g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); move(); } });
       S.append(g);
@@ -139,8 +139,8 @@ SD.widget('conways-law', function (root, ctx) {
     drawServices(A); drawTeams(A, hot);
     const pct = Math.round(A.score * 100);
     stats.innerHTML = '';
-    [['Org', preset === 'custom' ? 'custom' : PRESETS[preset].name], ['Cross-team edges', A.cross.length + ' / ' + DEPS.length], ['Conway alignment', pct + '%' + (pct >= 70 ? ' ✅' : pct >= 40 ? ' ⚠' : ' ❌')],
-      ['"' + feature.l + '"', A.touched.size + ' team' + (A.touched.size > 1 ? 's' : '') + ', ' + A.hand + ' hand-off' + (A.hand === 1 ? '' : 's')], ['Max services / team', Math.max(...A.load)]]
+    [['Team split', preset === 'custom' ? 'your own' : PRESETS[preset].name], ['Dependencies that cross teams (lower is better)', A.cross.length + ' / ' + DEPS.length], ['Conway alignment (higher is better)', pct + '%' + (pct >= 70 ? ' ✅ good' : pct >= 40 ? ' ⚠ weak' : ' ❌ bad')],
+      ['"' + feature.l + '"', A.touched.size + ' team' + (A.touched.size > 1 ? 's' : '') + ', ' + A.hand + ' hand-off' + (A.hand === 1 ? '' : 's')], ['Most services owned by one team (more than 4 is too many)', Math.max(...A.load)]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     return A;
   }
@@ -150,11 +150,11 @@ SD.widget('conways-law', function (root, ctx) {
     preset = k; teams = PRESETS[k].teams.slice(); own = Object.assign({}, PRESETS[k].own);
     const A = render();
     const msg = {
-      layer: 'Teams cut <b>by layer</b>: every UI→API→DB edge crosses a team. Conway predicts three layers that must release together.',
-      stream: 'Teams cut <b>by stream</b>: the edges that change together stay inside a team; only stable API calls cross.',
-      one: '<b>One team</b> owns all 10 services: zero cross-team edges, but far too much cognitive load (and ~30 people in one team).'
+      layer: '❌ <b>Bad for product work.</b> Teams split <b>by layer</b> (screens, server logic, databases): every thick arrow crosses a team boundary, so almost every feature needs three teams. Conway\'s Law predicts three layers that must be released together. To fix it, press "Teams by business slice".',
+      stream: '✅ <b>Good.</b> Teams split <b>by business slice</b> (stream-aligned): the services that change together stay inside one team, and only thin arrows (stable calls) cross. Most features need one team.',
+      one: '⚠ <b>No hand-offs, but not a real fix.</b> <b>One team</b> owns all 10 services: nothing crosses a team boundary, but the team has far too much to keep in its head (cognitive load), and it would be about 30 people. Right only when the whole system is small enough for 5–9 people.'
     }[k];
-    say(msg + ` Alignment ${Math.round(A.score * 100)}%${A.penalty ? ' (overload penalty −' + Math.round(A.penalty * 100) + ' pts)' : ''}.`);
+    say(msg + ` Alignment ${Math.round(A.score * 100)}%${A.penalty ? ' (reduced by ' + Math.round(A.penalty * 100) + ' points because a team owns more than 4 services)' : ''}.`);
   }
 
   function say(t) { log.prepend(el('div', { html: t })); while (log.children.length > 30) log.lastChild.remove(); }
@@ -164,7 +164,7 @@ SD.widget('conways-law', function (root, ctx) {
     if (busy) return;
     busy = true; shipBtn.disabled = true;
     const p = feature.path;
-    say(`▶ Shipping <b>${feature.l}</b>: touches ${p.map((id) => byId[id].l).join(' → ')}.`);
+    say(`▶ Building <b>${feature.l}</b>: it needs changes in ${p.map((id) => byId[id].l).join(' → ')}.`);
     let waits = 0;
     for (let i = 0; i < p.length; i++) {
       const id = p[i], t = own[id];
@@ -173,19 +173,19 @@ SD.widget('conways-law', function (root, ctx) {
       if (i && own[p[i - 1]] !== t) {
         const a = own[p[i - 1]];
         hot = Math.min(a, t) + '-' + Math.max(a, t); waits++;
-        say(`↪ <b>Hand-off</b>: ${teams[a]} → ${teams[t]}. Work waits in ${teams[t]}'s backlog.`);
+        say(`↪ ⚠ <b>Hand-off</b>: ${teams[a]} → ${teams[t]}. The work now waits in the backlog (the to-do list) of ${teams[t]}.`);
       } else say(`✓ ${teams[t]} changes <b>${byId[id].l}</b>.`);
       render(hot);
       await sleep(hot ? 1100 : 650);
     }
     active = new Set();
     const A = render();
-    say(waits ? `⚠ Done after <b>${waits} hand-off${waits > 1 ? 's' : ''}</b> across ${A.touched.size} teams. At ~4 days of waiting each (<em>estimate</em>) that is +${waits * 4} days of lead time.`
-      : `✅ Done inside <b>one team</b>, no hand-offs. This is what stream-aligned ownership buys.`);
+    say(waits ? `⚠ <b>Slow.</b> Done after <b>${waits} hand-off${waits > 1 ? 's' : ''}</b> across ${A.touched.size} teams. At about 4 days of waiting each (<em>estimate</em>) that adds ${waits * 4} days in which nobody works on the feature. ` + (waits > 1 ? 'To fix it, put the services this feature touches into one team.' : 'One hand-off for an occasional feature is acceptable: no split removes them all.')
+      : `✅ <b>Fast.</b> Done inside <b>one team</b>, with no hand-offs and no waiting. This is what a team that owns its slice from end to end gives you.`);
     busy = false; shipBtn.disabled = false;
   }
 
   if (!ctx.reduced) ctx.loop((dt, t) => { const off = -(t / 60) % 20; crossEls.forEach((e) => { e.style.strokeDashoffset = off; }); });
   applyPreset('layer');
-  say('Tip: compare "By layer" and "By stream", then ship "Stock in cart": even a good split has some cross-team features.');
+  say('Try this: build "Save for later" with the teams split by layer (2 hand-offs). Then press "Teams by business slice" and build it again (0 hand-offs). Then build "Stock in cart": even a good split leaves a few features that need two teams.');
 });

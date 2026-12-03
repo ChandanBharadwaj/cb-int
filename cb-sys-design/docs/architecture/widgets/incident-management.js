@@ -11,19 +11,19 @@ SD.widget('incident-management', function (root, ctx) {
   // Each option: phase minutes it adds, timeline text, and the action item it implies in the postmortem.
   const STEPS = [
     { q: 'How do you find out that checkout is failing?', opts: [
-      { id: 'slo', l: 'SLO burn-rate alert pages on-call', add: { det: 4 }, ev: 'Burn-rate alert fires on checkout error rate' },
-      { id: 'cause', l: 'CPU alert, among 30 others tonight', add: { det: 11, ack: 6 }, ev: 'Noisy cause alert; on-call snoozes it once, then notices', ai: 'Replace cause alerts with SLO burn-rate paging (detect)' },
-      { id: 'tickets', l: 'Customers complain to support', add: { det: 22 }, ev: 'Support escalates customer complaints', ai: 'Add SLO burn-rate alert on checkout success rate (detect)' }] },
+      { id: 'slo', l: 'An alert on payment errors pages the on-call engineer', add: { det: 4 }, ev: 'Burn-rate alert fires on checkout error rate', j: '✅ <b>Right.</b> The alert measures what users feel (a burn-rate alert on the service level objective, SLO), so you know in 4 minutes, before customers complain.' },
+      { id: 'cause', l: 'A processor (CPU) alert, among 30 others tonight', add: { det: 11, ack: 6 }, ev: 'Noisy cause alert; on-call snoozes it once, then notices', ai: 'Replace cause alerts with SLO burn-rate paging (detect)', j: '⚠ <b>A problem.</b> The alert is about a machine, not about users, and it is one of many, so it gets snoozed first. Fix: page on user errors instead.' },
+      { id: 'tickets', l: 'Customers complain to support', add: { det: 22 }, ev: 'Support escalates customer complaints', ai: 'Add SLO burn-rate alert on checkout success rate (detect)', j: '❌ <b>Wrong.</b> Customers are doing your monitoring: 22 minutes of failed payments before anyone on the team knows. Fix: an alert on the payment success rate.' }] },
     { q: 'Who do you bring in?', opts: [
-      { id: 'ic', l: 'Declare SEV1: IC + checkout on-call', add: { ack: 3 }, ev: 'SEV1 declared; IC named; checkout on-call is Ops lead' },
-      { id: 'all', l: 'Page everyone in engineering', add: { ack: 2, dia: 10 }, ev: '40 people join the bridge; parallel debugging', ai: 'Severity matrix: who is paged per SEV (mobilise)' },
-      { id: 'chan', l: 'Post in #engineering and wait', add: { ack: 14, dia: 6 }, ev: 'Message in channel; people trickle in, no one in charge', ai: 'Create IC rota and "declare an incident" command (mobilise)' }] },
+      { id: 'ic', l: 'Declare a top-severity incident (SEV1): a commander + the checkout on-call', add: { ack: 3 }, ev: 'SEV1 declared; IC named; checkout on-call is Ops lead', j: '✅ <b>Right.</b> One Incident Commander (IC) decides and one Ops lead, who knows checkout, changes production. Few people, clear jobs.' },
+      { id: 'all', l: 'Page everyone in engineering', add: { ack: 2, dia: 10 }, ev: '40 people join the bridge; parallel debugging', ai: 'Severity matrix: who is paged per SEV (mobilise)', j: '⚠ <b>A problem.</b> People arrive fast, but 40 people on one call debug in parallel and talk over each other, so deciding takes 10 minutes longer. Fix: a rule for who is paged at each severity.' },
+      { id: 'chan', l: 'Post in the #engineering chat channel and wait', add: { ack: 14, dia: 6 }, ev: 'Message in channel; people trickle in, no one in charge', ai: 'Create IC rota and "declare an incident" command (mobilise)', j: '❌ <b>Wrong.</b> A chat message wakes nobody. People arrive slowly and nobody is in charge. Fix: a way to declare an incident that pages a commander.' }] },
     { q: 'A deploy went out at 14:02. What now?', opts: [
-      { id: 'rb', l: 'Roll back the 14:02 deploy now', add: { dia: 5, mit: 6 }, ev: 'IC decides to roll back; rollback completes' },
-      { id: 'dbg', l: 'Debug to find the root cause', add: { dia: 38, mit: 12 }, ev: 'Root cause found in config; hot-fix built and deployed', ai: 'One-click rollback + "roll back first" in the IC checklist (mitigate)' }] },
+      { id: 'rb', l: 'Roll back the 14:02 release now', add: { dia: 5, mit: 6 }, ev: 'IC decides to roll back; rollback completes', j: '✅ <b>Right: mitigate first.</b> The failure started with the release, so putting the old version back ends the harm in minutes. The cause can be studied afterwards.' },
+      { id: 'dbg', l: 'Debug to find the root cause', add: { dia: 38, mit: 12 }, ev: 'Root cause found in config; hot-fix built and deployed', ai: 'One-click rollback + "roll back first" in the IC checklist (mitigate)', j: '❌ <b>Wrong here.</b> Users keep failing while you search. It would be right only if rolling back could destroy data or evidence, and it cannot in this case.' }] },
     { q: 'Executives and customers are asking. Do you…', opts: [
-      { id: 'status', l: 'Comms lead: status page every 30 min', add: {}, ev: 'Status page posted; updates every 30 min' },
-      { id: 'quiet', l: 'Stay quiet until it is fixed', add: { dia: 8 }, ev: 'Execs and support DM responders for updates', ai: 'Comms lead role + status-page template (communicate)' }] }
+      { id: 'status', l: 'A Comms lead updates the status page every 30 min', add: {}, ev: 'Status page posted; updates every 30 min', j: '✅ <b>Right.</b> People read the page, so nobody interrupts the engineers. It adds no minutes to the outage.' },
+      { id: 'quiet', l: 'Stay quiet until it is fixed', add: { dia: 8 }, ev: 'Execs and support DM responders for updates', ai: 'Comms lead role + status-page template (communicate)', j: '❌ <b>Wrong.</b> Silence does not save time: executives and support message the engineers directly, and each interruption slows the fix. Customers assume the worst.' }] }
   ];
   const PRESET = { adhoc: ['tickets', 'chan', 'dbg', 'quiet'], structured: ['slo', 'ic', 'rb', 'status'] };
 
@@ -44,15 +44,15 @@ SD.widget('incident-management', function (root, ctx) {
   // ---- controls and layout
   let picks = [], busy = false;
   const ctl = el('div', { class: 'w-controls' });
-  const bAd = el('button', { class: 'btn', text: 'Ad-hoc preset', onclick: () => play(PRESET.adhoc) });
-  const bSt = el('button', { class: 'btn', text: 'Structured preset', onclick: () => play(PRESET.structured) });
+  const bAd = el('button', { class: 'btn', text: 'Play: no process', onclick: () => play(PRESET.adhoc) });
+  const bSt = el('button', { class: 'btn', text: 'Play: recommended', onclick: () => play(PRESET.structured) });
   const bRe = el('button', { class: 'btn', text: 'Reset', onclick: () => { if (!busy) { picks = []; pmBox.style.display = 'none'; render(); } } });
-  const bPm = el('button', { class: 'btn primary', text: '📝 Generate postmortem', onclick: () => postmortem() });
+  const bPm = el('button', { class: 'btn primary', text: '📝 Write the postmortem', onclick: () => postmortem() });
   ctl.append(bAd, bSt, bRe, bPm);
   const qBox = el('div', { style: { margin: '10px 0', padding: '10px 12px', border: '1px solid var(--border)', borderRadius: '10px', background: 'var(--surface-2)' } });
   const S = svg('svg', { role: 'img', 'aria-label': 'Incident timeline bars' });
   const legend = el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' } });
-  legend.innerHTML = PH.map((p) => `<span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:${p.c};margin:0 4px 0 8px;vertical-align:-1px"></span>${p.l}`).join('') + ' · ● status update';
+  legend.innerHTML = PH.map((p) => `<span style="display:inline-block;width:11px;height:11px;border-radius:3px;background:${p.c};margin:0 4px 0 8px;vertical-align:-1px"></span>${p.l}`).join('') + ' · ● status update sent. Shorter bar = better.';
   const stats = el('div', { class: 'w-stats' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   const pmBox = el('pre', { style: { display: 'none', whiteSpace: 'pre-wrap', fontSize: '13px', background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '10px', padding: '10px', marginTop: '10px', overflowX: 'auto' } });
@@ -63,7 +63,7 @@ SD.widget('incident-management', function (root, ctx) {
 
   function draw(narrow, grow) {
     const W = narrow ? 360 : 640, L = narrow ? 12 : 120, R = W - 14, fs = narrow ? 14 : 13.5;
-    const rows = [['Your run', picks.length ? run(picks) : null], ['Ad hoc', run(PRESET.adhoc)], ['Structured', run(PRESET.structured)]];
+    const rows = [['Your run', picks.length ? run(picks) : null], ['No process', run(PRESET.adhoc)], ['Recommended', run(PRESET.structured)]];
     const max = 100, x = (m) => L + (R - L) * Math.min(m, max) / max;
     const rowH = narrow ? 64 : 48, top = 10, H = top + rows.length * rowH + 34;
     S.setAttribute('viewBox', `0 0 ${W} ${H}`); S.innerHTML = '';
@@ -99,12 +99,12 @@ SD.widget('incident-management', function (root, ctx) {
       const opts = el('div', { class: 'w-controls', style: { margin: 0 } });
       st.opts.forEach((o) => opts.append(el('button', { class: 'btn', text: o.l, onclick: () => choose(o.id) })));
       qBox.append(opts);
-    } else qBox.append(el('p', { style: { margin: 0 }, html: '✅ Incident mitigated. Compare the bars, then press <b>Generate postmortem</b>.' }));
+    } else qBox.append(el('p', { style: { margin: 0 }, html: '✅ Users are fine again. Compare your bar with the two reference bars (shorter is better), then press <b>Write the postmortem</b>.' }));
     bPm.disabled = !done;
     stats.innerHTML = '';
     if (picks.length) {
       const r = run(picks);
-      [['Time to mitigate', r.total + ' min'], ['Customer-minutes', Math.round(r.total * USERS * ERR).toLocaleString()], ['Error budget used (99.9%)', Math.round(100 * r.total * ERR / BUDGET) + '%'], ['Waiting (detect + mobilise)', Math.round(100 * (r.t.det + r.t.ack) / Math.max(1, r.total)) + '%']]
+      [['Time until users are fine', r.total + ' min'], ['Minutes of failure, summed over affected customers', Math.round(r.total * USERS * ERR).toLocaleString()], ['Monthly error budget used (99.9% target)', Math.round(100 * r.total * ERR / BUDGET) + '%'], ['Share spent waiting (detect + mobilise)', Math.round(100 * (r.t.det + r.t.ack) / Math.max(1, r.total)) + '%']]
         .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     }
   }
@@ -116,10 +116,10 @@ SD.widget('incident-management', function (root, ctx) {
     picks.push(id);
     const r = run(picks), o = STEPS[picks.length - 1].opts.find((x) => x.id === id);
     const gain = r.total - before;
-    say(`${hhmm(r.total)} · <b>${o.l}</b>: +${gain} min${o.ai ? ' <span style="color:var(--warn)">(postmortem item)</span>' : ''}`);
+    say(`${hhmm(r.total)} · <b>${o.l}</b>: +${gain} min. ${o.j}${o.ai ? ' <span style="color:var(--warn)">(This becomes a fix in the postmortem.)</span>' : ''}`);
     if (!ctx.reduced) for (let g = 0.2; g < 1; g += 0.2) { render(g); await sleep(70); }
     render();
-    if (picks.length === STEPS.length) say(r.total <= 25 ? `✅ Mitigated in <b>${r.total} min</b>, close to the structured response.` : `⚠ Mitigated after <b>${r.total} min</b>. Most of the extra time is waiting and uncoordinated debugging, not the fix.`);
+    if (picks.length === STEPS.length) say(r.total <= 25 ? `✅ <b>Good result:</b> users were fine again after <b>${r.total} min</b>, close to the recommended response (18 min).` : `⚠ <b>Too slow:</b> users were failing for <b>${r.total} min</b>, against 18 min for the recommended response. Most of the extra time is waiting and uncoordinated debugging, not the fix. Press Reset and change the answers marked ❌ or ⚠.`);
     busy = false;
   }
 
@@ -143,10 +143,10 @@ SD.widget('incident-management', function (root, ctx) {
     r.items.forEach((a) => lines.push(`- ${a} · TBD · P2`));
     lines.push('', '## What went well / where we got lucky', '- ');
     pmBox.textContent = lines.join('\n'); pmBox.style.display = 'block';
-    say('📝 Postmortem skeleton generated below from your timeline. Note: it names <b>no person</b>.');
+    say('📝 The postmortem (the written review) is below, built from your answers. Each weak answer became a fix to do. It names <b>no person</b>: that is what blameless means.');
   }
 
   ctx.onResize(() => render());
   render();
-  say('Answer the four decisions, or play a preset. The faded rows are the reference runs.');
+  say('Answer the four questions, or press one of the two Play buttons. The faded bars are reference runs: no process (slow) and recommended (fast).');
 });
