@@ -91,9 +91,9 @@ SD.widget('api-styles', function (root, ctx) {
     sync(); return b;
   };
   root.append(
-    el('div', { class: 'w-controls' }, rng('Reviews', 1, 20, 'n'), rng('Round trip', 10, 300, 'rtt', ' ms')),
-    el('div', { class: 'w-controls' }, tog('Seller', 'seller'), tog('Review text', 'text'), tog('Recommendations', 'recs')),
-    el('div', { class: 'w-controls' }, tog('↻ Repeat visit (warm cache)', 'warm'), tog('GraphQL persisted GET', 'persisted'))
+    el('div', { class: 'w-controls' }, rng('Reviews shown', 1, 20, 'n'), rng('Round trip', 10, 300, 'rtt', ' ms')),
+    el('div', { class: 'w-controls' }, el('label', null, 'The screen shows: '), tog('Seller', 'seller'), tog('Review text', 'text'), tog('Recommendations', 'recs')),
+    el('div', { class: 'w-controls' }, tog('↻ Repeat visit (answers already cached)', 'warm'), tog('GraphQL as cacheable GET (persisted query)', 'persisted'))
   );
   const stage = el('div', { class: 'w-stage' });
   const statsEl = el('div', { class: 'w-stats' });
@@ -101,7 +101,7 @@ SD.widget('api-styles', function (root, ctx) {
   const pre = el('pre', { style: { margin: '6px 0 0', padding: '10px', maxHeight: '260px', overflow: 'auto', whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: '12.5px', background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '8px' } });
   const logEl = el('div', { class: 'w-log', 'aria-live': 'polite' });
   root.append(stage, statsEl, tabs, pre, logEl);
-  [['rest', 'REST payloads'], ['gql', 'GraphQL payload'], ['grpc', 'gRPC bytes']].forEach(([v, l]) => {
+  [['rest', 'Show REST answers'], ['gql', 'Show GraphQL query + answer'], ['grpc', 'Show gRPC bytes']].forEach(([v, l]) => {
     const b = el('button', { class: 'btn', text: l }); b._v = v;
     b.onclick = () => { opt.show = v; paintTabs(); render(false); };
     tabs.append(b);
@@ -131,12 +131,12 @@ SD.widget('api-styles', function (root, ctx) {
       const y0 = top + li * laneH;
       S.append(svg('rect', { x: 2, y: y0, width: W - 4, height: laneH - 6, rx: 8, fill: 'var(--surface-2)', stroke: L.ms === best ? col[L.id] : 'var(--border)', 'stroke-width': L.ms === best ? 2 : 1 }));
       const f1 = narrow ? 15 : 14, f2 = narrow ? 13.5 : 12.5;
-      const head = L.name + (L.ms === best ? ' ★' : '');
+      const head = L.name + (L.ms === best ? ' ★ fastest' : '');
       const sum = L.trips + ' trip' + (L.trips === 1 ? '' : 's') + ' · ' + L.calls + ' call' + (L.calls === 1 ? '' : 's') + ' · ' + fmtB(L.bytes) + ' · ' + Math.round(L.ms) + ' ms';
       if (narrow) { S.append(T(12, y0 + 20, head, f1, 700, col[L.id])); S.append(T(12, y0 + 40, sum, f2, 600)); }
       else { S.append(T(12, y0 + 26, head, f1, 700, col[L.id])); S.append(T(12, y0 + 46, sum, f2, 600, 'var(--text-3)')); }
       const by = y0 + (narrow ? 50 : 10), rows = Math.max(1, ...L.waves.map((w) => w.reqs.length)), rh = Math.min(10, ((laneH - (narrow ? 62 : 22)) - (rows - 1) * 3) / rows);
-      if (!L.waves.length) S.append(T(bx + 4, by + 22, 'all from browser cache: 0 trips', f2, 600, 'var(--ok)'));
+      if (!L.waves.length) S.append(T(bx + 4, by + 22, 'all from the browser cache: 0 trips ✓', f2, 600, 'var(--ok)'));
       L.waves.forEach((wv) => wv.reqs.forEach((r, k) => {
         const rect = svg('rect', { x: bx + wv.start * scale, y: by + k * (rh + 3), width: animate && !ctx.reduced ? 0 : Math.max(2, wv.dur * scale - 2), height: rh, rx: 3, fill: r.state === '304' ? 'var(--text-3)' : col[L.id], opacity: 0.85 });
         S.append(rect); bars.push({ rect, start: wv.start, dur: wv.dur, w: Math.max(2, wv.dur * scale - 2) });
@@ -152,7 +152,7 @@ SD.widget('api-styles', function (root, ctx) {
     statsEl.innerHTML = '';
     const [R, G, Gr] = M.lanes;
     const need = blen(M.gqlBody);
-    [['REST over-fetch', opt.warm ? 'cached' : (R.bytes / need).toFixed(1) + '× needed'], ['GraphQL vs gRPC body', fmtB(G.reqs[0].res) + ' vs ' + fmtB(Gr.reqs[0].res)], ['GraphQL request', G.reqs[0].req ? fmtB(G.reqs[0].req) + ' query text' : 'hash only']]
+    [['REST downloads', opt.warm ? 'mostly cached' : (R.bytes / need).toFixed(1) + '× the bytes the screen needs'], ['same answer as JSON (GraphQL) vs protobuf (gRPC)', fmtB(G.reqs[0].res) + ' vs ' + fmtB(Gr.reqs[0].res)], ['GraphQL request size', G.reqs[0].req ? fmtB(G.reqs[0].req) + ' of query text' : 'a short hash only']]
       .forEach(([k, v]) => statsEl.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
 
     if (opt.show === 'rest') pre.textContent = M.restReq.map((r) => r.path + '   [' + (r.state === 'hit' ? 'browser cache HIT, 0 bytes' : r.state === '304' ? '304 Not Modified, no body' : (r.cache === 'etag' ? 'ETag, no-cache' : 'Cache-Control: max-age=60') + ', ' + fmtB(r.res)) + ']\n' + (r.state === 'net' ? cut(r.body, 260) + '\n' : '')).join('\n');
@@ -163,10 +163,12 @@ SD.widget('api-styles', function (root, ctx) {
 
     logEl.innerHTML = '';
     const lines = [];
-    lines.push(`REST needs the product first (for <code>sellerId</code>), so its calls come in <b>${R.trips} wave(s)</b>; each wave costs one ${opt.rtt} ms round trip.`);
-    lines.push(`GraphQL and gRPC make <b>one</b> trip; their servers fan out inside the data centre (${INNER} ms hops, <em>estimate</em>).`);
-    if (opt.warm) lines.push(`Repeat visit: REST GETs with <code>max-age</code> come from the <b>browser cache</b>, reviews revalidate with a <b>304</b>. GraphQL ${opt.persisted ? 'as a persisted GET revalidates too' : 'over POST is not cached'}; gRPC has no HTTP cache.`);
-    else lines.push('Turn on <b>Repeat visit</b> to see what HTTP caching gives REST, and what POST-based GraphQL and gRPC miss.');
+    if (!opt.warm) lines.push(R.ms > G.ms ? `✅ <b>First load: GraphQL or gRPC is the right choice for your own app.</b> They need 1 round trip (${Math.round(G.ms)} ms and ${Math.round(Gr.ms)} ms) where REST needs ${R.trips} (${Math.round(R.ms)} ms), and REST downloads ${(R.bytes / need).toFixed(1)}× the bytes. gRPC is smallest, but a browser cannot call it directly, so use GraphQL for apps and gRPC between services.` : 'On this first load the three styles take about the same time.');
+    else lines.push(R.ms < G.ms ? `✅ <b>Repeat visit: REST is the right choice for data that is read again and again</b>, such as a public catalogue. Most answers come from the cache, so REST needs ${Math.round(R.ms)} ms against ${Math.round(G.ms)} ms for GraphQL. ⚠ GraphQL over POST and gRPC download everything again.` : `Repeat visit: REST now reuses its cached answers and sends only ${fmtB(R.bytes)} over the network.`);
+    lines.push(`Why REST is slower at first: it needs the product before it can ask for the seller (it needs the <code>sellerId</code>), so its calls go out in <b>${R.trips} wave(s)</b>. Each wave costs one ${opt.rtt} ms round trip.`);
+    lines.push(`GraphQL and gRPC make <b>one</b> trip. Their server collects the data from the other services inside the data centre, where each hop takes about ${INNER} ms (<em>estimate</em>).`);
+    if (opt.warm) lines.push(`How the cache helps: REST answers marked <code>max-age</code> come straight from the <b>browser cache</b> with no request at all. For the reviews the browser asks "has this changed?" and gets a short <b>304 Not Modified</b>. GraphQL ${opt.persisted ? 'sent as a persisted GET can ask the same question, so it also gets a 304' : 'over POST is not cached. <b>To fix that,</b> turn on "GraphQL as cacheable GET"'}. gRPC has no HTTP cache.`);
+    else lines.push('Next: turn on <b>Repeat visit</b> to see what HTTP caching gives REST, and what GraphQL over POST and gRPC miss.');
     lines.forEach((t) => logEl.append(el('div', { html: t })));
   }
   loopH = ctx.loop((dt) => {

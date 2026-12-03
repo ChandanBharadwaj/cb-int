@@ -9,9 +9,9 @@
     examples: 'Staff-engineer loops, recruiter screens',
     tagline: 'The questions around the interview: <b>why this company</b>, <b>why are you leaving</b>, <b>what level are you</b>, and <b>what are your expectations</b>. Answer with a <b>forward-looking story</b>, research the level, compare offers on <b>total compensation over four years</b>, and get every promise <b>in writing</b>.',
     tldr: {
-      problem: 'A strong backend engineer passes every technical round, then loses ground in the conversations around them. In the recruiter screen he names a number first and anchors low. Asked why he is leaving, he criticises his manager. At the offer stage he compares base salaries only, misses a back-loaded equity schedule, and accepts a verbal promise of a sign-on bonus that never appears in the contract.',
-      idea: 'Treat these questions as part of the interview, with their own preparation. Motivation questions check <b>fit and judgement</b>: a researched reason to join, a positive reason to move, and a plan that matches the role. Levelling questions check <b>scope</b>. Offer questions are a <b>negotiation</b>: know your <b>alternative</b> (BATNA) and your walk-away point, compare <b>total compensation</b> year by year, stay positive, and get everything <b>in writing</b>.',
-      insight: 'Every answer here is about <b>the future, not the past</b>. "Why are you leaving?" is really "what are you looking for?". "What level are you?" is really "what scope have you owned?". And an offer negotiation is a conversation with your future colleagues, so it should be firm on numbers and warm in tone. Recruiters expect professional negotiation; what they remember is how you did it.',
+      problem: 'A strong backend engineer passes every technical round, then loses ground in the conversations around them. In the first call with the recruiter he names a salary first, and it is lower than the company would have offered. Asked why he is leaving, he criticises his manager. At the offer stage he compares base salaries only and misses that the other offer\'s shares arrive mostly in years three and four. He also accepts a spoken promise of a joining bonus that never appears in the contract.',
+      idea: 'Treat these questions as part of the interview, with their own preparation. <b>Motivation questions</b> ("why us?", "why are you leaving?") check <b>fit and judgement</b>: a researched reason to join, a positive reason to move, and a plan that matches the role. <b>Levelling questions</b> check <b>scope</b>: how large the problems you have owned were, which decides your job level. <b>Offer questions</b> are a <b>negotiation</b>. Know your <b>BATNA</b> (best alternative to a negotiated agreement: what you will do if this deal fails) and your walk-away point. Compare <b>total compensation</b> (salary, bonus, shares and benefits together) year by year. Stay positive, and get everything <b>in writing</b>.',
+      insight: 'Every answer here is about <b>the future, not the past</b>. "Why are you leaving?" really means "what are you looking for?". "What level are you?" really means "what scope have you owned?". And an offer negotiation is a conversation with your future colleagues, so it should be firm on numbers and warm in tone. Recruiters expect professional negotiation; what they remember is how you did it.',
       numbers: [
         { v: '4 yrs', l: 'a common equity vesting period; compare offers over the whole period, not year 1 (rule of thumb)' },
         { v: '3', l: 'reasons to join, specific to this company: product, problem, people (rule of thumb)' },
@@ -20,18 +20,18 @@
     },
 
     intro: {
-      what: 'Around the technical rounds sit a set of conversations about <b>you</b>: why you want this job, why you are moving, where you want to go, which <b>level</b> you fit, and what it will take to hire you. They happen in recruiter screens, hiring-manager calls and the offer stage. They are scored too, informally at first and then in the <b>offer</b> itself. The STAR method on <a href="behavioural-interviews.html">Behavioural Interviews & STAR Stories</a> still helps for the stories you use as evidence.',
+      what: 'A hiring process has technical rounds, and around them a set of conversations about <b>you</b>. They happen in three places. The <b>recruiter screen</b> is the first call, with the recruiter who runs the process. The <b>hiring-manager call</b> is with the person who would be your manager. The <b>offer stage</b> comes after the interviews, when the company says what it will pay.<br><br>The first group is the <b>motivation questions</b>: why this company, why this role, why you are leaving, where you want to go. The interviewer is checking <b>fit</b>: do you have a real reason to want this job, and will you stay? A complaint about your current employer or an answer that fits any company counts against you.<br><br>The second group is about your <b>level</b>: the job grade, such as senior or staff engineer. The level is decided from your evidence of <b>scope</b> (how big the problems you owned were). It matters for money because each level has a <b>band</b>: the pay range the company allows for it. A lower level means a lower band, and no negotiation inside a band makes up the difference.<br><br>The third group is about the <b>offer</b>. Pay has several parts: <b>base salary</b>, a <b>bonus</b> (usually a target percentage of base), <b>equity</b> (shares or share options, which become yours over time on a <b>vesting schedule</b>), sometimes a one-time <b>sign-on bonus</b>, and benefits. Added up per year, they make your <b>total compensation</b>. Two offers can only be compared on that total, over the whole vesting period, which is commonly four years.<br><br>Talking about the offer is a <b>negotiation</b>, and three ideas explain most of it. The <b>anchor</b> is the first number named, which pulls the final result toward itself. Your <b>BATNA</b> (best alternative to a negotiated agreement) is what you will do if this deal fails: another offer, or staying where you are. And only the <b>written offer</b> counts: a promise made on the phone is not part of the contract.<br><br>None of this is scored on a form at first, but all of it ends up in the offer. For the stories you use as evidence, the STAR (situation, task, action, result) method on <a href="behavioural-interviews.html">Behavioural Interviews & STAR Stories</a> still helps.',
       analogy: {
         icon: '🏠',
         title: 'Renting a flat, from both sides',
         text: 'A landlord asks why you are moving and how long you plan to stay; you ask about the neighbours, the heating and the length of the lease. Both sides are checking fit, and nobody signs before the terms are on paper. The rent is negotiable within a range set by the market and by each side\'s alternatives. The analogy breaks in one place: a job is a long relationship with people you will work with daily, so the tone of the negotiation matters more than with a landlord.'
       },
-      problem: 'A senior engineer gets two offers. One has a higher base salary; the other has a larger equity grant that vests mostly in years three and four, and a sign-on bonus mentioned only on the phone. He picks the higher base without adding up four years, and does not ask for the bonus in writing. <b>How do you answer the motivation questions convincingly, and then compare and negotiate offers without hurting your case?</b>',
+      problem: 'A senior engineer gets two offers. <b>Offer 1</b> has the higher base salary. <b>Offer 2</b> has a lower base but a much larger equity grant, and its recruiter mentioned a sign-on bonus on the phone.<br><br>He compares the two base salaries, picks offer 1, and never adds up four years. He has made three mistakes. He ignored the equity, which may be worth more than the difference in base. He did not look at <b>when</b> it vests: offer 2 pays most of its equity in years three and four, so it is worth much less to someone who leaves after two. And he did not ask for the sign-on bonus in writing, so he could not count on it either way.<br><br>The interactive comparator on this page uses made-up packages of this shape: 135k base with a 120k grant vesting evenly, against 128k base with a 200k grant vesting 5% / 15% / 40% / 40%. Over four years the second pays more; in year one it pays less.<br><br>The question this page answers is: <b>how do you answer the motivation questions convincingly, and then compare and negotiate offers without hurting your case?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Wing it, take the first number',
-          text: 'The obvious approach: be honest and easy-going. Say what you earn now when asked, accept the first offer that beats it, and compare offers by base salary.',
+          text: 'The obvious approach: be honest and easy-going. Say what you earn now when asked, accept the first offer that beats it, and compare offers by base salary. <b>This works until</b> the company would have paid more than you asked for, or the offers differ in anything other than base salary. Both are common.',
           scene: {
             nodes: [
               { id: 'rec', label: 'Recruiter', sub: '"expectations?"', kind: 'person', at: [70, 0] },
@@ -45,7 +45,7 @@
         {
           stage: 'breaks',
           title: 'Low anchor, missing promises',
-          text: 'Your first number sets the <b>anchor</b>, often below the band for the level. Base-only comparison hides equity and bonus differences. A verbal promise is not in the contract, and after you sign there is no leverage left.',
+          text: 'Your first number sets the <b>anchor</b>: the starting point that the final figure stays close to. It is often below the band, the pay range for the level. Comparing only base salary hides differences in equity and bonus. A spoken promise is not in the contract. <b>This is the problem:</b> each mistake costs money for years, and after you sign you have no leverage (nothing left to bargain with).',
           scene: {
             nodes: [
               { id: 'rec', label: 'Recruiter', sub: 'band is higher', kind: 'person', at: [70, 0] },
@@ -62,7 +62,7 @@
         {
           stage: 'fix',
           title: 'Research, compare totals, get it in writing',
-          text: 'Research the <b>level and band</b> first. Let the company make the first offer where you can. Compare offers on <b>four-year total compensation</b>, know your alternative, ask once with a clear reason, and accept only a <b>written</b> offer.',
+          text: 'Research the <b>level and its band</b> first. Let the company make the first offer where you can. Compare offers on <b>four-year total compensation</b>, know your alternative, ask once with a clear reason, and accept only a <b>written</b> offer. <b>This is the fix because</b> each step removes one of the losses: the low anchor, the hidden difference, the missing promise. Accepting at once without asking is still a fine choice when the offer already meets the number you decided on beforehand.',
           scene: {
             nodes: [
               { id: 'rec', label: 'Recruiter', sub: 'offer first', kind: 'person', at: [70, 0] },
@@ -90,13 +90,22 @@
         'Legal or tax questions about a contract: ask a qualified advisor where you live; this page gives general practice only'
       ],
       glossary: [
+        { term: 'Recruiter screen', def: 'The first call in a hiring process, with the recruiter. It covers your motivation, your rough level, logistics and often your pay expectations.' },
+        { term: 'Hiring manager', def: 'The person who would be your manager and who decides, with the interviewers, whether to hire you.' },
+        { term: 'Base salary', def: 'The fixed yearly pay, before bonus and equity.' },
+        { term: 'Bonus target', def: 'The bonus you receive if you and the company meet expectations, usually stated as a percentage of base salary.' },
+        { term: 'Equity', def: 'Shares or share options in the company, granted as part of your pay. Their future value is uncertain.' },
+        { term: 'Sign-on bonus', def: 'A one-time payment for joining, usually paid in the first year.' },
         { term: 'Total compensation', def: 'Everything you are paid in a year: base salary, bonus, equity that vests that year, sign-on bonus and the cash value of benefits.' },
-        { term: 'Vesting schedule', def: 'When granted equity becomes yours, for example a quarter each year over four years.' },
+        { term: 'Vesting schedule', def: 'When granted equity becomes yours, for example a quarter each year over four years. A back-loaded schedule gives most of it in the later years.' },
         { term: 'Cliff', def: 'A period, often the first year, before any equity vests at all.' },
+        { term: 'Clawback', def: 'A condition that makes you repay a bonus if you leave within a set time.' },
         { term: 'Band', def: 'The salary or compensation range a company sets for one level.' },
         { term: 'Anchor', def: 'The first number named in a negotiation, which tends to pull the final result toward it.' },
         { term: 'BATNA', def: 'Best Alternative To a Negotiated Agreement: what you will do if this deal does not happen.' },
-        { term: 'Levelling', def: 'The decision about which job level (senior, staff…) your evidence supports, which sets the band.' },
+        { term: 'Walk-away point (reservation value)', def: 'The lowest total you would accept. Below it, you take your alternative instead.' },
+        { term: 'Leverage', def: 'What gives your request weight, such as a real competing offer or evidence that you fit a higher level.' },
+        { term: 'Levelling', def: 'The decision about which job level (senior, staff…) your evidence supports, which sets the band. Being placed one level below the one you applied for is called a down-level.' },
         { term: 'Exploding offer', def: 'An offer with a short deadline, intended to stop you from comparing alternatives.' }
       ]
     },
@@ -128,23 +137,24 @@
     },
 
     calculator: {
+      intro: 'This answers one question: <b>is it worth asking for more base salary?</b> You enter the base salary in the offer and the increase you would ask for. The model shows what that increase is worth in the first year and over your whole stay, because every later percentage raise is calculated on the higher base. It then multiplies by <b>your own estimate</b> of the chance that the company says yes, which gives the average gain from asking. With the starting values, a 7% ask on a base of 150k is worth 10.5k in year one and about 48k over four years. Try lowering the chance of agreement to 20%: the expected gain is still well above zero. Then raise the ask above 15% and read the warning in "Size of the ask".',
       inputs: [
-        { id: 'base', label: 'Base salary in the offer (thousands, any currency)', min: 40, max: 400, step: 5, value: 150, unit: 'k' },
-        { id: 'ask', label: 'Increase you ask for on base', min: 0, max: 20, step: 1, value: 7, unit: '%' },
-        { id: 'raise', label: 'Typical yearly raise after joining', min: 0, max: 10, step: 0.5, value: 3, unit: '%' },
-        { id: 'years', label: 'Years you expect to stay', min: 1, max: 10, value: 4, unit: 'yr' },
-        { id: 'p', label: 'Chance the company agrees (your estimate)', min: 0, max: 100, step: 5, value: 50, unit: '%' },
-        { id: 'bonus', label: 'Bonus target as % of base', min: 0, max: 40, step: 5, value: 10, unit: '%' }
+        { id: 'base', label: 'Base salary in the offer (thousands, any currency)', help: 'The fixed yearly salary the company offered, before bonus and equity.', min: 40, max: 400, step: 5, value: 150, unit: 'k' },
+        { id: 'ask', label: 'Increase you ask for on base', help: 'How much more base salary you request, as a percentage of the offer. Up to about 10% is an ordinary request.', min: 0, max: 20, step: 1, value: 7, unit: '%' },
+        { id: 'raise', label: 'Typical yearly raise after joining', help: 'The percentage raise you expect each year. Raises are calculated on your base, so a higher starting base makes each one larger.', min: 0, max: 10, step: 0.5, value: 3, unit: '%' },
+        { id: 'years', label: 'Years you expect to stay', help: 'How long you will be paid on this base. A longer stay makes the negotiated increase worth more.', min: 1, max: 10, value: 4, unit: 'yr' },
+        { id: 'p', label: 'Chance the company agrees (your estimate)', help: 'Your own guess at how likely a yes is. It is not data. Higher with a real competing offer or a clear reason.', min: 0, max: 100, step: 5, value: 50, unit: '%' },
+        { id: 'bonus', label: 'Bonus target as % of base', help: 'The yearly bonus as a percentage of base. A higher base also raises the bonus, so it is included.', min: 0, max: 40, step: 5, value: 10, unit: '%' }
       ],
       outputs: [
-        { label: 'Extra base in year 1 if agreed', fmt: 'raw', f: (v) => (v.base * v.ask / 100).toFixed(1) + 'k' },
-        { label: 'Extra base + bonus over your whole stay (raises compound on it)', fmt: 'raw', f: (v) => { let s = 0, d = v.base * v.ask / 100; for (let y = 0; y < v.years; y++) s += d * Math.pow(1 + v.raise / 100, y) * (1 + v.bonus / 100); return s.toFixed(1) + 'k'; } },
-        { label: 'Expected value of asking (× chance it is agreed)', fmt: 'raw', f: (v) => { let s = 0, d = v.base * v.ask / 100; for (let y = 0; y < v.years; y++) s += d * Math.pow(1 + v.raise / 100, y) * (1 + v.bonus / 100); return (s * v.p / 100).toFixed(1) + 'k'; } },
-        { label: 'Raises needed later to reach the same base', fmt: 'raw', f: (v) => { if (!v.ask) return 'none'; if (!v.raise) return 'never, with no raises'; const n = Math.log(1 + v.ask / 100) / Math.log(1 + v.raise / 100); return n.toFixed(1) + ' years of typical raises'; } },
-        { label: 'Size of the ask', fmt: 'raw', f: (v) => v.ask === 0 ? 'no ask: nothing gained, nothing risked' : v.ask <= 10 ? '✓ ordinary request, easy to justify (rule of thumb)' : v.ask <= 15 ? '⚠ needs a clear reason: competing offer or level' : '⚠ large: usually means a level or band question, not a negotiation' },
-        { label: 'Bonus at target, year 1 (after ask)', fmt: 'raw', f: (v) => (v.base * (1 + v.ask / 100) * v.bonus / 100).toFixed(1) + 'k' }
+        { label: 'Extra base in year 1 if agreed', help: 'Base salary times the percentage you ask for. What you gain in the first year if the company says yes.', fmt: 'raw', f: (v) => (v.base * v.ask / 100).toFixed(1) + 'k' },
+        { label: 'Extra base + bonus over your whole stay (raises compound on it)', help: 'The total gain if the company says yes: the extra base for every year you stay, growing with each raise, plus the extra bonus it brings. Higher is better.', fmt: 'raw', f: (v) => { let s = 0, d = v.base * v.ask / 100; for (let y = 0; y < v.years; y++) s += d * Math.pow(1 + v.raise / 100, y) * (1 + v.bonus / 100); return s.toFixed(1) + 'k'; } },
+        { label: 'Expected value of asking (× chance it is agreed)', help: 'The total gain multiplied by the chance of a yes: the average result of asking. If this is clearly above zero, asking is worth it.', fmt: 'raw', f: (v) => { let s = 0, d = v.base * v.ask / 100; for (let y = 0; y < v.years; y++) s += d * Math.pow(1 + v.raise / 100, y) * (1 + v.bonus / 100); return (s * v.p / 100).toFixed(1) + 'k'; } },
+        { label: 'Raises needed later to reach the same base', help: 'How many years of normal raises it would take to reach the base you could have by asking now. It shows what not asking costs.', fmt: 'raw', f: (v) => { if (!v.ask) return 'none'; if (!v.raise) return 'never, with no raises'; const n = Math.log(1 + v.ask / 100) / Math.log(1 + v.raise / 100); return n.toFixed(1) + ' years of typical raises'; } },
+        { label: 'Size of the ask', help: 'Whether the request is ordinary (✓) or large enough to need a strong reason (⚠).', fmt: 'raw', f: (v) => v.ask === 0 ? 'no ask: nothing gained, nothing risked' : v.ask <= 10 ? '✓ ordinary request, easy to justify (rule of thumb)' : v.ask <= 15 ? '⚠ needs a clear reason: competing offer or level' : '⚠ large: usually means a level or band question, not a negotiation' },
+        { label: 'Bonus at target, year 1 (after ask)', help: 'The first-year bonus if the higher base is agreed and the bonus target is met.', fmt: 'raw', f: (v) => (v.base * (1 + v.ask / 100) * v.bonus / 100).toFixed(1) + 'k' }
       ],
-      note: 'The compounding argument from Patrick McKenzie\'s 2012 essay, as a calculator: a raise negotiated at the offer stage is the base that every later percentage raise multiplies. Extra over the stay is <code>Σ ask × base × (1 + raise)^y × (1 + bonus%)</code>. The chance of agreement and the "ordinary ask" bands are <em>your estimate</em> and <em>rules of thumb</em>, not data. Currency-neutral; no market figures are implied.'
+      note: '<b>How the numbers are worked out.</b> The extra base is <code>base × ask</code>. For each year you stay, that amount grows by the yearly raise and is increased by the bonus percentage; the years are added up: <code>Σ ask × base × (1 + raise)^y × (1 + bonus%)</code>. The expected value multiplies that sum by your estimated chance of a yes. This is the compounding argument from Patrick McKenzie\'s 2012 essay, as a calculator. The chance of agreement is <em>your estimate</em> and the "ordinary ask" ranges are <em>rules of thumb</em>, not data. The model works in any currency and implies no market figures. <b>What to notice:</b> a raise negotiated at the offer stage becomes the base that every later percentage raise multiplies, so one polite request is worth several years of normal raises.'
     },
 
     api: [
@@ -195,63 +205,88 @@
 
     scenarios: [
       {
-        id: 'screen', title: 'The expectations question in a recruiter screen', tone: 'warn',
+        id: 'screen', title: 'First call: "what are your salary expectations?"', tone: 'warn',
         steps: [
-          { text: 'Twenty minutes into the screen: "What are your <b>salary expectations</b>?" Whoever names a number first sets the <b>anchor</b>.', flow: ['you>rec', 'rec>screen'], badges: { screen: 'expectations?' } },
-          { text: 'You answer: "I want to understand the level first. What is the <b>range for this role</b>?" Many recruiters will share it; some places require ranges in job ads.', flow: ['screen>rec'], ok: ['you'], badges: { rec: 'shares band' } },
-          { text: 'If pressed, give a <b>researched range</b> for the level, phrased as total compensation, and say you are flexible on the mix. Never your current salary as the anchor.', nodes: ['you'], warn: ['screen'], badges: { you: ['researched range', 'ok'] }, tone: 'warn' },
-          { text: 'You close with your <b>motivation</b> in one sentence, so the recruiter writes "strong interest" next to the number.', flow: ['screen>hm'], ok: ['screen'], tone: 'ok' }
+          { text: 'Twenty minutes into the recruiter screen (the first call): "What are your <b>salary expectations</b>?" This is a negotiation question. Whoever names a number first sets the <b>anchor</b>, the figure that the final offer stays close to.', status: 'problem', flow: ['you>rec', 'rec>screen'], badges: { screen: 'expectations?' } },
+          { text: 'The weak answer is to state your current salary. The offer then starts from your past pay, not from what this role pays, and your past pay may be below this role\'s range.', status: 'wrong', nodes: ['you', 'screen'], warn: ['screen'], badges: { you: ['current pay', 'warn'] } },
+          { text: 'The strong answer: "I want to understand the level first. What is the <b>range for this role</b>?" That range is called the band. Many recruiters will share it, and some places require ranges in job adverts.', status: 'correct', flow: ['screen>rec'], ok: ['you'], badges: { rec: 'shares band' } },
+          { text: 'If the recruiter presses, give a <b>researched range</b> for the level. Phrase it as total compensation (salary, bonus and equity together) and say you are flexible on the mix. Refusing flatly to discuss money is also a weak choice: it can stall the process.', status: 'fix', nodes: ['you'], warn: ['screen'], badges: { you: ['researched range', 'ok'] }, tone: 'warn' },
+          { text: 'You close with your <b>motivation</b> in one sentence, so the recruiter writes "strong interest" next to the number. <b>Choose "ask for the range first"</b> in every screen. <b>Choose to name a number yourself</b> only when pressed, and then use a researched range for the level, never your current pay.', status: 'choose', flow: ['screen>hm'], ok: ['screen'], tone: 'ok' }
         ]
       },
       {
-        id: 'downlevel', title: 'Down-levelled after the loop', tone: 'err',
+        id: 'downlevel', title: 'Offered a lower level than you applied for', tone: 'err',
         steps: [
-          { text: 'You interviewed for <b>staff</b>. The debrief found strong technical evidence but stories of mostly single-team scope.', flow: ['hm>loop', 'loop>lvl'], warn: ['lvl'], badges: { lvl: ['senior', 'warn'] } },
-          { text: 'The offer comes at <b>senior</b>. The band is lower, and no negotiation inside a band closes that gap.', flow: ['lvl>band', 'band>offer'], err: ['band', 'offer'], badges: { band: ['lower band', 'err'] }, tone: 'err' },
-          { text: 'You ask, calmly, <b>what evidence</b> was missing, and whether one more conversation focused on cross-team work is possible. Some companies allow it; many do not.', flow: ['offer>neg'], badges: { neg: 'ask why' } },
-          { text: 'If the level stands, decide on the real offer: the four-year total at <b>senior</b>, the promotion path, and your alternative. Accepting a level is a choice, not a defeat.', flow: ['alt>neg', 'neg>written', 'written>decide'], warn: ['decide'], badges: { alt: 'compare' } }
+          { text: 'You interviewed for <b>staff</b> engineer. In the debrief (the meeting where the interviewers decide) your technical evidence was strong, but your stories mostly covered work inside a single team. Staff level needs evidence across several teams.', status: 'problem', flow: ['hm>loop', 'loop>lvl'], warn: ['lvl'], badges: { lvl: ['senior', 'warn'] } },
+          { text: 'The offer comes at <b>senior</b>, one level lower. This is called a down-level. The band (pay range) for senior is lower, and no negotiation inside a band closes that gap.', status: 'problem', flow: ['lvl>band', 'band>offer'], err: ['band', 'offer'], badges: { band: ['lower band', 'err'] }, tone: 'err' },
+          { text: 'The right first move is to ask, calmly, <b>what evidence</b> was missing, and whether one more conversation about your cross-team work is possible. Some companies allow it; many do not. The wrong moves are to accept silently, or to argue about pay when the real issue is the level.', status: 'fix', flow: ['offer>neg'], badges: { neg: 'ask why' } },
+          { text: 'If the level stands, decide on the real offer: the four-year total at <b>senior</b>, the path to promotion, and your alternative.', status: 'tradeoff', flow: ['alt>neg', 'neg>written', 'written>decide'], warn: ['decide'], badges: { alt: 'compare' } },
+          { text: '<b>Choose the lower level</b> when the role and the company fit how you want to grow, or when the total still beats your alternative. <b>Choose to decline</b> when a better alternative exists at the level your scope supports. Accepting a level is a choice, not a defeat.', status: 'choose', nodes: ['lvl', 'alt', 'decide'], badges: { decide: ['level or alternative', 'info'] } }
         ]
       },
       {
-        id: 'compete', title: 'Negotiating with a competing offer', tone: 'ok',
+        id: 'compete', title: 'Strong negotiation: a real second offer, one request', tone: 'ok',
         steps: [
-          { text: 'You have two offers. On a <b>four-year total</b>, offer B is higher, mainly through equity; you prefer company A for the work.', flow: ['band>offer', 'alt>neg'], badges: { alt: ['offer B', 'ok'] } },
-          { text: 'You call A\'s recruiter: thanks, clear interest, the <b>fact</b> of B\'s total, and <b>one specific ask</b>: "If you can close the gap on equity, I am ready to sign."', flow: ['offer>neg'], ok: ['neg'], badges: { neg: ['one clear ask', 'ok'] } },
-          { text: 'The recruiter takes it to the compensation team. You do not add new asks while you wait, and you answer quickly when they call back.', flow: ['neg>offer', 'band>offer'], badges: { offer: 'revised' } },
-          { text: 'A improves the equity grant. You ask for the revised offer <b>in writing</b>, check every term, then accept and decline B politely.', flow: ['offer>neg', 'neg>written', 'written>decide'], ok: ['written', 'decide'], badges: { written: ['in writing', 'ok'] }, tone: 'ok' }
+          { text: 'You have two offers. Added up over <b>four years</b>, offer B is higher, mainly through equity (shares). You prefer company A for the work. Offer B is your BATNA: your best alternative if A does not improve.', flow: ['band>offer', 'alt>neg'], badges: { alt: ['offer B', 'ok'] } },
+          { text: 'You call the recruiter at A. You thank them, say clearly that A is your first choice, state the <b>fact</b> of B\'s total, and make <b>one specific request</b>: "If you can close the gap on equity, I am ready to sign." This is the strong way to ask: warm, one request, a real reason.', status: 'correct', flow: ['offer>neg'], ok: ['neg'], badges: { neg: ['one clear ask', 'ok'] } },
+          { text: 'The recruiter takes it to the compensation team. You do not add new requests while you wait, and you answer quickly when they call back. Adding a second and third request at this point is the mistake that uses up goodwill.', status: 'correct', flow: ['neg>offer', 'band>offer'], badges: { offer: 'revised' } },
+          { text: 'A improves the equity grant. You ask for the revised offer <b>in writing</b>, check every term, then accept, and decline B politely.', status: 'correct', flow: ['offer>neg', 'neg>written', 'written>decide'], ok: ['written', 'decide'], badges: { written: ['in writing', 'ok'] }, tone: 'ok' },
+          { text: '<b>Mention a competing offer</b> when it is real and you would truly take it. <b>Keep it to yourself</b> when it is weaker than the offer in front of you, because the answer may be "then take it". <b>Never invent one</b>: it can be checked. Without a second offer, ask once on the basis of what the level pays.', status: 'choose', nodes: ['alt', 'neg'], ok: ['neg'], badges: { alt: ['real only', 'ok'] } }
         ]
       },
       {
-        id: 'verbal', title: 'Exploding deadline and a verbal promise', tone: 'err',
+        id: 'verbal', title: 'Short deadline and a spoken promise', tone: 'err',
         steps: [
-          { text: 'A verbal offer arrives with a <b>48-hour deadline</b> and "we will add a sign-on bonus, don\'t worry".', flow: ['band>offer'], warn: ['offer'], badges: { offer: ['48 h', 'warn'] } },
-          { text: 'Under pressure you accept by phone. The written offer arrives <b>without the bonus</b>.', flow: ['offer>neg', 'neg>written'], err: ['written'], badges: { written: ['bonus missing', 'err'] } },
-          { text: 'You have already accepted, and your leverage is gone. The recruiter "will check", and the answer is no.', flow: ['written>decide'], err: ['decide'], tone: 'err' },
-          { text: 'The better path: ask for the offer <b>in writing</b> first, and politely ask for a few more days to finish other processes. Many companies extend a deadline when asked.', flow: ['alt>neg', 'neg>written'], ok: ['neg'], badges: { neg: ['ask for time', 'ok'] }, tone: 'ok' }
+          { text: 'An offer arrives by phone with a <b>48-hour deadline</b> and "we will add a sign-on bonus, don\'t worry". A very short deadline like this is called an exploding offer: it stops you from comparing alternatives.', status: 'problem', flow: ['band>offer'], warn: ['offer'], badges: { offer: ['48 h', 'warn'] } },
+          { text: 'Under pressure you accept by phone. The written offer arrives <b>without the bonus</b>. Accepting before you had the terms on paper was the mistake.', status: 'wrong', flow: ['offer>neg', 'neg>written'], err: ['written'], badges: { written: ['bonus missing', 'err'] } },
+          { text: 'You have already accepted, so you have nothing left to bargain with. The recruiter "will check", and the answer is no.', status: 'wrong', flow: ['written>decide'], err: ['decide'], tone: 'err' },
+          { text: 'The fix: ask for the offer <b>in writing</b> first, and politely ask for a few more days to finish your other interviews. Many companies extend a deadline when asked. After any offer call, send an email restating what you heard.', status: 'fix', flow: ['alt>neg', 'neg>written'], ok: ['neg'], badges: { neg: ['ask for time', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose to ask for more time</b>, with a specific date, whenever you are still comparing. <b>Choose to accept early</b> only when this is clearly your first choice and every term is in the written offer. Never rely on a promise that is not written down.', status: 'choose', nodes: ['offer', 'written', 'decide'], ok: ['written'], badges: { written: ['written first', 'ok'] } }
         ]
       },
       {
-        id: 'why', title: '"Why are you leaving?" with a difficult manager', tone: 'ok',
+        id: 'why', title: '"Why are you leaving?" when the real reason is your manager', tone: 'ok',
         steps: [
-          { text: 'The real reason: a manager who reverses decisions and a team that is shrinking. The hiring manager asks <b>why you are leaving</b>.', flow: ['screen>hm'], badges: { hm: 'why leaving?' } },
-          { text: 'The tempting answer criticises the manager. The interviewer hears a person who may say the same about <b>them</b> one day.', nodes: ['hm'], warn: ['you'], badges: { you: ['complaint', 'warn'] } },
-          { text: 'You answer <b>toward</b> something: "I have done my best work owning systems end to end, and I want a team investing in its platform for several years. That is less true where I am now."', nodes: ['you'], ok: ['you'], badges: { you: ['toward', 'ok'] } },
-          { text: 'One true, neutral fact, then the future. The manager writes "clear motivation", and the reason matches what you told the recruiter.', flow: ['hm>loop'], ok: ['hm'], tone: 'ok' }
+          { text: 'The real reason: a manager who reverses decisions and a team that is shrinking. The hiring manager asks <b>why you are leaving</b>. They are checking what you want and how you talk about people you worked with.', flow: ['screen>hm'], badges: { hm: 'why leaving?' } },
+          { text: 'The weak answer criticises the manager. It may be true, but the interviewer hears a person who may say the same about <b>them</b> one day.', status: 'wrong', nodes: ['hm'], warn: ['you'], badges: { you: ['complaint', 'warn'] } },
+          { text: 'The strong answer points <b>toward</b> something: "I have done my best work owning systems end to end, and I want a team investing in its platform for several years. That is less true where I am now."', status: 'correct', nodes: ['you'], ok: ['you'], badges: { you: ['toward', 'ok'] } },
+          { text: 'One true, neutral fact, then the future. The manager writes "clear motivation", and the reason matches what you told the recruiter. Interviewers compare notes, so give the same reason to everyone.', status: 'correct', flow: ['hm>loop'], ok: ['hm'], tone: 'ok' },
+          { text: '<b>Always choose the forward-looking answer.</b> You may state a fact ("the team is being reduced"); you may not complain about a person. A vague "time for a change" is safe but weak, because it gives no reason to want <i>this</i> job.', status: 'choose', nodes: ['you', 'hm'], ok: ['hm'], badges: { hm: ['facts, not complaints', 'ok'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Each stage has one decision. <b>Recruiter screen:</b> ask for the range first. If pressed, give a researched range for the level. Never anchor on your current pay, and never refuse flatly.', status: 'choose', flow: ['you>rec', 'rec>screen'], ok: ['screen'], badges: { screen: ['band first', 'ok'] } },
+          { text: '<b>Motivation questions:</b> choose three reasons that fit only this company (product, technical problem, people), and a forward-looking reason for leaving. Pay is a fair reason to move, but keep it for the offer stage.', status: 'correct', flow: ['screen>hm', 'hm>loop'], ok: ['hm'], badges: { hm: ['specific + toward', 'ok'] }, tone: 'ok' },
+          { text: '<b>Comparing offers:</b> choose the year-by-year total over four years, never base salary alone. <b>Prefer more base</b> when you value certainty or the shares cannot be sold. <b>Prefer more equity</b> when you believe in the company and can absorb the risk.', status: 'tradeoff', nodes: ['band', 'offer', 'alt'], badges: { offer: ['4-year total', 'info'] } },
+          { text: '<b>Level or money?</b> Choose the higher level when the role fits how you want to grow: it brings wider scope and a higher band later. Choose more money at the lower level when you expect a short stay or the gap between the levels is small.', status: 'tradeoff', nodes: ['lvl', 'band'], badges: { lvl: ['level sets the band', 'info'] } },
+          { text: '<b>At the offer:</b> thank them, say you are interested, make <b>one request</b> with a reason, and wait. Accepting at once is right only when the offer already meets your number. Then get every term in writing before you say yes.', status: 'correct', flow: ['offer>neg', 'alt>neg', 'neg>written', 'written>decide'], ok: ['neg', 'written'], badges: { neg: ['one ask', 'ok'], written: ['in writing', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> invent a competing offer; criticise your employer; keep asking for new things in round after round; accept by phone and renegotiate afterwards; or rely on a promise that is not in the written offer.', status: 'wrong', nodes: ['neg', 'written'], err: ['neg'], badges: { neg: ['no bluff', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Four choices across the process, from the first screen to the offer. Meter values are <em>illustrative</em>, following the reasoning on this page, not data.',
+      intro: 'You are going through one hiring process, from the first call to the offer, and each row is a choice you make along the way. Pick one option in each row, then read the diagram, the meters and the verdict below it. A green bar is good and a red bar is bad. For "Risk to the offer" the reading is low, medium or high, and low is good. Meter values are <em>illustrative</em>, following the reasoning on this page, not data.',
+      meterHelp: {
+        'Fit signal': 'How convinced the interviewers are that you want this job for good reasons. Higher is better.',
+        'Professionalism': 'How mature and trustworthy your behaviour looks across the process. Higher is better.',
+        'Anchor position': 'Where the first pay number in the process comes from. "Band-based" is best: the discussion starts from what this role pays, not from your current salary.',
+        'Negotiation leverage': 'How much weight your request for a better offer carries. Higher is better.',
+        'Improvement to offer': 'How likely the offer is to get better after your request: none, unlikely, possible or likely.',
+        'Risk to the offer': 'The chance that your behaviour costs you the offer or damages trust. Lower is better; the bar is green when the risk is low.',
+        'Relationship on day 1': 'How you and your new manager feel about each other when you start. Higher is better.'
+      },
       controls: [
-        { id: 'why', label: 'Your "why this company" answer', type: 'seg', value: 'specific', options: [
-          { v: 'generic', l: '"Great company, great culture"' }, { v: 'money', l: 'Pay and title' }, { v: 'specific', l: 'Three researched reasons' }] },
-        { id: 'leave', label: 'Your "why are you leaving" answer', type: 'seg', value: 'toward', options: [
-          { v: 'away', l: 'Complain about the employer' }, { v: 'vague', l: '"Time for a change"' }, { v: 'toward', l: 'What I am moving toward' }] },
-        { id: 'number', label: 'When asked for expectations', type: 'seg', value: 'range', options: [
-          { v: 'current', l: 'Give current pay' }, { v: 'range', l: 'Ask the band, give a researched range' }, { v: 'refuse', l: 'Refuse to discuss' }] },
-        { id: 'lev', label: 'At the offer stage', type: 'seg', value: 'real', options: [
-          { v: 'accept', l: 'Accept at once' }, { v: 'real', l: 'Real alternative, one ask' }, { v: 'bluff', l: 'Invented competing offer' }, { v: 'many', l: 'Many asks, several rounds' }] }
+        { id: 'why', label: 'Your "why this company" answer', hint: 'What you say when asked why you want to work here. It is the main test of fit.', type: 'seg', value: 'specific', options: [
+          { v: 'generic', l: '"Great company, great culture"', hint: 'Praise that would fit any company. Needs no preparation, and shows none.' }, { v: 'money', l: 'Pay and title', hint: 'Honest, but as the main reason it suggests you will leave for the next higher offer.' }, { v: 'specific', l: 'Three researched reasons', hint: 'The product, a technical problem and the people, each tied to your own experience. Best. The cost is an hour or two of research per company.' }] },
+        { id: 'leave', label: 'Your "why are you leaving" answer', hint: 'How you explain the move. The interviewer listens to how you talk about your current employer.', type: 'seg', value: 'toward', options: [
+          { v: 'away', l: 'Complain about the employer', hint: 'It may be true, but it is the most common red flag (a mark against you): they wonder what you will say about them.' }, { v: 'vague', l: '"Time for a change"', hint: 'Safe, but empty. It gives no reason to want this job.' }, { v: 'toward', l: 'What I am moving toward', hint: 'One neutral fact about now, then what you want next. Best: true, positive, and the same for every interviewer.' }] },
+        { id: 'number', label: 'When asked for expectations', hint: 'Your reply to "what are your salary expectations?" in the first call. It sets the anchor, the starting number for the offer.', type: 'seg', value: 'range', options: [
+          { v: 'current', l: 'Give current pay', hint: 'Easy and honest, but the offer then starts from your past salary, not from what this role pays.' }, { v: 'range', l: 'Ask the band, give a researched range', hint: 'Ask for the pay range for the role (the band). If pressed, give a researched range for the level. Best: the discussion starts from the role.' }, { v: 'refuse', l: 'Refuse to discuss', hint: 'Avoids a low anchor, but a flat "no" can stall the process and looks unhelpful.' }] },
+        { id: 'lev', label: 'At the offer stage', hint: 'What you do when the company tells you what it will pay.', type: 'seg', value: 'real', options: [
+          { v: 'accept', l: 'Accept at once', hint: 'No risk and no friction. Fine if the offer meets your number; otherwise you leave money unclaimed.' }, { v: 'real', l: 'Real alternative, one ask', hint: 'You have a real second offer, or would truly stay where you are, and you make one clear request with a reason. Best balance of gain and goodwill.' }, { v: 'bluff', l: 'Invented competing offer', hint: 'A made-up offer used as pressure. It can be checked, and if they say "take it" you have nothing.' }, { v: 'many', l: 'Many asks, several rounds', hint: 'A new request each time the company agrees. It may win a little more, and it wears out goodwill before you start.' }] }
       ],
       evaluate(s) {
         const c = (x) => Math.max(0, Math.min(1, x));
@@ -282,12 +317,12 @@
         if (s.lev === 'many' && notes.length < 4) notes.push('Many rounds and new asks each time wear out goodwill. Collect everything and make <b>one clear ask</b>.');
         if (s.lev === 'accept' && notes.length < 4) notes.push('Accepting at once is fine if the offer meets your number. Most companies expect a polite ask, and asking once rarely costs an offer.');
         let verdict;
-        if (s.lev === 'bluff') verdict = '❌ <b>Bluffing is a real risk.</b> If it is discovered, trust is gone before your first day.';
-        else if (s.leave === 'away') verdict = '❌ <b>Motivation red flag.</b> Interviewers hear how you will talk about them one day.';
-        else if (s.why === 'specific' && s.leave === 'toward' && s.number === 'range' && s.lev === 'real') verdict = '✅ <b>Strong all the way through:</b> clear fit, band-based anchor, and a calm, single ask backed by a real alternative.';
-        else if (s.number === 'current') verdict = '⚠ <b>Anchored to the past.</b> The offer will start from your current pay, not from the band.';
-        else if (s.lev === 'accept') verdict = '👍 <b>Good process, money left on the table.</b> One polite ask is normal.';
-        else verdict = '👍 <b>Workable.</b> Fix the weakest choice in the notes.';
+        if (s.lev === 'bluff') verdict = '❌ <b>Bad: bluffing puts the whole offer at risk.</b> An invented offer can be checked, and if it is discovered, trust is gone before your first day. <b>To fix it:</b> use a real alternative or what the level pays, and make one ask.';
+        else if (s.leave === 'away') verdict = '❌ <b>Bad: a red flag on motivation.</b> When you complain about your employer, interviewers hear how you will talk about them one day. <b>To fix it:</b> give one neutral fact, then say what you are moving toward.';
+        else if (s.why === 'specific' && s.leave === 'toward' && s.number === 'range' && s.lev === 'real') verdict = '✅ <b>Good at every stage.</b> Clear fit, a first number based on the band, and a calm, single ask backed by a real alternative. This is the process to aim for at any level.';
+        else if (s.number === 'current') verdict = '⚠ <b>Weak: anchored to the past.</b> The offer will start from your current pay, not from the band for this role. <b>To fix it:</b> ask for the range first, and give a researched range for the level if pressed.';
+        else if (s.lev === 'accept') verdict = '👍 <b>A sound process, but with no ask.</b> Right when the offer already meets the number you decided on beforehand. Otherwise you may be leaving money unclaimed. <b>To improve it:</b> make one polite request; that is normal and rarely costs an offer.';
+        else verdict = '👍 <b>Workable, not yet strong.</b> Nothing here is a red flag. <b>To improve it:</b> move each row to its strongest option: three researched reasons, a forward-looking reason for leaving, the band first, and one ask. The notes below say which is weakest.';
         return {
           metrics, verdict, notes: notes.slice(0, 4),
           badges: {
@@ -305,7 +340,7 @@
 
     widget: {
       title: 'Offer comparator and negotiation-script helper',
-      caption: 'Enter up to three packages (your current job and two offers) in any one currency. The comparator totals <b>base with yearly raises, bonus at target, equity by vesting schedule</b> (with an optional yearly growth or fall in its value), <b>sign-on</b> and <b>benefits</b>, year by year over four years. Then pick a situation and the helper drafts a short, polite script with your own numbers. Defaults are made-up examples; equity values are uncertain, so try a negative growth rate too.'
+      caption: 'A calculator for comparing pay packages, with made-up starting numbers. Each column is one package: your current job and two offers. Each row is one part of pay: <b>base salary</b>, <b>bonus</b>, <b>equity</b> (shares) with its <b>vesting</b> schedule (when the shares become yours), a one-time <b>sign-on bonus</b>, and <b>benefits</b>. Amounts are in thousands (k) of any one currency. The bars show each package added up over four years, and the ★ marks the highest. First look at the table of years: Offer B is the highest over four years but pays less than Offer A in year one, because its equity is back-loaded (most of it arrives in years 3 and 4). Then drag <b>Equity value change</b> to a negative number: equity is not guaranteed, and the ranking can change. Then change the numbers to your own. Below the chart, pick a situation and the helper drafts a short, polite script from your numbers, with a note on when that request is a good idea and when it is not.'
     },
 
     realWorld: {

@@ -4,7 +4,7 @@
 SD.widget('career-motivation-questions', function (root, ctx) {
   const { el, svg } = ctx;
   const SCHED = { even: [25, 25, 25, 25], back: [5, 15, 40, 40], front: [40, 30, 20, 10] };
-  const SCHED_L = { even: 'Even', back: 'Back', front: 'Front' };
+  const SCHED_L = { even: 'Even', back: 'Back-loaded', front: 'Front-loaded' };
   const COLORS = { base: 'var(--accent)', bonus: 'var(--ok)', equity: 'var(--warn)', sign: 'var(--err)', ben: 'var(--text-3)' };
   const LBL = { base: 'Base', bonus: 'Bonus', equity: 'Equity', sign: 'Sign-on', ben: 'Benefits' };
   const offers = [
@@ -14,8 +14,8 @@ SD.widget('career-motivation-questions', function (root, ctx) {
   ];
   const glob = { raise: 3, growth: 0 };
   const FIELDS = [
-    ['base', 'Base salary / yr (k)'], ['bonus', 'Bonus target (% of base)'], ['equity', 'Equity grant, 4-yr total (k)'],
-    ['sched', 'Vesting: even 25/yr · back 5/15/40/40 · front 40/30/20/10'], ['sign', 'Sign-on, year 1 (k)'], ['ben', 'Benefits value / yr (k)']
+    ['base', 'Base salary per year (k = thousands)'], ['bonus', 'Bonus target (% of base)'], ['equity', 'Equity (shares) grant, 4-year total (k)'],
+    ['sched', 'Vesting (when the equity becomes yours): even 25% a year · back-loaded 5/15/40/40 · front-loaded 40/30/20/10'], ['sign', 'Sign-on bonus, paid once in year 1 (k)'], ['ben', 'Benefits value per year (k)']
   ];
   const inputStyle = { width: '100%', boxSizing: 'border-box', font: '14px var(--mono)', padding: '6px 4px', borderRadius: '6px', border: '1px solid var(--border)', background: 'var(--surface)', color: 'var(--text)', minWidth: '0' };
 
@@ -110,14 +110,16 @@ SD.widget('career-motivation-questions', function (root, ctx) {
     // year table (HTML)
     const cell = { padding: '4px 6px', textAlign: 'right', fontFamily: 'var(--mono)', fontSize: '13px', borderBottom: '1px solid var(--border)' };
     const t = el('table', { style: { borderCollapse: 'collapse', width: '100%' } });
-    const hr = el('tr'); ['', 'Y1', 'Y2', 'Y3', 'Y4'].forEach((h) => hr.append(el('th', { text: h, style: Object.assign({}, cell, { fontFamily: 'var(--sans)' }) }))); t.append(hr);
+    const hr = el('tr'); ['Total pay per year', 'Year 1', 'Year 2', 'Year 3', 'Year 4'].forEach((h) => hr.append(el('th', { text: h, style: Object.assign({}, cell, { fontFamily: 'var(--sans)' }) }))); t.append(hr);
     data.forEach((d) => { const tr = el('tr'); tr.append(el('td', { text: d.o.name, style: Object.assign({}, cell, { textAlign: 'left', fontFamily: 'var(--sans)', fontWeight: '700' }) })); d.y.forEach((v) => tr.append(el('td', { text: k(v), style: cell }))); t.append(tr); });
     yearTbl.innerHTML = ''; yearTbl.append(t);
     stats.innerHTML = '';
     const cur = data[0];
     data.slice(1).forEach((d) => stats.append(el('span', { class: 'w-stat', style: { fontSize: '13px' }, html: d.o.name + ' vs ' + cur.o.name + ': <b>' + (d.sum >= cur.sum ? '+' : '') + k(d.sum - cur.sum) + '</b> over 4 yr, year 1 <b>' + (d.y[0] >= cur.y[0] ? '+' : '') + k(d.y[0] - cur.y[0]) + '</b>' })));
     const back = data.find((d) => d.o.sched === 'back' && d.o.equity > 0);
-    if (back) stats.append(el('span', { class: 'w-stat', style: { fontSize: '13px' }, html: back.o.name + ': <b>' + Math.round(100 * (back.ys[2].equity + back.ys[3].equity) / Math.max(1, back.ys.reduce((a, r) => a + r.equity, 0))) + '%</b> of equity arrives in years 3–4' }));
+    if (back) stats.append(el('span', { class: 'w-stat', style: { fontSize: '13px' }, html: back.o.name + ': <b>' + Math.round(100 * (back.ys[2].equity + back.ys[3].equity) / Math.max(1, back.ys.reduce((a, r) => a + r.equity, 0))) + '%</b> of equity arrives in years 3–4 (a problem if you may leave earlier)' }));
+    const eqShare = parts[best].equity / Math.max(1, data[best].sum);
+    stats.append(el('span', { class: 'w-stat', style: { fontSize: '13px' }, html: '★ <b>' + data[best].o.name + '</b> pays the most over 4 years' + (eqShare > 0.3 ? ', but ' + Math.round(eqShare * 100) + '% of that is equity, which is not guaranteed. Lower the equity value slider to test it.' : ', and most of it is cash, which is certain.') }));
 
     // selects
     [selT, selR].forEach((s, si) => { s.innerHTML = ''; offers.forEach((o, i) => { const op = el('option', { value: String(i), text: o.name }); if (i === (si ? rival : target)) op.selected = true; s.append(op); }); });
@@ -130,22 +132,22 @@ SD.widget('career-motivation-questions', function (root, ctx) {
     let txt, tip;
     if (target === rival && sit === 'compete') { txt = 'Pick two different packages: the one you want to join and your alternative.'; tip = ''; }
     else if (sit === 'compete') {
-      if (gap4 <= 0) { txt = '<b>' + T.o.name + '</b> is already ahead of ' + R.o.name + ' by ' + k(-gap4) + ' over four years. You have no competing-offer argument here; consider the "without one" script, or simply accept.'; tip = 'Do not use a weaker offer as leverage: it invites "then take it".'; }
+      if (gap4 <= 0) { txt = '<b>' + T.o.name + '</b> is already ahead of ' + R.o.name + ' by ' + k(-gap4) + ' over four years. You have no competing-offer argument here; consider the "without one" script, or simply accept.'; tip = 'A weak position for this script. Do not use a weaker offer as leverage: it invites "then take it".'; }
       else {
         txt = '"Thank you again, I am excited about ' + T.o.name + ' and the work is my first choice. I have another offer that comes to about <b>' + k(gap4) + ' more over four years</b>' + (gap1 > 0 ? ' and ' + k(gap1) + ' more in year one' : '') + ', mostly in its <b>' + leverText + '</b>. If you can close that gap, ideally on the ' + leverText + ', I am ready to sign this week."';
-        tip = 'Largest difference: ' + leverText + ' (' + k(diffs[0][1]) + ' over four years). Say "ready to sign" only if it is true. Ask once, then wait.';
+        tip = 'A strong, honest ask if the other offer is real: one request with a reason. Largest difference: ' + leverText + ' (' + k(diffs[0][1]) + ' over four years). Say "ready to sign" only if it is true. Ask once, then wait.';
       }
     } else if (sit === 'market') {
       const ask = Math.round(T.o.base * 1.07);
       txt = '"I am very keen to join ' + T.o.name + '. Based on what I found for this level, I was expecting base salary nearer to <b>' + ask + 'k</b> rather than ' + T.o.base + 'k. Is there flexibility there, or on the sign-on bonus?"';
-      tip = 'The 7% ask is an example of an ordinary request (rule of thumb). Use your own researched figure for the level, not a made-up one.';
+      tip = 'The right script when you have no other offer. The 7% ask is an example of an ordinary request (rule of thumb). Use your own researched figure for the level, not a made-up one.';
     } else if (sit === 'time') {
       txt = '"Thank you for the offer from ' + T.o.name + '. I want to give it a proper answer, and I am finishing other processes this week. Could we extend the deadline to <b>Monday</b>? I will come back to you then either way."';
-      tip = 'A specific date and "either way" show good faith. Many companies extend a few days when asked.';
+      tip = 'Use this when you are still comparing and the deadline is short. A specific date and "either way" show good faith. Many companies extend a few days when asked.';
     } else {
       const v = SCHED[T.o.sched];
       txt = '"Thanks for the call today. To confirm what I understood: level <b>[level]</b>, base <b>' + T.o.base + 'k</b>, bonus target <b>' + T.o.bonus + '%</b>, equity grant <b>' + T.o.equity + 'k</b> vesting ' + v.join('/') + ' over four years, and a sign-on bonus of <b>' + T.o.sign + 'k</b> in year one. Could you send the written offer with these terms?"';
-      tip = 'Send this by email after every offer call. Anything not in the written offer is not in the offer.';
+      tip = 'Always the right move. Send this by email after every offer call. Anything not in the written offer is not in the offer.';
     }
     script.innerHTML = txt; advice.textContent = tip;
   }
