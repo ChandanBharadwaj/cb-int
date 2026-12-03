@@ -17,7 +17,7 @@ SD.widget('api-design', function (root, ctx) {
   // Consumer contracts (Pact-style): what each one reads, sends, and which enum values it uses.
   const CONSUMERS = [
     { id: 'mobile', name: 'Mobile 4.2', reads: ['id', 'amount', 'status'], sends: ['amount', 'currency'], usesEnum: ['PENDING', 'PAID', 'REFUNDED'], strictEnum: true, paths: ['GET /orders', 'POST /orders'] },
-    { id: 'partner', name: 'Partner ERP', reads: ['id', 'customer_name', 'amount'], sends: ['amount', 'currency', 'customer_name'], usesEnum: ['REFUNDED'], strictEnum: false, paths: ['GET /orders', 'POST /orders'] },
+    { id: 'partner', name: 'Partner finance system', reads: ['id', 'customer_name', 'amount'], sends: ['amount', 'currency', 'customer_name'], usesEnum: ['REFUNDED'], strictEnum: false, paths: ['GET /orders', 'POST /orders'] },
     { id: 'bi', name: 'Analytics', reads: ['id', 'amount', 'currency', 'note'], sends: [], usesEnum: [], strictEnum: false, paths: ['GET /orders'] }
   ];
   const CHANGES = [

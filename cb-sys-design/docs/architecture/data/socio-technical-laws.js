@@ -350,7 +350,7 @@ SD.register({
       else if (s.api === 'any') verdict = '⚠ <b>Bad for an API with many callers.</b> Somebody depends on the undocumented behaviour (Hyrum\'s Law), so expect broken callers. <b>To fix it:</b> choose "Deprecate + Sunset date" before the next change.';
       else if (s.late === 'scope' && s.metric === 'set' && s.api === 'sunset') verdict = '✅ <b>Good for a late project with a widely used API.</b> You cut scope instead of adding people, you measure a balanced set, and you announce API removals with a date. This is the earliest finish of the four responses, though still about ' + slip.toFixed(1) + ' weeks after the original deadline. The cost: some features ship later.';
       else if (s.late === 'add') verdict = '⚠ <b>Adding people makes almost no difference here.</b> It only pays off when the work left is long and splits into independent parts. <b>To fix it:</b> choose "Cut scope".';
-      else verdict = '👍 <b>Acceptable, with a cost.</b> No law is working strongly against you, but one choice still has a price. Read the notes below to see which, and compare with "Cut scope" + "Balanced set" + "Deprecate + Sunset date".';
+      else verdict = '👍 <b>Acceptable for a team that can live with one known cost.</b> No law is working strongly against you, but one choice still has a price. Read the notes below to see which, and compare with "Cut scope" + "Balanced set" + "Deprecate + Sunset date".';
       const flow = (s.late === 'add' ? ['lead>hires', 'hires>team'] : ['lead>est', 'est>team']).concat(['team>dash', 'team>code', 'code>api', 'api>cons']);
       return {
         metrics, verdict, notes, flow,

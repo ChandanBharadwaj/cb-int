@@ -60,7 +60,7 @@ for (const slug of slugs) {
     if (seen.has(a) || ALLOW.has(a) || ALLOW.has(t) || /^\d/.test(a)) return;
     seen.add(a);
     const esc = a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const expanded = new RegExp('\\(' + esc + 's?\\)|\\b' + esc + 's?\\s*\\(|\\b' + esc + '\\b\\s+(stands for|means|is short for)|term:\\s*[\'"`][^\'"`]*\\b' + esc + '\\b').test(text);
+    const expanded = new RegExp('\\(' + esc + 's?\\)|\\b' + esc + 's?\\s*\\(|\\b' + esc + '\\b\\s+(stands for|means|is short for)|term"?:\\s*[\'"`][^\'"`]*\\b' + esc + '\\b').test(text);
     if (!expanded) warn.push(a);
   });
   if (err.length) failed++;
