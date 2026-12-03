@@ -60,6 +60,10 @@
 .sn{font-size:13px;color:var(--mute);margin-top:4px;line-height:1.45}\
 mark{background:var(--mark);color:var(--markink);border-radius:3px;padding:0 1px}\
 .msg{padding:22px 14px;color:var(--mute);font-size:14px;text-align:center}\
+.st{display:flex;align-items:center;padding:0 12px;font-size:12px;font-weight:600;color:var(--mute);white-space:nowrap}\
+.st[hidden]{display:none}\
+.toast{position:fixed;left:50%;bottom:72px;transform:translateX(-50%);z-index:2147483002;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:10px 16px;font-size:14px;max-width:calc(100vw - 32px)}\
+.toast[hidden]{display:none}\
 .foot{padding:8px 14px;border-top:1px solid var(--line);font-size:12px;color:var(--mute);display:flex;gap:14px;flex-wrap:wrap}';
 
   var host = document.createElement('div');
@@ -70,7 +74,9 @@ mark{background:var(--mark);color:var(--markink);border-radius:3px;padding:0 1px
     '<div class="pill" role="navigation" aria-label="All tracks">' +
       (onHome ? '' : '<a href="' + ROOT + '" title="All tracks"><span aria-hidden="true">⌂</span><span class="lbl">All tracks</span></a><span class="sep"></span>') +
       '<button type="button" class="open" title="Search all tracks"><span aria-hidden="true">⌕</span><span class="lbl">Search</span>' + (ownsK ? '<span class="kbd">' + hint + '</span>' : '') + '</button>' +
-    '</div>' +
+      '<span class="sep"></span><span class="st" hidden></span>' +
+      '<button type="button" class="hard" title="Hard refresh: download the latest version of the whole site" aria-label="Hard refresh"><span aria-hidden="true">⟳</span><span class="lbl">Refresh</span></button>' +
+    '</div><div class="toast" hidden role="status"></div>' +
     '<div class="back" hidden><div class="dlg" role="dialog" aria-modal="true" aria-label="Search all tracks">' +
       '<div class="top"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search every track…" autocomplete="off" spellcheck="false" aria-label="Search all tracks"><button type="button" class="x">Esc</button></div>' +
       '<div class="chips"></div><div class="res" role="listbox"></div>' +
@@ -218,6 +224,36 @@ mark{background:var(--mark);color:var(--markink);border-radius:3px;padding:0 1px
   window.CBGlobalSearch = { open: open, close: close };
 
   (document.body || document.documentElement).appendChild(host);
+
+  // ---- Offline app: service worker, download progress, hard refresh ----
+  var st = $('.st'), toast = $('.toast'), toastT = null;
+  function say(msg, ms) { toast.textContent = msg; toast.hidden = false; clearTimeout(toastT); if (ms) toastT = setTimeout(function () { toast.hidden = true; }, ms); }
+  var SW_URL = ROOT + 'sw.js', hasSW = 'serviceWorker' in navigator && location.protocol !== 'file:';
+  if (hasSW) {
+    navigator.serviceWorker.addEventListener('message', function (e) {
+      var d = e.data || {};
+      if (d.type === 'cb-sw-progress' && d.done < d.total) { st.hidden = false; st.textContent = '↓ ' + Math.floor(100 * d.done / d.total) + '%'; st.title = 'Saving for offline: ' + d.done + ' of ' + d.total + ' files'; }
+      if (d.type === 'cb-sw-ready') { st.hidden = true; if (!localStorage.getItem('cb-offline-ready') || sessionStorage.getItem('cb-hard')) { localStorage.setItem('cb-offline-ready', '1'); sessionStorage.removeItem('cb-hard'); say('✓ All ' + d.files + ' files saved. The whole site now works offline.', 5000); } }
+    });
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register(SW_URL, { scope: ROOT }).then(function (reg) { reg.update().catch(function () {}); }).catch(function () {});
+    });
+  }
+  $('.hard').addEventListener('click', function () {
+    if (!navigator.onLine) { say('You are offline. Connect to the internet to refresh; the saved copy keeps working.', 4000); return; }
+    if (!confirm('Hard refresh: delete the saved offline copy and download the latest version of the whole site?')) return;
+    say('Refreshing…');
+    // make sure the site is reachable before throwing the offline copy away
+    fetch(SW_URL, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw new Error(r.status); }).then(function () {
+      if (!hasSW) return;
+      return navigator.serviceWorker.getRegistrations().then(function (regs) {
+        return Promise.all(regs.map(function (r) { return r.unregister(); }));
+      }).then(function () { return window.caches ? caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }) : null; });
+    }).then(function () {
+      sessionStorage.setItem('cb-hard', '1');
+      location.reload();
+    }, function () { say('Could not reach the site, so nothing was deleted. Try again later.', 4000); });
+  });
 
   // Match the page's light/dark look, and follow the track's own theme toggle.
   function syncTheme() { wrap.classList.toggle('dark', isDark()); }

@@ -25,6 +25,13 @@ On System Design pages, Ctrl/⌘ K and `/` still open that site's own systems se
 
 The widget renders inside a Shadow DOM, so it can't change any track's CSS. It is added at **deploy time**: the files in this repo are never edited.
 
+## Install as an app (offline)
+The deployed site is a PWA. On Android Chrome use **⋮ → Install app**; on iPhone Safari use **Share → Add to Home Screen**.
+On the first visit, `sw.js` (a service worker) downloads every file of every track (about 45 MB) so the whole site works with no network. A `↓ %` badge in the pill shows progress, and a message appears when it's done.
+After each deploy, only the files that changed are downloaded again.
+**⟳ Refresh** in the pill is a hard refresh: it deletes the saved copy and downloads the latest site. It does nothing while you're offline, so you never lose the saved copy.
+`tools/site/build.cjs` writes the file list into `sw.js` and adds the manifest tags to each page. The source is `home/sw.js`, `home/manifest.webmanifest` and `home/site/icons/`.
+
 ## GitHub Pages
 `.github/workflows/pages.yml` runs `tools/site/build.cjs` on every push to `main`. The script:
 1. copies each track folder into `_site/` unchanged;

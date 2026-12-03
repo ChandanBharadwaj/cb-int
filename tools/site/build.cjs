@@ -4,11 +4,14 @@
    2. renders every page in headless Chromium and writes OUT/site/search-index.json
       (SQL Atlas and System Design build their text with JS, so raw HTML is not enough)
    3. adds one <script> tag for the global "All tracks + Search" widget to each page in OUT
+   4. makes it an installable offline app: adds the manifest/icon tags to each page and
+      writes OUT/sw.js with the list (and content hash) of every file, so all of it is cached
    The source folders in the repo are never modified.
    Usage: node tools/site/build.cjs [outDir=_site] */
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const crypto = require('crypto');
 
 const REPO = path.resolve(__dirname, '..', '..');
 const OUT = path.resolve(REPO, process.argv[2] || '_site');
@@ -170,10 +173,55 @@ function inject() {
   console.log('Added the global nav to ' + n + ' pages');
 }
 
+// Every file in OUT (except the worker itself) with a short content hash, for the service worker.
+function allFiles() {
+  const out = {};
+  (function walk(d) {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) { walk(p); continue; }
+      const rel = path.relative(OUT, p).split(path.sep).join('/');
+      if (rel === 'sw.js' || e.name.startsWith('.')) continue;
+      out[rel] = crypto.createHash('sha1').update(fs.readFileSync(p)).digest('hex').slice(0, 12);
+    }
+  })(OUT);
+  return out;
+}
+
+function pwa() {
+  const files = htmlFiles(OUT);
+  let n = 0;
+  const external = new Set();
+  for (const f of files) {
+    let html = fs.readFileSync(f, 'utf8');
+    for (const m of html.matchAll(/(?:href|src)="(https:\/\/(?:cdnjs\.cloudflare\.com|fonts\.googleapis\.com\/css2)[^"]+)"/g)) external.add(m[1].replace(/&amp;/g, '&'));
+    if (html.includes('data-cb-pwa') || html.includes('data-cb-redirect')) continue;
+    const up = path.relative(path.dirname(f), OUT).split(path.sep).join('/');
+    const r = up ? up + '/' : '';
+    const tags = '<link rel="manifest" href="' + r + 'manifest.webmanifest" data-cb-pwa>' +
+      '<meta name="theme-color" content="#4f46e5"><meta name="mobile-web-app-capable" content="yes">' +
+      '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="CB Prep">' +
+      '<link rel="apple-touch-icon" href="' + r + 'site/icons/apple-touch-icon.png">';
+    const i = html.toLowerCase().indexOf('</head>');
+    if (i === -1) continue;
+    html = html.slice(0, i) + tags + '\n' + html.slice(i);
+    fs.writeFileSync(f, html); n++;
+  }
+  const all = allFiles();
+  const sw = fs.readFileSync(path.join(OUT, 'sw.js'), 'utf8')
+    .replace('= __FILES__;', () => '= ' + JSON.stringify(all) + ';')
+    .replace('= __EXTERNAL__;', () => '= ' + JSON.stringify([...external].sort()) + ';');
+  if (sw.includes('= __')) throw new Error('sw.js placeholders were not filled');
+  fs.writeFileSync(path.join(OUT, 'sw.js'), sw);
+  const mb = Object.keys(all).reduce((s, k) => s + fs.statSync(path.join(OUT, k)).size, 0) / 1048576;
+  console.log('Offline app: manifest on ' + n + ' pages; sw.js caches ' + Object.keys(all).length + ' files (' + mb.toFixed(1) + ' MB) + ' + external.size + ' CDN files');
+}
+
 (async () => {
   assemble();
   await buildIndex();
   redirectStubs();
   inject();
+  pwa();
   console.log('Site ready in ' + path.relative(REPO, OUT) + '/');
 })().catch((e) => { console.error(e); process.exit(1); });
