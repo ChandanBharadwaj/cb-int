@@ -10,14 +10,16 @@ SD.widget('architecture-governance', function (root, ctx) {
   };
   const BASE = [['web', 'app'], ['app', 'domain'], ['infra', 'domain'], ['app', 'resilience4j'], ['infra', 'resilience4j'], ['web', 'spring-web'], ['infra', 'jackson']];
   const BAD = {
-    leak: { l: 'domain → web DTO', e: [['domain', 'web']] },
-    cycle: { l: 'app ⇄ infra callback', e: [['app', 'infra'], ['infra', 'app']] },
-    joda: { l: 'add Joda-Time', e: [['domain', 'joda-time']] },
-    nplus1: { l: 'N+1 query in /orders', e: [] }
+    leak: { l: 'domain uses a web class', e: [['domain', 'web']] },
+    cycle: { l: 'app and infra call each other', e: [['app', 'infra'], ['infra', 'app']] },
+    joda: { l: 'add a library on Hold (Joda-Time)', e: [['domain', 'joda-time']] },
+    nplus1: { l: 'one query per row in /orders (N+1)', e: [] }
   };
   const RULES = [
-    { id: 'cycles', t: 'No package cycles' }, { id: 'layer', t: 'domain must not depend on web' },
-    { id: 'hold', t: 'No library on Hold in the radar' }, { id: 'p95', t: 'p95 latency ≤ 200 ms' }
+    { id: 'cycles', t: 'No package cycles', why: 'Packages that need each other can no longer be changed, tested or released separately', fix: 'remove one direction, for example by letting one side depend on an interface in a lower layer' },
+    { id: 'layer', t: 'domain must not depend on web', why: 'The business rules would have to change whenever the web format changes', fix: 'do the conversion in the web layer and keep the domain unaware of it' },
+    { id: 'hold', t: 'No library on Hold in the radar', why: 'Hold means the organisation has decided not to start new work with this library', fix: 'use the recommended replacement, or grant a waiver with an end date while the team migrates' },
+    { id: 'p95', t: 'p95 latency ≤ 200 ms', why: 'The slowest 5% of requests now take longer than the agreed limit (p95 is the 95th percentile)', fix: 'load the related rows in one query, not one query per row' }
   ];
   const DAY = 864e5;
   const st = { bad: {}, waivers: {}, offset: 0 };
@@ -75,7 +77,7 @@ SD.widget('architecture-governance', function (root, ctx) {
       b.onclick = () => { st.bad[k] = !st.bad[k]; paint(); };
       b._k = k; return b;
     });
-    const reset = el('button', { class: 'btn', text: '⟲ Revert all' });
+    const reset = el('button', { class: 'btn', text: '⟲ Undo all bad changes' });
     reset.onclick = () => { st.bad = {}; paint(); };
     root.append(el('div', { class: 'w-controls' }, ...badBtns, reset));
 
@@ -87,7 +89,7 @@ SD.widget('architecture-governance', function (root, ctx) {
     grant.onclick = () => { if (date.value) st.waivers[ruleSel.value] = date.value; paint(); };
     const revoke = el('button', { class: 'btn', text: 'Revoke' });
     revoke.onclick = () => { delete st.waivers[ruleSel.value]; paint(); };
-    const clock = el('button', { class: 'btn', text: '⏩ +30 days' });
+    const clock = el('button', { class: 'btn', text: '⏩ Move clock +30 days' });
     clock.onclick = () => { st.offset += 30; paint(); };
     const dayLbl = el('span', { class: 'muted', style: { fontSize: '13px' } });
     root.append(el('div', { class: 'w-controls' }, el('label', null, 'Waive ', ruleSel), el('label', null, 'until ', date), grant, revoke, clock, dayLbl));
@@ -133,14 +135,18 @@ SD.widget('architecture-governance', function (root, ctx) {
         gN.append(svg('rect', { x: x - 50, y: y - 18, width: 100, height: 36, rx: lib ? 18 : 6, fill: 'var(--surface-2)', stroke, 'stroke-width': tone ? 2.5 : 1.5 }));
         gN.append(svg('text', { x, y: y + 5, 'text-anchor': 'middle', 'font-size': lib ? F2 : F, 'font-weight': lib ? 500 : 700, fill: 'var(--text)', text: n.length > 12 ? n.slice(0, 11) + '…' : n }));
       });
-      if (st.bad.nplus1) gN.append(svg('text', { x: 180, y: 314, 'text-anchor': 'middle', 'font-size': F2, fill: res.p95.status === 'pass' ? 'var(--text-3)' : 'var(--err)', text: 'N+1: up to 11 extra queries' }));
-      legend.innerHTML = 'Boxes = packages, pills = libraries. <b style="color:var(--err)">Red</b> = failing rule, <b style="color:var(--warn)">amber dashed</b> = allowed by a valid waiver.';
+      if (st.bad.nplus1) gN.append(svg('text', { x: 180, y: 314, 'text-anchor': 'middle', 'font-size': F2, fill: res.p95.status === 'pass' ? 'var(--text-3)' : 'var(--err)', text: 'one query per row: up to 11 extra queries' }));
+      legend.innerHTML = 'Boxes = code packages, rounded shapes = libraries, arrows = "depends on". <b style="color:var(--err)">Red</b> = breaks a rule (the build fails), <b style="color:var(--warn)">amber dashed</b> = breaks a rule but is allowed for now by a waiver that has not run out.';
       paintRadar(used);
       const fails = RULES.filter((Rl) => res[Rl.id].status === 'fail').length, waived = RULES.filter((Rl) => res[Rl.id].status === 'waived').length;
       stats.innerHTML = '';
-      [['Build', fails ? '✗ FAILED' : waived ? '⚠ passed with waivers' : '✓ green'], ['Rules passing', (RULES.length - fails - waived) + ' / ' + RULES.length], ['Open waivers', String(Object.keys(st.waivers).length)], ['p95', Math.round(res.p95.val) + ' ms']]
+      [['Build', fails ? '✗ FAILED' : waived ? '⚠ passed with waivers' : '✓ green'], ['Rules passing', (RULES.length - fails - waived) + ' / ' + RULES.length], ['Waivers on file', String(Object.keys(st.waivers).length)], ['p95 latency (95% of requests are faster)', Math.round(res.p95.val) + ' ms']]
         .forEach(([k, v]) => stats.append(el('div', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
-      list.innerHTML = RULES.map((Rl) => { const r = res[Rl.id]; const ic = r.status === 'pass' ? '✓' : r.status === 'waived' ? '⚠' : '✗'; const c = r.status === 'pass' ? 'var(--ok)' : r.status === 'waived' ? 'var(--warn)' : 'var(--err)'; return `<div><b style="color:${c}">${ic} ${Rl.t}</b>: ${r.msg}</div>`; }).join('');
+      list.innerHTML = RULES.map((Rl) => { const r = res[Rl.id]; const ic = r.status === 'pass' ? '✓' : r.status === 'waived' ? '⚠' : '✗'; const c = r.status === 'pass' ? 'var(--ok)' : r.status === 'waived' ? 'var(--warn)' : 'var(--err)'; return `<div><b style="color:${c}">${ic} ${Rl.t}</b>: ${r.msg}${r.status === 'fail' ? '. <b>Problem:</b> ' + Rl.why + '. <b>Fix:</b> ' + Rl.fix + '.' : r.status === 'waived' ? '. <b>Allowed for now, not fixed:</b> the waiver only buys time. When it runs out, this fails again.' : ''}</div>`; }).join('');
+      const verdict = fails ? '✗ <b>The build is blocked, and that is the right result.</b> The check found the problem in minutes, with no review meeting. Fix the cause (see each red line), or grant a waiver with an end date if the fix has to wait.'
+        : waived ? '⚠ <b>The build passes only because of a waiver.</b> This is acceptable for a limited time and wrong as a permanent state. Press "Move clock +30 days" to see what happens when the waiver runs out.'
+          : '✓ <b>All four rules hold.</b> This is the good state: the build may ship. Press a ＋ button to make a bad change and see which rule catches it.';
+      list.innerHTML = '<div>' + verdict + '</div>' + list.innerHTML;
     }
 
     function paintRadar(used) {
@@ -156,10 +162,10 @@ SD.widget('architecture-governance', function (root, ctx) {
         const hot = used.has(n) && L.ring === 'hold';
         g.append(svg('circle', { cx: x, cy: y, r: 13, fill: hot ? 'var(--err)' : used.has(n) ? 'var(--accent)' : 'var(--surface)', stroke: L.ring === 'hold' ? 'var(--err)' : 'var(--accent)', 'stroke-width': 2 }));
         g.append(svg('text', { x, y: y + 5, 'text-anchor': 'middle', 'font-size': F, 'font-weight': 700, fill: used.has(n) ? '#fff' : 'var(--text)', text: String(idx + 1) }));
-        g.append(svg('title', { text: `${n}: ${L.ring} (tap to move)` }));
+        g.append(svg('title', { text: `${n}: ${L.ring} ring (tap to move it one ring outward)` }));
         R.append(g);
       });
-      legend.innerHTML += '<br>Radar (tap a blip to move it outward): ' + Object.keys(LIBS).map((n, i) => `<b>${i + 1}</b> ${n} <i>(${LIBS[n].ring}${used.has(n) ? ', used' : ''})</i>`).join(' · ');
+      legend.innerHTML += '<br>Radar rings from the centre: Adopt (use it), Trial (try it), Assess (explore it), Hold (no new use). A filled dot is a library this service uses. Tap a dot to move it one ring outward: ' + Object.keys(LIBS).map((n, i) => `<b>${i + 1}</b> ${n} <i>(${LIBS[n].ring}${used.has(n) ? ', used' : ''})</i>`).join(' · ');
     }
     paint();
   }

@@ -7,7 +7,7 @@ SD.widget('stakeholder-communication', function (root, ctx) {
     api: { l: 'Retire API v1', facts: '6 weeks · 40 client integrations · breaking change' },
     delay: { l: 'Launch slips 3 weeks', facts: 'security finding · fix needs 3 weeks · marketing booked' }
   };
-  const AUD = { exec: 'Executive', pm: 'Product', eng: 'Engineers', ops: 'Ops / SRE' };
+  const AUD = { exec: 'Executive', pm: 'Product', eng: 'Engineers', ops: 'Ops (run the system)' };
   // [answer headline, answer sentence], 3 × [short, long], [ask short, ask long]
   const MSG = {
     shard: {
@@ -22,7 +22,7 @@ SD.widget('stakeholder-communication', function (root, ctx) {
         ['Review the design doc', 'Review the RFC by Wednesday; orders team owns the routing layer.']],
       ops: [['2-hour freeze, Sunday', 'Cut-over needs a 2-hour write freeze on Sunday 02:00–04:00, with a tested rollback.'],
         [['8 new primaries', 'Each shard has a replica and its own alerts; dashboards per shard.'], ['Rollback in 15 min', 'Flip routing back to the old primary; rehearsed twice in staging.'], ['On-call changes', 'Runbooks for shard failover and rebalancing; two extra pages a month expected.']],
-        ['Staff the window', 'Two SREs on the Sunday window; sign off the runbooks by the 1st.']]
+        ['Staff the window', 'Two site reliability engineers on the Sunday window; sign off the runbooks (step-by-step operating guides) by the 1st.']]
     },
     api: {
       exec: [['Retire v1 by June', 'Retire API v1 by June to cut ~$150K a year of support and security cost (estimate).'],
@@ -46,9 +46,9 @@ SD.widget('stakeholder-communication', function (root, ctx) {
         [['Customers protected', 'Shipping now could expose other customers\' files.'], ['Partial launch option', 'Everything except file sharing can go on the original date.'], ['Marketing needs 2 days', 'Campaign can be rebooked if we decide today.']],
         ['Pick the option', 'Pick delay or partial launch and tell marketing today.']],
       eng: [['Fix access check first', 'Fix the authorisation check on file links before launch; 3 weeks including re-test.'],
-        [['IDOR on file links', 'Signed links do not check tenant; any user can guess another tenant\'s file.'], ['Fix + tests', 'Tenant check in the service, plus property tests on link generation.'], ['Pen-test re-run', 'External testers re-test in week 3.']],
+        [['Links skip the owner check', 'Signed links do not check which customer (tenant) is asking, so any user can guess another customer\'s file. This flaw is called an insecure direct object reference (IDOR).'], ['Fix + tests', 'Tenant check in the service, plus property tests on link generation.'], ['Pen-test re-run', 'External testers re-test in week 3.']],
         ['Swarm on the fix', 'Two engineers from search join the files team for 2 weeks.']],
-      ops: [['Launch week moves', 'Launch-week on-call shifts 3 weeks later; extra WAF rules now.'],
+      ops: [['Launch week moves', 'Launch-week on-call shifts 3 weeks later; extra web application firewall (WAF) rules now.'],
         [['Temporary WAF rule', 'Block cross-tenant link patterns until the fix ships.'], ['Audit logging on', 'Turn on file-access audit logs to check for past abuse.'], ['Capacity plan holds', 'No change to scaling; only the date moves.']],
         ['Deploy the WAF rule', 'Deploy the WAF rule today and confirm logs are flowing.']]
     }
@@ -59,10 +59,10 @@ SD.widget('stakeholder-communication', function (root, ctx) {
     { id: 'SRE', p: 0.35, i: 0.85 }, { id: 'Support', p: 0.2, i: 0.6 }, { id: 'Sales', p: 0.4, i: 0.15 }
   ];
   const QUAD = {
-    mc: { l: 'Manage closely', plan: 'weekly 1:1, pre-wire every decision, options + recommendation, involve in trade-offs' },
-    ks: { l: 'Keep satisfied', plan: 'monthly one-page BLUF memo in money / risk / time; escalate only exceptions' },
-    ki: { l: 'Keep informed', plan: 'fortnightly status with RAG reasons, invite feedback, demos' },
-    mo: { l: 'Monitor', plan: 'changelog or newsletter; re-check interest at milestones' }
+    mc: { l: 'Manage closely', plan: 'weekly one-to-one, brief them before every decision meeting (pre-wire), options + recommendation, involve in trade-offs', why: 'Right for someone with high power and high interest: they can block you and they care. If you only send them a newsletter, they will object in the meeting' },
+    ks: { l: 'Keep satisfied', plan: 'monthly one-page memo with the bottom line up front (BLUF), in money / risk / time; raise only exceptions', why: 'Right for high power and low interest: they can block you but do not want detail. Weekly meetings waste their time; silence leads to a late surprise veto' },
+    ki: { l: 'Keep informed', plan: 'status every two weeks with red/amber/green (RAG) and the reason for the colour, invite feedback, demos', why: 'Right for low power and high interest: they cannot decide, but they feel the change and often spot problems first. Ignoring them loses that early warning' },
+    mo: { l: 'Monitor', plan: 'changelog or newsletter; re-check interest at milestones', why: 'Right for low power and low interest: more contact would waste time on both sides. Check again at each milestone, because interest rises when a change starts to affect them' }
   };
   const quad = (o) => o.p >= 0.5 ? (o.i >= 0.5 ? 'mc' : 'ks') : (o.i >= 0.5 ? 'ki' : 'mo');
   const st = { sit: 'shard', aud: 'exec' };
@@ -92,20 +92,20 @@ SD.widget('stakeholder-communication', function (root, ctx) {
     function draw() {
       if (my !== gen) return;
       const m = MSG[st.sit][st.aud];
-      facts.innerHTML = '<b>Facts:</b> ' + SIT[st.sit].facts + ' · <b>Vocabulary for ' + AUD[st.aud] + ':</b> ' + VOC[st.aud];
+      facts.innerHTML = '<b>Facts (the same for every audience):</b> ' + SIT[st.sit].facts + ' · <b>Words that ' + AUD[st.aud] + ' cares about:</b> ' + VOC[st.aud];
       P.innerHTML = '';
       const g = svg('g'); P.append(g);
       if (narrow) {
         box(g, 40, 6, 280, 54, 'color-mix(in srgb, var(--accent) 22%, var(--surface-2))', m[0][0], '1 · Answer');
-        m[1].forEach((s, i) => box(g, 10, 72 + i * 58, 340, 48, 'var(--surface-2)', s[0], 'Support ' + (i + 1)));
+        m[1].forEach((s, i) => box(g, 10, 72 + i * 58, 340, 48, 'var(--surface-2)', s[0], 'Reason ' + (i + 1)));
         box(g, 40, 248, 280, 46, 'color-mix(in srgb, var(--ok) 22%, var(--surface-2))', m[2][0], '3 · Ask');
       } else {
-        box(g, 150, 8, 260, 56, 'color-mix(in srgb, var(--accent) 22%, var(--surface-2))', m[0][0], '1 · Answer (governing idea)');
-        m[1].forEach((s, i) => { box(g, 10 + i * 184, 96, 172, 56, 'var(--surface-2)', s[0], 'Support ' + (i + 1)); g.append(svg('line', { x1: 280, y1: 64, x2: 96 + i * 184, y2: 96, stroke: 'var(--border)' })); });
-        box(g, 150, 186, 260, 56, 'color-mix(in srgb, var(--ok) 22%, var(--surface-2))', m[2][0], '3 · The ask');
+        box(g, 150, 8, 260, 56, 'color-mix(in srgb, var(--accent) 22%, var(--surface-2))', m[0][0], '1 · Answer first (the main idea)');
+        m[1].forEach((s, i) => { box(g, 10 + i * 184, 96, 172, 56, 'var(--surface-2)', s[0], 'Reason ' + (i + 1)); g.append(svg('line', { x1: 280, y1: 64, x2: 96 + i * 184, y2: 96, stroke: 'var(--border)' })); });
+        box(g, 150, 186, 260, 56, 'color-mix(in srgb, var(--ok) 22%, var(--surface-2))', m[2][0], '3 · The ask (what you need)');
       }
       msg.innerHTML = '<p style="margin:8px 0"><b>' + m[0][1] + '</b></p><ol style="margin:0 0 6px 18px;padding:0">' + m[1].map((s) => '<li><b>' + s[0] + '.</b> ' + s[1] + '</li>').join('') + '</ol><p style="margin:4px 0"><b>Ask:</b> ' + m[2][1] + '</p>';
-      say('Rewrote <b>' + SIT[st.sit].l + '</b> for <b>' + AUD[st.aud] + '</b>: same facts, ' + VOC[st.aud] + '.');
+      say('✅ Rewrote <b>' + SIT[st.sit].l + '</b> for <b>' + AUD[st.aud] + '</b>. <b>This is the right shape:</b> the answer is on top, and the three points use this audience\'s words (' + VOC[st.aud] + '). The facts did not change. ' + (st.aud === 'exec' ? 'Sending this audience the Engineers version would be the mistake: they could not weigh it against money.' : st.aud === 'eng' ? 'Sending this audience the Executive version would be the mistake: without the design they would not trust the plan.' : 'Click another audience to compare the wording.'));
     }
 
     // power / interest grid
@@ -134,20 +134,20 @@ SD.widget('stakeholder-communication', function (root, ctx) {
           o.p = Math.max(0.03, Math.min(0.97, 1 - ((ev.clientY - r.top) * sx - T) / PH));
           place(); showPlan();
         };
-        const up = () => { g.removeEventListener('pointermove', mv); g.removeEventListener('pointerup', up); say('<b>' + o.id + '</b> is now <b>' + QUAD[quad(o)].l + '</b>: ' + QUAD[quad(o)].plan + '.'); };
+        const up = () => { g.removeEventListener('pointermove', mv); g.removeEventListener('pointerup', up); say('<b>' + o.id + '</b> is now <b>' + QUAD[quad(o)].l + '</b>: ' + QUAD[quad(o)].plan + '. ' + QUAD[quad(o)].why + '.'); };
         g.addEventListener('pointermove', mv); g.addEventListener('pointerup', up);
       });
       return { o, c };
     });
     function showPlan() {
       dots.forEach(({ o, c }) => c.setAttribute('fill', { mc: 'var(--accent)', ks: 'var(--warn)', ki: 'var(--ok)', mo: 'var(--text-3)' }[quad(o)]));
-      plan.innerHTML = '<b>Suggested communication plan</b><ul style="margin:4px 0 0 18px;padding:0">' + people.map((o) => {
+      plan.innerHTML = '<b>Suggested communication plan</b> (up = more power to approve or block, right = more interest in the outcome)<ul style="margin:4px 0 0 18px;padding:0">' + people.map((o) => {
         const q = quad(o), a = o.p >= 0.5 ? (o.i >= 0.5 ? 'options + recommendation' : 'business impact, BLUF') : (o.i >= 0.5 ? 'detail + timeline' : 'headline only');
         return '<li><b>' + o.id + '</b> · ' + QUAD[q].l + ': ' + QUAD[q].plan + ' <span class="muted">(framing: ' + a + ')</span></li>';
       }).join('') + '</ul>';
     }
     root.append(el('div', { style: { marginTop: '14px', borderTop: '1px solid var(--border)', paddingTop: '10px' } },
-      el('b', { text: 'Power / interest grid (Mendelow) · drag a stakeholder' }), el('div', { class: 'w-stage' }, G), plan));
+      el('b', { text: 'Power / interest grid (Mendelow) · drag a person to another box and read the advice below' }), el('div', { class: 'w-stage' }, G), plan));
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(log);
     function say(t) { if (my !== gen) return; log.prepend(el('div', { html: t })); while (log.children.length > 12) log.lastChild.remove(); }

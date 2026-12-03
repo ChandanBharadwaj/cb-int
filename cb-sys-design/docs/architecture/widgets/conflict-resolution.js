@@ -20,7 +20,7 @@ SD.widget('conflict-resolution', function (root, ctx) {
 
   const bar = el('div', { class: 'w-controls' });
   const askBtns = P.map((p, i) => el('button', { class: 'btn', text: '1 · Ask ' + p.n.split(' ')[0] + ' why', onclick: () => ask(i) }));
-  const lockBtn = el('button', { class: 'btn', text: '2 · Lock weights', onclick: () => lock() });
+  const lockBtn = el('button', { class: 'btn', text: '2 · Lock the weights', onclick: () => lock() });
   const spikeBtn = el('button', { class: 'btn', text: '3 · Run 5-day spike', onclick: () => spike() });
   const resetBtn = el('button', { class: 'btn', text: 'Reset', onclick: () => reset() });
   bar.append(...askBtns, lockBtn, spikeBtn, resetBtn);
@@ -51,6 +51,7 @@ SD.widget('conflict-resolution', function (root, ctx) {
 
   const S = svg('svg', { role: 'img', 'aria-label': 'Weighted totals and sensitivity' });
   root.append(el('div', { class: 'w-stage', style: { background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '10px', padding: '4px' } }, S));
+  root.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: 'Sliders: how much each criterion matters (the name in brackets is who raised it). Scores K (Kafka) and R (RabbitMQ) run from 1 to 5; higher is better. Lower bars: how many points that one weight must change, with the others fixed, to flip the winner. <b style="color:var(--err)">Red</b> (under 10) = fragile result, <b style="color:var(--warn)">amber</b> (under 20) = moderate, <b style="color:var(--ok)">green</b> = robust.' }));
   const stats = el('div', { class: 'w-stats' });
   const adr = el('pre', { style: { fontSize: '13px', whiteSpace: 'pre-wrap', margin: '8px 0 0', padding: '8px', border: '1px solid var(--border)', borderRadius: '8px', display: 'none' } });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
@@ -78,7 +79,7 @@ SD.widget('conflict-resolution', function (root, ctx) {
       if (done) tx(bx + bw * v / 5 + 5, y + 18, v.toFixed(2) + (i === win ? ' ✓' : ''), { style: 'font:700 14px var(--mono)' });
     });
     const y0 = 40 + 2 * 34 + 24;
-    tx(lx, y0, done ? 'Weight change that flips the winner' : 'Sensitivity: after scoring', { style: 'font:700 15px var(--sans)' });
+    tx(lx, y0, done ? 'Weight change that flips the winner (points)' : 'Sensitivity: shown after scoring', { style: 'font:700 15px var(--sans)' });
     const sv = done ? sens(win) : C.map(() => null), max = 50;
     C.forEach((c, i) => {
       const y = y0 + 12 + i * 32, d = sv[i];
@@ -99,9 +100,9 @@ SD.widget('conflict-resolution', function (root, ctx) {
     lockBtn.classList.toggle('primary', stage === 1); spikeBtn.classList.toggle('primary', stage === 2);
     const fl = done ? Math.min(...sens(win).filter((x) => x !== null).map(Math.abs)) : null;
     stats.innerHTML = '';
-    [['Stage', ['Positions', 'Interests found', 'Weights locked', 'Decided'][stage]], ['Weights sum', W()],
+    [['Stage', ['Positions only (stuck)', 'Interests found', 'Weights locked', 'Decided'][stage]], ['Sum of weights', W()],
       ['Winner', done ? OPT[win] + ' by ' + Math.abs(t[0] - t[1]).toFixed(2) : '–'],
-      ['Robustness', fl === null ? '–' : fl === Infinity ? 'cannot flip' : Math.round(fl) + ' pts' + (fl < 10 ? ' ⚠ fragile' : fl < 20 ? ' moderate' : ' ✓ robust')]]
+      ['Smallest weight change that flips it', fl === null ? '–' : fl === Infinity ? 'cannot flip' : Math.round(fl) + ' pts' + (fl < 10 ? ' ⚠ fragile' : fl < 20 ? ' moderate' : ' ✓ robust')]]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
     if (done) writeAdr(t, win, fl);
   }
@@ -116,22 +117,23 @@ SD.widget('conflict-resolution', function (root, ctx) {
 
   function ask(i) {
     asked[i] = true; cards[i].innerHTML = '<b>Interest:</b> ' + P[i].why;
-    say(`Asked ${P[i].n.split(' ')[0]} "what would that give us?" → ${P[i].why}`);
-    if (asked[0] && asked[1]) { stage = 1; say('Both interests are now <b>criteria</b>. Set the weights <b>before</b> anyone sees a score, then lock them.'); }
+    say(`✅ Asked ${P[i].n.split(' ')[0]} "what would that give us?" → ${P[i].why} <b>This is the right question:</b> a position cannot be scored, but these needs can.`);
+    if (asked[0] && asked[1]) { stage = 1; say('Both sets of interests are now the five <b>criteria</b> in the list. Next: set the weights with the sliders <b>before</b> anyone sees a score, then lock them.'); }
     render();
   }
   function lock() {
-    if (W() === 0) return say('⚠ All weights are zero.');
-    stage = 2; say(`🔒 Weights locked (sum ${W()}). Changing them after scores appear would be tuning the answer.`); render();
+    if (W() === 0) return say('⚠ All weights are zero, so nothing can be compared. Give at least one criterion some weight.');
+    stage = 2; say(`🔒 Weights locked (sum ${W()}). <b>This is the right order:</b> weights first, scores second. Changing weights after the scores appear would be choosing the answer and then building the reasons for it.`); render();
   }
   const sleep = (ms) => new Promise((r) => setTimeout(r, ctx.reduced ? 0 : ms));
   async function spike() {
     busy = true; render();
-    say('▶ Spike starts: 5-day time box, one engineer from each camp, same benchmark and failure drill.');
+    say('▶ Spike starts: a 5-day limit, one engineer from each camp, the same measured test and failure drill for both brokers. Scores now come from evidence, not from rank.');
     for (let d = 0; d < C.length; d++) { await sleep(700); scored = d + 1; say(`Day ${d + 1}/5 · <b>${C[d].l}</b>: ${C[d].ev}`); render(); }
     stage = 3; busy = false;
     const t = [total(0), total(1)], win = t[0] >= t[1] ? 0 : 1;
-    say(`✅ Time box over. The matrix picks <b>${OPT[win]}</b>; the approver decides and the ADR records the dissent. Reset and try other weights to see the winner flip.`);
+    const fl = Math.min(...sens(win).filter((x) => x !== null).map(Math.abs));
+    say(`✅ Time is up. The scoring table picks <b>${OPT[win]}</b> (${t[win].toFixed(2)} against ${t[1 - win].toFixed(2)}). ` + (fl < 10 ? `⚠ <b>But the result is fragile:</b> moving one weight by ${Math.round(fl)} points flips it. Do not present this as a clear win. The approver should confirm the weights with both engineers before deciding.` : fl < 20 ? `The result is moderately firm: a weight would have to move by ${Math.round(fl)} points to flip it. The approver should say so in the decision record.` : `<b>The result is robust:</b> ` + (fl === Infinity ? `no single weight change flips it` : `a weight would have to move by ${Math.round(fl)} points to flip it`) + `, so the remaining disagreement about weights does not change the answer.`) + ` The approver decides, and the decision record below names who disagreed and when to look again. Press Reset and try other weights to see the winner change.`);
     render();
   }
   function reset() {
@@ -141,7 +143,7 @@ SD.widget('conflict-resolution', function (root, ctx) {
     cards.forEach((c) => { c.innerHTML = ''; }); log.innerHTML = ''; start();
   }
   function say(h) { log.prepend(el('div', { html: h })); while (log.children.length > 20) log.lastChild.remove(); }
-  function start() { say('Two positions, no criteria. Start by asking each engineer <b>why</b>.'); render(); }
+  function start() { say('Two positions and no criteria: <b>this is the stuck state</b>. Nothing can be compared yet. Start by asking each engineer <b>why</b>.'); render(); }
   ctx.onResize((n) => { people.style.gridTemplateColumns = n ? '1fr' : '1fr 1fr'; render(); });
   start();
 });

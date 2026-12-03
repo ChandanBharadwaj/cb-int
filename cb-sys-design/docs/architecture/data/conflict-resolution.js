@@ -3,31 +3,31 @@ SD.register({
   domain: 9,
   title: 'Conflict Resolution',
   examples: 'Thomas–Kilmann, DACI',
-  tagline: 'Turn a heated <b>"Kafka vs RabbitMQ"</b> argument into a decision people commit to: uncover <b>interests</b>, agree <b>criteria before options</b>, gather <b>evidence</b> in a time box, and make sure exactly <b>one person decides</b>.',
+  tagline: 'Two engineers disagree about a technology and the argument has stopped moving. Turn it into a decision people commit to: find the <b>reasons</b> behind each position, agree <b>what matters before comparing options</b>, gather <b>evidence</b> in a fixed time, and make sure exactly <b>one person decides</b>.',
   tldr: {
-    problem: 'Two senior engineers hold opposite positions on a technology choice. Each meeting repeats the same arguments, the team splits into camps, and the decision is finally made by whoever is most senior, loudest or still standing. The loser quietly undermines it.',
-    idea: 'Separate the <b>people</b> from the <b>problem</b>. Ask <b>why</b> each person holds their position to find the interests behind it, turn those interests into <b>weighted criteria agreed before anyone scores options</b>, fill the scores with a <b>time-boxed spike</b>, and let a named <b>decider</b> (DACI / RAPID) close it. Record the decision and the dissent in an ADR.',
-    insight: 'Most technical disagreements are not about facts; they are about <b>unstated priorities</b>. Once weights are agreed, the matrix plus a <b>sensitivity check</b> shows whether the remaining disagreement even matters. Match the process weight to the door: <b>two-way doors</b> deserve a light, fast process.',
+    problem: 'Two senior engineers want opposite things on a technology choice. Every meeting repeats the same arguments, and the team splits into camps. In the end the decision is made by whoever is most senior, loudest, or the last to give up. The person who lost then quietly works against it.',
+    idea: 'Separate the <b>people</b> from the <b>problem</b>. Ask <b>why</b> each person holds their position, to find the need behind it (their <b>interest</b>). Turn those interests into <b>criteria with weights, agreed before anyone scores an option</b>. Fill in the scores with a <b>spike</b>: a short experiment with a fixed time limit. Then a named <b>decider</b> closes it. Two common role models name that decider: <b>DACI</b> (Driver, Approver, Contributors, Informed) and <b>RAPID</b> (Recommend, Agree, Perform, Input, Decide). Record the decision and the disagreement in an architecture decision record (ADR).',
+    insight: 'Most technical disagreements are not about facts. They are about <b>priorities nobody has said out loud</b>. Once the weights are agreed, a scoring table plus a <b>sensitivity check</b> (how far a weight must move before the winner changes) shows whether the remaining disagreement even matters. Match the effort to the decision: a choice that is cheap to undo, a <b>two-way door</b>, deserves a light and fast process.',
     numbers: [
-      { v: '5 modes', l: 'Thomas–Kilmann: competing, collaborating, compromising, avoiding, accommodating (1970s)' },
-      { v: '51 teams', l: 'in Edmondson\'s 1999 study linking psychological safety to team learning' },
-      { v: '1 "D"', l: 'one person holds the decision in RAPID (Bain) and the Approver role in DACI' }
+      { v: '5 modes', l: 'Thomas–Kilmann, five ways people handle conflict: competing, collaborating, compromising, avoiding, accommodating (1970s)' },
+      { v: '51 teams', l: 'in Edmondson\'s 1999 study linking psychological safety (people feel safe to speak up) to team learning' },
+      { v: '1 "D"', l: 'exactly one person holds the decision: the "D" (Decide) in RAPID from the consultancy Bain, and the Approver in DACI' }
     ]
   },
 
   intro: {
-    what: 'Conflict resolution for engineers is the practice of turning a disagreement into a <b>decision</b> that is good, fast enough and <b>supported</b> by the people who must live with it. It combines a little negotiation theory (what people really want), a <b>decision process</b> (who decides and how), and <b>evidence</b> (prototypes, benchmarks, a scored comparison).',
+    what: 'Engineers often disagree about design: which database, which framework, which way to split a system. Disagreement is healthy. It becomes a <b>conflict</b> when the discussion stops producing anything new. People repeat themselves, take sides, and the work waits. <b>Conflict resolution</b> is the practice of turning that into a <b>decision</b> that is good, fast enough, and <b>supported</b> by the people who must live with it.<br><br>The first idea comes from negotiation research (Fisher and Ury). A <b>position</b> is what someone says they want: "we must use Kafka". An <b>interest</b> is the need or worry behind it: "analytics must be able to re-read old events". Positions cannot be compared. Interests can, so you ask "why?" until you reach them.<br><br>The second idea is a <b>scoring table</b>, called a weighted decision matrix. Each interest becomes a <b>criterion</b>, such as "on-call burden". Each criterion gets a <b>weight</b> that says how much it matters. Each option gets a score from 1 to 5 on each criterion. Score × weight, added up, gives each option a total. The rule that makes this fair: <b>agree the criteria and weights before anyone sees a score</b>. Otherwise people adjust the weights until their favourite wins.<br><br>The third idea is <b>evidence</b>. Scores should come from a <b>spike</b>, a short experiment with a fixed time limit (for example 5 days), not from opinion or rank.<br><br>The fourth idea is <b>one decider</b>. In the <b>DACI</b> model a <b>Driver</b> runs the process, one <b>Approver</b> makes the decision, <b>Contributors</b> give advice, and the <b>Informed</b> are told the result. The approver decides by a set date. It is not a vote. The person who disagrees says so openly, the disagreement is written down, and then they support the decision. Amazon calls this <b>disagree and commit</b>.<br><br><b>Why it matters:</b> a decision that people do not commit to gets reopened at every problem, and the work is done twice. Not every choice needs all of this, though. Jeff Bezos separates <b>one-way doors</b> (hard to undo, such as a database or a public interface) from <b>two-way doors</b> (cheap to undo). Use the full process for the first kind, and let the owner decide in a day for the second.',
     analogy: {
       icon: '🧭',
       title: 'Two hikers arguing about the route',
-      text: 'One hiker wants the ridge, the other the valley. Arguing "ridge!" vs "valley!" goes nowhere. Asking why reveals one wants the view and the other is worried about the weather. Now you can agree what matters (be back before the storm, see something good), check the forecast and the map, and let the trip leader call it. The analogy is imperfect: in a company the "leader" is a defined role, and the decision is written down so the next group of hikers knows why.'
+      text: 'One hiker wants the ridge, the other the valley. Shouting "ridge!" and "valley!" goes nowhere. Asking why shows that one wants the view and the other is worried about the weather. Now you can agree what matters (be back before the storm, see something good), check the forecast and the map, and let the trip leader decide. The analogy is imperfect: in a company the "leader" is a defined role, and the decision is written down so the next group of hikers knows why.'
     },
-    problem: 'A platform team must pick a message broker for a new event pipeline. A staff engineer insists on Kafka; a senior engineer who runs on-call insists on RabbitMQ. Three meetings later nothing is decided, the project is two weeks late, and the two have stopped reviewing each other\'s code. The question this topic answers is: <b>how do we reach a decision quickly that both of them will actually commit to?</b>',
+    problem: 'A platform team must pick a <b>message broker</b>: the software that carries messages from one service to another. A staff engineer, Priya, insists on <b>Kafka</b>. A senior engineer who answers the alerts at night, Marco, insists on <b>RabbitMQ</b>. Three meetings later nothing is decided, the project is two weeks late, and the two have stopped reviewing each other\'s code.<br><br>Ask why, and five criteria appear. Priya cares about room for higher message volume and about re-reading old messages (replay). Marco cares about routing each message by rules, the on-call burden, and what the team already knows. A test gives these scores out of 5, Kafka first: volume 5 and 3, replay 5 and 3, routing 2 and 5, on-call 2 and 4, familiarity 2 and 5.<br><br>If all five criteria weigh the same (20% each), RabbitMQ wins: <b>4.0 against 3.2</b>. If volume and replay get 35% each and the other three 10% each, Kafka wins: <b>4.1 against 3.5</b>. The scores did not change. So the two engineers were never really arguing about the brokers. They were arguing about <b>what matters most</b>, and nobody had asked that question.<br><br>The question this topic answers: <b>how do you reach a decision quickly that both of them will actually commit to?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Debate until someone wins',
-        text: 'The obvious approach: put both engineers in a room and let them argue it out. The best argument should win, and senior people are good at arguing.',
+        text: 'The obvious approach: put both engineers in a room and let them argue it out. The best argument should win, and senior people are good at arguing. <b>This works when</b> the two already agree on what matters and only a fact is missing. It stops working when they want different things, because then no argument can settle it.',
         scene: {
           nodes: [
             { id: 'a', label: 'Priya', sub: '"Kafka!"', kind: 'person', at: [70, 0] },
@@ -41,7 +41,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'Positions harden; decision by attrition',
-        text: 'Each round restates <b>positions</b>, not reasons. Nobody knows who decides. After weeks, the manager picks the option of the most senior voice (<b>HiPPO</b>). The other engineer disagrees and does not commit; the choice gets relitigated at every incident.',
+        text: 'Each round repeats <b>positions</b>, not reasons. Nobody knows who decides. After weeks, the manager picks whatever the most senior voice wants. This is called <b>HiPPO</b>: the highest-paid person\'s opinion. The other engineer disagrees and does not commit, and the choice is argued again at every incident. <b>This is the problem:</b> the decision was made by rank and tiredness, so it is neither well founded nor supported.',
         scene: {
           nodes: [
             { id: 'a', label: 'Priya', sub: 'frustrated', kind: 'person', at: [70, 0] },
@@ -58,7 +58,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Interests → criteria → evidence → one decider',
-        text: 'A <b>driver</b> asks each engineer why, turns the answers into <b>weighted criteria</b> agreed up front, runs a <b>5-day spike</b> to score both options, and the <b>approver</b> decides from the matrix. Dissent is recorded in the ADR, and both commit.',
+        text: 'A <b>driver</b> asks each engineer why, turns the answers into <b>weighted criteria</b> agreed up front, and runs a <b>5-day spike</b> to score both options. The <b>approver</b> decides from the table. The disagreement is recorded in the decision record (ADR), and both commit. <b>This is the fix because</b> the argument about priorities happens first and in the open, and one named person ends it. <b>Choose a lighter way</b> for a choice that is cheap to undo: the owner decides in a day and checks again later with data.',
         scene: {
           nodes: [
             { id: 'a', label: 'Priya', sub: 'replay, scale', kind: 'person', at: [70, 0] },
@@ -74,7 +74,7 @@ SD.register({
         }
       }
     ],
-    usedBy: ['Amazon ("disagree and commit")', 'Atlassian (DACI play)', 'Intuit (origin of DACI)', 'Bain clients (RAPID)', 'IETF (rough consensus)', 'Google (Project Aristotle)'],
+    usedBy: ['Amazon ("disagree and commit")', 'Atlassian (DACI play)', 'Intuit (origin of DACI)', 'Bain clients (RAPID)', 'Internet Engineering Task Force, the internet standards body known as IETF (rough consensus)', 'Google (Project Aristotle)'],
     whenToUse: [
       'Two or more credible engineers hold <b>opposing positions</b> and discussion has stopped converging',
       'The choice is costly to reverse (a <b>one-way door</b>): a datastore, a broker, a language, a public API',
@@ -82,35 +82,45 @@ SD.register({
     ],
     whenNot: [
       'A <b>two-way door</b> that is cheap to undo: let the owning team decide in a day and revisit with data',
-      'The disagreement is really about values or behaviour, not the technology: handle it 1:1 or with the manager first',
+      'The disagreement is really about values or behaviour, not the technology: handle it one-to-one or with the manager first',
       'A policy or standard already answers it: point to the <a href="architecture-governance.html">governance</a> decision instead of reopening it'
     ],
     glossary: [
       { term: 'Position', def: 'What someone says they want ("we must use Kafka").' },
       { term: 'Interest', def: 'Why they want it: the need or worry behind the position ("we need to replay events for analytics").' },
-      { term: 'BATNA', def: 'Best Alternative To a Negotiated Agreement: what happens if no agreement is reached.' },
-      { term: 'DACI', def: 'Driver, Approver, Contributors, Informed: who runs, decides, advises and hears about a decision.' },
-      { term: 'One-way / two-way door', def: 'Bezos\'s names for irreversible versus reversible decisions.' },
-      { term: 'Spike', def: 'A short, time-boxed experiment that produces evidence, not production code.' },
-      { term: 'Weighted decision matrix', def: 'A table that scores options on agreed criteria and multiplies by agreed weights.' },
-      { term: 'Disagree and commit', def: 'Voicing disagreement openly, then fully supporting the decision once it is made.' }
+      { term: 'Message broker (Kafka, RabbitMQ)', def: 'Software that carries messages between services. Kafka keeps messages in a log that can be read again later. RabbitMQ sends each message to queues by routing rules. They are the running example on this page.' },
+      { term: 'BATNA', def: 'Best Alternative To a Negotiated Agreement: what happens to you if no agreement is reached.' },
+      { term: 'DACI', def: 'Driver, Approver, Contributors, Informed: who runs the process, who decides, who advises and who is told about a decision.' },
+      { term: 'RAPID', def: 'Bain\'s role model: Recommend, Agree, Perform, Input, Decide. Exactly one person holds the "D".' },
+      { term: 'HiPPO', def: 'Highest-Paid Person\'s Opinion: the most senior person\'s view decides, whatever the evidence says.' },
+      { term: 'Decision by attrition', def: 'The side with more stamina wins because the other side gives up.' },
+      { term: 'Thomas–Kilmann modes', def: 'Five ways to handle a conflict, by how hard you push your own view and how much you help the other side: competing, collaborating, compromising, avoiding, accommodating.' },
+      { term: 'One-way / two-way door', def: 'Bezos\'s names for a decision that is hard to undo (one-way) and one that is cheap to undo (two-way).' },
+      { term: 'Spike', def: 'A short experiment with a fixed time limit (a time box) that produces evidence, not production code.' },
+      { term: 'Weighted decision matrix', def: 'A table that scores each option on agreed criteria and multiplies each score by an agreed weight.' },
+      { term: 'Sensitivity check', def: 'Testing how far a weight must change before the winner changes. A small distance means the result is fragile.' },
+      { term: 'Disagree and commit', def: 'Saying openly that you disagree, then fully supporting the decision once it is made.' },
+      { term: 'Revisit trigger', def: 'A condition written down in advance that reopens the decision, for example "more than 2 alerts a week for a quarter".' },
+      { term: 'Psychological safety', def: 'The shared belief that you can speak up, disagree or admit a mistake without being punished.' },
+      { term: 'Escalation', def: 'Taking a blocked decision to a more senior person, ideally the first manager both parties share.' },
+      { term: 'ADR', def: 'Architecture decision record: a short document with the context, the options, the decision and its consequences.' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Separate the people from the problem</b>: attack the question together, not each other (Fisher & Ury)',
+      '<b>Separate the people from the problem</b>: work on the question together and do not attack each other (Fisher & Ury)',
       'Focus on <b>interests, not positions</b>: ask "what would that give us?" until you reach a criterion',
       'Agree <b>criteria and weights before scoring options</b>, so nobody tunes the weights to their favourite',
-      'Name <b>one decider</b> up front (DACI Approver / RAPID "D") and the date the decision is due',
-      'Replace opinions with <b>evidence</b>: a time-boxed spike, a benchmark, a prototype, a reference call',
-      'Close with <b>disagree and commit</b>: record dissent in the ADR, with a revisit trigger'
+      'Name <b>one decider</b> at the start (the Approver in DACI, the "D" in RAPID) and the date the decision is due',
+      'Replace opinions with <b>evidence</b>: a spike with a fixed time limit, a benchmark (a measured test run), a prototype, a call with a team that already uses the option',
+      'Close with <b>disagree and commit</b>: record the disagreement (dissent) in the ADR, with a revisit trigger'
     ],
     nonFunctional: [
-      '<b>Decision lead time</b>: two-way doors ≤ 2 days; one-way doors ≤ 2–3 weeks (rule of thumb)',
+      '<b>Time to decide</b>: two-way doors ≤ 2 days; one-way doors ≤ 2–3 weeks (rule of thumb)',
       '<b>Commitment</b>: no reopening without new evidence or a triggered revisit condition',
-      '<b>Robustness</b>: the winner survives a ±10-point change to any single weight (sensitivity check)',
-      '<b>Traceability</b>: 100% of one-way-door decisions have an ADR with options, criteria and dissent',
+      '<b>Robustness</b>: the winner stays the winner when any single weight moves by 10 points up or down (sensitivity check)',
+      '<b>A written trail</b>: 100% of one-way-door decisions have an ADR with options, criteria and dissent',
       '<b>Psychological safety</b>: dissenters speak in the meeting, not in the corridor afterwards',
       '<b>Relationship health</b>: both parties still review each other\'s work a month later'
     ],
@@ -119,37 +129,38 @@ SD.register({
       '<b>Design by committee</b>: everyone must agree, so the result is a compromise nobody wanted',
       '<b>Endless debate</b> with no owner and no deadline',
       '<b>Decision by attrition</b>: the side with more stamina wins when the other gives up',
-      '<b>Weights after scores</b>: reverse-engineering criteria to justify a favourite'
+      '<b>Weights after scores</b>: choosing the criteria afterwards so that a favourite wins'
     ]
   },
 
   calculator: {
+    intro: 'This models a dispute between two options, A and B. Sort the criteria into two groups: those where A scores higher and those where B does. You set how much <b>weight</b> A\'s group gets (B\'s group gets the rest) and how many points each option leads by in its own group. The model shows who wins and, more usefully, how <b>fragile</b> the win is: how far the weight would have to move before the other option wins. It also compares a fixed-time experiment (a spike) with open debate. With the starting values A wins, but a shift of only 7 points flips it, so the real dispute is about the weights. Try lowering the weight from 50% to 40%: B now wins although no score changed.',
     inputs: [
-      { id: 'people', label: 'Participants in the debate', min: 2, max: 20, value: 6 },
-      { id: 'opts', label: 'Options on the table', min: 2, max: 6, value: 2 },
-      { id: 'w', label: 'Weight of the criteria where A is stronger', min: 5, max: 95, value: 50, unit: '%' },
-      { id: 'dA', label: 'A\'s score lead on those criteria (1–5 scale)', min: 0.5, max: 4, step: 0.5, value: 2 },
-      { id: 'dB', label: 'B\'s score lead on the other criteria', min: 0.5, max: 4, step: 0.5, value: 1.5 },
-      { id: 'box', label: 'Spike time box', min: 1, max: 15, value: 5, unit: 'days' }
+      { id: 'people', label: 'People in the debate', help: 'How many people take part. More people means many more one-to-one conversations to keep in line.', min: 2, max: 20, value: 6 },
+      { id: 'opts', label: 'Options being compared', help: 'How many alternatives are still in play. Each extra option makes an open debate longer.', min: 2, max: 6, value: 2 },
+      { id: 'w', label: 'Weight of the criteria where A is stronger', help: 'The share of total importance given to the criteria on which A scores higher. The rest goes to the criteria where B scores higher.', min: 5, max: 95, value: 50, unit: '%' },
+      { id: 'dA', label: 'A\'s score lead on those criteria (1–5 scale)', help: 'How many points A scores above B, on average, on the criteria where A is stronger. Scores run from 1 to 5.', min: 0.5, max: 4, step: 0.5, value: 2 },
+      { id: 'dB', label: 'B\'s score lead on the other criteria', help: 'How many points B scores above A, on average, on the criteria where B is stronger.', min: 0.5, max: 4, step: 0.5, value: 1.5 },
+      { id: 'box', label: 'Time limit for the spike', help: 'A spike is a short experiment that produces evidence. This is the fixed number of days it may take (its time box).', min: 1, max: 15, value: 5, unit: 'days' }
     ],
     outputs: [
-      { label: 'Weighted margin A − B (on the 1–5 scale)', fmt: 'raw', f: (v) => { const w = v.w / 100; return (w * v.dA - (1 - w) * v.dB).toFixed(2); } },
-      { label: 'Winner', fmt: 'raw', f: (v) => { const w = v.w / 100, m = w * v.dA - (1 - w) * v.dB; return Math.abs(m) < 0.05 ? 'tie: decide on a tie-breaker' : m > 0 ? 'Option A' : 'Option B'; } },
-      { label: 'Weight at which the winner flips', unit: '%', f: (v) => Math.round(100 * v.dB / (v.dA + v.dB)) },
-      { label: 'Weight change needed to flip (sensitivity)', fmt: 'raw', f: (v) => { const flip = 100 * v.dB / (v.dA + v.dB), d = Math.abs(v.w - flip); return d.toFixed(0) + ' pts' + (d < 10 ? ' ⚠ fragile' : d < 20 ? ' (moderate)' : ' ✓ robust'); } },
-      { label: 'Communication pairs n(n−1)/2', f: (v) => v.people * (v.people - 1) / 2 },
-      { label: 'Time to decide: timeboxed vs open-ended (estimate)', fmt: 'raw', f: (v) => { const pairs = v.people * (v.people - 1) / 2; const open = Math.round(3 + 0.5 * pairs * (v.opts - 1)); return (v.box + 1) + ' d vs ~' + open + ' d'; } }
+      { label: 'Weighted lead of A over B (on the 1–5 scale)', help: 'Weight × A\'s lead, minus the remaining weight × B\'s lead. Positive means A wins, negative means B wins, near zero means a close call.', fmt: 'raw', f: (v) => { const w = v.w / 100; return (w * v.dA - (1 - w) * v.dB).toFixed(2); } },
+      { label: 'Winner', help: 'The option with the higher weighted total. A tie means the scores cannot decide and you need an agreed tie-breaker.', fmt: 'raw', f: (v) => { const w = v.w / 100, m = w * v.dA - (1 - w) * v.dB; return Math.abs(m) < 0.05 ? 'tie: decide on a tie-breaker' : m > 0 ? 'Option A' : 'Option B'; } },
+      { label: 'Weight at which the winner changes', help: 'The weight for A\'s criteria at which both options score the same. Above it A wins, below it B wins.', unit: '%', f: (v) => Math.round(100 * v.dB / (v.dA + v.dB)) },
+      { label: 'Weight change needed to change the winner (sensitivity)', help: 'How far the agreed weight is from the flip point, in percentage points (pts). Under 10 is fragile: people who weigh things a little differently will name different winners. Larger is better.', fmt: 'raw', f: (v) => { const flip = 100 * v.dB / (v.dA + v.dB), d = Math.abs(v.w - flip); return d.toFixed(0) + ' pts' + (d < 10 ? ' ⚠ fragile' : d < 20 ? ' (moderate)' : ' ✓ robust'); } },
+      { label: 'Pairs of people who must stay aligned, n(n−1)/2', help: 'The number of two-person conversations possible among n people. It grows much faster than the group, which is why open debate in a large group is slow.', f: (v) => v.people * (v.people - 1) / 2 },
+      { label: 'Days to decide: fixed time limit vs open debate (estimate)', help: 'Left: the spike days plus one decision meeting. Right: an estimate for debating with no deadline. Lower is better.', fmt: 'raw', f: (v) => { const pairs = v.people * (v.people - 1) / 2; const open = Math.round(3 + 0.5 * pairs * (v.opts - 1)); return (v.box + 1) + ' d vs ~' + open + ' d'; } }
     ],
-    note: 'The model scores two options on two groups of criteria. A wins when <code>w·ΔA &gt; (1−w)·ΔB</code>, so the flip point is <code>w* = ΔB / (ΔA + ΔB)</code>, and <b>sensitivity</b> is how far the agreed weight sits from it. Under 10 points means stakeholders who merely weight things differently will disagree on the winner: spend the time agreeing weights, not arguing scores. The open-ended debate time is an <em>illustrative estimate</em> (3 days + half a day per pair of people per extra option); the timeboxed path is the spike plus one decision meeting.'
+    note: '<b>How the numbers are worked out.</b> The model scores two options on two groups of criteria. A wins when weight × A\'s lead is larger than (1 − weight) × B\'s lead, written <code>w·ΔA &gt; (1−w)·ΔB</code>. So the winner changes at the weight <code>w* = ΔB / (ΔA + ΔB)</code>, and the <b>sensitivity</b> is how far the agreed weight sits from that point. The time for open debate is an <em>illustrative estimate</em> (3 days + half a day per pair of people per extra option). The fixed-time path is the spike plus one decision meeting. <b>What to notice:</b> when the sensitivity is under 10 points, people who merely weigh things differently will disagree on the winner. Spend the time agreeing the weights, not arguing about the scores.'
   },
 
   api: [
-    { m: 'DOC', p: 'DACI: [question we are answering]?', d: 'Atlassian\'s template: the question, <b>Driver</b>, <b>Approver</b> (one), <b>Contributors</b>, <b>Informed</b>, due date, background, options with pros and cons, and the outcome.' },
+    { m: 'DOC', p: 'DACI: [question we are answering]?', d: 'Atlassian\'s template for one decision: the question, the <b>Driver</b> (runs the process), the <b>Approver</b> (one person, decides), the <b>Contributors</b> (advise), the <b>Informed</b> (are told), the due date, background, options with pros and cons, and the outcome.' },
     { m: 'DOC', p: 'Interests map', d: 'For each party: stated position → underlying interests → the criterion each interest becomes. Read back to each person until they say "yes, that is what I care about".' },
-    { m: 'DOC', p: 'Decision criteria + weights', d: 'Signed off by the Approver <b>before</b> scoring. Each criterion has a definition, a 1–5 scale with anchors ("5 = 3× peak load with p99 &lt; 50 ms") and a weight. Must-haves are listed separately as gates.' },
-    { m: 'DOC', p: 'Spike charter', d: 'Time box (e.g. 5 days), owners from <b>both camps</b>, the questions to answer, the benchmark scenario and the exit criteria. Output is evidence, not production code.' },
-    { m: 'ADR', p: 'ADR-0042: Message broker for order events', d: 'Context, options, criteria and weights, matrix, sensitivity, the <b>decision</b>, <b>dissent</b> with names (with consent), consequences, and the <b>revisit trigger</b>.' },
-    { m: 'POLICY', p: 'Escalation policy', d: 'When the parties cannot agree on criteria or the Approver is a party: escalate <b>together</b>, with one shared write-up of both options, to the next common manager, with a date.' }
+    { m: 'DOC', p: 'Decision criteria + weights', d: 'Signed off by the Approver <b>before</b> scoring. Each criterion has a definition, a 1–5 scale with a description of what each score means ("5 = handles 3× peak load while the slowest 1% of requests, the 99th percentile (p99), stay under 50 ms") and a weight. Must-haves are listed separately as gates: an option that fails one is out.' },
+    { m: 'DOC', p: 'Spike charter', d: 'The plan for the experiment: the time limit (e.g. 5 days), owners from <b>both camps</b>, the questions to answer, the test scenario and the conditions for stopping. The output is evidence, not production code.' },
+    { m: 'ADR', p: 'ADR-0042: Message broker for order events', d: 'Context, options, criteria and weights, the scoring table, the sensitivity check, the <b>decision</b>, the <b>dissent</b> (who disagreed and why, named with their consent), consequences, and the <b>revisit trigger</b>.' },
+    { m: 'POLICY', p: 'Escalation policy', d: 'When the parties cannot agree on criteria, or the Approver is one of the parties: escalate <b>together</b>, with one shared write-up of both options, to the first manager both parties share, with a date.' }
   ],
   dataModel: [
     { name: 'decision', store: 'Decision log (ADR repo)', fields: [['decision_id', 'text', 'pk'], ['question', 'text'], ['door_type', 'one_way | two_way', 'idx'], ['approver', 'text', 'fk'], ['driver', 'text'], ['due_date', 'date', 'idx'], ['status', 'open | decided | revisit']], note: 'One row per DACI. A decision without an approver or a due date is a debate, not a decision.' },
@@ -161,18 +172,18 @@ SD.register({
   architecture: {
     title: 'From a dispute to a committed decision',
     nodes: [
-      { id: 'ctr', label: 'Contributors', sub: 'SRE · data · product', kind: 'team', wide: [290, 40], tall: [70, 105], tip: 'People with expertise who give input but do not decide (DACI "C", RAPID "I").' },
-      { id: 'drv', label: 'Driver', sub: 'runs the process', kind: 'person', wide: [480, 40], tall: [210, 0], tip: 'Neutral where possible. Owns the timeline, the DACI page and the meeting notes. Often a staff engineer or EM not in either camp.' },
-      { id: 'esc', label: 'Eng director', sub: 'escalation path', kind: 'person', wide: [670, 40], tall: [350, 105], tip: 'The next common manager. Used only when criteria cannot be agreed or the approver is conflicted; both parties escalate together.' },
+      { id: 'ctr', label: 'Contributors', sub: 'operations · data · product', kind: 'team', wide: [290, 40], tall: [70, 105], tip: 'People with expertise who give advice but do not decide (the "C" in DACI, the "I" for Input in RAPID).' },
+      { id: 'drv', label: 'Driver', sub: 'runs the process', kind: 'person', wide: [480, 40], tall: [210, 0], tip: 'Neutral where possible. Owns the timeline, the DACI page and the meeting notes. Often a staff engineer or an engineering manager (EM) who is in neither camp.' },
+      { id: 'esc', label: 'Eng director', sub: 'escalation path', kind: 'person', wide: [670, 40], tall: [350, 105], tip: 'The first manager both parties share. Used only when the criteria cannot be agreed or the approver is one of the parties. Both parties go together.' },
       { id: 'pa', label: 'Priya (staff)', sub: 'position: Kafka', kind: 'person', wide: [100, 150], tall: [70, 0], tip: 'Interests: replay events for analytics, headroom for 10× growth.' },
-      { id: 'crit', label: 'Criteria + weights', sub: 'agreed before scores', kind: 'policy', wide: [290, 150], tall: [210, 105], tip: 'Each interest becomes a criterion with a definition, scale anchors and a weight. Signed off before any option is scored.' },
+      { id: 'crit', label: 'Criteria + weights', sub: 'agreed before scores', kind: 'policy', wide: [290, 150], tall: [210, 105], tip: 'Each interest becomes a criterion with a definition, a description of what each score means, and a weight. Signed off before any option is scored.' },
       { id: 'spike', label: 'Spike', sub: '5-day timebox', kind: 'compute', wide: [480, 150], tall: [70, 210], tip: 'Both camps build the same benchmark against both options. Evidence, not production code.' },
-      { id: 'bench', label: 'Evidence', sub: 'benchmarks · notes', kind: 'store', wide: [670, 150], tall: [210, 210], tip: 'Throughput and latency runs, failure drills, ops runbook estimates. Every score links here.' },
+      { id: 'bench', label: 'Evidence', sub: 'benchmarks · notes', kind: 'store', wide: [670, 150], tall: [210, 210], tip: 'Measured test runs (messages per second, response time), failure drills, estimates of the operating work. Every score links here.' },
       { id: 'pb', label: 'Marco (senior)', sub: 'position: RabbitMQ', kind: 'person', wide: [860, 150], tall: [350, 0], tip: 'Interests: low on-call burden, a skill set the team already has, per-message routing.' },
-      { id: 'mx', label: 'Decision matrix', sub: 'weighted + sensitivity', kind: 'policy', wide: [480, 260], tall: [350, 210], tip: 'Weighted totals plus a check of how much any weight must move to flip the winner.' },
-      { id: 'appr', label: 'Approver', sub: 'the one "D"', kind: 'person', wide: [670, 260], tall: [210, 315], tip: 'Makes the call by the due date, explains it, and owns it. Not a vote.' },
-      { id: 'rep', label: 'Repair 1:1s', sub: 'disagree & commit', kind: 'person', wide: [290, 370], tall: [70, 420], tip: 'The approver or manager meets the dissenter: acknowledges what they were right about, asks for commitment, gives them a visible role.' },
-      { id: 'adr', label: 'ADR', sub: 'decision + dissent', kind: 'store', wide: [480, 370], tall: [210, 420], tip: 'Context, options, matrix, decision, dissent and revisit trigger. Ends relitigation.' },
+      { id: 'mx', label: 'Decision matrix', sub: 'weighted + sensitivity', kind: 'policy', wide: [480, 260], tall: [350, 210], tip: 'The scoring table: weighted totals for each option, plus a check of how far any weight must move before the winner changes.' },
+      { id: 'appr', label: 'Approver', sub: 'the one "D"', kind: 'person', wide: [670, 260], tall: [210, 315], tip: 'The one person who decides. Makes the decision by the due date, explains it, and owns it. It is not a vote.' },
+      { id: 'rep', label: 'Repair 1:1s', sub: 'disagree & commit', kind: 'person', wide: [290, 370], tall: [70, 420], tip: 'The approver or manager meets the person who disagreed, one-to-one: says what they were right about, asks for their commitment, and gives them a visible role.' },
+      { id: 'adr', label: 'ADR', sub: 'decision + dissent', kind: 'store', wide: [480, 370], tall: [210, 420], tip: 'Architecture decision record: context, options, scoring table, decision, dissent and revisit trigger. It stops the same argument from starting again.' },
       { id: 'inf', label: 'Informed', sub: 'all eng teams', kind: 'team', wide: [670, 370], tall: [350, 420], tip: 'Told the outcome and where the ADR lives, so the debate does not restart in other channels.' }
     ],
     edges: [
@@ -198,63 +209,87 @@ SD.register({
 
   scenarios: [
     {
-      id: 'daci', title: 'Kafka vs RabbitMQ, done well', tone: 'ok',
+      id: 'daci', title: 'A broker dispute, handled well', tone: 'ok',
       steps: [
-        { text: 'An EM outside both camps becomes <b>Driver</b> and names the VP of Platform as <b>Approver</b>, with a due date in 2 weeks. It is a <b>one-way door</b>: event schemas and consumers will depend on it.', nodes: ['drv', 'appr'], badges: { appr: 'due in 2 wks' } },
-        { text: 'The driver asks each engineer <b>why</b>. Priya: replay for analytics, 10× growth. Marco: on-call load, team skills, routing. Positions become <b>interests</b>.', flow: [['drv>pa', 'drv>pb']], badges: { pa: 'replay · scale', pb: 'ops · skills' } },
-        { text: 'Interests become five <b>criteria with weights</b>, agreed with contributors and signed off <b>before</b> anyone scores an option.', flow: [['pa>crit', 'ctr>crit', 'drv>crit']], ok: ['crit'], badges: { crit: 'locked' } },
-        { text: 'A <b>5-day spike</b>: one engineer from each camp runs the same benchmark and failure drill on both brokers. Scores link to evidence.', flow: ['crit>spike', 'spike>bench', 'pb>bench'], badges: { spike: 'day 5/5' } },
-        { text: 'The matrix ranks the options, and the <b>sensitivity check</b> shows the winner survives a 15-point weight change. The approver decides; the ADR records Marco\'s dissent and a revisit trigger.', flow: [['crit>mx', 'bench>mx'], 'mx>appr', 'appr>adr', 'adr>inf'], ok: ['appr', 'adr'], badges: { mx: ['robust ±15', 'ok'] }, tone: 'ok' }
+        { text: 'Two engineers disagree on the message broker: Kafka or RabbitMQ. An engineering manager (EM) who belongs to neither camp becomes the <b>Driver</b>: the person who runs the process. She names the vice-president (VP) of Platform as <b>Approver</b>, the one person who decides, with a due date in 2 weeks. It is a <b>one-way door</b> (hard to undo): event formats and every consumer will depend on it.', status: 'correct', nodes: ['drv', 'appr'], badges: { appr: 'due in 2 weeks' } },
+        { text: 'The driver asks each engineer <b>why</b>. Priya: analytics must re-read old events (replay), and volume may grow 10×. Marco: on-call load, the skills the team has, and routing rules. The two positions have become <b>interests</b>.', status: 'correct', flow: [['drv>pa', 'drv>pb']], badges: { pa: 'replay · scale', pb: 'on-call · skills' } },
+        { text: 'The interests become five <b>criteria with weights</b>. They are agreed with the contributors and signed off <b>before</b> anyone scores an option, so nobody can adjust the weights to make a favourite win.', status: 'correct', flow: [['pa>crit', 'ctr>crit', 'drv>crit']], ok: ['crit'], badges: { crit: 'locked' } },
+        { text: 'A <b>5-day spike</b>: one engineer from each camp runs the same benchmark (a measured test) and the same failure drill on both brokers. Every score links to its evidence.', status: 'correct', flow: ['crit>spike', 'spike>bench', 'pb>bench'], badges: { spike: 'day 5 of 5' } },
+        { text: 'The scoring table ranks the options. The <b>sensitivity check</b> shows that the winner stays the winner even if a weight moves by 15 points. The approver decides. The ADR records Marco\'s disagreement and a revisit trigger.', status: 'correct', flow: [['crit>mx', 'bench>mx'], 'mx>appr', 'appr>adr', 'adr>inf'], ok: ['appr', 'adr'], badges: { mx: ['robust ±15', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose this full process</b> for a decision that is hard to undo and where capable people disagree. It takes about two weeks. <b>For a choice that is cheap to undo it is too heavy</b>: use the one-day version instead.', status: 'choose', nodes: ['drv', 'appr'], badges: { appr: ['one-way doors', 'info'] } }
       ]
     },
     {
-      id: 'hippo', title: 'HiPPO and decision by attrition', tone: 'err',
+      id: 'hippo', title: 'What goes wrong: the most senior voice decides', tone: 'err',
       steps: [
-        { text: 'No driver, no approver, no deadline. Both engineers restate <b>positions</b> in four meetings and a 90-message thread.', nodes: ['pa', 'pb'], warn: ['pa', 'pb'], badges: { pa: '"Kafka!"', pb: '"Rabbit!"' } },
-        { text: 'Criteria are never agreed, so each side quotes the benchmarks that favour it. Evidence becomes ammunition.', nodes: ['bench'], warn: ['bench'], badges: { bench: ['cherry-picked', 'warn'] } },
-        { text: 'After 5 weeks the director, tired of it, picks the option the more senior engineer wants. That is <b>HiPPO</b> plus <b>attrition</b>: the stamina won, not the argument.', flow: ['esc>appr'], err: ['esc'], badges: { esc: ['by rank', 'err'] } },
-        { text: 'Marco never commits. Every production issue restarts the debate ("this would not happen with RabbitMQ"). Six months later, a partial migration back: <b>rework</b>.', nodes: ['pb', 'adr'], err: ['pb', 'adr'], badges: { pb: ['no commit', 'err'], adr: ['no ADR', 'err'] }, tone: 'err' }
+        { text: 'No driver, no approver, no deadline. Both engineers repeat their <b>positions</b> in four meetings and a thread of 90 messages. <b>This is wrong from the start:</b> nobody owns the decision.', status: 'wrong', nodes: ['pa', 'pb'], warn: ['pa', 'pb'], badges: { pa: '"Kafka!"', pb: '"Rabbit!"' } },
+        { text: 'The criteria are never agreed, so each side quotes the test results that favour it. Evidence becomes ammunition.', status: 'problem', nodes: ['bench'], warn: ['bench'], badges: { bench: ['picked to fit', 'warn'] } },
+        { text: 'After 5 weeks the director is tired of it and picks what the more senior engineer wants. That is <b>HiPPO</b> (the highest-paid person\'s opinion) plus <b>attrition</b>: stamina won, not the better argument.', status: 'wrong', flow: ['esc>appr'], err: ['esc'], badges: { esc: ['by rank', 'err'] } },
+        { text: 'Marco never commits. Every production issue restarts the debate ("this would not happen with RabbitMQ"). Six months later part of the system is moved back. The work is done twice.', status: 'problem', nodes: ['pb', 'adr'], err: ['pb', 'adr'], badges: { pb: ['no commit', 'err'], adr: ['no ADR', 'err'] }, tone: 'err' },
+        { text: '<b>Never let a dispute run without a named decider and a date.</b> If the same arguments are being repeated, stop the debate, name a driver and one approver, and agree the criteria before anything else.', status: 'choose', nodes: ['drv', 'appr'], badges: { appr: ['name one', 'info'] } }
       ]
     },
     {
-      id: 'twoway', title: 'Two-way door: decide in a day', tone: 'info',
+      id: 'twoway', title: 'A choice that is cheap to undo: decide in a day', tone: 'info',
       steps: [
-        { text: 'A smaller fight: which JSON library to use in a new service. Swapping it later is a one-file change: a <b>two-way door</b>.', nodes: ['pa', 'pb'], badges: { pb: 'reversible' } },
-        { text: 'Bezos (2016 letter): reversible decisions "can use a <b>light-weight process</b>". The owning team\'s tech lead is the approver, criteria are implicit, no spike.', nodes: ['appr'], ok: ['appr'] },
-        { text: 'Decide today, note it in two lines in the service README, and set a <b>revisit trigger</b>: "if p99 serialisation &gt; 2 ms, reconsider".', flow: ['appr>adr'], ok: ['adr'], badges: { adr: ['1 day', 'ok'] }, tone: 'ok' }
+        { text: 'A smaller argument: which JSON library to use in a new service. Replacing it later means changing one file. This is a <b>two-way door</b>: cheap to undo.', nodes: ['pa', 'pb'], badges: { pb: 'reversible' } },
+        { text: 'Bezos (2016 letter): reversible decisions "can use a <b>light-weight process</b>". The technical lead of the team that owns the service is the approver. Nobody writes criteria down, and there is no spike. <b>This is right:</b> being wrong costs less than a long process would.', status: 'correct', nodes: ['appr'], ok: ['appr'] },
+        { text: 'Decide today. Note it in two lines in the service\'s readme file, and set a <b>revisit trigger</b>: "if converting data takes more than 2 ms for the slowest 1% of requests, reconsider".', status: 'correct', flow: ['appr>adr'], ok: ['adr'], badges: { adr: ['1 day', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose the one-day process</b> when undoing the choice is cheap. <b>It is the wrong process</b> for a database, a broker or a public interface, where a quick decision by one person can cost months.', status: 'choose', nodes: ['appr'], badges: { appr: ['two-way doors', 'info'] } }
       ]
     },
     {
-      id: 'escalate', title: 'Escalation done well (under deadline pressure)', tone: 'warn',
+      id: 'escalate', title: 'Asking a manager for help, done well', tone: 'warn',
       steps: [
-        { text: 'A launch is 6 weeks away. The parties <b>cannot agree on criteria</b>: Priya will not weight on-call load; Marco says throughput above today\'s needs is speculative.', nodes: ['crit'], warn: ['crit'], badges: { crit: ['stuck', 'warn'] }, tone: 'warn' },
-        { text: 'The driver escalates <b>with both engineers</b>, using one shared page: both options, the disputed weights, and the date a decision is needed. No side channels.', flow: ['drv>esc'], badges: { esc: 'joint brief' } },
-        { text: 'The director does not pick a broker. She sets the <b>missing priority</b> ("operability beats headroom for the next 18 months") and hands the decision back.', flow: ['esc>appr'], ok: ['esc'], badges: { appr: 'weights set' } },
-        { text: 'With weights settled the matrix decides in a day. Escalation clarified <b>context</b>; it did not overrule the experts.', flow: ['crit>mx', 'mx>appr', 'appr>adr'], ok: ['mx', 'adr'], tone: 'ok' }
+        { text: 'A launch is 6 weeks away, and the parties <b>cannot agree on the criteria</b>. Priya will not give on-call load any weight. Marco says that capacity beyond today\'s needs is guesswork.', status: 'problem', nodes: ['crit'], warn: ['crit'], badges: { crit: ['stuck', 'warn'] }, tone: 'warn' },
+        { text: 'The driver takes it to the director <b>together with both engineers</b> (this is escalation), with one shared page: both options, the weights in dispute, and the date a decision is needed. Nobody goes to the director alone. <b>This is right:</b> the director hears one version, not two.', status: 'correct', flow: ['drv>esc'], badges: { esc: 'one shared page' } },
+        { text: 'The director does not pick a broker. She sets the <b>missing priority</b> ("easy operation matters more than spare capacity for the next 18 months") and hands the decision back.', status: 'correct', flow: ['esc>appr'], ok: ['esc'], badges: { appr: 'weights set' } },
+        { text: 'With the weights settled, the scoring table decides in a day. The escalation supplied <b>context</b>. It did not overrule the experts.', status: 'correct', flow: ['crit>mx', 'mx>appr', 'appr>adr'], ok: ['mx', 'adr'], tone: 'ok' },
+        { text: '<b>Escalate</b> when you cannot agree what matters, or when the approver is one of the parties. Go together, with one page. <b>Do not escalate</b> to make the manager pick the technology: that takes the decision away from the people who know most.', status: 'choose', nodes: ['esc', 'crit'], badges: { esc: ['for priorities', 'info'] } }
       ]
     },
     {
-      id: 'repair', title: 'Disagree, commit, and repair', tone: 'ok',
+      id: 'repair', title: 'After the decision: disagree, commit, repair', tone: 'ok',
       steps: [
-        { text: 'The decision goes against Marco. The approver tells him <b>first, in private</b>, before the announcement, and explains the deciding criteria.', flow: ['appr>adr', 'adr>rep'], badges: { rep: '1:1 first' } },
-        { text: 'His concern (on-call load) is written into the ADR as a <b>consequence and revisit trigger</b>: "if broker pages exceed 2/week for a quarter, reopen".', nodes: ['adr'], ok: ['adr'], badges: { adr: 'dissent logged' } },
-        { text: 'He is given a visible role: owning the Kafka runbooks and alerting. People commit more easily to what they help shape.', flow: ['rep>pa'], ok: ['pb'], badges: { pb: ['commits', 'ok'] } },
-        { text: 'A month later the two pair on a design review. The relationship survived because the <b>process was fair</b>, even if the outcome was not his first choice.', nodes: ['pa', 'pb'], ok: ['pa', 'pb'], tone: 'ok' }
+        { text: 'The decision goes against Marco. The approver tells him <b>first and in private</b>, before the announcement, and explains which criteria decided it.', status: 'correct', flow: ['appr>adr', 'adr>rep'], badges: { rep: 'told first' } },
+        { text: 'His concern (on-call load) is written into the ADR as a <b>consequence and a revisit trigger</b>: "if the broker causes more than 2 alerts a week for a quarter, reopen the decision".', status: 'correct', nodes: ['adr'], ok: ['adr'], badges: { adr: 'dissent recorded' } },
+        { text: 'He is given a visible role: he owns the operating guides (runbooks) and the alerting for Kafka. People commit more easily to something they help shape.', status: 'correct', flow: ['rep>pa'], ok: ['pb'], badges: { pb: ['commits', 'ok'] } },
+        { text: 'A month later the two review a design together. The relationship survived because the <b>process was fair</b>, even though the result was not his first choice.', status: 'correct', nodes: ['pa', 'pb'], ok: ['pa', 'pb'], tone: 'ok' },
+        { text: '<b>Do this every time</b> a decision goes against someone whose support you need. "Disagree and commit" is real only if the disagreement is written down and has a trigger. <b>Skipping it</b> gives you a commitment in name only, and the argument returns at the first incident.', status: 'choose', nodes: ['rep', 'adr'], badges: { rep: ['always', 'ok'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Ask two questions about the decision: <b>how hard is it to undo, and who decides?</b> The answers pick how much process you need.', status: 'choose', nodes: ['appr'], badges: { appr: ['who decides?', 'info'] } },
+        { text: '<b>Cheap to undo (two-way door)</b>: the owner decides within a day, with no spike, and writes two lines plus a revisit trigger.', status: 'correct', flow: ['appr>adr'], ok: ['appr', 'adr'], badges: { adr: ['1 day', 'ok'] }, tone: 'ok' },
+        { text: '<b>Hard to undo (one-way door)</b>: choose the full process. A driver, one approver, interests turned into weighted criteria before scoring, a spike for evidence, a scoring table with a sensitivity check.', status: 'correct', flow: ['drv>pa', 'pa>crit', 'crit>spike', 'spike>bench', 'bench>mx', 'mx>appr'], ok: ['crit', 'mx', 'appr'], badges: { crit: ['weights first', 'ok'] }, tone: 'ok' },
+        { text: '<b>Stuck on what matters, or the approver is a party</b>: escalate together to get the missing priority set. Then decide yourselves.', status: 'choose', flow: ['drv>esc', 'esc>appr'], badges: { esc: ['priority only', 'info'] } },
+        { text: '<b>How to behave in the room</b>: collaborate when the decision matters to both sides. Compete (push your view through) only in an emergency. Give way when the issue matters far more to the other person. Compromise on scope or timing, not by running both technologies. Avoid only what is trivial.', status: 'tradeoff', nodes: ['pa', 'pb'], badges: { pa: ['collaborate', 'ok'] } },
+        { text: '<b>Always, after a one-way door</b>: write the decision and the disagreement in an ADR, tell the person who lost first, and give them a real role.', status: 'correct', flow: ['appr>adr', 'adr>rep'], ok: ['adr', 'rep'], tone: 'ok' },
+        { text: '<b>Never</b>: let rank decide (HiPPO); require everyone to agree; let the debate run until one side gives up; pick the weights after seeing the scores.', status: 'wrong', nodes: ['esc', 'crit'], err: ['esc'], badges: { esc: ['not by rank', 'err'] }, tone: 'err' }
       ]
     }
   ],
 
   knobs: {
-    intro: 'The same Kafka vs RabbitMQ dispute, handled four different ways. Each control is a real choice the driver or manager makes. Meter values are <em>illustrative</em>, built from the reasoning in Thomas–Kilmann, Fisher &amp; Ury and the Bezos letters, not from a study.',
+    intro: 'The same dispute (Kafka or RabbitMQ) can be handled in many ways. Each row is a real choice that the driver or the manager makes: how people behave, who decides, what the scores are based on, and how hard the decision is to undo. Pick one option per row, then read the meters and the verdict. A long green bar is good, a short red bar is bad. The values are <em>illustrative</em>, built from the reasoning in Thomas–Kilmann, Fisher &amp; Ury and the Bezos letters, not from a study.',
+    meterHelp: {
+      'Decision speed': 'Roughly how many days it takes to reach a decision. A longer bar means faster. Faster is better, as long as quality does not suffer.',
+      'Decision quality': 'How likely the chosen option is the right one for the agreed needs. Higher is better.',
+      'Relationship health': 'Whether the people involved still work well together afterwards. Higher is better.',
+      'Commitment after': 'Whether the person who lost the argument actively supports the decision. Higher is better.',
+      'Rework risk': 'The chance that the decision is reversed later and the work is done twice. The text says low, medium or high. Low is better; a long green bar means low risk.'
+    },
     controls: [
-      { id: 'mode', label: 'Dominant conflict mode', type: 'seg', value: 'collab', options: [
-        { v: 'compete', l: 'Competing', hint: 'assertive, uncooperative' }, { v: 'collab', l: 'Collaborating', hint: 'assertive, cooperative' }, { v: 'compro', l: 'Compromising', hint: 'middle' }, { v: 'avoid', l: 'Avoiding', hint: 'neither' }, { v: 'accom', l: 'Accommodating', hint: 'cooperative, unassertive' }] },
-      { id: 'fw', label: 'Decision framework', type: 'seg', value: 'daci', options: [
-        { v: 'none', l: 'None' }, { v: 'consensus', l: 'Full consensus' }, { v: 'daci', l: 'DACI with one approver' }, { v: 'escalate', l: 'Escalate to manager' }] },
-      { id: 'ev', label: 'Evidence', type: 'seg', value: 'spike', options: [
-        { v: 'opinion', l: 'Opinions' }, { v: 'spike', l: 'Spike + benchmark' }] },
-      { id: 'door', label: 'Door type', type: 'seg', value: 'one', options: [
-        { v: 'one', l: 'One-way (irreversible)' }, { v: 'two', l: 'Two-way (reversible)' }] }
+      { id: 'mode', label: 'How people handle the conflict', hint: 'The five Thomas–Kilmann modes. They differ in how hard you push your own view and how much you help the other side.', type: 'seg', value: 'collab', options: [
+        { v: 'compete', l: 'Competing', hint: 'Push your own view through. Right in an emergency. Between equals it leaves a loser who does not commit.' }, { v: 'collab', l: 'Collaborating', hint: 'Push your view and help the other side: look for an answer that meets both sets of needs. Best result and support; it costs time.' }, { v: 'compro', l: 'Compromising', hint: 'Each side gives up something. Quick and fair-looking. In architecture it often means running both technologies, which doubles the operating work.' }, { v: 'avoid', l: 'Avoiding', hint: 'Do not deal with it. Fine for trivial issues. Otherwise the dispute comes back in code reviews and incidents.' }, { v: 'accom', l: 'Accommodating', hint: 'Give way to the other side. Fast and kind. Quality suffers if the person who gave way had the better case.' }] },
+      { id: 'fw', label: 'Who decides, and how', hint: 'The rule that ends the discussion.', type: 'seg', value: 'daci', options: [
+        { v: 'none', l: 'None', hint: 'Nobody is named. The outcome is set by rank or by who gives up first.' }, { v: 'consensus', l: 'Full consensus', hint: 'Everyone must agree. Strong support if it works. Any one person can block, so it is slow.' }, { v: 'daci', l: 'DACI with one approver', hint: 'A driver runs the process and one named approver decides by a date. Fast and clear. The approver must explain the decision.' }, { v: 'escalate', l: 'Escalate to manager', hint: 'A more senior person makes the choice. It unblocks a stuck team, but takes the decision away from the people who know most.' }] },
+      { id: 'ev', label: 'Evidence', hint: 'What the scores are based on.', type: 'seg', value: 'spike', options: [
+        { v: 'opinion', l: 'Opinions', hint: 'Scores come from experience and belief. No delay. The senior or louder voice tends to win.' }, { v: 'spike', l: 'Spike + benchmark', hint: 'A short experiment with a fixed time limit measures both options. Better scores and more support. It costs days.' }] },
+      { id: 'door', label: 'How hard the decision is to undo', hint: 'Bezos\'s door test. It sets how much process the decision deserves.', type: 'seg', value: 'one', options: [
+        { v: 'one', l: 'One-way (irreversible)', hint: 'Hard or very costly to undo, such as a database, a broker or a public interface. Deserves evidence and a careful process.' }, { v: 'two', l: 'Two-way (reversible)', hint: 'Cheap to undo, such as a library inside one service. Decide fast and check again with data.' }] }
     ],
     evaluate(s) {
       const c = (x) => Math.max(0, Math.min(1, x));
@@ -277,24 +312,24 @@ SD.register({
         { k: 'Rework risk', v: lvl(rework), s: 1 - rework }
       ];
       const notes = [];
-      if (s.mode === 'compete') notes.push('<b>Competing</b> is right for emergencies or unpopular-but-necessary calls (Thomas–Kilmann). Between peers on a design choice it produces a winner and a loser who does not commit.');
-      if (s.mode === 'avoid') notes.push('<b>Avoiding</b> postpones the choice; the dispute resurfaces in code reviews and incidents. Fine only for trivial or not-yet-ripe issues.');
+      if (s.mode === 'compete') notes.push('<b>Competing</b> is right for emergencies and for unpopular decisions that have to be made (Thomas–Kilmann). Between equals on a design choice it produces a winner, and a loser who does not commit.');
+      if (s.mode === 'avoid') notes.push('<b>Avoiding</b> puts the choice off, and the dispute comes back in code reviews and incidents. It is fine only for trivial issues or ones that cannot be decided yet.');
       if (s.mode === 'accom') notes.push('<b>Accommodating</b> is fast and kind, but if the person who gave in had the better case, quality pays. Use it when the issue matters much more to the other side.');
-      if (s.mode === 'compro') notes.push('<b>Compromising</b> on architecture often means "both brokers": twice the ops load. Split the difference on <i>scope or timing</i>, not on the technology.');
+      if (s.mode === 'compro') notes.push('<b>Compromising</b> on architecture often means "both brokers": twice the operating work. Split the difference on <i>scope or timing</i>, not on the technology.');
       if (s.mode === 'collab') notes.push('<b>Collaborating</b> looks for an option that satisfies both sets of interests. It costs time, so reserve it for decisions that matter.');
-      if (s.fw === 'consensus') notes.push('Full consensus gives every participant a veto. The IETF uses <b>rough consensus</b> instead: all issues addressed, not necessarily accommodated (RFC 7282).');
-      if (s.fw === 'none') notes.push('With no named decider, the outcome is set by <b>attrition</b> or rank. Name a driver and one approver with a date.');
+      if (s.fw === 'consensus') notes.push('Full consensus gives every participant a veto. The Internet Engineering Task Force (IETF) uses <b>rough consensus</b> instead: every objection is answered, but not every objection has to be satisfied (its document RFC 7282; RFC stands for request for comments).');
+      if (s.fw === 'none') notes.push('With no named decider, the outcome is set by rank or by <b>attrition</b> (who gives up first). Name a driver and one approver, with a date.');
       if (s.fw === 'escalate') notes.push('Escalating the <i>choice</i> takes it away from the experts. Escalate to get a <b>missing priority</b> set, then let the approver decide.');
-      if (!spike && one) notes.push('A one-way door decided on opinions: run a <b>time-boxed spike</b> so scores are evidence, not seniority.');
+      if (!spike && one) notes.push('A one-way door decided on opinions: run a <b>spike with a fixed time limit</b>, so that the scores come from evidence and not from seniority.');
       if (spike && !one) notes.push('A spike for a reversible choice costs more than being wrong: just try it and <b>revisit with data</b>.');
       let verdict;
-      if (s.fw === 'none' && (s.mode === 'compete' || s.mode === 'avoid')) verdict = '❌ <b>Decision by attrition.</b> No owner, no deadline, and a mode that either fights or hides. Expect HiPPO and rework.';
-      else if (!one && s.fw === 'consensus') verdict = '⚠ <b>Process heavier than the door.</b> A reversible choice does not need everyone\'s agreement. Let the owner decide.';
-      else if (one && !spike) verdict = '⚠ <b>One-way door on opinions.</b> Add a spike and a weighted matrix before committing.';
-      else if (s.fw === 'daci' && s.mode === 'collab' && spike) verdict = '✅ <b>Collaborate on interests, decide with one approver, score with evidence.</b> Slower to start, rarely reopened.';
-      else if (s.fw === 'daci' && !one && !spike) verdict = '✅ <b>Right-sized:</b> two-way door, named owner, quick call, revisit with data.';
-      else if (s.fw === 'escalate') verdict = '👍 <b>Escalation can unblock,</b> but use it to set priorities, not to have the manager pick the technology.';
-      else verdict = '👍 <b>Workable.</b> Check the notes: mode and process are not perfectly matched to the door type.';
+      if (s.fw === 'none' && (s.mode === 'compete' || s.mode === 'avoid')) verdict = '❌ <b>Bad for any decision.</b> Nobody owns it, there is no deadline, and people either fight or hide. The outcome will be set by rank or by who gives up first, and the work is likely to be redone. <b>To fix it:</b> choose DACI with one approver, and the Collaborating mode.';
+      else if (!one && s.fw === 'consensus') verdict = '⚠ <b>Bad fit: too much process for a choice that is cheap to undo.</b> A reversible decision does not need everyone\'s agreement. <b>To fix it:</b> choose DACI with one approver and let the owner decide in a day.';
+      else if (one && !spike) verdict = '⚠ <b>Risky: a decision that is hard to undo, made on opinions.</b> If the opinions are wrong, you find out after everything depends on the choice. <b>To fix it:</b> set Evidence to Spike + benchmark and score the options in a weighted table before committing.';
+      else if (s.fw === 'daci' && s.mode === 'collab' && spike) verdict = '✅ <b>Good for a decision that is hard to undo.</b> People work on interests together, one approver decides, and the scores come from evidence. It is slower to start and is rarely reopened.' + (one ? '' : ' For this reversible choice it is more than you need: you could drop the spike and decide in a day.');
+      else if (s.fw === 'daci' && !one && !spike) verdict = '✅ <b>Good for a choice that is cheap to undo.</b> A named owner decides quickly and checks again later with data. The effort matches the size of the decision.';
+      else if (s.fw === 'escalate') verdict = '👍 <b>Acceptable for getting unstuck, weak as a habit.</b> A manager can unblock the team, but support from the people who lost is lower. <b>To improve it:</b> ask the manager to set the priority, then let a named approver (DACI) pick the technology.';
+      else verdict = '👍 <b>Workable, but not the best match.</b> ' + (s.fw !== 'daci' ? '<b>To improve it:</b> name one approver (DACI), so the decision has an owner and a date. ' : '') + (s.mode !== 'collab' && one ? 'For a decision this hard to undo, the Collaborating mode gives better quality and more support. ' : '') + (spike && !one ? 'A spike costs more than being wrong on a reversible choice: try it and check again with data.' : '');
       const badges = {};
       badges.appr = s.fw === 'none' ? ['nobody', 'err'] : s.fw === 'consensus' ? ['everyone', 'warn'] : s.fw === 'escalate' ? ['director', 'warn'] : ['one D', 'ok'];
       if (!spike) badges.bench = ['opinions', 'warn'];
@@ -311,7 +346,7 @@ SD.register({
 
   widget: {
     title: 'Kafka vs RabbitMQ: resolve it with interests, weights and a spike',
-    caption: 'Step 1: ask each engineer why. Step 2: agree weights <b>before</b> seeing scores, then lock them. Step 3: run the time-boxed spike to fill the scores. The weighted matrix picks the winner, the sensitivity bars show how far each weight would have to move to flip it, and the outcome is written as an ADR. Scores are <em>illustrative</em>.'
+    caption: 'Two engineers, two positions: Kafka or RabbitMQ (both are message brokers, software that carries messages between services). Work through the buttons in order. <b>1 · Ask why</b>: each position turns into the needs behind it, and those become the five criteria in the list. <b>2 · Set the weights</b> with the sliders (how much each criterion matters), then <b>lock</b> them. You do this before any score is shown, so nobody can adjust the weights to make a favourite win. <b>3 · Run the spike</b>: a 5-day experiment fills in the scores (1 to 5). The top bars show each option\'s weighted total and the winner. The lower bars show the <b>sensitivity</b>: how many points one weight would have to change to flip the winner. A short red bar means the result is fragile. The log says after each step whether you are on the right track, and the decision is written out as a decision record (ADR). Then press Reset, give Priya\'s two criteria more weight, and watch the winner change. Scores are <em>illustrative</em>.'
   },
 
   realWorld: {
@@ -376,9 +411,9 @@ SD.register({
     { q: 'Why agree criteria and weights before scoring options?', a: '<p>Because people (rationally) pick weights that make their favourite win once they see the scores. Locking weights first keeps the discussion on <b>priorities</b>, where the real disagreement usually is. Then a <b>sensitivity analysis</b> (how far a weight must move to flip the result) shows whether the remaining disagreement matters: if the winner only changes with a 30-point swing, stop debating.</p>', fu: 'How do you handle must-haves? (As gates, before weighting: an option that fails a gate is out, however high it scores elsewhere.)', lvl: 'deep' },
     { q: 'What does "disagree and commit" mean, and how is it misused?', a: '<p>Bezos (2016 letter): voice disagreement fully, then once a decision is made, support it as if it were yours. Misuses: a leader using it to <b>skip the listening</b> part ("disagree and commit" as a command), or applying it before the dissenter has been heard. It only works with a fair process, a recorded dissent and a <b>revisit trigger</b>, so commitment is to a decision, not to silence.</p>', lvl: 'core' },
     { q: 'What is psychological safety, and what is the evidence for it?', a: '<p>Amy Edmondson (1999): "a shared belief held by members of a team that the team is safe for interpersonal risk taking". In 51 teams it predicted <b>learning behaviour</b>, which predicted performance. Google\'s Project Aristotle (re:Work, 2015) found it was the most important of five team dynamics. It is not "being nice": it is being able to say "I think this design is wrong" without penalty, which is what makes technical conflict productive.</p>', lvl: 'core' },
-    { q: 'Tell me about a time you resolved a technical disagreement between senior engineers.', a: '<em>Sample story with illustrative numbers. Swap in your own experience.</em><br><b>Situation</b>: two staff engineers had argued for three weeks over Kafka vs RabbitMQ for a new order-events pipeline; a launch was 10 weeks out. <b>Task</b>: as the architect, get a decision both would back within two weeks. <b>Action</b>: I wrote a DACI page with the VP of Platform as approver and a date; ran 1:1s to surface interests (replay and growth vs on-call load and team skill); agreed five weighted criteria with SRE and data before any scoring; ran a 5-day spike with one engineer from each side on the same 20k msg/s benchmark and a broker-failure drill. <b>Result</b>: Kafka (managed) won by 0.4 points and stayed ahead under any ±15-point weight change; the RabbitMQ advocate\'s on-call concern became the revisit trigger in the ADR and he owned the alerting. We hit the launch, and the debate did not reopen.', lvl: 'deep' },
+    { q: 'Tell me about a time you resolved a technical disagreement between senior engineers.', a: '<em>Sample story with illustrative numbers. Swap in your own experience.</em><br><b>Situation</b>: two staff engineers had argued for three weeks over Kafka vs RabbitMQ for a new order-events pipeline; a launch was 10 weeks out. <b>Task</b>: as the architect, get a decision both would back within two weeks. <b>Action</b>: I wrote a DACI page with the VP of Platform as approver and a date; ran 1:1s to surface interests (replay and growth vs on-call load and team skill); agreed five weighted criteria with site reliability engineering (SRE) and data before any scoring; ran a 5-day spike with one engineer from each side on the same 20k msg/s benchmark and a broker-failure drill. <b>Result</b>: Kafka (managed) won by 0.4 points and stayed ahead under any ±15-point weight change; the RabbitMQ advocate\'s on-call concern became the revisit trigger in the ADR and he owned the alerting. We hit the launch, and the debate did not reopen.', lvl: 'deep' },
     { q: 'Tell me about a time you disagreed with a decision and committed anyway.', a: '<em>Sample story with illustrative numbers. Swap in your own experience.</em><br><b>Situation</b>: our director chose a single shared Postgres cluster for four services; I had argued for database-per-service. <b>Task</b>: make the decision succeed without relitigating it. <b>Action</b>: I stated my concern once, in writing, with the specific risk (cross-team schema coupling) and asked for a revisit trigger: "more than two cross-service schema changes a month". Then I wrote the schema-ownership conventions and a CI check that blocked cross-schema joins. <b>Result</b>: the trigger never fired in 18 months; the CI check caught 11 violations; the director later asked me to lead the next data-platform decision.', lvl: 'core' },
-    { q: 'Tell me about a time a conflict damaged a working relationship, and how you repaired it.', a: '<em>Sample story with illustrative numbers. Swap in your own experience.</em><br><b>Situation</b>: after I pushed hard for gRPC in a design review, a senior engineer who preferred REST stopped reviewing my PRs. <b>Task</b>: restore a working relationship on a team of six. <b>Action</b>: I asked for a 1:1, acknowledged that I had argued in public in a way that made it feel personal, and asked what I had missed. His real interest was browser clients and debuggability; we agreed a gRPC-Gateway JSON facade, and I asked him to own its design. <b>Result</b>: reviews resumed within a week; the facade served 3 browser apps; we co-presented the API guidelines a quarter later.', lvl: 'deep' },
+    { q: 'Tell me about a time a conflict damaged a working relationship, and how you repaired it.', a: '<em>Sample story with illustrative numbers. Swap in your own experience.</em><br><b>Situation</b>: after I pushed hard for gRPC in a design review, a senior engineer who preferred REST stopped reviewing my pull requests (PRs). <b>Task</b>: restore a working relationship on a team of six. <b>Action</b>: I asked for a 1:1, acknowledged that I had argued in public in a way that made it feel personal, and asked what I had missed. His real interest was browser clients and debuggability; we agreed a gRPC-Gateway JSON facade, and I asked him to own its design. <b>Result</b>: reviews resumed within a week; the facade served 3 browser apps; we co-presented the API guidelines a quarter later.', lvl: 'deep' },
     { q: 'When should you escalate a technical disagreement, and how?', a: '<p>Escalate when <b>priorities</b> conflict (and only someone above can set them), when the deadline is at risk, or when the approver is a party. Do it <b>jointly</b>: both parties, one shared write-up of the options and the disputed trade-off, and the date a decision is needed. Ask the manager to set the <b>missing priority</b>, not to pick the technology. Never escalate alone; it destroys trust even when you are right.</p>', lvl: 'deep' }
   ],
 

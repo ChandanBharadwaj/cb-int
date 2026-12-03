@@ -51,8 +51,8 @@ SD.widget('tech-debt', function (root, ctx) {
     const VW = narrow ? 360 : 600, TH = narrow ? 300 : 280, FS = narrow ? 13 : 13;
 
     const ctl = el('div', { class: 'w-controls' });
-    const bTop = el('button', { class: 'btn', text: 'Top 3 hotspots' });
-    const bBig = el('button', { class: 'btn', text: '3 biggest modules' });
+    const bTop = el('button', { class: 'btn', text: 'Plan: 3 hottest modules' });
+    const bBig = el('button', { class: 'btn', text: 'Plan: 3 biggest modules' });
     const bClear = el('button', { class: 'btn', text: 'Clear plan' });
     const bRun = el('button', { class: 'btn primary', text: '▶ Run 12 sprints' });
     ctl.append(bTop, bBig, bClear, bRun);
@@ -61,11 +61,11 @@ SD.widget('tech-debt', function (root, ctx) {
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: `0 0 ${VW} ${TH}`, role: 'img', 'aria-label': 'Treemap of modules by size and hotspot score', style: narrow ? '' : 'max-width:760px;display:block;margin:0 auto' });
     stage.append(S);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 8px', fontSize: '13px' }, html: 'Area = lines of code · colour = hotspot score (<b style="color:hsl(130 65% 45%)">■</b> cold → <b style="color:hsl(0 65% 45%)">■</b> hot) · ✚ = in paydown plan. Tap a box to add or remove it.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 8px', fontSize: '13px' }, html: 'Box size = lines of code · colour = hotspot score, which is change frequency × complexity (<b style="color:hsl(130 65% 45%)">■</b> cold: rarely changed → <b style="color:hsl(0 65% 45%)">■</b> hot: changed often and complex) · ✚ = in your paydown plan. Tap a box to add or remove it. Red boxes are worth fixing; green boxes are not.' }));
     const CH = narrow ? 210 : 200;
     const C = svg('svg', { viewBox: `0 0 ${VW} ${CH}`, role: 'img', 'aria-label': 'Feature throughput per sprint', style: narrow ? '' : 'max-width:760px;display:block;margin:0 auto' });
     stage.append(C);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--accent)">━</b> with plan · <b style="color:var(--err)">┅</b> no paydown. Engineers\' worth of feature work per sprint (team of 8). Illustrative model.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b style="color:var(--accent)">━</b> with plan · <b style="color:var(--err)">┅</b> no paydown. The height is how many engineers\' worth of feature work the team of 8 delivers in each sprint (S1 to S12). Higher is better. A good plan starts below the dashed line, because fixing costs time, and then rises above it. Illustrative model.' }));
     root.append(stage);
     const stats = el('div', { class: 'w-stats' });
     root.append(stats);
@@ -89,10 +89,10 @@ SD.widget('tech-debt', function (root, ctx) {
         } else if (c.w > 22 && c.h > 22) {
           g.append(svg('text', { x: c.x + c.w / 2, y: c.y + c.h / 2 + FS * 0.35, 'text-anchor': 'middle', fill: '#fff', style: `font:700 ${FS}px var(--sans)`, text: on ? '✚' : m[0][0].toUpperCase() }));
         }
-        g.append(svg('title', { text: `${m[0]}: ${m[1]}K LOC, ${m[2]} commits/90d, complexity ${m[3]}, hotspot ${sc.toFixed(2)}` }));
+        g.append(svg('title', { text: `${m[0]}: ${m[1]},000 lines of code, ${m[2]} commits in 90 days, complexity ${m[3]} of 10, hotspot score ${sc.toFixed(2)}` }));
         g.addEventListener('click', () => {
           if (plan.has(m[0])) plan.delete(m[0]); else plan.add(m[0]);
-          say((plan.has(m[0]) ? 'Added <b>' : 'Removed <b>') + m[0] + '</b> (' + m[1] + 'K LOC, ' + m[2] + ' commits, hotspot ' + sc.toFixed(2) + ').');
+          say((plan.has(m[0]) ? 'Added <b>' : 'Removed <b>') + m[0] + '</b> (' + m[1] + ',000 lines, ' + m[2] + ' commits in 90 days, hotspot score ' + sc.toFixed(2) + '). ' + (!plan.has(m[0]) ? '' : sc >= 0.3 ? '✅ <b>A good target:</b> it changes often and is complex, so fixing it wins time back every sprint.' : sc < 0.1 ? '⚠ <b>A poor target:</b> it almost never changes, so it charges almost no interest. Fixing it costs 5% of team time and returns very little.' : 'A middling target: some return, but the red boxes pay back more.'));
           update(false);
         });
         S.append(g);
@@ -127,19 +127,22 @@ SD.widget('tech-debt', function (root, ctx) {
       stats.innerHTML = '';
       const add = (k, v) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` }));
       add('Plan', plan.size ? plan.size + ' modules · ' + Math.round(res.plan[0].alloc * 100) + '% capacity' : 'none');
-      add('Interest S1 → S12', Math.round(res.plan[0].interest * 100) + '% → ' + Math.round(res.plan[SPR - 1].interest * 100) + '% (no paydown: ' + Math.round(res.none[SPR - 1].interest * 100) + '%)');
-      add('Features over 12 sprints', tp.toFixed(1) + ' vs ' + tn.toFixed(1) + ' (' + (tp >= tn ? '+' : '') + ((tp - tn) / tn * 100).toFixed(0) + '%)');
-      add('Break-even', !plan.size ? '—' : be ? 'sprint ' + be : 'not in 12 sprints');
+      add('Time lost to debt, sprint 1 → 12', Math.round(res.plan[0].interest * 100) + '% → ' + Math.round(res.plan[SPR - 1].interest * 100) + '% (no paydown: ' + Math.round(res.none[SPR - 1].interest * 100) + '%)');
+      add('Feature work over 12 sprints, plan vs no paydown', tp.toFixed(1) + ' vs ' + tn.toFixed(1) + ' (' + (tp >= tn ? '+' : '') + ((tp - tn) / tn * 100).toFixed(0) + '%)');
+      add('Break-even (plan catches up)', !plan.size ? '—' : be ? 'sprint ' + be : 'not in 12 sprints');
+      if (animate) say(!plan.size ? '❌ <b>No plan: this is the problem case.</b> Time lost to debt climbs to ' + Math.round(res.none[SPR - 1].interest * 100) + '% by sprint 12. Add the red boxes to the plan.'
+        : tp >= tn ? '✅ <b>This plan pays for itself.</b> It delivers ' + ((tp - tn) / tn * 100).toFixed(0) + '% more feature work over 12 sprints than no paydown' + (be ? ', and catches up in sprint ' + be : '') + '. Time lost to debt ends at ' + Math.round(res.plan[SPR - 1].interest * 100) + '% against ' + Math.round(res.none[SPR - 1].interest * 100) + '%.'
+          : '⚠ <b>This plan does not pay for itself in 12 sprints</b> (' + ((tp - tn) / tn * 100).toFixed(0) + '% feature work). It spends time on modules that change too rarely to return it, or on too many modules at once. <b>To fix it:</b> keep only the reddest boxes.');
     }
 
-    bTop.addEventListener('click', () => { plan.clear(); BASE.slice().sort((a, b) => score(b) - score(a)).slice(0, 3).forEach((m) => plan.add(m[0])); say('Plan = top 3 by <b>churn × complexity</b>: ' + [...plan].join(', ') + '. Small modules, big effect.'); update(true); });
-    bBig.addEventListener('click', () => { plan.clear(); BASE.slice().sort((a, b) => b[1] - a[1]).slice(0, 3).forEach((m) => plan.add(m[0])); say('Plan = 3 <b>largest</b> modules: ' + [...plan].join(', ') + '. Note legacy-reports and import-jobs barely change: low interest to remove.'); update(true); });
-    bClear.addEventListener('click', () => { plan.clear(); say('Plan cleared: interest keeps compounding in the busy modules.'); update(false); });
+    bTop.addEventListener('click', () => { plan.clear(); BASE.slice().sort((a, b) => score(b) - score(a)).slice(0, 3).forEach((m) => plan.add(m[0])); say('Plan = the 3 modules with the highest <b>change frequency × complexity</b>: ' + [...plan].join(', ') + '. This is the recommended way to choose.'); update(true); });
+    bBig.addEventListener('click', () => { plan.clear(); BASE.slice().sort((a, b) => b[1] - a[1]).slice(0, 3).forEach((m) => plan.add(m[0])); say('Plan = the 3 <b>largest</b> modules: ' + [...plan].join(', ') + '. This is the common mistake: size is not cost. legacy-reports barely changes, so there is little interest to remove there.'); update(true); });
+    bClear.addEventListener('click', () => { plan.clear(); say('Plan cleared. With no paydown, the time lost to debt keeps growing in the busy modules.'); update(false); });
     bRun.addEventListener('click', () => update(true));
 
     loopH = ctx.loop((dt) => { if (my === gen && shown < SPR) { shown = Math.min(SPR, shown + dt / 180); drawChart(); } });
     update(false);
-    say('Each module in the plan costs 5% of capacity until it is fixed. Compare <b>Top 3 hotspots</b> with <b>3 biggest modules</b>.');
+    say('Start here: press <b>Plan: 3 hottest modules</b>, read the result, then press <b>Plan: 3 biggest modules</b> and compare. Each module in the plan costs 5% of team time until it is fixed.');
   }
   build(ctx.narrow);
   ctx.onResize(build);
