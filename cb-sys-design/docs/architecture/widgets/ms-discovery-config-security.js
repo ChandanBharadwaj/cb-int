@@ -33,16 +33,16 @@ SD.widget('ms-discovery-config-security', function (root, ctx) {
     const retryB = el('button', { class: 'btn' });
     const playB = el('button', { class: 'btn' });
     const syncB = () => {
-      retryB.textContent = '↻ Retry on another: ' + (opt.retry ? 'on' : 'off'); retryB.classList.toggle('primary', opt.retry);
+      retryB.textContent = '↻ Retry on another pod: ' + (opt.retry ? 'on' : 'off'); retryB.classList.toggle('primary', opt.retry);
       playB.textContent = opt.running ? '⏸ Pause' : '▶ Run';
     };
     retryB.onclick = () => { opt.retry = !opt.retry; syncB(); };
     playB.onclick = () => { opt.running = !opt.running; syncB(); };
     root.append(el('div', { class: 'w-controls' },
-      sel('Heartbeat', 'hb', [['2', 'every 2 s'], ['5', 'every 5 s'], ['10', 'every 10 s']], () => inst.forEach((x, i) => { x.nextHb = t + opt.hb * (i + 1) / N; })),
-      sel('Caller cache', 'refresh', [['0', 'pushed (0 s)'], ['10', 'refresh 10 s'], ['30', 'refresh 30 s']], () => { nextRefresh = t + opt.refresh; }),
+      sel('Heartbeat ("I am alive" signal)', 'hb', [['2', 'every 2 s'], ['5', 'every 5 s'], ['10', 'every 10 s']], () => inst.forEach((x, i) => { x.nextHb = t + opt.hb * (i + 1) / N; })),
+      sel('Caller\'s copy of the list', 'refresh', [['0', 'pushed at once (0 s)'], ['10', 'refreshed every 10 s'], ['30', 'refreshed every 30 s']], () => { nextRefresh = t + opt.refresh; }),
       retryB,
-      btn('💥 Crash a pod', crash, true), btn('Graceful stop', graceful), btn('＋ Start a pod', start),
+      btn('💥 Crash a pod', crash, true), btn('Stop a pod gracefully', graceful), btn('＋ Start a pod', start),
       playB, btn('Step +5 s', () => advance(5)), btn('Reset', () => { reset(); log.innerHTML = ''; hint(); })));
 
     const stage = el('div', { class: 'w-stage' });
@@ -54,22 +54,22 @@ SD.widget('ms-discovery-config-security', function (root, ctx) {
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stage, stats, log);
     const say = (h) => { if (my !== gen) return; log.prepend(el('div', { html: '<b>t=' + t.toFixed(0) + ' s</b> ' + h })); while (log.children.length > 40) log.lastChild.remove(); };
-    const hint = () => say('Crash a pod and compare the three columns. The registry needs <b>' + MISS + ' missed heartbeats</b>; the caller then needs its next refresh.');
+    const hint = () => say('Try this: <b>Crash a pod</b> and compare the three columns. A red "stale" in the Caller column means requests are still sent to a dead pod, and they fail. The registry removes the pod only after <b>' + MISS + ' missed heartbeats</b>, and the caller only at its next refresh. Then turn on <b>Retry on another pod</b>, or use <b>Stop a pod gracefully</b>, and compare the "failed" count.');
 
     function crash() {
       const i = inst.findIndex((x) => x.alive && !x.draining); if (i < 0) return;
       inst[i].alive = false; inst[i].goneAt = t;
-      say('💥 <b>pay-' + (i + 1) + '</b> crashed. No goodbye was sent: the registry and the caller still list it.');
+      say('💥 <b>pay-' + (i + 1) + '</b> crashed. No goodbye was sent, so the registry and the caller still list it. <b>This is the problem:</b> requests sent to it fail until both lists catch up' + (opt.retry ? ' (retry is on, so each failed request is tried again on another pod).' : '. Turn on retry to hide these failures from users.') + '');
     }
     function graceful() {
       const i = inst.findIndex((x) => x.alive && !x.draining); if (i < 0) return;
       const x = inst[i]; x.draining = true; x.drainUntil = t + DRAIN; x.reg = false; x.goneAt = t;
-      say('<b>pay-' + (i + 1) + '</b> stops gracefully: it <b>deregisters first</b>, then keeps serving for ' + DRAIN + ' s while callers catch up.');
+      say('<b>pay-' + (i + 1) + '</b> stops gracefully: it <b>leaves the registry first</b> (deregisters), then keeps serving for ' + DRAIN + ' s while callers catch up. <b>This is the right way to stop:</b> no request should fail. Use it for every deploy.');
     }
     function start() {
       const i = inst.findIndex((x) => !x.alive); if (i < 0) return;
       const x = inst[i]; x.alive = true; x.draining = false; x.reg = true; x.lastSeen = t; x.nextHb = t + opt.hb; x.goneAt = null;
-      say('＋ <b>pay-' + (i + 1) + '</b> started and registered. The caller sees it after its next refresh.');
+      say('＋ <b>pay-' + (i + 1) + '</b> started and registered. The caller sees it after its next refresh. Until then it gets no requests, which is safe but wastes the new pod.');
     }
     function request() {
       st.sent++;
@@ -92,7 +92,7 @@ SD.widget('ms-discovery-config-security', function (root, ctx) {
         x.flash = Math.max(0, x.flash - h);
         if (x.draining && t >= x.drainUntil) { x.draining = false; x.alive = false; say('<b>pay-' + (i + 1) + '</b> finished draining and exited.'); }
         if (x.alive && !x.draining && t >= x.nextHb) { x.lastSeen = t; x.reg = true; x.nextHb += opt.hb; }
-        if (x.reg && t - x.lastSeen > ttl) { x.reg = false; say('Registry: lease of <b>pay-' + (i + 1) + '</b> expired after ' + ttl + ' s without a heartbeat. Entry removed.'); }
+        if (x.reg && t - x.lastSeen > ttl) { x.reg = false; say('Registry: lease of <b>pay-' + (i + 1) + '</b> expired after ' + ttl + ' s without a heartbeat. Entry removed. The registry is right again; a caller with a cached copy still lists the pod until its next refresh.'); }
       });
       if (opt.refresh === 0 || t >= nextRefresh) {
         inst.forEach((x, i) => { cache[i] = x.reg; });
@@ -101,7 +101,7 @@ SD.widget('ms-discovery-config-security', function (root, ctx) {
       inst.forEach((x, i) => {
         if (x.goneAt !== null && !cache[i]) {
           st.lastWindow = t - x.goneAt; x.goneAt = null;
-          say('Caller cache dropped <b>pay-' + (i + 1) + '</b> after <b>' + st.lastWindow.toFixed(0) + ' s</b>. ' + (x.fail ? x.fail + ' requests hit it while it was dead' + (opt.retry ? ', each retried on another pod.' : '.') : 'No request failed.'));
+          say('Caller cache dropped <b>pay-' + (i + 1) + '</b> after <b>' + st.lastWindow.toFixed(0) + ' s</b>. ' + (x.fail ? x.fail + ' requests were sent to it while it was dead' + (opt.retry ? ', and each was retried on another pod. <b>Good:</b> retry hid the stale list from users.' : '. <b>Each one was an error a user saw.</b> Fix: turn on retry, shorten the heartbeat, or push changes to the caller.') : 'No request failed. <b>This is the result you want.</b>'));
         }
       });
       while (t >= nextReq) { request(); nextReq += 1 / RATE; }
@@ -132,9 +132,9 @@ SD.widget('ms-discovery-config-security', function (root, ctx) {
         if (x.flash > 0) S.append(svg('rect', { x: cx, y, width: cw, height: RH - 8, rx: 8, fill: x.flashTone === 'ok' ? 'var(--ok)' : 'var(--err)', opacity: 0.22 }));
         S.append(T(cx + cw / 2, y + 24, x.ok + '/' + x.fail, 'middle', x.fail ? 'var(--err)' : 'var(--text)', 600));
       });
-      legend.innerHTML = 'Lease = ' + MISS + ' × ' + opt.hb + ' s = <b>' + ttl + ' s</b> (the bar under each registry entry). Caller ' + (opt.refresh ? 'refreshes in <b>' + Math.max(0, nextRefresh - t).toFixed(0) + ' s</b>.' : 'gets changes <b>pushed</b>.') + ' Worst case for a crash: <b>' + (ttl + opt.refresh) + ' s</b>.';
+      legend.innerHTML = 'Lease (how long the registry keeps a silent pod) = ' + MISS + ' × ' + opt.hb + ' s = <b>' + ttl + ' s</b> (the bar under each registry entry). Caller ' + (opt.refresh ? 'refreshes in <b>' + Math.max(0, nextRefresh - t).toFixed(0) + ' s</b>.' : 'gets changes <b>pushed</b>.') + ' Longest time a crashed pod can keep receiving requests: <b>' + (ttl + opt.refresh) + ' s</b> (lower is better).';
       stats.innerHTML = '';
-      [['time', t.toFixed(0) + ' s'], ['sent', st.sent], ['failed', st.failed + (st.sent ? ' (' + (st.failed / st.sent * 100).toFixed(1) + '%)' : '')], ['saved by retry', st.retried], ['last removal took', st.lastWindow === null ? '—' : st.lastWindow.toFixed(0) + ' s']]
+      [['time', t.toFixed(0) + ' s'], ['requests sent', st.sent], ['failed (bad)', st.failed + (st.sent ? ' (' + (st.failed / st.sent * 100).toFixed(1) + '%)' : '')], ['saved by retry', st.retried], ['last removal took', st.lastWindow === null ? '—' : st.lastWindow.toFixed(0) + ' s']]
         .forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: a + ': <b>' + b + '</b>' })));
     }
     loopH = ctx.loop((dt) => {

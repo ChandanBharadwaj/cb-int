@@ -10,29 +10,29 @@
     examples: 'Axon, EventStoreDB, Debezium',
     tagline: 'Each service <b>owns its data</b> and nobody else touches its tables. That removes hidden coupling, and it also removes <b>joins and transactions across services</b>. API composition, CQRS read models and, sometimes, event sourcing are what replace them.',
     tldr: {
-      problem: 'When several services read and write the same tables, the schema becomes a shared API that nobody designed: one team\'s column rename breaks another team at runtime. Give each service a private database and the coupling goes, but so do the SQL join and the single ACID transaction.',
-      idea: '<b>Database per service</b>: data is reachable only through the owning service\'s API or its published events. For queries across services use <b>API composition</b> (call each owner, join in memory) or a <b>CQRS read model</b> (a separate, query-shaped copy kept up to date from events). <b>Event sourcing</b> stores the events themselves as the source of truth, for the few places that need full history.',
-      insight: 'Every pattern here trades <b>one consistent snapshot</b> for <b>independent change</b>. So the real design work is deciding, per query and per business rule, <b>how stale it may be</b>, and keeping every rule that must be instantly consistent <b>inside one service</b>.',
+      problem: 'A <b>schema</b> is the list of tables and columns in a database. When several services read and write the same tables, the schema becomes a shared interface that nobody designed: one team renames a column and another team\'s service breaks while running. Give each service a private database and that coupling goes. But two useful tools go with it: the SQL <b>join</b> (one query that combines rows from two tables) and the single <b>ACID transaction</b> (a group of changes that all happen or none do; ACID stands for atomicity, consistency, isolation, durability).',
+      idea: '<b>Database per service</b>: data is reachable only through the API of the service that owns it, or through the events that service publishes. For a query that needs data from several services, use <b>API composition</b> (call each owner and combine the answers in memory) or a <b>read model</b>: a separate copy of the data, shaped for that query and kept up to date from events. Using one model for writing and a different one for reading is called <b>CQRS</b>, Command Query Responsibility Segregation. <b>Event sourcing</b> goes one step further and stores the events themselves as the source of truth. It is for the few places that need the full history.',
+      insight: 'Every pattern here gives up <b>one always-consistent picture of all the data</b> to gain <b>teams that can change things independently</b>. So the real design work is to decide, for each query and each business rule, <b>how out of date (stale) it may be</b>, and to keep every rule that must be true at every instant <b>inside one service</b>.',
       numbers: [
         { v: '2006', l: 'Werner Vogels (ACM Queue): at Amazon no direct database access is allowed from outside a service' },
         { v: '2005', l: 'Martin Fowler documents the Event Sourcing pattern (December 2005)' },
-        { v: '1 + N', l: 'calls to show N rows when composition is done row by row instead of batched (math)' }
+        { v: '1 + N', l: 'calls to show N rows when the data is fetched one row at a time instead of in one batch: 1 call for the list, then 1 per row (math)' }
       ]
     },
 
     intro: {
-      what: '<b>Database per service</b> means each service keeps its data private: other services may not read or write its tables, only call its API or listen to its events. <b>CQRS</b> (Command Query Responsibility Segregation) means using one model to change data and a separate, query-shaped copy to read it. <b>Event sourcing</b> means storing every change as an event and computing the current state from those events.',
+      what: 'A <b>microservice</b> system splits one application into small programs called <b>services</b>, for example Orders and Customers, each owned by one team. Every service has to store data. In a single shared database two things are easy. A <b>join</b> is one query that combines rows from two tables, such as orders with customer names. A <b>transaction</b> is a group of changes that either all happen or none do.<br><br><b>Database per service</b> means each service keeps its data private. Other services may not read or write its tables. They can only call its API or listen to its <b>events</b>. An event is a message that says "this happened", for example <code>OrderPlaced</code>. Now each team can change its tables without breaking anyone.<br><br>The price: there is no join and no transaction across two services any more. Two patterns replace the join. <b>API composition</b> calls each service that owns part of the answer and combines the results in memory. A <b>read model</b> is a ready-made copy of the combined data, stored in the shape the screen needs. A small program called a <b>projector</b> listens to events and keeps that copy up to date.<br><br><b>CQRS</b> stands for Command Query Responsibility Segregation. A <b>command</b> changes data ("place order"). A <b>query</b> reads data ("show my orders"). CQRS means using one model for commands (the write model) and a separate read model for queries. The read model is updated a moment after the write, so it can be slightly behind. This is called <b>eventual consistency</b>: the copies agree once all events are processed.<br><br><b>Event sourcing</b> changes how the write side stores data. Instead of keeping only the current row, it stores every change as an event in a list that is only ever added to. The current state is worked out by applying the events in order.<br><br>Why it matters: these patterns decide whether your teams can deploy alone, how fresh each screen is, and which business rules can still be guaranteed. Choosing wrongly gives you either a system nobody can change or data that users cannot trust.',
       analogy: {
         icon: '🏥',
         title: 'Hospital departments and their files',
         text: 'The lab, the pharmacy and billing each keep their own files. Nobody walks into the lab and edits its records; they send a request and get a result. To see everything about one patient, a nurse either asks each department (composition) or reads a <b>summary sheet</b> that is updated whenever a department reports something (a read model). The summary is quick to read and can be a few minutes behind. Unlike paper files, the software copy is rebuilt automatically from the reports if it is ever lost.'
       },
-      problem: 'An Orders service and a Customers service share one database. A reporting feature in Orders joins straight into the customers table. The Customers team renames a column, and Orders fails in production. Split the database and that cannot happen, but now "show my orders with the customer\'s name and tier" has no join to use. The question is: <b>how do services keep their data private and still answer queries and keep facts consistent across them?</b>',
+      problem: 'An Orders service and a Customers service share one database. A reporting feature in Orders joins straight into the <code>customers</code> table to read the <code>name</code> column. Months later the Customers team splits <code>name</code> into two columns. Their own tests pass and they deploy. The Orders query now fails in production with <code>column "name" not found</code>. Nobody knew Orders was reading that table.<br><br>So you split the database, and that failure cannot happen again. But now the screen "show my last 50 orders with the customer\'s name and tier" has no join to use. The simple replacement asks Orders for the 50 orders and then calls Customers once for each one: <b>1 + 50 = 51 network calls</b> for one screen.<br><br>The question is: <b>how do services keep their data private and still answer queries, and keep facts consistent, across them?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Split the code, share the database',
-          text: 'The team splits the monolith into Orders and Customers services but leaves one database. Each service still joins any table it likes. Transactions and reports keep working with no new code, so it feels like a safe first step.',
+          text: 'The team splits the <b>monolith</b> (the single large application) into an Orders service and a Customers service, but leaves one database. Each service still joins any table it likes. Transactions and reports keep working with no new code. <b>This works until</b> one team changes a table that the other team quietly depends on.',
           scene: {
             nodes: [
               { id: 'ord', label: 'Orders', sub: 'joins customers', kind: 'service', at: [70, 0] },
@@ -47,7 +47,7 @@
         {
           stage: 'breaks',
           title: 'The schema is now a hidden shared API',
-          text: 'Customers renames a column and deploys. Orders, which nobody thought to check, fails at runtime. A slow report in one service locks rows the other needs. Neither team can change or scale its tables alone: this is a <b>distributed monolith</b>.',
+          text: 'Customers renames a column and deploys. Orders, which nobody thought to check, fails while running. A slow report in one service locks rows the other needs. Neither team can change or scale its tables alone. <b>This is the problem:</b> the code is split but the data is not, so the services still have to be changed and released together. This is called a <b>distributed monolith</b>.',
           scene: {
             nodes: [
               { id: 'ord', label: 'Orders', sub: 'query fails', kind: 'service', at: [70, 0] },
@@ -63,7 +63,7 @@
         {
           stage: 'fix',
           title: 'Private data, public events, a view for queries',
-          text: 'Each service gets its own database. Orders never reads customer tables; it calls the Customers API, or listens to its events. For the "orders with customer details" screen, a small <b>read model</b> subscribes to events from both and keeps a ready-made copy. It is slightly behind, and that is an explicit, measured trade.',
+          text: 'Each service gets its own database. Orders never reads customer tables; it calls the Customers API or listens to its events. For the "orders with customer details" screen, a small <b>read model</b> subscribes to events from both services and keeps a ready-made copy. <b>This is the fix because</b> the only things services share are APIs and events, which are designed and versioned on purpose. The cost is that the copy is slightly behind, and you measure that delay. <b>Choose a single shared database instead</b> when one team owns everything and deploys it as one unit.',
           scene: {
             nodes: [
               { id: 'ord', label: 'Orders', sub: 'own DB', kind: 'service', at: [70, 0] },
@@ -78,7 +78,7 @@
           }
         }
       ],
-      usedBy: ['Amazon (services own their data, per Werner Vogels)', 'Debezium (change data capture feeding read models)', 'Axon Framework (CQRS and event sourcing on the JVM)', 'KurrentDB, formerly EventStoreDB (event store)', 'Kafka with Elasticsearch or Postgres read models'],
+      usedBy: ['Amazon (services own their data, per Werner Vogels)', 'Debezium (change data capture feeding read models)', 'Axon Framework (CQRS and event sourcing on the Java Virtual Machine (JVM))', 'KurrentDB, formerly EventStoreDB (event store)', 'Kafka with Elasticsearch or Postgres read models'],
       whenToUse: [
         'Several teams need to <b>change and deploy their schemas independently</b>',
         'A screen or report needs data from several services and can be <b>a second or two behind</b> (read model), or is small enough to join through APIs (composition)',
@@ -87,16 +87,26 @@
       whenNot: [
         'One team, one deployable: a single database with clear modules is simpler and gives you joins and transactions for free (see <a href="ms-monolith-vs-microservices.html">monolith vs microservices</a>)',
         'Two services that must always change in the same transaction: the <a href="ms-service-boundaries.html">boundary is wrong</a>; merge them instead of adding machinery',
-        'Plain CRUD with no audit need: do not event-source it. Company-wide analytics belong in a <a href="data-architecture.html">warehouse or lake</a>, not in service read models'
+        'Plain create-read-update-delete data with no audit need: do not event-source it. Company-wide analytics belong in a <a href="data-architecture.html">warehouse or lake</a>, not in service read models'
       ],
       glossary: [
+        { term: 'Schema', def: 'The definition of the tables and columns in a database.' },
+        { term: 'Join', def: 'One SQL query that combines rows from two tables, such as orders with customer names. It only works inside one database.' },
+        { term: 'ACID transaction', def: 'A group of changes that all happen or none do, and that other users never see half-done. ACID stands for atomicity, consistency, isolation, durability.' },
         { term: 'Database per service', def: 'Each service has private storage that only it reads and writes; others go through its API or events.' },
+        { term: 'Event', def: 'A message that records something that happened, such as OrderPlaced. Other services can subscribe to it.' },
         { term: 'API composition', def: 'Answering a query by calling each service that owns part of the data and joining the results in memory.' },
-        { term: 'CQRS', def: 'Command Query Responsibility Segregation: a write model that handles changes and a separate read model shaped for queries.' },
-        { term: 'Read model (projection)', def: 'A query-shaped copy of data, built and kept up to date by consuming events.' },
+        { term: 'N+1 calls', def: 'Fetching a list with 1 call and then making 1 more call for each of its N rows. The fix is one batch call for all rows.' },
+        { term: 'CQRS', def: 'Command Query Responsibility Segregation: a write model that handles changes (commands) and a separate read model shaped for queries.' },
+        { term: 'Read model (projection)', def: 'A query-shaped copy of data, built and kept up to date by consuming events. The program that does this is the projector.' },
+        { term: 'Lag (staleness)', def: 'The time between a write and the moment the read model shows it. During that time a read is out of date (stale).' },
         { term: 'Event sourcing', def: 'Storing every state change as an append-only event and deriving current state by replaying them.' },
         { term: 'Aggregate', def: 'A cluster of data that is always changed together in one transaction, such as an order with its lines.' },
         { term: 'Snapshot', def: 'A saved copy of an aggregate\'s state at some version, so loading it replays only the events after that.' },
+        { term: 'Optimistic concurrency', def: 'Each write states the version it expects. If someone else wrote first, the write is rejected and must be retried, so nothing is overwritten.' },
+        { term: 'Outbox and change data capture (CDC)', def: 'Two ways to publish an event for every committed change without losing any: write the event in the same transaction (outbox), or read the changes from the database log (CDC).' },
+        { term: 'Dual write', def: 'Saving to the database and then sending an event as two separate steps. A crash between them loses the event.' },
+        { term: 'Saga', def: 'A business process across services made of local transactions linked by events, with undo steps if a later step fails.' },
         { term: 'Eventual consistency', def: 'Copies of data may differ for a short time but converge once all events are processed.' }
       ]
     },
@@ -108,11 +118,11 @@
         '<b>Transactions stay inside one service</b>; rules that must hold instantly live in one aggregate',
         '<b>Published events are a contract</b>, versioned separately from the private schema',
         '<b>Read models are disposable</b>: they can always be rebuilt from the events',
-        '<b>Projections are idempotent and ordered per key</b>, because events arrive at least once'
+        '<b>Projections are idempotent and ordered per key</b>: applying the same event twice gives the same result as once, because every event is delivered at least once and may arrive twice'
       ],
       nonFunctional: [
         'A service can change its schema and deploy with no other team involved',
-        'Read-model lag measured and alerted, e.g. p99 &lt; 2 s (<em>example target</em>)',
+        'Read-model lag measured and alerted, e.g. under 2 s for 99% of events (written p99 &lt; 2 s; p99 is the 99th percentile) (<em>example target</em>)',
         'Cross-service list queries answer in one local read (read model) or a bounded number of batched calls',
         'A noisy query in one service cannot slow another service\'s writes',
         'A read model can be rebuilt from scratch within a known time, e.g. under an hour (<em>example target</em>)',
@@ -121,39 +131,40 @@
       outOfScope: [
         '<b>Shared database</b>: several services reading and writing the same tables',
         '<b>Integration by reporting query</b>: "just this one join" into another service\'s schema',
-        '<b>Distributed transactions</b> across service databases to keep the old consistency',
-        '<b>Event sourcing everything</b>, including plain CRUD data nobody needs history for',
+        '<b>Distributed transactions</b> (one transaction that spans several databases) across service databases to keep the old consistency',
+        '<b>Event sourcing everything</b>, including plain create, read, update, delete (CRUD) data nobody needs history for',
         '<b>Read model as source of truth</b>: writing business decisions against a lagging copy'
       ]
     },
 
     calculator: {
+      intro: 'This compares three ways to show one list screen whose data lives in several services, for example "my orders with customer name and tier". <b>Row by row</b> makes one call per row. <b>Batched</b> makes one call per service. A <b>read model</b> reads one ready-made copy, which can be slightly old. Look at the first three results: fewer calls and less waiting are better, and the read model pays with staleness. Try this: raise "Rows on the page" and watch the row-by-row cost grow while the other two stay flat. The last two inputs are about event sourcing: how many events must be replayed to load one object, and how fast the stored events grow.',
       inputs: [
-        { id: 'n', label: 'Services whose data one query needs', min: 2, max: 8, value: 3 },
-        { id: 'rows', label: 'Rows on the page', min: 1, max: 500, value: 50, log: true },
-        { id: 'lat', label: 'Latency per service call', min: 2, max: 200, value: 20, unit: 'ms', log: true },
-        { id: 'wps', label: 'Writes (events) per second', min: 1, max: 50000, value: 200, log: true, fmt: 'num' },
-        { id: 'lag', label: 'Read-model lag (event to visible)', min: 10, max: 60000, value: 500, unit: 'ms', log: true },
-        { id: 'ev', label: 'Events in one long-lived aggregate', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' }
+        { id: 'n', label: 'Services whose data one query needs', help: 'How many different services own a part of the answer. Each extra service means extra calls.', min: 2, max: 8, value: 3 },
+        { id: 'rows', label: 'Rows on the page', help: 'How many items the screen lists. Row-by-row fetching makes more calls for every extra row.', min: 1, max: 500, value: 50, log: true },
+        { id: 'lat', label: 'Time for one call to a service', help: 'How long one network call to another service takes (its latency). Lower is better.', min: 2, max: 200, value: 20, unit: 'ms', log: true },
+        { id: 'wps', label: 'Writes (events) per second', help: 'How many changes the system saves each second. Each one produces an event the read model must apply.', min: 1, max: 50000, value: 200, log: true, fmt: 'num' },
+        { id: 'lag', label: 'Read-model delay (from write to visible)', help: 'How long after a write the read model shows it. Lower is fresher.', min: 10, max: 60000, value: 500, unit: 'ms', log: true },
+        { id: 'ev', label: 'Events stored for one long-lived object (aggregate)', help: 'With event sourcing, an object such as an account is a list of events. This is how long that list has grown.', min: 10, max: 100000, value: 2000, log: true, fmt: 'num' }
       ],
       outputs: [
-        { label: 'Composition, row by row (N+1): calls · latency', fmt: 'raw', f: (v) => { const c = 1 + Math.round(v.rows) * (Math.round(v.n) - 1); return big(c) + ' calls · ' + ms(c * v.lat); } },
-        { label: 'Composition, batched and parallel: calls · latency', fmt: 'raw', f: (v) => Math.round(v.n) + ' calls · ' + ms(2 * v.lat) },
-        { label: 'CQRS read model: calls · staleness', fmt: 'raw', f: (v) => '1 local query · up to ' + ms(v.lag) },
-        { label: 'Changes not yet visible in the read model at any moment', fmt: 'raw', f: (v) => big(v.wps * v.lag / 1000) + ' events' },
-        { label: 'Events replayed to load the aggregate: no snapshot · snapshot every ' + SNAP, fmt: 'raw', f: (v) => big(v.ev) + ' · ≤ ' + Math.min(SNAP, Math.round(v.ev)) },
-        { label: 'Event store growth per day (1 KB per event)', fmt: 'raw', f: (v) => { const gb = v.wps * 86400 / 1e6; return gb >= 1 ? gb.toFixed(1) + ' GB' : (gb * 1000).toFixed(0) + ' MB'; } }
+        { label: 'Fetching row by row (N+1): calls · waiting time', help: 'One call for the list, then one call per row to each other service, one after another. Bad: it grows with the page size.', fmt: 'raw', f: (v) => { const c = 1 + Math.round(v.rows) * (Math.round(v.n) - 1); return big(c) + ' calls · ' + ms(c * v.lat); } },
+        { label: 'Fetching in batches, in parallel: calls · waiting time', help: 'One call for the list, then one batch call to each other service at the same time. Good for short lists: it does not grow with the page size.', fmt: 'raw', f: (v) => Math.round(v.n) + ' calls · ' + ms(2 * v.lat) },
+        { label: 'Read model: calls · how old the data can be', help: 'One query against the ready-made copy, with no calls to other services. The price is that the data can be this far out of date.', fmt: 'raw', f: (v) => '1 local query · up to ' + ms(v.lag) },
+        { label: 'Changes not yet visible in the read model at any moment', help: 'Writes per second × delay. These changes are saved but a reader of the read model cannot see them yet. Lower is better.', fmt: 'raw', f: (v) => big(v.wps * v.lag / 1000) + ' events' },
+        { label: 'Events replayed to load the object: no snapshot · snapshot every ' + SNAP, help: 'Without a snapshot every event is read on each load. With a saved copy (snapshot) every ' + SNAP + ' events, at most ' + SNAP + ' are read. Lower is faster.', fmt: 'raw', f: (v) => big(v.ev) + ' · ≤ ' + Math.min(SNAP, Math.round(v.ev)) },
+        { label: 'Event store growth per day (1 KB per event)', help: 'Events are never deleted, so storage only grows. This is the amount added each day.', fmt: 'raw', f: (v) => { const gb = v.wps * 86400 / 1e6; return gb >= 1 ? gb.toFixed(1) + ' GB' : (gb * 1000).toFixed(0) + ' MB'; } }
       ],
-      note: 'Row-by-row composition makes one call for the list and then one per row to each other service. Batched composition makes one list call, then one batch call to each other service in parallel, so about two call latencies. The read model answers locally but shows data as old as the lag. "Not yet visible" is rate × lag (Little\'s law). The 1 KB event size and the snapshot interval of ' + SNAP + ' are <em>estimates</em>; calls are assumed sequential in the N+1 case.'
+      note: '<b>How the numbers are worked out.</b> Row by row: one call for the list, then one call per row to each other service, assumed to run one after another. Batched: one list call, then one batch call to each other service in parallel, so about two call times in total. The read model answers from its own store, but shows data as old as the delay. "Not yet visible" is write rate × delay (this relation is known as Little\'s law). The 1 KB event size and the snapshot interval of ' + SNAP + ' are <em>estimates</em>. <b>What to notice:</b> with the starting values, row by row needs 101 calls and about 2 s, batching needs 3 calls and about 40 ms, and the read model needs one query but is up to 500 ms old. Batching is the cheap fix; the read model is for queries batching cannot answer.'
     },
 
     api: [
       { m: 'POLICY', p: 'Data ownership rule', d: 'Each table, topic and bucket has exactly one owning service. Only that service\'s database user has access. Cross-service access is by API or event; there are no shared credentials and no cross-schema grants.' },
       { m: 'EVENT', p: 'customer.updated.v1 (published contract)', d: 'A <b>public</b> event, designed for consumers: <code>customerId</code>, <code>name</code>, <code>tier</code>, <code>version</code>, <code>occurredAt</code>. It is not a dump of the private row, so the table can change without breaking anyone.' },
-      { m: 'RPC', p: 'CustomerService.BatchGetCustomers(ids)', d: 'A batch read so composition costs one call per service, not one per row. Returns only fields the owner is willing to support as API.' },
+      { m: 'RPC', p: 'CustomerService.BatchGetCustomers(ids)', d: 'A remote procedure call (RPC) that reads many customers at once, so composition costs one call per service, not one per row. Returns only fields the owner is willing to support as API.' },
       { m: 'GET', p: '/order-history?customerId=…&status=…&sort=…', d: 'Served by the query side from the read model. The response carries <code>asOfVersion</code> or a timestamp, so clients can tell how fresh it is and wait for their own write.' },
-      { m: 'SQL', p: 'events (stream_id, version, type, payload)', d: 'The append-only table of an event-sourced service. <code>UNIQUE (stream_id, version)</code> gives optimistic concurrency: two writers cannot both append version 8.' },
-      { m: 'ADR', p: 'ADR: order history served from a CQRS read model', d: 'Why composition was not enough (sorting and filtering across services), the accepted staleness, how the view is rebuilt, who owns it, and the explicit rule that no write decision reads from it.' }
+      { m: 'SQL', p: 'events (stream_id, version, type, payload)', d: 'The append-only table of an event-sourced service. <code>UNIQUE (stream_id, version)</code> gives optimistic concurrency: two writers cannot both append version 8, so the second one is rejected and must retry.' },
+      { m: 'ADR', p: 'ADR: order history served from a CQRS read model', d: 'An architecture decision record (ADR) that states: why composition was not enough (sorting and filtering across services), the accepted staleness, how the view is rebuilt, who owns it, and the explicit rule that no write decision reads from it.' }
     ],
     dataModel: [
       { name: 'orders (write model, private)', store: 'Postgres, owned by Order service', fields: [['id', 'uuid', 'pk'], ['customer_id', 'uuid', 'idx'], ['status', 'text'], ['total', 'numeric(12,2)'], ['version', 'int']], note: '<code>customer_id</code> is a plain id, <b>not a foreign key</b>: the customers table is in another database. Referential integrity across services is a business process, not a constraint.' },
@@ -166,7 +177,7 @@
       title: 'Private databases, composition for simple reads, a read model for the rest',
       nodes: [
         { id: 'client', label: 'Client', sub: 'web · mobile', kind: 'client', wide: [90, 170], tall: [210, 0], tip: 'Sends commands (place order) and queries (show my order history).' },
-        { id: 'comp', label: 'Gateway / BFF', sub: 'API composer', kind: 'edge', wide: [290, 50], tall: [70, 105], tip: 'Routes commands to the owning service. For small queries it calls each owner and joins the results in memory.' },
+        { id: 'comp', label: 'Gateway / BFF', sub: 'API composer', kind: 'edge', wide: [290, 50], tall: [70, 105], tip: 'A gateway, or a backend for frontend (BFF): a gateway built for one client app. Routes commands to the owning service. For small queries it calls each owner and joins the results in memory.' },
         { id: 'qry', label: 'Query service', sub: 'reads the view', kind: 'service', wide: [290, 300], tall: [350, 105], tip: 'Serves list, search and filter queries from the read model. Contains no business rules and never writes domain data.' },
         { id: 'ord', label: 'Order service', sub: 'write model', kind: 'service', wide: [490, 50], tall: [70, 210], tip: 'Owns orders. Validates commands and commits them in a local transaction, together with the events to publish.' },
         { id: 'cust', label: 'Customer service', sub: 'owns customers', kind: 'service', wide: [490, 170], tall: [210, 210], tip: 'Owns customer data. Others get it through its API or its published events, never from its tables.' },
@@ -189,64 +200,97 @@
 
     scenarios: [
       {
-        id: 'cqrs', title: 'Write here, read there (CQRS)', tone: 'ok',
+        id: 'cqrs', title: 'Write in one place, read from a copy (CQRS)', tone: 'ok',
         steps: [
-          { text: 'A customer places an order. The command goes to the <b>Order service</b>, the only writer of order data. It validates and commits in one local transaction.', flow: ['client>comp', 'comp>ord', 'ord>odb'], badges: { odb: 'COMMIT' } },
-          { text: 'The committed change is published as an <code>OrderPlaced</code> event. How that is done safely (outbox, CDC) is on the <a href="cdc-pipelines.html">CDC page</a>.', flow: ['odb>cdc', 'cdc>bus'], badges: { bus: 'OrderPlaced v1' } },
-          { text: 'The <b>projector</b> consumes the event and upserts a row in the order history view. It already holds the customer\'s name and tier from earlier <code>CustomerUpdated</code> events.', flow: ['bus>proj', 'proj>view'], ok: ['view'], badges: { view: ['row upserted', 'ok'] } },
-          { text: 'The history screen is one indexed read of the view: filter by status, sort by date, show customer tier. No call to Orders or Customers at query time, so it works even if they are down.', flow: ['client>qry', 'qry>view'], ok: ['qry'], badges: { qry: ['1 local query', 'ok'] }, tone: 'ok' }
+          { text: 'A customer places an order. This is a <b>command</b>: a request that changes data. It goes to the <b>Order service</b>, the only writer of order data. The service checks the order and saves it in one local transaction in its private database (DB).', status: 'correct', flow: ['client>comp', 'comp>ord', 'ord>odb'], badges: { odb: 'COMMIT' } },
+          { text: 'The saved change is published as an <code>OrderPlaced</code> <b>event</b>, a message that tells other parts of the system what happened. A relay reads committed changes and sends them to Kafka, a message log. This technique is called an outbox or change data capture (CDC), and it guarantees that no saved change is left without its event. Details are on the <a href="cdc-pipelines.html">CDC page</a>.', status: 'correct', flow: ['odb>cdc', 'cdc>bus'], badges: { bus: 'OrderPlaced v1' } },
+          { text: 'The <b>projector</b> receives the event and inserts or updates (upserts) one row in the order history view. It already knows the customer\'s name and tier from earlier <code>CustomerUpdated</code> events. The view is the <b>read model</b>: a copy built for this one screen.', status: 'correct', flow: ['bus>proj', 'proj>view'], ok: ['view'], badges: { view: ['row upserted', 'ok'] } },
+          { text: 'The history screen is one indexed read of the view: filter by status, sort by date, show the customer tier. No call goes to Orders or Customers when the screen loads, so it is fast and it works even if those services are down.', status: 'correct', flow: ['client>qry', 'qry>view'], ok: ['qry'], badges: { qry: ['1 local query', 'ok'] }, tone: 'ok' },
+          { text: '<b>The result:</b> fast queries of any shape, and services that do not depend on each other at read time. The price is one more data store to run, and a view that is a moment behind the write. <b>Choose a read model</b> when a screen must filter, sort or search across the data of several services. <b>Do not choose it</b> for a simple detail page; the next scenario shows the cheaper option.', status: 'choose', nodes: ['view', 'qry'], badges: { view: ['fast, slightly behind', 'info'] } }
         ]
       },
       {
-        id: 'compose', title: 'API composition and N+1 at scale', tone: 'warn',
+        id: 'compose', title: 'Simpler option: ask each service and combine (API composition)', tone: 'warn',
         steps: [
-          { text: 'Simpler option: no read model. The composer asks the Order service for the customer\'s last 50 orders.', flow: ['client>comp', 'comp>ord', 'ord>odb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'] },
-          { text: 'Then it needs customer details. The naive loop calls the Customer service once per order: 1 + 50 calls. Under load this multiplies traffic and the slowest call sets the pace.', flow: ['comp>cust', 'comp>cust', 'comp>cust'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], err: ['cust'], badges: { cust: ['50 calls / request', 'err'] }, tone: 'err' },
-          { text: 'Batch it: one <code>BatchGetCustomers(ids)</code> call, then join in memory. Two calls in total. For a detail page or a short list, composition is the right, cheap answer.', flow: ['comp>cust', 'cust>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], ok: ['comp'], badges: { comp: ['2 calls', 'ok'] }, tone: 'ok' },
-          { text: 'Its limit: "orders of <b>gold-tier</b> customers, sorted by total". The filter is in one service and the sort in another, so the composer would have to fetch everything. That query needs a <b>read model</b>.', nodes: ['comp', 'ord', 'cust'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], warn: ['comp'], badges: { comp: ['in-memory join too big', 'warn'] }, tone: 'warn' }
+          { text: 'The simpler option has no read model. A <b>composer</b> in the gateway asks each owner for its part and joins the answers in memory. It starts by asking the Order service for the customer\'s last 50 orders.', flow: ['client>comp', 'comp>ord', 'ord>odb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'] },
+          { text: 'Then it needs the customer details. The naive loop calls the Customer service once per order: 1 + 50 calls. This is the <b>N+1 problem</b>, and it is wrong: under load it multiplies the traffic, and the slowest call decides how long the user waits.', status: 'wrong', flow: ['comp>cust', 'comp>cust', 'comp>cust'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], err: ['cust'], badges: { cust: ['50 calls / request', 'err'] }, tone: 'err' },
+          { text: 'The fix is to batch: one <code>BatchGetCustomers(ids)</code> call with all the ids, then join in memory. Two calls in total, whatever the page size. For a detail page or a short list, composition is the right, cheap answer.', status: 'fix', flow: ['comp>cust', 'cust>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], ok: ['comp'], badges: { comp: ['2 calls', 'ok'] }, tone: 'ok' },
+          { text: 'Composition has a limit. Take "orders of <b>gold-tier</b> customers, sorted by total". The filter (tier) is in one service and the sort (total) is in another. The composer would have to fetch everything from both and sort it in memory. That query needs a <b>read model</b>.', status: 'problem', nodes: ['comp', 'ord', 'cust'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], warn: ['comp'], badges: { comp: ['in-memory join too big', 'warn'] }, tone: 'warn' },
+          { text: '<b>Choose API composition</b> for lookups by id and short lists: it needs no new store and the data is always current. Always batch the calls. <b>Choose a read model</b> when the query filters in one service and sorts or searches in another, or when the page is large.', status: 'choose', nodes: ['comp'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], badges: { comp: ['short lists: compose', 'info'] } }
         ]
       },
       {
-        id: 'shared', title: 'The shared-database shortcut', tone: 'err',
+        id: 'shared', title: 'The tempting shortcut: read another service\'s tables', tone: 'err',
         steps: [
-          { text: 'A deadline is close. Instead of calling the Customer API, the Order service is given a read-only login to the customers database and joins directly. It works and it is fast.', flow: ['comp>ord', 'ord>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], warn: ['ord'], badges: { ord: ['SELECT … JOIN customers', 'warn'] }, tone: 'warn' },
+          { text: 'A deadline is close. Instead of calling the Customer API, the Order service is given a read-only login to the customers database and joins directly. It works and it is fast. It is also the start of a problem.', status: 'problem', flow: ['comp>ord', 'ord>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], warn: ['ord'], badges: { ord: ['SELECT … JOIN customers', 'warn'] }, tone: 'warn' },
           { text: 'Months later the Customers team splits <code>name</code> into two columns. Their own tests pass. They deploy. They did not know anyone else read that table.', flow: ['cust>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], badges: { cdb: 'schema changed' } },
-          { text: 'The Order service\'s query now fails in production. The private schema had become a <b>public API with no contract, no version and no owner\'s consent</b>.', flow: ['ord>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], err: ['ord'], badges: { ord: ['column "name" not found', 'err'] }, tone: 'err' },
-          { text: 'Fix: revoke the login. Orders gets customer data from the Customer API or from <code>customer.updated</code> events, which are designed, versioned contracts. The table is free to change again.', flow: ['comp>cust', 'cust>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], ok: ['cust', 'cdb'], badges: { cdb: ['private again', 'ok'] }, tone: 'ok' }
+          { text: 'The Order service\'s query now fails in production. This is wrong, and nobody did anything unusual: the private tables had become a <b>public interface with no contract, no version and no agreement from the owner</b>.', status: 'wrong', flow: ['ord>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], err: ['ord'], badges: { ord: ['column "name" not found', 'err'] }, tone: 'err' },
+          { text: 'The fix: remove the login. Orders gets customer data from the Customer API or from <code>customer.updated</code> events. Both are designed and versioned on purpose, so they stay stable. The table is free to change again.', status: 'fix', flow: ['comp>cust', 'cust>cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], ok: ['cust', 'cdb'], badges: { cdb: ['private again', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never let one service read or write another service\'s tables</b>, not even "just this one report". Sharing tables is right only <b>inside</b> one service, or in a single application owned by one team. Enforce the rule with a separate database login per service.', status: 'choose', nodes: ['ord', 'cdb'], hidden: ['qry', 'view', 'proj', 'bus', 'cdc'], badges: { cdb: ['one owner only', 'info'] } }
         ]
       },
       {
-        id: 'ryw', title: 'Read-your-own-write gap', tone: 'warn',
+        id: 'ryw', title: 'I saved it, but I cannot see it (stale read after a write)', tone: 'warn',
         steps: [
-          { text: 'A customer places an order and the app immediately opens "My orders". The write committed in the Orders DB at version 12.', flow: ['client>comp', 'comp>ord', 'ord>odb'], badges: { odb: 'v12 committed' } },
-          { text: 'The read goes to the view, but the event is still in flight. The new order is <b>not in the list</b>. The customer thinks it failed and orders again.', flow: ['client>qry', 'qry>view'], warn: ['view'], badges: { view: ['still at v11', 'warn'] }, tone: 'warn' },
-          { text: 'A moment later the projector catches up. Nothing was lost; the read was just early. This is the visible cost of eventual consistency.', flow: ['odb>cdc', 'cdc>bus', 'bus>proj', 'proj>view'], ok: ['view'], badges: { view: ['v12', 'ok'] } },
-          { text: 'Design for it: the write returns its version and the query waits briefly until the view reaches it; or the app shows the new order from the write response; or that user\'s next read goes to the write side.', flow: ['client>qry', 'qry>view'], ok: ['qry'], badges: { qry: ['wait for ≥ v12', 'ok'] }, tone: 'ok' }
+          { text: 'A customer places an order and the app opens "My orders" at once. The write is saved in the Orders database as version 12.', status: 'correct', flow: ['client>comp', 'comp>ord', 'ord>odb'], badges: { odb: 'v12 committed' } },
+          { text: 'The read goes to the view, but the event has not arrived there yet. The new order is <b>not in the list</b>. The customer thinks it failed and orders again. This is the problem: the user cannot read their own write.', status: 'problem', flow: ['client>qry', 'qry>view'], warn: ['view'], badges: { view: ['still at v11', 'warn'] }, tone: 'warn' },
+          { text: 'A moment later the projector catches up. Nothing was lost; the read was just too early. This is the visible cost of eventual consistency.', status: 'tradeoff', flow: ['odb>cdc', 'cdc>bus', 'bus>proj', 'proj>view'], ok: ['view'], badges: { view: ['v12', 'ok'] } },
+          { text: 'The fix is to design for it. Three ways: the write returns its version (12) and the query waits a moment until the view has reached it; or the app shows the new order straight from the write response; or that user\'s next read goes to the write side.', status: 'fix', flow: ['client>qry', 'qry>view'], ok: ['qry'], badges: { qry: ['wait for ≥ v12', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose "read from the write side"</b> when the user looks at the one thing they just changed. <b>Choose "wait for the version"</b> when a list must include the new item. <b>Never</b> make a business decision, such as "is there enough credit?", from the read model: it may be behind.', status: 'choose', nodes: ['qry', 'view', 'ord'], badges: { view: ['display only', 'info'] } }
         ]
       },
       {
-        id: 'es', title: 'Event sourcing: the log is the state', tone: 'info',
+        id: 'es', title: 'Event sourcing: store every change, not just the result', tone: 'info',
         steps: [
-          { text: 'In an event-sourced Order service there is no <code>orders</code> row to update. A command is checked against current state, then an event is <b>appended</b> to that order\'s stream.', flow: ['client>comp', 'comp>ord', 'ord>odb'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, badges: { odb: 'append v8 (expect v7)' } },
-          { text: 'Two requests change the same order at once. Both read version 7 and try to append version 8. The store accepts one; the other gets a <b>version conflict</b>, reloads and decides again.', flow: [['comp>ord', 'comp>ord'], 'ord>odb'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, warn: ['ord'], badges: { odb: ['v8 exists: conflict', 'warn'] }, tone: 'warn' },
-          { text: 'To load an order, the service reads its events and <b>folds</b> them into state. A long stream uses a <b>snapshot</b> plus the events after it.', flow: ['odb>ord'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, badges: { ord: 'snapshot v2000 + 14 events' } },
-          { text: 'You cannot query an event store by "all open orders over $100". Every such query needs a projection, so event sourcing <b>requires</b> CQRS. The reverse is not true.', flow: ['odb>cdc', 'cdc>bus', 'bus>proj', 'proj>view'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, ok: ['view'] },
-          { text: 'The payoff: a new read model, or a fixed projector bug, is a <b>replay</b> from event zero. The costs: event versioning for ever, harder deletion of personal data, and a steeper learning curve.', flow: ['bus>proj', 'proj>view'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, hot: ['proj'], badges: { proj: ['replay from 0', 'info'] } }
+          { text: 'In an event-sourced Order service there is no <code>orders</code> row to update. A command is checked against the current state, and then an event is <b>appended</b> (added at the end) to that order\'s list of events, its <b>stream</b>. Old events are never changed.', flow: ['client>comp', 'comp>ord', 'ord>odb'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, badges: { odb: 'append v8 (expect v7)' } },
+          { text: 'Two requests change the same order at the same moment. Both read version 7 and try to append version 8. The store accepts one. The other gets a <b>version conflict</b>, reloads and decides again. This is correct: nothing is silently overwritten. It is called optimistic concurrency.', status: 'correct', flow: [['comp>ord', 'comp>ord'], 'ord>odb'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, warn: ['ord'], badges: { odb: ['v8 exists: conflict', 'warn'] }, tone: 'warn' },
+          { text: 'To load an order, the service reads its events and applies them one by one to get the current state. This is called a <b>fold</b>. A long stream would be slow to read, so the service saves a <b>snapshot</b> (the state at some version) and reads only the events after it.', status: 'fix', flow: ['odb>ord'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, badges: { ord: 'snapshot v2000 + 14 events' } },
+          { text: 'A cost: you cannot ask an event store for "all open orders over $100". It can only return one stream by its id. Every other query needs a read model built by a projector. So event sourcing <b>requires</b> CQRS. The reverse is not true: CQRS works fine without event sourcing.', status: 'tradeoff', flow: ['odb>cdc', 'cdc>bus', 'bus>proj', 'proj>view'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, ok: ['view'] },
+          { text: 'The gain: a new read model, or a repaired projector bug, is a <b>replay</b> of all events from the first one. The costs: old event formats must be supported for ever, deleting personal data is harder because events are never changed, and the team has more to learn.', status: 'tradeoff', flow: ['bus>proj', 'proj>view'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, hot: ['proj'], badges: { proj: ['replay from 0', 'info'] } },
+          { text: '<b>Choose event sourcing</b> only for the parts where the history itself is valuable: a ledger, an audit trail, anything where you must show what the state was at a past time. <b>Store only the current state</b> everywhere else. Never event-source a whole company\'s data because one part needs it.', status: 'choose', nodes: ['odb', 'ord'], labels: { odb: { label: 'Event store', sub: 'append-only streams' } }, badges: { odb: ['only where history matters', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'There are four separate decisions: who owns the data, how to query across services, how the write side stores data, and where a rule that spans two services lives. For each, ask: <b>how out of date may this be, and who must be able to change it alone?</b>', status: 'choose', nodes: ['ord', 'cust', 'odb', 'cdb'], badges: { odb: ['private', 'info'], cdb: ['private', 'info'] } },
+          { text: '<b>Ownership:</b> choose a database (or at least a private schema and login) per service as soon as teams deploy independently. Choose one shared database only for a single application owned by one team.', status: 'correct', flow: ['ord>odb', 'cust>cdb'], ok: ['odb', 'cdb'], badges: { odb: ['Orders only', 'ok'], cdb: ['Customers only', 'ok'] }, tone: 'ok' },
+          { text: '<b>Queries across services:</b> choose API composition with batch calls for lookups and short lists. Choose a read model when the query filters, sorts or searches across services, and when the screen may be a second or two behind.', status: 'correct', flow: ['client>comp', ['comp>ord', 'comp>cust'], 'client>qry', 'qry>view'], ok: ['comp', 'view'], badges: { comp: ['short lists', 'ok'], view: ['filter + sort', 'ok'] }, tone: 'ok' },
+          { text: '<b>Storage on the write side:</b> choose current state plus published events (through an outbox or CDC) by default. Choose event sourcing only for ledgers, audit-heavy data or data where past states matter.', status: 'correct', flow: ['ord>odb', 'odb>cdc', 'cdc>bus'], ok: ['cdc'], badges: { cdc: ['no lost events', 'ok'] }, tone: 'ok' },
+          { text: '<b>A rule across two services:</b> if it must be true at every instant, move both pieces of data into one service. If a short delay is acceptable, use events and a saga. A transaction across two service databases is rarely the right answer.', status: 'correct', nodes: ['ord', 'cust', 'bus'], ok: ['ord'], badges: { ord: ['instant rules live here', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> two services writing the same tables; "just one join" into another service\'s schema; a business decision read from a lagging read model; an event sent as a separate step after the save (a dual write); event sourcing for plain data that nobody needs the history of.', status: 'wrong', nodes: ['ord', 'cdb', 'view'], err: ['cdb'], badges: { cdb: ['no foreign readers', 'err'], view: ['never decide from it', 'warn'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real data decision for Orders and Customers. Meter values are <em>illustrative</em> judgements, not benchmarks.',
+      intro: 'You are deciding how an Orders service and a Customers service store and share data. Each row is one real decision. Pick one option in each row, then read the diagram, the meters and the verdict. A long green bar is good and a short red bar is bad. Some combinations do not work at all, and the verdict says why. The meter values are <em>illustrative</em> judgements, not measurements.',
+      meterHelp: {
+        'Team autonomy': 'How freely each team can change its tables and deploy without asking the other. Higher is better.',
+        'Query latency': 'How quickly the "orders with customer details" query is answered. A longer bar means faster.',
+        'Read freshness': 'How current the data in that query is. A longer bar means fresher.',
+        'Write consistency': 'How reliably a change that involves both services ends up correct everywhere. Higher is better.',
+        'Fault isolation': 'Whether a failure or a heavy query in one service leaves the other unharmed. Higher is better.',
+        'History & audit': 'How much of the past you can look up or replay. Higher is better where history matters.',
+        'Build & run complexity': 'How much there is to build and operate. A shorter bar means harder.'
+      },
       controls: [
-        { id: 'own', label: 'Data ownership', type: 'seg', value: 'perdb', options: [
-          { v: 'shared', l: 'Shared tables' }, { v: 'schema', l: 'Schema per service, one server' }, { v: 'perdb', l: 'Database per service' }] },
-        { id: 'query', label: 'Cross-service query', type: 'seg', value: 'compose', options: [
-          { v: 'join', l: 'SQL join across schemas' }, { v: 'compose', l: 'API composition' }, { v: 'cqrs', l: 'CQRS read model' }] },
-        { id: 'persist', label: 'Write-side persistence', type: 'seg', value: 'outbox', options: [
-          { v: 'state', l: 'Current state only' }, { v: 'outbox', l: 'State + published events' }, { v: 'es', l: 'Event sourcing' }] },
-        { id: 'cons', label: 'A rule spanning both services', type: 'seg', value: 'saga', options: [
-          { v: 'tpc', l: 'Distributed transaction' }, { v: 'saga', l: 'Events / saga (eventual)' }, { v: 'merge', l: 'Move it into one service' }] }
+        { id: 'own', label: 'Who owns the data', hint: 'Whether the two services share tables or each has private storage.', type: 'seg', value: 'perdb', options: [
+          { v: 'shared', l: 'Shared tables', hint: 'Both services read and write the same tables. Joins and transactions are free. Any table change can break the other team.' },
+          { v: 'schema', l: 'Schema per service, one server', hint: 'Each service has its own private set of tables on one shared database server. Cheap first step. A server failure or upgrade still hits both.' },
+          { v: 'perdb', l: 'Database per service', hint: 'Each service has its own database. Full independence and isolation. No joins or transactions between them, and more to run.' }] },
+        { id: 'query', label: 'How to query across both services', hint: 'How the screen "orders with customer name and tier" gets its data.', type: 'seg', value: 'compose', options: [
+          { v: 'join', l: 'SQL join across schemas', hint: 'One query joins both services\' tables. Fast and always current. It ties the two teams together, and is impossible with separate databases.' },
+          { v: 'compose', l: 'API composition', hint: 'Call each service and combine the answers in memory. No new store, current data. Limited to lookups and short lists.' },
+          { v: 'cqrs', l: 'CQRS read model', hint: 'A ready-made copy, built from events, answers the query. Any query shape, fast. Slightly behind, and one more store to run.' }] },
+        { id: 'persist', label: 'What the write side stores', hint: 'How the Order service keeps its own data and tells others about changes.', type: 'seg', value: 'outbox', options: [
+          { v: 'state', l: 'Current state only', hint: 'Just the latest rows. Simplest. No reliable stream of changes for others to follow.' },
+          { v: 'outbox', l: 'State + published events', hint: 'The latest rows, plus an event for every change, published without loss through an outbox or change data capture. The usual choice.' },
+          { v: 'es', l: 'Event sourcing', hint: 'The events are the stored data; the state is worked out from them. Full history and replay. Much more to build and learn.' }] },
+        { id: 'cons', label: 'A rule that spans both services', hint: 'For example "an order may not exceed the customer\'s credit limit". Where is it enforced?', type: 'seg', value: 'saga', options: [
+          { v: 'tpc', l: 'Distributed transaction', hint: 'One transaction across both databases (two-phase commit, 2PC). All or nothing, but it blocks whenever either database is down.' },
+          { v: 'saga', l: 'Events / saga (eventual)', hint: 'Each service does its own local transaction and they coordinate through events. Stays available. The rule holds after a short delay, not instantly.' },
+          { v: 'merge', l: 'Move it into one service', hint: 'Put both pieces of data in one service so one local transaction covers the rule. Simplest and always correct. Only works if the data belongs together.' }] }
       ],
       evaluate(s) {
         const O = s.own, Q = s.query, P = s.persist, C = s.cons;
@@ -283,21 +327,21 @@
         if (Q === 'join' && !impossible) notes.push('Every cross-schema join is a dependency the owning team cannot see. Replace each with an API call or an event subscription.');
         if (Q === 'compose') notes.push('Composition suits lookups and short lists. It cannot filter in one service and sort in another without fetching everything.');
         if (Q === 'cqrs') notes.push('A read model is another datastore to run, monitor for lag and rebuild. Add it for a query that needs it, not for every entity.');
-        if (noFeed) notes.push('A read model needs a reliable stream of changes. With state only, add an outbox or CDC first, or the view silently misses updates.');
+        if (noFeed) notes.push('A read model needs a reliable stream of changes. With "Current state only", add an outbox or change data capture (CDC) first, or the view silently misses updates.');
         if (P === 'es') notes.push('Event sourcing makes history the source of truth. It also means versioning events for ever and building a projection for every query, so use it per aggregate, not per company.');
-        if (C === 'tpc') notes.push('Distributed transactions need every participant up and hold locks across services. Sagas are covered on the <a href="event-driven-sagas.html">events and sagas page</a>.');
+        if (C === 'tpc') notes.push('Distributed transactions need every participant to be up, and they hold locks in both services while they run. Sagas are covered on the <a href="event-driven-sagas.html">events and sagas page</a>.');
         if (C === 'merge') notes.push('If a rule must hold in the same instant across two services, the simplest correct design is one service owning both pieces of data.');
         let verdict;
-        if (impossible) verdict = '❌ <b>Not possible:</b> separate databases have no common SQL engine to join in. Use API composition or a read model.';
-        else if (O === 'shared') verdict = '⚠ <b>Shared tables:</b> the services are split in code but coupled in data. This is the usual root of a distributed monolith.';
-        else if (Q === 'join') verdict = '⚠ <b>Cross-schema joins</b> undo the private schemas. The server is shared, and now the releases are too.';
-        else if (C === 'tpc') verdict = '⚠ <b>Distributed transactions</b> bring back the coupling in availability. Prefer one service for the rule, or a saga.';
-        else if (noFeed) verdict = '⚠ <b>A read model with nothing reliable feeding it.</b> Publish events from the write side through an outbox or CDC first.';
-        else if (C === 'saga' && P === 'state') verdict = '⚠ <b>Events without an outbox</b> are a dual write. A crash between commit and publish loses the event.';
-        else if (P === 'es') verdict = Q === 'cqrs' ? '👍 <b>Event sourcing with CQRS:</b> powerful where history is the product (ledgers, audit). Keep it to the aggregates that need it.' : '⚠ <b>Event sourcing without read models:</b> you cannot query an event store by anything but stream id. Add projections.';
-        else if (C === 'merge') verdict = '✅ <b>Simplest correct design:</b> private data per service, and the rule that needs instant consistency lives in one of them.';
-        else if (Q === 'cqrs') verdict = '✅ <b>Database per service + read model:</b> independent teams, fast queries, staleness that is explicit and measured.';
-        else verdict = O === 'schema' ? '👍 <b>Good stepping stone:</b> private schemas on one server, integrated through APIs and events. Split servers when load or blast radius demands.' : '✅ <b>The default:</b> database per service, API composition for simple reads, events for everything that follows a write.';
+        if (impossible) verdict = '❌ <b>This cannot work.</b> Separate databases have no common SQL engine, so there is nothing to run the join in. <b>To fix it:</b> choose "API composition" or "CQRS read model" for the query.';
+        else if (O === 'shared') verdict = '⚠ <b>Bad for services owned by different teams.</b> With shared tables the services are split in code but tied together in data, so a table change in one can break the other. This is the usual cause of a distributed monolith. It is fine inside one service. <b>To fix it:</b> choose "Schema per service" as a first step, then "Database per service".';
+        else if (Q === 'join') verdict = '⚠ <b>Bad: the join cancels the private schemas.</b> The server is shared, and now the two teams must coordinate their table changes as well. <b>To fix it:</b> replace the join with "API composition" or a "CQRS read model".';
+        else if (C === 'tpc') verdict = '⚠ <b>Risky for services that must stay available.</b> A distributed transaction can only commit when every database is up, so one outage blocks both services. <b>To fix it:</b> move the rule into one service, or use events and a saga.';
+        else if (noFeed) verdict = '⚠ <b>Bad: the read model has nothing reliable feeding it.</b> With "Current state only" there is no stream of changes, so the copy can miss updates and stay wrong for good. <b>To fix it:</b> choose "State + published events".';
+        else if (C === 'saga' && P === 'state') verdict = '⚠ <b>Bad for any rule that relies on those events.</b> Saving the state and then sending the event are two separate steps (a dual write). A crash between them loses the event, and the other service never hears about the change. <b>To fix it:</b> choose "State + published events".';
+        else if (P === 'es') verdict = Q === 'cqrs' ? '👍 <b>Good for data where the history is the product</b>, such as ledgers and audit trails. Event sourcing with read models gives full history and replay. It is too heavy for ordinary data, so keep it to the parts that need it.' : '⚠ <b>Incomplete.</b> An event store can only return one stream by its id, so with event sourcing and no read model you cannot run list or search queries. <b>To fix it:</b> choose "CQRS read model" for the query.';
+        else if (C === 'merge') verdict = '✅ <b>Good, and the simplest correct design.</b> Each service has private data, and the rule that must be true at every instant lives inside one service, covered by one local transaction. Choose this whenever the two pieces of data really belong together.';
+        else if (Q === 'cqrs') verdict = '✅ <b>Good for screens that filter, sort or search across services.</b> Teams are independent, queries are fast, and the delay of the read model is known and measured. The cost is one more store to run. Not needed for simple lookups.';
+        else verdict = O === 'schema' ? '👍 <b>Good as a first step.</b> Private schemas on one server, connected through APIs and events. The teams are already independent in their tables. Move to separate servers when load grows or when one server failure hitting both services is no longer acceptable.' : '✅ <b>Good default for most microservice systems.</b> A database per service, API composition for simple reads, and events for everything that follows a write. Add a read model only when a query needs it.';
         const hide = [];
         const ev = Q === 'cqrs' || P !== 'state';
         if (Q !== 'cqrs') hide.push('qry', 'view', 'proj');
@@ -333,7 +377,7 @@
 
     widget: {
       title: 'Event-sourced cart with a lagging read model',
-      caption: 'Commands append events to a stream; the <b>write model</b> is the fold of that stream. A <b>projector</b> copies events into the <b>read model</b> after a delay. Add items and read the view to see stale reads. <b>Pause</b> the projector, send <b>two writers</b> at the same version to see an optimistic-concurrency conflict, and <b>rebuild</b> the view by replaying from event zero.'
+      caption: 'One shopping cart, stored with event sourcing. The top rows are its <b>event stream</b>: every button press that passes the rules adds one event, and nothing is ever changed. The left box is the <b>write model</b>: the current cart, worked out by applying all events in order (a fold). The right box is the <b>read model</b>: a copy that a <b>projector</b> updates after a delay. An event marked "pending" is saved but not yet in the copy. Try this order: add two items and press <b>Read the read model</b> at once. The answer is out of date: that is the cost of a read model. Wait, read again, and it is correct. Then press <b>Two writers at once</b>: one write is rejected with a version conflict, which is the correct result because nothing is overwritten. Then <b>Pause projector</b>, add items, and <b>Rebuild read model</b>: the copy is thrown away and rebuilt from the events, which shows that the events are the truth. The log says after each action whether the result is right or a problem.'
     },
 
     realWorld: {
@@ -376,21 +420,21 @@
     tradeoffs: {
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
-        ['Ownership', '<b>Shared database</b>: joins and ACID for free; schema is coupled', '<b>Database per service</b>: independent change; no joins or cross-service transactions', 'Shared only inside one service or monolith; per service once teams deploy independently'],
-        ['Isolation level', '<b>Schema or tables per service</b> on one server: cheap, shared failure and upgrades', '<b>Server per service</b>: full isolation, more to run', 'Start with schemas and separate users; split servers for load, blast radius or a different engine'],
-        ['Cross-service query', '<b>API composition</b>: no new store, always current; limited joins, N+1 risk', '<b>CQRS read model</b>: any query shape, fast; stale, one more store', 'Composition for lookups and short lists; read model for filter, sort or search across services'],
-        ['Needing another service\'s data often', '<b>Call its API</b> each time: fresh, coupled at runtime', '<b>Keep a local copy</b> from its events: available, eventually consistent', 'Call for rarely needed or sensitive data; copy for data needed on every request'],
-        ['Persistence style', '<b>Current state</b> (+ outbox events): familiar, easy to query', '<b>Event sourcing</b>: full history and replay; versioning and projections for ever', 'State by default; event sourcing for ledgers, audit-heavy or temporal domains'],
+        ['Ownership', '<b>Shared database</b>: joins and ACID transactions for free; every team depends on the same tables', '<b>Database per service</b>: independent change; no joins or cross-service transactions', 'Shared only inside one service or monolith; per service once teams deploy independently'],
+        ['Isolation level', '<b>Schema or tables per service</b> on one server: cheap, shared failure and upgrades', '<b>Server per service</b>: full isolation, more to run', 'Start with schemas and separate logins; move to separate servers when load is high, when one failure must not hit both services, or when a service needs a different kind of database'],
+        ['Cross-service query', '<b>API composition</b>: no new store, always current; limited joins, and a risk of one call per row (N+1)', '<b>CQRS read model</b>: any query shape, fast; stale, one more store', 'Composition for lookups and short lists; read model for filter, sort or search across services'],
+        ['Needing another service\'s data often', '<b>Call its API</b> each time: fresh, but your service fails when the other one is down', '<b>Keep a local copy</b> from its events: available, eventually consistent', 'Call for rarely needed or sensitive data; copy for data needed on every request'],
+        ['Persistence style', '<b>Current state</b> (+ outbox events): familiar, easy to query', '<b>Event sourcing</b>: full history and replay; old event formats and a read model per query must be maintained for ever', 'State by default; event sourcing for ledgers, audit-heavy data, or data where you must know the state at a past time'],
         ['Read-your-writes', '<b>Read from the write side</b> for the user\'s own change', '<b>Wait for the view</b> to reach the write\'s version', 'Write side for single-entity reads; version wait for lists that must include the new item']
       ]
     },
     failures: [
       { f: 'Shared database between services', detect: 'A schema migration in one service breaks another; more than one service\'s credentials can write a table', fix: 'One owner per table; separate DB users; replace foreign reads with API calls or event-fed local copies; then split schemas.' },
-      { f: 'N+1 API composition', detect: 'Calls per request grow with page size; traces show rows of identical spans', fix: 'Batch endpoints, parallel calls, page-size caps; move heavy queries to a read model.' },
+      { f: 'N+1 API composition', detect: 'Calls per request grow with page size; request traces show long rows of identical calls', fix: 'Batch endpoints, parallel calls, page-size caps; move heavy queries to a read model.' },
       { f: 'Stale read after write', detect: 'Users report "my change is missing" then it appears; duplicate submissions', fix: 'Return the write version and wait for it in the query, read own writes from the write side, or update the UI from the write response.' },
-      { f: 'Projection lag grows without bound', detect: 'Consumer lag and view age climb; view row counts fall behind the source', fix: 'Alert on lag, scale consumers by partition, make handlers cheap and idempotent, batch upserts.' },
-      { f: 'Read model drifts from the truth', detect: 'Reconciliation finds rows that differ from the owning service', fix: 'Feed from outbox or CDC (never a dual write), apply by version, run periodic reconciliation, rebuild by replay.' },
-      { f: 'Event schema change breaks replay', detect: 'Rebuilding a projection fails on old events', fix: 'Additive changes only; upcast old events on read; keep replay in CI against a sample of real history.' },
+      { f: 'Projection lag grows without bound', detect: 'Consumer lag and view age climb; view row counts fall behind the source', fix: 'Alert on lag, add consumers (one per partition of the event log), make the event handlers cheap and safe to run twice (idempotent), and write rows in batches.' },
+      { f: 'Read model drifts from the truth', detect: 'Reconciliation finds rows that differ from the owning service', fix: 'Feed from an outbox or change data capture (never a dual write), apply events by version, compare the copy with the owning service regularly (reconciliation), and rebuild by replay when needed.' },
+      { f: 'Event schema change breaks replay', detect: 'Rebuilding a projection fails on old events', fix: 'Only add fields, never remove or rename them; convert old events to the new format when reading them (upcasting); run a replay of a sample of real history in the automated build (continuous integration, CI).' },
       { f: 'Personal data in an immutable log', detect: 'An erasure request cannot be met because events are append-only', fix: 'Keep personal data out of events (reference by id) or encrypt per person and delete the key; see <a href="data-privacy.html">data privacy</a>.' }
     ],
 

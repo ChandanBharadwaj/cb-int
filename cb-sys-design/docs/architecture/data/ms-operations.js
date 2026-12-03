@@ -9,9 +9,9 @@
     examples: 'Kubernetes, Envoy, Backstage, Spotify',
     tagline: 'What changes when you run a hundred services instead of five: <b>a pipeline per service</b>, changes that are always <b>backward compatible</b>, cross-cutting work moved into <b>sidecars and the platform</b>, a <b>template</b> for new services, and a named <b>owner on call</b> for each one.',
     tldr: {
-      problem: 'Splitting the code does not split the operations. If services still ship together, break each other\'s callers, each re-implement TLS and retries, and nobody knows who owns what, you have the cost of a hundred services and the speed of one.',
-      idea: 'Give every service its <b>own pipeline</b> and make every change safe next to the old version (<b>expand → migrate → contract</b>). Move what every service needs (mTLS, retries, telemetry) into a <b>sidecar or the platform</b>. Start services from a <b>template</b> that registers them in a <b>catalog</b> with an owner and an on-call rota.',
-      insight: 'During any rolling deploy, <b>old and new versions run at the same time</b>, and other services upgrade whenever they like. So "compatible with the previous version" is not a courtesy; it is the condition for deploying independently at all.',
+      problem: 'Splitting an application into many small services does not, by itself, split the daily work of running them. Suppose the services are still released together, a change in one still breaks the services that call it, each one contains its own copy of the encryption and retry code, and nobody knows who owns what. Then you pay the cost of a hundred services and move at the speed of one.',
+      idea: 'Give every service its <b>own pipeline</b>: the automated steps that build, test and deploy it. Make every change safe to run next to the old version, in three steps: <b>expand → migrate → contract</b> (add the new form, move everyone over, remove the old form). Move what every service needs into a <b>sidecar</b> (a helper process deployed next to each service) or into the platform. That shared work is mainly encrypted connections with mutual TLS (mTLS: Transport Layer Security where both sides prove who they are), retries, and telemetry (metrics, logs and traces). Start each new service from a <b>template</b> that registers it in a <b>catalog</b> with an owning team and an on-call rota.',
+      insight: 'A <b>rolling deploy</b> replaces the copies of a service a few at a time. So during every deploy, <b>old and new versions run at the same time</b>, and other services upgrade whenever they like. "Works with the previous version" is therefore not a courtesy. It is the condition for deploying independently at all.',
       numbers: [
         { v: '3 phases', l: 'expand → migrate → contract ("Parallel Change", martinfowler.com)' },
         { v: '100+ / day', l: 'production deploys at Monzo across 2,100+ services (Monzo blog, 2022)' },
@@ -20,18 +20,18 @@
     },
 
     intro: {
-      what: 'Running many services is the day-to-day work of building, releasing, changing and supporting them without the teams tripping over each other. It rests on four habits: each service <b>deploys on its own</b>, every change <b>works with the previous version</b>, shared plumbing lives in a <b>sidecar</b> (a helper process deployed next to the service) or the platform, and every service has a <b>known owner</b>.',
+      what: 'A <b>microservice</b> system is one application split into many small programs called <b>services</b>, each owned by a team. Each service runs as several copies; in Kubernetes a copy is called a <b>pod</b>. To change a service you <b>deploy</b> a new version of it. The automated steps that build, test and deploy it are called a <b>pipeline</b>.<br><br>Running many services is the day-to-day work of building, releasing, changing and supporting them without the teams getting in each other\'s way. With five services you can coordinate by talking. With a hundred you need four habits.<br><br><b>1. Each service deploys on its own.</b> It has its own pipeline and does not wait for any other service. A deploy replaces pods a few at a time (a <b>rolling deploy</b>), so for a while old and new versions serve together. This overlap is called <b>version skew</b>.<br><br><b>2. Every change works with the previous version.</b> This is called <b>backward compatible</b>. A change that would break callers, such as renaming a field, is done in three safe steps called <b>expand → migrate → contract</b>: add the new field next to the old one, let every reader switch, then remove the old one.<br><br><b>3. Shared plumbing is solved once.</b> Every service needs encrypted connections (TLS, Transport Layer Security), retries and telemetry (metrics, logs and traces). These are called <b>cross-cutting concerns</b>. They are put into a <b>sidecar</b>, a helper process deployed next to each service, or into the platform, so they are not copied into every service.<br><br><b>4. Every service has a known owner.</b> New services start from a <b>template</b> (also called a golden path) that sets up the pipeline, dashboards and alerts, and registers the service in a <b>catalog</b> with its owning team. That team is <b>on call</b>: it gets the alert when the service breaks.<br><br>Why it matters: without these habits, adding services makes every release slower and every incident harder to trace, which is the opposite of why the system was split.',
       analogy: {
         icon: '🏬',
         title: 'Shops in a shopping centre',
         text: 'Each shop opens, restocks and redecorates on its own schedule. The centre provides power, security and fire alarms once, for everyone. A new tenant gets a fitted unit, not a bare plot. And there is a list at the front desk saying who to call for each shop at night. The centre is the platform, the fitted unit is the service template, the list is the catalog. Unlike shops, services depend on each other every second, so a change in one must never surprise its neighbours.'
       },
-      problem: 'Forty teams share one weekly release. A payment fix waits five days behind an unrelated search bug. When the release finally goes out, an event field has been renamed and three consumers crash. At 3 a.m. an alert fires for a service whose authors left last year. <b>How do many teams ship many services every day without coordinating every change?</b>',
+      problem: 'Forty teams share one release that goes out once a week. Follow one week.<br><br><b>Waiting:</b> a payment fix is ready on Monday. It waits five days, because an unrelated search bug blocks the shared release.<br><b>Breaking:</b> when the release finally goes out, one service has renamed a field in an event (a message other services read). Three services that read the old name crash.<br><b>No owner:</b> at 3 a.m. an alert fires for a service whose authors left last year. Nobody knows who should fix it.<br><br>None of these is a coding mistake. Each is a missing operating rule. The question is: <b>how do many teams ship many services every day without coordinating every change?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Many services, one release',
-          text: 'The system was split into services, but they are still built, tested and released together on a shared pipeline. It feels safe: everything that goes out was tested as one set.',
+          text: 'The system was split into services, but they are still built, tested and released together on one shared pipeline. This is often called a <b>release train</b>. It feels safe: everything that goes out was tested as one set. <b>This works until</b> there are enough teams that someone is always blocking the release.',
           scene: {
             nodes: [
               { id: 'a', label: 'Orders team', sub: 'ready Monday', kind: 'team', at: [70, 0] },
@@ -47,7 +47,7 @@
         {
           stage: 'breaks',
           title: 'Everyone waits, and changes still break',
-          text: 'One failing service blocks the whole release. A big release changes many things at once, so failures are hard to trace and rollbacks undo everyone\'s work. Each team has also copied its own retry and TLS code, so a security fix means changing every service.',
+          text: 'One failing service blocks the whole release. A big release changes many things at once, so failures are hard to trace, and a rollback undoes the work of every team. Each team has also copied its own retry and TLS code, so a security fix means changing every service. <b>This is the problem:</b> the services are separate in code but tied together in how they are released and maintained.',
           scene: {
             nodes: [
               { id: 'a', label: 'Orders team', sub: 'waiting 5 days', kind: 'team', at: [70, 0] },
@@ -64,7 +64,7 @@
         {
           stage: 'fix',
           title: 'Own pipelines, compatible changes, shared platform',
-          text: 'Each team deploys its service when it is ready. Changes are made in steps that always work with the previous version. The platform supplies the pipeline template and a sidecar for TLS, retries and telemetry, so those are fixed once for everyone.',
+          text: 'Each team deploys its service when it is ready. Changes are made in steps that always work with the previous version. The platform supplies the pipeline template and a sidecar for TLS, retries and telemetry, so those are fixed once for everyone. <b>This is the fix because</b> no team has to wait for, or coordinate with, another team in order to release. <b>Choose one shared pipeline instead</b> when one or two teams own a single deployable application: there it is simpler and enough.',
           scene: {
             nodes: [
               { id: 'a', label: 'Orders team', sub: 'ships Monday', kind: 'team', at: [70, 0] },
@@ -93,75 +93,87 @@
         'A handful of services: a full <a href="service-mesh.html">service mesh</a> and developer portal cost more than they save'
       ],
       glossary: [
+        { term: 'Pipeline', def: 'The automated steps that build, test and deploy a service after a code change.' },
+        { term: 'Pod', def: 'One running copy of a service in Kubernetes. A service usually runs several pods.' },
+        { term: 'Rolling deploy', def: 'Replacing the copies of a service a few at a time, so the service never stops. Old and new versions serve together while it runs.' },
+        { term: 'Canary (progressive delivery)', def: 'Sending a small share of traffic to the new version first, comparing it with the old one, and rolling back automatically if it is worse.' },
+        { term: 'Release train', def: 'Many services released together on a fixed schedule. Every change waits for the next departure.' },
         { term: 'Independent deployability', def: 'Being able to release one service to production without releasing or re-testing any other at the same time.' },
         { term: 'Backward compatible', def: 'A new version still works for callers and readers written against the old version.' },
         { term: 'Expand–contract (parallel change)', def: 'Making a breaking change in three safe steps: add the new form, move everyone over, then remove the old form.' },
         { term: 'Version skew', def: 'The period in which different versions of a service, or of its callers, run at the same time.' },
+        { term: 'Flag day', def: 'A change that only works if the producer and all its consumers switch at the same moment. To be avoided.' },
+        { term: 'Tolerant reader', def: 'A consumer that ignores fields it does not know and does not fail when optional data is missing.' },
+        { term: 'Schema registry', def: 'A service that stores the agreed format (schema) of each event and rejects a new format that old readers could not handle.' },
+        { term: 'Cross-cutting concern', def: 'Something every service needs in the same way, such as encryption, retries, logging and metrics.' },
         { term: 'Sidecar', def: 'A helper container that runs next to the application in the same pod and handles a shared concern such as proxying or log shipping.' },
-        { term: 'Golden path', def: 'The supported, pre-built way to create and run a service; optional to follow, but easier than the alternatives.' },
+        { term: 'TLS and mutual TLS (mTLS)', def: 'Transport Layer Security (TLS) encrypts a connection. In mutual TLS both sides also prove who they are with a certificate.' },
+        { term: 'Golden path (paved road)', def: 'The supported, pre-built way to create and run a service; optional to follow, but easier than the alternatives.' },
         { term: 'Service catalog', def: 'A searchable register of every service with its owner, on-call rota, tier, dependencies and links.' },
-        { term: 'Tolerant reader', def: 'A consumer that ignores fields it does not know and does not fail when optional data is missing.' }
+        { term: 'On call', def: 'Being the person who receives the alert, day or night, and must respond when a service breaks.' },
+        { term: 'Change failure rate', def: 'The share of deploys that cause a problem in production and need a fix or a rollback.' }
       ]
     },
 
     requirements: {
       functional: [
         '<b>One pipeline per service</b>: build, test and deploy it without any other service',
-        '<b>Every change is compatible with version N−1</b>, because both run during a rollout and after a rollback',
+        '<b>Every change is compatible with the previous version</b> (written N−1, where N is the new version), because both run during a rollout and after a rollback',
         '<b>Breaking changes go through expand → migrate → contract</b>, never one step',
         '<b>Cross-cutting concerns are solved once</b>: in a sidecar, the platform, or a thin well-versioned library',
         '<b>New services start from a template</b> that includes pipeline, dashboards, alerts and catalog entry',
         '<b>Every service has one owning team</b> that is on call for it'
       ],
       nonFunctional: [
-        'Lead time from merge to production under 1 hour for a normal change (<em>example target</em>)',
+        'Time from an approved code change (a merge) to production, called lead time, under 1 hour for a normal change (<em>example target</em>)',
         'Zero releases that require two services to deploy at the same moment',
         'New service from template to first production deploy in under 1 day',
         'Fleet-wide security patch rolled out to every service within days, not quarters',
         '100% of running services have an owner and an on-call rota in the catalog',
-        'Sidecar overhead budgeted: for example under 100 MB and a few milliseconds p99 per hop (<em>estimate; measure yours</em>)'
+        'Sidecar overhead budgeted: for example under 100 MB of memory, and a few milliseconds added per call for the slowest 1% of requests (the 99th percentile, p99) (<em>estimate; measure yours</em>)'
       ],
       outOfScope: [
-        '<b>Release train for microservices</b>: separate services, one coordinated release',
+        '<b>Release train for microservices</b>: separate services, but one coordinated release for all of them',
         '<b>Flag-day change</b>: producer and all consumers must switch at the same instant',
-        '<b>Fat shared library</b> with business logic that forces every service to upgrade together',
+        '<b>Large shared library</b> that contains business logic and forces every service to upgrade together',
         '<b>Orphan service</b>: running in production with no team in the catalog',
-        '<b>Golden cage</b>: a mandated stack with no supported way to deviate'
+        '<b>"Golden cage"</b>: one required set of tools with no supported way to do something different'
       ]
     },
 
     calculator: {
+      intro: 'This shows how much release activity a fleet of services produces, and what it means for people. Set how many <b>services</b> you run and how often each one <b>deploys</b>. The first three results show the pace: with the starting values there are 120 production deploys per working day, one every 4 minutes, and 6 of them fail. No human can watch each one, so detecting a bad deploy and rolling it back must be automatic. The fourth result shows how often a change touches an interface that other services depend on. The last two are about sidecars: what they cost in memory, and what they save when one bug must be fixed everywhere. Try this: raise the number of services and watch the last row.',
       inputs: [
-        { id: 'svc', label: 'Services', min: 10, max: 3000, value: 200, log: true, fmt: 'num' },
-        { id: 'dep', label: 'Deploys per service per week', min: 0.2, max: 20, value: 3, step: 0.1, log: true },
-        { id: 'cfr', label: 'Change failure rate', min: 1, max: 30, value: 5, unit: '%' },
-        { id: 'contract', label: 'Deploys that change an API or event contract', min: 1, max: 30, value: 8, unit: '%' },
-        { id: 'pods', label: 'Pods per service (average)', min: 2, max: 50, value: 6 },
-        { id: 'mem', label: 'Sidecar memory per pod', min: 10, max: 200, value: 50, unit: 'MB' }
+        { id: 'svc', label: 'Services', help: 'How many separately deployed services the system has.', min: 10, max: 3000, value: 200, log: true, fmt: 'num' },
+        { id: 'dep', label: 'Deploys per service per week', help: 'How often a typical service releases a new version to production.', min: 0.2, max: 20, value: 3, step: 0.1, log: true },
+        { id: 'cfr', label: 'Share of deploys that go wrong (change failure rate)', help: 'How many deploys out of 100 cause a problem in production and need a rollback or a fix. Lower is better.', min: 1, max: 30, value: 5, unit: '%' },
+        { id: 'contract', label: 'Deploys that change an API or event format', help: 'How many deploys out of 100 change something other services depend on (the contract). Each of these must stay compatible.', min: 1, max: 30, value: 8, unit: '%' },
+        { id: 'pods', label: 'Pods per service (average)', help: 'How many running copies a typical service has. Each copy gets its own sidecar.', min: 2, max: 50, value: 6 },
+        { id: 'mem', label: 'Sidecar memory per pod', help: 'Memory used by the helper process next to each copy. Lower is cheaper.', min: 10, max: 200, value: 50, unit: 'MB' }
       ],
       outputs: [
-        { label: 'Production deploys per working day', fmt: 'raw', f: (v) => nice(perDay(v)) + ' / day' },
-        { label: 'Average gap between deploys (8-hour day)', fmt: 'raw', f: (v) => { const m = 480 / perDay(v); return m >= 1 ? nice(m) + ' min' : Math.round(m * 60) + ' s'; } },
-        { label: 'Failed deploys per day to detect and roll back', fmt: 'raw', f: (v) => nice(perDay(v) * v.cfr / 100) + ' / day' },
-        { label: 'Contract changes per week · releases if each uses expand–migrate–contract', fmt: 'raw', f: (v) => { const c = v.svc * v.dep * v.contract / 100; return nice(c) + ' · ' + nice(c * 3); } },
-        { label: 'Memory used by sidecars across the fleet', fmt: 'bytes', f: (v) => v.svc * v.pods * v.mem * 1024 * 1024 },
-        { label: 'Releases to patch one cross-cutting bug: shared library · sidecar', fmt: 'raw', f: (v) => Math.round(v.svc).toLocaleString('en-US') + ' service releases · 1 platform rollout' }
+        { label: 'Production deploys per working day', help: 'Services × deploys per week ÷ 5 working days. A high number is healthy, provided each deploy is automatic and safe.', fmt: 'raw', f: (v) => nice(perDay(v)) + ' / day' },
+        { label: 'Average time between two deploys (8-hour day)', help: 'How often something in production changes. When this is minutes, releases cannot be reviewed by hand.', fmt: 'raw', f: (v) => { const m = 480 / perDay(v); return m >= 1 ? nice(m) + ' min' : Math.round(m * 60) + ' s'; } },
+        { label: 'Failed deploys per day to detect and roll back', help: 'Deploys per day × the failure rate. Each one must be noticed and undone, so this is the work that automation has to do.', fmt: 'raw', f: (v) => nice(perDay(v) * v.cfr / 100) + ' / day' },
+        { label: 'Interface changes per week · releases if each is done in three steps (expand, migrate, contract)', help: 'How many changes per week could break another service, and the number of small releases needed to make each of them safely.', fmt: 'raw', f: (v) => { const c = v.svc * v.dep * v.contract / 100; return nice(c) + ' · ' + nice(c * 3); } },
+        { label: 'Memory used by sidecars across all services', help: 'Services × pods × memory per sidecar. This is the running cost of the sidecar approach. Lower is cheaper.', fmt: 'bytes', f: (v) => v.svc * v.pods * v.mem * 1024 * 1024 },
+        { label: 'Releases to fix one bug in shared code: shared library · sidecar', help: 'With a shared library every service must rebuild and release. With a sidecar the platform team rolls out one new version. Fewer is better.', fmt: 'raw', f: (v) => Math.round(v.svc).toLocaleString('en-US') + ' service releases · 1 platform rollout' }
       ],
-      note: 'Simple arithmetic to show scale, not a benchmark. A working week is 5 days of 8 hours. The sidecar figure is memory only; a proxy also adds CPU and latency per hop, which you must measure. The last row is the main argument for moving cross-cutting code out of the application: a library fix needs <b>every service to rebuild and release</b>; a sidecar fix is one rollout by the platform team (which still restarts every pod). At this deploy rate, no human can review releases one by one: <b>detection and rollback must be automatic</b>.'
+      note: '<b>How the numbers are worked out.</b> This is simple arithmetic to show scale, not a measurement. A working week is 5 days of 8 hours. The sidecar figure is memory only; a sidecar proxy also uses processor time and adds a little delay to every call, which you must measure yourself. <b>What to notice:</b> the last row is the main argument for moving shared code out of the application. A library fix needs <b>every service to rebuild and release</b>. A sidecar fix is one rollout by the platform team (which still restarts every pod). And at this deploy rate no human can review releases one by one: <b>detection and rollback must be automatic</b>.'
     },
 
     api: [
       { m: 'YAML', p: 'catalog-info.yaml (in every repo)', d: 'The catalog entry: <code>kind: Component</code>, name, <code>spec.owner</code> (a team, never a person), <code>lifecycle</code>, the APIs it provides and consumes, plus annotations linking the pipeline, dashboards and on-call rota.' },
-      { m: 'POLICY', p: 'Compatibility rules for APIs and events', d: 'Allowed without notice: add optional fields, add endpoints, add enum values consumers must tolerate. Never: remove, rename, change a type or meaning, make optional required. Breaking change = expand–contract with a published removal date.' },
+      { m: 'POLICY', p: 'Compatibility rules for APIs and events', d: 'Allowed without notice: add optional fields, add endpoints, add values to a fixed list (an enum) that consumers must tolerate. Never: remove, rename, change a type or meaning, make an optional field required. A breaking change is done with expand–contract and a published removal date.' },
       { m: 'DOC', p: 'Service template (golden path)', d: 'A scaffold that produces a deployable service in minutes: build file, health endpoints, structured logs, OpenTelemetry, Dockerfile, pipeline, Kubernetes manifests, default alerts, runbook stub, catalog entry.' },
-      { m: 'YAML', p: 'Schema registry compatibility mode', d: 'Per subject: <code>BACKWARD</code> (new readers can read old data, so upgrade consumers first) or <code>FULL</code>. Checked in the producer\'s CI before merge, so an incompatible schema never reaches a topic.' },
-      { m: 'SLO', p: 'Service tier and on-call', d: 'Tier 1–3 per service decides the SLO, who is paged and how fast. Tier 1: paged 24×7, 5-minute acknowledgement. Tier 3: ticket next working day. Stored in the catalog, read by the alerting system.' },
-      { m: 'RFC', p: 'Deprecation notice', d: 'What is going away, the replacement, the date, who still uses it (from contract tests or usage metrics), and the migration steps. The owning team drives the migration; it does not just announce it.' }
+      { m: 'YAML', p: 'Schema registry compatibility mode', d: 'Per event type: <code>BACKWARD</code> (new readers can read old data, so upgrade consumers first) or <code>FULL</code> (old and new can read each other). Checked in the producer\'s pipeline, in the automated build known as continuous integration (CI), before the change is merged. An incompatible format therefore never reaches the message stream.' },
+      { m: 'SLO', p: 'Service tier and on-call', d: 'A service level objective (SLO) is a measurable reliability target. A tier from 1 to 3 per service decides the SLO, who is alerted (paged) and how fast. Tier 1: paged at any hour of any day, acknowledged within 5 minutes. Tier 3: a ticket for the next working day. Stored in the catalog, read by the alerting system.' },
+      { m: 'RFC', p: 'Deprecation notice', d: 'A written proposal, here called an RFC (request for comments), that states: what is going away, the replacement, the date, who still uses it (from contract tests or usage metrics), and the migration steps. The owning team drives the migration; it does not just announce it.' }
     ],
     dataModel: [
       { name: 'service (catalog entity)', store: 'Service catalog (e.g. Backstage, Postgres)', fields: [['name', 'text', 'pk'], ['owner_team', 'text', 'fk'], ['tier', 'smallint', 'idx'], ['lifecycle', 'experimental|production|deprecated'], ['oncall_rota', 'text'], ['repo_url', 'text'], ['template_version', 'text', 'idx']], note: '<code>template_version</code> shows how far each service has drifted from the golden path, which is what the platform team uses to plan fleet upgrades.' },
       { name: 'api_dependency', store: 'Service catalog', fields: [['consumer', 'text', 'pk'], ['provider', 'text', 'pk'], ['api', 'text', 'pk'], ['api_version', 'text'], ['last_seen', 'timestamptz', 'idx']], note: 'Filled from contract tests, mesh telemetry or traces. It answers "who still calls v1?" before anything is removed.' },
-      { name: 'deployment', store: 'Deploy system', fields: [['service', 'text', 'pk'], ['version', 'text (git SHA)', 'pk'], ['environment', 'text', 'pk'], ['started_at', 'timestamptz', 'idx'], ['outcome', 'succeeded|rolled_back|failed'], ['triggered_by', 'text']], note: 'One row per rollout. Source for deploy frequency, lead time and change failure rate per service.' },
+      { name: 'deployment', store: 'Deploy system', fields: [['service', 'text', 'pk'], ['version', 'text (git commit id)', 'pk'], ['environment', 'text', 'pk'], ['started_at', 'timestamptz', 'idx'], ['outcome', 'succeeded|rolled_back|failed'], ['triggered_by', 'text']], note: 'One row per rollout. Source for deploy frequency, lead time and change failure rate per service.' },
       { name: 'deprecation', store: 'Service catalog', fields: [['api', 'text', 'pk'], ['element', 'text', 'pk'], ['replacement', 'text'], ['announced_at', 'date'], ['remove_after', 'date', 'idx'], ['remaining_consumers', 'int']], note: 'The <b>contract</b> phase happens only when <code>remaining_consumers</code> is zero. Without this record the old form is never removed.' }
     ],
 
@@ -200,64 +212,96 @@
 
     scenarios: [
       {
-        id: 'new', title: 'A new service in a day', tone: 'ok',
+        id: 'new', title: 'Normal day: a new service reaches production in a day', tone: 'ok',
         steps: [
-          { text: 'A team needs a Refunds service. They run the <b>service template</b> and answer four questions: name, owner, tier, language.', flow: ['team>tmpl'], badges: { tmpl: 'name · owner · tier' } },
-          { text: 'The template creates the repository with build, health checks, tracing, manifests and pipeline, and <b>registers the service in the catalog</b> with its owner and rota.', flow: ['tmpl>repo', 'tmpl>cat'], ok: ['repo', 'cat'], badges: { cat: ['owner: team-refunds', 'ok'] }, labels: { v2: { label: 'refunds v1', sub: 'app + Envoy sidecar' } }, hidden: ['v1'] },
-          { text: 'The first commit goes through the service\'s own pipeline and deploys. The sidecar is injected by the platform, so mTLS, retries and metrics work with no code.', flow: ['repo>ci', 'ci>gitops', 'gitops>v2'], ok: ['v2'], labels: { v2: { label: 'refunds v1', sub: 'app + Envoy sidecar' } }, hidden: ['v1'], badges: { v2: ['live, day 1', 'ok'] } },
-          { text: 'Dashboards and default alerts already exist. If one fires, the catalog routes it to the owning team. The team wrote business code only.', flow: ['v2>obs', 'obs>oncall'], ok: ['oncall'], labels: { v2: { label: 'refunds v1', sub: 'app + Envoy sidecar' } }, hidden: ['v1'], tone: 'ok' }
+          { text: 'A team needs a Refunds service. They run the <b>service template</b>, a ready-made starter kit kept by the platform team, and answer four questions: name, owner, tier (how critical it is) and language.', status: 'correct', flow: ['team>tmpl'], badges: { tmpl: 'name · owner · tier' } },
+          { text: 'The template creates the code repository with the build, health checks, tracing, deployment files and pipeline already set up. It also <b>registers the service in the catalog</b> with its owning team and on-call rota. From the first minute, someone is known to be responsible.', status: 'correct', flow: ['tmpl>repo', 'tmpl>cat'], ok: ['repo', 'cat'], badges: { cat: ['owner: team-refunds', 'ok'] }, labels: { v2: { label: 'refunds v1', sub: 'app + Envoy sidecar' } }, hidden: ['v1'] },
+          { text: 'The first code change goes through the service\'s own pipeline and deploys. The platform adds the <b>sidecar</b> (a proxy named Envoy) next to the application automatically. Encrypted connections (mTLS), retries and metrics work without the team writing any code for them.', status: 'correct', flow: ['repo>ci', 'ci>gitops', 'gitops>v2'], ok: ['v2'], labels: { v2: { label: 'refunds v1', sub: 'app + Envoy sidecar' } }, hidden: ['v1'], badges: { v2: ['live, day 1', 'ok'] } },
+          { text: 'Dashboards and default alerts already exist. If an alert fires, the catalog routes it to the owning team. The team wrote business code only.', status: 'correct', flow: ['v2>obs', 'obs>oncall'], ok: ['oncall'], labels: { v2: { label: 'refunds v1', sub: 'app + Envoy sidecar' } }, hidden: ['v1'], tone: 'ok' },
+          { text: '<b>The result:</b> a new service is live in a day, looks like every other service, and has an owner. <b>Choose a template plus a catalog</b> as soon as several teams create services. Keep it optional but the easiest way: teams with a real reason to differ can do so openly. For two or three services it costs more to build than it saves.', status: 'choose', nodes: ['tmpl', 'cat'], hidden: ['v1'], badges: { tmpl: ['easiest way, not the only way', 'info'] } }
         ]
       },
       {
-        id: 'ec', title: 'Rename a field with expand–contract', tone: 'ok',
+        id: 'ec', title: 'Renaming a field safely, in three steps (expand–contract)', tone: 'ok',
         steps: [
-          { text: 'Orders wants to replace <code>amount</code> with <code>total</code> in its event. <b>Expand</b>: v42 writes <b>both</b> fields. The registry accepts it: adding an optional field is compatible.', flow: ['repo>ci', 'ci>reg', 'ci>gitops', 'gitops>v2'], ok: ['reg'], badges: { reg: ['compatible', 'ok'], v2: 'writes amount + total' } },
-          { text: 'During the rollout v41 and v42 both publish. Old consumers read <code>amount</code> from either. Nothing breaks, and a rollback to v41 is safe.', flow: [['cons>v2', 'cons>v1']], ok: ['cons'], badges: { v1: 'writes amount', cons: ['reads amount', 'ok'] } },
-          { text: '<b>Migrate</b>: each consuming team switches to <code>total</code> in its own release, whenever it suits them. The catalog or contract tests show who is left.', flow: ['cons>v2'], badges: { cons: 'reads total', cat: ['1 consumer left', 'warn'] }, nodes: ['cat'] },
-          { text: '<b>Contract</b>: when no deployed consumer reads <code>amount</code>, a later release stops writing it. Three small releases, no coordination meeting, no flag day.', flow: ['repo>ci', 'ci>gitops', 'gitops>v2'], ok: ['v2', 'cat'], labels: { v2: { label: 'orders v47', sub: 'app + Envoy sidecar' }, v1: { label: 'orders v46', sub: 'still serving' } }, badges: { v2: ['writes total only', 'ok'], cat: ['0 consumers left', 'ok'] }, tone: 'ok' }
+          { text: 'The Orders service wants to replace the field <code>amount</code> with <code>total</code> in an event that other services read. Step 1, <b>expand</b>: version 42 writes <b>both</b> fields. The schema registry, which checks every new format against the old ones, accepts it: adding an optional field breaks no reader.', status: 'correct', flow: ['repo>ci', 'ci>reg', 'ci>gitops', 'gitops>v2'], ok: ['reg'], badges: { reg: ['compatible', 'ok'], v2: 'writes amount + total' } },
+          { text: 'During the rollout, version 41 and version 42 both publish events. Old consumers read <code>amount</code>, and both versions still write it. Nothing breaks, and a rollback to version 41 is safe.', status: 'correct', flow: [['cons>v2', 'cons>v1']], ok: ['cons'], badges: { v1: 'writes amount', cons: ['reads amount', 'ok'] } },
+          { text: 'Step 2, <b>migrate</b>: each consuming team switches to <code>total</code> in its own release, whenever it suits them. The catalog or the contract tests show who is still reading the old field.', status: 'correct', flow: ['cons>v2'], badges: { cons: 'reads total', cat: ['1 consumer left', 'warn'] }, nodes: ['cat'] },
+          { text: 'Step 3, <b>contract</b>: when no deployed consumer reads <code>amount</code> any more, a later release stops writing it. That is three small releases, with no coordination meeting and no moment when everyone must switch together (a flag day).', status: 'correct', flow: ['repo>ci', 'ci>gitops', 'gitops>v2'], ok: ['v2', 'cat'], labels: { v2: { label: 'orders v47', sub: 'app + Envoy sidecar' }, v1: { label: 'orders v46', sub: 'still serving' } }, badges: { v2: ['writes total only', 'ok'], cat: ['0 consumers left', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose expand–contract</b> for every breaking change between services inside your company: it costs three small releases and never breaks anyone. <b>Choose a new API version</b> (v2 running next to v1) for outside clients that you cannot move yourself, and set the date for removing v1 at the start.', status: 'choose', nodes: ['reg', 'cat'], badges: { reg: ['add → move → remove', 'info'] } }
         ]
       },
       {
-        id: 'break', title: 'Rename in one step', tone: 'err',
+        id: 'break', title: 'Renaming a field in one step', tone: 'err',
         steps: [
-          { text: 'A developer renames <code>amount</code> to <code>total</code> in one commit. The schema check is not enforced for this topic, so the pipeline is green.', flow: ['repo>ci', 'ci>gitops'], hidden: ['reg'], badges: { ci: 'green' } },
-          { text: 'The rollout starts. Half the pods are v42 and write <code>total</code>; half are v41 and write <code>amount</code>. Consumers read <code>amount</code>: <b>every second message fails</b>.', flow: ['gitops>v2', ['cons>v2', 'cons>v1']], hidden: ['reg'], err: ['cons'], warn: ['v2'], badges: { cons: ['50% errors', 'err'] }, tone: 'err' },
-          { text: 'The rollout completes and now <b>every</b> message fails. The consumer teams did not deploy anything; from their side the system just broke.', flow: ['cons>v2', 'v2>obs', 'obs>oncall'], hidden: ['reg', 'v1'], err: ['cons', 'oncall'], badges: { oncall: ['paged: 3 teams', 'err'] }, tone: 'err' },
-          { text: 'Rollback helps the API, but events already written with <code>total</code> stay in the topic and still fail when read. A one-step breaking change cannot be fully undone.', flow: ['gitops>v1'], warn: ['v1'], badges: { v1: ['rolled back', 'warn'], cons: ['poison messages', 'warn'] }, tone: 'warn' },
-          { text: 'Fix: enforce the <b>compatibility check in CI</b> for every schema, and make consumers <b>tolerant readers</b>. The breaking commit would have failed before merge.', flow: ['repo>ci', 'ci>reg'], err: ['reg'], badges: { reg: ['incompatible: rejected', 'ok'] }, tone: 'ok' }
+          { text: 'A developer renames <code>amount</code> to <code>total</code> in one code change. The format check is not switched on for this event stream, so the pipeline passes. Nothing warns anyone.', status: 'problem', flow: ['repo>ci', 'ci>gitops'], hidden: ['reg'], badges: { ci: 'green' } },
+          { text: 'The rollout starts. Half the pods are version 42 and write <code>total</code>. Half are version 41 and write <code>amount</code>. The consumers only read <code>amount</code>, so <b>every second message fails</b>. This is wrong, and it happens even if both teams agreed on the change.', status: 'wrong', flow: ['gitops>v2', ['cons>v2', 'cons>v1']], hidden: ['reg'], err: ['cons'], warn: ['v2'], badges: { cons: ['50% errors', 'err'] }, tone: 'err' },
+          { text: 'The rollout completes, and now <b>every</b> message fails. The consumer teams did not deploy anything. From their side the system simply broke.', status: 'wrong', flow: ['cons>v2', 'v2>obs', 'obs>oncall'], hidden: ['reg', 'v1'], err: ['cons', 'oncall'], badges: { oncall: ['paged: 3 teams', 'err'] }, tone: 'err' },
+          { text: 'A rollback stops new damage, but events already written with <code>total</code> stay in the stream and still fail when they are read. A one-step breaking change cannot be fully undone.', status: 'problem', flow: ['gitops>v1'], warn: ['v1'], badges: { v1: ['rolled back', 'warn'], cons: ['poison messages', 'warn'] }, tone: 'warn' },
+          { text: 'The fix: switch on the <b>compatibility check in the pipeline</b> for every event format, so the breaking change fails before it is merged. And write consumers as <b>tolerant readers</b>: they ignore fields they do not know.', status: 'fix', flow: ['repo>ci', 'ci>reg'], err: ['reg'], badges: { reg: ['incompatible: rejected', 'ok'] }, tone: 'ok' },
+          { text: '<b>A one-step rename or removal is never the right choice</b> for an interface another service uses, however well the teams coordinate. Old and new pods always run together during a rollout. Use the three steps of the previous scenario instead.', status: 'choose', nodes: ['reg', 'cons'], badges: { reg: ['check every format', 'info'] } }
         ]
       },
       {
-        id: 'fleet', title: 'Fleet-wide fix across 300 services', tone: 'warn',
+        id: 'fleet', title: 'One security fix for 300 services', tone: 'warn',
         steps: [
-          { text: 'A vulnerability is found in the TLS handling that every service uses. There are 300 services owned by 40 teams.', nodes: ['v2', 'v1', 'cons'], warn: ['v2', 'v1', 'cons'], badges: { cons: ['300 services', 'warn'] } },
-          { text: 'If TLS lives in a <b>shared library</b>, each service must bump the dependency, rebuild and release: 300 pull requests, 40 backlogs. The slowest team sets the exposure time.', flow: ['repo>ci', 'ci>gitops'], warn: ['repo'], labels: { v2: { label: 'orders v42', sub: 'app + TLS library' } }, badges: { repo: ['× 300 PRs', 'warn'] }, tone: 'warn' },
-          { text: 'If TLS lives in the <b>sidecar</b>, the platform team releases one new proxy image and the deploy controller restarts pods gradually. No application code changes.', flow: ['gitops>v2', 'gitops>v1'], ok: ['v2', 'v1'], badges: { gitops: 'new proxy image', v2: ['sidecar patched', 'ok'] } },
-          { text: 'For what must stay in a library, drive the change <b>centrally</b>: the platform team opens and merges the 300 changes with automation and tracks progress by <code>template_version</code> in the catalog.', flow: ['tmpl>repo', 'tmpl>cat'], ok: ['cat'], badges: { cat: ['291 / 300 done', 'ok'] }, tone: 'ok' }
+          { text: 'A security flaw is found in the TLS (encryption) handling that every service uses. There are 300 services owned by 40 teams, and all are exposed until they are fixed.', status: 'problem', nodes: ['v2', 'v1', 'cons'], warn: ['v2', 'v1', 'cons'], badges: { cons: ['300 services', 'warn'] } },
+          { text: 'If TLS lives in a <b>shared library</b> built into each service, every service must update the library, rebuild and release. That is 300 pull requests (PRs), which are proposed code changes, spread over the to-do lists of 40 teams. The slowest team decides how long the company stays exposed.', status: 'tradeoff', flow: ['repo>ci', 'ci>gitops'], warn: ['repo'], labels: { v2: { label: 'orders v42', sub: 'app + TLS library' } }, badges: { repo: ['× 300 PRs', 'warn'] }, tone: 'warn' },
+          { text: 'If TLS lives in the <b>sidecar</b>, the platform team releases one new proxy version and the deploy controller restarts the pods gradually. No application code changes. This is the fix that scales.', status: 'fix', flow: ['gitops>v2', 'gitops>v1'], ok: ['v2', 'v1'], badges: { gitops: 'new proxy image', v2: ['sidecar patched', 'ok'] } },
+          { text: 'Some things must stay in a library. For those, drive the change <b>from the centre</b>: the platform team opens and merges the 300 changes with automation, and follows progress through the <code>template_version</code> recorded for each service in the catalog.', status: 'fix', flow: ['tmpl>repo', 'tmpl>cat'], ok: ['cat'], badges: { cat: ['291 / 300 done', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose a sidecar or the platform</b> for network concerns (TLS, retries, timeouts, telemetry), above all when services are written in several languages. <b>Choose a thin shared library</b> for things that need knowledge of the application. <b>Never</b> let each service keep its own copy: every copy drifts, and a fix becomes 300 different changes.', status: 'choose', nodes: ['v2', 'tmpl'], badges: { v2: ['shared work: solve once', 'info'] } }
         ]
       },
       {
         id: 'orphan', title: 'An alert for a service nobody owns', tone: 'err',
         steps: [
-          { text: 'At 03:10 an alert fires for <code>coupon-sync</code>. It was written two years ago by a team that has since been reorganised.', flow: ['v2>obs'], err: ['v2'], labels: { v2: { label: 'coupon-sync v9', sub: 'no template, no sidecar' } }, hidden: ['v1', 'tmpl'], badges: { v2: ['error rate 40%', 'err'] } },
-          { text: 'The catalog has no entry for it. The alert goes to a general channel. Whoever sees it has no runbook, no dashboard link and no idea what calls this service.', flow: ['obs>oncall'], err: ['cat', 'oncall'], labels: { v2: { label: 'coupon-sync v9', sub: 'no template, no sidecar' } }, hidden: ['v1', 'tmpl'], badges: { cat: ['no owner', 'err'], oncall: ['who is this?', 'err'] }, tone: 'err' },
-          { text: 'Fix the rule, not the night: <b>nothing deploys without an owner in the catalog</b>. The pipeline checks the entry; alert routing reads it.', flow: ['ci>gitops'], nodes: ['cat'], ok: ['cat'], hidden: ['v1'], badges: { cat: ['owner required', 'ok'] } },
-          { text: 'When teams change, ownership is handed over explicitly or the service is retired. A quarterly report lists services with no recent deploy, no owner or an old template.', flow: ['cat>oncall'], ok: ['oncall', 'team'], nodes: ['team'], hidden: ['v1'], badges: { oncall: ['clear rota', 'ok'] }, tone: 'ok' }
+          { text: 'At 03:10 an alert fires for <code>coupon-sync</code>. It was written two years ago by a team that has since been reorganised.', status: 'problem', flow: ['v2>obs'], err: ['v2'], labels: { v2: { label: 'coupon-sync v9', sub: 'no template, no sidecar' } }, hidden: ['v1', 'tmpl'], badges: { v2: ['error rate 40%', 'err'] } },
+          { text: 'The catalog has no entry for it, so the alert goes to a general channel. Whoever sees it has no runbook (written repair steps), no dashboard link and no idea what calls this service. This is wrong: a running service without an owner cannot be repaired quickly.', status: 'wrong', flow: ['obs>oncall'], err: ['cat', 'oncall'], labels: { v2: { label: 'coupon-sync v9', sub: 'no template, no sidecar' } }, hidden: ['v1', 'tmpl'], badges: { cat: ['no owner', 'err'], oncall: ['who is this?', 'err'] }, tone: 'err' },
+          { text: 'Fix the rule, not only this night: <b>nothing deploys without an owner in the catalog</b>. The pipeline checks the entry before a deploy, and the alert system reads it to find whom to call.', status: 'fix', flow: ['ci>gitops'], nodes: ['cat'], ok: ['cat'], hidden: ['v1'], badges: { cat: ['owner required', 'ok'] } },
+          { text: 'When teams change, ownership is handed over on purpose, or the service is switched off. A report every quarter lists services with no recent deploy, no owner or an old template.', status: 'fix', flow: ['cat>oncall'], ok: ['oncall', 'team'], nodes: ['team'], hidden: ['v1'], badges: { oncall: ['clear rota', 'ok'] }, tone: 'ok' },
+          { text: '<b>Always choose "the owning team is on call for its service"</b>: the people who can fix the code hear about the problem first. Choose a central operations team only for the shared platform itself. <b>Never</b> leave a service running without an owner in the catalog.', status: 'choose', nodes: ['team', 'cat', 'oncall'], hidden: ['v1'], badges: { cat: ['one owner per service', 'info'] } }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'There are four separate decisions. For each one ask: <b>can a team do this without waiting for, or surprising, another team?</b>', status: 'choose', nodes: ['team', 'ci', 'v2', 'cat'] },
+          { text: '<b>How to release:</b> choose a pipeline per service. Add a canary with automatic rollback once there are many deploys a day. Choose one shared release only when one or two teams own a single application.', status: 'correct', flow: ['repo>ci', 'ci>gitops', 'gitops>v2'], ok: ['ci', 'gitops'], badges: { ci: ['one per service', 'ok'] }, tone: 'ok' },
+          { text: '<b>How to make a breaking change:</b> choose expand–contract inside the company. Choose a new API version only for outside clients you cannot move, with a removal date. Check every format change automatically in the pipeline.', status: 'correct', flow: ['ci>reg', ['cons>v2', 'cons>v1']], ok: ['reg', 'cons'], badges: { reg: ['always compatible', 'ok'] }, tone: 'ok' },
+          { text: '<b>Where shared plumbing lives:</b> choose a sidecar or the platform for TLS, retries and telemetry. Choose a thin library for what needs application knowledge. The sidecar costs memory and a small delay per call, so measure it.', status: 'correct', flow: ['gitops>v2', 'v2>obs'], ok: ['v2'], badges: { v2: ['patched centrally', 'ok'] }, tone: 'ok' },
+          { text: '<b>How services start and who owns them:</b> choose an optional template that registers every service in a catalog, with one owning team on call. Make only the safety items compulsory: an owner, encryption and audit records.', status: 'correct', flow: ['team>tmpl', 'tmpl>repo', 'tmpl>cat', 'obs>oncall'], ok: ['cat', 'oncall'], badges: { cat: ['owner known', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> one release for all services; a rename or removal in one step; the same plumbing copied into every service; a large shared library that holds business logic; a service in production with no owner. Each one makes teams wait for each other or breaks them by surprise.', status: 'wrong', nodes: ['gitops', 'cons', 'oncall'], err: ['cons'], badges: { cons: ['never break readers', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real operating choice for about 200 services and 30 teams. Meter values are <em>illustrative</em> judgements, not benchmarks.',
+      intro: 'You are deciding how about 200 services owned by 30 teams are released and maintained. Each row is one real operating choice: how releases go out, how breaking changes are made, where shared code lives, and how new services start. Pick one option in each row, then read the diagram, the meters and the verdict. A long green bar is good and a short red bar is bad. The meter values are <em>illustrative</em> judgements, not measurements.',
+      meterHelp: {
+        'Lead time to production': 'How long a finished change waits before users get it. A longer bar means a shorter wait.',
+        'Deploy independence': 'Whether one service can be released without releasing others at the same time. Higher is better.',
+        'Damage from a bad change': 'How much breaks when a bad version goes out. A longer bar means less damage.',
+        'Fleet-wide upgrade effort': 'How much work it is to fix one thing in every service, such as a security bug. A shorter bar means more work.',
+        'Runtime overhead': 'Extra memory and delay that the choice adds to every running service. A longer bar means less overhead.',
+        'Cognitive load per team': 'How much a team must know and maintain besides its business code. A shorter bar means more load.'
+      },
       controls: [
-        { id: 'rel', label: 'Release unit', type: 'seg', value: 'prog', options: [
-          { v: 'train', l: 'Release train (all together)' }, { v: 'per', l: 'Pipeline per service' }, { v: 'prog', l: 'Per service + canary' }] },
-        { id: 'compat', label: 'Breaking changes', type: 'seg', value: 'ec', options: [
-          { v: 'break', l: 'Change and coordinate' }, { v: 'ver', l: 'New API version (v1 + v2)' }, { v: 'ec', l: 'Expand–contract' }] },
-        { id: 'cross', label: 'TLS, retries, telemetry live in', type: 'seg', value: 'side', options: [
-          { v: 'copy', l: 'Each service\'s own code' }, { v: 'lib', l: 'Shared library' }, { v: 'side', l: 'Sidecar / platform' }] },
-        { id: 'path', label: 'Starting a service', type: 'seg', value: 'tmpl', options: [
-          { v: 'none', l: 'Every team invents it' }, { v: 'tmpl', l: 'Template + catalog (optional)' }, { v: 'mandate', l: 'One mandated stack' }] }
+        { id: 'rel', label: 'How releases go out (release unit)', hint: 'What gets deployed together in one go.', type: 'seg', value: 'prog', options: [
+          { v: 'train', l: 'Release train (all together)', hint: 'All services are released together on a schedule. Everything is tested as one set. Every change waits for the slowest one, and a rollback undoes everyone\'s work.' },
+          { v: 'per', l: 'Pipeline per service', hint: 'Each service deploys on its own when it is ready. No waiting for others. Each deploy goes to all users at once.' },
+          { v: 'prog', l: 'Per service + canary', hint: 'As before, but the new version first gets a small share of traffic and is rolled back automatically if it is worse. Limits the damage. Needs good metrics.' }] },
+        { id: 'compat', label: 'How breaking changes are made', hint: 'What you do when an API or event must change in a way old callers cannot handle.', type: 'seg', value: 'ec', options: [
+          { v: 'break', l: 'Change and coordinate', hint: 'Change it in one step and ask the other teams to deploy at the same time. Looks quick. Fails during the rollout, because old and new copies run together.' },
+          { v: 'ver', l: 'New API version (v1 + v2)', hint: 'Publish a second version next to the first. A clean break for callers. Two versions to run and test until someone removes the old one.' },
+          { v: 'ec', l: 'Expand–contract', hint: 'Add the new form, move every reader over, then remove the old form. Never breaks anyone. Costs three small releases.' }] },
+        { id: 'cross', label: 'Where TLS, retries and telemetry live', hint: 'The shared plumbing every service needs: encryption, retries, metrics and logs.', type: 'seg', value: 'side', options: [
+          { v: 'copy', l: 'Each service\'s own code', hint: 'Every team writes its own. No shared dependency and no overhead. Every copy differs, so one fix is a different change in every service.' },
+          { v: 'lib', l: 'Shared library', hint: 'One library built into each service. Fast, with no extra process. One library per language, and each team must upgrade and re-release.' },
+          { v: 'side', l: 'Sidecar / platform', hint: 'A helper process next to each copy does it for any language and is upgraded centrally. Costs memory and a small delay per call.' }] },
+        { id: 'path', label: 'How a new service starts', hint: 'What a team gets when it creates a service, and how the service becomes known.', type: 'seg', value: 'tmpl', options: [
+          { v: 'none', l: 'Every team invents it', hint: 'Each team sets up its own pipeline, logging and alerts. Full freedom. Weeks of repeated work, and no two services look alike.' },
+          { v: 'tmpl', l: 'Template + catalog (optional)', hint: 'A ready-made starter kit that also registers the service and its owner. Fast and uniform, and teams may still differ when they have a reason.' },
+          { v: 'mandate', l: 'One mandated stack', hint: 'Everyone must use the same tools. Most uniform. Teams with a real need to differ work around it, out of sight.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -278,22 +322,22 @@
         ];
         const notes = [];
         if (R === 'train') notes.push('A release train gives up the main benefit of separate services. Every change waits for the slowest one, and a rollback undoes everybody\'s work.');
-        if (R === 'per') notes.push('Without progressive delivery every deploy goes to 100% of traffic at once. At hundreds of deploys a day, rollback has to be automatic.');
+        if (R === 'per') notes.push('Without a canary every deploy goes to 100% of the traffic at once. At hundreds of deploys a day, rollback has to be automatic.');
         if (C === 'break') notes.push('Even with perfect coordination, old and new pods run together during a rolling deploy, so a one-step breaking change fails some requests for the length of the rollout.');
         if (C === 'ver') notes.push('A new API version is the right tool for external clients you cannot migrate. Internally it leaves two versions to run and test until someone removes v1; set that date up front.');
         if (C === 'ec') notes.push('Expand–contract costs three small releases and needs to know who still uses the old form: contract tests or usage metrics per field.');
         if (X === 'copy') notes.push('Each copy drifts. A fleet-wide fix becomes a different change in every repository.');
-        if (X === 'lib') notes.push('A thin, stable library is fine for one language. In a polyglot fleet you maintain it once per language, and upgrades depend on every team\'s backlog.');
+        if (X === 'lib') notes.push('A thin, stable library is fine for one language. When services are written in several languages you maintain it once per language, and upgrades depend on every team\'s to-do list.');
         if (X === 'side') notes.push('A sidecar works for any language and upgrades without application releases. It costs memory and a proxy hop per call, and the platform team must run it well. See <a href="service-mesh.html">service mesh</a>.');
         if (P === 'none') notes.push('With no golden path, each new service repeats weeks of pipeline, logging and alert setup, and no two look alike when you are on call.');
-        if (P === 'mandate') notes.push('A mandate removes choice but also the escape hatch. Teams with a real need to differ will work around it, off the catalog.');
+        if (P === 'mandate') notes.push('A required stack removes choice, and also the way out. Teams with a real need to differ will work around it, outside the catalog.');
         let verdict;
-        if (R === 'train') verdict = '❌ <b>Distributed monolith in operations:</b> many services, one release. You pay for microservices and get monolith speed.';
-        else if (C === 'break') verdict = '❌ <b>Breaking changes cancel independent deploys.</b> Version skew during rollouts makes one-step changes fail even when teams coordinate.';
-        else if (X === 'copy' && P === 'none') verdict = '⚠ <b>Every team is its own platform team.</b> Works at 10 services; at 200 the duplicated plumbing becomes the main cost.';
-        else if (R === 'prog' && C === 'ec' && X === 'side' && P === 'tmpl') verdict = '✅ <b>The paved road:</b> independent pipelines with canaries, compatible changes, plumbing in the platform, and a template teams choose because it is easier.';
-        else if (P === 'mandate') verdict = '👍 <b>Efficient but rigid.</b> Add a supported way to leave the path, with the cost of doing so made clear.';
-        else verdict = '👍 <b>Workable.</b> The lowest meter shows where the next quarter of platform work should go.';
+        if (R === 'train') verdict = '❌ <b>Bad for any system with many teams.</b> Many services but one release: every change waits for the slowest one, and you pay for microservices while moving at the speed of a single application. <b>To fix it:</b> choose "Pipeline per service" or "Per service + canary".';
+        else if (C === 'break') verdict = '❌ <b>Bad for every system that deploys without downtime.</b> Old and new copies run together during a rollout, so a one-step breaking change fails requests even when the teams coordinate perfectly. <b>To fix it:</b> choose "Expand–contract" (or "New API version" for outside clients).';
+        else if (X === 'copy' && P === 'none') verdict = '⚠ <b>Acceptable for about 10 services, bad for 200.</b> Every team builds and maintains its own plumbing and set-up, and at this size the repeated work becomes the main cost. <b>To fix it:</b> move the plumbing to a "Shared library" or "Sidecar / platform", and offer a "Template + catalog".';
+        else if (R === 'prog' && C === 'ec' && X === 'side' && P === 'tmpl') verdict = '✅ <b>Good for a large system with many teams.</b> Independent pipelines with canaries, changes that are always compatible, plumbing solved once in the platform, and a template that teams choose because it is the easiest way. The cost is a platform team to build and run all of this.';
+        else if (P === 'mandate') verdict = '👍 <b>Good for uniformity, risky for teams with unusual needs.</b> One required set of tools is efficient, but teams that really need something different will work around it, outside the catalog. <b>To fix it:</b> choose "Template + catalog (optional)", or add a supported way to differ and make its cost clear.';
+        else verdict = '👍 <b>Good enough to run.</b> Nothing here blocks independent deploys. Look at the shortest bar above: that is where the next platform work should go.';
         const hide = [];
         if (P === 'none') hide.push('tmpl', 'cat');
         if (C === 'break') hide.push('reg');
@@ -328,7 +372,7 @@
 
     widget: {
       title: 'Version skew lab: roll out a field rename',
-      caption: 'A producer and a consumer service, four pods each, deployed <b>independently</b>. The producer is renaming <code>amount</code> to <code>total</code>. Pick a target version for either service and roll it out one pod at a time while messages keep flowing. Go straight to <b>v3</b> to see a one-step breaking change, then reset and do it in the safe order: <b>expand, migrate, contract</b>.'
+      caption: 'Two services with four pods (running copies) each. The <b>producer</b> writes messages and the <b>consumer</b> reads them. They are deployed <b>independently</b>. The producer wants to rename the field <code>amount</code> to <code>total</code>. Each service has three versions: producer v1 writes <code>amount</code>, v2 writes both, v3 writes only <code>total</code>; consumer v1 reads <code>amount</code>, v2 reads either, v3 reads only <code>total</code>. Pick a version for a service and it rolls out one pod at a time while messages keep flowing. Green dots are messages that were read, red dots are messages that failed. The grid shows which writer and reader versions can work together. Try this order: roll the producer straight to <b>v3</b>. Messages start failing during the rollout and all fail at the end: this is the wrong way, a one-step breaking change. Press Reset and do it the right way: producer to v2 (<b>expand</b>), consumer to v2 (<b>migrate</b>), then producer to v3 (<b>contract</b>). No new message fails. The hint under the picture and the log tell you after each step whether it was safe.'
     },
 
     realWorld: {
@@ -375,20 +419,20 @@
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
         ['Breaking change', '<b>Expand–contract</b>: one API, three compatible releases', '<b>New major version</b> (v2 next to v1): clean break, two versions to run', 'Expand–contract inside the company; a new version for external clients you cannot move, with a removal date'],
-        ['Event compatibility mode', '<b>BACKWARD</b>: new readers handle old data; upgrade consumers first', '<b>FORWARD / FULL</b>: old readers handle new data; producers can go first', 'BACKWARD when consumers may replay old events; FULL when you cannot control deploy order at all'],
-        ['Cross-cutting concerns', '<b>Sidecar / platform</b>: any language, upgraded centrally; costs memory and a hop', '<b>Shared library</b>: in-process, fast; one per language, upgraded by each team', 'Sidecar for network concerns in a polyglot fleet; a thin library for what needs application context (see <a href="container-patterns.html">container patterns</a>)'],
-        ['Repository layout', '<b>Repo per service</b>: clear ownership and pipelines, harder cross-cutting changes', '<b>Monorepo</b>: atomic refactors and one toolchain; needs build tooling to keep pipelines per service', 'Either works. What matters is that the <b>deploy</b> stays per service'],
+        ['Event compatibility mode', '<b>BACKWARD</b>: readers with the new format can still read old data; upgrade consumers first', '<b>FORWARD / FULL</b>: readers with the old format can read new data; producers can go first (FULL means both directions)', 'BACKWARD when consumers may replay old events; FULL when you cannot control deploy order at all'],
+        ['Cross-cutting concerns', '<b>Sidecar / platform</b>: any language, upgraded centrally; costs memory and a hop', '<b>Shared library</b>: in-process, fast; one per language, upgraded by each team', 'Sidecar for network concerns when services are written in several languages; a thin library for what needs knowledge of the application (see <a href="container-patterns.html">container patterns</a>)'],
+        ['Repository layout', '<b>Repo per service</b>: clear ownership and pipelines, harder cross-cutting changes', '<b>Monorepo</b> (one repository for all services): one change can update many services at once, with one set of tools; needs build tooling to keep a pipeline per service', 'Either works. What matters is that the <b>deploy</b> stays per service'],
         ['Golden path', '<b>Optional but best supported</b>: teams choose it because it is easier', '<b>Mandatory</b>: uniform fleet, no escape for real exceptions', 'Optional by default; mandate only the few things that are about safety (ownership, TLS, audit)'],
-        ['On-call', '<b>Owning team</b> ("you build it, you run it"): fast feedback into the code', '<b>Central operations / SRE</b>: specialists, but far from the code', 'Owning team for its services; platform or SRE team on call for the shared platform itself']
+        ['On-call', '<b>Owning team</b> ("you build it, you run it"): fast feedback into the code', '<b>Central operations or site reliability engineering (SRE) team</b>: specialists, but far from the code', 'Owning team for its services; the platform or reliability team on call for the shared platform itself']
       ]
     },
     failures: [
-      { f: 'Lockstep releases: two services must deploy together', detect: 'Release notes say "deploy A and B at the same time"; rollbacks need both', fix: 'Split the change with expand–contract; add a contract test and a registry check so the coupled change cannot merge.' },
-      { f: 'Breaking change during a rolling deploy', detect: 'Error rate rises in proportion to rollout progress, then recovers or stays high', fix: 'Every version must work with N−1 on both sides; test old-reader/new-writer and new-reader/old-writer in CI.' },
+      { f: 'Two services can only be deployed together (lockstep releases)', detect: 'Release notes say "deploy A and B at the same time"; rollbacks need both', fix: 'Split the change with expand–contract; add a contract test and a registry check so the coupled change cannot merge.' },
+      { f: 'Breaking change during a rolling deploy', detect: 'Error rate rises in proportion to rollout progress, then recovers or stays high', fix: 'Every version must work with the previous version (N−1) on both sides; test "old reader with new writer" and "new reader with old writer" in the automated build.' },
       { f: 'The contract phase never happens', detect: 'Deprecated fields and v1 endpoints live for years; nobody knows if they are used', fix: 'Record each deprecation with a date and consumer count; track field-level usage; the owning team migrates the last consumers itself.' },
-      { f: 'Shared library forces a fleet-wide upgrade', detect: 'A library release needs all services on the same version; diamond dependency conflicts', fix: 'Keep libraries thin and backward compatible; no domain model in them; move network concerns to a sidecar.' },
+      { f: 'Shared library forces a fleet-wide upgrade', detect: 'A library release needs all services on the same version; two libraries each demand a different version of a third one (a diamond dependency conflict)', fix: 'Keep libraries small and backward compatible; keep business data types out of them; move network concerns to a sidecar.' },
       { f: 'Sidecar lifecycle bugs', detect: 'Requests fail at pod start or shutdown; Jobs never finish because the proxy keeps running', fix: 'Use native sidecars (init container with <code>restartPolicy: Always</code>) so the proxy starts first and stops last.' },
-      { f: 'Orphan and zombie services', detect: 'Alerts with no clear owner; services with no deploy for a year', fix: 'Catalog entry with owner required to deploy; quarterly ownership review; retire what nobody will own.' },
+      { f: 'Services with no owner (orphans) and services nobody uses or updates (zombies)', detect: 'Alerts with no clear owner; services with no deploy for a year', fix: 'Catalog entry with owner required to deploy; quarterly ownership review; retire what nobody will own.' },
       { f: 'Template drift', detect: 'Services created from the template two years ago lack today\'s defaults', fix: 'Version the template; record the version per service; push updates as automated pull requests.' }
     ],
 

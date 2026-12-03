@@ -14,29 +14,29 @@
     examples: 'Pact, Spring Cloud Contract, Testcontainers',
     tagline: 'Prove that many services still fit together <b>without one giant end-to-end suite</b>: fast tests inside each service, <b>consumer-driven contracts</b> at every boundary, a deploy gate that asks "is this version compatible with what is live?", and careful checks in production.',
     tldr: {
-      problem: 'Each service passes its own tests, but the bug lives <b>between</b> services: a renamed field, a changed status code, a new required header. The obvious answer, one big end-to-end suite on a shared staging environment, gets slower and flakier with every service, and soon every team waits on it.',
-      idea: 'Test each service <b>in isolation</b> against real infrastructure (Testcontainers). Replace most cross-service tests with <b>contracts</b>: each consumer records what it needs, each provider replays those needs in its own build. A <b>broker</b> stores the results and a <b>can-i-deploy</b> gate checks them before every deploy.',
-      insight: 'A contract test answers "can these two <b>versions</b> talk?" without running them together. That turns integration testing from an environment problem into a <b>data lookup</b>. What contracts cannot prove (real load, real data, emergent behaviour) you check <b>in production</b> with canaries and synthetic probes.',
+      problem: 'Each service passes its own tests, but the bug lives <b>between</b> services: a renamed field, a changed status code, a new required header. The obvious answer is one big <b>end-to-end (E2E)</b> suite: tests that start every service in a shared test environment (called <b>staging</b>) and run whole user journeys through all of them. That suite gets slower with every service and more <b>flaky</b>, meaning it fails for reasons that are not bugs. Soon every team waits on it.',
+      idea: 'Test each service <b>on its own</b>, against a real database and message broker started in throwaway containers (the Testcontainers library does this). Replace most cross-service tests with <b>contracts</b>. The calling service (the <b>consumer</b>) records which requests it sends and which response fields it reads. The called service (the <b>provider</b>) replays those requests in its own build and proves it still answers that way. A <b>broker</b> stores the contracts and the results, and a check called <b>can-i-deploy</b> looks them up before every deploy.',
+      insight: 'A contract test answers "can these two <b>versions</b> talk to each other?" without running them together. So the question "is it safe to deploy?" no longer needs a shared environment. It becomes a <b>lookup of stored results</b>. Contracts cannot prove everything: real load, real data and surprises from many services acting together only show up <b>in production</b>. You check those with a <b>canary</b> (the new version gets a small share of real traffic first) and <b>synthetic checks</b> (scripted test users that run all the time).',
       numbers: [
         { v: '2006', l: 'Ian Robinson publishes "Consumer-Driven Contracts" (martinfowler.com)' },
         { v: '2013', l: 'Pact first written at realestate.com.au (Pact docs)' },
-        { v: '≈ 9%', l: 'chance a 200-test E2E suite is green with no bug, at 6 hops and 0.2% noise per hop (math)' }
+        { v: '≈ 9%', l: 'chance that an end-to-end suite of 200 tests passes when nothing is broken, if each test crosses 6 services and each crossing fails 0.2% of the time for non-bug reasons (math)' }
       ]
     },
 
     intro: {
-      what: 'Testing microservices means checking two things: that <b>each service works</b>, and that <b>services still understand each other</b> after one of them changes. A <b>contract test</b> checks the second without starting both services: the caller (the <b>consumer</b>) writes down the requests it sends and the response fields it reads, and the service being called (the <b>provider</b>) proves in its own build that it still answers that way.',
+      what: 'A <b>microservice</b> system is one application split into small programs called <b>services</b>, each owned by a team and deployed on its own. Every team has automated tests that run on each code change. The run is called a <b>build</b> or <b>pipeline</b>, and the system that runs it is called continuous integration (CI). The smallest tests are <b>unit tests</b>: they check one piece of logic and replace everything around it with a <b>mock</b>, a hand-written fake.<br><br>Testing microservices means checking two things: that <b>each service works</b>, and that <b>services still understand each other</b> after one of them changes. The second is the hard part. When service A calls service B, A is the <b>consumer</b> and B is the <b>provider</b>. A unit test in A uses a fake B, so it cannot notice that the real B changed.<br><br>The obvious check is an <b>end-to-end (E2E) test</b>: start all services in a shared environment and run a whole user journey. It proves the real wiring. But every test depends on every service, so with many services the suite is slow and often fails for reasons that are not bugs.<br><br>A <b>contract test</b> checks the same boundary without starting both services. The consumer\'s tests write down the requests it sends and the response fields it reads. This file is the <b>contract</b>. The provider replays the file against itself in its own build and proves that it still answers that way. Because the consumer writes it, this is called a <b>consumer-driven contract</b>.<br><br>A <b>broker</b> stores every contract and every result, per version. Before a deploy, the pipeline asks the broker <b>can-i-deploy</b>: "has this version been proven to work with the versions that are live right now?" A step like this that can stop a deploy is called a <b>gate</b>.<br><br>Why it matters: with contracts, each team finds a breaking change in minutes, in its own build, and nobody waits for a shared suite. What contracts cannot see, such as real data sizes and real traffic, you test carefully in production.',
       analogy: {
         icon: '🔌',
         title: 'Plugs and sockets',
         text: 'A lamp maker does not ship every lamp to every house to see if it fits. Both sides test against the <b>plug standard</b>: the lamp maker checks the plug, the builder checks the socket. If both pass, they fit. A contract is that standard, except here the lamp makers write it: it lists only the pins they really use. The analogy stops at behaviour: a plug that fits can still carry the wrong voltage, which is why you also watch production.'
       },
-      problem: 'The Orders team renames <code>total</code> to <code>amount</code>. Their tests pass, they deploy, and the checkout page shows "undefined" because the web app still reads <code>total</code>. Nobody ran the two together. <b>How do you catch a break between two services before deploy, without deploying everything together first?</b>',
+      problem: 'The Orders team renames the response field <code>total</code> to <code>amount</code>. Their own tests pass and they deploy. The checkout page now shows "undefined", because the web app still reads <code>total</code>. Nobody ran the two together.<br><br>The usual reaction is a big end-to-end suite that runs every journey through all services before any deploy. Follow the numbers. The suite has 200 tests and each test crosses 6 services. Suppose each crossing fails only 0.2% of the time for reasons that are not bugs (a slow service, old test data). Then one test fails with no bug about 1.2% of the time, and <b>all 200 pass together only about 9% of the time</b>. The suite is red in ten runs out of eleven while nothing is broken.<br><br><b>How do you catch a break between two services before deploy, without running everything together first?</b>',
       story: [
         {
           stage: 'naive',
           title: 'Mock the neighbour by hand',
-          text: 'Each team unit-tests its service and fakes the other services with hand-written mocks. The tests are fast and always green. The mock is a guess about the other team\'s API, written once and never checked again.',
+          text: 'Each team unit-tests its service and replaces the other services with hand-written fakes (mocks). The tests are fast and always green. But the mock is only a guess about the other team\'s API, written once and never checked again. <b>This works until</b> the other team changes its real API.',
           scene: {
             nodes: [
               { id: 'web', label: 'Web app', sub: 'reads total', kind: 'client', at: [70, 0] },
@@ -52,7 +52,7 @@
         {
           stage: 'breaks',
           title: 'The mock lies, or the big suite stalls',
-          text: 'Orders renames the field. The mock still returns the old one, so everything stays green until production breaks. The usual reaction is a huge end-to-end suite on shared staging. It is slow, fails for reasons unrelated to your change, and blocks every team.',
+          text: 'Orders renames the field. The mock still returns the old one, so every test stays green until production breaks. The usual reaction is a huge end-to-end suite in the shared staging environment. It is slow, it fails for reasons unrelated to your change, and it blocks every team. <b>This is the problem:</b> the mock tells you nothing about the real service, and the big suite tells you too late and too unreliably.',
           scene: {
             nodes: [
               { id: 'web', label: 'Web app', sub: 'reads total', kind: 'client', at: [70, 0] },
@@ -69,7 +69,7 @@
         {
           stage: 'fix',
           title: 'Record the contract, replay it at the provider',
-          text: 'The web app\'s test records what it needs into a <b>contract file</b>. The Orders build replays that file against the real API. The rename fails <b>in the Orders pipeline</b>, minutes after the commit, and a deploy gate refuses to ship it.',
+          text: 'The web app\'s test records what it needs into a <b>contract file</b>. The Orders build replays that file against the real Orders API. The rename now fails <b>in the Orders pipeline</b>, minutes after the change, and a deploy gate refuses to ship it. <b>This is the fix because</b> each side is tested alone, against a file the other side really produced, so the check is fast and cannot go stale. <b>Choose a published API specification instead</b> when you do not know your consumers, as with a public API.',
           scene: {
             nodes: [
               { id: 'web', label: 'Web app', sub: 'writes contract', kind: 'client', at: [70, 0] },
@@ -96,14 +96,23 @@
         'The provider is a third party that will not run your contracts: record its real responses and re-check them on a schedule'
       ],
       glossary: [
+        { term: 'Unit test and mock', def: 'A unit test checks one small piece of code. A mock (or stub) is a fake that stands in for something the code calls, such as another service.' },
+        { term: 'End-to-end (E2E) test', def: 'A test that runs a whole user journey through all the real services together.' },
+        { term: 'Staging', def: 'A shared test environment that is meant to look like production, where teams deploy before going live.' },
+        { term: 'Flaky test', def: 'A test that sometimes fails although the code is correct, for example because another service was slow.' },
+        { term: 'Pipeline and continuous integration (CI)', def: 'The automated steps that build, test and deploy a service after every code change.' },
         { term: 'Consumer / provider', def: 'The consumer makes the call or reads the event; the provider answers the call or publishes the event.' },
-        { term: 'Contract (pact)', def: 'A file listing the requests one consumer sends and the minimum responses it needs from one provider.' },
+        { term: 'Contract (pact)', def: 'A file listing the requests one consumer sends and the minimum responses it needs from one provider. Pact is the best-known tool, and it calls the file a pact.' },
         { term: 'Consumer-driven contract', def: 'A contract written from the consumer\'s tests, so the provider learns exactly which parts of its API are in use.' },
         { term: 'Provider verification', def: 'Replaying every consumer\'s contract against the real provider in the provider\'s own build.' },
         { term: 'Broker', def: 'A service that stores contracts and verification results per version, and knows which versions are deployed where.' },
         { term: 'can-i-deploy', def: 'A query to the broker: is this version verified against every version it will meet in the target environment?' },
+        { term: 'Deploy gate', def: 'A pipeline step that must pass before a deploy is allowed.' },
         { term: 'Component test', def: 'A test of one whole service through its API, with real infrastructure in containers and other services stubbed.' },
-        { term: 'Ephemeral environment', def: 'A short-lived copy of part of the system created for one pull request and deleted afterwards.' }
+        { term: 'Ephemeral (preview) environment', def: 'A short-lived copy of part of the system created for one pull request (a proposed code change) and deleted afterwards.' },
+        { term: 'Canary', def: 'A release step where the new version gets a small share of real traffic first and is compared with the old version.' },
+        { term: 'Synthetic check', def: 'A scripted test user that runs a key journey against production all the time and raises an alert when it fails.' },
+        { term: 'Expand–contract', def: 'A safe way to change an API: first add the new field and keep the old one, move the consumers over, then remove the old field.' }
       ]
     },
 
@@ -112,12 +121,12 @@
         '<b>Test where the logic is</b>: most tests run inside one service and finish in minutes',
         '<b>A contract per consumer–provider pair</b>, generated from the consumer\'s real client code',
         '<b>Providers verify every consumer\'s contract</b> in their own pipeline, with no other service running',
-        '<b>The gate checks versions, not branches</b>: "this build against what is live in production now"',
+        '<b>The gate checks versions, not branches</b>: "this exact build against what is live in production now"',
         '<b>Real infrastructure in component tests</b>: the same database and broker engine as production, in containers',
-        '<b>Production is a test stage</b>: canary, compare, roll back automatically; probe key journeys all the time'
+        '<b>Production is a test stage</b>: release to a small share of users first (a canary), compare with the old version, roll back automatically; run scripted checks of key journeys all the time'
       ],
       nonFunctional: [
-        'Commit-to-verdict under 10 minutes for one service (<em>example target</em>)',
+        'From code change to a pass or fail result in under 10 minutes for one service (<em>example target</em>)',
         'Flaky test rate below 1% of runs; a flaky test is fixed or deleted within a week',
         'Zero deploys blocked by another team\'s unrelated failure',
         'Every breaking API or event change caught before production (track escapes per quarter)',
@@ -125,41 +134,42 @@
         'Canary detects a bad release and rolls back within minutes, at under 5% of traffic exposed'
       ],
       outOfScope: [
-        '<b>Ice-cream cone</b>: mostly end-to-end and manual tests, few unit tests',
+        '<b>The "ice-cream cone" shape</b>: mostly end-to-end and manual tests, few unit tests',
         '<b>Hand-written mocks</b> of other teams\' services that nobody verifies',
         '<b>Shared staging as the only integration proof</b>: one broken service blocks all teams',
         '<b>Contracts as functional tests</b>: asserting the provider\'s business rules through a consumer\'s contract',
-        '<b>Retry-until-green</b> instead of fixing flaky tests'
+        '<b>Re-running a failed suite until it passes</b> instead of fixing the flaky tests'
       ]
     },
 
     calculator: {
+      intro: 'This shows why one big end-to-end (E2E) suite stops working as the number of services grows. An end-to-end test crosses several services. Each crossing has a small chance to fail for a reason that is <b>not a bug</b>: a slow service, old test data, a deploy in progress. These small chances multiply over the crossings and over the number of tests. Look at the second result: it is how often the whole suite passes when <b>nothing is broken</b>. Higher is better, and with the starting values it is only about 9%. Try this: lower the tests from 200 to 20 and watch it recover. The last two results compare the number of contracts with the number of service pairs.',
       inputs: [
-        { id: 'svc', label: 'Services', min: 5, max: 500, value: 40, log: true },
-        { id: 'deps', label: 'Services each one calls (average)', min: 1, max: 10, value: 3 },
-        { id: 'tests', label: 'End-to-end tests in the shared suite', min: 10, max: 2000, value: 200, log: true },
-        { id: 'hops', label: 'Services touched by one E2E test', min: 2, max: 15, value: 6 },
-        { id: 'flake', label: 'Chance one hop fails for a non-bug reason', min: 0.01, max: 2, value: 0.2, step: 0.01, unit: '%', log: true },
-        { id: 'mins', label: 'E2E suite run time', min: 5, max: 240, value: 45, unit: 'min' }
+        { id: 'svc', label: 'Services', help: 'How many services the system has.', min: 5, max: 500, value: 40, log: true },
+        { id: 'deps', label: 'Services each one calls (average)', help: 'How many other services a typical service depends on. Each such link needs one contract.', min: 1, max: 10, value: 3 },
+        { id: 'tests', label: 'End-to-end tests in the shared suite', help: 'How many whole-journey tests must all pass before a deploy. More tests means more chances for one false failure.', min: 10, max: 2000, value: 200, log: true },
+        { id: 'hops', label: 'Services crossed by one end-to-end test', help: 'How many services one journey passes through. Each crossing (a hop) is one more thing that can misbehave.', min: 2, max: 15, value: 6 },
+        { id: 'flake', label: 'Chance one crossing fails for a non-bug reason', help: 'How often a single service call in the test environment fails although the code is correct. Lower is better.', min: 0.01, max: 2, value: 0.2, step: 0.01, unit: '%', log: true },
+        { id: 'mins', label: 'Time to run the end-to-end suite', help: 'How long one full run takes. Every re-run costs this much again.', min: 5, max: 240, value: 45, unit: 'min' }
       ],
       outputs: [
-        { label: 'One E2E test fails although nothing is broken', fmt: 'pct', f: (v) => e2e(v).test },
-        { label: 'Whole suite is green although nothing is broken', fmt: 'pct', f: (v) => e2e(v).green },
-        { label: 'Average wait for one green run (re-running until green)', fmt: 'raw', f: (v) => { const m = v.mins / Math.max(e2e(v).green, 1e-9); return m > 6000 ? 'over 100 hours' : m >= 120 ? (m / 60).toFixed(1) + ' h' : Math.round(m) + ' min'; } },
-        { label: 'Deploys per day through one serial E2E gate', fmt: 'raw', f: (v) => { const d = (1440 / v.mins) * e2e(v).green; return d >= 10 ? Math.round(d) + ' / day' : d.toFixed(1) + ' / day'; } },
-        { label: 'Contracts to maintain (one per consumer–provider pair)', fmt: 'num', f: (v) => Math.round(v.svc * v.deps) },
-        { label: 'Service pairs if you tested every pair together', fmt: 'num', f: (v) => Math.round(v.svc * (v.svc - 1) / 2) }
+        { label: 'One end-to-end test fails although nothing is broken', help: 'The chance that a single test gives a false failure. Lower is better.', fmt: 'pct', f: (v) => e2e(v).test },
+        { label: 'Whole suite passes when nothing is broken', help: 'The chance that every test passes in one run of a correct system. Higher is better; a low value means the suite is usually red for no reason.', fmt: 'pct', f: (v) => e2e(v).green },
+        { label: 'Average wait for one passing run (re-running until it passes)', help: 'Run time ÷ the chance above. This is how long a team waits if it simply re-runs. Lower is better.', fmt: 'raw', f: (v) => { const m = v.mins / Math.max(e2e(v).green, 1e-9); return m > 6000 ? 'over 100 hours' : m >= 120 ? (m / 60).toFixed(1) + ' h' : Math.round(m) + ' min'; } },
+        { label: 'Deploys per day if every deploy must pass the suite, one at a time', help: 'How many releases fit in a day, for all teams together, when the suite is the gate. Higher is better.', fmt: 'raw', f: (v) => { const d = (1440 / v.mins) * e2e(v).green; return d >= 10 ? Math.round(d) + ' / day' : d.toFixed(1) + ' / day'; } },
+        { label: 'Contracts to maintain (one per consumer–provider pair)', help: 'Services × the number each one calls. This is the work that contract testing costs.', fmt: 'num', f: (v) => Math.round(v.svc * v.deps) },
+        { label: 'Service pairs if you tested every pair together', help: 'Every possible pair of services. It grows with the square of the service count, which is why testing all combinations together does not scale.', fmt: 'num', f: (v) => Math.round(v.svc * (v.svc - 1) / 2) }
       ],
-      note: 'Each hop is assumed to fail independently for environment reasons (a slow dependency, stale test data, a deploy in progress): an <em>estimate</em> you should replace with your own flake rate. A test fails with probability 1 − (1 − f)<sup>hops</sup>; the suite is green with probability (1 − that)<sup>tests</sup>. The numbers explain the usual experience: <b>noise multiplies with hops and with test count</b>. Contracts grow with the number of real dependencies, not with the square of the service count, and each one runs inside a single build.'
+      note: '<b>How the numbers are worked out.</b> Each crossing is assumed to fail independently for environment reasons with chance f. This is an <em>estimate</em>; replace it with your own measured rate. One test fails with chance 1 − (1 − f)<sup>hops</sup>. The suite passes with chance (1 − that)<sup>tests</sup>. <b>What to notice:</b> noise multiplies with the number of crossings and with the number of tests. A tiny 0.2% per crossing becomes a suite that passes about one run in eleven, an average wait of about 8 hours and about 3 deploys a day for everyone. Contracts grow with the number of real dependencies (120 here), not with the square of the service count (780 pairs), and each one runs inside a single build with no crossings at all.'
     },
 
     api: [
-      { m: 'DOC', p: 'orders-web → orders-api pact (JSON)', d: 'Generated by the consumer\'s tests. Per interaction: a <b>provider state</b> ("order 42 exists"), the request, and the response with <b>matchers</b> (type, regex), not exact values. Lists only the fields this consumer reads.' },
+      { m: 'DOC', p: 'orders-web → orders-api pact (JSON)', d: 'Generated by the consumer\'s tests. For each call (interaction) it holds: a <b>provider state</b> (the data that must exist first, such as "order 42 exists"), the request, and the expected response described with <b>matchers</b> (rules such as "a number" or a text pattern), not exact values. It lists only the fields this consumer reads.' },
       { m: 'YAML', p: 'Pipeline gate: can-i-deploy', d: 'A step before every deploy: <code>pact-broker can-i-deploy --pacticipant orders-api --version $GIT_SHA --to-environment production</code>. After the deploy: <code>record-deployment</code>, so the broker knows what is live.' },
-      { m: 'POLICY', p: 'Test strategy per service', d: 'What each layer proves: unit (logic), integration (adapters against a real database), component (the service through its API), contract (each boundary), end-to-end (a few journeys only). Who fixes a flaky test and by when.' },
+      { m: 'POLICY', p: 'Test strategy per service', d: 'What each kind of test proves: unit (logic), integration (the code that talks to a real database), component (the whole service through its API), contract (each boundary), end-to-end (a few journeys only). Who fixes a flaky test and by when.' },
       { m: 'EVENT', p: 'Message pact for OrderPlaced', d: 'The same idea for events: the consumer states which fields of the message it needs; the provider\'s test produces a real message and verifies it. No broker needs to run.' },
       { m: 'HTTP', p: 'Synthetic check: place a test order', d: 'A scripted journey that runs against production every minute with a marked test account. Alerts on failure or latency. Its data must be excluded from billing and analytics.' },
-      { m: 'ADR', p: 'ADR: replace the staging E2E gate', d: 'Why the shared suite stops being a release gate, what replaces each thing it proved (contracts, component tests, canary), which five journeys remain, and how escapes are measured.' }
+      { m: 'ADR', p: 'ADR: replace the staging E2E gate', d: 'An architecture decision record (ADR) that states: why the shared suite stops being a release gate, what replaces each thing it proved (contracts, component tests, canary), which five journeys remain, and how bugs that still reach production (escapes) are counted.' }
     ],
     dataModel: [
       { name: 'pact_publication', store: 'Contract broker (Postgres)', fields: [['consumer', 'text', 'pk'], ['provider', 'text', 'pk'], ['consumer_version', 'text (git SHA)', 'pk'], ['branch', 'text', 'idx'], ['content_sha', 'text', 'idx'], ['content', 'jsonb']], note: 'If the content hash is unchanged from the last version, earlier verification results still apply, so a consumer build that did not change its contract needs no new provider run.' },
@@ -201,66 +211,97 @@
 
     scenarios: [
       {
-        id: 'happy', title: 'A contract from test to deploy', tone: 'ok',
+        id: 'happy', title: 'Normal day: a contract goes from test to deploy', tone: 'ok',
         steps: [
-          { text: 'The web app\'s test calls its real HTTP client against a <b>mock server</b>. Each expectation ("GET /orders/42 returns <code>id</code>, <code>status</code>, <code>total</code>") is written into a pact file.', flow: ['cons>mock'], badges: { mock: 'pact file written' } },
-          { text: 'Consumer CI publishes the pact to the <b>broker</b> with the git SHA and branch. A webhook triggers the provider\'s verification build.', flow: ['cons>broker', 'broker>prov'], badges: { broker: 'orders-web @ a1b2c3' } },
-          { text: 'Provider CI starts the real Orders API with <b>Postgres in a container</b>, sets up each provider state, replays every request and compares the responses.', flow: ['prov>tc', 'broker>prov'], ok: ['prov'], badges: { prov: ['3 / 3 interactions', 'ok'] } },
-          { text: 'The result is stored: contract a1b2c3 × provider f9e8d7 = <b>pass</b>. No shared environment was involved; both builds ran alone.', flow: ['prov>broker'], ok: ['broker'], badges: { broker: ['matrix: ✓', 'ok'] } },
-          { text: 'Before deploying, each pipeline asks <b>can-i-deploy</b>. The broker checks this version against what is recorded as live in production. Yes: deploy, then record the deployment.', flow: ['pipe>gate', 'gate>broker', 'pipe>canary', 'canary>prod'], ok: ['gate', 'prod'], badges: { gate: ['yes', 'ok'] }, tone: 'ok' }
+          { text: 'The web app is the <b>consumer</b>: it calls the Orders API. Its test runs the real HTTP client code against a <b>mock server</b>, a stand-in for the provider. Each expectation ("GET /orders/42 returns <code>id</code>, <code>status</code>, <code>total</code>") is written into a contract file, called a <b>pact</b>.', status: 'correct', flow: ['cons>mock'], badges: { mock: 'pact file written' } },
+          { text: 'The consumer\'s build (its continuous integration, CI) uploads the pact to the <b>broker</b>, labelled with the exact code version and the branch. The version is the git commit id, a hash usually called the SHA (after the Secure Hash Algorithm that produces it). The broker then triggers the provider\'s verification build.', status: 'correct', flow: ['cons>broker', 'broker>prov'], badges: { broker: 'orders-web @ a1b2c3' } },
+          { text: 'The provider\'s build starts the real Orders API with a <b>Postgres database in a container</b>. For each recorded call it creates the needed data, replays the request and compares the response with what the consumer expects.', status: 'correct', flow: ['prov>tc', 'broker>prov'], ok: ['prov'], badges: { prov: ['3 / 3 interactions', 'ok'] } },
+          { text: 'The result is stored in the broker: contract a1b2c3 × provider f9e8d7 = <b>pass</b>. No shared environment was involved. Both builds ran alone.', status: 'correct', flow: ['prov>broker'], ok: ['broker'], badges: { broker: ['matrix: ✓', 'ok'] } },
+          { text: 'Before deploying, each pipeline asks <b>can-i-deploy</b>. The broker checks this version against the versions recorded as live in production. The answer is yes, so the pipeline deploys and then records the new live version.', status: 'correct', flow: ['pipe>gate', 'gate>broker', 'pipe>canary', 'canary>prod'], ok: ['gate', 'prod'], badges: { gate: ['yes', 'ok'] }, tone: 'ok' },
+          { text: '<b>The result:</b> two services were proven compatible in minutes, without ever running together. <b>Choose contract tests</b> for every boundary between services your own teams build, because both sides can run them. They do not fit a public API with unknown consumers; publish a specification there.', status: 'choose', nodes: ['broker', 'gate'], badges: { broker: ['every internal boundary', 'info'] } }
         ]
       },
       {
-        id: 'break', title: 'Provider renames a field', tone: 'err',
+        id: 'break', title: 'The provider renames a field', tone: 'err',
         steps: [
-          { text: 'An Orders developer renames <code>total</code> to <code>amount</code>. Unit tests are updated and pass. Nothing in the Orders repo mentions the web app.', nodes: ['prov'], badges: { prov: 'unit tests green' } },
-          { text: 'The build fetches the consumers\' contracts and replays them. The web app\'s pact expects <code>total</code>; the response no longer has it. <b>Verification fails in the provider\'s own pipeline.</b>', flow: ['broker>prov', 'prov>broker'], err: ['prov'], badges: { prov: ['$.total missing', 'err'] }, tone: 'err' },
-          { text: 'Even if someone ignores the red build, <b>can-i-deploy</b> says no: the production version of orders-web has no successful verification against this provider version.', flow: ['pipe>gate', 'gate>broker'], err: ['gate'], badges: { gate: ['no', 'err'] }, tone: 'err' },
-          { text: 'The safe route is <b>expand–contract</b>: add <code>amount</code> and keep <code>total</code>. That passes every contract and can deploy today.', flow: ['prov>broker', 'pipe>gate'], ok: ['gate'], badges: { prov: ['total + amount', 'ok'] } },
-          { text: 'The web app switches to <code>amount</code> and publishes a new pact. Once no deployed consumer reads <code>total</code>, removing it passes verification. The contract shows exactly <b>when it is safe</b>.', flow: ['cons>broker', 'broker>prov', 'prov>broker'], ok: ['broker', 'prov'], badges: { broker: ['nobody reads total', 'ok'] }, tone: 'ok' }
+          { text: 'An Orders developer renames <code>total</code> to <code>amount</code>. The unit tests are updated and pass. Nothing in the Orders code mentions the web app, so nothing warns the developer.', status: 'problem', nodes: ['prov'], badges: { prov: 'unit tests green' } },
+          { text: 'The Orders build fetches the consumers\' contracts and replays them. The web app\'s pact expects <code>total</code>, and the response no longer has it. <b>Verification fails in the provider\'s own pipeline.</b> This is the correct result: the break is found minutes after the change, by the team that made it.', status: 'correct', flow: ['broker>prov', 'prov>broker'], err: ['prov'], badges: { prov: ['$.total missing', 'err'] }, tone: 'err' },
+          { text: 'Suppose someone ignores the red build. <b>can-i-deploy</b> still says no: the live version of the web app has no successful verification against this provider version. The gate stops the bug before production.', status: 'correct', flow: ['pipe>gate', 'gate>broker'], err: ['gate'], badges: { gate: ['no', 'err'] }, tone: 'err' },
+          { text: 'The fix is the <b>expand–contract</b> method. First expand: add <code>amount</code> and keep <code>total</code>. That passes every contract and can be deployed today.', status: 'fix', flow: ['prov>broker', 'pipe>gate'], ok: ['gate'], badges: { prov: ['total + amount', 'ok'] } },
+          { text: 'Then the web app switches to <code>amount</code> and publishes a new pact. Once no live consumer reads <code>total</code>, removing it passes verification (the "contract" half of the method). The broker shows exactly <b>when the removal is safe</b>.', status: 'fix', flow: ['cons>broker', 'broker>prov', 'prov>broker'], ok: ['broker', 'prov'], badges: { broker: ['nobody reads total', 'ok'] }, tone: 'ok' },
+          { text: '<b>Renaming or removing a field in one step is wrong</b> whenever any live consumer reads it. <b>Always choose expand–contract</b>: add, move the consumers, then remove. Adding a field is always safe, because a contract lists only what a consumer reads.', status: 'choose', nodes: ['prov', 'gate'], badges: { gate: ['add → move → remove', 'info'] } }
         ]
       },
       {
-        id: 'component', title: 'Component test with real infrastructure', tone: 'info',
+        id: 'component', title: 'Testing one whole service with a real database', tone: 'info',
         steps: [
-          { text: 'A component test treats the whole service as a black box: start it, call its API, check the response and what it stored or published.', nodes: ['prov'], badges: { prov: 'whole service, one process' } },
-          { text: '<b>Testcontainers</b> starts the same Postgres and Kafka versions as production in Docker, for this test run only. An in-memory substitute would hide SQL dialect, locking and migration bugs.', flow: ['prov>tc'], ok: ['tc'], badges: { tc: ['postgres:16 · kafka', 'ok'] } },
-          { text: 'Other services are <b>stubbed</b>. The stubs come from contracts (the pact file, or Spring Cloud Contract\'s generated WireMock stubs), so they cannot drift from the real provider.', flow: ['broker>prov'], badges: { prov: 'stubs from contracts' } },
-          { text: 'The run takes seconds to a few minutes on a laptop or in CI. Ryuk, a helper container, removes everything afterwards even if the test process dies.', flow: ['prov>tc'], ok: ['prov'], badges: { tc: ['cleaned up', 'ok'] }, tone: 'ok' }
+          { text: 'A <b>component test</b> treats one whole service as a closed box: start it, call its API, then check the response and what it stored or published.', nodes: ['prov'], badges: { prov: 'whole service, one process' } },
+          { text: '<b>Testcontainers</b> starts the same Postgres and Kafka versions as production in Docker containers, for this test run only. This is the right choice: a lightweight in-memory substitute would hide bugs in SQL details, locking and database migrations.', status: 'correct', flow: ['prov>tc'], ok: ['tc'], badges: { tc: ['postgres:16 · kafka', 'ok'] } },
+          { text: 'Other services are replaced by <b>stubs</b> (fakes that return fixed answers). The stubs are generated from verified contracts: the pact file, or the WireMock stubs that Spring Cloud Contract produces. So they cannot drift away from the real provider, which fixes the hand-written-mock problem.', status: 'fix', flow: ['broker>prov'], badges: { prov: 'stubs from contracts' } },
+          { text: 'The run takes seconds to a few minutes on a laptop or in the build. A helper container called Ryuk removes everything afterwards, even if the test process dies.', status: 'correct', flow: ['prov>tc'], ok: ['prov'], badges: { tc: ['cleaned up', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose component tests with real containers as the main body of your tests</b>: they check real behaviour and still finish in minutes. <b>Choose in-memory fakes</b> only for pure logic tests where the database does not matter. <b>Never</b> use hand-written mocks of another team\'s service as proof that you fit together.', status: 'choose', nodes: ['prov', 'tc'], badges: { tc: ['real engine by default', 'info'] } }
         ]
       },
       {
-        id: 'e2e', title: 'The big E2E suite at 40 services', tone: 'warn',
+        id: 'e2e', title: 'The big end-to-end suite at 40 services', tone: 'warn',
         steps: [
-          { text: 'At 5 services, 30 end-to-end tests on shared staging were fine. At 40 services the suite has 200 tests, runs 45 minutes, and every team\'s deploy waits for it.', flow: ['e2e>prev'], hot: ['e2e'], labels: { e2e: { label: 'Big E2E suite', sub: '200 tests · 45 min' }, prev: { label: 'Shared staging', sub: 'all teams deploy here' } }, badges: { e2e: ['queue of 9 deploys', 'warn'] } },
-          { text: 'Each test crosses about 6 services. If each hop misbehaves 0.2% of the time for reasons unrelated to your change, the suite is green only about <b>one run in eleven</b>.', flow: ['e2e>prev'], err: ['e2e'], labels: { e2e: { label: 'Big E2E suite', sub: '200 tests · 45 min' }, prev: { label: 'Shared staging', sub: 'all teams deploy here' } }, badges: { e2e: ['red, not your bug', 'err'] }, tone: 'err' },
-          { text: 'People re-run until green and stop reading failures. Staging also drifts from production: another team\'s half-finished branch is deployed there, so a pass proves little.', nodes: ['prev'], warn: ['prev'], labels: { prev: { label: 'Shared staging', sub: 'all teams deploy here' } }, badges: { prev: ['not what is live', 'warn'] }, tone: 'warn' },
-          { text: 'Move each assertion down: business rules to component tests, "do we still fit" to contracts. Keep about five journeys end to end, and run them against a <b>preview environment</b> per pull request.', flow: ['prov>tc', 'broker>prov', 'prov>prev', 'e2e>prev'], ok: ['e2e', 'prev', 'broker'], badges: { e2e: ['5 journeys · 6 min', 'ok'] }, tone: 'ok' }
+          { text: 'With 5 services, 30 end-to-end tests in the shared staging environment were fine. With 40 services the suite has 200 tests and runs for 45 minutes, and every team\'s deploy waits for it.', status: 'problem', flow: ['e2e>prev'], hot: ['e2e'], labels: { e2e: { label: 'Big E2E suite', sub: '200 tests · 45 min' }, prev: { label: 'Shared staging', sub: 'all teams deploy here' } }, badges: { e2e: ['queue of 9 deploys', 'warn'] } },
+          { text: 'Each test crosses about 6 services. If each crossing misbehaves 0.2% of the time for reasons unrelated to your change, the suite passes only about <b>one run in eleven</b>. A red result no longer means "there is a bug".', status: 'problem', flow: ['e2e>prev'], err: ['e2e'], labels: { e2e: { label: 'Big E2E suite', sub: '200 tests · 45 min' }, prev: { label: 'Shared staging', sub: 'all teams deploy here' } }, badges: { e2e: ['red, not your bug', 'err'] }, tone: 'err' },
+          { text: 'People re-run until it passes and stop reading the failures. This is wrong: real bugs now hide among the false ones. Staging also drifts away from production, because another team\'s unfinished work is deployed there, so even a pass proves little.', status: 'wrong', nodes: ['prev'], warn: ['prev'], labels: { prev: { label: 'Shared staging', sub: 'all teams deploy here' } }, badges: { prev: ['not what is live', 'warn'] }, tone: 'warn' },
+          { text: 'The fix: move each check to the cheapest place that can prove it. Business rules go into component tests. "Do we still fit together?" goes into contracts. Keep about five end-to-end journeys, and run them in a <b>preview environment</b> created for each pull request (PR), a proposed code change.', status: 'fix', flow: ['prov>tc', 'broker>prov', 'prov>prev', 'e2e>prev'], ok: ['e2e', 'prev', 'broker'], badges: { e2e: ['5 journeys · 6 min', 'ok'] }, tone: 'ok' },
+          { text: '<b>Choose end-to-end tests</b> only for a handful of journeys that matter most, such as sign up, pay and refund. <b>Do not choose a big end-to-end suite as the deploy gate</b> once you have more than a few services: it makes every team wait for every other team.', status: 'choose', nodes: ['e2e'], badges: { e2e: ['few, critical only', 'info'] } }
         ]
       },
       {
-        id: 'prod', title: 'A bug only production can find', tone: 'err',
+        id: 'prod', title: 'A bug that only production can find', tone: 'err',
         steps: [
-          { text: 'A new Orders version passes unit, component and contract tests. It adds a query that is fast on test data and slow on the real 300 GB table. No pre-production test has that data.', flow: ['pipe>gate', 'gate>broker'], ok: ['gate'], badges: { gate: ['yes', 'ok'] } },
-          { text: 'The pipeline deploys a <b>canary</b>: 5% of traffic goes to the new version. The other 95% is untouched.', flow: ['pipe>canary'], badges: { canary: '5% of traffic' } },
-          { text: 'Automated analysis compares canary and baseline. p99 latency is three times higher. The pipeline <b>rolls back by itself</b>; most users never saw the slow version.', flow: ['canary>pipe'], err: ['canary'], badges: { canary: ['p99 ×3 → rollback', 'err'] }, tone: 'err' },
-          { text: 'A <b>synthetic check</b> places a test order every minute. It also covers what a canary misses: a journey nobody is using at 3 a.m., or a dependency that broke without any deploy.', flow: ['synth>prod'], ok: ['synth', 'prod'], badges: { synth: ['journey ok', 'ok'] } },
-          { text: 'The lesson is not "tests failed". It is that data volume, real traffic mix and other teams\' live versions exist only in production, so <b>production must be a planned test stage</b>.', nodes: ['prod', 'canary', 'synth'], ok: ['prod'], tone: 'ok' }
+          { text: 'A new Orders version passes its unit, component and contract tests. It adds a database query that is fast on test data and slow on the real 300 GB table. No test before production has that data. This is a gap that no earlier test can close.', status: 'problem', flow: ['pipe>gate', 'gate>broker'], ok: ['gate'], badges: { gate: ['yes', 'ok'] } },
+          { text: 'The pipeline deploys a <b>canary</b>: 5% of the traffic goes to the new version. The other 95% of users still get the old version.', status: 'correct', flow: ['pipe>canary'], badges: { canary: '5% of traffic' } },
+          { text: 'An automatic comparison of the canary with the old version shows that the slowest 1% of requests (the 99th percentile, p99) take three times longer. The pipeline <b>rolls back by itself</b>. This is the fix working: most users never saw the slow version.', status: 'fix', flow: ['canary>pipe'], err: ['canary'], badges: { canary: ['p99 ×3 → rollback', 'err'] }, tone: 'err' },
+          { text: 'A <b>synthetic check</b> places a test order every minute. It covers what a canary misses: a journey that nobody happens to use at 3 a.m., or a dependency that broke without any deploy.', status: 'fix', flow: ['synth>prod'], ok: ['synth', 'prod'], badges: { synth: ['journey ok', 'ok'] } },
+          { text: 'The lesson is not that the tests failed. Real data volume, the real mix of traffic and the live versions of other teams\' services exist only in production. <b>Always plan production as a test stage</b>: choose a canary with automatic rollback for every deploy, and add synthetic checks for the journeys the business depends on.', status: 'choose', nodes: ['prod', 'canary', 'synth'], ok: ['prod'], tone: 'ok' }
+        ]
+      },
+      {
+        id: 'choose', title: 'So which do you choose?', tone: 'info',
+        steps: [
+          { text: 'Ask of every check: <b>what is the cheapest test that can prove this?</b> A check that needs one service should not need forty. The answer puts each check in one of the places below.', status: 'choose', nodes: ['prov', 'broker', 'e2e', 'prod'] },
+          { text: '<b>"Does this service work?"</b> Choose unit tests for pure logic and component tests with real containers for everything else. These are most of your tests and run in minutes.', status: 'correct', flow: ['prov>tc'], ok: ['prov', 'tc'], badges: { prov: ['most tests live here', 'ok'] }, tone: 'ok' },
+          { text: '<b>"Do two services still fit together?"</b> Choose consumer-driven contracts plus the can-i-deploy gate for every internal boundary. Choose a published specification when the consumers are unknown, as for a public API.', status: 'correct', flow: ['cons>broker', 'broker>prov', 'pipe>gate', 'gate>broker'], ok: ['broker', 'gate'], badges: { gate: ['gate for every deploy', 'ok'] }, tone: 'ok' },
+          { text: '<b>"Does the whole journey work?"</b> Choose a few end-to-end tests for the most important journeys, run in a preview environment per pull request. When a full copy of the system becomes too slow or costly to start, deploy only the changed service and route test requests to it.', status: 'correct', flow: ['prov>prev', 'e2e>prev'], ok: ['e2e', 'prev'], badges: { e2e: ['about 5 journeys', 'ok'] }, tone: 'ok' },
+          { text: '<b>"Does it work with real data and load?"</b> Only production can say. Choose a canary with automatic rollback, plus synthetic checks.', status: 'correct', flow: ['pipe>canary', 'canary>prod', 'synth>prod'], ok: ['canary', 'synth'], badges: { canary: ['small share first', 'ok'] }, tone: 'ok' },
+          { text: '<b>Never:</b> hand-written mocks as the only proof that services fit; a big flaky end-to-end suite as the gate for every team; re-running until the suite passes; a deploy to all users with no canary. Each one either hides real bugs or makes every team wait.', status: 'wrong', nodes: ['e2e', 'mock', 'prod'], err: ['e2e'], badges: { e2e: ['not as the gate', 'err'] }, tone: 'err' }
         ]
       }
     ],
 
     knobs: {
-      intro: 'Each control is a real choice for a group of about 40 services owned by 8 teams. Meter values are <em>illustrative</em> judgements, not benchmarks.',
+      intro: 'You are choosing the test strategy for about 40 services owned by 8 teams. Each row is one real choice: what most of your tests are, where services are tried together, what must pass before a deploy, and what you check after it. Pick one option in each row, then read the diagram, the meters and the verdict. A long green bar is good and a short red bar is bad. The meter values are <em>illustrative</em> judgements, not measurements.',
+      meterHelp: {
+        'Feedback time': 'How long a developer waits to learn whether a change is safe. A longer bar means a shorter wait.',
+        'Flakiness': 'How often tests fail although nothing is broken. A longer bar means fewer false failures.',
+        'Integration bugs caught early': 'Share of "services no longer fit together" bugs found before production. Higher is better.',
+        'Team independence': 'Whether a team can deploy without waiting for other teams. Higher is better.',
+        'Environment cost & upkeep': 'Money and effort spent on test environments. A shorter bar means more cost.',
+        'Damage from an escaped bug': 'How many users a bug hurts when it does reach production. A longer bar means less damage.'
+      },
       controls: [
-        { id: 'mix', label: 'Main safety net', type: 'seg', value: 'honey', options: [
-          { v: 'e2e', l: 'Big end-to-end suite' }, { v: 'honey', l: 'Component + contract tests' }, { v: 'unit', l: 'Unit tests + hand mocks' }] },
-        { id: 'env', label: 'Integration environment', type: 'seg', value: 'preview', options: [
-          { v: 'staging', l: 'Shared staging' }, { v: 'preview', l: 'Preview env per PR' }, { v: 'route', l: 'Request routing in a shared env' }] },
-        { id: 'gate', label: 'Deploy gate', type: 'seg', value: 'cid', options: [
-          { v: 'none', l: 'None' }, { v: 'cid', l: 'can-i-deploy' }, { v: 'e2e', l: 'Full E2E must pass' }] },
-        { id: 'prod', label: 'Checks in production', type: 'seg', value: 'synth', options: [
-          { v: 'none', l: 'None' }, { v: 'canary', l: 'Canary + auto rollback' }, { v: 'synth', l: 'Canary + synthetic checks' }] }
+        { id: 'mix', label: 'What most of your tests are (main safety net)', hint: 'The kind of test you rely on most to catch bugs.', type: 'seg', value: 'honey', options: [
+          { v: 'e2e', l: 'Big end-to-end suite', hint: 'Many tests that run whole journeys through all services. Proves the real wiring. Slow, and often red for reasons that are not bugs.' },
+          { v: 'honey', l: 'Component + contract tests', hint: 'Each service is tested alone with a real database, and each boundary with a contract. Fast and reliable. Needs contract tooling on both sides.' },
+          { v: 'unit', l: 'Unit tests + hand mocks', hint: 'Small tests with hand-written fakes of other services and an in-memory database such as H2 (a small database that runs inside the test). Fastest and never flaky. Proves nothing about the real neighbours.' }] },
+        { id: 'env', label: 'Where services are tried together (integration environment)', hint: 'The place where more than one real service runs for testing.', type: 'seg', value: 'preview', options: [
+          { v: 'staging', l: 'Shared staging', hint: 'One long-lived environment for all teams. Cheap to set up. It holds everyone\'s unfinished work, so it breaks often and never matches production.' },
+          { v: 'preview', l: 'Preview env per PR', hint: 'A short-lived environment created for each pull request (PR). Isolated from other teams. You pay for many environments.' },
+          { v: 'route', l: 'Request routing in a shared env', hint: 'Deploy only the changed service into a stable shared environment and send only tagged test requests to it. Cheap to run at large scale. Hard to build.' }] },
+        { id: 'gate', label: 'What must pass before a deploy (deploy gate)', hint: 'The check that is allowed to stop a release.', type: 'seg', value: 'cid', options: [
+          { v: 'none', l: 'None', hint: 'Nothing stops a deploy. Fastest. Test results are only advice and can be ignored.' },
+          { v: 'cid', l: 'can-i-deploy', hint: 'Ask the contract broker whether this version is proven against what is live. Takes seconds and checks exact versions. Covers only what contracts describe.' },
+          { v: 'e2e', l: 'Full E2E must pass', hint: 'The whole end-to-end suite must pass first. Broad coverage. Every team waits in one queue behind a slow, flaky step.' }] },
+        { id: 'prod', label: 'Checks in production', hint: 'What protects users after the deploy has started.', type: 'seg', value: 'synth', options: [
+          { v: 'none', l: 'None', hint: 'The new version goes to all users at once. Nothing to build. Every bug that slipped through hits everyone.' },
+          { v: 'canary', l: 'Canary + auto rollback', hint: 'A small share of real traffic gets the new version first, and it is rolled back automatically if it is worse. Limits the damage to a few users for minutes.' },
+          { v: 'synth', l: 'Canary + synthetic checks', hint: 'A canary, plus scripted test users that run key journeys all the time. Also finds breaks in journeys nobody is using right now.' }] }
       ],
       evaluate(s) {
         const clamp = (x) => Math.max(0.03, Math.min(0.97, x));
@@ -281,22 +322,22 @@
           { k: 'Damage from an escaped bug', v: P === 'none' ? 'all users, until someone notices' : P === 'canary' ? 'a few % of users, minutes' : 'a few % of users; idle journeys covered too', s: clamp(blast) }
         ];
         const notes = [];
-        if (M === 'e2e') notes.push('A test that crosses 6 services fails for 6 services\' reasons. Noise grows with hops and test count; see <b>Model it</b>.');
+        if (M === 'e2e') notes.push('A test that crosses 6 services can fail for the reasons of any of the 6. False failures grow with the number of crossings and the number of tests; see <b>Model it</b>.');
         if (M === 'unit') notes.push('Hand-written mocks encode a guess about the other service. Nothing fails when the real service changes.');
-        if (M === 'honey') notes.push('Spotify calls this shape the <b>honeycomb</b>: most tests exercise one service through its API with real infrastructure; few tests look at implementation details; as few as possible span services.');
-        if (G === 'e2e') notes.push('A full-suite gate turns independent pipelines back into one release train: everyone queues behind the slowest, flakiest step.');
+        if (M === 'honey') notes.push('Spotify calls this shape the <b>honeycomb</b>: most tests exercise one service through its API with real infrastructure; few tests look at implementation details; as few as possible span several services.');
+        if (G === 'e2e') notes.push('A full-suite gate turns independent pipelines back into one shared release: every team queues behind the slowest, flakiest step.');
         if (G === 'cid') notes.push('can-i-deploy needs <code>record-deployment</code> after each deploy. If the broker does not know what is live, its answer is meaningless.');
         if (G === 'none' && M !== 'unit') notes.push('Tests exist but nothing stops a deploy when they are red or stale. The gate is what makes the result binding.');
         if (E === 'staging') notes.push('Shared staging holds everyone\'s unfinished work, so it matches neither your branch nor production.');
-        if (E === 'route') notes.push('Request routing (Uber SLATE, Lyft staging overrides) deploys only the changed service and steers tagged requests to it. It needs context propagation on every hop and isolation for data and queues.');
+        if (E === 'route') notes.push('Request routing (Uber\'s SLATE system, Lyft\'s staging overrides) deploys only the changed service and steers tagged requests to it. Every service on the path must pass the tag on (context propagation), and test data and queues must be kept separate.');
         if (P === 'none') notes.push('Without a canary the first production test of every change is 100% of users.');
         let verdict;
-        if (M === 'unit' && G !== 'cid') verdict = '❌ <b>Green builds, broken integrations.</b> Nothing verifies the boundaries; production is the integration test.';
-        else if (G === 'e2e' || (M === 'e2e' && E === 'staging')) verdict = '⚠ <b>A distributed monolith in the pipeline:</b> services deploy separately on paper but wait for one slow shared suite.';
-        else if (P === 'none') verdict = '⚠ <b>No safety net after deploy.</b> Pre-production tests never see real data volume or the live versions of other services. Add a canary.';
-        else if (M === 'honey' && G === 'cid' && P === 'synth') verdict = '✅ <b>The recommended shape:</b> fast tests per service, verified contracts, a version-aware gate, and production treated as a test stage.';
-        else if (contracts) verdict = '👍 <b>Solid.</b> Boundaries are verified per version. Check the weakest meter for the next improvement.';
-        else verdict = '👍 <b>Workable for a few services.</b> It will not hold as the service count grows: add contracts before adding more end-to-end tests.';
+        if (M === 'unit' && G !== 'cid') verdict = '❌ <b>Bad for any system with more than one service.</b> Every build is green, but nothing checks the boundaries between services, so production is where you find out whether they fit. <b>To fix it:</b> choose "Component + contract tests", or at least the "can-i-deploy" gate.';
+        else if (G === 'e2e' || (M === 'e2e' && E === 'staging')) verdict = '⚠ <b>Bad for teams that want to deploy independently.</b> The services deploy separately on paper, but all of them wait for one slow shared suite that is often red for no reason. <b>To fix it:</b> choose "Component + contract tests" with the "can-i-deploy" gate, and keep only a few end-to-end journeys.';
+        else if (P === 'none') verdict = '⚠ <b>Risky for anything with real users.</b> Tests before production never see real data sizes or the live versions of other services, and with no check in production a bug that slips through reaches everyone. <b>To fix it:</b> choose "Canary + auto rollback".';
+        else if (M === 'honey' && G === 'cid' && P === 'synth') verdict = '✅ <b>Good for a system with many services and teams.</b> Fast tests per service, verified contracts, a gate that checks exact versions, and production used as a planned test stage. The cost is tooling: a contract broker, preview environments and canary automation.';
+        else if (contracts) verdict = '👍 <b>Good.</b> The boundaries between services are verified per version, which is the important part. Look at the shortest bar above: that is the next thing to improve.';
+        else verdict = '👍 <b>Acceptable for a handful of services, bad for many.</b> It will not hold as the number of services grows. <b>To fix it:</b> add contract tests ("Component + contract tests" or the "can-i-deploy" gate) before you add more end-to-end tests.';
         const hide = [];
         if (!contracts) hide.push('mock', 'broker');
         if (G !== 'cid') hide.push('gate');
@@ -318,7 +359,7 @@
         if (big) badges.e2e = ['slow + flaky', 'warn'];
         if (G === 'cid') badges.gate = ['version-aware', 'ok'];
         if (P === 'none') badges.prod = ['100% exposed', 'err'];
-        if (M === 'unit') badges.tc = ['not the real DB', 'warn'];
+        if (M === 'unit') badges.tc = ['not the real database', 'warn'];
         return {
           metrics, verdict, notes: notes.slice(0, 4), labels, hide, flow, badges,
           err: P === 'none' ? ['prod'] : [],
@@ -331,7 +372,7 @@
 
     widget: {
       title: 'Contract lab: change a field, ask can-i-deploy',
-      caption: 'One provider (<b>orders-api</b>) and two consumers. Tap a field to add or remove it in the <b>next</b> version of that application, then ask <b>can-i-deploy</b>. The broker checks the next version against what is <b>live</b> on the other side. Try removing <code>total</code>, then do it safely: add <code>amount</code>, move both consumers over, and remove <code>total</code> last. Turn the gate off to see what reaches production.'
+      caption: 'One provider (<b>orders-api</b>) and two consumers (<b>orders-web</b> and <b>billing</b>). Each box lists response fields: for the provider, the fields it sends; for a consumer, the fields it reads. Every app has a <b>live</b> version (in production now) and a <b>next</b> version (what you are about to deploy). Tap a field to add it to or remove it from the next version, then press a <b>Deploy</b> button. With the gate on, the deploy first asks <b>can-i-deploy</b>: the broker checks the next version against what is live on the other side. Try this order: remove <code>total</code> from orders-api and deploy. The answer is NO, which is the correct result, because both consumers still read it. Now do it the safe way: add <code>amount</code> to orders-api and deploy, switch both consumers from <code>total</code> to <code>amount</code> and deploy them, and remove <code>total</code> last. Finally turn the gate off and repeat the first step to see production break. The log says after each action whether the result is right or wrong, and what to do next.'
     },
 
     realWorld: {
@@ -375,21 +416,21 @@
     tradeoffs: {
       headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
       rows: [
-        ['Checking a boundary', '<b>Contract test</b>: each side tested alone against a shared file; fast, exact failure', '<b>End-to-end test</b>: both sides running; proves the real wiring, slow and noisy', 'Contracts for every internal boundary; end-to-end for a handful of journeys that earn their cost'],
-        ['Who writes the contract', '<b>Consumer-driven</b> (Pact): from consumer tests; shows what is really used', '<b>Provider-driven</b> (OpenAPI spec, Spring Cloud Contract in the producer repo)', 'Consumer-driven when you own both sides; provider-driven for public APIs or many unknown consumers'],
-        ['Dependencies in tests', '<b>Real engine in a container</b> (Testcontainers): finds SQL, migration and broker bugs', '<b>In-memory fake</b> (H2, embedded broker): faster start, different behaviour', 'Containers by default; fakes only for pure logic tests where the engine does not matter'],
-        ['Integration environment', '<b>Preview environment per PR</b>: isolated, costs grow with service count', '<b>Shared baseline + request routing</b>: deploy only what changed, needs context propagation', 'Previews while the system is small; routing once a full copy is too slow or too expensive to start'],
-        ['Deploy gate', '<b>can-i-deploy</b>: seconds, version-aware, covers only what contracts state', '<b>Full regression in staging</b>: broad, slow, couples every team', 'can-i-deploy plus a canary; keep staging regressions for regulated releases that require them'],
-        ['Where to find the rest', '<b>Pre-production load and soak tests</b>: controlled, never quite like production', '<b>Testing in production</b>: canary, shadow traffic, synthetic checks', 'Both, but invest first in the canary: it tests the change with the real data and neighbours']
+        ['Checking a boundary', '<b>Contract test</b>: each side tested alone against a shared file; fast, exact failure', '<b>End-to-end test</b>: both sides running; proves the real wiring, but slow and often red for unrelated reasons', 'Contracts for every internal boundary; end-to-end for a handful of journeys that earn their cost'],
+        ['Who writes the contract', '<b>Consumer-driven</b> (Pact): from consumer tests; shows what is really used', '<b>Provider-driven</b>: the provider publishes the contract (an OpenAPI specification, or Spring Cloud Contract files kept in the provider\'s code)', 'Consumer-driven when you own both sides; provider-driven for public APIs or many unknown consumers'],
+        ['Dependencies in tests', '<b>Real engine in a container</b> (Testcontainers): finds SQL, migration and broker bugs', '<b>In-memory fake</b> (the H2 database, an embedded message broker): starts faster, behaves differently from the real engine', 'Containers by default; fakes only for pure logic tests where the engine does not matter'],
+        ['Integration environment', '<b>Preview environment per pull request</b>: isolated, costs grow with service count', '<b>Shared stable environment + request routing</b>: deploy only what changed; every service must pass a routing tag along with each request', 'Previews while the system is small; routing once a full copy is too slow or too expensive to start'],
+        ['Deploy gate', '<b>can-i-deploy</b>: seconds, version-aware, covers only what contracts state', '<b>Full regression run in staging</b> (re-running all tests to check nothing old broke): broad, slow, makes every team wait on every other', 'can-i-deploy plus a canary; keep staging regressions for regulated releases that require them'],
+        ['Where to find the rest', '<b>Load and soak tests before production</b> (heavy traffic, and long-running traffic): controlled, never quite like production', '<b>Testing in production</b>: canary, shadow traffic (a copy of real requests sent to the new version, with its answers thrown away), synthetic checks', 'Both, but invest first in the canary: it tests the change with the real data and neighbours']
       ]
     },
     failures: [
-      { f: 'Contract drift: mocks or stubs nobody verifies', detect: 'Integration bugs reach production while every build is green', fix: 'Generate stubs from verified contracts only; fail the provider build on any unverified pact; gate deploys with can-i-deploy.' },
-      { f: 'Over-specified contracts', detect: 'Provider builds break on harmless changes (a new field, a different example value)', fix: 'Use type and regex matchers, not exact values; assert only the fields the consumer reads; never test provider business rules through a pact.' },
+      { f: 'Contract drift: mocks or stubs nobody verifies', detect: 'Integration bugs reach production while every build is green', fix: 'Generate stubs from verified contracts only; fail the provider build when any contract has not been verified; gate deploys with can-i-deploy.' },
+      { f: 'Over-specified contracts', detect: 'Provider builds break on harmless changes (a new field, a different example value)', fix: 'Match on the type or on a text pattern (a regular expression), not on exact values; assert only the fields the consumer reads; never test the provider\'s business rules through a contract.' },
       { f: 'Broker does not know what is live', detect: 'can-i-deploy passes, production still breaks; the "deployed" list is stale', fix: 'Make <code>record-deployment</code> the last step of every deploy pipeline, and record rollbacks too.' },
-      { f: 'Flaky end-to-end gate', detect: 'Re-run rate climbs; median time from merge to deploy grows; people skip the suite', fix: 'Quarantine and fix or delete flaky tests; move assertions down a layer; cut the suite to critical journeys.' },
-      { f: 'Provider states rot', detect: 'Verification fails on setup, not on the response; teams disable the failing interaction', fix: 'Keep state names few and stable; implement them with the service\'s own repositories; review them like API changes.' },
-      { f: 'Preview environments pile up', detect: 'Cloud bill and cluster quota grow with open pull requests', fix: 'Time-to-live on every environment; deploy only changed services and route to a shared baseline for the rest.' },
+      { f: 'Flaky end-to-end gate', detect: 'Re-run rate climbs; median time from merge to deploy grows; people skip the suite', fix: 'Take flaky tests out of the gate (quarantine), then fix or delete them; move each check to a cheaper kind of test; cut the suite to the critical journeys.' },
+      { f: 'Provider states (the test data set-up a contract asks for) stop working', detect: 'Verification fails on setup, not on the response; teams disable the failing interaction', fix: 'Keep state names few and stable; implement them with the service\'s own repositories; review them like API changes.' },
+      { f: 'Preview environments pile up', detect: 'Cloud bill and cluster quota grow with open pull requests', fix: 'Give every environment an expiry time after which it is deleted; deploy only the changed services and route to a shared stable environment for the rest.' },
       { f: 'Test traffic pollutes production data', detect: 'Synthetic orders appear in revenue reports or trigger real emails', fix: 'Mark test tenants end to end; filter them in analytics and billing; use sandbox modes of third parties.' }
     ],
 

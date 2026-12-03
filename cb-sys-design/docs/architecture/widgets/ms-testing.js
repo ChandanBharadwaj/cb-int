@@ -29,14 +29,14 @@ SD.widget('ms-testing', function (root, ctx) {
 
   // ---- static shell
   const gateBtn = el('button', { class: 'btn primary' });
-  const syncGate = () => { gateBtn.textContent = 'Gate: ' + (gate ? 'on' : 'off'); gateBtn.classList.toggle('primary', gate); };
-  gateBtn.onclick = () => { gate = !gate; syncGate(); say(gate ? '🛡 Gate on: every deploy asks the broker first.' : '⚠ Gate off: deploys go straight to production, as with unverified mocks.'); };
+  const syncGate = () => { gateBtn.textContent = 'can-i-deploy gate: ' + (gate ? 'on' : 'off'); gateBtn.classList.toggle('primary', gate); };
+  gateBtn.onclick = () => { gate = !gate; syncGate(); say(gate ? '🛡 Gate on: every deploy asks the broker first. This is the safe setting.' : '⚠ Gate off: deploys go straight to production with no check, as when teams rely on hand-written mocks. A breaking change will now reach users.'); };
   const dep = (key, label) => { const b = el('button', { class: 'btn', text: label }); b.onclick = () => deploy(A[key]); return b; };
   const preset = el('button', { class: 'btn', text: 'Try: rename total → amount' });
-  preset.onclick = () => { A.api.next.delete('total'); A.api.next.add('amount'); say('Provider <b>next</b> version now sends <code>amount</code> instead of <code>total</code>. Ask can-i-deploy for orders-api.'); render(); };
+  preset.onclick = () => { A.api.next.delete('total'); A.api.next.add('amount'); say('The <b>next</b> version of orders-api now sends <code>amount</code> instead of <code>total</code>. This is a one-step rename, the risky way. Press <b>Deploy orders-api</b> to see what the gate says.'); render(); };
   const resetBtn = el('button', { class: 'btn', text: '↺ Reset' });
-  resetBtn.onclick = () => { reset(); log.innerHTML = ''; say('Reset. Tap a field to change the <b>next</b> version of an app.'); render(); };
-  root.append(el('div', { class: 'w-controls' }, dep('api', '▶ can-i-deploy orders-api'), dep('web', '▶ orders-web'), dep('bill', '▶ billing'), gateBtn, preset, resetBtn));
+  resetBtn.onclick = () => { reset(); log.innerHTML = ''; say('Reset. Tap a field to change the <b>next</b> version of an app, then press its Deploy button.'); render(); };
+  root.append(el('div', { class: 'w-controls' }, dep('api', '▶ Deploy orders-api'), dep('web', '▶ Deploy orders-web'), dep('bill', '▶ Deploy billing'), gateBtn, preset, resetBtn));
   const stage = el('div', { class: 'w-stage' });
   const legend = el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '● in live and next &nbsp; <b style="color:var(--ok)">+</b> added in next &nbsp; <b style="color:var(--warn)">−</b> removed in next &nbsp; ○ not used &nbsp; <b style="color:var(--err)">red</b> = blocks the deploy' });
   const stats = el('div', { class: 'w-stats' });
@@ -45,18 +45,18 @@ SD.widget('ms-testing', function (root, ctx) {
   function say(t) { log.prepend(el('div', { html: t })); while (log.children.length > 30) log.lastChild.remove(); }
 
   function deploy(app) {
-    if (same(app)) { say('<b>' + app.name + '</b>: next equals live, nothing to deploy. Tap a field in its box first.'); return; }
+    if (same(app)) { say('<b>' + app.name + '</b>: the next version is the same as the live one, so there is nothing to deploy. Tap a field in its box first.'); return; }
     const fails = check(app), nv = app.v + 1;
     const why = fails.map((f) => app.role === 'provider'
       ? f.other.name + ' v' + f.other.v + ' (live) reads <code>' + f.m.join(', ') + '</code>, which v' + nv + ' does not send'
       : 'it reads <code>' + f.m.join(', ') + '</code>, which orders-api v' + A.api.v + ' (live) does not send').join('; ');
     if (fails.length && gate) {
-      say('✖ can-i-deploy ' + app.name + ' v' + nv + ' → production: <b>NO</b>. ' + why + '.' + (app.role === 'consumer' ? ' Deploy the provider change first.' : ' Keep the field until those consumers stop reading it.'));
+      say('✖ can-i-deploy ' + app.name + ' v' + nv + ' → production: <b>NO, blocked</b>. This is the gate working: a break was caught before users saw it. Reason: ' + why + '.' + (app.role === 'consumer' ? ' <b>To fix it:</b> deploy the provider change that adds the field first, then this consumer.' : ' <b>To fix it:</b> keep the field (add the new one beside it), move those consumers over, and remove it last.'));
       render(); return;
     }
     app.live = new Set(app.next); app.v = nv;
-    if (fails.length) { incidents++; say('💥 Deployed ' + app.name + ' v' + nv + ' with no gate: ' + why + '. <b>Production is broken.</b>'); }
-    else say('✔ can-i-deploy ' + app.name + ' v' + nv + ' → production: <b>YES</b>. Verified against every live partner. Deployed and recorded.');
+    if (fails.length) { incidents++; say('💥 Deployed ' + app.name + ' v' + nv + ' with no gate: ' + why + '. <b>Production is broken.</b> This is the wrong outcome, and the gate would have stopped it. Turn the gate on, or press Reset.'); }
+    else say('✔ can-i-deploy ' + app.name + ' v' + nv + ' → production: <b>YES</b>. Correct and safe: this version is verified against every live partner. Deployed, and the broker recorded the new live version.');
     render();
   }
 
@@ -106,13 +106,13 @@ SD.widget('ms-testing', function (root, ctx) {
     // the slice of the broker matrix that can-i-deploy reads
     stats.innerHTML = '';
     const cell = (k, okk) => stats.append(el('span', { class: 'w-stat', html: k + ': <b style="color:var(--' + (okk ? 'ok' : 'err') + ')">' + (okk ? '✓' : '✖') + '</b>' }));
-    consumers().forEach((c) => cell(c.name + ' live × api next', !missing(c.live, A.api.next).length));
-    consumers().forEach((c) => cell(c.name + ' next × api live', !missing(c.next, A.api.live).length));
+    consumers().forEach((c) => cell(c.name + ' (live) works with api (next)', !missing(c.live, A.api.next).length));
+    consumers().forEach((c) => cell(c.name + ' (next) works with api (live)', !missing(c.next, A.api.live).length));
     stats.append(el('span', { class: 'w-stat', html: 'production: <b style="color:var(--' + (bad.length ? 'err' : 'ok') + ')">' + (bad.length ? 'broken' : 'healthy') + '</b>' }));
     stats.append(el('span', { class: 'w-stat', html: 'incidents: <b>' + incidents + '</b>' }));
   }
 
   reset(); syncGate(); render();
-  say('Tap <code>total</code> in orders-api to remove it from the next version, then press ▶ can-i-deploy orders-api. Fields a consumer does not read (try <code>status</code> for billing) are free to change.');
+  say('Try this: tap <code>total</code> in orders-api to remove it from the next version, then press <b>▶ Deploy orders-api</b>. The gate should say NO. Fields a consumer does not read (try <code>status</code> for billing) are free to change.');
   ctx.onResize((n) => { narrow = n; render(); });
 });

@@ -10,13 +10,13 @@ SD.widget('ms-operations', function (root, ctx) {
   const frac = (arr, v) => arr.filter((x) => x === v).length / N;
   function errRate() { let e = 0; for (let w = 1; w <= 3; w++) for (let r = 1; r <= 3; r++) if (!compat(w, r)) e += frac(S.P, w) * frac(S.C, r); return e; }
   function hint() {
-    if (errRate() > 0) return '⚠ Some live writer/reader pairs cannot talk (red cells with traffic). Roll back, or finish the rollout to see where it ends.';
+    if (errRate() > 0) return '⚠ <b>This is the problem:</b> some writer and reader versions that are live right now cannot work together (the bright red cells), so messages are failing. To fix it, roll the service back to the version it had. Or finish the rollout to see where it ends.';
     const pmin = Math.min(...S.P), pmax = Math.max(...S.P), cmin = Math.min(...S.C), cmax = Math.max(...S.C);
-    if (pmax === 1 && cmax === 1) return 'Step 1, <b>expand</b>: roll the producer to v2. It writes both fields, so old readers keep working.';
-    if (pmin === 2 && pmax === 2 && cmin === 1) return 'Step 2, <b>migrate</b>: roll the consumer to v2 (reads <code>total</code>, falls back to <code>amount</code>).';
-    if (pmin === 2 && pmax === 2 && cmin >= 2) return 'Step 3, <b>contract</b>: no reader needs <code>amount</code> any more. Roll the producer to v3.';
-    if (pmin === 3 && cmin >= 2) return '✅ Rename done. Every step was compatible with the version before it, so rollback was possible at each point.';
-    return 'Old and new pods are serving together. This overlap happens in every rolling deploy.';
+    if (pmax === 1 && cmax === 1) return 'Safe so far. Step 1, <b>expand</b>: roll the producer to v2. It writes both fields, so old readers keep working.';
+    if (pmin === 2 && pmax === 2 && cmin === 1) return 'That step was safe. Step 2, <b>migrate</b>: roll the consumer to v2 (it reads <code>total</code> and falls back to <code>amount</code>).';
+    if (pmin === 2 && pmax === 2 && cmin >= 2) return 'That step was safe. Step 3, <b>contract</b>: no reader needs <code>amount</code> any more, so it is safe to roll the producer to v3.';
+    if (pmin === 3 && cmin >= 2) return '✅ <b>Rename done, the right way.</b> Every step worked with the version before it, so messages kept flowing and a rollback was possible at each point.';
+    return 'Old and new pods are serving together, and every live pair can work together, so this state is safe. This overlap happens in every rolling deploy.';
   }
 
   function build(narrow) {
@@ -25,21 +25,21 @@ SD.widget('ms-operations', function (root, ctx) {
     const mk = (label, key, arrKey) => {
       const wrap = el('div', { class: 'w-seg', role: 'group', 'aria-label': label });
       const btns = [1, 2, 3].map((v) => {
-        const b = el('button', { class: 'btn', text: 'v' + v });
+        const b = el('button', { class: 'btn', text: 'v' + v + ' (' + (arrKey === 'P' ? 'writes ' + WR[v] : 'reads ' + RD[v]) + ')' });
         b.onclick = () => {
           if (S[key] === v && S[arrKey].every((x) => x === v)) return;
           S[key] = v; sync();
-          say('▶ Rolling <b>' + label.toLowerCase() + '</b> to v' + v + ' (' + (arrKey === 'P' ? 'writes ' + WR[v] : 'reads ' + RD[v]) + '), one pod at a time. The other service is not touched.');
+          say('▶ Rolling <b>' + label.toLowerCase() + '</b> to v' + v + ' (' + (arrKey === 'P' ? 'writes ' + WR[v] : 'reads ' + RD[v]) + '), one pod at a time. The other service is not touched. Watch the dots: red means a message could not be read.');
         };
         wrap.append(b); return b;
       });
       const sync = () => btns.forEach((b, i) => b.classList.toggle('primary', S[key] === i + 1));
       sync();
-      return { node: el('label', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, label + ' → ', wrap), sync };
+      return { node: el('label', { style: { display: 'inline-flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' } }, 'Roll ' + label.toLowerCase() + ' to ', wrap), sync };
     };
     const pc = mk('Producer', 'pT', 'P'), cc = mk('Consumer', 'cT', 'C');
     const rs = el('button', { class: 'btn', text: '↺ Reset' });
-    rs.onclick = () => { S.P = [1, 1, 1, 1]; S.C = [1, 1, 1, 1]; S.pT = 1; S.cT = 1; S.ok = 0; S.bad = 0; pc.sync(); cc.sync(); log.innerHTML = ''; say('Reset: producer v1 writes <code>amount</code>, consumer v1 reads <code>amount</code>.'); };
+    rs.onclick = () => { S.P = [1, 1, 1, 1]; S.C = [1, 1, 1, 1]; S.pT = 1; S.cT = 1; S.ok = 0; S.bad = 0; pc.sync(); cc.sync(); log.innerHTML = ''; say('Reset: producer v1 writes <code>amount</code>, consumer v1 reads <code>amount</code>. Everything works.'); };
     root.append(el('div', { class: 'w-controls' }, pc.node, cc.node, rs));
 
     const W = narrow ? 360 : 700, pw = 78, ph = 46, gap = 8;
@@ -107,7 +107,7 @@ SD.widget('ms-operations', function (root, ctx) {
       arr[i] = target;
       if (arr.every((x) => x === target)) {
         const e = errRate();
-        say((e > 0 ? '✖ ' : '✔ ') + who + ' rollout finished: all pods on v' + target + '. ' + (e > 0 ? '<b>' + Math.round(e * 100) + '% of messages now fail</b> and will keep failing until one side changes.' : 'No incompatible pair is live.'));
+        say((e > 0 ? '✖ ' : '✔ ') + who + ' rollout finished: all pods on v' + target + '. ' + (e > 0 ? '<b>' + Math.round(e * 100) + '% of messages now fail</b> and will keep failing until one side changes. <b>This is the wrong outcome:</b> a breaking change went out in one step. Fix: roll back, then use expand, migrate, contract.' : 'Every writer and reader version that is live can work together. <b>This step was safe.</b>'));
       }
     }
     let acc = 0;
@@ -136,7 +136,7 @@ SD.widget('ms-operations', function (root, ctx) {
     });
     ui = { say };
     paint();
-    say('Both services are on v1. Try <b>Producer → v3</b> first to see a one-step rename fail during and after the rollout. Then reset and follow the hints.');
+    say('Both services are on v1 and every message is read. Try this: roll the <b>producer to v3</b> first, to see a one-step rename fail during and after the rollout. Then press Reset and follow the hints under the picture.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

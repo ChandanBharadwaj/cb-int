@@ -52,29 +52,29 @@ SD.widget('ms-data', function (root, ctx) {
     }
     function command(cmd, who) {
       const state = load(), d = decide(state, cmd);
-      if (d.err) { say('✖ ' + (who || 'Command') + ' rejected by the <b>write model</b>: ' + d.err + '. No event stored.'); return; }
+      if (d.err) { say('✖ ' + (who || 'Command') + ' rejected by the <b>write model</b>: ' + d.err + '. No event stored. <b>This is correct:</b> the rule is checked against the current state before anything is saved.'); return; }
       append(state.version, d.ev);
-      say('✔ ' + (who || 'Command') + ': appended <b>v' + events.length + ' ' + d.ev.type + (d.ev.sku ? ' ' + d.ev.sku : '') + '</b> (expected v' + state.version + ').');
+      say('✔ ' + (who || 'Command') + ': appended <b>v' + events.length + ' ' + d.ev.type + (d.ev.sku ? ' ' + d.ev.sku : '') + '</b> (expected v' + state.version + '). Saved. The read model shows it only after the projector has copied it.');
     }
     function twoWriters() {
       const a = load(), b = load();                             // both read the same version
-      if (a.status !== 'OPEN') { say('✖ Cart is checked out: both writers are rejected by the business rule.'); return; }
+      if (a.status !== 'OPEN') { say('✖ Cart is checked out: both writers are rejected by the business rule. This is correct. Press Reset to try two writers on an open cart.'); return; }
       append(a.version, { type: 'ItemAdded', sku: 'tea' });
       say('Writer A and writer B both loaded <b>v' + a.version + '</b>. A appends v' + events.length + ' ✔.');
       if (!append(b.version, { type: 'ItemAdded', sku: 'mug' })) {
         st.rejected++;
-        say('✖ Writer B appends with expected v' + b.version + ', but the stream is at v' + events.length + ': <b>version conflict</b>. Nothing was overwritten.');
+        say('✖ Writer B appends with expected v' + b.version + ', but the stream is at v' + events.length + ': <b>version conflict</b>. <b>This is the correct result:</b> nothing was overwritten. B must reload the new state and decide again.');
         command('mug', 'Writer B (reloaded, retried)');
       }
     }
     function readView() {
       const behind = events.length - cp;
       if (behind) st.stale++;
-      say('🔎 Query the <b>read model</b>: ' + view.items + ' items, $' + view.total + ', ' + view.status + ' (as of v' + view.version + '). ' + (behind ? '⚠ <b>Stale</b>: the write model is at v' + events.length + ', ' + behind + ' event(s) not projected yet.' : 'Up to date with the write model.'));
+      say('🔎 Query the <b>read model</b>: ' + view.items + ' items, $' + view.total + ', ' + view.status + ' (as of v' + view.version + '). ' + (behind ? '⚠ <b>Stale (out of date)</b>: the write model is at v' + events.length + ', ' + behind + ' event(s) not copied yet. Acceptable for a list screen. <b>Wrong for a decision</b> such as "may this cart check out": decisions must use the write model.' : 'Up to date with the write model. This is the correct answer.'));
     }
     function rebuild() {
       view = empty(); cp = 0; rebuilding = true; nextReplay = now;
-      say('♻ Read model dropped. Checkpoint reset to 0: <b>replaying all ' + events.length + ' events</b> to rebuild it.');
+      say('♻ Read model thrown away. Its checkpoint (the number of the last event it applied) is reset to 0: <b>replaying all ' + events.length + ' events</b> to rebuild it. This is safe because the events are the truth and the read model is only a copy.');
     }
 
     const btn = (text, fn, primary) => { const b = el('button', { class: 'btn' + (primary ? ' primary' : ''), text }); b.onclick = () => { fn(); paint(); }; return b; };
@@ -84,18 +84,18 @@ SD.widget('ms-data', function (root, ctx) {
     lagSel.addEventListener('change', () => { opt.lag = +lagSel.value; });
     const pauseB = el('button', { class: 'btn' });
     const syncP = () => { pauseB.textContent = opt.paused ? '▶ Resume projector' : '⏸ Pause projector'; pauseB.classList.toggle('primary', opt.paused); };
-    pauseB.onclick = () => { opt.paused = !opt.paused; syncP(); say(opt.paused ? '⏸ Projector stopped (crash or deploy). Writes still succeed; the read model falls behind.' : '▶ Projector resumed from checkpoint v' + cp + '. It catches up; nothing is lost.'); paint(); };
+    pauseB.onclick = () => { opt.paused = !opt.paused; syncP(); say(opt.paused ? '⏸ Projector stopped (as in a crash or a deploy). Writes still succeed, which is good. <b>The problem:</b> the read model falls further behind with every write, so readers see old data.' : '▶ Projector resumed from checkpoint v' + cp + '. It catches up and nothing is lost, because it remembered where it stopped.'); paint(); };
     root.append(el('div', { class: 'w-controls' },
       btn('+ tea $4', () => command('tea'), true), btn('+ mug $9', () => command('mug'), true), btn('− remove last', () => command('remove')), btn('Checkout', () => command('checkout')),
-      btn('⚔ Two writers', twoWriters), btn('🔎 Read view', readView),
-      el('label', null, 'Lag ', lagSel), pauseB, btn('♻ Rebuild view', rebuild),
+      btn('⚔ Two writers at once', twoWriters), btn('🔎 Read the read model', readView),
+      el('label', null, 'Projector delay ', lagSel), pauseB, btn('♻ Rebuild read model', rebuild),
       btn('Reset', () => { reset(); log.innerHTML = ''; hint(); })));
 
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'Event stream, write model and read model', style: narrow ? '' : 'max-width:780px;display:block;margin:0 auto' });
     stage.append(S);
     root.append(stage, stats, log);
-    const hint = () => say('Add a few items, then press <b>Read view</b> before the projector catches up. Try <b>Two writers</b>, then pause the projector and <b>Rebuild</b>.');
+    const hint = () => say('Try this: add a few items, then press <b>Read the read model</b> before the projector catches up (events marked "pending"). You get an out-of-date answer. Then try <b>Two writers at once</b>, then pause the projector and <b>Rebuild read model</b>.');
 
     const T = (x, y, s, a, fill, w) => svg('text', { x, y, text: s, 'text-anchor': a || 'start', fill: fill || 'var(--text)', style: 'font:' + (w || 600) + ' ' + F + 'px var(--sans)' });
     function panel(x, w, title, s, tone, foot) {
@@ -116,13 +116,13 @@ SD.widget('ms-data', function (root, ctx) {
         S.append(svg('rect', { x: 4, y, width: W - 8, height: RH - 5, rx: 6, fill: 'var(--surface-2)', stroke: col, 'stroke-width': done ? 1.5 : 2 }));
         S.append(T(12, y + 17, 'v' + e.v, 'start', 'var(--text-3)', 700));
         S.append(T(narrow ? 46 : 56, y + 17, e.type + (e.sku ? ' ' + e.sku : '')));
-        S.append(T(W - 12, y + 17, done ? 'projected' : 'pending', 'end', col, 600));
+        S.append(T(W - 12, y + 17, done ? 'in read model' : 'pending', 'end', col, 600));
       }
       const half = (W - 12) / 2, w = fold(events.length), behind = events.length - cp;
       panel(4, half, 'Write model', w, 'info', 'fold of v' + w.version);
       panel(8 + half, half, 'Read model', view, behind ? 'warn' : 'ok', behind ? 'at v' + cp + ' · ' + behind + ' behind' : 'at v' + cp + ' · current');
       stats.innerHTML = '';
-      [['events', events.length], ['projector checkpoint', 'v' + cp + (opt.paused ? ' (paused)' : rebuilding ? ' (replaying)' : '')], ['last load replayed', st.replayed], ['version conflicts', st.rejected], ['stale reads served', st.stale]]
+      [['events', events.length], ['projector checkpoint', 'v' + cp + (opt.paused ? ' (paused)' : rebuilding ? ' (replaying)' : '')], ['last load replayed', st.replayed], ['version conflicts', st.rejected], ['out-of-date reads served', st.stale]]
         .forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: a + ': <b>' + b + '</b>' })));
     }
     // Query side: apply events in order, one at a time, once they are older than the lag. Checkpoint moves with the view.
@@ -133,7 +133,7 @@ SD.widget('ms-data', function (root, ctx) {
         const e = events[cp];
         if (rebuilding ? now < nextReplay : now < e.at + opt.lag) break;
         view = apply(view, e); cp++; changed = true;
-        if (rebuilding) { nextReplay = now + 150; if (cp === events.length) { rebuilding = false; say('♻ Rebuild finished at v' + cp + ': the read model equals the fold of the stream again.'); } break; }
+        if (rebuilding) { nextReplay = now + 150; if (cp === events.length) { rebuilding = false; say('♻ Rebuild finished at v' + cp + ': the read model matches the write model again. <b>Correct:</b> a lost or broken copy can always be rebuilt from the events.'); } break; }
       }
       if (rebuilding && cp >= events.length) rebuilding = false;
       if (changed) paint();
