@@ -39,20 +39,20 @@ SD.widget('resiliency-patterns', function (root, ctx) {
       B.probeRes.push(ok);
       if (B.probeRes.length >= PROBES) {
         const fr = B.probeRes.filter((x) => !x).length / B.probeRes.length;
-        if (fr >= THR) { B.state = 'OPEN'; B.openedAt = B.t; B.log.push(`${B.t.toFixed(1)} s · probes ${Math.round(fr * 100)}% failed → <b>OPEN</b> again`); }
-        else { B.state = 'CLOSED'; B.win = []; B.log.push(`${B.t.toFixed(1)} s · ${PROBES} probes OK → <b>CLOSED</b>`); }
+        if (fr >= THR) { B.state = 'OPEN'; B.openedAt = B.t; B.log.push(`${B.t.toFixed(1)} s · ${Math.round(fr * 100)}% of the test calls failed → <b>OPEN</b> again. Correct: the dependency is still down, so keep refusing.`); }
+        else { B.state = 'CLOSED'; B.win = []; B.log.push(`${B.t.toFixed(1)} s · ${PROBES} test calls worked → <b>CLOSED</b>. The dependency is back and normal traffic resumes, with no person involved.`); }
       }
       return;
     }
     if (B.state !== 'CLOSED') return;                    // late results while OPEN are ignored
     B.win.push(ok); if (B.win.length > WIN) B.win.shift();
     const fr = B.win.filter((x) => !x).length / B.win.length;
-    if (breakerOn && B.win.length >= MINC && fr >= THR) { B.state = 'OPEN'; B.openedAt = B.t; B.log.push(`${B.t.toFixed(1)} s · failure rate ${Math.round(fr * 100)}% of ${B.win.length} calls → <b>OPEN</b>`); }
+    if (breakerOn && B.win.length >= MINC && fr >= THR) { B.state = 'OPEN'; B.openedAt = B.t; B.log.push(`${B.t.toFixed(1)} s · ${Math.round(fr * 100)}% of the last ${B.win.length} calls failed → <b>OPEN</b>. From now on calls are refused at once and do not wait for a timeout.`); }
   }
   function step(B, dt) {
     B.t += dt;
     B.pending = B.pending.filter((p) => { if (p.at <= B.t) { record(B, p.ok); return false; } return true; });
-    if (B.state === 'OPEN' && B.t - B.openedAt >= WAIT) { B.state = 'HALF-OPEN'; B.probes = 0; B.probeRes = []; B.log.push(`${B.t.toFixed(1)} s · waited ${WAIT} s → <b>HALF-OPEN</b>, ${PROBES} probes`); }
+    if (B.state === 'OPEN' && B.t - B.openedAt >= WAIT) { B.state = 'HALF-OPEN'; B.probes = 0; B.probeRes = []; B.log.push(`${B.t.toFixed(1)} s · waited ${WAIT} s → <b>HALF-OPEN</b>: ${PROBES} test calls are let through to see if the dependency is back.`); }
     if (Math.random() < RATE * dt) {
       B.users++;
       const pass = !breakerOn || B.state === 'CLOSED' || (B.state === 'HALF-OPEN' && B.probes < PROBES);
@@ -79,18 +79,18 @@ SD.widget('resiliency-patterns', function (root, ctx) {
 
     // controls
     const runBtn = el('button', { class: 'btn primary', text: '▶ Run outage' });
-    const cbBtn = el('button', { class: 'btn', text: 'Breaker: on' });
+    const cbBtn = el('button', { class: 'btn', text: 'Circuit breaker: on' });
     const outV = el('b', { text: outage + ' s' });
     const outIn = el('input', { type: 'range', min: 1, max: 4, step: 0.5, value: outage, 'aria-label': 'Outage length' });
     outIn.addEventListener('input', () => { outage = +outIn.value; outV.textContent = outage + ' s'; });
-    cbBtn.addEventListener('click', () => { breakerOn = !breakerOn; cbBtn.textContent = 'Breaker: ' + (breakerOn ? 'on' : 'off'); run(); });
+    cbBtn.addEventListener('click', () => { breakerOn = !breakerOn; cbBtn.textContent = 'Circuit breaker: ' + (breakerOn ? 'on' : 'off'); run(); });
     runBtn.addEventListener('click', run);
-    root.append(el('div', { class: 'w-controls' }, runBtn, cbBtn, el('label', null, 'Outage ', outV, ' ', outIn)));
+    root.append(el('div', { class: 'w-controls' }, runBtn, cbBtn, el('label', null, 'Outage lasts ', outV, ' ', outIn)));
 
     const stage = el('div', { class: 'w-stage' });
     const S = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': 'Circuit breaker state machine and retry storm charts' });
     stage.append(S); root.append(stage);
-    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b>trip</b> = ≥ 50% of the last 20 calls failed (min 10) · <b>wait</b> = 2 s open · <b>ok / fail</b> = result of 4 probe calls. Squares: the sliding window (<b style="color:var(--ok)">■</b> ok, <b style="color:var(--err)">■</b> failed). Charts: calls per 200 ms; the dashed line is what the dependency can serve.' }));
+    stage.append(el('p', { class: 'muted', style: { margin: '6px 0 0', fontSize: '13px' }, html: '<b>CLOSED</b> = normal, calls pass · <b>OPEN</b> = calls refused at once · <b>HALF-OPEN</b> = a few test calls. Arrows: <b>trip</b> = 50% or more of the last 20 calls failed (at least 10 calls) · <b>wait</b> = 2 s in OPEN · <b>ok / fail</b> = result of the 4 test calls. Squares: the last 20 calls (<b style="color:var(--ok)">■</b> worked, <b style="color:var(--err)">■</b> failed). Charts: calls per 200 ms from 200 retrying clients; bars above the dashed line are more than the dependency can serve (bad).' }));
     const stats = el('div', { class: 'w-stats' });
     const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
     root.append(stats, log);
@@ -114,11 +114,11 @@ SD.widget('resiliency-patterns', function (root, ctx) {
       const t = txt(x, y + F * 0.36, k, { a: 'middle', f: F });
       A.append(r, t); boxes[k] = { r, t };
     });
-    A.append(txt(10, 178, 'Sliding window: last 20 calls', { f: FS }));
+    A.append(txt(10, 178, 'Last 20 calls (the sliding window)', { f: FS }));
     const sq = [];
     for (let i = 0; i < WIN; i++) { const r = svg('rect', { x: 10 + i * 16.5, y: 186, width: 14, height: 14, rx: 2, fill: 'var(--surface-2)', stroke: 'var(--border)' }); A.append(r); sq.push(r); }
     const SX = 92, SW = 248;
-    A.append(txt(10, 228, 'dependency', { f: FS }), txt(10, 248, 'breaker', { f: FS }));
+    A.append(txt(10, 228, 'dependency', { f: FS }), txt(10, 248, 'breaker', { f: FS }));   // strips: green = up / CLOSED, red = down / OPEN, amber = HALF-OPEN
     const gStrip = svg('g'); A.append(gStrip);
     A.append(svg('rect', { x: SX, y: 217, width: SW, height: 14, fill: 'none', stroke: 'var(--border)' }), svg('rect', { x: SX, y: 237, width: SW, height: 14, fill: 'none', stroke: 'var(--border)' }));
     [0, 5, 10].forEach((s) => A.append(txt(SX + SW * s / T, 270, s + ' s', { a: s === 0 ? 'start' : s === 10 ? 'end' : 'middle', f: FS })));
@@ -140,8 +140,8 @@ SD.widget('resiliency-patterns', function (root, ctx) {
       for (let b = 0; b < NB; b++) { const r = svg('rect', { x: CX + b * CW / NB + 0.5, y: y0 + CH, width: CW / NB - 1, height: 0, fill: color }); g.append(r); bars.push(r); }
       return { bars, out, y0 };
     }
-    const c1 = chartFrame(22, 'Exponential backoff, no jitter', 'var(--warn)');
-    const c2 = chartFrame(150, 'Full jitter', 'var(--accent)');
+    const c1 = chartFrame(22, 'Growing pauses only (no jitter): spikes', 'var(--warn)');
+    const c2 = chartFrame(150, 'Random pauses (full jitter): spread out', 'var(--accent)');
     [0, 5, 10].forEach((s) => Bg.append(txt(CX + CW * s / T, 250, s + ' s', { a: s === 0 ? 'start' : s === 10 ? 'end' : 'middle', f: FS })));
     const headB = svg('line', { x1: CX, x2: CX, y1: 18, y2: 232, stroke: 'var(--accent)', 'stroke-width': 1.5, opacity: 0.7 }); Bg.append(headB);
 
@@ -172,20 +172,20 @@ SD.widget('resiliency-patterns', function (root, ctx) {
         }
       });
       const fr = B.win.length ? Math.round(100 * B.win.filter((x) => !x).length / B.win.length) : 0;
-      setStats({ state: breakerOn ? B.state : 'no breaker', 'window failures': fr + '%', 'calls to dep': B.sent, 'fast-failed': B.rejected, 'time stuck waiting': (B.waitedMs / 1000).toFixed(1) + ' s' });
+      setStats({ 'breaker state': breakerOn ? B.state : 'no breaker', 'failed, of the last 20 calls': fr + '%', 'calls sent to the dependency': B.sent, 'refused at once (no waiting)': B.rejected, 'time stuck waiting (lower is better)': (B.waitedMs / 1000).toFixed(1) + ' s' });
     }
     function finish() {
       const fmt = (R) => `${R.total} calls, ${R.done}/${CL} served` + (R.doneAt ? ` by ${R.doneAt.toFixed(1)} s` : '') + (R.gave ? `, ${R.gave} gave up` : '');
-      say(`<b>Full jitter:</b> ${fmt(R2)}; busiest retry bucket ${R2.peak}.`);
-      say(`<b>No jitter:</b> ${fmt(R1)}; busiest retry bucket ${R1.peak}. Clients that failed together retry together, so each wave overshoots capacity (${CAPB}).`);
-      say(breakerOn ? `Breaker: ${B.rejected} calls failed fast instead of waiting ${TIMEOUT * 1000} ms on a dead dependency; ${B.sent} reached it.` : `No breaker: all ${B.sent} calls reached the dependency and ${B.failed} of them waited ${TIMEOUT * 1000} ms for a timeout.`);
+      say(`<b>Random pauses (full jitter): the right way to retry.</b> ${fmt(R2)}; busiest 200 ms had ${R2.peak} calls. The retries are spread out, so the dependency is not flooded and total work is lower. Choose this whenever many clients can fail at the same time.`);
+      say(`<b>Growing pauses without jitter: a problem.</b> ${fmt(R1)}; busiest 200 ms had ${R1.peak} calls. Clients that failed together retry together, so each wave is far above what the dependency can serve (${CAPB} per 200 ms).`);
+      say(breakerOn ? `<b>Circuit breaker on: the right behaviour.</b> ${B.rejected} calls were refused at once and did not wait ${TIMEOUT * 1000} ms on a dead dependency; only ${B.sent} reached it. Callers kept their workers free and the dependency got rest. In a real system each refused call should get a fallback answer.` : `<b>No circuit breaker: this is the problem.</b> All ${B.sent} calls went to the dependency and ${B.failed} of them each waited ${TIMEOUT * 1000} ms for a timeout. Every waiting call holds a worker, and the failing dependency gets full traffic. Turn the breaker on and compare "time stuck waiting".`);
     }
     function run() {
       if (my !== gen) return;
       if (loopH) { loopH.stop(); loopH = null; }
       B = newBreaker(); R1 = retrySim(false); R2 = retrySim(true); shown = 0; gStrip.innerHTML = ''; log.innerHTML = '';
       [c1, c2].forEach((c) => { c.out.setAttribute('x', CX + CW * T0 / T); c.out.setAttribute('width', CW * outage / T); });
-      say(`Dependency down from ${T0} s to ${T0 + outage} s. ${breakerOn ? 'Breaker on.' : 'Breaker off.'}`);
+      say(`The dependency is down from ${T0} s to ${T0 + outage} s. ${breakerOn ? 'Circuit breaker on: watch it go OPEN, then HALF-OPEN, then CLOSED.' : 'Circuit breaker off: every call will wait for its timeout.'}`);
       let logged = 0;
       const flush = () => { while (logged < B.log.length) say(B.log[logged++]); };
       if (ctx.reduced) { while (B.t < T) step(B, 0.01); flush(); paint(); finish(); return; }
@@ -198,7 +198,7 @@ SD.widget('resiliency-patterns', function (root, ctx) {
       });
     }
     B = newBreaker(); R1 = { calls: new Array(NB).fill(0) }; R2 = R1; paint();
-    say('Press <b>Run outage</b>. Then turn the breaker off and run again: every call waits for the timeout instead of failing fast.');
+    say('Press <b>Run outage</b> and read the results below. Then turn the circuit breaker off and run again: every call waits for the timeout, which is the problem the breaker solves.');
   }
   build(ctx.narrow);
   ctx.onResize(build);

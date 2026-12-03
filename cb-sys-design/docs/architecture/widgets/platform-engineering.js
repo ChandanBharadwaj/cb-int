@@ -14,16 +14,16 @@ SD.widget('platform-engineering', function (root, ctx) {
     const wq = rho / (1 - rho) * SVC;
     // ticket-ops: DB -> service infra -> pipeline -> code -> release ticket -> prod
     const steps = [
-      { lane: 'DBA queue', name: 'DB ticket', wait: expo(wq), work: SVC },
-      { lane: 'Infra queue', name: 'Namespace ticket', wait: expo(wq), work: SVC },
-      { lane: 'CI/CD queue', name: 'Pipeline ticket', wait: expo(wq), work: SVC },
+      { lane: 'Database team queue', name: 'Database ticket', wait: expo(wq), work: SVC },
+      { lane: 'Infrastructure queue', name: 'Runtime space ticket', wait: expo(wq), work: SVC },
+      { lane: 'Pipeline team queue', name: 'Pipeline ticket', wait: expo(wq), work: SVC },
       { lane: 'Feature team', name: 'Code', wait: 0, work: CODE, team: true },
       { lane: 'Release queue', name: 'Deploy ticket', wait: expo(wq), work: SVC }
     ];
     let t = 0; steps.forEach((s) => { s.start = t; t += s.wait + s.work; s.end = t; });
     const tickTotal = t, tickDora = steps[4].end - steps[3].end;
     const gp = [
-      { lane: 'Golden path', name: 'Template: repo+DB+pipeline', wait: 0, work: 0.04 },
+      { lane: 'Golden path', name: 'Template: repository + database + pipeline', wait: 0, work: 0.04 },
       { lane: 'Feature team', name: 'Code', wait: 0, work: CODE, team: true },
       { lane: 'Golden path', name: 'Pipeline deploy', wait: 0, work: 0.03 }
     ];
@@ -33,15 +33,15 @@ SD.widget('platform-engineering', function (root, ctx) {
 
   // ---- controls
   const rhoLbl = el('b', { text: '' });
-  const slider = el('input', { type: 'range', min: 50, max: 97, step: 1, value: 85, 'aria-label': 'Ops team utilisation' });
+  const slider = el('input', { type: 'range', min: 50, max: 97, step: 1, value: 85, 'aria-label': 'How busy the ops team is (utilisation)' });
   slider.addEventListener('input', () => { rho = slider.value / 100; plan = build(); prog = 1; render(); });
   const runBtn = el('button', { class: 'btn primary', text: '▶ Run', onclick: () => run() });
-  const againBtn = el('button', { class: 'btn', text: '🎲 New sample', onclick: () => { if (busy) return; plan = build(); prog = 1; render(); } });
-  root.append(el('div', { class: 'w-controls' }, el('span', { class: 'muted', style: { fontSize: '13px' } }, 'Ops utilisation ', rhoLbl), slider, runBtn, againBtn));
+  const againBtn = el('button', { class: 'btn', text: '🎲 New sample (other random waits)', onclick: () => { if (busy) return; plan = build(); prog = 1; render(); } });
+  root.append(el('div', { class: 'w-controls' }, el('span', { class: 'muted', style: { fontSize: '13px' } }, 'Ops team is busy ', rhoLbl, ' of the time'), slider, runBtn, againBtn));
 
   const box = el('div', { class: 'w-stage', style: { background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: '10px', padding: '4px' } });
   root.append(box);
-  root.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Grey = waiting in a queue, coloured = someone working. Both panels share one time axis in days. Each ticket wait is drawn from an exponential distribution with the M/M/1 mean; press <b>New sample</b> to see the spread.' }));
+  root.append(el('p', { class: 'muted', style: { margin: '8px 0 0', fontSize: '13px' }, html: 'Grey = waiting in a queue (nobody is working on it: this is the waste). Coloured = someone working. Both panels share one time axis in days. Each ticket wait is random around the average that the queueing formula gives for this level of busyness; press <b>New sample</b> to see how much it varies.' }));
   const stats = el('div', { class: 'w-stats' });
   const log = el('div', { class: 'w-log', 'aria-live': 'polite' });
   root.append(stats, log);
@@ -83,17 +83,17 @@ SD.widget('platform-engineering', function (root, ctx) {
     const P = plan, maxT = Math.max(P.tickTotal, 3);
     const scale = (W - 24) / maxT, now = prog * maxT;
     S.innerHTML = '';
-    const yEnd = panel(18, 'Ticket-ops: 4 tickets in sequence', P.steps, scale, now, 'var(--warn)', P.tickTotal);
+    const yEnd = panel(18, 'With tickets: 4 tickets, one after another', P.steps, scale, now, 'var(--warn)', P.tickTotal);
     const y2 = yEnd + 26;
-    const yEnd2 = panel(y2, 'Golden path: self-service', P.gp, scale, now, 'var(--ok)', P.gpTotal);
+    const yEnd2 = panel(y2, 'With a golden path: self-service', P.gp, scale, now, 'var(--ok)', P.gpTotal);
     // day axis
     const ay = yEnd2 + 22, step = maxT > 30 ? 10 : maxT > 12 ? 5 : maxT > 6 ? 2 : 1;
     for (let d = 0; d <= maxT; d += step) S.append(svg('text', { x: 10 + d * scale, y: ay, 'text-anchor': d ? 'middle' : 'start', fill: 'var(--text-3)', style: `font:500 ${FS}px var(--mono)`, text: d + 'd' }));
     S.setAttribute('viewBox', `0 0 ${W} ${ay + 8}`);
     stats.innerHTML = '';
     const f = (d) => d < 1 ? Math.round(d * 24) + ' h' : d.toFixed(1) + ' d';
-    [['Mean queue wait (M/M/1)', f(P.wq) + ' per ticket'], ['Ticket-ops lead time', f(P.tickTotal)], ['Golden path lead time', f(P.gpTotal)],
-      ['DORA lead time (commit → prod)', f(P.tickDora) + ' vs ' + f(P.gpDora)], ['Hand-offs', '4 vs 0'], ['Flow efficiency', Math.round((CODE + 4 * SVC) / P.tickTotal * 100) + '% vs ' + Math.round(CODE / P.gpTotal * 100) + '%']]
+    [['Average wait in the queue', f(P.wq) + ' per ticket'], ['Total time with tickets', f(P.tickTotal)], ['Total time with the golden path', f(P.gpTotal)],
+      ['Code finished → running in production (tickets vs golden path)', f(P.tickDora) + ' vs ' + f(P.gpDora)], ['Hand-offs to another team', '4 vs 0'], ['Share of the time someone is actually working (higher is better)', Math.round((CODE + 4 * SVC) / P.tickTotal * 100) + '% vs ' + Math.round(CODE / P.gpTotal * 100) + '%']]
       .forEach(([k, v]) => stats.append(el('span', { class: 'w-stat', html: `${k}: <b>${v}</b>` })));
   }
 
@@ -103,24 +103,24 @@ SD.widget('platform-engineering', function (root, ctx) {
     if (busy) return;
     busy = true; runBtn.disabled = true; prog = 0;
     const P = plan;
-    say(`▶ Request at ${Math.round(rho * 100)}% ops utilisation: DB, service and pipeline needed.`);
+    say(`▶ A team asks for a database, a place to run its service and a pipeline. The ops team is busy ${Math.round(rho * 100)}% of the time.`);
     if (ctx.reduced) { prog = 1; finish(P); return; }
     const dur = 4.5; let elapsed = 0, said = new Set();
     const h = ctx.loop((dt) => {
       elapsed += dt / 1000; prog = Math.min(1, elapsed / dur);
       const now = prog * Math.max(P.tickTotal, 3);
-      P.steps.forEach((s, i) => { if (now >= s.start + s.wait && !said.has(i)) { said.add(i); if (s.wait > 0) say(`↪ <b>${s.name}</b> picked up after waiting ${s.wait.toFixed(1)} d in the ${s.lane}.`); } });
+      P.steps.forEach((s, i) => { if (now >= s.start + s.wait && !said.has(i)) { said.add(i); if (s.wait > 0) say(`↪ <b>${s.name}</b> picked up after waiting ${s.wait.toFixed(1)} d in the ${s.lane.toLowerCase()}. Nobody worked on it during that time.`); } });
       render();
       if (prog >= 1) { h.stop(); finish(P); }
     });
   }
   function finish(P) {
     render(); busy = false; runBtn.disabled = false;
-    say(`✅ Golden path in production after <b>${P.gpTotal.toFixed(1)} d</b>; ticket-ops after <b>${P.tickTotal.toFixed(1)} d</b> (${(P.tickTotal / P.gpTotal).toFixed(1)}× longer). The code took 2 days in both.`);
+    say(`✅ <b>Good result: the golden path</b> is in production after <b>${P.gpTotal.toFixed(1)} d</b>. ⚠ <b>The problem: the ticket route</b> needs <b>${P.tickTotal.toFixed(1)} d</b> (${(P.tickTotal / P.gpTotal).toFixed(1)}× longer). The code took 2 days in both, so the whole difference is waiting in queues. The fix is not a faster ops team; it is removing the hand-offs with self-service.`);
   }
 
   draw(ctx.narrow);
   ctx.onResize((n) => { draw(n); render(); });
   plan = build(); render();
-  say('Tip: drag utilisation from 50% to 95%. The mean wait goes from 0.5 d to 9.5 d per ticket: ρ/(1−ρ) explodes near 100%.');
+  say('Press <b>Run</b>. Then drag the slider from 50% to 95% busy: the average wait per ticket goes from 0.5 d to 9.5 d. The wait is busy share ÷ (1 − busy share) × half a day of work, and it explodes as the team gets close to 100% busy.');
 });

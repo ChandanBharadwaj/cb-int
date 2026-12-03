@@ -15,31 +15,31 @@ SD.register({
   domain: 6,
   title: 'Resiliency Patterns',
   examples: 'Resilience4j, Hystrix, AWS Builders’ Library',
-  tagline: 'Timeouts, retries with <b>backoff and jitter</b>, circuit breakers, bulkheads and load shedding: the small, boring mechanisms that stop <b>one slow dependency</b> from becoming a site-wide outage.',
+  tagline: 'Limits on waiting (timeouts), careful retries with <b>growing, randomised pauses</b>, circuit breakers, bulkheads and load shedding: small, boring mechanisms that stop <b>one slow service</b> from becoming an outage of the whole site.',
   tldr: {
-    problem: 'Every service call can hang, fail or slow down. Naive clients wait forever and retry at every layer, so one sick dependency drains threads everywhere and gets hit even harder while it is down.',
-    idea: '<b>Bound everything</b>: a timeout (and a propagated deadline) on every call, <b>few retries at one layer</b> with capped exponential backoff and <b>full jitter</b>, a <b>retry budget</b>, a <b>circuit breaker</b> to fail fast, <b>bulkheads</b> to isolate pools, and a planned <b>fallback</b>.',
-    insight: 'Retries are a <i>load multiplier</i>, not a free fix: 3 attempts at each of 5 layers is 3<sup>5</sup> = 243 calls on the bottom dependency. Resilience is mostly about <b>not adding load to something that is already failing</b>.',
+    problem: 'A service that calls another service over the network can get an error, a slow answer or no answer at all. Simple client code waits as long as it takes and tries again at every level of the system. So one sick service keeps the workers of every caller busy, and gets hit even harder while it is down.',
+    idea: '<b>Put a limit on everything.</b> A <b>timeout</b> limits how long one call may wait, and a <b>deadline</b> passes the remaining time on to the next service. <b>Retry</b> only a few times, at one level only, and wait longer before each try (<b>exponential backoff</b>) by a random amount (<b>jitter</b>). A <b>retry budget</b> caps retries at a share of traffic. A <b>circuit breaker</b> stops calling a service that keeps failing. <b>Bulkheads</b> give each service you call its own limited set of workers. A <b>fallback</b> is the planned second-best answer.',
+    insight: 'A retry is not a free fix. It is extra traffic, a <i>load multiplier</i>: 3 attempts at each of 5 levels is 3<sup>5</sup> = 243 calls on the service at the bottom for one user click. Resilience is mostly about <b>not adding load to something that is already failing</b>.',
     numbers: [
-      { v: '243×', l: 'load on a database from 3 tries at each of 5 layers (AWS Builders’ Library)' },
-      { v: '≈ 1.1×', l: 'traffic growth with a 10% per-client retry budget, vs ≈ 3× without (Google SRE book)' },
-      { v: '50%', l: 'Resilience4j default failure-rate threshold to open a breaker' }
+      { v: '243×', l: 'load on a database when each of 5 levels tries 3 times (Builders’ Library of Amazon Web Services (AWS))' },
+      { v: '≈ 1.1×', l: 'traffic growth when each client may retry at most 10% of its calls (a retry budget), against about 3× without one (Google book on site reliability engineering (SRE))' },
+      { v: '50%', l: 'share of failed calls at which the Resilience4j library opens a circuit breaker by default' }
     ]
   },
 
   intro: {
-    what: 'Resiliency patterns are small pieces of client and server logic that decide <b>what happens when a call to another service goes wrong</b>. How long do we wait? Do we try again, and when? When do we stop calling a broken service altogether? What do we show the user instead? Together they keep a system <b>partly working</b> when one of its parts is not.',
+    what: 'A modern system is many services that call each other over the network. One click on "Pay" travels through a chain: the gateway calls the checkout service, which calls a payment provider. Each service that another one calls is a <b>dependency</b>. While a service waits for an answer it keeps one <b>thread</b> (a worker) busy, and it only has a limited number of them, its <b>thread pool</b>.<br><br>A call can go wrong in three ways: it returns an error, it answers slowly, or it never answers. Slow is the worst. An error frees the worker at once. A slow call holds the worker for the whole wait. If a dependency slows down and the caller waits patiently, every worker ends up stuck on that one dependency, and the caller stops serving even requests that have nothing to do with it. This spreading is a <b>cascading failure</b>.<br><br>Retrying makes it worse when done carelessly. A <b>retry</b> is trying the call again after it failed. If three levels each try 3 times, one click becomes up to 3 × 3 × 3 = 27 calls on the service at the bottom, exactly when it is weakest. And if every client retries at the same instant, the retries arrive as waves.<br><br><b>Resiliency patterns</b> are small rules in the calling code that decide what happens when a call goes wrong:<br>• <b>Timeout</b>: stop waiting after a fixed time. A <b>deadline</b> is the time left for the whole request, passed down the chain.<br>• <b>Retry with backoff and jitter</b>: try again a few times, wait longer each time (<b>exponential backoff</b>), and add randomness (<b>jitter</b>) so clients do not retry together. Retry at one level only.<br>• <b>Circuit breaker</b>: after too many failures, stop calling the dependency for a while and answer at once. Then test it with a few calls.<br>• <b>Bulkhead</b>: give each dependency its own small, limited set of workers, so one slow dependency cannot take them all.<br>• <b>Fallback</b>: a planned second-best answer, such as an older cached result or "order received, payment pending".<br>• <b>Load shedding</b>: when overloaded, refuse some requests early and cheaply so the rest finish on time.<br><br>The idea behind all of them: <b>limit every wait, fail fast when something is known to be broken, and never add load to a service that is already failing.</b> Then the system stays <b>partly working</b> when one of its parts is not, and the broken part gets room to recover.',
     analogy: {
       icon: '⚡',
       title: 'The fuse box and the redial button',
       text: 'When an appliance shorts, a <b>fuse</b> (circuit breaker) cuts that one circuit so the rest of the house keeps its lights. Separate circuits for the kitchen and the bedrooms are <b>bulkheads</b>. When a phone line is busy, you do not redial every second with the whole office; you wait a little longer each time and at a slightly random moment (<b>backoff with jitter</b>). Where it breaks down: a house fuse needs a person to reset it, while a software breaker tests the line by itself and closes again.'
     },
-    problem: 'Your checkout calls a payment provider. One afternoon the provider gets slow: calls that took 200 ms now hang for 30 s. Every checkout thread is stuck waiting, the gateway and the checkout service both retry three times, and the provider now gets <b>9× its normal traffic</b> just as it is struggling. Even product pages fail, because they share the same thread pool. The question these patterns answer is: <b>how do we stop one failing dependency from taking everything down, and let it recover?</b>',
+    problem: 'Your checkout service calls a payment provider. It has a pool of 200 threads and sends 50 payment calls a second. A normal call takes 200 ms, so about 10 threads are busy at any moment.<br><br>One afternoon the provider gets slow: calls now hang for 30 s. Nothing in the code limits the wait. New calls keep arriving at 50 a second and none finishes, so all <b>200 threads are stuck after 4 seconds</b>. Product pages, which never touch payments, fail too: they share the same pool.<br><br>Then the retries start. Checkout tries each failed call 3 times, and the gateway in front tries the whole request 3 times. That is 3 × 3 = <b>9 calls per click</b>, so the provider receives 9 times its normal traffic at the moment it is struggling, and cannot recover.<br><br>With the patterns on this page the same afternoon looks different. A timeout of 800 ms frees each thread quickly. A circuit breaker stops the calls after a few seconds. Payments have their own 20 threads, so product pages keep working. The user sees "order received, confirming payment". The question these patterns answer is: <b>how do we stop one failing dependency from taking everything down, and give it room to recover?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Call it, and retry if it fails',
-        text: 'The obvious code: call the payment API with the HTTP client\'s default timeout and, on any error, <b>retry straight away</b> up to three times. Every layer (gateway, checkout) does the same. On a good day it hides the occasional blip.',
+        text: 'The obvious code: call the payment service and wait for the answer with the default wait limit of the HTTP library, which is very long or missing. On any error, <b>try again at once</b>, up to three times. Every level (gateway, checkout) does the same. <b>This works until</b> the payment service is slow for more than a moment: on a good day it only hides the occasional blip.',
         scene: {
           nodes: [
             { id: 'u', label: 'Users', sub: 'tap Pay', kind: 'client', at: [70, 0] },
@@ -56,7 +56,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'The dependency slows down and everything piles on',
-        text: 'The payment API starts to hang. Threads wait for the long default timeout, then retry, and the gateway retries the whole thing too: <b>3 × 3 = 9 calls</b> per click. The shared thread pool fills, so recommendations and product pages fail as well. The provider never gets the breathing room to recover.',
+        text: 'The payment service starts to hang. Threads wait out the long default timeout, then retry, and the gateway retries the whole request too: <b>3 × 3 = 9 calls</b> per click. The shared thread pool fills up, so recommendations and product pages fail as well. <b>This is the problem:</b> waiting without a limit spreads the failure to everything, and retrying at every level multiplies the load on the one service that needs less of it.',
         scene: {
           nodes: [
             { id: 'u', label: 'Users', sub: 'spinning…', kind: 'client', at: [70, 0] },
@@ -75,7 +75,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'Bound the wait, stop calling, degrade gracefully',
-        text: 'Each call gets a <b>short timeout</b>. Only checkout retries, with growing random waits. A <b>circuit breaker</b> notices that most payment calls fail and stops sending them for a while. Payments get <b>their own small pool</b>, so recommendations keep working. The user sees "order received, confirming payment" instead of a spinner.',
+        text: 'Each call gets a <b>short timeout</b>. Only checkout retries, with growing random pauses. A <b>circuit breaker</b> notices that most payment calls fail and stops sending them for a while. Payments get <b>their own small pool</b> of threads, so recommendations keep working. The user sees "order received, confirming payment", not a spinner. <b>This is the fix because</b> every wait has a limit, the failing service gets less load, and the damage stays in one feature. Choose otherwise when the work does not need an answer right now: then put it on a queue and process it later.',
         scene: {
           nodes: [
             { id: 'u', label: 'Users', sub: 'order received', kind: 'client', at: [70, 0] },
@@ -97,37 +97,49 @@ SD.register({
     whenToUse: [
       'Any <b>synchronous call over a network</b>: another service, a database, a third-party API',
       'A request fans out to several dependencies and some of them are <b>optional</b> for the user',
-      'Clients you do not control (mobile apps, partners) will retry, so you must <b>survive retry storms</b>'
+      'Clients you do not control (mobile apps, partners) will retry, so you must <b>survive retry storms</b> (floods of retries)'
     ],
     whenNot: [
-      'Work that can be made <b>asynchronous</b>: put it on a queue with its own retry and DLQ instead (see <a href="../../system-design/systems/message-queue.html">Message Queue</a>)',
+      'Work that can be made <b>asynchronous</b>: put it on a queue with its own retry and dead-letter queue (DLQ) instead (see <a href="../../system-design/systems/message-queue.html">Message Queue</a>)',
       'Calls inside one process: an in-memory call does not need a breaker, it needs a bug fix',
       'As a replacement for capacity: patterns buy time and limit blast radius, they do not make an undersized service big enough: add capacity or shed load first'
     ],
     glossary: [
-      { term: 'Timeout / deadline', def: 'A timeout bounds one call; a deadline is an absolute "answer by" time passed down so every hop knows how much time is left.' },
-      { term: 'Exponential backoff', def: 'Waiting longer before each retry, typically base × 2^attempt, up to a cap.' },
-      { term: 'Jitter', def: 'Randomising the wait so that clients which failed together do not all retry at the same instant.' },
-      { term: 'Retry budget', def: 'A limit on retries as a share of traffic (for example 10%), usually kept in a token bucket per client.' },
-      { term: 'Circuit breaker', def: 'A client-side switch that stops calling a dependency after too many failures, then lets a few test calls through to see if it has recovered.' },
-      { term: 'Bulkhead', def: 'A separate, bounded pool of threads or permits per dependency, so one slow dependency cannot use up every worker.' },
+      { term: 'Dependency', def: 'A service, database or outside API that your service calls and needs an answer from.' },
+      { term: 'Thread pool', def: 'The fixed set of workers (threads) a service has for handling requests. A thread that waits for a slow call can do nothing else.' },
+      { term: 'Cascading failure', def: 'A failure that spreads: one slow service makes its callers slow, then their callers, until the whole system is down.' },
+      { term: 'Timeout / deadline', def: 'A timeout limits how long one call may wait. A deadline is a fixed "answer by" moment that is passed down the chain, so every service knows how much time is left.' },
+      { term: 'Transient error', def: 'An error that goes away by itself, such as a dropped connection. Only these are worth retrying.' },
+      { term: 'Idempotent / idempotency key', def: 'An operation is idempotent when doing it twice has the same effect as doing it once. An idempotency key is an ID the client sends with a write, so the server can recognise a repeat and not charge twice.' },
+      { term: 'Exponential backoff', def: 'Waiting longer before each retry, typically base × 2^attempt (100 ms, 200 ms, 400 ms…), up to a maximum.' },
+      { term: 'Jitter', def: 'Making the wait random, so that clients which failed together do not all retry at the same instant. Full jitter picks a random wait between 0 and the backoff value.' },
+      { term: 'Retry storm', def: 'A flood of retries, from many clients or many levels at once, that puts more load on a failing service than normal traffic does.' },
+      { term: 'Retry budget', def: 'A limit on retries as a share of traffic (for example 10%). When the budget is used up, failures are returned without a retry.' },
+      { term: 'Circuit breaker', def: 'A switch in the caller that stops calling a dependency after too many failures, then lets a few test calls through to see if it has recovered.' },
+      { term: 'Breaker states: CLOSED, OPEN, HALF-OPEN', def: 'CLOSED: calls pass through (normal). OPEN: calls are refused at once without reaching the dependency. HALF-OPEN: a few test calls (probes) are let through to decide between the other two.' },
+      { term: 'Fail fast', def: 'Returning an error at once when success is unlikely, so the caller does not hold a worker while waiting.' },
+      { term: 'Bulkhead', def: 'A separate, limited pool of threads or permits per dependency, so one slow dependency cannot use up every worker. Named after the walls that divide a ship into watertight sections.' },
+      { term: 'Fallback / graceful degradation', def: 'A planned second-best answer when a dependency is unavailable, so the user gets less, not nothing.' },
       { term: 'Load shedding', def: 'Deliberately rejecting some requests early and cheaply when overloaded, so the rest still finish on time.' },
-      { term: 'Metastable failure', def: 'A bad state that keeps itself going (often through retries) even after the original trigger has gone away.' }
+      { term: 'Goodput', def: 'The requests per second that finish successfully and in time. Under overload it can fall to zero even though the servers are fully busy.' },
+      { term: 'Metastable failure', def: 'A bad state that keeps itself going (often through retries) even after the original cause has gone away.' },
+      { term: 'p99 / p99.9 latency', def: 'The 99th percentile of response time: 99% of requests are faster. p99.9 is the same for 99.9%. They describe the slowest requests.' },
+      { term: 'Dead-letter queue (DLQ)', def: 'A side queue where messages go after they have failed too many times, so they can be inspected and are not lost.' }
     ]
   },
 
   requirements: {
     functional: [
       'Every remote call has a <b>timeout</b>, and the caller\'s <b>deadline propagates</b> to every hop',
-      'Retry only <b>transient</b> errors on <b>idempotent</b> operations, at <b>one layer</b>, with capped exponential backoff and jitter',
+      'Retry only <b>transient</b> errors (ones that pass by themselves) on <b>idempotent</b> operations (safe to repeat), at <b>one layer</b>, with growing waits that have a maximum (capped exponential backoff) and randomness (jitter)',
       'Bound retries with a <b>retry budget</b> (a share of traffic), not just a per-request count',
-      '<b>Fail fast</b> when a dependency is known to be failing (circuit breaker), and probe it to recover',
+      '<b>Fail fast</b> when a dependency is known to be failing (circuit breaker), and test it with a few calls (probes) to notice recovery',
       '<b>Isolate</b> resources per dependency (bulkheads), so a slow one cannot consume every worker',
       '<b>Degrade, don\'t die</b>: decide each dependency\'s fallback before the outage, and shed load early and cheaply'
     ],
     nonFunctional: [
       'Core flow stays available when an <b>optional</b> dependency is fully down (target: no user-visible error)',
-      'p99 latency is bounded by the deadline (e.g. ≤ 2 s end to end) even when a dependency hangs',
+      'The response time of the slowest 1% of requests (p99 latency) is bounded by the deadline (e.g. ≤ 2 s end to end) even when a dependency hangs',
       'Retry load on a failing dependency ≤ <b>1.1×</b> per caller (10% budget)',
       'Automatic recovery within <b>breaker wait + probe time</b> after the dependency heals, with no manual action',
       'Blast radius: a failing dependency affects only the features that need it',
@@ -136,37 +148,38 @@ SD.register({
     outOfScope: [
       '<b>Retries at every layer</b> ("3 tries everywhere" multiplies to 3<sup>depth</sup>)',
       '<b>No timeout</b>, or the library default, which for many HTTP clients is unbounded or very long',
-      'Retrying a <b>non-idempotent write</b> (a charge, an order) without an idempotency key',
+      'Retrying a <b>write that is not safe to repeat</b> (a charge, an order) without an idempotency key',
       'A <b>fallback that calls the same failing dependency</b>, or one that was never tested',
       'A circuit breaker <b>shared across shards or hosts</b>, so one bad node blocks all of them'
     ]
   },
 
   calculator: {
+    intro: 'This shows how retries multiply traffic. Picture a chain of services (the <b>layers</b>): each one calls the next, and only the last one, at the bottom, is failing. Each layer tries again a few times when its call fails. The inputs are how often the bottom service fails, how many retries each layer makes, and how many layers retry. Look at the first two rows: how many calls reach the failing service for one user request. Try this: set retries to 2 and move layers from 1 to 5. Then compare with the last row, where a retry budget caps the damage.',
     inputs: [
-      { id: 'p', label: 'Dependency failure rate per attempt', min: 0, max: 100, value: 60, unit: '%' },
-      { id: 'r', label: 'Retries per layer (attempts = retries + 1)', min: 0, max: 5, value: 2 },
-      { id: 'L', label: 'Layers that retry (call depth)', min: 1, max: 6, value: 3 },
-      { id: 'base', label: 'Base backoff (doubles each retry)', min: 10, max: 1000, step: 10, value: 100, unit: 'ms' },
-      { id: 't', label: 'Timeout per attempt', min: 100, max: 10000, step: 100, value: 1000, unit: 'ms' }
+      { id: 'p', label: 'How often the bottom service fails (per attempt)', help: 'Chance that one call to the failing service fails. 60% means 6 in 10 attempts fail.', min: 0, max: 100, value: 60, unit: '%' },
+      { id: 'r', label: 'Retries per layer (attempts = retries + 1)', help: 'How many times each layer tries again after a failure. 2 retries means up to 3 attempts. More retries hide more failures and add more load.', min: 0, max: 5, value: 2 },
+      { id: 'L', label: 'Layers that retry (services in the chain)', help: 'How many services in the chain each retry by themselves, for example gateway, checkout and a client library = 3. Fewer is better; the safe number is 1.', min: 1, max: 6, value: 3 },
+      { id: 'base', label: 'First wait before a retry (doubles each time)', help: 'The base of the exponential backoff: with 100 ms the waits are 100, 200, 400 ms. Longer waits give the failing service more room and make the user wait longer.', min: 10, max: 1000, step: 10, value: 100, unit: 'ms' },
+      { id: 't', label: 'Timeout per attempt', help: 'How long one attempt may wait before it is counted as failed. Shorter frees workers sooner; too short fails healthy calls.', min: 100, max: 10000, step: 100, value: 1000, unit: 'ms' }
     ],
     outputs: [
-      { label: 'Worst case: calls on the bottom dependency per user request, (r+1)^L', f: (v) => SD.fmt.num(Math.pow(v.r + 1, v.L)) + '×' },
-      { label: 'Expected calls on the dependency at this failure rate', f: (v) => calc(v).load.toFixed(2) + '×' },
-      { label: 'Extra load on the failing dependency', fmt: 'pct', f: (v) => calc(v).load - 1 },
-      { label: 'End-to-end success probability (independent failures)', fmt: 'pct', f: (v) => calc(v).ok },
-      { label: 'Worst-case wait at the top layer: (r+1)·timeout + backoffs', fmt: 'ms', f: (v) => (v.r + 1) * v.t + v.base * (Math.pow(2, v.r) - 1) },
-      { label: 'Same stack with a 10% retry budget per layer (cap ≈ 1.1^L)', f: (v) => Math.min(calc(v).load, Math.pow(1.1, v.L)).toFixed(2) + '×' }
+      { label: 'Worst case: calls that reach the failing service for one user request', help: 'If every attempt fails, each layer multiplies the calls: (retries + 1) to the power of layers. Lower is better.', f: (v) => SD.fmt.num(Math.pow(v.r + 1, v.L)) + '×' },
+      { label: 'Average calls that reach the failing service at this failure rate', help: 'The average over many requests when attempts fail independently. 1× would mean no extra load. Lower is better.', f: (v) => calc(v).load.toFixed(2) + '×' },
+      { label: 'Extra traffic the retries add to the failing service', help: 'The row above as a percentage on top of normal traffic. This load arrives exactly when the service is weakest. Lower is better.', fmt: 'pct', f: (v) => calc(v).load - 1 },
+      { label: 'Chance the user request succeeds in the end', help: 'What the retries buy: the chance that at least one attempt gets through. Higher is better, but compare it with the extra load it costs.', fmt: 'pct', f: (v) => calc(v).ok },
+      { label: 'Longest wait at the top layer before it gives up', help: 'All attempts time out: (retries + 1) × timeout plus the waits in between. This is what the user sits through. Lower is better.', fmt: 'ms', f: (v) => (v.r + 1) * v.t + v.base * (Math.pow(2, v.r) - 1) },
+      { label: 'Same chain when each layer may retry at most 10% of its calls', help: 'With a retry budget, each layer adds at most 10% traffic, so the total is capped near 1.1 to the power of layers. Compare with the second row.', f: (v) => Math.min(calc(v).load, Math.pow(1.1, v.L)).toFixed(2) + '×' }
     ],
-    note: 'Model: only the bottom dependency fails, each attempt independently with probability p. A layer\'s call fails only if all of its r+1 attempts fail, so the failure rate seen by layer k+1 is f<sub>k</sub><sup>r+1</sup>, and expected calls multiply layer by layer: Π (1 − f<sub>k</sub><sup>r+1</sup>)/(1 − f<sub>k</sub>). Real outages are <b>correlated</b> (the dependency is down for everyone), which pushes you toward the worst case. The latency line assumes every layer uses the same timeout, so the top layer gives up while inner layers are still retrying: that <b>orphaned work</b> is why deadlines must propagate. Backoff sum is without jitter or cap; jitter keeps the expected wait at roughly half.'
+    note: '<b>How the numbers are worked out.</b> Only the service at the bottom fails, and each attempt fails independently with the chance you set (call it p). A layer reports a failure upwards only if all of its attempts fail, so the failure rate seen by layer k+1 is f<sub>k</sub><sup>r+1</sup>, and the expected calls multiply layer by layer: Π (1 − f<sub>k</sub><sup>r+1</sup>)/(1 − f<sub>k</sub>). Real outages are <b>correlated</b>: the service is down for everyone at once, which pushes you toward the worst-case row. The waiting-time row assumes every layer uses the same timeout, so the top layer gives up while the inner layers are still retrying. That <b>orphaned work</b> is why the remaining time (the deadline) must be passed down. The sum of waits is without jitter or a maximum; jitter makes the expected wait roughly half. <b>What to notice:</b> success improves a little with each retry, while the load on the failing service grows with every layer. One retrying layer plus a budget gets most of the benefit for a fraction of the load.'
   },
 
   api: [
     { m: 'POLICY', p: 'Dependency resilience policy', d: 'One row per dependency: <b>criticality</b> (critical / degradable / optional), timeout, max attempts, retry budget, breaker thresholds, bulkhead size and the <b>fallback</b>. Reviewed like code.' },
-    { m: 'YAML', p: 'resilience4j.* in application.yml', d: 'Named instances for <code>circuitbreaker</code>, <code>retry</code>, <code>bulkhead</code> and <code>timelimiter</code>, one per dependency, so tuning needs no code change.' },
+    { m: 'YAML', p: 'resilience4j.* in application.yml', d: 'Named instances for <code>circuitbreaker</code>, <code>retry</code>, <code>bulkhead</code> and <code>timelimiter</code>, one per dependency, so tuning needs no code change. (Resilience4j is a Java library for these patterns.)' },
     { m: 'HTTP', p: 'Idempotency-Key: &lt;uuid&gt;', d: 'Client generates the key once per logical operation and reuses it on every retry. The server stores <code>key → result</code> and returns the stored result for duplicates.' },
-    { m: 'HTTP', p: '503 / 429 + Retry-After', d: 'How a server says "back off". Clients must honour <code>Retry-After</code>, and must not retry 4xx errors other than 408/429.' },
-    { m: 'RPC', p: 'grpc-timeout / x-request-deadline', d: 'The remaining deadline travels with the request. Each hop subtracts its own time and refuses work that cannot finish in time.' },
+    { m: 'HTTP', p: '503 / 429 + Retry-After', d: 'How a server says "back off": status 503 (unavailable) or 429 (too many requests), with a header that says when to try again. Clients must honour <code>Retry-After</code>, and must not retry 4xx errors (the request itself is wrong) other than 408/429.' },
+    { m: 'RPC', p: 'grpc-timeout / x-request-deadline', d: 'For a remote procedure call (RPC), meaning a call from one service to another: the remaining deadline travels with the request. Each hop subtracts its own time and refuses work that cannot finish in time.' },
     { m: 'DOC', p: 'Runbook: "breaker open" alert', d: 'Which dependency, what users see in fallback mode, how to check the dependency, and when <b>not</b> to force-close the breaker.' }
   ],
   dataModel: [
@@ -178,16 +191,16 @@ SD.register({
   architecture: {
     title: 'Where each resiliency pattern lives',
     nodes: [
-      { id: 'users', label: 'Users', sub: 'web · mobile', kind: 'client', wide: [90, 150], tall: [210, 0], tip: 'Clients you do not control. Mobile SDKs retry too, so the server side must be safe against retry storms.' },
+      { id: 'users', label: 'Users', sub: 'web · mobile', kind: 'client', wide: [90, 150], tall: [210, 0], tip: 'Clients you do not control. The software development kit (SDK) inside a mobile app retries too, so the server side must be safe against floods of retries.' },
       { id: 'gw', label: 'API gateway', sub: 'deadline · shedding', kind: 'edge', wide: [280, 150], tall: [210, 105], tip: 'Sets the end-to-end deadline, applies rate limits and sheds low-priority traffic first when overloaded. Does not retry non-idempotent calls.' },
       { id: 'svc', label: 'Checkout service', sub: 'timeouts · retry', kind: 'service', wide: [480, 150], tall: [210, 210], tip: 'The one layer that retries, with capped exponential backoff, full jitter and a retry budget.' },
-      { id: 'inv', label: 'Inventory', sub: 'critical dep', kind: 'service', wide: [480, 40], tall: [70, 210], tip: 'Critical: no fallback, so a short timeout and a fast, clear error are the best we can do.' },
-      { id: 'db', label: 'Orders DB', sub: 'idempotency keys', kind: 'store', wide: [480, 260], tall: [350, 210], tip: 'Stores idempotency keys, so a retried "place order" returns the first result instead of creating a second order.' },
-      { id: 'bh', label: 'Bulkheads', sub: 'pool per dependency', kind: 'compute', wide: [680, 150], tall: [210, 315], tip: 'A bounded semaphore or thread pool per dependency. When full, extra calls are rejected at once instead of queueing.' },
-      { id: 'reco', label: 'Recommendations', sub: 'optional dep', kind: 'service', wide: [680, 40], tall: [70, 315], tip: 'Optional: if it is slow or down, checkout continues without it.' },
+      { id: 'inv', label: 'Inventory', sub: 'critical dependency', kind: 'service', wide: [480, 40], tall: [70, 210], tip: 'Critical: no fallback, so a short timeout and a fast, clear error are the best we can do.' },
+      { id: 'db', label: 'Orders database', sub: 'idempotency keys', kind: 'store', wide: [480, 260], tall: [350, 210], tip: 'Stores idempotency keys, so a retried "place order" returns the first result instead of creating a second order.' },
+      { id: 'bh', label: 'Bulkheads', sub: 'pool per dependency', kind: 'compute', wide: [680, 150], tall: [210, 315], tip: 'A limited number of permits (a semaphore) or threads per dependency. When all are in use, extra calls are rejected at once and do not queue.' },
+      { id: 'reco', label: 'Recommendations', sub: 'optional dependency', kind: 'service', wide: [680, 40], tall: [70, 315], tip: 'Optional: if it is slow or down, checkout continues without it.' },
       { id: 'fb', label: 'Fallback cache', sub: 'stale but safe', kind: 'cache', wide: [880, 40], tall: [70, 420], tip: 'Last good answer or a static default, served when a bulkhead rejects or a breaker is open.' },
-      { id: 'q', label: 'Pay-later queue', sub: 'async retry · DLQ', kind: 'queue', wide: [680, 260], tall: [350, 315], tip: 'Graceful degradation for payments: accept the order and charge later, with the same idempotency key.' },
-      { id: 'cb', label: 'Circuit breaker', sub: 'closed · open · half', kind: 'policy', wide: [880, 150], tall: [210, 420], tip: 'Counts outcomes in a sliding window. Opens above the failure-rate or slow-call threshold, rejects calls while open, then lets a few probes through.' },
+      { id: 'q', label: 'Pay-later queue', sub: 'retry later · dead letters', kind: 'queue', wide: [680, 260], tall: [350, 315], tip: 'Graceful degradation for payments: accept the order and charge later, with the same idempotency key.' },
+      { id: 'cb', label: 'Circuit breaker', sub: 'closed · open · half', kind: 'policy', wide: [880, 150], tall: [210, 420], tip: 'Counts the results of the most recent calls (a sliding window). When too many failed or were slow it opens: calls are rejected at once. After a wait it lets a few test calls (probes) through.' },
       { id: 'pay', label: 'Payment provider', sub: 'flaky dependency', kind: 'external', wide: [880, 260], tall: [210, 525], tip: 'Third-party API. It is the one we expect to fail, and the one we must not hammer while it does.' }
     ],
     edges: [
@@ -207,68 +220,94 @@ SD.register({
 
   scenarios: [
     {
-      id: 'happy', title: 'Normal call with a deadline', tone: 'info',
+      id: 'happy', title: 'A normal request: every wait has a limit', tone: 'info',
       steps: [
-        { text: 'The gateway stamps the request with a <b>2 s deadline</b> and forwards it. Every hop can now compute how much time is left.', flow: ['users>gw', 'gw>svc'], badges: { gw: 'deadline 2 s' } },
-        { text: 'Checkout writes the client\'s <b>idempotency key</b> first, so any retry of this order maps to the same row.', flow: ['svc>db'], badges: { db: 'key reserved' } },
-        { text: 'Inventory answers in 15 ms. The recommendations call goes through its own <b>bulkhead</b> (3 of 10 permits in use).', flow: ['svc>inv', 'svc>bh', 'bh>reco'], badges: { bh: 'reco 3/10' } },
-        { text: 'The payment call gets a timeout of <b>min(800 ms, time left)</b>. The breaker is <b>CLOSED</b> and records a success in its sliding window.', flow: ['bh>cb', 'cb>pay'], ok: ['cb', 'pay'], badges: { cb: ['CLOSED', 'ok'], pay: '180 ms' }, tone: 'ok' }
+        { text: 'A user taps Pay. The gateway stamps the request with a <b>deadline of 2 s</b>: the whole request must be answered by then. It passes the deadline on, so every service down the chain can work out how much time is left. This is right: no service will work on a request the user has already given up on.', status: 'correct', flow: ['users>gw', 'gw>svc'], badges: { gw: 'deadline 2 s' } },
+        { text: 'Checkout first stores the <b>idempotency key</b> the client sent: an ID for this one order. If the same request arrives again because of a retry, it maps to the same row and no second order is created. This is what makes retrying a write safe.', status: 'correct', flow: ['svc>db'], badges: { db: 'key reserved' } },
+        { text: 'Inventory answers in 15 ms. The call to recommendations goes through its own <b>bulkhead</b>: a limit of 10 calls at a time for this dependency, of which 3 are in use. Healthy.', status: 'correct', flow: ['svc>inv', 'svc>bh', 'bh>reco'], badges: { bh: 'reco 3/10' } },
+        { text: 'The payment call gets a timeout of <b>min(800 ms, time left)</b>, so it can never outlive the deadline. The circuit breaker is <b>CLOSED</b>, which means calls pass through, and it records this success in its list of recent results.', status: 'correct', flow: ['bh>cb', 'cb>pay'], ok: ['cb', 'pay'], badges: { cb: ['CLOSED', 'ok'], pay: '180 ms' }, tone: 'ok' },
+        { text: '<b>Put these limits on every call that crosses the network</b>, on good days too. They cost almost nothing while everything works, and they decide how the next four situations end. <b>Skip them only</b> for calls inside one process, which cannot hang on a network.', status: 'choose', nodes: ['gw', 'svc', 'cb'], badges: { svc: ['timeout on every call', 'info'] } }
       ]
     },
     {
-      id: 'storm', title: 'Retry storm → cascading failure', tone: 'err',
+      id: 'storm', title: 'No limits: retries pile up and take everything down', tone: 'err',
       steps: [
-        { text: 'The payment provider slows from 200 ms to 10 s. With no breaker and a long timeout, each call <b>holds a thread</b> for the whole wait.', flow: ['svc>bh', 'bh>cb', 'cb>pay'], warn: ['pay'], badges: { pay: ['10 s', 'warn'] }, labels: { cb: { label: 'No breaker', sub: 'calls pass through' } } },
-        { text: 'Checkout retries 3 times, and the gateway retries the whole request 3 times: <b>9 calls per click</b>. Retries arrive in lock-step because nobody adds jitter.', flow: [['users>gw', 'users>gw'], ['gw>svc', 'gw>svc', 'gw>svc'], ['cb>pay', 'cb>pay', 'cb>pay']], err: ['pay'], badges: { pay: ['9× load', 'err'], gw: ['retry ×3', 'warn'] }, labels: { cb: { label: 'No breaker', sub: 'calls pass through' } } },
-        { text: 'The <b>shared thread pool</b> fills with calls waiting on payments. Inventory and recommendation calls queue behind them, so pages that never touch payments fail too.', nodes: ['svc', 'inv', 'reco'], err: ['svc', 'reco'], warn: ['inv'], badges: { svc: ['pool 200/200', 'err'], reco: ['starved', 'err'] }, tone: 'err' },
-        { text: 'The provider fixes its problem, but it is still receiving 9× traffic and stays overloaded. This is a <b>metastable failure</b>: the retries now sustain the outage that the slowdown started.', nodes: ['pay', 'gw', 'svc'], err: ['pay', 'svc', 'gw'], badges: { pay: ['still down', 'err'] }, tone: 'err' },
-        { text: 'The way out is to <b>remove load</b>: turn retries off at the gateway, shed traffic, or open breakers by hand. Then put the patterns in the next scenarios in place so it cannot recur.', nodes: ['gw'], ok: ['gw'], badges: { gw: ['shed + no retry', 'ok'] }, tone: 'ok' }
+        { text: 'The payment provider slows from 200 ms to 10 s. There is no circuit breaker and the timeout is long, so each call <b>holds a thread</b> (a worker of the checkout service) for the whole wait.', status: 'problem', flow: ['svc>bh', 'bh>cb', 'cb>pay'], warn: ['pay'], badges: { pay: ['10 s', 'warn'] }, labels: { cb: { label: 'No breaker', sub: 'calls pass through' } } },
+        { text: 'Checkout tries each call 3 times, and the gateway tries the whole request 3 times: <b>9 calls per click</b>. Nobody adds a random pause (jitter), so all the retries arrive at the same moments. This is wrong: the service that is struggling now gets 9 times its normal load.', status: 'wrong', flow: [['users>gw', 'users>gw'], ['gw>svc', 'gw>svc', 'gw>svc'], ['cb>pay', 'cb>pay', 'cb>pay']], err: ['pay'], badges: { pay: ['9× load', 'err'], gw: ['retry ×3', 'warn'] }, labels: { cb: { label: 'No breaker', sub: 'calls pass through' } } },
+        { text: 'All services share <b>one thread pool</b>, and it fills with calls waiting on payments. Inventory and recommendation calls queue behind them. Pages that never touch payments fail too. The failure has spread (a <b>cascading failure</b>).', status: 'problem', nodes: ['svc', 'inv', 'reco'], err: ['svc', 'reco'], warn: ['inv'], badges: { svc: ['pool 200/200', 'err'], reco: ['starved', 'err'] }, tone: 'err' },
+        { text: 'The provider repairs its fault. But it still receives 9 times its traffic, so it stays overloaded. This is a <b>metastable failure</b>: the slowdown started the outage, and now the retries alone keep it going.', status: 'problem', nodes: ['pay', 'gw', 'svc'], err: ['pay', 'svc', 'gw'], badges: { pay: ['still down', 'err'] }, tone: 'err' },
+        { text: 'The only way out is to <b>remove load</b>: switch off retries at the gateway, refuse part of the traffic, or open the breakers by hand. When the provider has caught up, let traffic back in slowly.', status: 'fix', nodes: ['gw'], ok: ['gw'], badges: { gw: ['shed + no retry', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never choose this setup:</b> retries at every level, retries with no pause, a long or missing timeout, and one shared pool. Each looks harmless alone, and together they turn a slow dependency into a full outage. The next three situations show the fix for each.', status: 'wrong', nodes: ['gw', 'svc', 'pay'], err: ['pay'], badges: { svc: ['retry at one level only', 'info'] }, tone: 'err' }
       ]
     },
     {
-      id: 'breaker', title: 'Circuit breaker trips and recovers', tone: 'warn',
+      id: 'breaker', title: 'Circuit breaker: stop calling, then test and resume', tone: 'warn',
       steps: [
-        { text: 'Payments start failing. After the <b>minimum number of calls</b> (say 20), the breaker sees a failure rate of 70%, above its <b>50% threshold</b>.', flow: ['bh>cb', 'cb>pay'], err: ['pay'], badges: { cb: ['70% fail', 'warn'] } },
-        { text: 'The breaker goes <b>OPEN</b>. Calls are rejected in microseconds with <code>CallNotPermittedException</code>, and threads are freed at once.', nodes: ['cb'], err: ['cb'], badges: { cb: ['OPEN', 'err'] }, labels: { cb: { label: 'Circuit breaker', sub: 'OPEN · fast fail' } }, tone: 'warn' },
-        { text: 'The fallback runs: the order is accepted and its charge goes to the <b>pay-later queue</b> with the same idempotency key. The user sees "order received, confirming payment".', flow: ['svc>q'], ok: ['q', 'svc'], badges: { q: ['+1 queued', 'ok'], cb: ['OPEN', 'err'] } },
-        { text: 'After the <b>open wait</b> (say 10 s) the breaker goes <b>HALF-OPEN</b> and lets a few probe calls through (say 5).', flow: ['bh>cb', 'cb>pay'], warn: ['cb'], badges: { cb: ['HALF-OPEN 5 probes', 'warn'] }, labels: { cb: { label: 'Circuit breaker', sub: 'HALF-OPEN · probing' } } },
-        { text: 'The probes succeed, so the breaker <b>CLOSES</b> and traffic resumes. The queue drains the deferred charges at a controlled rate.', flow: ['cb>pay', 'q>pay'], ok: ['cb', 'pay', 'q'], badges: { cb: ['CLOSED', 'ok'], q: 'draining' }, tone: 'ok' }
+        { text: 'Payments start failing. The breaker counts the results of recent calls. It waits for a <b>minimum number of calls</b> (say 20) so it does not judge on too little evidence. Then it sees that 70% failed, which is above its <b>limit of 50%</b>.', status: 'problem', flow: ['bh>cb', 'cb>pay'], err: ['pay'], badges: { cb: ['70% fail', 'warn'] } },
+        { text: 'The breaker goes <b>OPEN</b>. From now on calls are refused in microseconds with the error <code>CallNotPermittedException</code>. They never reach the provider and no thread waits. This is right: the provider gets rest, and checkout keeps its workers.', status: 'correct', nodes: ['cb'], err: ['cb'], badges: { cb: ['OPEN', 'err'] }, labels: { cb: { label: 'Circuit breaker', sub: 'OPEN · fast fail' } }, tone: 'warn' },
+        { text: 'A refused call alone would only be a faster error. So the <b>fallback</b> runs: the order is accepted, and its charge is put on the <b>pay-later queue</b> with the same idempotency key. The user sees "order received, confirming payment". This is the fix the user actually notices.', status: 'fix', flow: ['svc>q'], ok: ['q', 'svc'], badges: { q: ['+1 queued', 'ok'], cb: ['OPEN', 'err'] } },
+        { text: 'After a fixed <b>wait</b> (say 10 s) the breaker goes <b>HALF-OPEN</b>: it lets a few test calls through (say 5), called probes, to find out whether the provider is back. All other calls are still refused.', status: 'correct', flow: ['bh>cb', 'cb>pay'], warn: ['cb'], badges: { cb: ['HALF-OPEN 5 probes', 'warn'] }, labels: { cb: { label: 'Circuit breaker', sub: 'HALF-OPEN · probing' } } },
+        { text: 'The probes succeed, so the breaker goes back to <b>CLOSED</b> and normal traffic resumes. The queue sends the postponed charges at a controlled pace, so the provider is not flooded again. Nobody had to do anything by hand.', status: 'correct', flow: ['cb>pay', 'q>pay'], ok: ['cb', 'pay', 'q'], badges: { cb: ['CLOSED', 'ok'], q: 'draining' }, tone: 'ok' },
+        { text: '<b>Choose a circuit breaker</b> for any dependency that can be down for seconds or minutes, and pair it with a fallback. <b>Do not make it too sensitive:</b> a breaker that opens on 20% of 5 calls trips on normal noise. <b>Do not share one breaker</b> across many servers or data partitions, or one bad server blocks them all.', status: 'choose', nodes: ['cb', 'q'], badges: { cb: ['breaker + fallback', 'info'] } }
       ]
     },
     {
-      id: 'bulkhead', title: 'Slow optional dependency, bulkhead holds', tone: 'warn',
+      id: 'bulkhead', title: 'Bulkhead: a slow extra feature cannot take the page down', tone: 'warn',
       steps: [
-        { text: 'Recommendations become slow (2 s). Their bulkhead has <b>10 permits</b>, and all 10 are soon taken by slow calls.', flow: ['svc>bh', 'bh>reco'], warn: ['reco'], badges: { bh: ['reco 10/10', 'warn'], reco: ['2 s', 'warn'] } },
-        { text: 'The 11th call is <b>rejected immediately</b> (<code>BulkheadFullException</code>) instead of queueing behind the slow ones.', nodes: ['bh'], warn: ['bh'], badges: { bh: ['full → reject', 'warn'] } },
-        { text: 'Checkout serves the <b>fallback</b>: yesterday\'s popular items from cache. The page renders on time.', flow: ['bh>fb'], ok: ['fb'], badges: { fb: ['stale list', 'ok'] } },
-        { text: 'Payments and inventory use <b>other pools</b>, so checkout is unaffected. The blast radius is one widget on the page.', flow: ['svc>inv', 'bh>cb', 'cb>pay'], ok: ['inv', 'pay', 'svc'], badges: { svc: ['checkout OK', 'ok'] }, tone: 'ok' }
+        { text: 'The recommendation service becomes slow: 2 s per call. Its bulkhead allows <b>10 calls at a time</b>, and all 10 slots are soon taken by slow calls.', status: 'problem', flow: ['svc>bh', 'bh>reco'], warn: ['reco'], badges: { bh: ['reco 10/10', 'warn'], reco: ['2 s', 'warn'] } },
+        { text: 'The 11th call is <b>rejected at once</b> (<code>BulkheadFullException</code>). It does not queue behind the slow ones. This is right: at most 10 threads can ever be stuck on recommendations, however slow they get.', status: 'correct', nodes: ['bh'], warn: ['bh'], badges: { bh: ['full → reject', 'warn'] } },
+        { text: 'For the rejected calls, checkout serves the <b>fallback</b>: the popular items of yesterday, from a cache. The page still renders on time, with slightly old suggestions.', status: 'fix', flow: ['bh>fb'], ok: ['fb'], badges: { fb: ['stale list', 'ok'] } },
+        { text: 'Payments and inventory use <b>other pools</b>, so the checkout itself is not affected. The damage is one box on the page. Compare this with the shared pool in the previous situation, where the whole service failed.', status: 'correct', flow: ['svc>inv', 'bh>cb', 'cb>pay'], ok: ['inv', 'pay', 'svc'], badges: { svc: ['checkout OK', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a bulkhead for every dependency</b>, and first for optional ones: the features a user can do without. Size it from the normal number of calls in flight plus some room. <b>The cost:</b> a limit set too low rejects calls on a healthy busy day, so watch the rejection count.', status: 'choose', nodes: ['bh', 'fb'], badges: { bh: ['one pool per dependency', 'info'] } }
       ]
     },
     {
-      id: 'overload', title: 'Traffic spike: shed load, keep the core', tone: 'warn',
+      id: 'overload', title: 'Too much traffic: refuse some requests to save the rest', tone: 'warn',
       steps: [
-        { text: 'A flash sale sends <b>4× normal traffic</b>. Queues grow, and every request starts waiting longer than its deadline.', flow: [['users>gw', 'users>gw', 'users>gw'], 'gw>svc'], warn: ['gw', 'svc'], badges: { gw: ['4× traffic', 'warn'] } },
-        { text: 'The gateway <b>sheds load</b> early and cheaply: browse and recommendation traffic first, then anything whose deadline has already passed. It returns <b>503 + Retry-After</b>.', nodes: ['gw'], warn: ['gw'], badges: { gw: ['shed 30%', 'warn'], users: ['503 Retry-After', 'warn'] } },
-        { text: 'The checkout <b>retry budget</b> (≤ 10% of calls) runs out, so new failures are returned at once instead of being retried. Load on dependencies stays below about 1.1× normal.', nodes: ['svc'], badges: { svc: ['budget 10% used', 'warn'] } },
-        { text: 'Accepted checkouts still finish within their deadline. Goodput stays near capacity instead of falling to zero, which is what the <b>AWS load-shedding</b> article is about.', flow: ['gw>svc', 'svc>db', 'svc>bh', 'bh>cb', 'cb>pay'], ok: ['svc', 'db', 'pay'], badges: { svc: ['goodput ≈ capacity', 'ok'] }, tone: 'ok' }
+        { text: 'A flash sale sends <b>4 times the normal traffic</b>. Requests queue up, and each one waits longer than its deadline. Without action the servers are fully busy and almost nothing finishes in time.', status: 'problem', flow: [['users>gw', 'users>gw', 'users>gw'], 'gw>svc'], warn: ['gw', 'svc'], badges: { gw: ['4× traffic', 'warn'] } },
+        { text: 'The gateway <b>sheds load</b>: it refuses some requests early, before they cost any work. First browsing and recommendations, then any request whose deadline has already passed. It answers <b>503 + Retry-After</b>: "unavailable, try again in this many seconds". Some users get an error, and that is the trade.', status: 'tradeoff', nodes: ['gw'], warn: ['gw'], badges: { gw: ['shed 30%', 'warn'], users: ['503 Retry-After', 'warn'] } },
+        { text: 'Checkout has a <b>retry budget</b>: retries may be at most 10% of its calls. The budget runs out, so new failures are returned at once without a retry. The load on the services behind it stays below about 1.1 times normal. This is right: retries must not add to an overload.', status: 'correct', nodes: ['svc'], badges: { svc: ['budget 10% used', 'warn'] } },
+        { text: 'The checkouts that were accepted still finish inside their deadline. The number of requests completed in time (the <b>goodput</b>) stays near capacity and does not fall to zero. This is the point of the <b>AWS load-shedding</b> article.', status: 'correct', flow: ['gw>svc', 'svc>db', 'svc>bh', 'bh>cb', 'cb>pay'], ok: ['svc', 'db', 'pay'], badges: { svc: ['goodput ≈ capacity', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose shedding</b> for traffic where a person is waiting: a late answer is worthless to them anyway. Shed the least important requests first. <b>Choose a queue</b> for background work that can be done later, with a limit on how long the queue may grow.', status: 'choose', nodes: ['gw', 'q'], badges: { gw: ['shed early and cheaply', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'The patterns are not alternatives: most calls need several. Ask one question for each dependency: <b>can the user still finish the task without it?</b> The answer decides how much protection and which fallback it gets.', status: 'choose', nodes: ['svc'], badges: { svc: ['per dependency', 'info'] } },
+        { text: '<b>Always, on every network call:</b> a timeout based on how long a healthy call takes, and a deadline passed down the chain.', status: 'correct', flow: ['users>gw', 'gw>svc'], ok: ['gw'], badges: { gw: ['deadline', 'ok'], svc: ['timeout', 'ok'] }, tone: 'ok' },
+        { text: '<b>Retries:</b> choose them only for errors that pass by themselves and operations that are safe to repeat. Retry at <b>one</b> level, 2 or 3 attempts, with growing random pauses and a 10% budget. For a write such as a charge, send an idempotency key first.', status: 'correct', flow: ['svc>db'], ok: ['svc', 'db'], badges: { svc: ['one level + jitter + budget', 'ok'] }, tone: 'ok' },
+        { text: '<b>A dependency that fails for seconds or minutes</b> (the payment provider): choose a circuit breaker plus a fallback that still serves the user, such as "accept the order, charge later".', status: 'correct', flow: ['bh>cb', 'svc>q'], ok: ['cb', 'q'], badges: { cb: ['breaker', 'ok'], q: ['charge later', 'ok'] }, tone: 'ok' },
+        { text: '<b>An optional dependency</b> (recommendations): choose a bulkhead plus a cached or empty answer. The page must never wait for it.', status: 'correct', flow: ['svc>bh', 'bh>fb'], ok: ['bh', 'fb'], badges: { fb: ['old but on time', 'ok'] }, tone: 'ok' },
+        { text: '<b>A critical dependency with no substitute</b> (inventory): no fallback is honest here. Choose a short timeout and a fast, clear error. A wrong "in stock" is worse than "try again".', status: 'tradeoff', flow: ['svc>inv'], warn: ['inv'], badges: { inv: ['fail fast, clear error', 'warn'] } },
+        { text: '<b>Never:</b> retries at every level; a retry with no pause; a call with no timeout; one thread pool for all dependencies; a retried charge without an idempotency key; or a fallback that calls the same failing service.', status: 'wrong', nodes: ['gw', 'svc', 'pay'], err: ['pay'], badges: { pay: ['do not add load', 'err'] }, tone: 'err' }
       ]
     }
   ],
-
   knobs: {
-    intro: 'Scenario: the payment provider fails <b>70% of calls for 60 s</b> (failures hang until the timeout). Checkout sends 50 payment calls/s, and the service has one 200-thread pool. Numbers are an <em>illustrative model</em>, but the directions are real.',
+    intro: 'The situation: the payment provider fails <b>70% of calls for 60 s</b>, and a failed call hangs until the timeout. Checkout sends 50 payment calls a second, and the service has one pool of 200 threads (workers). Pick one option in each row and set the timeout, then read the diagram, the meters and the verdict below it. A green bar is good and a red bar is bad. The numbers come from an <em>illustrative model</em>, but the directions are real. Start from the default, which is the naive setup, and repair it one row at a time.',
+    meterHelp: {
+      'Checkout success (outage)': 'Share of checkouts that end well for the user during the outage, including orders accepted now and charged later. Higher is better.',
+      'p99 latency (outage)': 'How long the slowest 1% of users wait for any answer during the outage (p99 = 99th percentile). Lower is better.',
+      'Load on failing dependency': 'Traffic the payment provider receives compared with normal (1×). Retries push it up. Lower is better: a failing service needs less load, not more.',
+      'Recovery after fix': 'How soon things return to normal once the provider has repaired its fault. Shorter is better; "stuck" means the retries keep the outage alive.',
+      'Blast radius': 'How much of the product is affected. "Payments only" is good; "whole service" means pages unrelated to payments fail too.',
+      'User experience': 'What the user sees during the outage. A fuller bar is better.'
+    },
     controls: [
-      { id: 'retry', label: 'Retry policy', type: 'seg', value: 'immediate', options: [
-        { v: 'none', l: 'No retries' }, { v: 'immediate', l: 'Immediate ×3, every layer' }, { v: 'backoff', l: 'Exp. backoff ×3, every layer' }, { v: 'budget', l: 'Backoff + full jitter + 10% budget' }] },
-      { id: 'cb', label: 'Circuit breaker', type: 'seg', value: 'off', options: [
-        { v: 'off', l: 'Off' }, { v: 'std', l: 'On: 50% of ≥ 20 calls' }, { v: 'twitchy', l: 'On: 20% of ≥ 5 calls' }] },
-      { id: 'bh', label: 'Thread isolation', type: 'seg', value: 'shared', options: [
-        { v: 'shared', l: 'One shared pool' }, { v: 'per', l: 'Bulkhead per dependency' }] },
-      { id: 't', label: 'Timeout per attempt', type: 'range', min: 100, max: 10000, step: 100, value: 3000, kind: 'ms' },
-      { id: 'fb', label: 'Fallback', type: 'seg', value: 'none', options: [
-        { v: 'none', l: 'None (500 error)' }, { v: 'msg', l: 'Friendly "try later"' }, { v: 'queue', l: 'Accept order, charge later' }] }
+      { id: 'retry', label: 'What happens after a failed call (retry policy)', hint: 'Whether and how the callers try again. Three levels of the system can retry here.', type: 'seg', value: 'immediate', options: [
+        { v: 'none', l: 'No retries', hint: 'A failed call is reported at once. No extra load at all. Cost: even a short blip reaches the user as an error.' }, { v: 'immediate', l: 'Retry 3× at once, at every level', hint: 'Each of 3 levels tries up to 3 times with no pause. Hides single blips. Cost: up to 27 calls per click, all at the same instant, on a service that is already failing.' }, { v: 'backoff', l: 'Retry 3× with growing pauses, at every level', hint: 'Exponential backoff: wait longer before each try. The retries are spread out in time. Cost: still up to 27 calls per click, and clients that failed together still retry together.' }, { v: 'budget', l: 'Growing random pauses + 10% retry budget', hint: 'Full jitter makes each pause random, and a budget lets retries be at most 10% of calls. Load stays near normal. Cost: a few more requests fail than with unlimited retries.' }] },
+      { id: 'cb', label: 'Circuit breaker (stop calling a failing service)', hint: 'A switch that refuses calls at once when too many recent calls failed. The two "on" options differ in how easily it opens.', type: 'seg', value: 'off', options: [
+        { v: 'off', l: 'Off', hint: 'Every call goes to the provider and waits for the timeout. Nothing to tune. Cost: threads stay stuck and the provider gets no rest.' }, { v: 'std', l: 'On: opens at 50% failures of at least 20 calls', hint: 'A sensible setting. During the outage it opens, calls fail in microseconds and the provider only gets test calls. Cost: while open, even calls that would have worked are refused.' }, { v: 'twitchy', l: 'On: opens at 20% failures of at least 5 calls', hint: 'Too sensitive. It protects in the outage, but one slow call in five opens it on a healthy day. Cost: false alarms and a breaker that keeps opening and closing.' }] },
+      { id: 'bh', label: 'Who shares the workers (thread isolation)', hint: 'Whether calls to all dependencies draw from one pool of threads or each dependency has its own.', type: 'seg', value: 'shared', options: [
+        { v: 'shared', l: 'One shared pool', hint: 'All 200 threads serve every kind of call. Simple, nothing wasted. Cost: when payments hang, they can occupy all 200, and unrelated pages fail too.' }, { v: 'per', l: 'Bulkhead per dependency', hint: 'Payments may use at most 20 threads, recommendations 10. A stuck dependency can only fill its own pool. Cost: limits to choose, and calls are rejected when a pool is full.' }] },
+      { id: 't', label: 'Timeout per attempt', hint: 'How long one call may wait before it counts as failed. A healthy payment call here takes up to about 450 ms. Set it too long and threads stay stuck; set it below 450 ms and healthy calls are cut off.', type: 'range', min: 100, max: 10000, step: 100, value: 3000, kind: 'ms' },
+      { id: 'fb', label: 'What the user gets when payment fails (fallback)', hint: 'The planned second-best answer. It decides what an outage looks like from outside.', type: 'seg', value: 'none', options: [
+        { v: 'none', l: 'None (error 500)', hint: 'The user gets a raw server error. Nothing to build. Cost: the order is lost and the user does not know what to do.' }, { v: 'msg', l: 'Friendly "try later"', hint: 'A clear message that payments are having trouble. Cheap and honest. Cost: the order is still lost unless the user comes back.' }, { v: 'queue', l: 'Accept order, charge later', hint: 'The order is stored and the charge is put on a queue for when the provider is back. Most orders survive. Cost: a queue to run, and a few charges will fail later and need follow-up.' }] }
     ],
     evaluate(s) {
+      // Model constants: F = share of calls that fail, L = levels that retry, RPS (requests per second) = payment calls per second,
+      // POOL (threads in the shared pool), HEAD (headroom: how many times normal load the dependency can take), healthy p99.9 in ms.
       const F = 0.7, L = 3, RPS = 50, POOL = 200, HEAD = 2, HEALTHY_P999 = 450;
       const breaker = s.cb !== 'off';
       const n = s.retry === 'none' ? 1 : 3;
@@ -310,29 +349,29 @@ SD.register({
         { k: 'User experience', v: ux, s: uxS }
       ];
       const notes = [];
-      if (s.retry === 'immediate') notes.push('3 attempts at each of 3 layers is up to <b>27 calls</b> per click, all in the same instant. The AWS Builders\' Library gives the 5-layer version: <b>243×</b>.');
-      if (s.retry === 'backoff') notes.push('Backoff without jitter spaces the retries out but keeps them <b>in lock-step</b>: clients that failed together retry together. The widget below shows the spikes.');
-      if (s.retry === 'budget') notes.push('Full jitter spreads retries over the whole backoff window, and the budget turns retries off once they exceed 10% of calls. That trades a little success for a dependency that can recover.');
-      if (s.cb === 'twitchy') notes.push('20% of 5 calls trips on <b>normal noise</b> (one slow call in five). Expect false trips on healthy days; Resilience4j\'s defaults are a 50% threshold over 100 calls.');
+      if (s.retry === 'immediate') notes.push('3 attempts at each of 3 levels is up to <b>27 calls</b> per click, all in the same instant. The AWS Builders\' Library gives the version with 5 levels: <b>243×</b>.');
+      if (s.retry === 'backoff') notes.push('Growing pauses without randomness (backoff without jitter) space the retries out but keep them <b>in step</b>: clients that failed together retry together. The widget below shows the spikes.');
+      if (s.retry === 'budget') notes.push('Full jitter spreads the retries over the whole pause, and the budget switches retries off once they exceed 10% of calls. That gives up a little success in return for a dependency that can recover.');
+      if (s.cb === 'twitchy') notes.push('A limit of 20% of 5 calls opens on <b>normal noise</b> (one slow call in five). Expect it to open on healthy days. The Resilience4j defaults are a 50% limit over 100 calls.');
       if (breaker && s.fb === 'none') notes.push('A breaker protects the dependency and your threads, <b>not your success rate</b>: with no fallback, users simply get a faster error.');
-      if (s.t >= 5000) notes.push('A ' + SD.fmt.dur(s.t) + ' timeout holds ' + Math.round(RPS * (breaker ? 0.08 : mult) * s.t / 1000) + ' threads on a dead dependency. Set timeouts from the dependency\'s healthy p99.9, not from "what feels safe".');
-      if (s.t < HEALTHY_P999) notes.push('The timeout is below the healthy p99.9 (~450 ms here), so <b>' + (falseTimeouts * 100) + '% of calls time out on a good day</b>, and those timeouts become retries.');
-      if (s.bh === 'per' && !breaker) notes.push('The bulkhead caps payments at 20 concurrent calls, so browse and inventory keep their threads even though payments are stuck.');
+      if (s.t >= 5000) notes.push('A timeout of ' + SD.fmt.dur(s.t) + ' keeps ' + Math.round(RPS * (breaker ? 0.08 : mult) * s.t / 1000) + ' threads waiting on a dead dependency. Set a timeout from how long the slowest healthy calls take (the healthy p99.9: the time 99.9% of calls beat), not from "what feels safe".');
+      if (s.t < HEALTHY_P999) notes.push('The timeout is shorter than the slowest healthy calls (p99.9, about 450 ms here), so <b>' + (falseTimeouts * 100) + '% of calls time out on a good day</b>, and those timeouts become retries.');
+      if (s.bh === 'per' && !breaker) notes.push('The bulkhead limits payments to 20 calls at a time, so browsing and inventory keep their threads even though payments are stuck.');
       let verdict;
-      if (metastable && s.bh === 'shared') verdict = '❌ <b>Cascading, metastable failure.</b> Retries multiply load on the sick dependency and the shared pool takes the whole service down with it.';
-      else if (metastable) verdict = '⚠ <b>Contained but stuck.</b> The bulkhead saves the rest of the service, yet retries keep the dependency overloaded after the trigger is gone.';
-      else if (breaker && s.retry === 'budget' && s.bh === 'per' && s.fb === 'queue' && s.t <= 2000 && s.t >= HEALTHY_P999) verdict = '✅ <b>Textbook setup:</b> one retrying layer with jittered backoff and a budget, a breaker, a bulkhead, a tight timeout and a real fallback. Users barely notice the outage.';
-      else if (breaker && s.fb === 'queue') verdict = '👍 <b>Good:</b> the breaker sheds load and the fallback keeps orders flowing. Check the timeout and isolation meters for the remaining risk.';
-      else if (breaker) verdict = '👍 <b>The dependency is protected and threads are freed,</b> but users still see errors. Add a fallback.';
-      else if (saturated) verdict = '⚠ <b>Threads are exhausted.</b> Shorten the timeout, add a breaker or isolate payments in a bulkhead.';
-      else verdict = '⚠ <b>Survives, but blindly:</b> every user still waits on a failing dependency. A breaker plus fallback turns waiting into a fast, useful answer.';
+      if (metastable && s.bh === 'shared') verdict = '❌ <b>Bad for any production service: the failure spreads and does not end by itself.</b> Retries multiply the load on the sick provider, and the shared pool lets it take the whole service down. <b>To fix it:</b> switch on the circuit breaker, or change retries to "growing random pauses + 10% budget", and give payments their own pool.';
+      else if (metastable) verdict = '⚠ <b>Contained, but stuck.</b> The bulkhead keeps the rest of the service alive, which is good. But the retries keep the provider overloaded even after its fault is repaired, so payments stay down. <b>To fix it:</b> switch on the circuit breaker, or use the retry option with a budget.';
+      else if (breaker && s.retry === 'budget' && s.bh === 'per' && s.fb === 'queue' && s.t <= 2000 && s.t >= HEALTHY_P999) verdict = '✅ <b>Good for a checkout or any flow where money depends on an outside service.</b> One careful retry policy, a breaker, a bulkhead, a tight timeout and a real fallback: users barely notice the outage. The cost: a queue to run and several settings to keep tuned.';
+      else if (breaker && s.fb === 'queue') verdict = '👍 <b>Good for users: orders keep flowing.</b> The breaker takes the load off the provider and the fallback saves the orders. Some risk is left. <b>To improve it:</b> use a bulkhead per dependency, the retry option with a budget, and a timeout between 0.5 and 2 s.';
+      else if (breaker) verdict = '👍 <b>Good for the system, still bad for the user.</b> The provider is protected and threads are freed, but almost every checkout ends in an error, only faster. <b>To fix it:</b> set the fallback to "accept order, charge later".';
+      else if (saturated) verdict = '⚠ <b>Bad: the threads are used up.</b> Calls wait so long on the failing provider that the pool is full. <b>To fix it:</b> shorten the timeout, switch on the circuit breaker, or give payments their own pool (bulkhead).';
+      else verdict = '⚠ <b>Survives, but wastes the outage.</b> Nothing collapses, yet every user still waits on a provider that is known to be failing. Acceptable for a low-traffic internal tool. <b>To fix it:</b> a circuit breaker plus a fallback turns the waiting into a fast, useful answer.';
       const flow = ['users>gw', 'gw>svc', 'svc>bh', 'bh>cb'].concat(breaker ? (s.fb === 'queue' ? ['svc>q'] : []) : ['cb>pay']);
       return {
         metrics, verdict, notes, flow,
         labels: {
           cb: breaker ? { label: 'Circuit breaker', sub: s.cb === 'std' ? 'OPEN · 50% / 20 calls' : 'OPEN · 20% / 5 calls' } : { label: 'No breaker', sub: 'calls pass through' },
-          bh: s.bh === 'per' ? { label: 'Bulkheads', sub: 'pay 20 · reco 10' } : { label: 'Shared pool', sub: '200 threads, all deps' },
-          svc: { label: 'Checkout service', sub: { none: 'no retries', immediate: 'retry ×3 now', backoff: 'retry ×3 backoff', budget: 'jitter + 10% budget' }[s.retry] }
+          bh: s.bh === 'per' ? { label: 'Bulkheads', sub: 'pay 20 · reco 10' } : { label: 'Shared pool', sub: '200 threads for all' },
+          svc: { label: 'Checkout service', sub: { none: 'no retries', immediate: 'retry ×3 at once', backoff: 'retry ×3 with pauses', budget: 'random pauses + budget' }[s.retry] }
         },
         hide: s.fb === 'queue' ? [] : ['q'],
         err: (metastable ? ['pay'] : []).concat(saturated && s.bh === 'shared' ? ['svc', 'inv', 'reco'] : []),
@@ -345,7 +384,7 @@ SD.register({
 
   widget: {
     title: 'Breaker state machine and a retry storm, simulated',
-    caption: 'Press <b>Run outage</b>. Top: a steady stream of calls to a dependency that goes down for a few seconds, with a real count-based <b>circuit breaker</b> (window of 20, min 10 calls, 50% threshold, 2 s open, 4 probes). Bottom: <b>200 clients fail at the same instant</b> and retry with capped exponential backoff, <code>sleep = min(cap, base·2^attempt)</code> versus <b>full jitter</b>, <code>sleep = random(0, min(cap, base·2^attempt))</code>.'
+    caption: 'Two experiments run side by side when you press <b>Run outage</b>. A service you depend on (the dependency) is down for a few seconds.<br><br><b>Left: a circuit breaker.</b> A steady stream of calls goes to the dependency. The breaker watches the last 20 calls. When at least 10 have been made and 50% or more failed, it goes <b>OPEN</b>: calls are refused at once. After 2 s it goes <b>HALF-OPEN</b> and lets 4 test calls through. If they succeed it goes back to <b>CLOSED</b> (normal). Green squares are calls that worked, red squares are calls that failed.<br><br><b>Right: a retry storm.</b> 200 clients fail at the same instant and retry. The top chart uses growing pauses only: <code>sleep = min(cap, base·2^attempt)</code>. The bottom chart adds <b>full jitter</b>, a random pause: <code>sleep = random(0, min(cap, base·2^attempt))</code>. The dashed line is how many calls the dependency can serve.<br><br><b>Try this order.</b> 1) Run with the breaker on and read "refused at once" and "time stuck waiting". 2) Turn the breaker off and run again: every call waits for the timeout, which is the problem a breaker solves. 3) Compare the two charts: without jitter the retries arrive as tall spikes above the dashed line (bad), with jitter they are spread out (good). 4) Make the outage longer and see how many clients give up. The log states after each run which result is right and which is the problem.'
   },
 
   realWorld: {
@@ -392,19 +431,19 @@ SD.register({
       ['Where to retry', '<b>One layer</b> (closest to the user that knows the op is idempotent)', '<b>Every layer</b>: each hop hides its own blips', 'Almost always one layer. Inner layers fail fast and pass the error up.'],
       ['Backoff', '<b>Full jitter</b>: <code>rand(0, min(cap, b·2^n))</code>, least total work', '<b>Decorrelated / equal jitter</b>: never retries almost instantly', 'Full jitter by default; equal jitter if a near-zero first retry is a problem.'],
       ['Retry limit', '<b>Per-request max attempts</b>: simple, local', '<b>Retry budget / token bucket</b>: bounds load fleet-wide', 'Both: 2–3 attempts per request, plus a ~10% budget per client.'],
-      ['Bulkhead type', '<b>Semaphore</b>: cheap, runs on the caller\'s thread', '<b>Thread pool</b>: can abandon a hung call and enforce a timeout', 'Semaphore for non-blocking or virtual-thread code; thread pool for blocking libraries you cannot time out.'],
+      ['Bulkhead type', '<b>Semaphore</b> (a counter of free permits): cheap, runs on the caller\'s thread', '<b>Thread pool</b>: can abandon a hung call and enforce a timeout', 'Semaphore for non-blocking or virtual-thread code; thread pool for blocking libraries you cannot time out.'],
       ['Breaker window', '<b>Count-based</b> (last N calls)', '<b>Time-based</b> (last N seconds)', 'Time-based for bursty or low traffic; count-based when traffic is steady and high.'],
       ['On overload', '<b>Shed</b> early (503 + Retry-After)', '<b>Queue</b> and serve later', 'Shed for interactive traffic (deadlines pass anyway); queue for async work with its own backlog limits.']
     ]
   },
   failures: [
-    { f: 'Retry storm / amplification', detect: 'Dependency QPS far above user QPS; retry metrics per layer; bursts at fixed intervals', fix: 'Retry at one layer, add full jitter, add a retry budget, honour Retry-After.' },
+    { f: 'Retry storm / amplification', detect: 'Queries per second (QPS) on the dependency far above the user QPS; retry metrics per layer; bursts at fixed intervals', fix: 'Retry at one layer, add full jitter, add a retry budget, honour Retry-After.' },
     { f: 'Metastable failure (does not recover)', detect: 'Trigger gone (deploy rolled back, dependency healthy) but errors stay high', fix: 'Cut load (shed, disable retries, open breakers), let queues drain, then restore traffic gradually.' },
     { f: 'Thread-pool exhaustion from one slow dependency', detect: 'Busy threads at max, rising queue time, unrelated endpoints slowing down', fix: 'Per-dependency bulkheads, shorter timeouts, a breaker with a slow-call threshold.' },
     { f: 'Timeouts not nested (orphaned work)', detect: 'Inner services still processing requests whose caller already gave up', fix: 'Propagate deadlines; each hop uses min(own timeout, time left) and drops expired work.' },
     { f: 'Duplicate side effects on retry', detect: 'Double charges or orders with the same client request', fix: 'Idempotency keys with a unique constraint; retry only idempotent operations.' },
     { f: 'Breaker flapping or false trips', detect: 'Many OPEN↔HALF-OPEN transitions; trips at low traffic', fix: 'Raise minimum calls, use a time-based window, separate breakers per shard or host.' },
-    { f: 'Fallback that fails too', detect: 'Fallback error rate rises with the primary; fallback never exercised', fix: 'Fallbacks must not call the failing dependency; test them with fault injection and game days.' }
+    { f: 'Fallback that fails too', detect: 'Fallback error rate rises with the primary; fallback never exercised', fix: 'Fallbacks must not call the failing dependency; test them by breaking things on purpose (fault injection) and in practice drills (game days).' }
   ],
 
   interview: [

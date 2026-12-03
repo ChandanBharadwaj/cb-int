@@ -3,34 +3,34 @@ SD.register({
   domain: 6,
   title: 'Platform Engineering',
   examples: 'Backstage, Spotify, DORA',
-  tagline: 'Turn the tickets product teams file for databases, services and pipelines into a <b>self-service product</b> with <b>golden paths</b>, so shipping does not require learning every tool.',
+  tagline: 'Product teams file tickets and wait for databases, services and build pipelines. Turn those tickets into a <b>self-service product</b> with ready-made, supported routes called <b>golden paths</b>, so a team can ship without learning every tool.',
   tldr: {
-    problem: 'Every new service needs a database, a repo, a pipeline, DNS, secrets and dashboards. In a <b>ticket-ops</b> organisation each one is a ticket in another team\'s queue, so a two-day feature takes three weeks, and each team rebuilds the same plumbing differently.',
-    idea: 'Build an <b>internal developer platform (IDP)</b>: a curated set of self-service capabilities behind a portal, APIs and templates. Run it <b>as a product</b>: developers are its users, it has a roadmap and earns <b>adoption</b> instead of mandating it. Start with the <b>Thinnest Viable Platform</b>.',
-    insight: 'The goal is not more tools; it is <b>less cognitive load and fewer hand-offs</b>. Measure it like a product: DORA lead time, time to first deploy, adoption rate and developer satisfaction. A platform that is mandatory and painful is just a slower ticket queue.',
+    problem: 'Every new service needs a database, a code repository, a build-and-deploy pipeline, a network name, secrets and dashboards. In a <b>ticket-ops</b> organisation each of these is a ticket in the queue of another team. So a feature that takes two days to code takes three weeks to ship, and each team builds the same plumbing in its own way.',
+    idea: 'Build an <b>internal developer platform (IDP)</b>: a chosen set of things developers can get by themselves, without asking anyone, through a web portal, APIs and templates. Run it <b>as a product</b>: the developers are its users, it has a roadmap, and it has to earn its <b>adoption</b>, not force it. Start with the <b>Thinnest Viable Platform</b>: the smallest thing that helps, which may be a wiki page and one template.',
+    insight: 'The goal is not more tools. It is <b>less to keep in your head</b> (lower cognitive load) and <b>fewer hand-offs</b> between teams. Measure it like a product: the time from a code commit to production (the lead time metric of the DevOps Research and Assessment (DORA) programme), the time to the first deploy of a new service, the share of teams that choose the platform, and how satisfied developers are. A platform that is mandatory and painful is only a slower ticket queue.',
     numbers: [
-      { v: '2020', l: 'Spotify open-sourced Backstage (March); CNCF Sandbox in September, Incubation in 2022' },
+      { v: '2020', l: 'Spotify open-sourced its developer portal, Backstage (March). It entered the Cloud Native Computing Foundation (CNCF) as a Sandbox project in September, and Incubation in 2022' },
       { v: '5 · 4', l: 'aspects · maturity levels in the CNCF Platform Engineering Maturity Model (v1, October 2023)' },
-      { v: '−8%', l: 'throughput associated with IDP use in the 2024 DORA report, next to +8% individual productivity (a J-curve, not a verdict)' }
+      { v: '−8%', l: 'throughput associated with the use of an internal developer platform in the 2024 DORA report, next to +8% individual productivity (a dip before the gain, called a J-curve, not a verdict)' }
     ]
   },
 
   intro: {
-    what: 'Platform engineering is the practice of building and running an <b>internal developer platform</b>: the shared tools, templates and self-service infrastructure that product teams use to build, deploy and operate their software. Instead of asking another team for a database or a pipeline, a developer picks a <b>golden path</b>, the supported, opinionated way to do the task, and gets it in minutes.',
+    what: 'To put a new service into production, a team needs much more than code. It needs a <b>repository</b> for the code, a <b>pipeline</b> that builds, tests and deploys it (continuous integration and continuous delivery, CI/CD), a <b>database</b>, a place to run (often a Kubernetes cluster), secrets, and dashboards with alerts. Each of these needs its own tool and its own knowledge.<br><br>Companies usually handle this in one of two ways. In the first, a central operations (ops) team owns all of it, and product teams ask by ticket. This is <b>ticket-ops</b>. Every request is a <b>hand-off</b>: the work stops and waits in a queue for someone else. In the second, every product team does everything itself. Nobody waits, but every team must learn every tool, and every service ends up built differently. The amount a team must keep in its head to do its work is its <b>cognitive load</b>.<br><br><b>Platform engineering</b> is a third way. A <b>platform team</b> builds an <b>internal developer platform (IDP)</b>: the shared tools, templates and automation that let product teams get what they need by themselves, in minutes. Getting something without asking a person is <b>self-service</b>. The front door is usually a <b>developer portal</b>, a website such as Backstage.<br><br>The key idea is the <b>golden path</b> (also called the paved road): the supported, ready-made way to do a common task. Pick the template "Java service with a Postgres database", fill in a name, and the repository, pipeline, database and dashboards are created, already secure and standard. The path is optional. A team may leave it, but then it maintains its own setup.<br><br>The platform is run <b>as a product</b>. Developers are its customers. The platform team finds out what slows them down, publishes a roadmap, and judges itself by whether teams choose to use the platform. The advice is to start with the <b>Thinnest Viable Platform</b>: the smallest platform that helps, and grow it only where teams ask for more.<br><br>Why it matters: the waiting disappears, new services look alike and are safe by default, and one fix to a template can be rolled out to hundreds of services.',
     analogy: {
       icon: '🍳',
       title: 'A restaurant kitchen with a stocked pass',
       text: 'In a badly run kitchen every cook walks to the stores, asks the storekeeper for ingredients and waits in line. In a good one, a prep team keeps <b>stations stocked</b> with standard ingredients and well-tested recipes, so cooks spend their time cooking. Cooks can still bring special ingredients, but the standard dish is fast. The analogy has a limit: a software platform must also be <b>discoverable and documented</b>, because developers cannot see the shelf the way a cook can.'
     },
-    problem: 'A team wants to launch a small "price alerts" service. It files a ticket for a Postgres database, another for a Kubernetes namespace, another for a CI pipeline and a fourth to open production access. Each queue is busy, so the two days of coding wait <b>two to three weeks</b> for infrastructure. The question this topic answers: <b>how do you let product teams get standard infrastructure safely, without a ticket and without becoming experts in every tool?</b>',
+    problem: 'A team wants to launch a small "price alerts" service. The code takes <b>two days</b>. But first the team files four tickets: one for a Postgres database, one for a place to run it (a Kubernetes namespace), one for a build pipeline, and one for access to production.<br><br>The ops team that handles them is busy 95% of the time. A queue that is nearly always busy has long waits: each ticket waits about 5 days before someone picks it up, and the four tickets come one after another. The two days of coding become <b>two to three weeks</b>. Thirty teams have the same experience. Some start writing their own scripts to avoid the queue, so every service is set up a little differently.<br><br>With a golden path the same team picks one template in a portal. The repository, database, pipeline and dashboards exist within the hour, with no ticket. The total is two days and an hour.<br><br>The question this topic answers: <b>how do you let product teams get standard infrastructure safely, without a ticket and without becoming experts in every tool?</b>',
     story: [
       {
         stage: 'naive',
         title: 'Ask the ops team by ticket',
-        text: 'It feels safe and controlled: one central team owns all infrastructure and every change goes through its <b>ticket queue</b>. Specialists do the work and nothing is created without review.',
+        text: 'One central team owns all infrastructure, and every change goes through its <b>ticket queue</b>. It feels safe and controlled: specialists do the work and nothing is created without review. <b>This works until</b> there are more requests than the central team can handle quickly, which happens as soon as the company has more than a few product teams.',
         scene: {
           nodes: [
-            { id: 'dev', label: 'Feature team', sub: 'needs DB + svc', kind: 'team', at: [70, 0] },
+            { id: 'dev', label: 'Feature team', sub: 'needs database + service', kind: 'team', at: [70, 0] },
             { id: 'q', label: 'Ticket queue', sub: '4 tickets', kind: 'queue', at: [210, 110] },
             { id: 'ops', label: 'Ops team', sub: 'does it by hand', kind: 'team', at: [350, 0] },
             { id: 'prod', label: 'Production', sub: 'new service', kind: 'service', at: [350, 220] }
@@ -42,7 +42,7 @@ SD.register({
       {
         stage: 'breaks',
         title: 'The queue grows with every team',
-        text: 'With 30 teams the ops team is <b>always busy</b>, and in a busy queue waiting time explodes. Each request waits days, a new service needs four of them in sequence, and teams start building their own scripts to escape, so <b>every service is set up differently</b>.',
+        text: 'With 30 teams the ops team is <b>always busy</b>, and in a queue that is always busy the waiting time grows very fast. Each request waits days, and a new service needs four of them one after another. Teams start writing their own scripts to escape, so <b>every service is set up differently</b>. <b>This is the problem:</b> the central team has become the bottleneck for everyone, and the escape route destroys the consistency the tickets were meant to protect.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Feature team', sub: 'waiting 3 weeks', kind: 'team', at: [70, 0] },
@@ -60,7 +60,7 @@ SD.register({
       {
         stage: 'fix',
         title: 'A platform team builds the golden path',
-        text: 'The ops team becomes a <b>platform team</b>. It turns the four tickets into one <b>self-service template</b>: pick "Spring Boot service with Postgres", and the repo, database, pipeline and dashboards are created in minutes, already secure and standard.',
+        text: 'The ops team becomes a <b>platform team</b>. It turns the four tickets into one <b>self-service template</b>: pick "Spring Boot service with Postgres", and the repository, database, pipeline and dashboards are created in minutes, already secure and standard. <b>This is the fix because</b> the specialists now build the road once, and nobody waits for them to walk each request down it. Choose otherwise with only one or two teams: there a shared how-to page and a template repository are enough.',
         scene: {
           nodes: [
             { id: 'dev', label: 'Feature team', sub: 'self-service', kind: 'team', at: [70, 0] },
@@ -78,92 +78,101 @@ SD.register({
     usedBy: ['Spotify (Backstage, Golden Paths)', 'Netflix (the paved road)', 'Backstage adopters in the CNCF community', 'Team Topologies platform teams', 'Most large cloud-native engineering organisations'],
     whenToUse: [
       'Several product teams keep <b>waiting on another team</b> for standard infrastructure',
-      'Each team has built its own pipelines and Terraform, and they have <b>drifted apart</b>',
+      'Each team has built its own pipelines and infrastructure code (for example with the tool Terraform), and they have <b>drifted apart</b>',
       'Onboarding a new engineer or creating a new service takes <b>weeks</b>, not hours'
     ],
     whenNot: [
-      'One or two teams: a shared README and a template repo is the whole platform (the Thinnest Viable Platform)',
-      'You have no clear users yet: a platform built for imagined needs becomes shelfware',
+      'One or two teams: a shared how-to page (README) and a template repository is the whole platform (the Thinnest Viable Platform)',
+      'You have no clear users yet: a platform built for imagined needs becomes shelfware (software nobody uses)',
       'The real problem is ownership or team boundaries: fix those first with <a href="conways-law.html">Conway\'s Law & Team Topologies</a>'
     ],
     glossary: [
-      { term: 'Internal developer platform (IDP)', def: 'The integrated set of self-service capabilities (infra, pipelines, observability, docs) that product teams use to build and run software.' },
-      { term: 'Developer portal', def: 'The user interface of the platform, such as Backstage: a catalog, templates and docs in one place.' },
-      { term: 'Golden path / paved road', def: 'The opinionated, supported way to do a common task; optional, but so easy that most teams choose it.' },
-      { term: 'Thinnest Viable Platform', def: 'Team Topologies\' term for the smallest platform that speeds teams up, which may be just a wiki page and a few templates.' },
-      { term: 'Software catalog', def: 'A registry of every service, API, resource and its owning team.' },
-      { term: 'Scaffolder', def: 'Backstage\'s template engine that creates a repo, pipeline and resources from a form.' },
-      { term: 'Cognitive load', def: 'How much a team must keep in its head to do its work; the platform should remove the extraneous part.' },
-      { term: 'Lead time for changes', def: 'A DORA metric: the time from a code commit to that code running in production.' }
+      { term: 'Platform team / product team', def: 'A product team (also called feature team or stream-aligned team) builds features for customers. The platform team builds the tools those teams use.' },
+      { term: 'Ticket-ops', def: 'Running infrastructure by ticket: every request waits in a queue for a person in another team.' },
+      { term: 'Hand-off', def: 'The moment work passes from one team to another and waits. Each hand-off adds queue time.' },
+      { term: 'Self-service', def: 'Getting a database, environment or pipeline by yourself, through a form, a command or an API, with no person in between.' },
+      { term: 'Internal developer platform (IDP)', def: 'The joined-up set of self-service tools (infrastructure, pipelines, monitoring, documentation) that product teams use to build and run software.' },
+      { term: 'Developer portal', def: 'The website of the platform, such as Backstage: a catalog, templates and documentation in one place.' },
+      { term: 'Golden path / paved road', def: 'The supported, ready-made way to do a common task. It makes the decisions for you. It is optional, but so easy that most teams choose it.' },
+      { term: 'Thinnest Viable Platform', def: 'A term from the book Team Topologies: the smallest platform that speeds teams up, which may be just a wiki page and a few templates.' },
+      { term: 'Software catalog', def: 'A list of every service, API and resource, and the team that owns each one.' },
+      { term: 'Scaffolder / template', def: 'The part of Backstage that creates a repository, a pipeline and resources from a filled-in form.' },
+      { term: 'Guardrail', def: 'A rule that is built into the tools and checked automatically, such as "every database is encrypted". It keeps teams safe without a person approving each step.' },
+      { term: 'Cognitive load', def: 'How much a team must keep in its head to do its work. The platform should remove the part that has nothing to do with the product.' },
+      { term: 'CI/CD pipeline', def: 'Continuous integration and continuous delivery: the automation that builds, tests and deploys every code change.' },
+      { term: 'Lead time for changes', def: 'A metric from the DevOps Research and Assessment (DORA) programme: the time from a code commit to that code running in production.' },
+      { term: 'Utilisation', def: 'The share of time a team is busy. Above about 80%, the waiting time in its queue grows very fast.' },
+      { term: 'Service level objective (SLO)', def: 'A measurable target a team promises to keep, such as "a new service reaches production in under one day".' }
     ]
   },
 
   requirements: {
     functional: [
-      '<b>Platform as a product</b>: developers are the customers; do user research, keep a public roadmap, publish SLOs',
+      '<b>Platform as a product</b>: developers are the customers; do user research, keep a public roadmap, publish service level objectives (SLOs): measurable promises about the platform',
       '<b>Self-service by default</b>: the common requests (new service, database, environment, secret) need no ticket and no human',
       '<b>Golden paths</b> for the top use cases, opinionated but <b>optional</b>; teams may leave the path and own the result',
       'Start with the <b>Thinnest Viable Platform</b> and grow only where teams pull for more',
-      '<b>Guardrails over gates</b>: security, cost and compliance policies built into templates and checked automatically',
+      '<b>Guardrails over gates</b>: security, cost and compliance rules are built into the templates and checked automatically (guardrails), not approved by a person each time (gates)',
       'One <b>software catalog</b> with an owner for every component, API and resource'
     ],
     nonFunctional: [
       '<b>Time to first deploy</b> of a new service &lt; 1 day, self-service (common target, rule of thumb)',
-      '<b>DORA lead time for changes</b> falling for teams on the golden path; compare on-path vs off-path',
+      '<b>DORA lead time for changes</b> (commit to production) falling for teams on the golden path; compare teams on the path with teams off it',
       '<b>Adoption</b>: share of new services created from templates; aim for a voluntary majority, not 100% by decree',
-      '<b>Developer satisfaction</b> with the platform measured quarterly (survey, NPS-style or SPACE dimensions)',
+      '<b>Developer satisfaction</b> with the platform measured quarterly by survey: a Net Promoter Score (NPS) style question ("would you recommend it?"), or the dimensions of the SPACE (satisfaction, performance, activity, communication, efficiency) framework',
       '<b>Ticket rate</b> to the platform team flat or falling while the number of teams grows',
       '<b>Onboarding</b>: a new engineer ships to production in the first week (rule of thumb)'
     ],
     outOfScope: [
       '<b>Ticket-ops platform</b>: a portal form that only opens a ticket for a human',
-      '<b>Mandatory platform with poor UX</b>: adoption by decree hides the problems users would have shown you',
-      '<b>Building everything in-house</b>, including a custom portal, CI system and service mesh, before using open source',
+      '<b>Mandatory platform with poor user experience (UX)</b>: adoption by order hides the problems users would have shown you',
+      '<b>Building everything in-house</b>, including a custom portal, build system and service mesh, before using open source',
       '<b>Platform team as bottleneck</b>: every change, even inside the golden path, needs its approval',
       '<b>Platform built for imagined users</b>: no discovery, a roadmap of technology, not of problems'
     ]
   },
 
   calculator: {
+    intro: 'This estimates what self-service saves. Product teams file tickets for infrastructure, and each ticket waits some days. A platform automates a share of those requests, so they finish in about an hour. The inputs are how many teams you have, how many tickets each files a month, how long a ticket waits, and what share the platform covers. Look at the waiting days removed and at the last row, which compares hours saved with the hours the platform team costs. Try this: move "covered by self-service" from 60% to 90%, then lower the number of teams to 5 and watch the return turn negative.',
     inputs: [
-      { id: 'teams', label: 'Product teams', min: 2, max: 200, value: 30, log: true },
-      { id: 'tix', label: 'Infra tickets per team per month', min: 1, max: 40, value: 8 },
-      { id: 'wait', label: 'Average ticket wait (queue + work)', min: 0.5, max: 20, step: 0.5, value: 4, unit: 'days' },
-      { id: 'auto', label: 'Requests covered by self-service', min: 0, max: 95, value: 60, unit: '%' },
-      { id: 'plat', label: 'Platform team size', min: 1, max: 40, value: 6, unit: 'people' }
+      { id: 'teams', label: 'Product teams', help: 'How many teams build features and need infrastructure. A platform pays off more with more teams.', min: 2, max: 200, value: 30, log: true },
+      { id: 'tix', label: 'Infrastructure tickets per team per month', help: 'How often one team asks for a database, an environment, a pipeline change and so on.', min: 1, max: 40, value: 8 },
+      { id: 'wait', label: 'Average days a ticket takes (waiting + work)', help: 'From filing the ticket to getting the thing. Mostly waiting in the queue. Lower is better.', min: 0.5, max: 20, step: 0.5, value: 4, unit: 'days' },
+      { id: 'auto', label: 'Share of requests covered by self-service', help: 'What part of all requests the platform can fulfil with no person involved. Higher is better; the rest still go to a ticket.', min: 0, max: 95, value: 60, unit: '%' },
+      { id: 'plat', label: 'People in the platform team', help: 'The cost side: each person is counted as about 140 working hours a month.', min: 1, max: 40, value: 6, unit: 'people' }
     ],
     outputs: [
-      { label: 'Infra requests per month', f: (v) => v.teams * v.tix },
-      { label: 'Requests now self-served per month', f: (v) => Math.round(v.teams * v.tix * v.auto / 100) },
-      { label: 'Average wait per request after automation', unit: 'days', f: (v) => Math.round(((1 - v.auto / 100) * v.wait + (v.auto / 100) * 0.05) * 10) / 10 },
-      { label: 'Team-days of waiting removed per month', unit: 'days', f: (v) => Math.round(v.teams * v.tix * (v.auto / 100) * (v.wait - 0.05)) },
-      { label: 'Engineer-hours saved per month (5 h per automated ticket)', f: (v) => Math.round(v.teams * v.tix * (v.auto / 100) * 5) },
-      { label: 'ROI of the platform team (hours saved ÷ hours spent − 1)', fmt: 'pct', f: (v) => (v.teams * v.tix * (v.auto / 100) * 5) / (v.plat * 140) - 1 }
+      { label: 'Infrastructure requests per month', help: 'Teams × tickets per team: the total demand.', f: (v) => v.teams * v.tix },
+      { label: 'Requests now fulfilled by self-service per month', help: 'The share of the demand that no longer needs a ticket. Higher is better.', f: (v) => Math.round(v.teams * v.tix * v.auto / 100) },
+      { label: 'Average time per request after automation', help: 'A mix of the automated requests (about an hour) and the rest (still a ticket). Lower is better.', unit: 'days', f: (v) => Math.round(((1 - v.auto / 100) * v.wait + (v.auto / 100) * 0.05) * 10) / 10 },
+      { label: 'Days of waiting removed per month, over all teams', help: 'Calendar days that requests no longer sit in a queue. This is faster delivery, not saved effort. Higher is better.', unit: 'days', f: (v) => Math.round(v.teams * v.tix * (v.auto / 100) * (v.wait - 0.05)) },
+      { label: 'Working hours saved per month (5 h per automated ticket)', help: 'Each ticket that disappears saves about 2 h for the person asking and 3 h for the person doing it. Higher is better.', f: (v) => Math.round(v.teams * v.tix * (v.auto / 100) * 5) },
+      { label: 'Return on investment (ROI) of the platform team: hours saved ÷ hours spent − 1', help: 'Above 0% the platform saves more working hours than its team costs. Below 0% it does not, by this narrow measure: the removed waiting is not counted here.', fmt: 'pct', f: (v) => (v.teams * v.tix * (v.auto / 100) * 5) / (v.plat * 140) - 1 }
     ],
-    note: 'All of this is a <em>labelled estimate</em>. Assumptions: an automated request completes in about 0.05 days (an hour); each ticket costs about <b>2 h of requester time</b> (writing, chasing, context switching) and <b>3 h of operator time</b>, so automation saves 5 h; one platform engineer gives about <b>140 h per month</b>. Waiting days are lead time, not effort, so they are not in the ROI: they show up as faster delivery. The ROI ignores licence and cloud costs and the build-up period (the DORA 2024 "J-curve"). Replace the defaults with your own ticket data.'
+    note: '<b>How the numbers are worked out.</b> All of this is a <em>labelled estimate</em>. An automated request finishes in about 0.05 days (an hour). Each ticket costs about <b>2 h for the person asking</b> (writing it, chasing it, switching between tasks) and <b>3 h for the person doing it</b>, so automating one saves 5 h. One platform engineer gives about <b>140 h per month</b>. The return ignores licence and cloud costs and the slow start (the "J-curve" in the 2024 DORA report). Replace the defaults with your own ticket data. <b>What to notice:</b> waiting days are calendar time, not effort, so they are not in the return on investment. They show up as faster delivery, which is usually the bigger gain. And with the default numbers the return is slightly negative: a platform for few teams, or with low coverage, does not pay for itself in saved hours alone.'
   },
 
   api: [
     { m: 'YAML', p: 'catalog-info.yaml (per repo)', d: 'Registers the component in the software catalog: name, type, <b>owner</b>, system, lifecycle, APIs provided and consumed, and the resources it depends on.' },
     { m: 'YAML', p: 'Scaffolder template (golden path)', d: 'The form a developer fills in (name, owner, database size) and the steps it runs: fetch skeleton, publish repo, register in catalog, request infrastructure. Versioned like code.' },
-    { m: 'HTTP', p: 'Platform API (self-service resources)', d: 'A declarative interface, for example a Crossplane claim or a Terraform module, such as <code>PostgresInstance{size: small}</code>. Same contract for the portal, the CLI and CI.' },
-    { m: 'SLO', p: 'Platform SLOs', d: 'Published like a product: "new service to production &lt; 1 day", "CI p50 &lt; 10 min", "portal availability 99.5%", "template provisioning success 99%".' },
+    { m: 'HTTP', p: 'Platform API (self-service resources)', d: 'A declarative interface, for example a Crossplane claim or a Terraform module, such as <code>PostgresInstance{size: small}</code>. Same contract for the portal, the command-line interface (CLI) and the build pipeline.' },
+    { m: 'SLO', p: 'Platform SLOs', d: 'Service level objectives (SLOs): measurable promises, published like a product. "New service to production &lt; 1 day", "half of all pipeline runs finish in under 10 min (the median, p50)", "portal availability 99.5%", "template provisioning success 99%".' },
     { m: 'DOC', p: 'Platform roadmap + changelog', d: 'Problems to solve, ranked by user research and ticket data; deprecations with migration guides and dates. Public to every engineer.' },
-    { m: 'POLICY', p: 'Guardrail policies', d: 'Policy as code (OPA/Kyverno, cloud org policies) enforcing encryption, tagging, cost limits and approved regions on everything the templates create.' }
+    { m: 'POLICY', p: 'Guardrail policies', d: 'Rules written as code and checked automatically, with tools such as Open Policy Agent (OPA) or Kyverno, or the organisation policies of the cloud provider, enforcing encryption, tagging, cost limits and approved regions on everything the templates create.' }
   ],
   dataModel: [
     { name: 'catalog_entity', store: 'Backstage catalog', fields: [['entity_ref', 'text', 'pk'], ['kind', 'Component | API | Resource | System', 'idx'], ['owner', 'text', 'fk'], ['lifecycle', 'text'], ['template_ref', 'text', 'idx'], ['template_version', 'text']], note: 'template_ref shows which golden path created it: the basis of the adoption metric and of upgrade campaigns.' },
     { name: 'deployment', store: 'CI/CD events', fields: [['deploy_id', 'uuid', 'pk'], ['service', 'text', 'idx'], ['commit_sha', 'text', 'fk'], ['deployed_at', 'timestamptz', 'idx'], ['env', 'text'], ['status', 'ok | failed | rolled_back']], note: 'Joined with commits to compute DORA lead time and change failure rate.' },
     { name: 'platform_request', store: 'Ticket system + portal logs', fields: [['request_id', 'uuid', 'pk'], ['team', 'text', 'idx'], ['type', 'db | env | secret | pipeline', 'idx'], ['channel', 'ticket | self_service'], ['opened_at', 'timestamptz'], ['done_at', 'timestamptz']], note: 'The best backlog for the platform: the most frequent ticket types with the longest waits are what to automate next.' },
-    { name: 'devex_survey', store: 'Survey tool', fields: [['response_id', 'uuid', 'pk'], ['team', 'text', 'idx'], ['quarter', 'text', 'idx'], ['satisfaction', 'int 1-5'], ['top_friction', 'text']], note: 'Perception data (the S in SPACE). Pair it with system data; neither alone tells the truth.' }
+    { name: 'devex_survey', store: 'Survey tool', fields: [['response_id', 'uuid', 'pk'], ['team', 'text', 'idx'], ['quarter', 'text', 'idx'], ['satisfaction', 'int 1-5'], ['top_friction', 'text']], note: 'What people feel (the S, satisfaction, in the SPACE framework). Pair it with measured system data; neither alone tells the truth.' }
   ],
 
   architecture: {
     title: 'An internal developer platform and its golden path',
     nodes: [
-      { id: 'dev', label: 'Feature team', sub: 'platform user', kind: 'team', wide: [100, 40], tall: [70, 0], tip: 'A stream-aligned team. It wants a running service, not to learn Terraform, Helm and the CI system.' },
-      { id: 'portal', label: 'Developer portal', sub: 'Backstage', kind: 'edge', wide: [480, 40], tall: [210, 0], tip: 'One front door: catalog, templates, docs and plugins. Also reachable by CLI and API.' },
-      { id: 'plat', label: 'Platform team', sub: 'runs it as a product', kind: 'team', wide: [860, 40], tall: [350, 0], tip: 'Builds and operates the platform, with a roadmap, SLOs and user research. Not a ticket queue.' },
+      { id: 'dev', label: 'Feature team', sub: 'platform user', kind: 'team', wide: [100, 40], tall: [70, 0], tip: 'A team that builds features for customers (a stream-aligned team). It wants a running service. It does not want to learn the infrastructure tool, the packaging tool and the build system.' },
+      { id: 'portal', label: 'Developer portal', sub: 'Backstage', kind: 'edge', wide: [480, 40], tall: [210, 0], tip: 'One front door: catalog, templates, documentation and plugins. Also reachable from the command line and by API.' },
+      { id: 'plat', label: 'Platform team', sub: 'runs it as a product', kind: 'team', wide: [860, 40], tall: [350, 0], tip: 'Builds and operates the platform, with a roadmap, published targets and user research. Not a ticket queue.' },
       { id: 'cat', label: 'Software catalog', sub: 'owners · APIs · deps', kind: 'store', wide: [290, 150], tall: [70, 110], tip: 'Every component, API and resource with exactly one owner, loaded from catalog-info.yaml files.' },
       { id: 'scaf', label: 'Scaffolder', sub: 'golden-path templates', kind: 'compute', wide: [480, 150], tall: [210, 110], tip: 'Runs a template: create repo from skeleton, register in catalog, request infrastructure.' },
       { id: 'docs', label: 'TechDocs', sub: 'docs-as-code', kind: 'service', wide: [670, 150], tall: [350, 110], tip: 'Markdown next to the code, built and shown in the portal.' },
@@ -171,8 +180,8 @@ SD.register({
       { id: 'ci', label: 'CI/CD pipeline', sub: 'build · test · deploy', kind: 'compute', wide: [290, 260], tall: [210, 220], tip: 'Shared pipeline templates: security scans and progressive delivery built in.' },
       { id: 'iac', label: 'Infra API', sub: 'Terraform / Crossplane', kind: 'compute', wide: [670, 260], tall: [350, 220], tip: 'Self-service resources behind a small, versioned interface with guardrails.' },
       { id: 'k8s', label: 'Runtime', sub: 'Kubernetes', kind: 'compute', wide: [290, 370], tall: [70, 330], tip: 'Where the service runs: namespaces, quotas and network policy pre-configured.' },
-      { id: 'obs', label: 'Observability', sub: 'dashboards · alerts', kind: 'service', wide: [480, 370], tall: [210, 330], tip: 'Default dashboards, SLO alerts and logs wired up by the template.' },
-      { id: 'db', label: 'Postgres DB', sub: 'managed, encrypted', kind: 'store', wide: [670, 370], tall: [350, 330], tip: 'Created through the infra API with backups, encryption and tags by default.' }
+      { id: 'obs', label: 'Observability', sub: 'dashboards · alerts', kind: 'service', wide: [480, 370], tall: [210, 330], tip: 'Dashboards, alerts and logs for watching the running service, set up by the template.' },
+      { id: 'db', label: 'Postgres database', sub: 'managed, encrypted', kind: 'store', wide: [670, 370], tall: [350, 330], tip: 'Created through the infra API with backups, encryption and tags by default.' }
     ],
     edges: [
       { from: 'dev', to: 'portal' },
@@ -194,59 +203,84 @@ SD.register({
 
   scenarios: [
     {
-      id: 'golden', title: 'New service on the golden path', tone: 'ok',
+      id: 'golden', title: 'A new service on the golden path: no tickets', tone: 'ok',
       steps: [
-        { text: 'A feature team needs a new "price alerts" service. It opens the <b>developer portal</b> and picks the template "Spring Boot service + Postgres".', flow: ['dev>portal', 'portal>scaf'], badges: { scaf: 'template v3' } },
-        { text: 'The scaffolder creates a <b>repo from the skeleton</b> (code, tests, Dockerfile, pipeline) and registers it in the <b>catalog</b> with the team as owner.', flow: ['scaf>repo', 'scaf>cat'], ok: ['repo', 'cat'] },
-        { text: 'It calls the <b>infra API</b> to claim a small Postgres instance; guardrails add encryption, backups and cost tags automatically.', flow: ['scaf>iac', 'iac>db'], ok: ['db'] },
-        { text: 'The first commit runs the shared pipeline and deploys to the runtime with dashboards and alerts already wired.', flow: ['repo>ci', 'ci>k8s', 'k8s>obs'], ok: ['k8s', 'obs'] },
-        { text: 'Time to first deploy: <b>under an hour</b>, zero tickets, zero hand-offs. The team spends its time on the alerts logic.', nodes: ['dev'], ok: ['dev'], badges: { dev: ['0 tickets', 'ok'] }, tone: 'ok' }
+        { text: 'A product team needs a new "price alerts" service. It opens the <b>developer portal</b> (the website of the platform) and picks the template "Spring Boot service + Postgres". A template is a golden path: a ready-made, supported way to get everything a standard service needs.', flow: ['dev>portal', 'portal>scaf'], badges: { scaf: 'template v3' } },
+        { text: 'The <b>scaffolder</b>, the part that runs templates, creates a <b>code repository from a skeleton</b>: starter code, tests, packaging and a pipeline definition are already in it. It also registers the service in the <b>catalog</b> with the team as owner. Right from the first minute, everyone can find out whose service this is.', status: 'correct', flow: ['scaf>repo', 'scaf>cat'], ok: ['repo', 'cat'] },
+        { text: 'The scaffolder asks the <b>infrastructure API</b> for a small Postgres database. Built-in rules (<b>guardrails</b>) add encryption, backups and cost labels automatically. The team did not have to know these rules, and cannot forget them.', status: 'correct', flow: ['scaf>iac', 'iac>db'], ok: ['db'] },
+        { text: 'The first commit runs the shared pipeline, which builds, tests and deploys the service to the place where it runs. Dashboards and alerts are already connected.', status: 'correct', flow: ['repo>ci', 'ci>k8s', 'k8s>obs'], ok: ['k8s', 'obs'] },
+        { text: 'Time to the first deploy: <b>under an hour</b>, with no ticket and no hand-off to another team. The team spends its two days on the alert logic. This is the result the platform exists for.', status: 'correct', nodes: ['dev'], ok: ['dev'], badges: { dev: ['0 tickets', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose a golden path</b> for every request that many teams make in the same way: a new service, a database, an environment. <b>The cost:</b> someone must build and keep the template up to date, and it fits standard cases only. For a rare, unusual need, a conversation with the platform team is still the right route.', status: 'choose', nodes: ['portal', 'scaf'], badges: { scaf: ['for common requests', 'info'] } }
       ]
     },
     {
-      id: 'ticketops', title: 'Failure: ticket-ops behind a portal', tone: 'err',
+      id: 'ticketops', title: 'A portal that only opens tickets', tone: 'err',
       steps: [
-        { text: 'The same request, but the "self-service" portal form <b>only opens a ticket</b> for the platform team.', flow: ['dev>portal', 'portal>scaf'], labels: { scaf: { label: 'Request form', sub: 'creates a ticket' } }, warn: ['scaf'] },
-        { text: 'The platform team is 95% busy. In a busy queue, waiting grows sharply: the <b>DB ticket waits 5 days</b>.', flow: ['scaf>iac'], labels: { iac: { label: 'Ops queue', sub: '120 open tickets' } }, err: ['iac'], badges: { iac: ['5 days', 'err'] } },
-        { text: 'The pipeline and the production access tickets queue <b>in sequence</b> behind it: four hand-offs before the first deploy.', flow: ['iac>db', 'repo>ci'], labels: { iac: { label: 'Ops queue', sub: '120 open tickets' } }, err: ['iac'], warn: ['ci'], badges: { ci: ['+4 days', 'warn'] } },
-        { text: 'Lead time is <b>~3 weeks</b> for a 2-day change. Teams start writing their own scripts to escape the queue. Fix: automate the most frequent ticket types first.', nodes: ['dev', 'plat'], err: ['dev'], badges: { dev: ['3 weeks', 'err'], plat: ['burnt out', 'warn'] }, tone: 'err' }
+        { text: 'The same request. The portal has a "self-service" form, but the form <b>only opens a ticket</b> for the platform team. This is wrong: it looks like self-service, yet a person still has to do every request by hand.', status: 'wrong', flow: ['dev>portal', 'portal>scaf'], labels: { scaf: { label: 'Request form', sub: 'creates a ticket' } }, warn: ['scaf'] },
+        { text: 'The platform team is busy 95% of the time. When a team is that busy, a new request almost always finds others ahead of it, and the wait grows sharply: the <b>database ticket waits 5 days</b>.', status: 'problem', flow: ['scaf>iac'], labels: { iac: { label: 'Ops queue', sub: '120 open tickets' } }, err: ['iac'], badges: { iac: ['5 days', 'err'] } },
+        { text: 'The tickets for the pipeline and for production access wait <b>one after another</b> behind it. That is four hand-offs before the first deploy, and each one has its own queue.', status: 'problem', flow: ['iac>db', 'repo>ci'], labels: { iac: { label: 'Ops queue', sub: '120 open tickets' } }, err: ['iac'], warn: ['ci'], badges: { ci: ['+4 days', 'warn'] } },
+        { text: 'The lead time is <b>about 3 weeks</b> for a change that takes 2 days to code. Teams begin to write their own scripts to get around the queue, and the platform team is worn out by repetitive work.', status: 'problem', nodes: ['dev', 'plat'], err: ['dev'], badges: { dev: ['3 weeks', 'err'], plat: ['burnt out', 'warn'] }, tone: 'err' },
+        { text: 'The fix: look at the ticket data, find the request type that is most frequent and waits longest, and <b>automate that one from start to finish</b>. Then the next. Each automated type takes load off the queue, so the remaining tickets get faster too.', status: 'fix', flow: ['plat>iac', 'iac>db'], ok: ['iac'], labels: { iac: { label: 'Infra API', sub: 'database: automated' } }, badges: { iac: ['no ticket', 'ok'] }, tone: 'ok' },
+        { text: '<b>A ticket queue is the right choice only</b> for rare, risky or one-off requests, where a specialist should think about each case. <b>It is the wrong choice</b> for anything many teams ask for every week. A form in front of the queue changes nothing.', status: 'choose', nodes: ['portal', 'plat'], badges: { plat: ['tickets for rare cases only', 'info'] } }
       ]
     },
     {
-      id: 'mandate', title: 'Mandated platform, poor UX', tone: 'warn',
+      id: 'mandate', title: 'A platform that is forced on teams', tone: 'warn',
       steps: [
-        { text: 'Leadership <b>mandates</b> the new platform for all services by Q3. Nobody asked the teams what hurt.', flow: ['plat>portal', 'dev>portal'], warn: ['portal'], badges: { portal: ['mandatory', 'warn'] } },
-        { text: 'The template does not support the event-driven services half the teams build. They fork it and patch it by hand.', flow: ['portal>scaf', 'scaf>repo'], warn: ['repo'], badges: { repo: ['forked', 'warn'] } },
-        { text: 'Adoption says 100%, but satisfaction drops and lead time does not move: the <b>mandate hid the signal</b>.', nodes: ['dev'], err: ['dev'], badges: { dev: ['unhappy', 'err'] }, tone: 'warn' },
-        { text: 'Fix: make it <b>opt-in</b>, interview the teams who forked it, add an event-driven path, and track voluntary adoption as the product metric.', flow: ['dev>portal', 'portal>scaf'], ok: ['scaf', 'portal'], tone: 'ok' }
+        { text: 'Management <b>orders</b> every service to move to the new platform by the third quarter. Nobody asked the teams what was slowing them down. This is the wrong start: the platform was built before its users were understood.', status: 'wrong', flow: ['plat>portal', 'dev>portal'], warn: ['portal'], badges: { portal: ['mandatory', 'warn'] } },
+        { text: 'The template does not support event-driven services (services that react to messages), which half the teams build. Those teams copy the template and change it by hand (they <b>fork</b> it). Now there are many private versions that the platform team cannot upgrade.', status: 'problem', flow: ['portal>scaf', 'scaf>repo'], warn: ['repo'], badges: { repo: ['forked', 'warn'] } },
+        { text: 'The adoption number says 100%, because use is compulsory. But satisfaction falls and lead time does not improve. <b>The order hid the signal:</b> when nobody may say no, you cannot see that the product is not good enough.', status: 'problem', nodes: ['dev'], err: ['dev'], badges: { dev: ['unhappy', 'err'] }, tone: 'warn' },
+        { text: 'The fix: make the platform <b>opt-in</b> (teams choose it), interview the teams that forked the template, add a path for event-driven services, and use <b>voluntary adoption</b> as the measure of success.', status: 'fix', flow: ['dev>portal', 'portal>scaf'], ok: ['scaf', 'portal'], tone: 'ok' },
+        { text: '<b>Choose opt-in</b> for golden paths: teams that choose a path tell you it works, and teams that avoid it tell you what is missing. <b>Choose a mandate only for guardrails</b>, the security and compliance rules that every service must meet whichever path it takes.', status: 'choose', nodes: ['portal', 'plat'], badges: { portal: ['opt-in paths, mandatory rules', 'info'] } }
       ]
     },
     {
-      id: 'scale', title: 'At scale: upgrading 300 services', tone: 'info',
+      id: 'scale', title: 'Hundreds of services: one fix for all of them', tone: 'info',
       steps: [
-        { text: 'A critical CVE lands in the base image. The organisation has <b>300 services</b> across 40 teams.', nodes: ['cat'], warn: ['k8s'], badges: { k8s: ['CVE', 'warn'] } },
-        { text: 'The catalog knows which services came from which <b>template version</b> and who owns each one.', flow: ['portal>cat'], badges: { cat: '240 on path' } },
-        { text: 'The platform team updates the template and opens automated pull requests to the 240 golden-path services; pipelines test and roll them out.', flow: ['plat>portal', 'portal>scaf', 'scaf>repo', 'repo>ci', 'ci>k8s'], ok: ['ci', 'k8s'] },
-        { text: 'The 60 off-path services must be fixed by their owners by hand. This is the real <b>price of leaving the paved road</b>, and a strong reason to stay on it.', nodes: ['dev'], warn: ['dev'], badges: { dev: ['60 manual', 'warn'] } }
+        { text: 'A serious security flaw with a public ID (CVE) is found in the base image: the common starting layer that every service is packaged on. The organisation has <b>300 services</b> in 40 teams, and all of them need the fix.', status: 'problem', nodes: ['cat'], warn: ['k8s'], badges: { k8s: ['CVE', 'warn'] } },
+        { text: 'The catalog records which <b>template version</b> each service was created from, and who owns it. So the platform team knows within minutes which services are affected: 240 were built from the golden path.', status: 'correct', flow: ['portal>cat'], badges: { cat: '240 on path' } },
+        { text: 'The platform team fixes the template once and opens automated pull requests (proposed code changes) for the 240 services built from it. Their pipelines test each one and roll it out. One team has fixed 240 services.', status: 'fix', flow: ['plat>portal', 'portal>scaf', 'scaf>repo', 'repo>ci', 'ci>k8s'], ok: ['ci', 'k8s'] },
+        { text: 'The other 60 services left the golden path at some point. Their owners must find and fix the flaw by hand. This is the real <b>price of leaving the paved road</b>: freedom now, and all the maintenance later.', status: 'tradeoff', nodes: ['dev'], warn: ['dev'], badges: { dev: ['60 manual', 'warn'] } },
+        { text: '<b>Stay on the golden path</b> unless the service has a real need the path cannot meet. <b>Leaving is allowed</b>, and sometimes right for an unusual workload, but that team then owns every future upgrade. Record the template version in the catalog, or this kind of mass fix is not possible.', status: 'choose', nodes: ['cat', 'scaf'], badges: { cat: ['version recorded', 'info'] } }
       ]
     },
     {
-      id: 'tvp', title: 'Growing from a Thinnest Viable Platform', tone: 'info',
+      id: 'tvp', title: 'Starting small: the thinnest platform that helps', tone: 'info',
       steps: [
-        { text: 'Month 1: the platform is a <b>wiki page and one template repo</b>. Teams copy it. No portal yet.', nodes: ['docs', 'repo'], labels: { docs: { label: 'Wiki page', sub: 'how we deploy' } }, hidden: ['portal', 'scaf', 'cat'] },
-        { text: 'Ticket data shows databases are the top request with the longest wait. The team builds <b>one Terraform module</b> behind a pipeline.', flow: ['plat>iac', 'iac>db'], hidden: ['portal', 'scaf', 'cat'], ok: ['iac'] },
-        { text: 'With 15 teams, finding "who owns this?" becomes painful. Now a <b>catalog and portal</b> earn their cost.', flow: ['dev>portal', 'portal>cat'], ok: ['cat'] },
-        { text: 'Each step was pulled by a measured user problem. The platform grew <b>only as thick as needed</b>.', nodes: ['plat'], ok: ['plat'], badges: { plat: ['pulled, not pushed', 'ok'] }, tone: 'ok' }
+        { text: 'Month 1: the whole platform is a <b>wiki page and one template repository</b>. Teams copy it. There is no portal yet. For a handful of teams this is correct: it already removes most of the repeated work and costs almost nothing.', status: 'correct', nodes: ['docs', 'repo'], labels: { docs: { label: 'Wiki page', sub: 'how we deploy' } }, hidden: ['portal', 'scaf', 'cat'] },
+        { text: 'The ticket data shows that databases are the most requested item and wait the longest. So the team builds <b>one piece of automation</b> for exactly that: a reusable database definition (a Terraform module) run by a pipeline. The next step was chosen by data.', status: 'correct', flow: ['plat>iac', 'iac>db'], hidden: ['portal', 'scaf', 'cat'], ok: ['iac'] },
+        { text: 'With 15 teams, a new pain appears: nobody can answer "who owns this service?". Only now do a <b>catalog and a portal</b> earn their cost, so now they are built.', status: 'correct', flow: ['dev>portal', 'portal>cat'], ok: ['cat'] },
+        { text: 'Every step answered a problem that users really had and that was measured. The platform grew <b>only as thick as needed</b>, and nothing was built that nobody uses.', status: 'correct', nodes: ['plat'], ok: ['plat'], badges: { plat: ['pulled, not pushed', 'ok'] }, tone: 'ok' },
+        { text: '<b>Choose the thinnest platform</b> (pages, templates, a few automations) when you have few teams or are just starting. <b>Add a portal and catalog</b> when there are too many services to keep track of without them. <b>Do not start</b> with a full platform built for needs you have only imagined.', status: 'choose', nodes: ['plat', 'docs'], badges: { plat: ['grow on demand', 'info'] } }
+      ]
+    },
+    {
+      id: 'choose', title: 'So which do you choose?', tone: 'info',
+      steps: [
+        { text: 'Ask two questions: <b>how many product teams are there, and what do they wait for most often?</b> The answers decide how much platform is worth building.', status: 'choose', nodes: ['dev', 'plat'], badges: { plat: ['size to the need', 'info'] } },
+        { text: '<b>One or two teams:</b> choose a shared how-to page and a template repository. A platform team would cost more than it saves.', status: 'correct', nodes: ['docs', 'repo'], ok: ['docs', 'repo'], badges: { repo: ['template', 'ok'] }, tone: 'ok' },
+        { text: '<b>Several teams waiting on tickets:</b> choose self-service golden paths for the most frequent requests, starting with the one that waits longest. Keep tickets for the rare cases.', status: 'correct', flow: ['dev>portal', 'portal>scaf', 'scaf>iac', 'iac>db'], ok: ['scaf', 'iac'], badges: { scaf: ['golden path', 'ok'] }, tone: 'ok' },
+        { text: '<b>Dozens of teams and hundreds of services:</b> a full platform with a portal and a catalog pays off. The price is a staffed team to run it as a product. With too few people it stays half-built.', status: 'tradeoff', flow: ['dev>portal', 'portal>cat'], nodes: ['plat'], badges: { cat: ['owners known', 'ok'], plat: ['needs staff', 'warn'] } },
+        { text: '<b>Adoption:</b> choose opt-in for golden paths and make only the security and compliance rules mandatory. <b>Measure</b> lead time, time to first deploy, voluntary adoption and developer satisfaction.', status: 'correct', flow: ['dev>portal'], ok: ['portal'], badges: { portal: ['opt-in', 'ok'] }, tone: 'ok' },
+        { text: '<b>Never:</b> a portal form that only opens a ticket; an order to use a platform that teams do not want; a platform built before talking to its users; or building every tool yourself when open source exists.', status: 'wrong', nodes: ['portal', 'plat', 'iac'], err: ['portal'], badges: { portal: ['not a ticket form', 'err'] }, tone: 'err' }
       ]
     }
   ],
-
   knobs: {
-    intro: 'Choose how a 30-team organisation provides infrastructure. Meters are <em>illustrative</em>, built from hand-off counts, queueing behaviour and the adoption reasoning above, not from a survey.',
+    intro: 'You decide how an organisation with 30 product teams gets its infrastructure. Pick a model and an adoption rule, set the two sliders, then read the diagram, the meters and the verdict below it. A green bar is good and a red bar is bad. The meters are <em>illustrative</em>: they are built from the number of hand-offs, from how queues behave, and from the reasoning about adoption on this page, not from a survey.',
+    meterHelp: {
+      'Lead time, new service': 'Days from "we need a new service" to the service running in production, including 2 days of coding. Lower is better.',
+      'Hand-offs per new service': 'How many of the 4 requests a new service needs still go to another team and wait. Lower is better; 0 means fully self-service.',
+      'Cognitive load (feature team)': 'How much a product team must know about infrastructure tools to ship. Lower is better (a fuller bar means lower load).',
+      'Standardisation': 'How alike the services are built. Higher is better: alike services are easier to secure, operate and upgrade.',
+      'Platform cost': 'People working on the platform and not on product features. Lower is cheaper, but too few people for the chosen model leaves it half-built.',
+      'Developer satisfaction': 'How developers rate the way they get infrastructure. Higher is better.',
+      'Voluntary adoption': 'Share of teams that choose the platform when they are free not to. Higher is better. "Unknown (forced)" means use is compulsory, so the number tells you nothing.'
+    },
     diagram: {
       title: 'How a new service gets its infrastructure',
       nodes: [
-        { id: 'dev', label: 'Feature team', sub: 'needs DB + svc', kind: 'team', wide: [100, 150], tall: [210, 0], tip: 'The platform user.' },
+        { id: 'dev', label: 'Feature team', sub: 'needs database + service', kind: 'team', wide: [100, 150], tall: [210, 0], tip: 'The platform user.' },
         { id: 'tq', label: 'Ticket queue', sub: 'ops team', kind: 'queue', wide: [330, 60], tall: [70, 110], tip: 'Each request waits for a human.' },
         { id: 'sc', label: 'Shared scripts', sub: 'wiki + repo', kind: 'compute', wide: [330, 150], tall: [210, 110], tip: 'Copy-paste automation each team runs itself.' },
         { id: 'portal', label: 'Portal', sub: 'golden paths', kind: 'edge', wide: [330, 250], tall: [350, 110], tip: 'Self-service templates.' },
@@ -263,12 +297,12 @@ SD.register({
       ]
     },
     controls: [
-      { id: 'model', label: 'Platform model', type: 'seg', value: 'portal', options: [
-        { v: 'tickets', l: 'Ticket-ops' }, { v: 'scripts', l: 'Shared scripts' }, { v: 'portal', l: 'Self-service + golden paths' }, { v: 'idp', l: 'Full IDP' }] },
-      { id: 'adopt', label: 'Adoption strategy', type: 'seg', value: 'optin', options: [
-        { v: 'mandate', l: 'Mandate' }, { v: 'optin', l: 'Opt-in product' }] },
-      { id: 'size', label: 'Platform team size', type: 'range', min: 1, max: 30, step: 1, value: 6, unit: 'people' },
-      { id: 'cov', label: 'Golden path coverage of common requests', type: 'range', min: 0, max: 100, step: 5, value: 60, unit: '%' }
+      { id: 'model', label: 'How teams get infrastructure (platform model)', hint: 'The basic arrangement between the product teams and the people who know the infrastructure.', type: 'seg', value: 'portal', options: [
+        { v: 'tickets', l: 'Tickets to an ops team (ticket-ops)', hint: 'Every request is a ticket that a specialist handles by hand. Strong central control. Cost: every request waits in a queue, and the wait explodes when the ops team is busy. The coverage slider has no effect here.' }, { v: 'scripts', l: 'Shared scripts', hint: 'A wiki and a repository of scripts that each team copies and runs itself. No queue and almost no platform cost. Cost: every team must understand the tools, and the copies drift apart. Coverage is limited to 40% in this model.' }, { v: 'portal', l: 'Self-service + golden paths', hint: 'A portal with supported templates: pick one and get a standard service in minutes. Little waiting and alike services. Cost: a platform team of about 5 people here, and requests outside the templates still need a ticket.' }, { v: 'idp', l: 'Full internal developer platform', hint: 'Golden paths plus a catalog of every service and its owner, quality scorecards and plugins. Best overview at large scale. Cost: about 10 people here; with fewer it stays half-built.' }] },
+      { id: 'adopt', label: 'Must teams use it? (adoption rule)', hint: 'Whether teams are ordered onto the platform or choose it. This decides what the adoption number means.', type: 'seg', value: 'optin', options: [
+        { v: 'mandate', l: 'Mandatory', hint: 'Every team must use the platform. Fast standardisation. Cost: adoption reads 100% whatever the quality, so you lose the signal that something is wrong, and unhappy teams work around it.' }, { v: 'optin', l: 'Opt-in (teams choose)', hint: 'The platform is offered like a product and has to be good enough to be chosen. Adoption becomes an honest measure. Cost: standardisation comes more slowly, and some teams stay off the path.' }] },
+      { id: 'size', label: 'People in the platform team', hint: 'More people shorten queues and can build more, but they are people not building product features. Each model needs a different minimum.', type: 'range', min: 1, max: 30, step: 1, value: 6, unit: 'people' },
+      { id: 'cov', label: 'Share of common requests the golden paths cover', hint: 'What part of everyday requests can be fulfilled with no ticket. Higher is better; whatever is not covered still goes to a person.', type: 'range', min: 0, max: 100, step: 5, value: 60, unit: '%' }
     ],
     evaluate(s) {
       const clamp = (x) => Math.max(0, Math.min(1, x));
@@ -295,31 +329,31 @@ SD.register({
         { k: 'Hand-offs per new service', v: manualTicks.toFixed(1), s: clamp(1 - manualTicks / 4) },
         { k: 'Cognitive load (feature team)', v: lvl(load), s: clamp(1 - load) },
         { k: 'Standardisation', v: lvl(std), s: std },
-        { k: 'Platform cost', v: costPeople + ' FTE', s: clamp(1 - costPeople / 30), hint: s.size < need * 0.6 ? 'understaffed' : '' },
+        { k: 'Platform cost', v: costPeople + ' people', s: clamp(1 - costPeople / 30), hint: s.size < need * 0.6 ? 'understaffed' : '' },
         { k: 'Developer satisfaction', v: lvl(sat), s: sat },
         { k: 'Voluntary adoption', v: s.adopt === 'mandate' || s.model === 'tickets' ? 'unknown (forced)' : Math.round(adoption * 100) + '%', s: s.adopt === 'mandate' || s.model === 'tickets' ? 0.3 : adoption }
       ];
       const notes = [];
-      if (s.model === 'tickets') notes.push('Every request is a hand-off. At ' + Math.round(rho * 100) + '% utilisation the queue wait is about <b>' + queueWait.toFixed(1) + ' days per ticket</b>; queues grow sharply above ~80% busy.');
-      if (s.model === 'scripts') notes.push('Shared scripts remove the queue but push the work (and the Terraform knowledge) onto every team: <b>high cognitive load and drift</b>. Coverage is capped at 40% here.');
-      if (s.model === 'portal' || s.model === 'idp') notes.push('Golden paths cover ' + s.cov + '% of requests; the other ' + (100 - s.cov) + '% still go to a human. Automate the <b>most frequent, longest-waiting</b> ticket type next.');
-      if (s.model === 'idp' && staff < 0.6) notes.push('A full IDP (portal, catalog, scorecards, plugins) with ' + s.size + ' people is <b>under-staffed</b>; it will be half-built. Start thinner.');
-      if (mandatePain) notes.push('A <b>mandate on a weak platform</b> hides the signal: adoption reads 100% while teams fork templates and satisfaction falls.');
-      if (s.adopt === 'optin' && (s.model === 'portal' || s.model === 'idp')) notes.push('Opt-in makes <b>voluntary adoption</b> your product metric: if teams do not choose it, the platform is not good enough yet.');
+      if (s.model === 'tickets') notes.push('Every request is a hand-off. With the ops team busy ' + Math.round(rho * 100) + '% of the time, the wait is about <b>' + queueWait.toFixed(1) + ' days per ticket</b>. Queues grow sharply once a team is more than about 80% busy.');
+      if (s.model === 'scripts') notes.push('Shared scripts remove the queue but push the work, and the knowledge of the infrastructure tools, onto every team: <b>high cognitive load, and copies that drift apart</b>. Coverage is capped at 40% here.');
+      if (s.model === 'portal' || s.model === 'idp') notes.push('Golden paths cover ' + s.cov + '% of requests; the other ' + (100 - s.cov) + '% still go to a person. Automate the ticket type that is <b>most frequent and waits longest</b> next.');
+      if (s.model === 'idp' && staff < 0.6) notes.push('A full internal developer platform (portal, catalog, scorecards, plugins) run by ' + s.size + ' people is <b>under-staffed</b> and will stay half-built. Start thinner.');
+      if (mandatePain) notes.push('<b>Forcing a weak platform on teams</b> hides the signal: adoption reads 100% while teams copy and change the templates and satisfaction falls.');
+      if (s.adopt === 'optin' && (s.model === 'portal' || s.model === 'idp')) notes.push('Opt-in makes <b>voluntary adoption</b> your measure of success: if teams do not choose the platform, it is not good enough yet.');
       let verdict;
-      if (s.model === 'tickets') verdict = '❌ <b>Ticket-ops makes the ops team the bottleneck</b>: lead time ≈ ' + lead.toFixed(0) + ' days for a 2-day change. Automate the top requests.';
-      else if (s.model === 'scripts') verdict = '⚠ <b>Fast but fragmented.</b> Teams self-serve, but each owns its own copy of the plumbing. Turn the scripts into supported golden paths.';
-      else if (mandatePain) verdict = '⚠ <b>A mandate is covering for a platform users do not want yet.</b> Raise coverage and make it opt-in before enforcing.';
-      else if (s.model === 'idp' && staff < 0.6) verdict = '⚠ <b>Too thick for the team you have.</b> A Thinnest Viable Platform with golden paths would deliver more.';
-      else if (s.cov >= 60 && s.adopt === 'optin') verdict = '✅ <b>Platform as a product:</b> self-service golden paths, voluntary adoption, low cognitive load. Keep measuring lead time and satisfaction.';
-      else verdict = '👍 <b>Right direction.</b> Raise golden-path coverage so most new services never need a ticket.';
+      if (s.model === 'tickets') verdict = '❌ <b>Bad for an organisation with many teams.</b> Every request waits for the ops team, which becomes the bottleneck: about ' + lead.toFixed(0) + ' days for a change that takes 2 days to code. Acceptable only for very few teams or for rare, risky requests. <b>To fix it:</b> choose "self-service + golden paths" and automate the most frequent requests first.';
+      else if (s.model === 'scripts') verdict = '⚠ <b>Fast, but every team is on its own.</b> Good as a start for a few teams. For 30 teams it means 30 slightly different copies of the plumbing and a high load on every team. <b>To fix it:</b> turn the scripts into supported golden paths ("self-service + golden paths").';
+      else if (mandatePain) verdict = '⚠ <b>Bad: teams are being forced onto a platform that does not cover their needs yet.</b> The order hides the complaints you need to hear. <b>To fix it:</b> raise golden-path coverage to 60% or more, and switch to opt-in until teams choose the platform by themselves.';
+      else if (s.model === 'idp' && staff < 0.6) verdict = '⚠ <b>Too much platform for the team you have.</b> A full internal developer platform needs about 10 people here. <b>To fix it:</b> add people, or choose "self-service + golden paths", which delivers more with a small team.';
+      else if (s.cov >= 60 && s.adopt === 'optin') verdict = '✅ <b>Good for an organisation with many product teams.</b> Most requests need no ticket, teams choose the platform freely, and they need to know little about the infrastructure. This is "platform as a product". The cost: a permanent platform team. Keep measuring lead time and satisfaction.';
+      else verdict = '👍 <b>Workable, not finished.</b> The model is right, but too many requests still end up as tickets' + (s.adopt === 'mandate' ? ', and with mandatory use you cannot tell whether teams like it' : '') + '. <b>To improve it:</b> raise golden-path coverage so most new services never need a ticket' + (s.adopt === 'mandate' ? ', and consider opt-in' : '') + '.';
       const hide = { tickets: ['sc', 'portal', 'iac', 'cat'], scripts: ['tq', 'portal', 'iac', 'cat'], portal: ['sc', 'cat'], idp: ['sc'] }[s.model];
       const flow = s.model === 'tickets' ? ['dev>tq', 'tq>plat', 'plat>prod'] : s.model === 'scripts' ? ['dev>sc', 'sc>prod'] :
         ['dev>portal', 'portal>iac', 'iac>prod'].concat(s.model === 'idp' ? ['portal>cat'] : []).concat(c < 1 ? ['dev>tq', 'tq>plat'] : []);
       if (s.model !== 'tickets' && s.model !== 'scripts' && c >= 1) hide.push('tq');
       return {
         metrics, verdict, notes, hide, flow,
-        labels: { plat: { label: 'Platform team', sub: s.size + ' people' }, portal: { label: s.model === 'idp' ? 'Backstage IDP' : 'Portal', sub: s.cov + '% golden path' }, tq: { label: 'Ticket queue', sub: Math.round(rho * 100) + '% busy' } },
+        labels: { plat: { label: 'Platform team', sub: s.size + ' people' }, portal: { label: s.model === 'idp' ? 'Backstage platform' : 'Portal', sub: s.cov + '% golden path' }, tq: { label: 'Ticket queue', sub: Math.round(rho * 100) + '% busy' } },
         warn: (s.model === 'scripts' ? ['sc'] : []).concat(mandatePain ? ['portal'] : []),
         err: s.model === 'tickets' ? ['tq'] : [],
         ok: (s.model === 'portal' || s.model === 'idp') && c >= 0.6 ? ['portal', 'iac'] : [],
@@ -330,7 +364,7 @@ SD.register({
 
   widget: {
     title: 'Lead-time simulator: ticket queue vs golden path',
-    caption: 'A feature team needs a <b>database</b>, a <b>service</b> and a <b>pipeline</b>, then writes two days of code and deploys. Top: each step is a ticket in a busy queue (waits follow the M/M/1 queueing formula). Bottom: one golden-path template. Press <b>Run</b> and change the ops utilisation to see why busy queues explode.'
+    caption: 'A product team needs a <b>database</b>, a <b>place to run its service</b> and a <b>pipeline</b>. Then it writes two days of code and deploys. The top panel does this with tickets: four tickets, each waiting in the queue of a busy ops team. The bottom panel uses one golden-path template. Grey bars are waiting, coloured bars are someone working, and both panels share one time axis in days.<br><br>The slider sets how busy the ops team is (its <b>utilisation</b>). The average wait per ticket follows a standard queueing formula (called M/M/1): wait = busy share ÷ (1 − busy share) × the half day of work a ticket needs. Each run draws random waits around that average.<br><br><b>Try this order.</b> 1) Press <b>Run</b> at 85%: the coding takes 2 days in both panels, and all the extra time in the top panel is grey waiting. That waiting is the problem. 2) Drag the slider from 50% to 95%: the average wait goes from half a day to 9.5 days per ticket. A team that is "efficiently" busy all the time makes everyone else wait. 3) Press <b>New sample</b> a few times to see how unpredictable the ticket route is. The golden path stays the same every time. The log says which result is the good one.'
   },
 
   realWorld: {
@@ -369,19 +403,19 @@ SD.register({
     headers: ['Decision', 'Option A', 'Option B', 'Pick when…'],
     rows: [
       ['Adoption', '<b>Mandate</b>: fast standardisation, one way to do things', '<b>Opt-in product</b>: adoption is earned and measured', 'Opt-in for golden paths; mandate only <b>guardrails</b> (security, compliance) that every path must meet'],
-      ['Portal', '<b>Build on Backstage</b> (OSS): flexible, large plugin ecosystem, needs a team to run it', '<b>Commercial portal</b> (SaaS): faster start, less control', 'Backstage when you have 3+ people to own it; SaaS when the platform team is small'],
+      ['Portal', '<b>Build on Backstage</b> (open-source software, OSS): flexible, large plugin ecosystem, needs a team to run it', '<b>Commercial portal</b> (hosted software as a service, SaaS): faster start, less control', 'Backstage when you have 3+ people to own it; a hosted product when the platform team is small'],
       ['Infra interface', '<b>Terraform modules</b> run by pipelines: familiar, plan/apply review', '<b>Crossplane / Kubernetes APIs</b>: continuous reconciliation, one API style', 'Terraform if teams already know it; Crossplane if Kubernetes is already your control plane'],
-      ['Scope', '<b>Thinnest Viable Platform</b>: docs, templates, a few automations', '<b>Full IDP</b>: portal, catalog, scorecards, environments on demand', 'Start thin; add each layer when ticket data or surveys show the pull'],
+      ['Scope', '<b>Thinnest Viable Platform</b>: docs, templates, a few automations', '<b>Full internal developer platform</b>: portal, catalog, scorecards, environments on demand', 'Start thin; add each layer when ticket data or surveys show the pull'],
       ['Golden path flexibility', '<b>Rigid</b>: one stack, easier to support and upgrade', '<b>Extensible</b>: escape hatches and multiple paths', 'Rigid for the 80% case, with an explicit, documented off-road option']
     ]
   },
   failures: [
     { f: 'Ticket-ops platform', detect: 'Portal forms create tickets; request lead time measured in days', fix: 'Automate the most frequent, longest-waiting ticket type end to end; publish the ticket-to-self-service ratio.' },
-    { f: 'Mandatory platform with poor UX', detect: '100% "adoption" but forked templates, low survey scores, workarounds', fix: 'Make paths opt-in, run user interviews, treat forks as feature requests, track voluntary adoption.' },
-    { f: 'Building everything in-house', detect: 'Platform team maintains a custom portal, CI and deploy tool; roadmap is all plumbing', fix: 'Buy or adopt OSS for commodity parts (Backstage, managed CI); build only the glue that is specific to you.' },
-    { f: 'Platform team as bottleneck', detect: 'Platform approvals in every change; its backlog grows with the number of teams', fix: 'Replace approvals with policy-as-code guardrails; X-as-a-Service interaction, not collaboration by default.' },
+    { f: 'Mandatory platform with a poor user experience', detect: '100% "adoption" but forked templates, low survey scores, workarounds', fix: 'Make paths opt-in, run user interviews, treat forks as feature requests, track voluntary adoption.' },
+    { f: 'Building everything in-house', detect: 'Platform team maintains a custom portal, build system and deploy tool; roadmap is all plumbing', fix: 'Buy or adopt open source for commodity parts (Backstage, a managed build service); build only the glue that is specific to you.' },
+    { f: 'Platform team as bottleneck', detect: 'Platform approvals in every change; its backlog grows with the number of teams', fix: 'Replace approvals with guardrails checked by code. Teams use the platform as a service (the "X-as-a-Service" way of working in Team Topologies) and do not need a joint project for every request.' },
     { f: 'Shelfware: built for imagined users', detect: 'Features with no usage after months; nobody can name the top developer pain', fix: 'Product discovery: survey, shadow teams, mine ticket data; a roadmap of problems, not technologies.' },
-    { f: 'Golden path rot', detect: 'Services created from template v1 never upgraded; many template versions live', fix: 'Record template version in the catalog; automated upgrade PRs; deprecate old paths with dates.' },
+    { f: 'Golden path rot', detect: 'Services created from template v1 never upgraded; many template versions live', fix: 'Record template version in the catalog; automated upgrade pull requests; retire old paths with announced dates.' },
     { f: 'Vanity metrics', detect: 'Reporting portal page views or number of templates', fix: 'Report DORA lead time, time to first deploy, adoption and satisfaction, on-path vs off-path.' }
   ],
 
