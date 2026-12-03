@@ -74,7 +74,7 @@ SD.register({
         }
       }
     ],
-    usedBy: ['Microsoft Security Development Lifecycle (SDL)', 'OWASP, the Open Worldwide Application Security Project (Threat Dragon, pytm, Threat Modeling Cheat Sheet)', 'Secure Software Development Framework (SSDF) of the US National Institute of Standards and Technology (NIST), publication SP 800-218', 'AWS and Azure well-architected security guidance', 'Card-payment rules (PCI DSS: Payment Card Industry Data Security Standard) and medical-device security submissions to the US Food and Drug Administration (FDA)'],
+    usedBy: ['Microsoft Security Development Lifecycle (SDL)', 'OWASP (the Open Worldwide Application Security Project): Threat Dragon, pytm, Threat Modeling Cheat Sheet', 'Secure Software Development Framework (SSDF) of the US National Institute of Standards and Technology (NIST), special publication (SP) 800-218', 'AWS and Azure well-architected security guidance', 'Card-payment rules, PCI DSS (Payment Card Industry Data Security Standard), and medical-device security submissions to the US Food and Drug Administration (FDA)'],
     whenToUse: [
       'A new feature adds a data flow that crosses a trust boundary (new API, webhook, third party, admin path)',
       'The system handles money, personal data, credentials or safety-relevant actions',
@@ -82,7 +82,7 @@ SD.register({
     ],
     whenNot: [
       'Pure refactors and text changes with no new flows: a checklist question in the pull request (PR) template is enough',
-      'Finding bugs in existing code: use static application security testing (SAST, a scanner that reads source code), dependency scanning and tests (see <a href="devsecops.html">DevSecOps &amp; Supply Chain</a>)',
+      'Finding bugs in existing code: use static application security testing (SAST), a scanner that reads source code, dependency scanning and tests (see <a href="devsecops.html">DevSecOps &amp; Supply Chain</a>)',
       'Deciding network-level trust between workloads: that is <a href="zero-trust.html">Zero Trust Architecture</a>, which a threat model then checks'
     ],
     glossary: [
@@ -102,7 +102,8 @@ SD.register({
       { term: 'CVSS', def: 'Common Vulnerability Scoring System from FIRST (the Forum of Incident Response and Security Teams): a 0–10 severity score for vulnerabilities; v4.0 since Nov 2023.' },
       { term: 'DREAD', def: 'An older Microsoft scoring method: Damage, Reproducibility, Exploitability, Affected users, Discoverability. Quick, but two people rarely give the same score.' },
       { term: 'LINDDUN', def: 'A checklist like STRIDE, but for privacy threats: ways the system can harm the person the data is about.' },
-      { term: 'MFA', def: 'Multi-factor authentication: logging in needs a second proof, such as a phone prompt, on top of the password.' },
+      { term: 'PII', def: 'Personally identifiable information: data about a person who can be identified, such as a name, email or card number.' },
+    { term: 'MFA', def: 'Multi-factor authentication: logging in needs a second proof, such as a phone prompt, on top of the password.' },
       { term: 'IDOR / BOLA', def: 'Insecure direct object reference (IDOR), which the OWASP API list calls broken object level authorization (BOLA): changing an id in a request shows you another user\'s record, because nobody checks that the record is yours.' }
     ]
   },
@@ -181,7 +182,7 @@ SD.register({
       { id: 'trees', label: 'Attack trees', sub: 'high-value goals', kind: 'ml', wide: [690, 110], tall: [350, 210], tip: 'For the crown jewels (steal card data, take over admin): AND/OR decomposition with cost or feasibility per leaf.' },
       { id: 'score', label: 'Risk scoring', sub: 'bug bar / CVSS v4', kind: 'policy', wide: [890, 110], tall: [210, 210], tip: 'A consistent severity bar. DREAD is easy to start with but notoriously inconsistent; Microsoft moved away from it.' },
       { id: 'backlog', label: 'Backlog', sub: 'Q3: mitigations', kind: 'queue', wide: [490, 220], tall: [70, 210], tip: 'Each threat becomes a ticket with a mitigation, or an explicit risk acceptance with an owner and expiry.' },
-      { id: 'ci', label: 'CI pipeline', sub: 'tests + model checks', kind: 'compute', wide: [290, 220], tall: [70, 315], tip: 'Security unit tests for each mitigation, SAST/DAST, and a check that high-severity threats are closed or accepted.' },
+      { id: 'ci', label: 'CI pipeline', sub: 'tests + model checks', kind: 'compute', wide: [290, 220], tall: [70, 315], tip: 'Security unit tests for each mitigation, source-code scanning (SAST), dynamic application security testing (DAST), and a check that high-severity threats are closed or accepted.' },
       { id: 'prod', label: 'Production', sub: 'running system', kind: 'service', wide: [490, 330], tall: [210, 315], tip: 'What actually runs. Drift between the model and production is the main way models die.' },
       { id: 'pentest', label: 'Pen test / bounty', sub: 'Q4: good enough?', kind: 'external', wide: [690, 220], tall: [350, 315], tip: 'Independent validation. Findings that the model missed are feedback on the modeling, not just bugs.' },
       { id: 'incident', label: 'Incidents', sub: 'feed the model', kind: 'external', wide: [890, 330], tall: [210, 420], tip: 'Every security incident asks: was this threat in the model? If not, why not? Update the model and the checklist.' }
@@ -410,7 +411,7 @@ SD.register({
     { f: '<b>Shelfware</b>: a model written once for an audit and never updated', detect: 'Last change is older than the last three releases; the DFD lacks services that exist in production', fix: 'Model as code in the repository, a trigger question in the PR template, pytm <code>--stale_days</code> in CI, a review per release.' },
     { f: '<b>Boundary blindness</b>: everything inside the private network (the virtual private cloud, VPC) is treated as trusted', detect: 'The DFD has only one boundary (the internet); no threats are listed on flows between services or to third parties', fix: 'Draw a boundary wherever rights or ownership change: third parties, admin paths, tenants, data stores. Assume the internal network is not safe (zero trust).' },
     { f: '<b>Threat list with no decisions</b>', detect: 'Threats without owner, ticket or status; the same threats come up again at each review', fix: 'No threat leaves the session without a decision (mitigate, eliminate, transfer or accept), an owner and a ticket. Acceptances expire.' },
-    { f: '<b>Mitigations never checked</b>', detect: 'Tickets closed with no test; a pen test can still exploit threats marked "mitigated"', fix: 'Each mitigation names its evidence: a security unit test, a configuration check, or a rule in dynamic application security testing (DAST, a scanner that attacks the running app). CI blocks closing without it.' },
+    { f: '<b>Mitigations never checked</b>', detect: 'Tickets closed with no test; a pen test can still exploit threats marked "mitigated"', fix: 'Each mitigation names its evidence: a security unit test, a configuration check, or a rule in dynamic application security testing (DAST), a scanner that attacks the running app. CI blocks closing without it.' },
     { f: '<b>Security team bottleneck</b>', detect: 'Reviews wait for weeks; teams launch before review; models are written after the fact', fix: 'A security champion per team, central security reviews chosen by risk, templates, and drafts generated from the model as code.' },
     { f: '<b>Scoring theatre</b>', detect: 'Long debates over a DREAD score of 6.4 or 7.2; two teams rate the same threat differently', fix: 'A small fixed bug bar (critical / high / medium / low, with examples); CVSS v4.0 for concrete vulnerabilities.' },
     { f: '<b>Checklist only</b>: the OWASP Top 10 is ticked, and the design flaw is missed', detect: 'Incidents that abuse the business logic (an unsigned webhook, a refund loop) and not a classic injection bug', fix: 'Use the checklist as a minimum, then ask the STRIDE questions about the specific flows of this feature.' }

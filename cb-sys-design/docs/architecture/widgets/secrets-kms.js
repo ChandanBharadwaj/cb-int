@@ -34,7 +34,7 @@ SD.widget('secrets-kms', function (root, ctx) {
       st.recs.push({ i, iv, ct, wrapped, kv: 1, ok: null }); // plaintext DEK is dropped here
     }
     st.ready = true;
-    log(`Encrypted ${st.recs.length} records: each with its own AES-256-GCM DEK, DEK wrapped by KEK v1 (AES-KW → ${st.recs[0].wrapped.length} bytes).`);
+    log(`Encrypted ${st.recs.length} records. Each record has its own data key (DEK, AES-256-GCM). Each DEK is then wrapped (encrypted) by the master key, KEK v1, into ${st.recs[0].wrapped.length} bytes (AES Key Wrap). ✅ <b>This is the correct starting state:</b> the readable DEKs are thrown away and only wrapped ones are stored.`);
   }
   const cur = () => st.keks[st.keks.length - 1];
   const kekOf = (v) => st.keks.find((k) => k.v === v);
@@ -53,7 +53,7 @@ SD.widget('secrets-kms', function (root, ctx) {
     st.wrapBytes += bytes;
     const data = st.recs.reduce((n, r) => n + r.ct.length, 0);
     st.naive += data;
-    log(`Rotated to KEK v${nk.v}: re-wrapped ${st.recs.length} DEKs = <b>${bytes} bytes</b>. Naive re-encryption would rewrite <b>${data.toLocaleString('en-US')} bytes</b> of data (${Math.round(data / Math.max(bytes, 1))}×). Ciphertext untouched.`);
+    log(`Master key rotated to KEK v${nk.v}. ✅ <b>Right result:</b> only the ${st.recs.length} wrapped DEKs were rewritten = <b>${bytes} bytes</b>. Without envelope encryption you would re-encrypt all the data: <b>${data.toLocaleString('en-US')} bytes</b> (${Math.round(data / Math.max(bytes, 1))}× more). The encrypted records were not touched.`);
   }
   async function decryptAll() {
     let good = 0;
@@ -66,18 +66,18 @@ SD.widget('secrets-kms', function (root, ctx) {
         r.ok = pt.startsWith('customer'); good++;
       } catch (e) { r.ok = false; }
     }
-    log(good === st.recs.length ? `Decrypted all ${good} records: unwrap DEK with its KEK version, then AES-GCM decrypt locally (tag verified).` : `<span style="color:var(--err)">Decrypted ${good} / ${st.recs.length}. Without the KEK the wrapped DEKs cannot be opened: the data is <b>crypto-shredded</b>, including every backup copy.</span>`);
+    log(good === st.recs.length ? `✅ <b>Right result:</b> all ${good} records opened. For each one the KMS unwrapped the DEK with the matching KEK version, and the record was then decrypted locally. The cipher also confirmed that no record was changed.` : `<span style="color:var(--err)">❌ Decrypted ${good} / ${st.recs.length}. Without the master key the wrapped DEKs cannot be opened, so the data is unreadable for good, in every backup copy too (<b>crypto-shredding</b>).</span> <b>Right</b> if you meant to erase the data. <b>A disaster</b> if the key was destroyed by mistake: nothing brings it back, which is why a real KMS waits days before deleting. Press <b>Encrypt records</b> to start again.`);
   }
   function revoke() {
     st.keks.forEach((k) => { k.state = 'destroyed'; k.key = null; });
     st.recs.forEach((r) => { r.ok = null; });
-    log('<span style="color:var(--err)">All KEK versions destroyed (in AWS KMS: ScheduleKeyDeletion, 7–30 day wait).</span> Try <b>Decrypt all</b>.');
+    log('<span style="color:var(--err)">Every version of the master key (KEK) is destroyed.</span> In AWS KMS this is ScheduleKeyDeletion, with a 7–30 day wait as a safety net. Now press <b>Decrypt all</b> to see what that does to the data.');
   }
   function log(h) { st.log.unshift(h); st.log = st.log.slice(0, 5); }
 
   function envTab(narrow) {
     const btn = (t, f, p) => el('button', { class: 'btn' + (p ? ' primary' : ''), text: t, onclick: async () => { if (!subtle) return; await f(); paint(); } });
-    const bEnc = btn('🔐 Encrypt records', encryptAll, true), bRot = btn('🔄 Rotate KEK', rotate), bDec = btn('🔓 Decrypt all', decryptAll), bRev = btn('🗑 Destroy KEK', revoke);
+    const bEnc = btn('🔐 Encrypt records', encryptAll, true), bRot = btn('🔄 Rotate master key', rotate), bDec = btn('🔓 Decrypt all', decryptAll), bRev = btn('🗑 Destroy master key', revoke);
     body.append(el('div', { class: 'w-controls' }, bEnc, bRot, bDec, bRev));
     const n = narrow ? 5 : 6, W = narrow ? 360 : 600, F = narrow ? 14 : 14, ROW = narrow ? 44 : 40, TOP = 66;
     const S = svg('svg', { viewBox: `0 0 ${W} ${TOP + n * ROW + 6}`, role: 'img', 'aria-label': 'Records with wrapped data keys' });
@@ -117,8 +117,8 @@ SD.widget('secrets-kms', function (root, ctx) {
       });
       const data = st.recs.reduce((s2, r) => s2 + r.ct.length, 0);
       stats.innerHTML = '';
-      [['records', st.recs.length], ['data', (data / 1024).toFixed(1) + ' KB'], ['wrapped DEK', st.recs[0] ? st.recs[0].wrapped.length + ' B' : '–'], ['bytes re-wrapped', st.wrapBytes.toLocaleString('en-US')], ['naive re-encrypt', st.naive.toLocaleString('en-US')]].forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: `${a}: <b>${b}</b>` })));
-      lg.innerHTML = st.log.length ? st.log.map((h) => `<div style="margin-bottom:6px">${h}</div>`).join('') : 'Press <b>Encrypt records</b>. Keys are real WebCrypto keys; the KEKs are non-extractable, like keys inside an HSM.' + (narrow ? ' (Phone view shows 5 of 6 records.)' : '');
+      [['records', st.recs.length], ['data', (data / 1024).toFixed(1) + ' KB'], ['one wrapped DEK', st.recs[0] ? st.recs[0].wrapped.length + ' bytes' : '–'], ['bytes rewritten by rotation (low = good)', st.wrapBytes.toLocaleString('en-US')], ['bytes if all data were re-encrypted', st.naive.toLocaleString('en-US')]].forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: `${a}: <b>${b}</b>` })));
+      lg.innerHTML = st.log.length ? st.log.map((h) => `<div style="margin-bottom:6px">${h}</div>`).join('') : 'Press <b>Encrypt records</b>. The keys are real browser cryptography keys. The master keys (KEKs) cannot be exported, like keys inside a hardware security module (HSM). Then try <b>Rotate master key</b>, <b>Decrypt all</b>, <b>Destroy master key</b>, <b>Decrypt all</b>.' + (narrow ? ' (Phone view shows 5 of 6 records.)' : '');
     }
     paint();
     if (subtle && !st.ready) encryptAll().then(paint);
@@ -139,7 +139,7 @@ SD.widget('secrets-kms', function (root, ctx) {
       inp.oninput = () => { tl[k] = +inp.value; out.textContent = tl[k] + ' d'; paint(); };
       return el('label', { style: { fontSize: '14px' } }, label + ': ', out, inp);
     };
-    ctrls.append(slider('leak', 'Key leaks on day', 0, 110), slider('detect', 'Days until someone notices', 0, 120), slider('rot', 'Static key rotation interval', 7, 365));
+    ctrls.append(slider('leak', 'Key leaks on day', 0, 110), slider('detect', 'Days until someone notices', 0, 120), slider('rot', 'Days between rotations of the stored key', 7, 365));
     body.append(ctrls, el('div', { class: 'w-stage' }, S), stats, note);
     const T = (x0, y, t, a, c) => svg('text', { x: x0, y, fill: c || 'var(--text)', 'text-anchor': a || 'start', style: `font:600 ${F}px var(--sans)`, text: t });
     function paint() {
@@ -162,12 +162,16 @@ SD.widget('secrets-kms', function (root, ctx) {
         S.append(T(L, y - 8, lbl));
         S.append(svg('rect', { x: x(a), y, width: Math.max(4, x(Math.min(b, D)) - x(a)), height: 26, rx: 5, fill: col, opacity: 0.75 }));
       };
-      bar(62, tl.leak, staticEnd, 'var(--err)', 'Static key (rotated every ' + tl.rot + ' d)');
+      bar(62, tl.leak, staticEnd, 'var(--err)', 'Stored (static) key, rotated every ' + tl.rot + ' d');
       bar(132, tl.leak, dynEnd, 'var(--ok)', 'Dynamic credential (1 h lease)');
       const sh = (staticEnd - tl.leak) * 24, dh = (dynEnd - tl.leak) * 24;
       stats.innerHTML = '';
-      [['static exposure', sh >= 48 ? (sh / 24).toFixed(1) + ' days' : sh.toFixed(1) + ' h'], ['ended by', staticEnd === detectAt ? 'detection' : 'scheduled rotation'], ['dynamic exposure', dh.toFixed(1) + ' h'], ['ratio', Math.round(sh / Math.max(dh, 0.01)) + '×']].forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: `${a}: <b>${b}</b>` })));
-      note.innerHTML = `A copied static key works until it is <b>revoked</b> or the <b>next rotation</b> (dashed lines), whichever comes first. A dynamic credential leaked mid-lease dies on its own after the remaining TTL (on average half of 1 h), even if nobody notices. The leaked-secret playbook is the same for both: <b>revoke → rotate → audit</b> what the credential did between the red and amber lines.`;
+      [['stored key usable by the attacker for', sh >= 48 ? (sh / 24).toFixed(1) + ' days' : sh.toFixed(1) + ' h'], ['ended by', staticEnd === detectAt ? 'someone noticing' : 'scheduled rotation'], ['dynamic credential usable for', dh.toFixed(1) + ' h'], ['stored key is worse by', Math.round(sh / Math.max(dh, 0.01)) + '×']].forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: `${a}: <b>${b}</b>` })));
+      const verdictTxt = sh > 24
+        ? `❌ <b>Problem:</b> with these settings the stored key works for the attacker for ${(sh / 24).toFixed(1)} days. <b>Fix:</b> use dynamic credentials, or notice faster and rotate more often.`
+        : sh > dh ? `⚠ <b>Better, still not right:</b> the stored key is usable for ${sh.toFixed(1)} h, and only because someone noticed quickly or a rotation happened to be due. The dynamic credential needs no such luck.`
+          : `✅ Here both end at the same time, because the leak was noticed at once. That is rare in practice.`;
+      note.innerHTML = verdictTxt + `<br><br>A copied stored (static) key works until it is <b>revoked</b> or until the <b>next rotation</b> (dashed lines), whichever comes first. A dynamic credential that leaks in the middle of its lease stops working by itself when the lease ends (on average half of 1 h later), even if nobody notices. <b>Choose dynamic credentials</b> wherever the target system supports them. The plan after a leak is the same for both: <b>revoke → rotate → audit</b> what the credential did between the red line (leak) and the amber line (revoked).`;
     }
     paint();
   }
