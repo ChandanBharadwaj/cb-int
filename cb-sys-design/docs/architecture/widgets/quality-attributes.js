@@ -12,17 +12,17 @@ SD.widget('quality-attributes', function (root, ctx) {
     cost: { short: 'C', col: 'var(--text-3)' }
   };
   const SC = [
-    { id: 'P1', attr: 'performance', ref: 'latency', text: 'Checkout at 2,000 req/s: p99 ≤ 300 ms', imp: 'H', dif: 'H' },
-    { id: 'P2', attr: 'performance', ref: 'throughput', text: 'Nightly export of 50 M rows finishes in ≤ 1 h', imp: 'M', dif: 'M' },
-    { id: 'A1', attr: 'availability', ref: 'failover', text: 'Primary DB dies at peak: recover ≤ 30 s, 0 orders lost', imp: 'H', dif: 'H' },
+    { id: 'P1', attr: 'performance', ref: 'latency', text: 'Checkout at 2,000 requests/s: p99 ≤ 300 ms', imp: 'H', dif: 'H' },
+    { id: 'P2', attr: 'performance', ref: 'throughput', text: 'Nightly export of 50 million rows finishes in ≤ 1 h', imp: 'M', dif: 'M' },
+    { id: 'A1', attr: 'availability', ref: 'failover', text: 'Main database dies at peak: recover ≤ 30 s, 0 orders lost', imp: 'H', dif: 'H' },
     { id: 'A2', attr: 'availability', ref: 'dependency', text: 'Fraud service down: checkout still accepts orders', imp: 'H', dif: 'M' },
     { id: 'S1', attr: 'security', ref: 'revocation', text: 'Revoked credential rejected within 60 s', imp: 'H', dif: 'M' },
     { id: 'S2', attr: 'security', ref: 'confidentiality', text: 'Card data never readable on internal network hops', imp: 'H', dif: 'L' },
     { id: 'M1', attr: 'modifiability', ref: 'new provider', text: 'Add a payment provider in ≤ 2 weeks, 1 team', imp: 'M', dif: 'L' },
-    { id: 'C1', attr: 'cost', ref: 'unit cost', text: 'Infra cost ≤ $0.40 per 1,000 orders at 2× load', imp: 'M', dif: 'H' }
+    { id: 'C1', attr: 'cost', ref: 'unit cost', text: 'Infrastructure cost ≤ $0.40 per 1,000 orders at 2× load', imp: 'M', dif: 'H' }
   ];
   const POOL = [
-    { id: 'P3', attr: 'performance', ref: 'search', text: 'Product search p95 ≤ 150 ms during a sale', imp: 'M', dif: 'H' },
+    { id: 'P3', attr: 'performance', ref: 'search', text: 'Product search: 95% of searches ≤ 150 ms during a sale', imp: 'M', dif: 'H' },
     { id: 'A3', attr: 'availability', ref: 'region', text: 'Region outage: serve reads in ≤ 5 min', imp: 'L', dif: 'H' },
     { id: 'M2', attr: 'modifiability', ref: 'deploy', text: 'One team deploys without others in ≤ 1 h', imp: 'H', dif: 'M' }
   ];

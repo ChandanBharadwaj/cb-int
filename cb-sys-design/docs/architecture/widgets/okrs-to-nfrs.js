@@ -24,7 +24,7 @@ SD.widget('okrs-to-nfrs', function (root, ctx) {
       ['Conversion 3.1→3.4%', 'Share of visitors who buy. The data shows failures and timeouts at the payment step.'],
       ['Pay for basket', 'The checkout journey, including the call to the payment provider.'],
       ['Checkout 99.95%', 'Checkout works 99.95% of the time over 28 days, and a retry never charges twice.'],
-      ['Multi-AZ + idem. key', 'Run in several availability zones (AZs, separate data centres) to survive the loss of one. A unique key per order makes retries safe (idempotent).'],
+      ['Multi-AZ + order key', 'Run in several availability zones (AZs, separate data centres) to survive the loss of one. A unique key per order makes retries safe (idempotent).'],
       ['SLO 99.95% · 28 d', 'An alert fires when failures use up the allowed 0.05% too fast. Lost sales are shown in the key result review.']] },
     cost: { name: 'Cost', chain: [
       ['Profitable growth', 'Grow orders without the bill growing as fast.'],

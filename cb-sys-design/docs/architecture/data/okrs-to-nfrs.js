@@ -64,7 +64,7 @@ SD.register({
         scene: {
           nodes: [
             { id: 'obj', label: 'Objective', sub: 'grow retention', kind: 'policy', at: [70, 0] },
-            { id: 'kr', label: 'Key result', sub: '7-day return +5%', kind: 'policy', at: [210, 0] },
+            { id: 'kr', label: 'Key result', sub: '7-day return 38→42%', kind: 'policy', at: [210, 0] },
             { id: 'nfr', label: 'NFR', sub: 'p95 load < 200 ms', kind: 'policy', at: [350, 0] },
             { id: 'sys', label: 'Edge cache', sub: 'tactic', kind: 'cache', at: [350, 110] },
             { id: 'slo', label: 'SLO', sub: '95% < 200 ms', kind: 'compute', at: [210, 110] },
@@ -191,7 +191,7 @@ SD.register({
       { id: 'cdn', label: 'Edge cache / CDN', sub: 'tactic: cache', kind: 'cache', wide: [290, 110], tall: [210, 210], tip: 'The tactic chosen for the NFR: serve the feed shell and assets close to the user.' },
       { id: 'api', label: 'Feed API', sub: 'budget 60 ms', kind: 'service', wide: [490, 110], tall: [350, 210], tip: 'Each tier gets a slice of the end-to-end budget and an owner.' },
       { id: 'db', label: 'Feed store', sub: 'budget 30 ms', kind: 'store', wide: [690, 110], tall: [210, 315], tip: 'Store reads within its slice; slow queries show up against the budget, not as "the site is slow".' },
-      { id: 'pay', label: 'Payment PSP', sub: 'checkout journey', kind: 'external', wide: [890, 110], tall: [350, 315], tip: 'A conversion KR maps to checkout availability: multi-AZ plus idempotent payment calls.' },
+      { id: 'pay', label: 'Payment PSP', sub: 'checkout journey', kind: 'external', wide: [890, 110], tall: [350, 315], tip: 'The payment service provider (PSP): the outside company that charges the card. A conversion KR maps to checkout availability: multi-AZ plus idempotent payment calls.' },
       { id: 'rum', label: 'RUM + metrics', sub: 'p95 per journey', kind: 'store', wide: [290, 220], tall: [70, 315], tip: 'Real-user monitoring plus server histograms with SLO buckets feed both the SLO and the KR dashboard.' },
       { id: 'cost', label: 'Cost per order', sub: 'unit-cost KR', kind: 'compute', wide: [690, 220], tall: [210, 420], tip: 'Cloud bill allocated by tag ÷ orders. A cost KR is unit economics, not the total bill.' },
       { id: 'review', label: 'KR review', sub: 'monthly', kind: 'team', wide: [490, 220], tall: [70, 420], tip: 'Puts the KR trend next to NFRs, SLOs and experiment results, and decides whether the hypothesis holds.' }
@@ -301,7 +301,7 @@ SD.register({
         { v: 'redundancy', l: 'Multi-AZ + idempotent retries', hint: 'Run in several availability zones (AZs, separate data centres) and make retries safe to repeat. Improves <b>availability</b>. Cost: about twice the capacity.' },
         { v: 'efficiency', l: 'Rightsize + autoscale', hint: 'Fit server sizes to the real load and add or remove servers automatically. Lowers <b>cost</b>. It does little for speed or uptime.' },
         { v: 'controls', l: 'Audit log + encryption', hint: 'Record every privileged action and encrypt stored data. Improves <b>security and compliance</b>. It does nothing for speed or sales.' },
-        { v: 'rewrite', l: 'Big re-platform', hint: 'Move the whole system to a new platform. It touches every quality a little, costs the most and shows no result for about a year.' }] },
+        { v: 'rewrite', l: 'Big re-platform', hint: 'Move the whole system to a new platform. It touches every quality a little, costs the most and shows no result for about 40 weeks.' }] },
       { id: 'measure', label: 'How you measure success', hint: 'What you look at to decide that the work paid off. The closer to the user and the business number, the more you can trust it.', type: 'seg', value: 'slo', options: [
         { v: 'output', l: 'Output: "shipped"', hint: 'Success means the task is done. Free and quick, but it says nothing about whether users noticed.' },
         { v: 'server', l: 'Server metric', hint: 'A number measured on your servers, such as server-side p95 or uptime. Cheap and precise, but it misses the network and the time to draw the page, so it can improve while users get slower.' },
@@ -325,7 +325,7 @@ SD.register({
       const goodhart = s.measure === 'output' ? 0.9 : s.measure === 'server' ? 0.6 : s.measure === 'slo' ? 0.3 : 0.15;
       const nfr = { retention: 'p95 feed load < 200 ms', revenue: 'checkout availability 99.95%', cost: 'cost per order ≤ $0.09', compliance: '100% admin actions audited' }[s.obj];
       const kr = { retention: '7-day return 38→42%', revenue: 'conversion 3.1→3.4%', cost: '$/order 0.12→0.09', compliance: '0 major audit findings' }[s.obj];
-      const tLabel = { cache: ['Edge cache / CDN', 'tactic: cache'], redundancy: ['Multi-AZ + idemp.', 'tactic: redundancy'], efficiency: ['Rightsize + HPA', 'tactic: efficiency'], controls: ['Audit + KMS', 'tactic: controls'], rewrite: ['Re-platform', '12+ months'] }[s.tactic];
+      const tLabel = { cache: ['Edge cache / CDN', 'tactic: cache'], redundancy: ['Multi-AZ + safe retries', 'tactic: redundancy'], efficiency: ['Rightsize + autoscale', 'tactic: efficiency'], controls: ['Audit log + encryption', 'tactic: controls'], rewrite: ['Re-platform', '≈ 40 weeks'] }[s.tactic];
       const sloSub = { output: 'none: "done"', server: 'server metric', slo: 'journey SLO', experiment: 'SLO + A/B' }[s.measure];
 
       const metrics = [

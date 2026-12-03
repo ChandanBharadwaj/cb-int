@@ -349,15 +349,15 @@ SD.register({
       ];
 
       const notes = [];
-      if (dist && shared) notes.push('A shared schema means a column change can break every service that maps the table. That is the definition of a <b>distributed monolith</b>.');
-      if (dist && T <= 3) notes.push('With ' + T + ' team' + (T > 1 ? 's' : '') + ' you pay for ' + units + ' pipelines and dashboards without gaining much autonomy. Fowler\'s <b>MonolithFirst</b> argument applies.');
+      if (dist && shared) notes.push('<b>Problem:</b> with shared tables, one column change can break every service that reads that table. That is the definition of a <b>distributed monolith</b>.');
+      if (dist && T <= 3) notes.push('With ' + T + ' team' + (T > 1 ? 's' : '') + ' you pay for ' + units + ' pipelines and dashboards and gain little independence. Martin Fowler\'s <b>MonolithFirst</b> advice applies: start with one application.');
       if (s.style === 'layered' && T > 2) notes.push('Layers are split by <i>technology</i>, so "add loyalty points" touches the UI, service and data layers and every team that owns them. Slice by <b>business capability</b> instead.');
-      if (s.style === 'hexmono') notes.push('Ports keep the domain framework-free; <b>Spring Modulith</b> or ArchUnit fails the build when a module reaches past another\'s API. Extract a module later by swapping its adapter for a remote client.');
+      if (s.style === 'hexmono') notes.push('Ports keep the business code free of framework code. <b>Spring Modulith</b> or ArchUnit fails the build when a module reaches past another module\'s public interface. To extract a module later, replace its adapter with one that calls a remote service.');
       if (s.style === 'hexmono' && T > 12) notes.push('Shopify runs a very large modular monolith, but it invested heavily in boundary tooling (Packwerk). Above this size, pick 1–2 modules with a real scaling or cadence need and extract them.');
       if (s.style === 'faas' && !async) notes.push('Chains of functions orchestrated per item are billed per invocation and per state transition. Prime Video moved such a pipeline into one process and reported a cost cut of over 90 %.');
-      if (s.style === 'micro' && !async && !shared) notes.push(hops + ' sync hops at 99.9 % each → ≈ ' + (compA * 100).toFixed(2) + ' % before retries. Add timeouts, circuit breakers, and consider events for non-critical steps like loyalty.');
-      if (async && !mono && !shared) notes.push('Use the <b>outbox pattern</b> so the event is published only if the local transaction commits; consumers must be idempotent.');
-      if (mono && async) notes.push('In-process events (e.g. <code>@ApplicationModuleListener</code>) decouple modules without a broker; the publication log makes them retryable.');
+      if (s.style === 'micro' && !async && !shared) notes.push(hops + ' calls in a row that each work 99.9 % of the time → about ' + (compA * 100).toFixed(2) + ' % of requests succeed before retries. Add timeouts and circuit breakers, and use events for steps the shopper need not wait for, like loyalty.');
+      if (async && !mono && !shared) notes.push('Use the <b>outbox pattern</b>: save the event in the same database transaction as the change, so it is published only if the change is saved. Consumers must be idempotent: receiving the same event twice must do no harm.');
+      if (mono && async) notes.push('Events inside one application (e.g. <code>@ApplicationModuleListener</code>) separate the modules without needing a broker. The publication log lets a failed listener be retried.');
       if (mono && shared && s.style === 'hexmono') notes.push('Shared tables between modules defeat the boundaries. Give each module its own schema, even in one database.');
 
       let verdict;

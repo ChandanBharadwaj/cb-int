@@ -318,8 +318,8 @@ SD.register({
       const notes = [];
       if (m < 0.5) notes.push('Fewer than half the scenarios have a number. Analysis on adjectives finds fewer risks: a review cannot check "fast".');
       if (s.rigor === 'ff') notes.push('Fitness functions keep the top scenarios true <b>after</b> the review: a load test asserting p99, an ArchUnit rule, a cost budget in CI.');
-      if (s.rigor === 'atam') notes.push('SEI ATAM: phase 1 with the architect and leads, phase 2 with the wider stakeholder group, then a written report of risks, sensitivity and trade-off points, and risk themes.');
-      if (s.driver === 'sec') notes.push('For security, pair scenarios with a <b>threat model</b> (for example STRIDE (a checklist of six kinds of threat)). Many security risks are trade-off points against latency and usability.');
+      if (s.rigor === 'atam') notes.push('Full ATAM as the Software Engineering Institute (SEI) describes it: phase 1 with the architect and leads, phase 2 with the wider stakeholder group, then a written report of risks, sensitivity and trade-off points, and risk themes.');
+      if (s.driver === 'sec') notes.push('For security, pair scenarios with a <b>threat model</b>, for example the checklist of six kinds of threat called Spoofing, Tampering, Repudiation, Information disclosure, Denial of service, Elevation of privilege (STRIDE). Many security risks are trade-off points against latency and usability.');
       if (s.driver === 'ttm' && s.rigor === 'atam') notes.push('A full ATAM on a time-to-market product may cost more calendar time than the risks it removes. A mini-ATAM over the 3–5 (H,H) scenarios is usually enough.');
       if (s.driver === 'scale') notes.push('Scalability scenarios need an <b>environment</b> (normal, peak, degraded) and a load number, or they cannot be tested.');
       if (s.driver === 'cost') notes.push('Treat run cost as a quality attribute: write a scenario ("cost per 1,000 orders ≤ $0.40 at 2× load") and track it as a fitness function.');

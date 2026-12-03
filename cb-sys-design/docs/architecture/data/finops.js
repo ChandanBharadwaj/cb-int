@@ -57,11 +57,11 @@
         {
           stage: 'breaks',
           title: 'Idle capacity and nobody owns it',
-          text: 'On average the servers do real work with about a quarter of what is paid for. Test systems left on at weekends, forgotten disks and data sent between data centres (zones) all add up. The invoice arrives <b>a month late and names no owners</b>. <b>This is the problem: most of the money buys idle capacity, and nobody can act, because no line of the bill belongs to anyone.</b>',
+          text: 'On average the servers do real work with only about 30% of what is paid for. Test systems left on at weekends, forgotten disks and data sent between data centres (zones) all add up. The invoice arrives <b>a month late and names no owners</b>. <b>This is the problem: most of the money buys idle capacity, and nobody can act, because no line of the bill belongs to anyone.</b>',
           scene: {
             nodes: [
               { id: 'team', label: 'Teams', sub: '"not my cost"', kind: 'team', at: [70, 0] },
-              { id: 'vm', label: 'Servers', sub: '~25% busy', kind: 'compute', at: [210, 0] },
+              { id: 'vm', label: 'Servers', sub: '~30% busy', kind: 'compute', at: [210, 0] },
               { id: 'bill', label: 'Invoice', sub: '+40% · no tags', kind: 'store', at: [350, 0] },
               { id: 'fin', label: 'Finance', sub: 'who spent this?', kind: 'person', at: [350, 110] },
               { id: 'xaz', label: 'Cross-zone', sub: 'TB of chatter', kind: 'external', at: [210, 110] }
@@ -69,7 +69,7 @@
             edges: [{ from: 'team', to: 'vm' }, { from: 'vm', to: 'bill' }, { from: 'bill', to: 'fin' }, { from: 'vm', to: 'xaz' }, { from: 'xaz', to: 'bill' }],
             flow: [['vm>bill', 'vm>xaz'], 'xaz>bill', 'bill>fin'],
             err: ['bill', 'vm'], warn: ['xaz', 'fin'],
-            badges: { vm: ['75% idle', 'err'], fin: ['no owner', 'warn'] }
+            badges: { vm: ['70% idle', 'err'], fin: ['no owner', 'warn'] }
           }
         },
         {
@@ -139,7 +139,7 @@
         '≥ 95% of spend allocated to an owner (common maturity target, rule of thumb)',
         'Cost anomaly detected and routed to the owning team in ≤ 24 h',
         'Commitment utilisation ≥ 95%, coverage of the steady baseline 70–90% (rule of thumb)',
-        'Average CPU utilisation of always-on fleets ≥ 40–60% (rule of thumb, depends on headroom needs)',
+        'Average processor (CPU) utilisation of always-on fleets ≥ 40–60% (rule of thumb, depends on headroom needs)',
         'Unit cost (e.g. $ per 1M requests) flat or falling quarter on quarter as volume grows',
         'Non-production environments scheduled off outside working hours (≈ 65% fewer hours)'
       ],
@@ -201,7 +201,7 @@
         { id: 'dw', label: 'Cost warehouse', sub: 'daily, amortised', kind: 'store', wide: [660, 165], tall: [210, 210], tip: 'Allocated cost joined with usage metrics: cost per team, service, tenant and per 1M requests.' },
         { id: 'dash', label: 'Showback', sub: 'unit cost per team', kind: 'service', wide: [850, 165], tall: [350, 210], tip: 'Dashboards next to each team\'s latency and error dashboards. Chargeback later, once the numbers are trusted.' },
         { id: 'commit', label: 'Commitments', sub: 'RI · SP · CUD', kind: 'external', wide: [280, 385], tall: [70, 210], tip: 'Paying a lower rate: Reserved Instances (RI), Savings Plans (SP) or committed use discounts (CUD), bought centrally for the steady baseline, in small amounts, and tracked for how much is used and how much it covers.' },
-        { id: 'anom', label: 'Budgets + anomaly', sub: 'forecast & ML alerts', kind: 'policy', wide: [660, 275], tall: [70, 315], tip: 'Forecast-based budget alerts and anomaly detection, routed to the owning team the same day.' },
+        { id: 'anom', label: 'Budgets + anomaly', sub: 'forecast & auto alerts', kind: 'policy', wide: [660, 275], tall: [70, 315], tip: 'Budget alerts based on the forecast, and anomaly detection by a machine-learning (ML) model, routed to the owning team the same day.' },
         { id: 'eng', label: 'Engineering', sub: 'rightsize · scale', kind: 'team', wide: [470, 275], tall: [210, 315], tip: 'Using less: rightsizing, autoscaling, switching off test systems out of hours, moving old data to cheaper storage, fewer calls between zones, caching.' },
         { id: 'fin', label: 'Finance', sub: 'forecast · budget', kind: 'person', wide: [850, 275], tall: [350, 315], tip: 'Uses allocated cost and unit cost to forecast, budget and decide chargeback.' },
         { id: 'prac', label: 'FinOps team', sub: 'enable, not police', kind: 'team', wide: [470, 385], tall: [210, 420], tip: 'A small central practice: owns tooling, allocation rules, commitment purchases and the cadence of reviews.' }
