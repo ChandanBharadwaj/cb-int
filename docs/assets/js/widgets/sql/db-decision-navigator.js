@@ -22,7 +22,7 @@ IA.widget('db-decision-navigator', (root, ctx) => {
 .w-ddn-rec h4 { margin: 0 0 4px; font-size: 17px; } .w-ddn-rec h5 { margin: 10px 0 4px; font-size: 13px; color: var(--text-2); }
 .w-ddn-rec ul { margin: 0; padding-left: 18px; font-size: 13px; } .w-ddn-rec li { margin: 2px 0; }
 .w-ddn-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; } @media (max-width: 560px) { .w-ddn-cols { grid-template-columns: 1fr; } }
-.w-ddn-multi button.on { background: var(--accent); color: #fff; }
+.w-ddn-multi button.on { background: var(--accent); color: var(--on-accent); }
 ` }));
 
   const Q = [

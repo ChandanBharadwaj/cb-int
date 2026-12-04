@@ -6,7 +6,7 @@ IA.widget('partitioning', (root, ctx) => {
 .w-part-p.hit { stroke: var(--accent); stroke-width: 2.5; fill: var(--accent-soft); }
 .w-part-p.scan { stroke: var(--ok); stroke-width: 3; }
 .w-part-g.pruned { opacity: .3; }
-.w-part-chip rect { fill: var(--accent); } .w-part-chip text { fill: #fff; font-weight: 700; }
+.w-part-chip rect { fill: var(--accent); } .w-part-chip text { fill: var(--on-accent); font-weight: 700; }
 .w-part-chip.err rect { fill: var(--err); }
 .w-part-router { fill: var(--surface-2); stroke: var(--accent); stroke-width: 2; }` }));
   // hash remainders below were taken from real PG (hash partitioning, MODULUS 4) on the playground table

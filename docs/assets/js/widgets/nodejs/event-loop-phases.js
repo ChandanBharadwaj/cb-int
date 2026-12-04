@@ -11,7 +11,7 @@ IA.widget('event-loop-phases', (root, ctx) => {
 .w-elp .qx.on { fill: color-mix(in srgb, var(--accent-2) 18%, var(--surface)); stroke: var(--accent-2); stroke-width: 2.5; }
 .w-elp .pl { fill: var(--text); font-size: 15px; font-weight: 700; }
 .w-elp .ps { fill: var(--text-3); font-size: 12px; }
-.w-elp .bd { fill: var(--accent); } .w-elp .bdt { fill: #fff; font-size: 12px; font-weight: 700; }
+.w-elp .bd { fill: var(--accent); } .w-elp .bdt { fill: var(--on-accent); font-size: 12px; font-weight: 700; }
 .w-elp .ring { fill: none; stroke: var(--border); stroke-width: 2; stroke-dasharray: 5 6; }
 .w-elp .cur { fill: var(--accent); transition: transform .7s cubic-bezier(.5,0,.3,1); }
 .w-elp-lanes { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }

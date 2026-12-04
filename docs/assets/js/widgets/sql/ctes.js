@@ -31,7 +31,7 @@ IA.widget('ctes', (root, ctx) => {
     nodes.bot = box(30, 242, 580, 70, 'Scan on orders', '1,000,000 rows, index on customer_id');
     st.append(svg('line', { x1: 320, y1: 84, x2: 320, y2: 128, stroke: 'var(--border)', 'stroke-width': 2 }), svg('line', { x1: 320, y1: 198, x2: 320, y2: 242, stroke: 'var(--border)', 'stroke-width': 2 }));
     chip = svg('g', { style: { transition: reduced ? 'none' : 'transform 1.1s ease, opacity 1.4s ease' } });
-    chip.append(svg('rect', { x: 360, y: 30, width: 236, height: 38, rx: 19, fill: 'var(--accent)' }), svg('text', { x: 478, y: 55, 'text-anchor': 'middle', 'font-size': 18, 'font-weight': 700, fill: '#fff', text: 'customer_id = 42' }));
+    chip.append(svg('rect', { x: 360, y: 30, width: 236, height: 38, rx: 19, fill: 'var(--accent)' }), svg('text', { x: 478, y: 55, 'text-anchor': 'middle', 'font-size': 18, 'font-weight': 700, fill: 'var(--on-accent)', text: 'customer_id = 42' }));
     st.append(chip);
   }
   const STEPS = [

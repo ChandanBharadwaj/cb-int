@@ -32,15 +32,15 @@
   var CSS = '\
 :host{all:initial}\
 *{box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Inter,sans-serif}\
-.wrap{--bg:#fff;--ink:#14171f;--mute:#5b6372;--line:#dfe3ec;--hi:#eef0ff;--accent:#4f46e5;--mark:#fde68a;--markink:#14171f;--shadow:0 6px 24px rgba(15,20,40,.16)}\
-.wrap.dark{--bg:#161b26;--ink:#e8ebf2;--mute:#9aa3b5;--line:#2a3242;--hi:#232a3b;--accent:#8b85ff;--mark:#5b4b12;--markink:#fff3c4;--shadow:0 6px 24px rgba(0,0,0,.5)}\
+.wrap{--bg:#fffbf3;--ink:#2b2520;--mute:#6f6456;--line:#e3d9c6;--hi:#f2ebdd;--accent:#0f766e;--onacc:#fff;--mark:#f6d98f;--markink:#2b2520;--shadow:0 6px 24px rgba(60,45,30,.16)}\
+.wrap.dark{--bg:#28231f;--ink:#ede5d8;--mute:#a09282;--line:#3e3731;--hi:#312b26;--accent:#e9a948;--onacc:#1c1916;--mark:#5c4518;--markink:#fbe9c4;--shadow:0 6px 24px rgba(0,0,0,.5)}\
 .pill{position:fixed;right:16px;bottom:16px;z-index:2147483000;display:flex;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:999px;box-shadow:var(--shadow);overflow:hidden}\
 .pill a,.pill button{all:unset;cursor:pointer;display:flex;align-items:center;gap:6px;padding:9px 14px;font-size:13px;font-weight:600;color:var(--ink)}\
 .pill a:hover,.pill button:hover,.pill a:focus-visible,.pill button:focus-visible{background:var(--hi)}\
 .pill .sep{width:1px;background:var(--line)}\
 .kbd{font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute);border:1px solid var(--line);border-radius:5px;padding:1px 5px}\
 @media (max-width:640px){.pill .lbl,.pill .kbd{display:none}.pill a,.pill button{padding:11px 14px;font-size:16px}}\
-.back{position:fixed;inset:0;z-index:2147483001;background:rgba(8,10,20,.5);display:flex;justify-content:center;align-items:flex-start;padding:8vh 16px 16px}\
+.back{position:fixed;inset:0;z-index:2147483001;background:rgba(20,15,10,.5);display:flex;justify-content:center;align-items:flex-start;padding:8vh 16px 16px}\
 .back[hidden]{display:none}\
 .dlg{width:min(720px,100%);max-height:84vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}\
 .top{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}\
@@ -49,7 +49,7 @@
 .top button{all:unset;cursor:pointer;color:var(--mute);font-size:13px;padding:4px 8px;border:1px solid var(--line);border-radius:6px}\
 .chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)}\
 .chip{all:unset;cursor:pointer;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mute)}\
-.chip.on{background:var(--accent);border-color:var(--accent);color:#fff}\
+.chip.on{background:var(--accent);border-color:var(--accent);color:var(--onacc)}\
 .res{overflow:auto;padding:6px}\
 .r{display:block;text-decoration:none;color:var(--ink);padding:10px 12px;border-radius:10px}\
 .r.sel,.r:hover{background:var(--hi)}\

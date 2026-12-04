@@ -95,7 +95,7 @@ IA.widget('transactions-propagation', (root, ctx) => {
     const inUse = new Set(Object.values(f.tx).filter((t) => !/committed|rolled/.test(t.st)).map((t) => t.conn));
     stage.append(T(262, 210, 'Hikari pool (size 10)', { 'font-size': 11, fill: 'var(--text-2)' }));
     for (let i = 0; i < 10; i++) { const x = 262 + (i % 5) * 32; const y = 218 + Math.floor(i / 5) * 26; const used = inUse.has(i + 1);
-      stage.append(svg('rect', { x, y, width: 28, height: 20, rx: 4, fill: used ? 'var(--accent)' : 'var(--surface-2)', stroke: 'var(--border)' }), T(x + 14, y + 14, `#${i + 1}`, { 'text-anchor': 'middle', 'font-size': 9.5, fill: used ? '#fff' : 'var(--text-3)' })); }
+      stage.append(svg('rect', { x, y, width: 28, height: 20, rx: 4, fill: used ? 'var(--accent)' : 'var(--surface-2)', stroke: 'var(--border)' }), T(x + 14, y + 14, `#${i + 1}`, { 'text-anchor': 'middle', 'font-size': 9.5, fill: used ? 'var(--on-accent)' : 'var(--text-3)' })); }
     // SQL lanes
     [1, 2].forEach((c, j) => {
       const y0 = 28 + j * 150; const lines = f.log.filter((l) => l[0] === c);

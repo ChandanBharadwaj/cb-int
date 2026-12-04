@@ -199,7 +199,7 @@ function pwa() {
     const up = path.relative(path.dirname(f), OUT).split(path.sep).join('/');
     const r = up ? up + '/' : '';
     const tags = '<link rel="manifest" href="' + r + 'manifest.webmanifest" data-cb-pwa>' +
-      '<meta name="theme-color" content="#4f46e5"><meta name="mobile-web-app-capable" content="yes">' +
+      '<meta name="theme-color" content="#f6f1e7" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1c1916" media="(prefers-color-scheme: dark)"><meta name="mobile-web-app-capable" content="yes">' +
       '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="CB Prep">' +
       '<link rel="apple-touch-icon" href="' + r + 'site/icons/apple-touch-icon.png">';
     const i = html.toLowerCase().indexOf('</head>');
