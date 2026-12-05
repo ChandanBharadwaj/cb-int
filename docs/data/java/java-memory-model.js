@@ -63,7 +63,7 @@ synchronized (b) { print(x); }   // thread 2: no edge with thread 1`, why: 'The 
   ],
   scenarios: [
     { title: 'Workers ignore the drain flag after a few minutes of uptime',
-      symptom: 'On deploy, an admin endpoint sets a flag that tells old pods to “drain” (stop taking work). In staging it works. In production the pods keep reading the queue until Kubernetes kills them with SIGKILL.',
+      symptom: 'On deploy, an admin endpoint sets a flag that tells old pods to “drain” (stop taking work). In staging it works. In production the pods keep reading the queue until Kubernetes force-kills them (SIGKILL).',
       diagnose: `// consumer loop
 private boolean draining;              // set by the admin endpoint's thread
 while (!draining) { handle(queue.poll(1, SECONDS)); }
@@ -75,7 +75,7 @@ while (!draining) { handle(queue.poll(1, SECONDS)); }
 // or: let the executor do it
 consumerPool.shutdownNow();          // interrupts; poll() throws InterruptedException` },
     { title: 'Rare NullPointerException after moving to ARM (Graviton) nodes',
-      symptom: 'After a move from x86 to ARM servers (AWS Graviton), about one request in a few million fails. It throws a <code>NullPointerException</code> (NPE) on <code>settings.region()</code>, right after a settings reload.',
+      symptom: 'After a move from x86 to ARM servers (Amazon’s Graviton), about one request in a few million fails. It throws a <code>NullPointerException</code> (NPE) on <code>settings.region()</code>, right after a settings reload.',
       diagnose: `class SettingsHolder {
     Settings current;                       // plain field
     void reload() { Settings s = new Settings(); s.region = load(); current = s; }
