@@ -71,7 +71,7 @@ EXPLAIN (COSTS OFF) SELECT id FROM products WHERE attrs @> '{"color":"red"}';`, 
       { label: 'GiST: exclusion', sql: `DELETE FROM bookings;
 INSERT INTO bookings VALUES (1, 1, '[2026-05-01 10:00, 2026-05-01 11:00)');
 INSERT INTO bookings VALUES (2, 1, '[2026-05-01 10:30, 2026-05-01 12:00)');`, note: 'The second insert fails: “conflicting key value violates exclusion constraint”. A unique index can’t express “no overlap”, but a GiST exclusion constraint can. To check overlap per room, add <code>room WITH =</code>, which needs the btree_gist extension.' },
-      { label: 'GiST: nearest neighbour', sql: `DROP TABLE IF EXISTS pts;
+      { label: 'GiST: nearest neighbor', sql: `DROP TABLE IF EXISTS pts;
 CREATE TABLE pts (id int, p point);
 INSERT INTO pts SELECT g, point(g % 100, g / 100) FROM generate_series(1, 10000) g;
 CREATE INDEX ON pts USING gist (p);
