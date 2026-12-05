@@ -39,10 +39,10 @@ IA.widget('dict-internals', (root, ctx) => {
       cap: 'An empty dict starts with <b>8 index slots</b> but room for only <b>5 entries</b>: CPython keeps the table at most ⅔ full so probe chains stay short.' },
     { line: 1, size: 8, usable: 4, ix: ix8({ 2: 0 }), en: [R(10, 'a')], visit: [], fin: 2, hiRow: 0,
       probe: ['hash(10) = 10', '<span class="good">10 &amp; 7 = 2 → empty ✓</span>'],
-      cap: 'The entry <code>(hash, key, value)</code> is <b>appended</b> to the entries array as #0, and slot 2 of the indices array stores just the number <b>0</b>. The big records stay dense; only the tiny indices array is sparse.' },
+      cap: 'The entry <code>(hash, key, value)</code> is <b>appended</b> to the entries array as #0, and slot 2 of the indices array stores only the number <b>0</b>. The big records stay dense. Only the tiny indices array has empty slots.' },
     { line: 2, size: 8, usable: 3, ix: ix8({ 2: 0, 3: 1 }), en: [R(10, 'a'), R(18, 'b')], visit: [2], fin: 3, hiRow: 1,
       probe: ['hash(18) = 18', '<span class="bad">18 &amp; 7 = 2 → taken (entry #0 has hash 10)</span>', 'perturb = 18 &gt;&gt; 5 = 0', '<span class="good">i = (5·2 + 0 + 1) &amp; 7 = 3 → empty ✓</span>'],
-      cap: '<b>Collision.</b> 18 also wants slot 2. The stored hash (10) differs, so CPython doesn’t even call <code>==</code>; it moves on with the probe formula <code>i = (5·i + perturb + 1) &amp; mask</code> and lands on slot 3.' },
+      cap: '<b>Collision.</b> 18 also wants slot 2. The stored hash (10) differs, so CPython doesn’t even call <code>==</code>. It moves on with the probe formula <code>i = (5·i + perturb + 1) &amp; mask</code> and lands on slot 3.' },
     { line: 3, size: 8, usable: 2, ix: ix8({ 0: 2, 2: 0, 3: 1 }), en: [R(10, 'a'), R(18, 'b'), R(3, 'c')], visit: [3], fin: 0, hiRow: 2,
       probe: ['hash(3) = 3', '<span class="bad">3 &amp; 7 = 3 → taken (by 18’s probe!)</span>', 'perturb = 3 &gt;&gt; 5 = 0', '<span class="good">i = (5·3 + 0 + 1) &amp; 7 = 0 → empty ✓</span>'],
       cap: 'Key 3’s home slot is occupied by 18, which only got there by probing. Collisions cascade, which is why the load factor is capped.' },
@@ -51,10 +51,10 @@ IA.widget('dict-internals', (root, ctx) => {
       cap: 'Four entries, one usable slot left. Note the entries array is in <b>insertion order</b> while the indices are scattered by hash.' },
     { line: 5, size: 8, usable: 1, ix: ix8({ 0: 2, 2: 0, 3: 'D', 7: 3 }), en: [R(10, 'a'), null, R(3, 'c'), R(7, 'd')], visit: [2], fin: 3, hiRow: 1,
       probe: ['find 18: slot 2 → entry #0, hash 10 ≠ 18', 'slot 3 → entry #1, hash 18 ✓, key 18 ✓', '<span class="bad">slot 3 ← DUMMY, entry #1 cleared</span>'],
-      cap: '<b>Delete.</b> The entry is cleared (iteration will skip it) and slot 3 becomes a <b>dummy</b>, not empty. The usable count does not go back up: the hole is only reclaimed by the next resize.' },
+      cap: '<b>Delete.</b> The entry is cleared (iteration will skip it), and slot 3 becomes a <b>dummy</b>, not empty. The usable count does not go back up. Only the next resize reclaims the hole.' },
     { line: 6, size: 8, usable: 1, ix: ix8({ 0: 2, 2: 0, 3: 'D', 7: 3 }), en: [R(10, 'a'), null, R(3, 'c'), R(7, 'd')], visit: [3], fin: 0, hiRow: 2, out: "'c'",
       probe: ['hash(3) = 3', '<span class="bad">slot 3 → DUMMY: keep probing</span>', '<span class="good">i = (5·3 + 0 + 1) &amp; 7 = 0 → entry #2, key 3 ✓</span>'],
-      cap: 'Why the dummy matters: key 3 was placed <i>past</i> slot 3. If <code>del</code> had marked slot 3 empty, this lookup would stop there and raise <code>KeyError</code> for a key that exists.' },
+      cap: 'Why the dummy matters: key 3 was placed <i>past</i> slot 3. If <code>del</code> had marked slot 3 empty, this lookup would stop there. It would raise <code>KeyError</code> for a key that exists.' },
     { line: 7, size: 8, usable: 0, ix: ix8({ 0: 2, 2: 0, 3: 'D', 4: 4, 7: 3 }), en: [R(10, 'a'), null, R(3, 'c'), R(7, 'd'), R(42, 'e')], visit: [2], fin: 4, hiRow: 4,
       probe: ['hash(42) = 42 = 0b101010', '<span class="bad">42 &amp; 7 = 2 → taken</span>', 'perturb = 42 &gt;&gt; 5 = 1', '<span class="good">i = (5·2 + 1 + 1) &amp; 7 = 4 → empty ✓</span>', 'usable left: 0'],
       cap: 'Now <code>perturb</code> is 1: the hash’s <b>high bits</b> feed into the probe, so keys that share low bits (10, 18, 42 all end in <code>010</code>) still spread out. The table is now full by the ⅔ rule.' },
@@ -63,10 +63,10 @@ IA.widget('dict-internals', (root, ctx) => {
       cap: '<b>Resize.</b> <code>d[5]</code> finds no usable entry, so CPython builds a table of the smallest power of two ≥ 3 × live items (16) and re-inserts the 4 live entries. The deleted hole and the dummy are gone: the entries array is <b>compacted</b> and keeps its order.' },
     { line: 8, size: 16, usable: 5, ix: ix16({ 3: 1, 4: 3, 5: 4, 7: 2, 10: 0 }), en: [R(10, 'a'), R(3, 'c'), R(7, 'd'), R(42, 'e'), R(5, 'f')], visit: [], fin: 5, hiRow: 4,
       probe: ['hash(5) = 5', '<span class="good">5 &amp; 15 = 5 → empty ✓</span>'],
-      cap: 'Then 5 is inserted into the new table. Resizes are O(n), but because a full table (⅔ × size live) grows to about twice its size, inserts are O(1) <b>amortised</b>.' },
+      cap: 'Then 5 is inserted into the new table. A resize costs O(n). But a full table (⅔ of its slots live) grows to about twice its size, so resizes are rare. On average, each insert costs O(1) (<b>amortized</b>).' },
     { line: 9, size: 16, usable: 5, ix: ix16({ 3: 1, 4: 3, 5: 4, 7: 2, 10: 0 }), en: [R(10, 'a'), R(3, 'c'), R(7, 'd'), R(42, 'e'), R(5, 'f')], visit: [], hiRow: -1, iter: true, out: '[10, 3, 7, 42, 5]',
       probe: ['iteration ignores the indices array', 'walk entries #0 … #4, skip holes'],
-      cap: '<b>Iteration</b> just walks the dense entries array, which is why dicts are insertion-ordered (guaranteed since 3.7). Sets don’t have this second array, so their order follows the slots.' }
+      cap: '<b>Iteration</b> walks the dense entries array. That is why dicts are insertion-ordered (guaranteed since 3.7). Sets don’t have this second array, so their order follows the slots.' }
   ];
   let k = 0, gen = 0, running = false;
   const bPlay = el('button', { class: 'btn primary', text: '▶ Play' });

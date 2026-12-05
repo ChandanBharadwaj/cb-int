@@ -2,39 +2,39 @@ IA.register({
   track: 'java',
   slug: 'java-classes-objects',
   title: 'Classes & objects',
-  tagline: 'A <b>class</b> lists data (fields) and behaviour (methods). <code>new</code> builds an <b>object</b>, runs its setup code (the <b>constructor</b>), and gives you a <b>reference</b> to it. <code>this</code> means “the current object”. <code>static</code> means “shared by the class”. Access modifiers and packages decide who sees what.',
+  tagline: 'A <b>class</b> lists data (fields) and behavior (methods). <code>new</code> builds an <b>object</b> and runs its setup code (the <b>constructor</b>). It then gives you a <b>reference</b> to the object. <code>this</code> means “the current object”. <code>static</code> means “shared by the class”. Access modifiers and packages decide which code can see what.',
   tldr: {
-    problem: 'Common mistakes: forgetting <code>this.</code> in a constructor, so fields stay <code>null</code>. Losing the default constructor by adding your own. Sharing state by accident through <code>static</code>. Making every field <code>public</code>.',
-    model: 'Class = blueprint. Object = one thing built from it, with its own copy of every non-static field. A variable holds a <b>reference</b> (an arrow), never the object itself. <code>static</code> fields exist once, on the class.',
-    hook: '“What are the four access levels?” <code>private</code> (class), package-private (no keyword: same package), <code>protected</code> (package + subclasses), <code>public</code> (everyone).',
+    problem: 'Four common mistakes:<ul><li>Forgetting <code>this.</code> in a constructor, so fields stay <code>null</code>.</li><li>Adding your own constructor and losing the default no-argument one.</li><li>Sharing state by accident through <code>static</code>.</li><li>Making every field <code>public</code>.</li></ul>',
+    model: 'A class is a blueprint. An object is one thing built from it, with its own copy of every non-static field. A variable holds a <b>reference</b> (an arrow to the object), never the object itself. A <code>static</code> field exists once, on the class.',
+    hook: '“What are the four access levels?”<ul><li><code>private</code>: the same class only.</li><li>package-private (no keyword): the same package.</li><li><code>protected</code>: the package plus subclasses.</li><li><code>public</code>: everyone.</li></ul>',
     facts: [
-      { v: 'default ctor', l: 'is generated only if you write no constructor at all. Add any constructor and the no-arg one disappears' },
+      { v: 'default ctor', l: '(constructor) is generated only if you write no constructor at all. Add any constructor and the no-argument one disappears' },
       { v: '0 / false / null', l: 'are the default values of fields. Local variables have no default and must be assigned before use' },
-      { v: 'java.lang', l: 'is imported automatically. <code>import</code> only enables short names; it does not load or include code' }
+      { v: 'java.lang', l: 'is imported automatically. <code>import</code> only lets you use short names. It does not load or include code' }
     ]
   },
   intro: {
-    what: 'Everything you write in Java lives in a <b>class</b>. A class describes a kind of thing: what it knows (<b>fields</b>) and what it can do (<b>methods</b>). Each time you write <code>new Account(...)</code> you get a separate <b>object</b> with its own field values. A <b>constructor</b> is the special method that sets up a new object. <b>Access modifiers</b> like <code>private</code> hide the inside. <b>Packages</b> group related classes, like folders.',
-    analogy: { icon: '🏠', title: 'A house plan and houses', text: 'The class is the architect’s plan. Each object is one house built from it, with its own paint colour (fields). The constructor is the build crew that sets everything up on day one. A variable is the street address on a card: copying the card doesn’t copy the house. <code>static</code> things belong to the plan itself, like the architect’s name.' },
+    what: 'Everything you write in Java lives in a <b>class</b>. A class describes a kind of thing: what it knows (<b>fields</b>) and what it can do (<b>methods</b>). Each time you write <code>new Account(...)</code> you get a separate <b>object</b> with its own field values. A <b>constructor</b> is the special method that sets up a new object. <b>Access modifiers</b> like <code>private</code> hide the internals from other classes. <b>Packages</b> group related classes, like folders.',
+    analogy: { icon: '🏠', title: 'A house plan and houses', text: 'The class is the architect’s plan. Each object is one house built from it, with its own paint color (fields). The constructor is the build crew that sets everything up on day one. A variable is the street address on a card. Copying the card doesn’t copy the house. <code>static</code> things belong to the plan itself, like the architect’s name.' },
     steps: [
-      { t: 'Declare fields', d: 'Each field has a type and usually <code>private</code>.', code: 'public class Account {\n    private final String owner;\n    private long balance;\n}' },
-      { t: 'Write a constructor', d: 'Same name as the class, no return type. <code>this.x</code> is the field; plain <code>x</code> is the parameter.', code: 'public Account(String owner, long balance) {\n    this.owner = owner;\n    this.balance = balance;\n}' },
-      { t: 'Create objects', d: '<code>new</code> allocates and runs the constructor. The variable stores a reference.', code: 'Account a = new Account("Asha", 100);\nAccount b = new Account("Ben", 0);' },
-      { t: 'Add behaviour', d: 'Methods read and change the object’s own fields.', code: 'public void deposit(long amt) {\n    if (amt <= 0) throw new IllegalArgumentException("amt");\n    balance += amt;          // this.balance\n}' },
-      { t: 'Put it in a package', d: 'First line of the file. The folder path must match.', code: 'package com.shop.billing;   // file: com/shop/billing/Account.java\nimport java.util.List;' }
+      { t: 'Declare fields', d: 'Each field has a type. Most fields are <code>private</code>.', code: 'public class Account {\n    private final String owner;\n    private long balance;\n}' },
+      { t: 'Write a constructor', d: 'It has the same name as the class and no return type. <code>this.x</code> is the field. Plain <code>x</code> is the parameter.', code: 'public Account(String owner, long balance) {\n    this.owner = owner;\n    this.balance = balance;\n}' },
+      { t: 'Create objects', d: '<code>new</code> reserves memory for the object and runs the constructor. The variable stores a reference.', code: 'Account a = new Account("Asha", 100);\nAccount b = new Account("Ben", 0);' },
+      { t: 'Add behavior', d: 'Methods read and change the object’s own fields.', code: 'public void deposit(long amt) {\n    if (amt <= 0) throw new IllegalArgumentException("amt");\n    balance += amt;          // this.balance\n}' },
+      { t: 'Put it in a package', d: 'The <code>package</code> line comes first in the file. The folder path must match the package name.', code: 'package com.shop.billing;   // file: com/shop/billing/Account.java\nimport java.util.List;' }
     ],
     terms: [
       ['class / object', 'The blueprint, and one instance made from it with <code>new</code>.'],
       ['field', 'A variable declared in the class body. One copy per object (or one per class if <code>static</code>).'],
-      ['constructor', 'Initialises a new object. Same name as the class, no return type.'],
-      ['this', 'A reference to the current object. Also <code>this(...)</code> to call another constructor.'],
+      ['constructor', 'Sets up a new object. It has the same name as the class and no return type.'],
+      ['this', 'A reference to the current object. <code>this(...)</code> calls another constructor of the same class.'],
       ['static', 'Belongs to the class itself, shared by all objects.'],
-      ['package', 'A namespace for classes, e.g. <code>java.util</code>. Matches the folder structure.']
+      ['package', 'A named group of classes (a namespace), e.g. <code>java.util</code>. It matches the folder structure.']
     ]
   },
   visual: {
     title: 'Objects, references, static and visibility',
-    caption: 'Pick a scenario and press <b>Play</b> or <b>Step</b>. <b>new &amp; constructor</b> shows default field values, <code>this</code> and a reference being copied. <b>static members</b> shows one shared counter. <b>Access modifiers</b> shows what each kind of class can see. <b>Packages &amp; imports</b> shows what an import really does.'
+    caption: 'Pick a scenario, then press <b>Play</b> or <b>Step</b>.<ul><li><b>new &amp; constructor</b>: default field values, <code>this</code>, and a reference being copied.</li><li><b>static members</b>: one counter shared by all objects.</li><li><b>Access modifiers</b>: what each kind of class can see.</li><li><b>Packages &amp; imports</b>: what an import does and doesn’t do.</li></ul>'
   },
   gotchas: [
     { trap: 'Forgetting <code>this.</code> when the parameter has the field’s name', code: `public class User {
@@ -43,27 +43,27 @@ IA.register({
         name = name;          // assigns the parameter to itself
     }
 }
-new User("Ann").getName();    // null`, why: 'Inside the constructor, <code>name</code> means the closest one: the parameter. The field is never touched and stays <code>null</code>.', fix: 'Write <code>this.name = name;</code>. Make the field <code>final</code>. Then the compiler reports “variable name might not have been initialized” if you forget.' },
+new User("Ann").getName();    // null`, why: 'Inside the constructor, <code>name</code> means the closest declaration: the parameter. The field is never touched and stays <code>null</code>.', fix: 'Write <code>this.name = name;</code>. Also make the field <code>final</code>. Then, if you forget, the compiler reports “variable name might not have been initialized”.' },
     { trap: 'Adding a constructor removes the default one', code: `public class Point {
     int x, y;
     public Point(int x, int y) { this.x = x; this.y = y; }
 }
-new Point();   // compile error: constructor Point in class Point cannot be applied`, why: 'The compiler supplies a no-arg constructor only when the class declares none. Frameworks such as JPA and Jackson often need one.', fix: 'Declare <code>public Point() {}</code> explicitly if you need both.' },
+new Point();   // compile error: constructor Point in class Point cannot be applied`, why: 'The compiler supplies a no-argument constructor only when the class declares none. Frameworks such as the Java Persistence API (JPA) and Jackson (a JSON library) often need one.', fix: 'If you need both, declare <code>public Point() {}</code> yourself.' },
     { trap: 'A <code>static</code> field used as per-object state', code: `public class Cart {
     private static List<String> items = new ArrayList<>();   // BUG
     public void add(String s) { items.add(s); }
-}`, why: '<code>static</code> means one list for every cart (and, in a web app, every user and every thread).', fix: 'Remove <code>static</code>: <code>private final List&lt;String&gt; items = new ArrayList&lt;&gt;();</code>. Reserve static for constants and stateless helpers.' },
+}`, why: '<code>static</code> means one list for every cart. In a web app, every user and every thread then shares that list.', fix: 'Remove <code>static</code>: <code>private final List&lt;String&gt; items = new ArrayList&lt;&gt;();</code>. Keep static for constants and stateless helpers.' },
     { trap: 'Public mutable fields', code: `public class Order {
     public List<Line> lines;   // anyone can replace or modify it
     public int total;          // can drift out of sync with lines
-}`, why: 'Callers can put the object into an invalid state, and you can never add validation later without breaking them.', fix: 'Make fields <code>private</code> (and <code>final</code> where possible), expose behaviour (<code>addLine</code>) and keep the invariant inside the class. For plain data, a <a href="immutability-records.html">record</a> does this for you.' },
+}`, why: 'Callers can put the object into an invalid state. You also can’t add validation later without breaking their code.', fix: '<ul><li>Make fields <code>private</code>, and <code>final</code> where possible.</li><li>Expose behavior (<code>addLine</code>) instead of fields.</li><li>Keep the invariant (a rule that must always hold, like “total matches lines”) inside the class.</li></ul>For plain data, a <a href="immutability-records.html">record</a> does this for you.' },
     { trap: 'Expecting a wildcard import to include subpackages', code: `import java.util.*;
-Function<String, Integer> f = String::length;   // compile error: cannot find symbol`, why: '<code>java.util.function</code> is a different package. Packages are not nested in the language; the dots are just part of the name.', fix: '<code>import java.util.function.Function;</code>. Most teams prefer explicit single-class imports anyway.' },
+Function<String, Integer> f = String::length;   // compile error: cannot find symbol`, why: '<code>java.util.function</code> is a different package. The language has no nested packages. The dots are only part of the name.', fix: 'Write <code>import java.util.function.Function;</code>. Most teams prefer explicit single-class imports anyway.' },
     { trap: 'Reading a local variable before assigning it', code: `int count;
-System.out.println(count);   // compile error: variable count might not have been initialized`, why: 'Fields get default values; local variables do not.', fix: 'Initialise locals where you declare them.' }
+System.out.println(count);   // compile error: variable count might not have been initialized`, why: 'Fields get default values. Local variables do not.', fix: 'Assign a value to each local variable where you declare it.' }
   ],
   scenarios: [
-    { title: 'Users see each other’s shopping cart', symptom: 'After a deploy, customers report items they never added appearing in their cart. It only happens under load.', diagnose: 'A heap dump shows a single <code>ArrayList</code> holding thousands of items. The field is declared <code>static</code> in <code>CartService</code>.', cause: 'Someone made the field <code>static</code> to “keep it between requests”. Now one list was shared by every request and every thread. And <code>ArrayList</code> isn’t thread-safe.', fix: 'Keep per-user state per user (session or database), never in a static field. Spring beans are single shared objects by default too. Changeable fields in a <code>@Service</code> have the same problem.', fixCode: `@Service
+    { title: 'Users see each other’s shopping cart', symptom: 'After a deploy, customers report items they never added appearing in their cart. It only happens under load.', diagnose: 'A heap dump (a snapshot of all objects in memory) shows one ArrayList holding thousands of items. The field is declared static in CartService.', cause: 'Someone made the field <code>static</code> to “keep it between requests”. Now every request and every thread shared one list. Also, <code>ArrayList</code> isn’t thread-safe, so concurrent adds can lose items or corrupt the list.', fix: 'Store per-user state per user, in the session or the database, never in a static field. Spring beans are single shared objects (singletons) by default too. So changeable fields in a <code>@Service</code> have the same problem.', fixCode: `@Service
 public class CartService {
     private final CartRepository repo;            // stateless service
     public CartService(CartRepository repo) { this.repo = repo; }
@@ -74,7 +74,7 @@ public class CartService {
         repo.save(cart);
     }
 }` },
-    { title: 'Jackson fails to read a request body', symptom: 'A POST endpoint returns 400 with “Cannot construct instance of <code>CreateOrder</code> (no Creators, like default constructor, exist)”.', diagnose: 'The DTO class recently gained a constructor with arguments for convenience in tests.', cause: 'Adding that constructor removed the implicit no-arg constructor that Jackson used to create the object before setting fields.', fix: 'Add an explicit no-arg constructor, or better, turn the DTO into a record, which Jackson (2.12+) can bind through its canonical constructor.', fixCode: `public record CreateOrder(String sku, int qty) {}` }
+    { title: 'Jackson fails to read a request body', symptom: 'A POST endpoint returns 400 with “Cannot construct instance of <code>CreateOrder</code> (no Creators, like default constructor, exist)”.', diagnose: 'The DTO (data transfer object: a class that only carries request data) recently gained a constructor with arguments, added for convenience in tests.', cause: 'Adding that constructor removed the implicit no-argument constructor. Jackson used it to create the object before setting the fields.', fix: 'Add an explicit no-argument constructor. Better, turn the DTO into a record. Jackson 2.12+ can fill a record through its canonical constructor (the one taking every component).', fixCode: `public record CreateOrder(String sku, int qty) {}` }
   ],
   puzzles: [
     { kind: 'predict', q: 'A constructor without <code>this.</code>. What does this print?', code: `public class Main {
@@ -86,7 +86,7 @@ public class CartService {
     public static void main(String[] args) {
         System.out.println(new Person("Ann").name);
     }
-}`, options: ['Ann', 'null', 'Compile error', '"" (empty)'], answer: 1, explain: '<code>name = name</code> assigns the parameter to itself. The field stays <code>null</code>. It compiles fine, so it is a classic bug.', run: true, expect: 'null' },
+}`, options: ['Ann', 'null', 'Compile error', '"" (empty)'], answer: 1, explain: '<code>name = name</code> assigns the parameter to itself. The field stays <code>null</code>. The code compiles without error, which is why this bug is so common.', run: true, expect: 'null' },
     { kind: 'predict', q: 'Fields you never assigned. What does this print?', code: `public class Main {
     static class Box {
         int n;
@@ -99,7 +99,7 @@ public class CartService {
         Box box = new Box();
         System.out.println(box.n + " " + box.b + " " + box.s + " " + box.d);
     }
-}`, options: ['0 false null 0.0', 'Compile error: not initialized', '0 false  0', 'null null null null'], answer: 0, explain: 'Fields get defaults: <code>0</code> for numbers (<code>0.0</code> for double), <code>false</code> for boolean and <code>null</code> for references. Only <i>local</i> variables must be assigned before use.', run: true, expect: '0 false null 0.0' },
+}`, options: ['0 false null 0.0', 'Compile error: not initialized', '0 false  0', 'null null null null'], answer: 0, explain: 'Fields get defaults: <code>0</code> for numbers (<code>0.0</code> for double), <code>false</code> for boolean, and <code>null</code> for references. Only <i>local</i> variables must be assigned before use.', run: true, expect: '0 false null 0.0' },
     { kind: 'predict', q: 'Two variables, one object. What does this print?', code: `public class Main {
     static class Person {
         String name;
@@ -113,7 +113,7 @@ public class CartService {
         b = new Person("C");
         System.out.println(a.name + " " + b.name);
     }
-}`, options: ['A C', 'B C', 'C C', 'B B'], answer: 1, explain: '<code>b = a</code> copies the reference, so <code>b.name = "B"</code> changes the one shared object. Then <code>b</code> is pointed at a new object; <code>a</code> still points to the first one.', run: true, expect: 'B C' },
+}`, options: ['A C', 'B C', 'C C', 'B B'], answer: 1, explain: '<code>b = a</code> copies the reference, so <code>b.name = "B"</code> changes the one shared object. Then <code>b</code> is pointed at a new object. <code>a</code> still points to the first one.', run: true, expect: 'B C' },
     { kind: 'predict', q: 'A static counter in a constructor. What does this print?', code: `public class Main {
     static class Ticket {
         static int next = 1;
@@ -143,8 +143,8 @@ public class CartService {
         new C();
         System.out.println();
     }
-}`, options: ['AB1', 'B1A', 'A', 'B1'], answer: 1, explain: '<code>this(1)</code> must be the first statement (Java 25 allows some statements before it, JEP 513), and it runs the other constructor to completion before the rest of <code>C()</code> continues.', run: true, expect: 'B1A' },
-    { kind: 'predict', q: 'Field initialiser, initialiser block, constructor. What does this print?', code: `public class Main {
+}`, options: ['AB1', 'B1A', 'A', 'B1'], answer: 1, explain: '<code>this(1)</code> runs the other constructor to completion. Only then does the rest of <code>C()</code> continue. Up to Java 24, <code>this(...)</code> must be the first statement. Java 25+ allows some statements before it (JDK Enhancement Proposal (JEP) 513, flexible constructor bodies).', run: true, expect: 'B1A' },
+    { kind: 'predict', q: 'Field initializer, initializer block, constructor. What does this print?', code: `public class Main {
     static class D {
         int x = 1;
         { x = x * 10; System.out.print("init" + x + " "); }
@@ -155,20 +155,20 @@ public class CartService {
         new D();
         System.out.println();
     }
-}`, options: ['ctor2 init20', 'init10 ctor11', 'init0 ctor1', 'init10 ctor2'], answer: 1, explain: 'Field initialisers and <code>{ }</code> blocks run in source order. They run after the parent constructor and before the constructor body. So x becomes 1, then 10, then 11.', run: true, expect: 'init10 ctor11' },
-    { kind: 'concept', q: 'In <code>class Account { private long balance; boolean richerThan(Account other) { return balance &gt; other.balance; } }</code>, does <code>other.balance</code> compile?', options: ['Yes: private means private to the class, not to the object', 'No: you can only read your own private fields', 'Only if <code>other</code> is <code>this</code>', 'Only with a getter'], answer: 0, explain: 'Java checks access per <b>class</b>, not per object. Code inside <code>Account</code> can read the private fields of any <code>Account</code>. That’s how <code>equals</code> compares fields directly.' }
+}`, options: ['ctor2 init20', 'init10 ctor11', 'init0 ctor1', 'init10 ctor2'], answer: 1, explain: 'Field initializers and <code>{ }</code> blocks (instance initializer blocks) run in source order. They run after the parent constructor and before the constructor body. So x becomes 1, then 10, then 11.', run: true, expect: 'init10 ctor11' },
+    { kind: 'concept', q: 'In <code>class Account { private long balance; boolean richerThan(Account other) { return balance &gt; other.balance; } }</code>, does <code>other.balance</code> compile?', options: ['Yes: private means private to the class, not to the object', 'No: you can only read your own private fields', 'Only if <code>other</code> is <code>this</code>', 'Only with a getter'], answer: 0, explain: 'Java checks access per <b>class</b>, not per object. Code inside <code>Account</code> can read the private fields of any <code>Account</code>. That is how <code>equals</code> can compare fields directly.' }
   ],
   interview: [
-    { q: 'What is the difference between a class and an object?', a: '<p>A class defines a type: fields, constructors and methods. An object is one instance of it, made with <code>new</code>, with its own field values. Many objects, one class.</p>', lvl: 'core' },
-    { q: 'What does <code>this</code> mean, and where can you use it?', a: '<ul><li><code>this.field</code>: the current object’s field, needed when a parameter has the same name.</li><li><code>this(...)</code>: call another constructor of the same class (first statement only up to Java 24; Java 25’s flexible constructor bodies, JEP 513, allow statements before it that don’t use <code>this</code>).</li><li>Passing <code>this</code>: hand the current object to another method.</li></ul><p>There is no <code>this</code> in a static method.</p>', lvl: 'core' },
-    { q: 'When does Java give you a default constructor?', a: '<p>Only if the class declares no constructor at all. Java then adds a no-arg one that calls <code>super()</code>. Once you write any constructor, you must write the no-arg one yourself.</p>', lvl: 'core' },
-    { q: 'Explain the four access levels.', a: '<ul><li><code>private</code>: only inside the same top-level class.</li><li>package-private (no keyword): any class in the same package.</li><li><code>protected</code>: same package, plus subclasses in other packages.</li><li><code>public</code>: everywhere (subject to modules, if used).</li></ul><p>A top-level class can only be <code>public</code> or package-private. A file has at most one public top-level class, named like the file.</p>', lvl: 'core' },
-    { q: 'What is the difference between static and instance fields?', a: '<p>An instance field has one copy per object. A static field has one copy per class, shared by all objects. You reach it as <code>ClassName.field</code>, with no object. Changeable static fields are global state: shared across threads and hard to test. Typical static fields are constants: <code>static final int MAX = 10;</code>.</p>', fu: 'When is a static field set up? When the class is first used, e.g. on the first <code>new</code> or static method call.', lvl: 'core' },
-    { q: 'What is encapsulation and why make fields private?', a: '<p>Encapsulation means hiding the inside and exposing only safe operations. With private fields, the class can enforce rules (balance never negative). It can change its inside later. And it can add checks or logging in one place.</p>', lvl: 'core' },
-    { q: 'What does <code>import</code> actually do? And <code>import static</code>?', a: '<p><code>import</code> is only a compile-time shortcut. It lets you write <code>List</code> instead of <code>java.util.List</code>. Nothing is loaded or copied. Classes load when first used. <code>import static</code> does the same for static members, e.g. <code>import static java.lang.Math.max;</code>. <code>java.lang</code> and the current package are always visible.</p>', lvl: 'core' },
-    { q: 'In what order is a new object initialised?', a: '<ol><li>Memory is allocated and every field set to its default (0/false/null).</li><li>The constructor is called; it first runs <code>this(...)</code> or <code>super(...)</code> (implicit <code>super()</code> if neither is written).</li><li>After the superclass constructor returns, field initialisers and instance initialiser blocks run in source order.</li><li>The rest of the constructor body runs.</li></ol>', fu: 'Why is calling an overridable method from a constructor risky? The subclass override runs before the subclass’s fields are initialised.', lvl: 'deep' },
-    { q: 'Should you use a class or a record?', a: '<p>Use a <code>record</code> (Java 16+) for plain immutable data carriers: it generates the constructor, accessors, <code>equals</code>, <code>hashCode</code> and <code>toString</code>. Use a regular class when the object has mutable state, behaviour that protects invariants over time, or needs to extend another class. See <a href="immutability-records.html">Immutability &amp; records</a>.</p>', lvl: 'core' },
-    { q: 'What is the difference between a static nested class and an inner class?', a: '<p>A <b>static nested</b> class is a class named inside another. It needs no outer object. An <b>inner</b> (non-static) class holds a hidden reference to an outer object and can read its fields. Prefer static nested. The hidden reference can keep the outer object alive too long.</p>', lvl: 'deep' }
+    { q: 'What is the difference between a class and an object?', a: '<p>A class defines a type: its fields, constructors and methods. An object is one instance of it, made with <code>new</code>. Each object has its own field values. One class can have many objects.</p>', lvl: 'core' },
+    { q: 'What does <code>this</code> mean, and where can you use it?', a: '<ul><li><code>this.field</code>: the current object’s field. You need it when a parameter has the same name.</li><li><code>this(...)</code>: call another constructor of the same class. Up to Java 24 it must be the first statement. Java 25+ (JEP 513, flexible constructor bodies) allows statements before it that don’t use <code>this</code>.</li><li>Passing <code>this</code>: hand the current object to another method.</li></ul><p>There is no <code>this</code> in a static method.</p>', lvl: 'core' },
+    { q: 'When does Java give you a default constructor?', a: '<p>Only if the class declares no constructor at all. The compiler then adds a no-argument one that calls <code>super()</code>. Once you write any constructor, you must write the no-argument one yourself.</p>', lvl: 'core' },
+    { q: 'Explain the four access levels.', a: '<ul><li><code>private</code>: only inside the same top-level class.</li><li>package-private (no keyword): any class in the same package.</li><li><code>protected</code>: same package, plus subclasses in other packages.</li><li><code>public</code>: everywhere. If you use modules (Java 9+), the module must also export the package.</li></ul><p>A top-level class can only be <code>public</code> or package-private. A file has at most one public top-level class, and the file must have its name.</p>', lvl: 'core' },
+    { q: 'What is the difference between static and instance fields?', a: '<p>An instance field has one copy per object. A static field has one copy per class, shared by all objects. You reach it as <code>ClassName.field</code>, with no object. A changeable static field is global state. Every thread shares it, and tests can leak values into each other. Typical static fields are constants: <code>static final int MAX = 10;</code>.</p>', fu: 'When is a static field set up? When the class is first used, e.g. on the first <code>new</code> or the first static method call.', lvl: 'core' },
+    { q: 'What is encapsulation and why make fields private?', a: '<p>Encapsulation means hiding an object’s internals and exposing only safe operations. With private fields, the class can:</p><ul><li>enforce rules (balance never negative),</li><li>change its internals later without breaking callers,</li><li>add checks or logging in one place.</li></ul>', lvl: 'core' },
+    { q: 'What does <code>import</code> actually do? And <code>import static</code>?', a: '<p><code>import</code> is only a compile-time shortcut. It lets you write <code>List</code> instead of <code>java.util.List</code>. Nothing is loaded or copied. The JVM loads a class when it is first used. <code>import static</code> does the same for static members, e.g. <code>import static java.lang.Math.max;</code>. <code>java.lang</code> and the current package are always visible.</p>', lvl: 'core' },
+    { q: 'In what order is a new object initialized?', a: '<ol><li>The JVM allocates memory and sets every field to its default (0/false/null).</li><li>The constructor is called. It first runs <code>this(...)</code> or <code>super(...)</code>. If you write neither, the compiler inserts <code>super()</code>.</li><li>After the superclass constructor returns, field initializers and instance initializer blocks run in source order.</li><li>The rest of the constructor body runs.</li></ol>', fu: 'Why is calling an overridable method from a constructor risky? The subclass override runs before the subclass’s fields are initialized. So it sees <code>null</code> or 0 in them.', lvl: 'deep' },
+    { q: 'Should you use a class or a record?', a: '<p>Use a <code>record</code> (Java 16+) for plain immutable data carriers. The compiler generates the constructor, accessors, <code>equals</code>, <code>hashCode</code> and <code>toString</code>. Use a regular class when the object:</p><ul><li>has mutable state,</li><li>has behavior that protects invariants over time,</li><li>needs to extend another class.</li></ul><p>See <a href="immutability-records.html">Immutability &amp; records</a>.</p>', lvl: 'core' },
+    { q: 'What is the difference between a static nested class and an inner class?', a: '<p>A <b>static nested</b> class is a class declared inside another. It needs no outer object. An <b>inner</b> (non-static) class holds a hidden reference to an outer object and can read its fields. Prefer static nested. The hidden reference stops the garbage collector from freeing the outer object while the inner one is alive.</p>', lvl: 'deep' }
   ],
   code: [
     { title: 'A well-encapsulated class', lang: 'java', code: `// Java 21
@@ -200,7 +200,7 @@ public final class Invoice {
     public List<Line> lines() { return List.copyOf(lines); }   // read-only copy
 
     public record Line(String sku, int qty, long unitCents) {}
-}`, note: 'Private final fields, validation in the constructor and methods, and no way for callers to break the invariant.' },
+}`, note: 'Fields are private and final. The constructor and methods validate input. Callers have no way to break the invariant.' },
     { title: 'Static factory and constants', lang: 'java', code: `public final class Temperature {
     public static final double ABSOLUTE_ZERO_C = -273.15;   // constant
 
@@ -250,7 +250,7 @@ public class Main {
         System.out.println(half.getOwner());
         // prints: null
     }
-}`, note: 'Fits JPA entities and framework-bound form objects that need a no-arg constructor and setters. The cost: nothing stops invalid or half-built objects, and the getter leaks the internal list.' },
+}`, note: 'Fits JPA entities and framework-bound form objects that need a no-argument constructor and setters. The cost: nothing stops invalid or half-built objects. Also, the getter hands out the internal list, so callers can change it.' },
     { title: 'Encapsulation 2: hand-written immutable class', lang: 'java', code: `// Java 21: encapsulation, variation 2 - a hand-written immutable class with invariants
 import java.util.ArrayList;
 import java.util.List;
@@ -300,7 +300,7 @@ public class Main {
             // prints: rejected: negative balance
         }
     }
-}`, note: 'Fits domain values with rules (money, accounts) on older code bases or when you need a non-record shape (hidden fields, inheritance from a non-record type). Validate in the constructor, copy collections in, return new objects instead of setters.' },
+}`, note: 'Fits domain values with rules (money, accounts) on older code bases. Also fits when a record can’t express the shape, e.g. hidden fields or extending a class. The recipe:<ul><li>validate in the constructor,</li><li>copy incoming collections,</li><li>return new objects instead of having setters.</li></ul>' },
     { title: 'Encapsulation 3: record with compact constructor', lang: 'java', code: `// Java 21: encapsulation, variation 3 - a record with a compact constructor
 import java.util.List;
 import java.util.Objects;
@@ -326,7 +326,7 @@ public class Main {
         System.out.println(a.owner());             // accessor is owner(), not getOwner()
         // prints: Ann
     }
-}`, note: 'The Java 16+ default for DTOs, value objects and Spring <code>@ConfigurationProperties</code>. The compact constructor is where validation and defensive copies go. Not for JPA entities (they need mutability and a no-arg constructor).' },
+}`, note: 'The Java 16+ default for DTOs, value objects and Spring <code>@ConfigurationProperties</code>. Put validation and defensive copies in the compact constructor (a constructor without a parameter list). Records don’t fit JPA entities, which need mutable fields and a no-argument constructor.' },
     { title: 'Constructors 1: overloading and this(...) chaining', lang: 'java', code: `// Java 21: constructors, variation 1 - overloading and chaining with this(...)
 public class Main {
     static class HttpClientConfig {
@@ -362,7 +362,7 @@ public class Main {
         System.out.println(c.retries);
         // prints: 0
     }
-}`, note: 'Fits a few optional parameters with sensible defaults. Funnel every overload into one “full” constructor so validation lives in one place. With more than ~3 optional parameters, switch to a builder.' },
+}`, note: 'Fits a few optional parameters with sensible defaults. Route every overload into one “full” constructor, so validation lives in one place. With more than ~3 optional parameters, switch to a builder.' },
     { title: 'Constructors 2: private constructor + static factories', lang: 'java', code: `// Java 21: constructors, variation 2 - static factories instead of ambiguous overloads
 public class Main {
     static final class Money {
@@ -390,8 +390,8 @@ public class Main {
         System.out.println(Money.ofCents(0) == Money.ofCents(0));   // factory may reuse instances
         // prints: true
     }
-}`, note: 'Fits when overloads would share a parameter type (<code>ofCents(long)</code> vs <code>ofEuros(long)</code>), when you want to cache instances, or return a subtype. The JDK does this everywhere: <code>List.of</code>, <code>Optional.of</code>, <code>Duration.ofSeconds</code>.' },
-    { title: 'Constructors 3: static init, instance init, constructor order', lang: 'java', code: `// Java 21: constructors, variation 3 - initialisation order (static, instance, constructor)
+}`, note: 'Fits when:<ul><li>overloads would share a parameter type (<code>ofCents(long)</code> vs <code>ofEuros(long)</code>),</li><li>you want to cache instances,</li><li>you want to return a subtype.</li></ul>The JDK uses this pattern widely: <code>List.of</code>, <code>Optional.of</code>, <code>Duration.ofSeconds</code>.' },
+    { title: 'Constructors 3: static init, instance init, constructor order', lang: 'java', code: `// Java 21: constructors, variation 3 - initialization order (static, instance, constructor)
 public class Main {
     static class Widget {
         static int created;                               // one per class
@@ -417,7 +417,7 @@ public class Main {
         // prints: instance initializer
         // prints: constructor, id=2
     }
-}`, note: 'Know this order for interviews and for debugging “why is this null?”. In real code prefer plain field initialisers and constructors over initializer blocks.' },
+}`, note: 'Know this order for interviews and for debugging “why is this null?”. In real code, prefer plain field initializers and constructors over initializer blocks.' },
     { title: 'Static vs instance members and counters', lang: 'java', code: `// Java 21: static vs instance members, and three kinds of counters
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -460,7 +460,7 @@ public class Main {
         System.out.println("naive<=40000: " + (Order.naiveCount <= 40_000));   // value varies per run
         // prints: naive<=40000: true
     }
-}`, note: 'Instance fields are per object; static fields are one per class, shared by every thread. Use an <code>AtomicLong</code> (or a DB sequence) for shared counters; a plain <code>static int++</code> loses updates under load.' },
+}`, note: 'Instance fields exist per object. Static fields exist once per class, shared by every thread. Use an <code>AtomicLong</code> or a database sequence for shared counters. A plain <code>static int</code> with <code>++</code> loses updates when two threads increment at once.' },
     { title: 'Access modifiers in practice', lang: 'java', code: `// Java 21: access modifiers - private, package-private, protected, public
 // One file = one package, so the "other package" cases are shown as comments.
 public class Main {
@@ -499,7 +499,7 @@ public class Main {
              r.timeoutMs   error (package-private)
              r.password    error (private)                                              */
     }
-}`, note: 'Default to <code>private</code>, widen only when needed. Package-private is great for classes that only one package (and its tests) should see; <code>protected</code> is an API promise to subclasses.' },
+}`, note: 'Default to <code>private</code>, and widen only when needed. Package-private fits classes that only one package (and its tests) should see. <code>protected</code> is an API promise to subclasses.' },
     { title: 'Nested classes 1: static nested vs inner', lang: 'java', code: `// Java 21: nested classes, variation 1 - static nested vs inner (non-static)
 import java.util.Iterator;
 import java.util.NoSuchElementException;
@@ -539,7 +539,7 @@ public class Main {
         System.out.println(c.next() + c.next());
         // prints: 3
     }
-}`, note: 'Use static nested classes (and nested records) by default. Use an inner class only when it really needs the outer instance, like an iterator over its parent. Inner instances keep the outer object alive (a classic memory leak with long-lived listeners).' },
+}`, note: 'Use static nested classes (and nested records) by default. Use an inner class only when it needs the outer instance, like an iterator over its parent. An inner instance keeps the outer object alive. With long-lived listeners, this is a classic memory leak.' },
     { title: 'Nested classes 2: local, anonymous, lambda', lang: 'java', code: `// Java 21: nested classes, variation 2 - local class, anonymous class, lambda
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -574,7 +574,7 @@ public class Main {
         System.out.println(run("Hello"));
         // prints: [Hello ann, ann #1, ann #2, ANN!]
 
-        // Everyday use: anonymous Comparator vs lambda vs method reference - same behaviour.
+        // Everyday use: anonymous Comparator vs lambda vs method reference - same behavior.
         List<String> names = new ArrayList<>(List.of("bob", "Al", "carla"));
         names.sort(new Comparator<String>() {
             public int compare(String a, String b) { return Integer.compare(a.length(), b.length()); }
@@ -584,7 +584,7 @@ public class Main {
         System.out.println(names);
         // prints: [Al, bob, carla]
     }
-}`, note: 'Lambda when the target is a functional interface and you need no state; anonymous class when you need fields or several methods; local class when the helper is reused within one method. All three capture only effectively-final locals.' },
+}`, note: '<ul><li>Lambda: the target is a functional interface (one abstract method) and you need no state.</li><li>Anonymous class: you need fields or several methods.</li><li>Local class: you reuse the helper within one method.</li></ul>All three can capture only effectively-final locals (locals never reassigned after their first assignment).' },
     { title: 'equals / hashCode / toString: forgotten vs hand-written vs record', lang: 'java', code: `// Java 21: equals / hashCode / toString - hand-written class vs record
 import java.util.HashSet;
 import java.util.Objects;
@@ -634,6 +634,6 @@ public class Main {
         System.out.println(new SkuV1("A").toString().startsWith("Main$SkuV1@"));   // ClassName@hexHash
         // prints: true
     }
-}`, note: 'Records are the default for value types (Java 16+). Hand-write when you must exclude a field, compare case-insensitively, or can’t use a record (JPA entities: base equality on the id, carefully). Never write equals without hashCode.' }
+}`, note: 'Records are the default for value types (Java 16+). Hand-write equals and hashCode when you must:<ul><li>exclude a field,</li><li>compare case-insensitively,</li><li>use a class that can’t be a record (JPA entities: base equality on the id, with care).</li></ul>Never write equals without hashCode. Equal objects with different hash codes get lost in a HashSet or HashMap.' }
   ]
 });

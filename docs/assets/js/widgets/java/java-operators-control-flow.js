@@ -11,7 +11,7 @@ IA.widget('java-operators-control-flow', (root, ctx) => {
       'double e = (double) a / b;',
       'int n = -7 / 2, m = -7 % 2;'],
     steps: [
-      { l: 0, b: [['int a', '7', 'hot'], ['int b', '2', 'hot']], s: 'Two ints.' },
+      { l: 0, b: [['int a', '7', 'hot'], ['int b', '2', 'hot']], s: 'Start with two <code>int</code> variables.' },
       { l: 1, b: [['int a', '7', 'ok'], ['int b', '2', 'ok'], ['a / b', '3', 'chg']], s: '<code>int / int</code> is <b>integer division</b>: the fraction is thrown away. 7 / 2 is 3.' },
       { l: 2, b: [['int a', '7', 'ok'], ['int b', '2', 'ok'], ['a / b', '3', 'ok'], ['a % b', '1', 'hot']], s: '<code>%</code> is the remainder: 7 = 3 × 2 + <b>1</b>. Handy for “every other row” (<code>i % 2 == 0</code>).' },
       { l: 3, b: [['int a', '7', 'ok'], ['int b', '2', 'ok'], ['a / b', '3', 'ok'], ['a % b', '1', 'ok'], ['double d', '3.0', 'bad']], s: 'Trap: the division happens in <code>int</code> <b>first</b>, then 3 becomes 3.0. The target type doesn’t change how the right side is computed.' },
@@ -52,7 +52,7 @@ IA.widget('java-operators-control-flow', (root, ctx) => {
       { l: [1, 2], b: [['int day', '6', 'ok'], ['matches', 'case 6, 7', 'hot']], s: 'A <b>switch expression</b> (Java 14+) produces a value. <code>case 6, 7 -></code> lists several labels; the arrow form never falls through.' },
       { l: 5, b: [['int day', '6', 'ok'], ['String kind', '"weekend"', 'ok']], s: 'Only the matching arm runs. A switch expression must cover every possible value. Here <code>default</code> does that.' },
       { l: 8, b: [['int day', '6', 'ok'], ['String kind', '"weekend"', 'ok'], ['jump to', 'case 6:', 'hot']], out: 'Sat', s: 'The classic <b>colon</b> form jumps to the matching label and starts running…' },
-      { l: 9, b: [['int day', '6', 'ok'], ['String kind', '"weekend"', 'ok'], ['fall-through!', 'case 7: runs too', 'bad']], out: 'Sun', s: '…and keeps going into the next case, because there is no <code>break</code>. This <b>fall-through</b> is a famous source of bugs; the arrow form avoids it.' }
+      { l: 9, b: [['int day', '6', 'ok'], ['String kind', '"weekend"', 'ok'], ['fall-through!', 'case 7: runs too', 'bad']], out: 'Sun', s: '…and keeps going into the next case, because there is no <code>break</code>. This <b>fall-through</b> causes many real bugs. The arrow form never falls through.' }
     ] },
     loops: { label: 'Loops', cols: 3, code: [
       'for (int i = 0; i < 3; i++) {',
@@ -64,11 +64,11 @@ IA.widget('java-operators-control-flow', (root, ctx) => {
       'int[] xs = {4, 5};',
       'for (int x : xs) System.out.println("each " + x);'],
     steps: [
-      { l: 0, b: [['int i', '0', 'hot'], ['i < 3', 'true', 'ok']], s: 'A <code>for</code> loop has three parts: start (<code>i = 0</code>), condition (checked before each pass) and update (<code>i++</code>, after each pass).' },
-      { l: 1, b: [['int i', '0', 'ok'], ['i < 3', 'true', 'ok']], out: 'for 0', s: 'Body runs.' },
-      { l: 1, b: [['int i', '1', 'hot'], ['i < 3', 'true', 'ok']], out: 'for 1', s: 'Update, check, body.' },
+      { l: 0, b: [['int i', '0', 'hot'], ['i < 3', 'true', 'ok']], s: 'A <code>for</code> loop has three parts: the start (<code>i = 0</code>), the condition (checked before each pass) and the update (<code>i++</code>, run after each pass).' },
+      { l: 1, b: [['int i', '0', 'ok'], ['i < 3', 'true', 'ok']], out: 'for 0', s: 'The condition is true, so the body runs.' },
+      { l: 1, b: [['int i', '1', 'hot'], ['i < 3', 'true', 'ok']], out: 'for 1', s: 'The update <code>i++</code> makes i 1. The condition is still true, so the body runs again.' },
       { l: 1, b: [['int i', '2', 'hot'], ['i < 3', 'true', 'ok']], out: 'for 2', s: 'Third pass.' },
-      { l: 0, b: [['int i', '3', 'hot'], ['i < 3', 'false', 'gc']], s: '<code>i</code> becomes 3, the condition is false, the loop ends. <code>i</code> only exists inside the loop.' },
+      { l: 0, b: [['int i', '3', 'hot'], ['i < 3', 'false', 'gc']], s: '<code>i</code> becomes 3, so the condition is false and the loop ends. <code>i</code> exists only inside the loop.' },
       { l: 4, b: [['int n', '10', 'ok'], ['n < 3', 'false', 'gc']], s: '<code>while</code> checks <b>first</b>: false, so the body never runs.' },
       { l: 5, b: [['int n', '11', 'chg'], ['n < 3', 'false', 'gc']], s: '<code>do … while</code> runs the body <b>first</b>, then checks. It always runs at least once: n becomes 11.' },
       { l: 7, b: [['int[] xs', '{4, 5}', 'ok'], ['int x', '4', 'hot']], out: 'each 4', s: 'The <b>enhanced for</b> loop (“for each”) gives you each element in turn, with no index to get wrong.' },

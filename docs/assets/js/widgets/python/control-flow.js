@@ -4,26 +4,26 @@ IA.widget('control-flow', (root, ctx) => {
     { name: 'for + range', intro: 'Press <b>Step</b> to run <code>for i in range(1, 7, 2)</code> one iteration at a time.', java: 'for (int i = 1; i < 7; i += 2) { ... }',
       code: ['total = 0', 'for i in range(1, 7, 2):', '    total += i', 'print(total)'],
       steps: [
-        { line: 0, vars: [['total', 0, 1]], cap: '<code>total = 0</code>: no type, no <code>int</code> keyword. A name is bound to a value.' },
-        { line: 1, vars: [['total', 0], ['i', 1, 1]], cap: '<code>range(1, 7, 2)</code> yields 1, 3, 5: start included, stop <b>excluded</b>, step 2. First <code>i</code> is 1.' },
+        { line: 0, vars: [['total', 0, 1]], cap: '<code>total = 0</code> binds the name <code>total</code> to the value 0. No type or <code>int</code> keyword is needed.' },
+        { line: 1, vars: [['total', 0], ['i', 1, 1]], cap: '<code>range(1, 7, 2)</code> yields 1, 3, 5. The start is included, the stop is <b>excluded</b>, and the step is 2. The first <code>i</code> is 1.' },
         { line: 2, vars: [['total', 1, 1], ['i', 1]], cap: 'The indented line is the loop body. Indentation replaces Java’s braces.' },
-        { line: 1, vars: [['total', 1], ['i', 3, 1]], cap: 'Next value from range: 3.' },
+        { line: 1, vars: [['total', 1], ['i', 3, 1]], cap: 'The next value from range is 3.' },
         { line: 2, vars: [['total', 4, 1], ['i', 3]], cap: '<code>total += i</code> → 4. (There is no <code>i++</code> in Python.)' },
-        { line: 1, vars: [['total', 4], ['i', 5, 1]], cap: 'Next: 5. 7 is the stop value, so it never appears.' },
-        { line: 2, vars: [['total', 9, 1], ['i', 5]], cap: 'total → 9.' },
-        { line: 3, vars: [['total', 9], ['i', 5]], out: '9', cap: 'Loop over. Note <code>i</code> still exists after the loop (value 5): Python loop variables are not block-scoped.' }
+        { line: 1, vars: [['total', 4], ['i', 5, 1]], cap: 'Next comes 5. 7 is the stop value, so it never appears.' },
+        { line: 2, vars: [['total', 9, 1], ['i', 5]], cap: '<code>total</code> becomes 9.' },
+        { line: 3, vars: [['total', 9], ['i', 5]], out: '9', cap: 'The loop is over. <code>i</code> still exists, with value 5. A Python loop variable is not limited to the loop block.' }
       ] },
     { name: 'break / continue', intro: 'Skip odd numbers with <code>continue</code>, stop at the first number over 6 with <code>break</code>.', java: 'same keywords, same meaning: for (int n : nums) { if (...) continue; if (...) break; }',
       code: ['for n in [2, 3, 4, 8, 10]:', '    if n % 2:', '        continue', '    if n > 6:', '        break', '    print(n)'],
       steps: [
         { line: 0, vars: [['n', 2, 1]], cap: 'A <code>for</code> loop walks any iterable directly, like Java’s enhanced for.' },
-        { line: 5, vars: [['n', 2]], out: '2', cap: '2 is even and not &gt; 6, so it prints.' },
-        { line: 0, vars: [['n', 3, 1]], out: '2', cap: 'Next: 3.' },
+        { line: 5, vars: [['n', 2]], out: '2', cap: '2 is even and not above 6, so it prints.' },
+        { line: 0, vars: [['n', 3, 1]], out: '2', cap: 'Next comes 3.' },
         { line: 2, vars: [['n', 3]], out: '2', cap: '<code>n % 2</code> is 1, which is <b>truthy</b>. <code>continue</code> jumps to the next item.' },
         { line: 5, vars: [['n', 4, 1]], out: '2\n4', cap: '4 prints.' },
-        { line: 4, vars: [['n', 8, 1]], out: '2\n4', cap: '8 &gt; 6: <code>break</code> leaves the loop. 10 is never seen.' }
+        { line: 4, vars: [['n', 8, 1]], out: '2\n4', cap: '8 is above 6, so <code>break</code> leaves the loop. The loop never sees 10.' }
       ] },
-    { name: 'for … else', intro: 'The <code>else</code> on a loop runs only if the loop <b>finished without break</b>. Here we search for a negative number.', java: 'no equivalent: you would use a boolean found flag, or a labelled break',
+    { name: 'for … else', intro: 'The <code>else</code> on a loop runs only if the loop <b>finished without break</b>. Here we search for a negative number.', java: 'no equivalent: you would use a boolean found flag, or a labeled break',
       code: ['for x in [4, 7, 1]:', '    if x < 0:', '        print("found", x)', '        break', 'else:', '    print("all non-negative")'],
       steps: [
         { line: 0, vars: [['x', 4, 1]], cap: 'Check 4.' },
@@ -31,13 +31,13 @@ IA.widget('control-flow', (root, ctx) => {
         { line: 0, vars: [['x', 1, 1]], cap: 'Check 1. No item was negative, so <code>break</code> never ran.' },
         { line: 5, vars: [['x', 1]], out: 'all non-negative', cap: 'The loop ran out of items normally, so the <code>else</code> block runs. Read it as “no break”.' }
       ] },
-    { name: 'match (3.10+)', intro: '<code>match</code> compares a value against <b>patterns</b> top to bottom; the first that fits wins.', java: 'like a Java 21 switch with record patterns: case Point(int x, int y) -> ...',
+    { name: 'match (3.10+)', intro: '<code>match</code> compares a value against <b>patterns</b>, top to bottom. The first pattern that fits wins.', java: 'like a Java 21 switch with record patterns: case Point(int x, int y) -> ...',
       code: ['cmd = ["go", "north"]', 'match cmd:', '    case ["quit"]:', '        print("bye")', '    case ["go", where]:', '        print("moving", where)', '    case _:', '        print("unknown")'],
       steps: [
         { line: 0, vars: [['cmd', "['go', 'north']", 1]], cap: 'A list of two strings.' },
-        { line: 2, vars: [['cmd', "['go', 'north']"]], cap: '<code>["quit"]</code> needs a one-item list equal to “quit”. Length 2 ≠ 1: no match.' },
-        { line: 4, vars: [['cmd', "['go', 'north']"], ['where', "'north'", 1]], cap: 'Two items, first is “go”: matches. The bare name <code>where</code> <b>captures</b> the second item.' },
-        { line: 5, vars: [['cmd', "['go', 'north']"], ['where', "'north'"]], out: 'moving north', cap: 'Only the first matching case runs. There is no fall-through and no <code>break</code> needed. <code>case _</code> is the default.' }
+        { line: 2, vars: [['cmd', "['go', 'north']"]], cap: '<code>["quit"]</code> needs a one-item list holding “quit”. <code>cmd</code> has 2 items, so there is no match.' },
+        { line: 4, vars: [['cmd', "['go', 'north']"], ['where', "'north'", 1]], cap: 'Two items, and the first is “go”, so this case matches. The bare name <code>where</code> <b>captures</b> the second item.' },
+        { line: 5, vars: [['cmd', "['go', 'north']"], ['where', "'north'"]], out: 'moving north', cap: 'Only the first matching case runs. There is no fall-through, so no <code>break</code> is needed. <code>case _</code> is the default.' }
       ] }
   ];
   const { el, svg, sleep, reduced } = ctx;

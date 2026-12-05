@@ -137,27 +137,27 @@
     { label: 'Dynamic typing', code: ['x = 42', 'x = 3.5', 'x = "hi"', 'x = None', 'print(type(x))'],
       intro: 'In Java the <i>variable</i> has a type. In Python the <i>object</i> has the type, and a name can point at anything.',
       steps: [
-        { line: 0, vars: [['x', 'int', '42']], chg: ['x'], cap: 'An int object 42 is created and the name <code>x</code> is bound to it. No <code>int x</code> declaration.' },
-        { line: 1, vars: [['x', 'float', '3.5']], chg: ['x'], cap: 'Rebinding: <code>x</code> now points at a float. Legal. In Java this line would not compile.' },
+        { line: 0, vars: [['x', 'int', '42']], chg: ['x'], cap: 'Python creates an int object 42 and binds the name <code>x</code> to it. There is no <code>int x</code> declaration.' },
+        { line: 1, vars: [['x', 'float', '3.5']], chg: ['x'], cap: 'Rebinding: <code>x</code> now points at a float. This is legal in Python. In Java this line would not compile.' },
         { line: 2, vars: [['x', 'str', '"hi"']], chg: ['x'], cap: 'Now a str. The <b>type travels with the object</b>, not with the name.' },
         { line: 3, vars: [['x', 'NoneType', 'None']], chg: ['x'], cap: '<code>None</code> is Python’s “no value”, like Java <code>null</code>. It is a real object, the only instance of <code>NoneType</code>.' },
-        { line: 4, out: "<class 'NoneType'>", cap: '<code>type(obj)</code> tells you the type at run time. Python is dynamically typed but <b>strongly</b> typed: it won’t silently mix types.' }
+        { line: 4, out: "<class 'NoneType'>", cap: '<code>type(obj)</code> tells you the type at run time. Python is dynamically typed but <b>strongly</b> typed: it never silently converts between types.' }
       ] },
     { label: 'Casting', code: ['s = "42"', 'n = int(s)', 'f = float(s)', 'b = bool(s)', 'print(n + 1, f, b)', 'int("4.2")'],
       intro: 'Conversions are explicit calls: <code>int()</code>, <code>float()</code>, <code>str()</code>, <code>bool()</code>. Each builds a <b>new</b> object.',
       steps: [
         { line: 0, vars: [['s', 'str', '"42"']], chg: ['s'], cap: 'Text from input, a file or an HTTP request is always a str.' },
         { line: 1, vars: [['s', 'str', '"42"'], ['n', 'int', '42']], chg: ['n'], cap: '<code>int("42")</code> parses the text, like <code>Integer.parseInt</code>. <code>s</code> is unchanged.' },
-        { line: 2, vars: [['s', 'str', '"42"'], ['n', 'int', '42'], ['f', 'float', '42.0']], chg: ['f'], cap: '<code>float()</code> parses to a 64-bit IEEE 754 double (Java’s <code>double</code>).' },
+        { line: 2, vars: [['s', 'str', '"42"'], ['n', 'int', '42'], ['f', 'float', '42.0']], chg: ['f'], cap: '<code>float()</code> parses to a 64-bit IEEE 754 double, the standard binary floating-point format (Java’s <code>double</code>).' },
         { line: 3, vars: [['s', 'str', '"42"'], ['n', 'int', '42'], ['f', 'float', '42.0'], ['b', 'bool', 'True']], chg: ['b'], cap: '<code>bool(str)</code> is True for any <b>non-empty</b> string, even <code>"False"</code> or <code>"0"</code>. It does not parse.' },
         { line: 4, out: '43 42.0 True', cap: '<code>"42" + 1</code> would raise <code>TypeError</code>. Convert first, then do arithmetic.' },
-        { line: 5, out: "ValueError: invalid literal for int() with base 10: '4.2'", err: true, cap: '<code>int()</code> on text needs a whole-number string. Use <code>int(float("4.2"))</code> if you really mean truncation.' }
+        { line: 5, out: "ValueError: invalid literal for int() with base 10: '4.2'", err: true, cap: '<code>int()</code> on text needs a whole-number string. If you want truncation, use <code>int(float("4.2"))</code>.' }
       ] },
     { label: 'Big ints & bool', code: ['big = 2 ** 64', 't = True', 'print(big)', 'print(t + t, isinstance(t, int))'],
       intro: 'Python’s int has no fixed size, and bool is a subclass of int.',
       steps: [
-        { line: 0, vars: [['big', 'int', '18446744073709551616']], chg: ['big'], cap: 'No overflow: int grows as needed (arbitrary precision). Java’s <code>long</code> would have wrapped; you would need <code>BigInteger</code>.' },
-        { line: 1, vars: [['big', 'int', '18446744073709551616'], ['t', 'bool', 'True']], chg: ['t'], cap: '<code>True</code> and <code>False</code> are capitalised. They are singletons.' },
+        { line: 0, vars: [['big', 'int', '18446744073709551616']], chg: ['big'], cap: 'No overflow: an int grows as needed (arbitrary precision). Java’s <code>long</code> would wrap around, so you would need <code>BigInteger</code>.' },
+        { line: 1, vars: [['big', 'int', '18446744073709551616'], ['t', 'bool', 'True']], chg: ['t'], cap: '<code>True</code> and <code>False</code> are capitalized. Each is a singleton: only one <code>True</code> object exists.' },
         { line: 2, out: '18446744073709551616', cap: 'Printed exactly.' },
         { line: 3, out: '2 True', cap: '<code>True</code> behaves as 1 and <code>False</code> as 0 in arithmetic, because <code>bool</code> subclasses <code>int</code>.' }
       ] }

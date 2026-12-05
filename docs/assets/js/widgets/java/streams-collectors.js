@@ -37,7 +37,7 @@ IA.widget('streams-collectors', (root, ctx) => {
       { l: 1, at: [1, 0], set: [[1, 0, '✓ pass', 'ok']], out: 'filter bb', s: 'Next element: "bb" passes the filter…' },
       { l: 2, at: [1, 1], set: [[1, 1, '"BB"', 'ok']], out: 'map bb', s: '…and goes straight on to <code>map</code>, before "ccc" has even been looked at.' },
       { l: 3, at: [1, 2], set: [[1, 2, '✓ found', 'hot'], [2, 0, 'never seen', 'gc'], [3, 0, 'never seen', 'gc']], res: 'Optional[BB]', s: '<code>findFirst</code> is <b>short-circuiting</b>: it has its answer, so the pipeline stops. "ccc" and "dd" are never filtered or mapped. That is why streams can work on infinite sources (<code>Stream.iterate</code>) when paired with <code>limit</code>, <code>findFirst</code> or <code>anyMatch</code>.' },
-      { l: 4, at: null, set: [], out: 'Optional[BB]', s: 'Total work: 2 filter calls and 1 map call, not 4 + 3. The log shows the order. Never rely on side effects in stream lambdas for correctness; use <code>peek</code>/logging only for debugging.' }
+      { l: 4, at: null, set: [], out: 'Optional[BB]', s: 'Total work: 2 filter calls and 1 map call, not 4 + 3. The log shows the order. Never rely on side effects in stream lambdas for correctness. Use <code>peek</code> and logging only for debugging.' }
     ] },
     barrier: { label: 'sorted() is a barrier', cols: ['peek', 'sorted', 'map', 'findFirst'], rows: ['3', '1', '2'], code: [
       'Stream.of(3, 1, 2)',
@@ -51,7 +51,7 @@ IA.widget('streams-collectors', (root, ctx) => {
       { l: 1, at: [1, 0], set: [[1, 0, 'seen', 'ok'], [1, 1, 'buffered', 'chg']], out: 'peek 1', s: '1 is peeked and buffered.' },
       { l: 1, at: [2, 0], set: [[2, 0, 'seen', 'ok'], [2, 1, 'buffered', 'chg']], out: 'peek 2', s: '2 is peeked and buffered. The source is exhausted, so sorted now sorts its buffer: [1, 2, 3].' },
       { l: 3, at: [1, 2], set: [[1, 1, 'emit #1', 'hot'], [1, 2, '10', 'ok']], out: 'map 1', s: 'Only now does anything flow downstream: the smallest element, 1, is mapped to 10.' },
-      { l: 4, at: [1, 3], set: [[1, 3, '✓ found', 'hot'], [0, 2, 'never', 'gc'], [2, 2, 'never', 'gc']], s: '<code>findFirst</code> stops early only <i>after</i> sorting: every element was still read and held. With an infinite source, <code>sorted()</code> never returns. <code>distinct()</code> also remembers what it has seen. <code>limit()</code>/<code>skip()</code> must keep the original order, which costs more in parallel.' }
+      { l: 4, at: [1, 3], set: [[1, 3, '✓ found', 'hot'], [0, 2, 'never', 'gc'], [2, 2, 'never', 'gc']], s: '<code>findFirst</code> stops early only <i>after</i> sorting: every element was still read and held. With an infinite source, <code>sorted()</code> never returns. <code>distinct()</code> also remembers what it has seen. <code>limit()</code>/<code>skip()</code> must keep the original order, so parallel threads have to coordinate and buffer.' }
     ] },
     tomap: { label: 'toMap duplicate key', cols: ['key: charAt(0)', 'toMap'], rows: ['"apple"', '"avocado"', '"banana"'], code: [
       'Map<Character, String> byInitial = Stream.of("apple", "avocado", "banana")',
@@ -65,7 +65,7 @@ IA.widget('streams-collectors', (root, ctx) => {
       { l: 1, at: [0, 1], set: [[0, 1, "put a=apple", 'ok']], s: 'The key is new, so the entry is stored.' },
       { l: 1, at: [1, 0], set: [[1, 0, "'a'", 'chg']], s: '"avocado" also has key <code>\'a\'</code>.' },
       { l: 1, at: [1, 1], set: [[1, 1, '✗ duplicate', 'bad'], [2, 0, 'never', 'gc']], err: 'IllegalStateException: Duplicate key a (attempted merging values apple and avocado)', s: 'The two-argument <code>toMap</code> has no merge function, so a duplicate key <b>throws</b> <code>IllegalStateException</code>. It doesn’t overwrite. This is a common production failure when “ids are unique” turns out to be false.' },
-      { l: 4, at: null, set: [], s: 'Fixes: pass a merge function as the third argument (keep first, keep last, combine), use <code>groupingBy</code> to collect a <code>List</code> per key, or use the 4-argument form to choose the map type (<code>TreeMap::new</code>, <code>LinkedHashMap::new</code>). Also: <code>toMap</code> throws <code>NullPointerException</code> for a <b>null value</b>, because it uses <code>Map.merge</code> internally.' }
+      { l: 4, at: null, set: [], s: 'Fixes: <ul><li>Pass a merge function as the third argument (keep first, keep last, combine).</li><li>Use <code>groupingBy</code> to collect a <code>List</code> per key.</li><li>Use the 4-argument form to choose the map type (<code>TreeMap::new</code>, <code>LinkedHashMap::new</code>).</li></ul>Also: <code>toMap</code> throws <code>NullPointerException</code> for a <b>null value</b>, because it uses <code>Map.merge</code> internally.' }
     ] },
     noterm: { label: 'No terminal op', cols: ['peek', 'map'], rows: ['1', '2', '3'], code: [
       'Stream<Integer> s = Stream.of(1, 2, 3)',
@@ -76,7 +76,7 @@ IA.widget('streams-collectors', (root, ctx) => {
       's.forEach(x -> {});   // again?'],
     steps: [
       { l: 2, at: null, set: [], s: 'A pipeline with only intermediate operations. Nothing has run: no element has been read.' },
-      { l: 3, at: null, set: [], out: 'built', s: 'Prints <b>built</b>, and no peek output appears. A stream with no last step does no work. This is the classic “why isn’t my logging/saving happening?” bug.' },
+      { l: 3, at: null, set: [], out: 'built', s: 'Prints <b>built</b>, and no peek output appears. A stream with no last step does no work. This is the classic “why isn’t my logging or saving happening?” bug.' },
       { l: 4, at: [2, 1], set: [[0, 0, 'seen', 'ok'], [0, 1, '2', 'ok'], [1, 0, 'seen', 'ok'], [1, 1, '4', 'ok'], [2, 0, 'seen', 'ok'], [2, 1, '6', 'ok']], out: 'peek 1\npeek 2\npeek 3', s: 'The terminal <code>forEach</code> pulls every element through.' },
       { l: 5, at: null, set: [], err: 'IllegalStateException: stream has already been operated upon or closed', s: 'A stream can be consumed <b>once</b>. Keep a <code>Supplier&lt;Stream&lt;T&gt;&gt;</code> or the source collection if you need to traverse it again.' }
     ] }

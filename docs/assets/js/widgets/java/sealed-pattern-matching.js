@@ -83,10 +83,10 @@ IA.widget('sealed-pattern-matching', (root, ctx) => {
   function plan() {
     const x = INPUTS[inp]; const st = [];
     if (tri) {
-      st.push({ l: 6 + off(), marks: {}, node: 'Triangle', s: '<b>Compile error</b>: “the switch expression does not cover all possible input values”. Shape now allows Triangle, and no case handles it. Sealing lets the compiler <b>prove</b> every case is covered. So a new subtype breaks every switch that forgot it, at compile time. A <code>default</code> branch would hide this. Don’t add one to a switch over a sealed type.', out: ['error: the switch expression does not cover all possible input values', 1] });
+      st.push({ l: 6 + off(), marks: {}, node: 'Triangle', s: '<b>Compile error</b>: “the switch expression does not cover all possible input values”. Shape now allows Triangle, and no case handles it. Sealing lets the compiler <b>prove</b> that some case covers every subtype. So a new subtype fails compilation of every switch that forgot it. A <code>default</code> branch would hide this. Don’t add one to a switch over a sealed type.', out: ['error: the switch expression does not cover all possible input values', 1] });
       return st;
     }
-    st.push({ l: 6, marks: {}, node: x.t, s: `The selector is <code>${x.t === 'null' ? 'null' : x.label}</code>. Cases are tried <b>top to bottom</b>. The first one whose pattern matches and whose guard is true wins.` });
+    st.push({ l: 6, marks: {}, node: x.t, s: `The selector is <code>${x.t === 'null' ? 'null' : x.label}</code>. Java tries cases <b>top to bottom</b>. The first one whose pattern matches and whose guard is true wins.` });
     const marks = {};
     for (let i = 0; i < CASES.length; i++) {
       const c = CASES[i];
@@ -98,11 +98,11 @@ IA.widget('sealed-pattern-matching', (root, ctx) => {
       }
       if (c.t === 'null') {
         marks[i] = ['✓ match', 'ok'];
-        st.push({ l: c.line, marks: { ...marks }, cur: i, node: 'null', s: '<code>case null</code> (Java 21) handles null inside the switch. Without it, a pattern switch on null throws <b>NullPointerException</b>, just as old-style switches always did.', done: true, res: c.res() });
+        st.push({ l: c.line, marks: { ...marks }, cur: i, node: 'null', s: '<code>case null</code> (Java 21+) handles null inside the switch. Without it, a pattern switch on null throws <b>NullPointerException</b>, just as old-style switches always did.', done: true, res: c.res() });
         break;
       }
       marks[i] = ['✓ type', 'hot'];
-      st.push({ l: c.line, marks: { ...marks }, cur: i, node: x.t, s: `Type matches. ${c.bind(x.v)}. ${c.line === 10 || c.line === 11 ? 'A <b>record pattern</b> (Java 21) unpacks the record’s fields into variables. Patterns can nest.' : 'A <b>type pattern</b> binds the value, already cast, to a new variable.'}` });
+      st.push({ l: c.line, marks: { ...marks }, cur: i, node: x.t, s: `Type matches. ${c.bind(x.v)}. ${c.line === 10 || c.line === 11 ? 'A <b>record pattern</b> (Java 21+) unpacks the record’s fields into variables. Patterns can nest.' : 'A <b>type pattern</b> binds the value to a new variable of that type, so no cast is needed.'}` });
       if (c.guard) {
         const g = c.guard(x.v);
         marks[i] = [g ? '✓ guard' : '✗ guard', g ? 'ok' : 'chg'];

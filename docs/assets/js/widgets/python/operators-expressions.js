@@ -140,25 +140,25 @@
         { line: 0, expr: ['2 + 3 * 4 ** 2'], cap: 'Same precedence idea as Java, plus <code>**</code> (power) at the top. Java has no power operator; you would call <code>Math.pow</code>.' },
         { expr: ['2 + 3 * 4 ** 2', '2 + 3 * 16'], cap: '<code>4 ** 2</code> first. With ints, <code>**</code> gives an exact int.' },
         { expr: ['2 + 3 * 4 ** 2', '2 + 3 * 16', '2 + 48'], cap: 'Then multiplication.' },
-        { expr: ['2 + 3 * 4 ** 2', '2 + 3 * 16', '2 + 48', '50'], out: '50', cap: 'Then addition. When in doubt, add parentheses; readers will thank you.' }
+        { expr: ['2 + 3 * 4 ** 2', '2 + 3 * 16', '2 + 48', '50'], out: '50', cap: 'Then addition. When in doubt, add parentheses so readers see the order without recalling precedence rules.' }
       ] },
     { label: '/ vs // vs %', code: ['a, b = -7, 2', 'print(a / b, a // b, a % b)'],
-      intro: 'Python has two division operators. And <code>//</code> rounds toward <b>minus infinity</b>, not toward zero like Java.',
+      intro: 'Python has two division operators. <code>//</code> rounds toward <b>minus infinity</b>, not toward zero like Java.',
       steps: [
         { line: 0, vars: [['a', 'int', '-7'], ['b', 'int', '2']], chg: ['a', 'b'], cap: 'Tuple assignment binds both names at once.' },
-        { line: 1, expr: ['a / b', '-3.5'], cap: '<code>/</code> is <b>true division</b>: always a float, even for <code>6 / 2</code> → <code>3.0</code>. Java’s <code>-7 / 2</code> is int division (-3).' },
+        { line: 1, expr: ['a / b', '-3.5'], cap: '<code>/</code> is <b>true division</b>: always a float, even for <code>6 / 2</code> → <code>3.0</code>. In Java, <code>-7 / 2</code> is int division and gives -3.' },
         { expr: ['a // b', 'floor(-3.5)', '-4'], cap: '<code>//</code> is <b>floor division</b>. It rounds down: -3.5 → -4. Java truncates toward zero and gets -3.' },
-        { expr: ['a % b', 'a - b * (a // b)', '-7 - 2 * (-4)', '1'], out: '-3.5 -4 1', cap: '<code>%</code> is consistent with <code>//</code>, so the result takes the sign of the <b>divisor</b>: 1. Java’s <code>-7 % 2</code> is -1 (use <code>Math.floorMod</code> to match Python).' }
+        { expr: ['a % b', 'a - b * (a // b)', '-7 - 2 * (-4)', '1'], out: '-3.5 -4 1', cap: '<code>%</code> matches <code>//</code>, so the result takes the sign of the <b>divisor</b>: 1. Java’s <code>-7 % 2</code> is -1. Use <code>Math.floorMod</code> in Java to match Python.' }
       ] },
     { label: 'Chaining', code: ['x = 5', 'print(1 < x < 10)', 'print(1 < x > 3)'],
-      intro: 'Comparisons chain like maths. <code>a &lt; b &lt; c</code> means <code>a &lt; b and b &lt; c</code>, with <code>b</code> evaluated once.',
+      intro: 'Comparisons chain like in math. <code>a &lt; b &lt; c</code> means <code>a &lt; b and b &lt; c</code>, with <code>b</code> evaluated once.',
       steps: [
         { line: 0, vars: [['x', 'int', '5']], chg: ['x'], cap: 'Bind <code>x</code>.' },
         { line: 1, expr: ['1 < x < 10', '(1 < x) and (x < 10)', 'True and True', 'True'], out: 'True', cap: 'Python expands the chain. In Java, <code>1 &lt; x &lt; 10</code> does not compile (boolean &lt; int).' },
-        { line: 2, expr: ['1 < x > 3', '(1 < x) and (x > 3)', 'True and True', 'True'], out: 'True', cap: 'Any comparison operators chain, even mixed directions. Legal, but confusing; keep chains monotone.' }
+        { line: 2, expr: ['1 < x > 3', '(1 < x) and (x > 3)', 'True and True', 'True'], out: 'True', cap: 'Any comparison operators chain, even in mixed directions. This is legal but hard to read. Keep a chain pointing in one direction.' }
       ] },
     { label: 'and / or return values', code: ['name = ""', 'print(name or "anon")', 'user = None', 'print(user and user.email)'],
-      intro: '<code>and</code> / <code>or</code> short-circuit like Java’s <code>&amp;&amp;</code> / <code>||</code>, but they return one of the <b>operands</b>, not necessarily a bool.',
+      intro: '<code>and</code> / <code>or</code> short-circuit (skip the right side once the result is known) like Java’s <code>&amp;&amp;</code> / <code>||</code>. But they return one of the <b>operands</b>, not necessarily a bool.',
       steps: [
         { line: 0, vars: [['name', 'str', '""']], chg: ['name'], cap: 'An empty string.' },
         { line: 1, expr: ['name or "anon"', '"" is falsy → evaluate right side', '"anon"'], out: 'anon', cap: '<code>x or y</code> returns <code>x</code> if it is truthy, else <code>y</code>. A common “default value” idiom.' },

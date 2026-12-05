@@ -41,12 +41,12 @@ IA.widget('data-model', (root, ctx) => {
         { line: 0, names: [['x', 'A']], objs: { A: { t: 'int', v: '1000', c: 0, r: 0 } }, chg: ['A'], cap: 'An int is an object too, with an identity, a type and a value.' },
         { line: 1, names: [['x', 'A'], ['y', 'A']], cap: 'Two names, one int object. Sharing is harmless here, because an int can never change.' },
         { line: 2, names: [['x', 'A'], ['y', 'B']], objs: { B: { t: 'int', v: '1001', c: 0, r: 1 } }, chg: ['B'], cap: 'ints are <b>immutable</b>, so <code>+=</code> cannot change the object. Python computes a new int and <b>rebinds</b> <code>y</code>.' },
-        { line: 3, out: '1000 1001 False', cap: 'Same code shape as the list example, opposite result. Whether <code>+=</code> mutates or rebinds depends on the type (<code>__iadd__</code> exists on list, not on int).' }
+        { line: 3, out: '1000 1001 False', cap: 'Same code shape as the list example, opposite result. Whether <code>+=</code> mutates or rebinds depends on the type. list has <code>__iadd__</code> (in-place add); int does not.' }
       ] },
     { label: 'is vs ==', code: ['a = [1, 2]', 'b = [1, 2]', 'print(a == b)', 'print(a is b)', 'c = None', 'print(c is None)'],
       steps: [
         { line: 0, names: [['a', 'A']], objs: { A: { t: 'list', v: '[1, 2]', c: 0, r: 0 } }, chg: ['A'], cap: 'One list…' },
-        { line: 1, names: [['a', 'A'], ['b', 'B']], objs: { B: { t: 'list', v: '[1, 2]', c: 0, r: 1 } }, chg: ['B'], cap: '…and a second, separate list with an equal value. Each list display creates a new object.' },
+        { line: 1, names: [['a', 'A'], ['b', 'B']], objs: { B: { t: 'list', v: '[1, 2]', c: 0, r: 1 } }, chg: ['B'], cap: '…and a second, separate list with an equal value. Each <code>[...]</code> literal creates a new object.' },
         { line: 2, out: 'True', cap: '<code>==</code> calls <code>__eq__</code>: list compares element by element. Equal values → True.' },
         { line: 3, out: 'False', cap: '<code>is</code> compares identity: are both names bound to the <i>same</i> object? No.' },
         { line: 4, names: [['a', 'A'], ['b', 'B'], ['c', 'N']], objs: { N: { t: 'NoneType', v: 'None (singleton)', c: 0, r: 2 } }, chg: ['N'], cap: '<code>None</code> is a singleton: one object per interpreter. Every <code>None</code> in your program is that object.' },
@@ -61,12 +61,12 @@ IA.widget('data-model', (root, ctx) => {
       ] },
     { label: 'Small-int cache', code: ['a = int("256")', 'b = int("256")', 'print(a is b)', 'c = int("257")', 'd = int("257")', 'print(c is d)'],
       steps: [
-        { line: 0, names: [['a', 'K']], objs: { K: { t: 'int · cached', v: '256', c: 0, r: 0, cache: true } }, chg: ['K'], cap: 'CPython pre-allocates the ints −5 to 256 at start-up. <code>int("256")</code> returns the cached object instead of allocating.' },
+        { line: 0, names: [['a', 'K']], objs: { K: { t: 'int · cached', v: '256', c: 0, r: 0, cache: true } }, chg: ['K'], cap: 'CPython creates the ints −5 to 256 at start-up and caches them. <code>int("256")</code> returns the cached object instead of allocating a new one.' },
         { line: 1, names: [['a', 'K'], ['b', 'K']], cap: 'Same cached object again.' },
         { line: 2, out: 'True', cap: 'So <code>a is b</code> is True. This is a CPython implementation detail, not a language guarantee.' },
         { line: 3, names: [['a', 'K'], ['b', 'K'], ['c', 'P']], objs: { P: { t: 'int', v: '257', c: 0, r: 2 } }, chg: ['P'], cap: '257 is outside the cache: a new int object is allocated.' },
         { line: 4, names: [['a', 'K'], ['b', 'K'], ['c', 'P'], ['d', 'Q']], objs: { Q: { t: 'int', v: '257', c: 0, r: 3 } }, chg: ['Q'], cap: 'And another one, with an equal value.' },
-        { line: 5, out: 'False', cap: 'Equal values, different objects. Literals in the same code block may still share one constant, which is why <code>257 is 257</code> can look True. Never use <code>is</code> for numbers or strings; use <code>==</code>.' }
+        { line: 5, out: 'False', cap: 'Equal values, different objects. Literals behave differently: the compiler stores equal constants once per code object. So <code>a = 257; b = 257</code> in one script gives <code>a is b</code> True, but two separate REPL lines give False. Use <code>==</code> for numbers and strings, never <code>is</code>.' }
       ] }
   ];
 

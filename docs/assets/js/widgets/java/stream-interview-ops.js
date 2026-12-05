@@ -25,7 +25,7 @@ IA.widget('stream-interview-ops', (root, ctx) => {
       '    .skip(1)            // N - 1',
       '    .findFirst();'],
     stages: [
-      { l: 0, label: 'source', items: [['Asha 120k'], ['Ben 95k'], ['Chen 70k'], ['Dana 82k'], ['Eli 60k'], ['Fay 120k']], s: 'Six employees. Asha and Fay <b>tie</b> at 120k: the tie is the whole trick of this question.' },
+      { l: 0, label: 'source', items: [['Asha 120k'], ['Ben 95k'], ['Chen 70k'], ['Dana 82k'], ['Eli 60k'], ['Fay 120k']], s: 'Six employees. Asha and Fay <b>tie</b> at 120k. Handling that tie is what this question tests.' },
       { l: 1, label: 'map salary', items: [['120k'], ['95k'], ['70k'], ['82k'], ['60k'], ['120k']], s: '<code>map</code> keeps only the number. Still six values, one per employee.' },
       { l: 2, label: 'distinct', items: [['120k'], ['95k'], ['70k'], ['82k'], ['60k'], ['120k', 'drop']], s: '<code>distinct</code> drops the second 120k. Without it, “second highest” would wrongly be 120k again.' },
       { l: 3, label: 'sorted desc', items: [['120k', 'new'], ['95k', 'new'], ['82k', 'new'], ['70k', 'new'], ['60k', 'new']], s: '<code>sorted</code> is a barrier: it reads all values, then emits them highest first.' },
@@ -57,8 +57,8 @@ IA.widget('stream-interview-ops', (root, ctx) => {
     stages: [
       { l: 0, label: 'words', items: [['java'], ['sql'], ['java'], ['kafka'], ['sql'], ['java']], s: 'Six words. We want the two most frequent.' },
       { l: 1, label: 'count', items: [['java=3', 'new'], ['sql=2', 'new'], ['kafka=1', 'new']], s: 'Count first with <code>groupingBy</code> + <code>counting()</code>. The values are <code>Long</code>.' },
-      { l: 4, label: 'sort', items: [['java=3'], ['sql=2'], ['kafka=1']], s: 'Sort entries by count descending, then by word: the tie-breaker makes the answer deterministic.' },
-      { l: 5, label: 'limit(2)', items: [['java', 'win'], ['sql', 'win'], ['kafka', 'drop']], s: '<b>[java, sql]</b>. For a huge input and small k, a size-k <code>PriorityQueue</code> is O(n log k) instead of sorting everything.' }
+      { l: 4, label: 'sort', items: [['java=3'], ['sql=2'], ['kafka=1']], s: 'Sort entries by count descending, then by word. The tie-breaker makes the answer the same on every run.' },
+      { l: 5, label: 'limit(2)', items: [['java', 'win'], ['sql', 'win'], ['kafka', 'drop']], s: '<b>[java, sql]</b>. For a huge input and small k, a size-k <code>PriorityQueue</code> (a min-heap) is O(n log k) instead of sorting everything.' }
     ] },
     dupkey: { label: 'Highest paid per dept', code: [
       'Map<String, String> top = emps.stream()',

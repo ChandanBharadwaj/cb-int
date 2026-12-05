@@ -105,7 +105,7 @@
           push({ on: ['tools', 'code'], ar: 'res', cap: 'Result appended.' });
         } else if (s === 'single') {
           M.push(AS('text "Let me check." · tool_use get_order{A17} id=t1'));
-          push({ on: ['model', 'code'], ar: 'back', stop: 'stop_reason: "tool_use"', cap: 'The model answers with a <code>tool_use</code> block: a request. Nothing has executed yet.' });
+          push({ on: ['model', 'code'], ar: 'back', stop: 'stop_reason: "tool_use"', cap: 'The model answers with a <code>tool_use</code> block: a tool call request. Nothing has run yet.' });
           push({ on: ['code', 'tools'], ar: 'run', cap: 'Your code looks up <code>get_order</code> and calls it with <code>block.input</code>.' });
           M.push(U('tool_result t1: {"status":"shipped","insured":true}'));
           push({ on: ['tools', 'code'], ar: 'res', cap: 'Append the assistant turn, then a user message with the <code>tool_result</code> for id <code>t1</code>.' });
@@ -113,11 +113,11 @@
           M.push(AS(`tool_use search{"q":"A17 insurance v${i}"} id=t${i}`));
           push({ on: ['model', 'code'], ar: 'back', stop: 'stop_reason: "tool_use"', cap: i ? `Turn ${i}: another search with a slightly different query. Input tokens keep growing.` : 'The model searches…' });
           M.push(U(`tool_result t${i}: "0 results"`));
-          push({ on: ['tools', 'code'], ar: 'res', cap: 'An unhelpful result invites another rephrased search.' });
+          push({ on: ['tools', 'code'], ar: 'res', cap: 'An unhelpful result leads the model to rephrase and search again.' });
         }
       }
       if (s === 'loop') {
-        push({ on: ['code'], err: true, nerr: 'code', stop: 'MAX_TURNS=6 reached', cap: 'The <b>max-iteration guard</b> trips. Return a clear partial answer, log it and alert. Without the guard this run would spend until the deadline.' });
+        push({ on: ['code'], err: true, nerr: 'code', stop: 'MAX_TURNS=6 reached', cap: 'The <b>max-iteration guard</b> trips. Return a clear partial answer, log it and alert. Without the guard, this run would keep spending tokens until the deadline.' });
         return P;
       }
       push({ on: ['code', 'model'], ar: 'call', turn: 'final call', cap: 'Call the model again with the results in context.' });
@@ -154,6 +154,6 @@
     const seg = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Block type' });
     Object.keys(SH).forEach((k, i) => { const b = el('button', { text: k, class: i ? '' : 'on' }); b.addEventListener('click', () => { [...seg.children].forEach((x) => x.classList.toggle('on', x === b)); out.textContent = SH[k]; }); seg.append(b); });
     out.textContent = SH['tool schema'];
-    root.append(el('div', { class: 'w-controls' }, seg), out, el('div', { class: 'tiny', style: { marginTop: '6px', color: 'var(--text-3)' }, text: 'The id links a result to its request. The model reads the schema; your code does the work.' }));
+    root.append(el('div', { class: 'w-controls' }, seg), out, el('div', { class: 'tiny', style: { marginTop: '6px', color: 'var(--text-3)' }, text: 'The id links each result to its tool call. The model reads the schema; your code does the work.' }));
   });
 })();

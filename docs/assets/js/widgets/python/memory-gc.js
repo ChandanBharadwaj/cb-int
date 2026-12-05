@@ -51,7 +51,7 @@ IA.widget('memory-gc', (root, ctx) => {
     mk('B'); st.names.b = 'B'; inc('B', 1);
     snap(1, 'Same for B. Two names, two objects, each with one reference.', { hot: ['B'] });
     st.edges.push(['A', 'B', false]); inc('B', 1);
-    snap(2, '<code>a.peer = b</code> stores a reference inside A, so B’s count goes to <b>2</b>: one from the name <code>b</code>, one from A’s attribute.', { hot: ['B'] });
+    snap(2, '<code>a.peer = b</code> stores a reference inside A, so B’s count goes to <b>2</b>. One comes from the name <code>b</code>, one from A’s attribute.', { hot: ['B'] });
     if (weak) { st.edges.push(['B', 'A', true]);
       snap(3, '<code>b.peer = weakref.ref(a)</code> points back at A <b>without counting</b>. A stays at refcount 1. There is no strong cycle.', { hot: ['A'] }); }
     else { st.edges.push(['B', 'A', false]); inc('A', 1);
@@ -59,12 +59,12 @@ IA.widget('memory-gc', (root, ctx) => {
     mk('C'); st.names.c = 'C'; inc('C', 1);
     snap(4, 'C is an ordinary object with no cycle: refcount 1.', { hot: ['C'] });
     delete st.names.c; free('C');
-    snap(5, '<code>del c</code> drops the only reference. The count hits <b>0</b> and CPython frees C <b>right now</b>, inside this statement. No garbage collector was involved, and this is how most Python objects die.', { zero: ['C'] });
+    snap(5, '<code>del c</code> drops the only reference. The count hits <b>0</b> and CPython frees C <b>right now</b>, inside this statement. No garbage collector was involved. This is how most Python objects die.', { zero: ['C'] });
     mk('K'); mk('M'); st.names.k = 'K'; inc('K', 1); st.edges.push(['K', 'M', false]); inc('M', 1);
     snap(6, 'K is held by the name <code>k</code>, and M only by K’s attribute. Neither is in a cycle; we keep them to see how the collector treats <b>live</b> objects.', { hot: ['K', 'M'] });
     if (weak) {
       delete st.names.a; delete st.names.b; free('A'); free('B');
-      snap(7, '<code>del a</code>: A’s count drops to 0, so A is freed and its reference to B is released (B: 2 → 1). <code>del b</code>: B hits 0 and is freed too. The weakref in B was simply cleared. <b>No collector needed.</b>', { zero: ['A', 'B'] });
+      snap(7, '<code>del a</code>: A’s count drops to 0, so A is freed and its reference to B is released (B: 2 → 1). <code>del b</code>: B hits 0 and is freed too. The weakref inside B is cleared. <b>No collector needed.</b>', { zero: ['A', 'B'] });
     } else {
       delete st.names.a; delete st.names.b; inc('A', -1); inc('B', -1);
       snap(7, '<code>del a, b</code> removes both names, but each object is still referenced <b>by the other</b>: refcount 1 each. Nothing in your program can reach them, yet refcounting will never free them. They wait for the cycle collector.', { leak: ['A', 'B'] });
@@ -74,7 +74,7 @@ IA.widget('memory-gc', (root, ctx) => {
     snap(8, '<b>Pass 1.</b> <code>gc.collect()</code> copies each tracked object’s refcount into a scratch field, <code>gc_refs</code> (orange badges).', { gcr: Object.assign({}, gcr), hotGen: 0 });
     const internal = st.edges.filter((e) => !e[2] && members.includes(e[0]) && members.includes(e[1]));
     internal.forEach((e) => { gcr[e[1]] -= 1; });
-    snap(8, '<b>Pass 2.</b> For every object in the generation, visit what it references and subtract 1 from each target that is also in the generation (orange arrows). What remains counts only references from <b>outside</b>: names, older objects, C code.', { gcr: Object.assign({}, gcr), sub: internal.map((e) => e[0] + e[1]), hotGen: 0 });
+    snap(8, '<b>Pass 2.</b> For every object in the generation, visit what it references. Subtract 1 from each target that is also in the generation (orange arrows). What remains counts only references from <b>outside</b>: names, older objects, C code.', { gcr: Object.assign({}, gcr), sub: internal.map((e) => e[0] + e[1]), hotGen: 0 });
     const roots = members.filter((id) => gcr[id] > 0);
     const reach = new Set(roots); let grew = true;
     while (grew) { grew = false; st.edges.forEach((e) => { if (!e[2] && reach.has(e[0]) && !reach.has(e[1])) { reach.add(e[1]); grew = true; } }); }
@@ -86,7 +86,7 @@ IA.widget('memory-gc', (root, ctx) => {
       snap(8, 'The collector runs finalizers (<code>__del__</code>, weakref callbacks), then clears the references inside the unreachable objects. That breaks the cycle, both counts drop to 0, and ordinary refcounting frees them.', { zero: unr, hotGen: 0 });
     }
     st.g[1] = st.g[1].concat(st.g[0]); st.g[0] = [];
-    snap(8, 'Survivors K and M are <b>promoted to generation 1</b>, which is scanned 10× less often; gen 2 another 10× less. Most objects die young, so the collector spends its time on new ones. Default thresholds in 3.13: <code>(2000, 10, 10)</code> (3.12: <code>(700, 10, 10)</code>).', { hotGen: 1 });
+    snap(8, 'Survivors K and M are <b>promoted to generation 1</b>, which is scanned 10× less often. Gen 2 is scanned another 10× less often. Most objects die young, so the collector spends its time on new ones. Default thresholds in 3.13: <code>(2000, 10, 10)</code> (3.12: <code>(700, 10, 10)</code>).', { hotGen: 1 });
     return S;
   }
 
@@ -173,7 +173,7 @@ IA.widget('memory-gc', (root, ctx) => {
       stage.append(svg('text', { x: 320, y: 170, 'text-anchor': 'middle', 'font-size': 14, fill: 'var(--text-3)', text: 'Press Play or Step' }));
     }
     narr.innerHTML = '';
-    narr.append(el('div', { class: 'n', text: `${k}/${n}` }), el('div', { class: 't', html: cur ? cur.cap : 'Press <b>Play</b> or <b>Step</b>. Lines 1–8 are refcounting at work; the last line runs the cycle collector in several passes.' }));
+    narr.append(el('div', { class: 'n', text: `${k}/${n}` }), el('div', { class: 't', html: cur ? cur.cap : 'Press <b>Play</b> or <b>Step</b>. Lines 1–8 show refcounting at work. The last line runs the cycle collector in several passes.' }));
     bStep.disabled = k >= n;
   }
   const stop = () => { running = false; bPlay.textContent = '▶ Play'; };

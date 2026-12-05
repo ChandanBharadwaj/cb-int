@@ -27,22 +27,22 @@
     const PL = {
       loop: [
         { l: [0], st: 'messages: 1', cap: 'The plain loop: the state is a local list. Simple and transparent.' },
-        { l: [2, 3], st: 'messages: 2  (tool_use get_order)', cap: 'Model asks for <code>get_order</code>.' },
+        { l: [2, 3], st: 'messages: 2  (tool_use get_order)', cap: 'The model asks for a <code>get_order</code> tool call.' },
         { l: [7, 8], st: 'messages: 3', cap: 'Run the tool, append the result. All of this lives in process memory.' },
-        { l: [2, 3], st: 'messages: 4  (tool_use refund 42.50)', cap: 'Model asks for <code>refund</code>.' },
-        { l: [5, 6], st: 'waiting for a human… (an awaited Future)', cap: 'Approval needed. The loop <code>await</code>s a Slack click. Fine for seconds, risky for hours.' },
-        { l: [6], bad: true, st: 'pod restarted → messages lost', err: true, cap: 'A deploy restarts the pod. The pending run and its messages are gone. To survive this you would add persistence, a resume path and idempotency: what a checkpointer gives you.' }
+        { l: [2, 3], st: 'messages: 4  (tool_use refund 42.50)', cap: 'The model asks for a <code>refund</code> tool call.' },
+        { l: [5, 6], st: 'waiting for a human… (an awaited Future)', cap: 'Approval needed. The loop <code>await</code>s a Slack click. That works for seconds. Over hours, a restart loses the wait.' },
+        { l: [6], bad: true, st: 'pod restarted → messages lost', err: true, cap: 'A deploy restarts the pod. The pending run and its messages are gone. To survive this, you would need persistence, a resume path and idempotency. A checkpointer gives you these.' }
       ],
       graph: [
         { n: 'start', ck: 0, st: 'thread_id = "ticket-981"', cap: 'The same task as a <b>state graph</b>. Every run has a <code>thread_id</code>.' },
-        { n: 'agent', e: 'e0', ck: 1, st: 'state.messages: 2 (tool_use get_order)', cap: '<code>agent</code> node calls the model and returns an update. A checkpoint is written after the step.' },
-        { n: 'tools', e: 'e1', ck: 2, st: 'state.messages: 3', cap: 'Conditional edge routes to <code>tools</code> (skipping the gate for a read-only tool). Checkpoint.' },
+        { n: 'agent', e: 'e0', ck: 1, st: 'state.messages: 2 (tool_use get_order)', cap: 'The <code>agent</code> node calls the model and returns an update. A checkpoint is written after the step.' },
+        { n: 'tools', e: 'e1', ck: 2, st: 'state.messages: 3', cap: 'The conditional edge routes to <code>tools</code>. It skips the gate because this tool only reads. Checkpoint.' },
         { n: 'agent', e: 'e3', ck: 3, st: 'state.messages: 4 (tool_use refund)', cap: 'Back to <code>agent</code>: it now wants <code>refund</code>.' },
         { n: 'gate', e: 'e1', wait: true, ck: 4, st: 'interrupt({"approve?": {"order":"A17","amount":42.5}})', cap: '<code>gate</code> calls <code>interrupt()</code>. The run <b>stops</b>; the state is safe in Postgres. No process is waiting.' },
-        { n: 'gate', wait: true, ck: 4, st: 'pod restarted… checkpoints still in Postgres', cap: 'A deploy restarts every pod. Nothing is lost: the run is just rows keyed by <code>thread_id</code>.' },
-        { n: 'gate', ck: 5, st: 'invoke(Command(resume="approve"), thread_id="ticket-981")', cap: 'Hours later the manager clicks Approve. The handler resumes the run; <code>gate</code> re-runs from its start and <code>interrupt()</code> returns <code>"approve"</code>.' },
-        { n: 'tools', e: 'e2', ck: 6, st: 'refund(A17, 42.50, idempotency_key=…)', cap: '<code>tools</code> executes the refund with an idempotency key, in case of a retry.' },
-        { n: 'end', e: 'e4', ck: 7, st: 'state.messages: 6 → "Refunded 42.50"', cap: 'Agent answers; the conditional edge goes to <code>END</code>. Cost: more concepts, a database, a dependency to upgrade.' }
+        { n: 'gate', wait: true, ck: 4, st: 'pod restarted… checkpoints still in Postgres', cap: 'A deploy restarts every pod. Nothing is lost: the run is stored as rows keyed by <code>thread_id</code>.' },
+        { n: 'gate', ck: 5, st: 'invoke(Command(resume="approve"), thread_id="ticket-981")', cap: 'Hours later the manager clicks Approve, and the handler resumes the run. <code>gate</code> re-runs from its start, and <code>interrupt()</code> returns <code>"approve"</code>.' },
+        { n: 'tools', e: 'e2', ck: 6, st: 'refund(A17, 42.50, idempotency_key=…)', cap: '<code>tools</code> runs the refund with an idempotency key, so a retry cannot refund twice.' },
+        { n: 'end', e: 'e4', ck: 7, st: 'state.messages: 6 → "Refunded 42.50"', cap: 'The agent answers, and the conditional edge goes to <code>END</code>. The cost: more concepts, a database and a dependency to upgrade.' }
       ]
     };
     const code = el('div', { class: 'code' }, LOOP.map((t) => el('div', { text: t })));
@@ -102,13 +102,13 @@
     const out = el('div', { class: 'st' });
     function upd() {
       const r = [];
-      if (q.pause) r.push('a graph runtime with a checkpointer (LangGraph) for durable pause/resume');
-      if (q.harness) r.push('the Claude Agent SDK for its built-in file/shell tools, subagents and permissions');
+      if (q.pause) r.push('a graph runtime with a checkpointer (LangGraph) for a durable pause and resume');
+      if (q.harness) r.push('the Claude Agent SDK for its built-in file and shell tools, subagents and permissions');
       if (q.typed) r.push('Pydantic AI (or Pydantic models in your own loop) for typed tools and outputs');
       out.textContent = r.length ? 'Consider: ' + r.join('; ') + '.' : 'A plain loop you own (~40 lines) is the best start.';
     }
     const box = (key, label) => { const i = el('input', { type: 'checkbox' }); i.addEventListener('change', () => { q[key] = i.checked; upd(); }); return el('label', { style: { display: 'block', margin: '4px 0' } }, i, ' ', label); };
-    root.append(box('pause', 'Runs must pause for a human and survive restarts'), box('harness', 'The agent edits files / runs commands like a coding agent'), box('typed', 'I mostly want validated, typed tool inputs and outputs'), out);
+    root.append(box('pause', 'Runs must pause for a human and survive restarts'), box('harness', 'The agent edits files or runs commands, like a coding agent'), box('typed', 'I mostly want validated, typed tool inputs and outputs'), out);
     upd();
   });
 })();

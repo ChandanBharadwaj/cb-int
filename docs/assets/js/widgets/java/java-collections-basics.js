@@ -92,11 +92,11 @@
         'list.remove(0);            // by index',
         'System.out.println(list + " " + list.size() + " " + list.get(0));'],
       steps: [
-        { line: 0, cap: 'An <code>ArrayList</code> is a resizable array. You program to the <b>interface</b> <code>List</code>; the class is the implementation.', st: { boxes: [{ name: 'ArrayList (size 0)', kv: [], hot: true }] } },
+        { line: 0, cap: 'An <code>ArrayList</code> is a resizable array. You declare the variable with the <b>interface</b> <code>List</code>. The class is the implementation.', st: { boxes: [{ name: 'ArrayList (size 0)', kv: [], hot: true }] } },
         { line: 1, cap: '<code>add</code> appends at the end. Lists keep <b>insertion order</b>, allow duplicates and are indexed from 0.', st: { boxes: [{ name: 'ArrayList (size 3)', kv: [['[0]', '"a"'], ['[1]', '"b"'], ['[2]', '"c"']], hot: true, hotKey: '[2]' }] } },
-        { line: 2, cap: '<code>add(1, "x")</code> inserts and <b>shifts</b> later elements right. Inserting at the front of a big list is slow (O(n)).', st: { boxes: [{ name: 'ArrayList (size 4)', kv: [['[0]', '"a"'], ['[1]', '"x"'], ['[2]', '"b"'], ['[3]', '"c"']], hot: true, hotKey: '[1]' }] } },
+        { line: 2, cap: '<code>add(1, "x")</code> inserts and <b>shifts</b> later elements right. Inserting at the front of a big list copies every element: O(n).', st: { boxes: [{ name: 'ArrayList (size 4)', kv: [['[0]', '"a"'], ['[1]', '"x"'], ['[2]', '"b"'], ['[3]', '"c"']], hot: true, hotKey: '[1]' }] } },
         { line: 3, cap: '<code>remove("b")</code> removes the first element equal to "b" (using <code>equals</code>). Later elements shift left.', st: { boxes: [{ name: 'ArrayList (size 3)', kv: [['[0]', '"a"'], ['[1]', '"x"'], ['[2]', '"c"']], hot: true }] } },
-        { line: 4, cap: '<code>remove(0)</code> with an <code>int</code> removes <b>by index</b>. On a <code>List&lt;Integer&gt;</code> this overload trips people up.', st: { boxes: [{ name: 'ArrayList (size 2)', kv: [['[0]', '"x"'], ['[1]', '"c"']], hot: true, hotKey: '[0]' }] } },
+        { line: 4, cap: '<code>remove(0)</code> with an <code>int</code> removes <b>by index</b>. On a <code>List&lt;Integer&gt;</code>, people expect it to remove the value 0, and it doesn’t.', st: { boxes: [{ name: 'ArrayList (size 2)', kv: [['[0]', '"x"'], ['[1]', '"c"']], hot: true, hotKey: '[0]' }] } },
         { line: 5, cap: '<code>toString()</code> prints the elements in brackets.', out: '[x, c] 2 x', st: { boxes: [{ name: 'ArrayList (size 2)', kv: [['[0]', '"x"'], ['[1]', '"c"']], hot: true }] } }
       ] },
       { label: 'HashMap', code: [
@@ -109,11 +109,11 @@
         'stock.merge("pear", 1, Integer::sum);'],
       steps: [
         { line: 0, cap: 'A <code>Map</code> stores <b>key → value</b> pairs. Keys are unique. <code>HashMap</code> finds a key by its <code>hashCode()</code>, then confirms with <code>equals()</code>.', st: { boxes: [{ name: 'HashMap', kv: [], hot: true }] } },
-        { line: [1, 2], cap: 'Two entries. Iteration order of a HashMap is <b>not</b> insertion order and is not guaranteed. Use <code>LinkedHashMap</code> if order matters.', st: { boxes: [{ name: 'HashMap', kv: [['"apple"', '3'], ['"pear"', '5']], hot: true }] } },
+        { line: [1, 2], cap: 'Two entries. A HashMap’s iteration order is <b>not</b> insertion order, and it is not guaranteed. Use <code>LinkedHashMap</code> if order matters.', st: { boxes: [{ name: 'HashMap', kv: [['"apple"', '3'], ['"pear"', '5']], hot: true }] } },
         { line: 3, cap: '<code>put</code> on an existing key <b>replaces</b> the value and returns the old one (3). The map still has 2 entries.', st: { boxes: [{ name: 'HashMap', kv: [['"apple"', '7'], ['"pear"', '5']], hot: true, hotKey: '"apple"' }], note: 'put returned 3' } },
         { line: 4, cap: '<code>get</code> of a missing key returns <code>null</code>, not an exception. Unboxing that <code>null</code> into an <code>int</code> throws <code>NullPointerException</code>.', out: 'null', st: { boxes: [{ name: 'HashMap', kv: [['"apple"', '7'], ['"pear"', '5']], miss: true }], note: 'lookup "kiwi": not found' } },
         { line: 5, cap: '<code>getOrDefault</code> is the safe read.', out: '0', st: { boxes: [{ name: 'HashMap', kv: [['"apple"', '7'], ['"pear"', '5']] }] } },
-        { line: 6, cap: '<code>merge(key, 1, Integer::sum)</code> is the idiomatic counter: insert 1 if absent, else add 1.', st: { boxes: [{ name: 'HashMap', kv: [['"apple"', '7'], ['"pear"', '6']], hot: true, hotKey: '"pear"' }] } }
+        { line: 6, cap: '<code>merge(key, 1, Integer::sum)</code> is the standard counter. It inserts 1 if the key is absent, else adds 1.', st: { boxes: [{ name: 'HashMap', kv: [['"apple"', '7'], ['"pear"', '6']], hot: true, hotKey: '"pear"' }] } }
       ] },
       { label: 'Set', code: [
         'Set<String> tags = new HashSet<>();',
@@ -122,9 +122,9 @@
         'tags.add("sql");',
         'tags.contains("sql");'],
       steps: [
-        { line: [0, 1], cap: 'A <code>Set</code> holds <b>unique</b> elements, with no index. <code>HashSet</code> is backed by a HashMap.', st: { boxes: [{ name: 'HashSet', kv: [['"java"', '']], hot: true }] } },
-        { line: 2, cap: 'Adding a duplicate does nothing and returns <code>false</code>. “Duplicate” means <code>equals()</code> is true, so your own classes need <code>equals</code> and <code>hashCode</code> (see <a href="equals-hashcode.html">equals &amp; hashCode</a>).', out: 'false', st: { boxes: [{ name: 'HashSet', kv: [['"java"', '(already here)']], hot: true, hotKey: '"java"' }] } },
-        { line: [3, 4], cap: '<code>contains</code> is fast (about O(1)) for a HashSet, versus O(n) for a List. Use <code>TreeSet</code> for sorted order, <code>LinkedHashSet</code> for insertion order.', out: 'true', st: { boxes: [{ name: 'HashSet', kv: [['"java"', ''], ['"sql"', 'found ✓']], hot: true, hotKey: '"sql"' }] } }
+        { line: [0, 1], cap: 'A <code>Set</code> holds <b>unique</b> elements, with no index. A <code>HashSet</code> stores its elements as the keys of an internal HashMap.', st: { boxes: [{ name: 'HashSet', kv: [['"java"', '']], hot: true }] } },
+        { line: 2, cap: 'Adding a duplicate does nothing and returns <code>false</code>. “Duplicate” means <code>equals()</code> is true. So your own classes need <code>equals</code> and <code>hashCode</code> (see <a href="equals-hashcode.html">equals &amp; hashCode</a>).', out: 'false', st: { boxes: [{ name: 'HashSet', kv: [['"java"', '(already here)']], hot: true, hotKey: '"java"' }] } },
+        { line: [3, 4], cap: '<code>contains</code> takes about constant time, O(1), on a HashSet. A List scans every element: O(n). Use <code>TreeSet</code> for sorted order and <code>LinkedHashSet</code> for insertion order.', out: 'true', st: { boxes: [{ name: 'HashSet', kv: [['"java"', ''], ['"sql"', 'found ✓']], hot: true, hotKey: '"sql"' }] } }
       ] },
       { label: 'Iterating safely', code: [
         'List<Integer> nums = new ArrayList<>(List.of(1, 2, 3, 4));',
@@ -134,10 +134,10 @@
         'nums.removeIf(n -> n % 2 == 0);       // fix',
         'for (var e : map.entrySet()) { e.getKey(); e.getValue(); }'],
       steps: [
-        { line: 1, cap: 'The for-each loop uses a hidden <b>Iterator</b>. It remembers the list’s change count when the loop started (<code>modCount</code>).', st: { boxes: [{ name: 'nums', kv: [['[0]', '1'], ['[1]', '2'], ['[2]', '3'], ['[3]', '4']], hot: true, hotKey: '[0]' }] } },
+        { line: 1, cap: 'The for-each loop uses a hidden <b>Iterator</b>. It remembers the list’s change counter (<code>modCount</code>) from when the loop started.', st: { boxes: [{ name: 'nums', kv: [['[0]', '1'], ['[1]', '2'], ['[2]', '3'], ['[3]', '4']], hot: true, hotKey: '[0]' }] } },
         { line: 2, cap: 'At <code>2</code>, the loop removes from the list <b>directly</b>. The list changes under the iterator.', st: { boxes: [{ name: 'nums', kv: [['[0]', '1'], ['[1]', '3'], ['[2]', '4']], bad: true }], note: 'modCount changed; the iterator still expects the old value' } },
-        { line: 1, cap: 'The next <code>next()</code> call notices and throws. (This check isn’t guaranteed. With some sizes the loop ends early and skips elements.)', err: true, out: 'java.util.ConcurrentModificationException', st: { boxes: [{ name: 'iterator', kv: [['state', 'fail-fast ✗']], bad: true }] } },
-        { line: 4, cap: 'Fix: <code>removeIf</code>, or use the iterator’s own <code>it.remove()</code>.', out: '[1, 3]', st: { boxes: [{ name: 'nums', kv: [['[0]', '1'], ['[1]', '3']], hot: true }] } },
+        { line: 1, cap: 'The next <code>next()</code> call notices the changed counter and throws. Exception: if you removed the second-to-last element, the loop ends early instead and skips the last element.', err: true, out: 'java.util.ConcurrentModificationException', st: { boxes: [{ name: 'iterator', kv: [['state', 'fail-fast ✗']], bad: true }] } },
+        { line: 4, cap: 'Fix: call <code>removeIf</code>, or use the iterator’s own <code>it.remove()</code>.', out: '[1, 3]', st: { boxes: [{ name: 'nums', kv: [['[0]', '1'], ['[1]', '3']], hot: true }] } },
         { line: 5, cap: 'For a map, loop over <code>entrySet()</code> to get key and value together, without a second lookup.', st: { boxes: [{ name: 'map views', kv: [['keySet()', 'keys'], ['values()', 'values'], ['entrySet()', 'key + value ✓']], hot: true, hotKey: 'entrySet()' }] } }
       ] },
       { label: 'List.of', code: [
@@ -149,9 +149,9 @@
         'List<String> mine = new ArrayList<>(fixed);',
         'mine.add("c");'],
       steps: [
-        { line: 0, cap: '<code>List.of</code> (Java 9+) builds an <b>unmodifiable</b> list. It also rejects <code>null</code> elements.', st: { boxes: [{ name: 'List.of → unmodifiable', kv: [['[0]', '"a"'], ['[1]', '"b"']], hot: true }] } },
+        { line: 0, cap: '<code>List.of</code> (Java 9+) builds an <b>unmodifiable</b> list. It also throws <code>NullPointerException</code> on <code>null</code> elements.', st: { boxes: [{ name: 'List.of → unmodifiable', kv: [['[0]', '"a"'], ['[1]', '"b"']], hot: true }] } },
         { line: 1, cap: 'Any change throws at <b>run time</b>. The <code>List</code> interface still has <code>add</code>, so the compiler can’t catch it.', err: true, out: 'java.lang.UnsupportedOperationException', st: { boxes: [{ name: 'List.of → unmodifiable', kv: [['[0]', '"a"'], ['[1]', '"b"']], bad: true }] } },
-        { line: [2, 3, 4], cap: '<code>Arrays.asList</code> is different: a <b>fixed-size</b> view over an array. <code>set</code> works; <code>add</code>/<code>remove</code> throw.', err: true, out: 'java.lang.UnsupportedOperationException', st: { boxes: [{ name: 'Arrays.asList → fixed size', kv: [['[0]', '"z"'], ['[1]', '"b"']], hot: true, hotKey: '[0]' }] } },
+        { line: [2, 3, 4], cap: '<code>Arrays.asList</code> is different: a <b>fixed-size</b> view over an array. <code>set</code> works. <code>add</code> and <code>remove</code> throw.', err: true, out: 'java.lang.UnsupportedOperationException', st: { boxes: [{ name: 'Arrays.asList → fixed size', kv: [['[0]', '"z"'], ['[1]', '"b"']], hot: true, hotKey: '[0]' }] } },
         { line: [5, 6], cap: 'Need to change it? Copy into a new <code>ArrayList</code>. The copy is yours. See <a href="immutability-records.html">Immutability &amp; records</a>.', st: { boxes: [{ name: 'ArrayList (copy)', kv: [['[0]', '"a"'], ['[1]', '"b"'], ['[2]', '"c"']], hot: true, hotKey: '[2]' }] } }
       ] }
     ];

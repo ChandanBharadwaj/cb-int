@@ -100,19 +100,19 @@ IA.widget('threads-executors', (root, ctx) => {
   /* ---------- execute() semantics ---------- */
   function addWorker(id) { const n = S.workers.length + 1; S.workers.push({ name: 'pool-1-thread-' + n, task: id }); S.hotW = S.workers.length - 1; return n; }
   function reject(id, why) {
-    if (policy === 'abort' || mode !== 'flow') { S.rejected.push({ id, k: 'abort' }); return `${why}: <b>AbortPolicy</b> throws <code>RejectedExecutionException</code> to the caller. ${id} is lost unless the caller catches it (return 503, retry later, …).`; }
-    if (policy === 'caller') { S.callerRun = id; return `${why}: <b>CallerRunsPolicy</b> runs ${id} <b>on the caller thread</b>, right away. While main is busy with it, it can’t submit more. That slows the sender down.`; }
-    if (policy === 'discard') { S.rejected.push({ id, k: 'discard' }); return `${why}: <b>DiscardPolicy</b> drops ${id} without a word. No exception, no log line, no metric. Only fine for optional work.`; }
+    if (policy === 'abort' || mode !== 'flow') { S.rejected.push({ id, k: 'abort' }); return `${why}: <b>AbortPolicy</b> throws <code>RejectedExecutionException</code> to the caller. ${id} is lost unless the caller catches the exception and reacts (returns HTTP 503, retries later).`; }
+    if (policy === 'caller') { S.callerRun = id; return `${why}: <b>CallerRunsPolicy</b> runs ${id} <b>on the caller thread</b>, right away. While main runs it, main can’t submit more tasks. That slows the sender down.`; }
+    if (policy === 'discard') { S.rejected.push({ id, k: 'discard' }); return `${why}: <b>DiscardPolicy</b> drops ${id} without a word. No exception, no log line, no metric. Use it only for optional work.`; }
     const old = S.queue.shift(); S.rejected.push({ id: old, k: 'oldest' }); S.queue.push(id); S.hot = id;
-    return `${why}: <b>DiscardOldestPolicy</b> drops ${old}, the task that waited longest, and retries. ${id} is queued in its place. Someone’s oldest request just vanished.`;
+    return `${why}: <b>DiscardOldestPolicy</b> drops ${old}, the task that waited longest, and retries. ${id} is queued in its place. The oldest request is gone, and nobody is told.`;
   }
   function exec(id) {
     S.incoming = S.incoming.filter((x) => x !== id); S.hot = id; S.hotW = null;
     if (S.state !== 'RUNNING') return reject(id, 'The pool is shut down');
     const live = S.workers.filter((w) => !w.dead).length;
-    if (live < S.core) { const n = addWorker(id); return `<code>execute(${id})</code>: poolSize ${live} &lt; core ${S.core}, so a <b>new thread</b> pool-1-thread-${n} starts with ${id} as its first task. (It would do this even if another worker were idle.)`; }
+    if (live < S.core) { const n = addWorker(id); return `<code>execute(${id})</code>: poolSize ${live} &lt; core ${S.core}, so a <b>new thread</b> pool-1-thread-${n} starts with ${id} as its first task. (It does this even if another worker is idle.)`; }
     if (S.queue.length < S.cap) { S.queue.push(id); return `<code>execute(${id})</code>: core is full, so ${id} is <b>offered to the queue</b> (${S.queue.length}/${S.cap === Infinity ? '∞' : S.cap}). No new thread.`; }
-    if (live < S.max) { const n = addWorker(id); return `<code>execute(${id})</code>: the queue <b>refused</b> and poolSize ${live} &lt; max ${S.max}, so an <b>extra thread</b> (pool-1-thread-${n}) starts and runs ${id} directly. Note: ${id} jumps ahead of the tasks waiting in the queue.`; }
+    if (live < S.max) { const n = addWorker(id); return `<code>execute(${id})</code>: the queue <b>refused</b> and poolSize ${live} &lt; max ${S.max}, so an <b>extra thread</b> (pool-1-thread-${n}) starts and runs ${id} directly. So ${id} jumps ahead of the tasks waiting in the queue.`; }
     return reject(id, `<code>execute(${id})</code>: queue full and poolSize = max ${S.max}`);
   }
   function finish(i, extra) {
@@ -164,16 +164,16 @@ IA.widget('threads-executors', (root, ctx) => {
     if (mode === 'life') {
       code('Object lock = new Object();\nThread t = new Thread(() -> {\n    synchronized (lock) {           // main holds lock for a moment → BLOCKED\n        lock.wait();                // → WAITING (monitor released)\n    }\n    Thread.sleep(100);              // → TIMED_WAITING\n});                                  // (checked exceptions omitted)');
       const go = (a, b, label, t) => st.push({ run: () => { S.edge = [a, b]; S.label = label; S.cur = b; S.seen.add(b); }, t });
-      st.push({ run: () => { S.cur = 'NEW'; S.seen.add('NEW'); S.edge = null; }, t: '<code>new Thread(r)</code>: a Java object in state <b>NEW</b>. No OS thread exists yet.' });
-      go('NEW', 'RUNNABLE', 'start()', '<code>t.start()</code> creates the OS thread: <b>RUNNABLE</b>. That covers “running on a CPU”, “ready for a CPU” and even “stuck in a native socket read”. The JVM can’t tell them apart.');
+      st.push({ run: () => { S.cur = 'NEW'; S.seen.add('NEW'); S.edge = null; }, t: '<code>new Thread(r)</code>: a Java object in state <b>NEW</b>. No operating-system (OS) thread exists yet.' });
+      go('NEW', 'RUNNABLE', 'start()', '<code>t.start()</code> creates the OS thread: <b>RUNNABLE</b>. This one state covers “running on a CPU”, “ready for a CPU” and even “stuck in a native socket read”. The Java Virtual Machine (JVM) can’t tell them apart.');
       go('RUNNABLE', 'BLOCKED', 'synchronized (held)', '<code>t</code> reaches <code>synchronized (lock)</code> while main holds it: <b>BLOCKED</b>. Only waiting for a <code>synchronized</code> lock (a <b>monitor</b>) gives BLOCKED.');
       go('BLOCKED', 'RUNNABLE', 'monitor acquired', 'Main leaves its synchronized block. <code>t</code> gets the monitor and is RUNNABLE again.');
-      go('RUNNABLE', 'WAITING', 'wait() / join() / park()', '<code>lock.wait()</code> gives up the monitor and sleeps: <b>WAITING</b> (no timeout). <code>join()</code>, <code>LockSupport.park()</code>, <code>ReentrantLock.lock()</code>, latches and blocking queues land here too. <i>Not</i> in BLOCKED.');
+      go('RUNNABLE', 'WAITING', 'wait() / join() / park()', '<code>lock.wait()</code> gives up the monitor and sleeps: <b>WAITING</b> (no timeout). <code>join()</code>, <code>LockSupport.park()</code>, <code>ReentrantLock.lock()</code>, latches and blocking queues also lead here, <i>not</i> to BLOCKED.');
       go('WAITING', 'BLOCKED', 'notify() → re-acquire', 'Main calls <code>lock.notify()</code> inside its own synchronized block. <code>t</code> wakes, but must get the monitor back. Main still holds it: <b>BLOCKED</b>.');
-      go('BLOCKED', 'RUNNABLE', 'monitor acquired', 'Main exits the block. <code>t</code> gets the monitor back and returns from <code>wait()</code>. Always re-check the condition in a loop: threads can wake for no reason.');
+      go('BLOCKED', 'RUNNABLE', 'monitor acquired', 'Main exits the block. <code>t</code> gets the monitor back and returns from <code>wait()</code>. Always re-check the condition in a loop, because threads can wake for no reason (a spurious wake-up).');
       go('RUNNABLE', 'TIMED_WAITING', 'sleep(100)', '<code>Thread.sleep(100)</code>: <b>TIMED_WAITING</b>. Also <code>wait(ms)</code>, <code>join(ms)</code>, <code>parkNanos</code>, <code>poll(timeout)</code>.');
       go('TIMED_WAITING', 'RUNNABLE', 'timeout / interrupt', 'The timeout expires (or someone calls <code>t.interrupt()</code>, which makes <code>sleep</code> throw <code>InterruptedException</code>). Back to RUNNABLE.');
-      go('RUNNABLE', 'TERMINATED', 'run() returns / throws', '<code>run()</code> returns: <b>TERMINATED</b>. It can never start again. A second <code>start()</code> throws <code>IllegalThreadStateException</code>. Pools keep threads alive by looping on the queue instead.');
+      go('RUNNABLE', 'TERMINATED', 'run() returns / throws', '<code>run()</code> returns: <b>TERMINATED</b>. The thread can never start again. A second <code>start()</code> throws <code>IllegalThreadStateException</code>. That is why pools keep threads alive by looping on the queue.');
       return st;
     }
     if (mode === 'flow' || mode === 'fixed') {
@@ -184,11 +184,11 @@ IA.widget('threads-executors', (root, ctx) => {
         : `ThreadPoolExecutor ex = new ThreadPoolExecutor(\n    2, 4, 30, SECONDS,                 // core 2, max 4, keepAlive 30 s\n    new ArrayBlockingQueue<>(2),       // bounded queue\n    new ThreadPoolExecutor.${polName}());\nfor (Runnable t : List.of(T1, T2, …, T8)) ex.execute(t);   // each task runs for a while`);
       ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'].forEach((id) => {
         st.push({ run: () => { S.msg = exec(id); }, t: () => S.msg });
-        if (!fixed && policy === 'caller') st.push({ when: () => S.callerRun === id, run: () => { S.done.push(S.callerRun); S.callerRun = null; S.hot = null; }, t: `Main finished ${id} itself. Only now can it submit the next task. The workers kept going meanwhile; the slowdown moved to the producer, which is the point.` });
+        if (!fixed && policy === 'caller') st.push({ when: () => S.callerRun === id, run: () => { S.done.push(S.callerRun); S.callerRun = null; S.hot = null; }, t: `Main finished ${id} itself. Only now can it submit the next task. Meanwhile the workers kept going. The slowdown moved to the producer, which is the goal of this policy.` });
       });
       if (fixed) {
-        st.push({ run: () => { S.hot = null; }, t: '8 tasks, 2 threads, <b>6 queued</b>. <code>LinkedBlockingQueue</code> with no capacity holds up to <code>Integer.MAX_VALUE</code> tasks. <code>offer()</code> never fails, so <b>nothing is ever rejected</b>. Overload becomes memory use and waiting, not an error.' });
-        st.push({ run: () => { S.max = 4; }, t: 'Even <code>new ThreadPoolExecutor(2, <b>4</b>, …, new LinkedBlockingQueue&lt;&gt;())</code> looks exactly like this. The “grow to max” step only runs when the queue refuses. So slots 3 and 4 stay empty forever. Give the queue a limit, or set core = max.' });
+        st.push({ run: () => { S.hot = null; }, t: '8 tasks, 2 threads, <b>6 queued</b>. A <code>LinkedBlockingQueue</code> created without a capacity holds up to <code>Integer.MAX_VALUE</code> tasks. <code>offer()</code> never fails, so <b>nothing is ever rejected</b>. Overload turns into memory use and waiting, not an error.' });
+        st.push({ run: () => { S.max = 4; }, t: 'Even <code>new ThreadPoolExecutor(2, <b>4</b>, …, new LinkedBlockingQueue&lt;&gt;())</code> looks exactly like this. The “grow to max” step runs only when the queue refuses. So slots 3 and 4 stay empty forever. Give the queue a limit, or set core = max.' });
         return st;
       }
       // drain: finish busy workers round-robin
@@ -199,7 +199,7 @@ IA.widget('threads-executors', (root, ctx) => {
         let n = S.workers.filter((w) => !w.dead).length; S.hotW = null;
         for (let i = S.workers.length - 1; i >= 0 && n > S.core; i--) if (!S.workers[i].dead) { S.workers[i].dead = true; S.workers[i].note = 'timed out (keepAlive)'; n--; }
         S.workers.forEach((w) => { if (!w.dead) w.note = 'idle: take()'; });
-      }, t: '30 s pass with no work. The threads above core get <code>null</code> from <code>poll(keepAliveTime)</code> and <b>exit</b>. The pool shrinks back to 2 core threads. They wait in <code>take()</code> forever (unless <code>allowCoreThreadTimeOut(true)</code>). Threads have no “core” label: whichever time out first leave.' });
+      }, t: '30 s pass with no work. The threads above core get <code>null</code> from <code>poll(keepAliveTime)</code> and <b>exit</b>. The pool shrinks back to 2 core threads. They wait in <code>take()</code> forever, unless you call <code>allowCoreThreadTimeOut(true)</code>. Threads carry no “core” label: whichever threads time out first leave.' });
       st.push({ run: () => { S.hotW = null; }, t: () => `Summary with ${polName}: ${S.done.length} completed, ${S.rejected.length} ${policy === 'caller' ? 'dropped' : 'rejected or dropped'}. The order was always <b>core → queue → extra threads → policy</b>.` + (policy === 'caller' ? ' Nothing was lost, but the caller did some of the work.' : '') });
       return st;
     }
@@ -210,17 +210,17 @@ IA.widget('threads-executors', (root, ctx) => {
       : 'ex.shutdown();                                  // SHUTDOWN: no new tasks, queued ones still run\nex.execute(T6);                                 // → RejectedExecutionException\nboolean done = ex.awaitTermination(10, SECONDS);');
     if (!now) {
       st.push({ run: () => { S.state = 'SHUTDOWN'; S.hotW = null; S.hot = null; }, t: '<code>shutdown()</code> sets the state to <b>SHUTDOWN</b> and returns at once. Running tasks aren’t interrupted. The 3 queued tasks will still run.' });
-      st.push({ run: () => { S.msg = exec('T6'); }, t: () => S.msg + ' After shutdown, <i>every</i> policy treats new work as rejected (CallerRuns and DiscardOldest silently discard it).' });
+      st.push({ run: () => { S.msg = exec('T6'); }, t: () => S.msg + ' After shutdown, <i>every</i> policy rejects new work. CallerRuns and DiscardOldest drop it without an error.' });
       st.push({ run: () => { S.msg = finish(0); }, t: () => S.msg });
       st.push({ run: () => { S.msg = finish(1); }, t: () => S.msg });
       st.push({ run: () => { S.msg = finish(0); }, t: () => S.msg });
       st.push({ run: () => { S.msg = finish(1); }, t: () => S.msg });
       st.push({ run: () => { S.msg = finish(0); S.state = 'TERMINATED'; }, t: () => S.msg + ' The last worker is gone: runState <b>TERMINATED</b>, and <code>awaitTermination</code> returns <b>true</b>. All 5 tasks completed.' });
     } else {
-      st.push({ run: () => { S.state = 'STOP'; S.queue.forEach((id) => S.rejected.push({ id, k: 'returned' })); S.queue = []; S.workers.forEach((w) => { w.flag = 'interrupt!'; }); S.hotW = null; }, t: '<code>shutdownNow()</code>: runState <b>STOP</b>. The queue is emptied. The 3 tasks that never started are <b>returned</b> as a <code>List&lt;Runnable&gt;</code> (log or save them!). Every worker gets <code>interrupt()</code>.' });
+      st.push({ run: () => { S.state = 'STOP'; S.queue.forEach((id) => S.rejected.push({ id, k: 'returned' })); S.queue = []; S.workers.forEach((w) => { w.flag = 'interrupt!'; }); S.hotW = null; }, t: '<code>shutdownNow()</code>: runState <b>STOP</b>. The queue is emptied. The 3 tasks that never started are <b>returned</b> as a <code>List&lt;Runnable&gt;</code>. Log or save them, or they are lost. Every worker gets <code>interrupt()</code>.' });
       st.push({ run: () => { const w = S.workers[0]; S.done.push(w.task); w.task = null; w.dead = true; w.note = 'exited'; w.flag = null; S.hotW = 0; }, t: 'T1 was in <code>Thread.sleep</code>, which throws <code>InterruptedException</code> when interrupted. The task cleans up and returns. The worker sees STOP and exits.' });
-      st.push({ run: () => { S.hotW = 1; S.workers[1].flag = 'ignores it'; }, t: 'T2 is a CPU loop that never checks <code>Thread.interrupted()</code>. An interrupt is only a flag, so <b>T2 keeps running</b>. You can’t safely kill a thread (<code>Thread.stop</code> throws since Java 20).' });
-      st.push({ run: () => { S.hotW = null; }, t: '<code>awaitTermination(10, SECONDS)</code> returns <b>false</b>. The pool is stuck in STOP until T2 ends. On Kubernetes, SIGKILL arrives at the end of the grace period. Make long tasks check the interrupt flag.' });
+      st.push({ run: () => { S.hotW = 1; S.workers[1].flag = 'ignores it'; }, t: 'T2 is a CPU loop that never checks <code>Thread.interrupted()</code>. An interrupt only sets a flag, so <b>T2 keeps running</b>. There is no safe way to kill a thread: since Java 20, <code>Thread.stop</code> always throws.' });
+      st.push({ run: () => { S.hotW = null; }, t: '<code>awaitTermination(10, SECONDS)</code> returns <b>false</b>. The pool stays in STOP until T2 ends. On Kubernetes, the pod is killed (SIGKILL) at the end of its grace period. Make long tasks check the interrupt flag.' });
     }
     return st;
   }

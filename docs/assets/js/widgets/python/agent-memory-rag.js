@@ -37,15 +37,15 @@
         st.msg += 4;
         if (m === 'rag') { st.rag = 6; st.tr += 2; } else st.tr += t === 5 ? 38 : 16;
         const tot = Object.values(st).reduce((a, b) => a + b, 0);
-        let cap = m === 'rag' ? `Turn ${t}: the agent searches docs and gets the <b>top 5 chunks</b> (~6k), replacing last turn’s chunks. Tool results stay small.` : t === 5 ? `Turn ${t}: <code>get_order_history</code> returns 38k tokens of raw JSON. One careless tool can eat a fifth of the window.` : `Turn ${t}: messages and tool results pile up. Every token here is re-sent and billed on <b>every</b> later call.`;
-        if (m === 'none' && tot > LIMIT) { snap(`Turn ${t}: total ${tot}k &gt; ${LIMIT}k. The API rejects the request (<code>prompt is too long</code>). Well before this, answers were getting worse as old tool output crowded the window.`, { turn: t, err: true }); return P; }
+        let cap = m === 'rag' ? `Turn ${t}: the agent searches docs and gets the <b>top 5 chunks</b> (~6k), replacing last turn’s chunks. Tool results stay small.` : t === 5 ? `Turn ${t}: <code>get_order_history</code> returns 38k tokens of raw JSON. One badly designed tool can fill a fifth of the window.` : `Turn ${t}: messages and tool results pile up. Every token here is re-sent and billed on <b>every</b> later call.`;
+        if (m === 'none' && tot > LIMIT) { snap(`Turn ${t}: total ${tot}k &gt; ${LIMIT}k. The API rejects the request (<code>prompt is too long</code>). Well before this, answers got worse as old tool output filled the window.`, { turn: t, err: true }); return P; }
         snap(cap, { turn: t });
         if (m === 'compact' && tot > THRESH) {
           st = { ...st, sum: st.sum + 5, msg: 8, tr: 4 };
-          snap(`Crossed the ${THRESH}k threshold → <b>compaction</b>: older turns become a structured summary (ids, decisions, open tasks); stale tool results are cleared; the last turns stay verbatim. The full transcript stays in your database.`, { turn: t, ok: true });
+          snap(`Crossed the ${THRESH}k threshold, so <b>compaction</b> runs. Older turns become a structured summary (ids, decisions, open tasks). Stale tool results are cleared. The last turns stay word for word. The full transcript stays in your database.`, { turn: t, ok: true });
         }
       }
-      snap(m === 'rag' ? 'RAG keeps the window small: only the passages relevant to <i>this</i> question are in context, and long-term knowledge stays in pgvector.' : 'The session goes on indefinitely, with the window oscillating below the threshold.', { turn: 9 });
+      snap(m === 'rag' ? 'RAG keeps the window small: only the passages relevant to <i>this</i> question are in context, and long-term knowledge stays in pgvector.' : 'The session can go on indefinitely. The window grows, gets compacted, and stays below the threshold.', { turn: 9 });
       return P;
     }
     const sv = svg('svg', { viewBox: '0 0 600 120', role: 'img', 'aria-label': 'Context window usage bar' });

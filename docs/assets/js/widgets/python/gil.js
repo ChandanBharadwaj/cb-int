@@ -39,7 +39,7 @@ IA.widget('gil', (root, ctx) => {
       names.forEach((n) => { let t = 0; work[n].forEach(([kind, ms]) => { seg(n, t, t + ms, kind === 'cpu' ? 'run' : 'io'); t += ms; }); });
       const wall = Math.max(...names.map((n) => segs[n][segs[n].length - 1].b));
       ev.push({ t: 0, text: 'All three threads start running bytecode <b>at the same time</b>, each on its own core. There is no GIL token to pass around.' });
-      ev.push({ t: wall, text: `Done after <b>${wall} ms</b>: the wall time equals one thread’s work. Refcounts use biased (owner-thread) counting and built-in containers lock per object, which is what makes this safe.` });
+      ev.push({ t: wall, text: `Done after <b>${wall} ms</b>: the wall time equals one thread’s work. Two mechanisms make this safe: biased reference counting (the owner thread updates counts cheaply) and per-object locks inside built-in containers.` });
       return { segs, ev, wall, names, ft: true };
     }
     let t = 0, holder = null; const ready = names.map((n) => ({ n, enter: 0, since: 0 })); const blocked = {};
@@ -51,14 +51,14 @@ IA.widget('gil', (root, ctx) => {
         const at = blocked[n]; delete blocked[n];
         if (!work[n].length) return;
         ready.push({ n, enter: at, since: at });
-        if (holder) ev.push({ t: at, text: `${n}’s I/O finished, but ${holder} holds the GIL. ${n} must wait; after ${INTERVAL} ms it will set a drop request.` });
+        if (holder) ev.push({ t: at, text: `${n}’s I/O finished, but ${holder} holds the GIL. ${n} must wait. After ${INTERVAL} ms it will set a drop request.` });
       });
       if (!holder) {
         if (ready.length) {
           const w = ready.shift(); holder = w.n; seg(w.n, w.enter, t, 'wait');
           ready.forEach((r) => { r.since = t; });      // a hand-off restarts every waiter's timer
         } else if (Object.keys(blocked).length) {
-          ev.push({ t, text: 'Every thread is blocked in I/O: nobody holds the GIL and the CPU is idle. The waits overlap, which is why threads help here.' });
+          ev.push({ t, text: 'Every thread is blocked in I/O. Nobody holds the GIL, and the CPU is idle. The waits overlap, which is why threads help here.' });
           t = Math.min(...Object.values(blocked)); continue;
         } else break;
       }
@@ -79,7 +79,7 @@ IA.widget('gil', (root, ctx) => {
         }
       } else if (drop) {
         const w = ready[0];
-        ev.push({ t, text: `${w.n} has waited ${INTERVAL} ms (the switch interval) and sets a <b>drop request</b>. ${holder} sees it at its next eval-breaker check, releases the GIL, and ${w.n} takes it. ${holder} goes to the back of the queue.` });
+        ev.push({ t, text: `${w.n} has waited ${INTERVAL} ms (the switch interval), so it sets a <b>drop request</b>. ${holder} sees the request at its next check and releases the GIL. ${w.n} takes it, and ${holder} goes to the back of the queue.` });
         ready.push({ n: holder, enter: t, since: t }); holder = null;
       }
     }
@@ -147,7 +147,7 @@ IA.widget('gil', (root, ctx) => {
     let txt = e ? e.text : '';
     if (e && i === sim.ev.length - 1) {
       const sm = summary(sim);
-      txt = (txt ? txt + ' ' : '') + (mode === 'cpu' ? `Finished at <b>${sim.wall} ms</b>, exactly the sum of the CPU work. Three threads bought <b>no speed-up</b>: they only took turns.` : mode === 'io' ? `Finished at <b>${sim.wall} ms</b> instead of ${sm.serial} ms: the 25 ms waits overlapped because I/O releases the GIL.` : mode === 'mixed' ? 'Each of T2’s 1 ms steps had to wait for T1’s slice to end, so T2’s round trips took about twice as long as the network alone. That is the convoy effect.' : '');
+      txt = (txt ? txt + ' ' : '') + (mode === 'cpu' ? `Finished at <b>${sim.wall} ms</b>, exactly the sum of the CPU work. Three threads bought <b>no speed-up</b>: they only took turns.` : mode === 'io' ? `Finished at <b>${sim.wall} ms</b> instead of ${sm.serial} ms: the 25 ms waits overlapped because I/O releases the GIL.` : mode === 'mixed' ? 'Each of T2’s 1 ms steps had to wait for T1’s 5 ms slice to end. So T2’s round trips took about twice as long as the network alone. That is the convoy effect.' : '');
     }
     narr.append(el('div', { class: 'n', text: `${i + 1}/${sim.ev.length}` }), el('div', { class: 't', html: txt }));
   }

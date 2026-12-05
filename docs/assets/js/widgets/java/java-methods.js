@@ -95,11 +95,11 @@
         '    System.out.println(y);',
         '}'],
       steps: [
-        { line: [4, 5], cap: 'The JVM starts in <code>main</code>. It gets a <b>stack frame</b>: a private box for its local variables.', st: { boxes: [{ name: 'frame: main', kv: [['x', '4']], hot: true, hotKey: 'x' }] } },
+        { line: [4, 5], cap: 'The Java Virtual Machine (JVM) starts in <code>main</code>. It gets a <b>stack frame</b>: a private box for its local variables.', st: { boxes: [{ name: 'frame: main', kv: [['x', '4']], hot: true, hotKey: 'x' }] } },
         { line: 6, cap: 'Before the call, <code>x + 1</code> becomes <code>5</code>. Java passes that <b>value</b>, a copy.', st: { boxes: [{ name: 'frame: main', kv: [['x', '4'], ['y', '(waiting)']], hot: true }], note: 'argument value: 5' } },
         { line: [0, 6], cap: 'A new frame is pushed for <code>square</code>. The parameter <code>n</code> is a brand-new local variable holding 5.', st: { boxes: [{ name: 'frame: square', kv: [['n', '5']], hot: true, hotKey: 'n' }, { name: 'frame: main', kv: [['x', '4'], ['y', '(waiting)']] }] } },
         { line: 1, cap: '<code>r</code> lives only inside <code>square</code>. <code>main</code> cannot see it.', st: { boxes: [{ name: 'frame: square', kv: [['n', '5'], ['r', '25']], hot: true, hotKey: 'r' }, { name: 'frame: main', kv: [['x', '4'], ['y', '(waiting)']] }] } },
-        { line: 2, cap: '<code>return r;</code> hands the value 25 back and the <code>square</code> frame is thrown away. Its locals are gone.', st: { boxes: [{ name: 'frame: square', kv: [['(popped)', '']], miss: true }, { name: 'frame: main', kv: [['x', '4'], ['y', '25']], hot: true, hotKey: 'y' }] } },
+        { line: 2, cap: '<code>return r;</code> hands the value 25 back. The JVM then discards the <code>square</code> frame, and its locals are gone.', st: { boxes: [{ name: 'frame: square', kv: [['(popped)', '']], miss: true }, { name: 'frame: main', kv: [['x', '4'], ['y', '25']], hot: true, hotKey: 'y' }] } },
         { line: 7, cap: '<code>y</code> holds the returned value. <code>x</code> is still 4: the method never had access to it.', out: '25', st: { boxes: [{ name: 'frame: main', kv: [['x', '4'], ['y', '25']], hot: true }] } }
       ] },
       { label: 'Overloading', code: [
@@ -116,7 +116,7 @@
       steps: [
         { line: [0, 1, 2, 3], cap: 'Four methods share the name <code>f</code> but have different <b>parameter lists</b>. That is overloading. The compiler picks one at <b>compile time</b> from the argument types.', st: { boxes: [{ name: 'candidates', kv: [['f(int)', ''], ['f(long)', ''], ['f(Object)', ''], ['f(int...)', '']], hot: true }] } },
         { line: [5, 0], cap: '<code>1</code> is an <code>int</code>. An exact match wins.', out: 'int', st: { boxes: [{ name: 'f(1)', kv: [['f(int)', 'exact ✓'], ['f(long)', 'widening'], ['f(Object)', 'boxing'], ['f(int...)', 'varargs']], hot: true, hotKey: 'f(int)' }] } },
-        { line: [6, 1], cap: '<code>1L</code> is a <code>long</code>. <code>f(int)</code> is not allowed: long → int would lose data. Exact match <code>f(long)</code>.', out: 'long', st: { boxes: [{ name: 'f(1L)', kv: [['f(int)', 'no (narrowing)'], ['f(long)', 'exact ✓'], ['f(Object)', 'boxing']], hot: true, hotKey: 'f(long)' }] } },
+        { line: [6, 1], cap: '<code>1L</code> is a <code>long</code>. <code>f(int)</code> is not a candidate: long → int (narrowing) could lose data. <code>f(long)</code> is an exact match.', out: 'long', st: { boxes: [{ name: 'f(1L)', kv: [['f(int)', 'no (narrowing)'], ['f(long)', 'exact ✓'], ['f(Object)', 'boxing']], hot: true, hotKey: 'f(long)' }] } },
         { line: [7, 0], cap: 'A <code>short</code> has no exact match. The first try allows <b>widening</b> (short → int, short → long). The closest is <code>int</code>. Boxing and varargs are tried only if this finds nothing.', out: 'int', st: { boxes: [{ name: 'f((short) 1)', kv: [['phase 1: widening', 'f(int), f(long) → f(int) ✓'], ['phase 2: boxing', '(not needed)'], ['phase 3: varargs', '(not needed)']], hot: true, hotKey: 'phase 1: widening' }] } },
         { line: [8, 2], cap: 'A <code>String</code> is not a number, but every object is an <code>Object</code>.', out: 'Object', st: { boxes: [{ name: 'f("hi")', kv: [['f(Object)', 'String is an Object ✓']], hot: true, hotKey: 'f(Object)' }] } },
         { line: [9, 3], cap: 'No arguments: only varargs fits. <code>a</code> is an empty <code>int[]</code>.', out: 'varargs', st: { boxes: [{ name: 'f()', kv: [['f(int...)', 'a = new int[0] ✓']], hot: true, hotKey: 'f(int...)' }] } }
@@ -148,10 +148,10 @@
         'sum(1, 2, 3);',
         'sum(new int[]{4, 5});'],
       steps: [
-        { line: 0, cap: '<code>int... nums</code> means “zero or more ints”. Inside the method, <code>nums</code> is just an <code>int[]</code>. It must be the <b>last</b> parameter.', st: { boxes: [{ name: 'sum(int... nums)', kv: [['nums', 'int[]']], hot: true }] } },
+        { line: 0, cap: '<code>int... nums</code> means “zero or more ints”. Inside the method, <code>nums</code> is an ordinary <code>int[]</code>. It must be the <b>last</b> parameter.', st: { boxes: [{ name: 'sum(int... nums)', kv: [['nums', 'int[]']], hot: true }] } },
         { line: [5, 2], cap: 'No arguments: the compiler creates an <b>empty array</b>. The loop runs zero times.', out: '0', st: { boxes: [{ name: 'frame: sum', kv: [['nums', '[]'], ['s', '0']], hot: true, hotKey: 'nums' }] } },
         { line: [6, 2], cap: 'The compiler rewrites <code>sum(1, 2, 3)</code> to <code>sum(new int[]{1, 2, 3})</code>.', out: '6', st: { boxes: [{ name: 'frame: sum', kv: [['nums', '[1, 2, 3]'], ['s', '6']], hot: true, hotKey: 'nums' }] } },
-        { line: [7, 2], cap: 'You may also pass an array yourself. It is used as-is (no copy), so the method could modify the caller’s array.', out: '9', st: { boxes: [{ name: 'frame: sum', kv: [['nums', '[4, 5]  (caller’s array)'], ['s', '9']], hot: true, hotKey: 'nums' }] } }
+        { line: [7, 2], cap: 'You may also pass an array yourself. The method gets that same array, not a copy. So it can modify the caller’s array.', out: '9', st: { boxes: [{ name: 'frame: sum', kv: [['nums', '[4, 5]  (caller’s array)'], ['s', '9']], hot: true, hotKey: 'nums' }] } }
       ] }
     ];
     jbStepper(root, ctx, S, { segLabel: 'Methods scenario', stateLabel: 'stack frames and candidates' });

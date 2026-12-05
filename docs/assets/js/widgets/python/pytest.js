@@ -99,7 +99,7 @@ IA.widget('pytest', (root, ctx) => {
         if (n === 'engine') cap += ' Created once; every later test reuses it.';
         if (n === 'tx' && counts.tx > 1) cap = '<code>tx</code> is function-scoped: a <b>fresh</b> connection and transaction for this test, so it cannot see rows from the previous one.';
         if (n === 'schema' && sc === 'function') cap = '<code>schema</code> is function-scoped now, so tables are created again for <b>every</b> test. Correct isolation, but slow: watch the counter.';
-        if (n === 'schema' && sc === 'module' && counts.schema > 1) cap = 'New module, new <code>schema</code> instance. Module scope = one per test file.';
+        if (n === 'schema' && sc === 'module' && counts.schema > 1) cap = 'New module, new <code>schema</code> instance. Module scope means one instance per test file.';
         ev.push({ kind: 'setup', name: n, line: FX[n].setup, text: `${IND[sc]}SETUP    ${LETTER[sc]} ${n}` + (deps.length ? ` (fixtures used: ${deps.join(', ')})` : ''), alive: snap(), counts: { ...counts }, cap, mod: it.mod });
       });
       const used = closure(it.uses);
@@ -113,7 +113,7 @@ IA.widget('pytest', (root, ctx) => {
         const sc = a.scope;
         let cap = `Teardown: the code <b>after <code>yield</code></b> in <code>${a.name}</code> runs.`;
         if (sc === 'function') cap += ' Function-scoped fixtures end with their test.';
-        if (sc === 'module') cap = `Last test in <code>${it.mod}</code>: the module-scoped <code>${a.name}</code> is finalized, <b>after</b> the narrower fixtures (last in, first out).`;
+        if (sc === 'module') cap = `Last test in <code>${it.mod}</code>: the module-scoped <code>${a.name}</code> is torn down (finalized), <b>after</b> the narrower fixtures (last in, first out).`;
         if (sc === 'session') cap = 'End of the session: <code>engine</code> goes last, because everything else depended on it.';
         ev.push({ kind: 'td', name: a.name, line: FX[a.name].td, text: `${IND[sc]}TEARDOWN ${LETTER[sc]} ${a.name}`, alive: alive.map((x) => ({ ...x, dying: x === a })), counts: { ...counts }, cap, mod: it.mod });
         alive = alive.filter((x) => x !== a);

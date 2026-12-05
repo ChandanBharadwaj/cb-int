@@ -90,19 +90,19 @@
         { line: 17, cap: 'The caller calls <code>load("4")</code>. A new frame goes on the call stack.', st: F(true, { block: 'try' }) },
         { line: [1, 2], cap: '<code>int("4")</code> → 4. No error.', st: F(true, { block: 'try', vars: 'n = 4' }) },
         { line: 3, cap: '<code>100 / 4</code> → 25.0 (<code>/</code> always gives a float). The whole <code>try</code> body finished without raising.', st: F(true, { block: 'try', vars: 'n = 4, r = 25.0' }) },
-        { line: [10, 11], cap: '<b>else</b> runs only when <code>try</code> raised nothing. Put “success” code here, so it isn’t accidentally covered by the <code>except</code> clauses.', out: 'ok', st: F(true, { block: 'else', vars: 'n = 4, r = 25.0' }) },
-        { line: 12, cap: '<code>return r</code>… but there is a <code>finally</code>. The return value is held <b>pending</b> while finally runs.', st: F(true, { block: 'else', pending: '25.0' }) },
+        { line: [10, 11], cap: '<b>else</b> runs only when <code>try</code> raised nothing. Put “success” code here, so the <code>except</code> clauses do not catch its errors by accident.', out: 'ok', st: F(true, { block: 'else', vars: 'n = 4, r = 25.0' }) },
+        { line: 12, cap: '<code>return r</code>… but there is a <code>finally</code>. Python holds the return value <b>pending</b> while <code>finally</code> runs.', st: F(true, { block: 'else', pending: '25.0' }) },
         { line: [13, 14], cap: '<b>finally</b> always runs: after success, after a handled error, after an unhandled one, and on <code>return</code>/<code>break</code>.', out: 'cleanup', st: F(true, { block: 'finally', pending: '25.0' }) },
-        { line: 17, cap: 'The frame is popped and the caller prints the returned value.', out: '25.0', st: F(false, { done: 'ok' }) }
+        { line: 17, cap: 'Python pops the frame, and the caller prints the returned value.', out: '25.0', st: F(false, { done: 'ok' }) }
       ] },
       { label: 'load("x")', code: base('"x"'), steps: [
         { line: 17, cap: 'Call <code>load("x")</code>.', st: F(true, { block: 'try' }) },
-        { line: 2, cap: '<code>int("x")</code> <b>raises</b> <code>ValueError</code>. Line 4 is skipped: the rest of the try body never runs.', st: F(true, { block: 'try', exc: "ValueError: invalid literal for int() with base 10: 'x'" }) },
+        { line: 2, cap: '<code>int("x")</code> <b>raises</b> <code>ValueError</code>. Python skips line 4: the rest of the <code>try</code> body never runs.', st: F(true, { block: 'try', exc: "ValueError: invalid literal for int() with base 10: 'x'" }) },
         { line: 4, cap: 'Python checks the <code>except</code> clauses <b>top to bottom</b> and runs the first whose type matches (subclasses match too). <code>ValueError</code> matches.', st: F(true, { block: 'except ValueError', exc: 'ValueError', caught: true }) },
         { line: 5, cap: 'The error is now <b>handled</b>. Execution continues normally inside the handler.', out: 'not a number', st: F(true, { block: 'except ValueError' }) },
         { line: 6, cap: '<code>return None</code> is pending. <code>else</code> is skipped because there was an error.', st: F(true, { block: 'except ValueError', pending: 'None' }) },
         { line: [13, 14], cap: '<b>finally</b> still runs.', out: 'cleanup', st: F(true, { block: 'finally', pending: 'None' }) },
-        { line: 17, cap: 'The caller gets <code>None</code>. Returning <code>None</code> on error is common in scripts, but it hides <i>why</i>; in services, prefer raising a clear exception.', out: 'None', st: F(false, { done: 'ok' }) }
+        { line: 17, cap: 'The caller gets <code>None</code>. Returning <code>None</code> on error is common in scripts, but it hides <i>why</i> the call failed. In services, prefer raising a clear exception.', out: 'None', st: F(false, { done: 'ok' }) }
       ] },
       { label: 'load("0")', code: base('"0"'), steps: [
         { line: 17, cap: 'Call <code>load("0")</code>.', st: F(true, { block: 'try' }) },
@@ -111,7 +111,7 @@
         { line: 8, cap: 'Printing an exception shows its message.', out: 'bad: division by zero', st: F(true, { block: 'except ZeroDivisionError' }) },
         { line: 9, cap: 'A bare <code>raise</code> <b>re-raises</b> the current exception with its original traceback, like <code>throw e;</code> in a Java catch block. Use it after logging or cleanup.', st: F(true, { block: 'except ZeroDivisionError', exc: 'ZeroDivisionError (re-raised)' }) },
         { line: [13, 14], cap: '<b>finally</b> runs while the exception is still in flight.', out: 'cleanup', st: F(true, { block: 'finally', exc: 'ZeroDivisionError (in flight)' }) },
-        { line: [18, 19], cap: 'The <code>load</code> frame is popped; the exception travels up to the caller, whose <code>except</code> catches it.', out: 'caller caught it', st: F(false, { exc: 'ZeroDivisionError', caught: true, done: 'ok' }) }
+        { line: [18, 19], cap: 'Python pops the <code>load</code> frame. The exception travels up to the caller, whose <code>except</code> catches it.', out: 'caller caught it', st: F(false, { exc: 'ZeroDivisionError', caught: true, done: 'ok' }) }
       ] },
       { label: 'load([])  unhandled', code: base('[]'), steps: [
         { line: 17, cap: 'Call <code>load([])</code>: a list, not a string.', st: F(true, { block: 'try' }) },

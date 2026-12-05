@@ -36,19 +36,19 @@ IA.widget('decorators', (root, ctx) => {
   ];
   // vis: how many layers exist; bound: which layer the name points to; hot: active layer; note: text in that layer
   const STEPS = [
-    { line: 0, vis: 0, bound: null, cap: 'Decorator expressions are evaluated first, <b>top to bottom</b>. <code>timed</code> is just a name lookup that finds a function.' },
-    { line: 1, vis: 0, bound: null, cap: '<code>retry(times=3)</code> is a <b>call</b>, and it runs now. It returns the actual decorator: a closure that remembers <code>times=3</code>. This is what “parameterized decorator” means: a decorator factory.' },
-    { line: 2, vis: 1, bound: null, newL: 0, cap: '<code>def</code> builds the function object. Note the name <code>fetch</code> is <b>not bound yet</b>: the decorators get the function first.' },
-    { line: 1, vis: 2, bound: null, newL: 1, cap: 'Decorators are <b>applied bottom-up</b>: the nearest one first. <code>retry</code>’s decorator receives the function and returns a wrapper that closes over it.' },
+    { line: 0, vis: 0, bound: null, cap: 'Python evaluates the decorator expressions first, <b>top to bottom</b>. <code>timed</code> is a name lookup that finds a function.' },
+    { line: 1, vis: 0, bound: null, cap: '<code>retry(times=3)</code> is a <b>call</b>, and it runs now. It returns the actual decorator: a closure (an inner function) that remembers <code>times=3</code>. A function like <code>retry</code> is a decorator factory.' },
+    { line: 2, vis: 1, bound: null, newL: 0, cap: '<code>def</code> builds the function object. The name <code>fetch</code> is <b>not bound yet</b>. The decorators get the function first.' },
+    { line: 1, vis: 2, bound: null, newL: 1, cap: 'Python <b>applies decorators bottom-up</b>, nearest first. <code>retry</code>’s decorator receives the function. It returns a wrapper that keeps a reference to it.' },
     { line: 0, vis: 3, bound: null, newL: 2, cap: '<code>timed</code> receives <i>that wrapper</i> (not the original) and wraps it again.' },
-    { line: 2, vis: 3, bound: 2, meta: true, cap: 'Only now is <code>fetch</code> bound, to the <b>outermost</b> wrapper. <code>@d</code> is sugar for <code>fetch = d(fetch)</code>. Check the metadata panel, then flip the <code>wraps</code> toggle.' },
+    { line: 2, vis: 3, bound: 2, meta: true, cap: 'Only now does Python bind <code>fetch</code>, to the <b>outermost</b> wrapper. <code>@d</code> is shorthand for <code>fetch = d(fetch)</code>. Check the metadata panel, then flip the <b>wraps</b> toggle.' },
     { line: 6, vis: 3, bound: 2, meta: true, hot: 2, note: 'start = perf_counter()', cap: 'A call enters the outermost layer first. <code>timed</code>’s wrapper starts its clock and calls <code>func(*args, **kwargs)</code>.' },
     { line: 6, vis: 3, bound: 2, meta: true, hot: 1, note: 'attempt 1 of 3', cap: '<code>retry</code>’s wrapper starts attempt 1.' },
-    { line: 4, vis: 3, bound: 2, meta: true, hot: 0, err: true, note: 'raises TimeoutError', cap: 'The real function runs and raises.' },
+    { line: 4, vis: 3, bound: 2, meta: true, hot: 0, err: true, note: 'raises TimeoutError', cap: 'The real function runs and raises <code>TimeoutError</code>.' },
     { line: 6, vis: 3, bound: 2, meta: true, hot: 1, note: 'caught · attempt 2 of 3', cap: '<code>retry</code>’s wrapper catches the exception and tries again. <code>timed</code> never sees the failure.' },
-    { line: 4, vis: 3, bound: 2, meta: true, hot: 0, note: 'returns "ok"', cap: 'Second attempt succeeds.' },
-    { line: 6, vis: 3, bound: 2, meta: true, hot: 2, note: 'log elapsed, return "ok"', log: true, cap: 'The return value travels back out through each layer. <code>timed</code> logs the total, including the retry, under the name it reads from <code>func.__name__</code>.' },
-    { line: 7, vis: 3, bound: 2, meta: true, print: true, cap: 'Without <code>@functools.wraps(func)</code>, every decorated function reports itself as <code>wrapper</code>: logs, metrics, tracebacks, <code>help()</code> and frameworks that read signatures all get confused.' }
+    { line: 4, vis: 3, bound: 2, meta: true, hot: 0, note: 'returns "ok"', cap: 'The second attempt succeeds.' },
+    { line: 6, vis: 3, bound: 2, meta: true, hot: 2, note: 'log elapsed, return "ok"', log: true, cap: 'The return value travels back out through each layer. <code>timed</code> logs the total time, including the retry. It logs under the name it reads from <code>func.__name__</code>.' },
+    { line: 7, vis: 3, bound: 2, meta: true, print: true, cap: 'Without <code>@functools.wraps(func)</code>, every decorated function reports itself as <code>wrapper</code>. Logs, metrics, tracebacks and <code>help()</code> show that name. Frameworks that read signatures see <code>(*args, **kwargs)</code>.' }
   ];
   let wraps = true, k = 0, gen = 0, running = false;
   const segW = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'functools.wraps' });
@@ -105,7 +105,7 @@ IA.widget('decorators', (root, ctx) => {
       stage.append(p, svg('polygon', { class: 'ah', points: `${L.x},${y} ${L.x - 9},${y - 5} ${L.x - 9},${y + 5}` }));
     }
     narr.innerHTML = '';
-    narr.append(el('div', { class: 'n', text: `${k}/${n}` }), el('div', { class: 't', html: cur ? cur.cap : 'Press <b>Play</b> or <b>Step</b>. Steps 1–6 happen once, when the module is imported. Steps 7–12 happen on every call.' }));
+    narr.append(el('div', { class: 'n', text: `${k}/${n}` }), el('div', { class: 't', html: cur ? cur.cap : 'Press <b>Play</b> or <b>Step</b>. Steps 1–6 happen once, when Python imports the module. Steps 7–13 happen on every call.' }));
     bStep.disabled = k >= n;
   }
   const stop = () => { running = false; bPlay.textContent = '▶ Play'; };

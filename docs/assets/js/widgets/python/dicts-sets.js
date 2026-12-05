@@ -1,14 +1,14 @@
 /* Dicts & sets: CRUD and .get, iteration, defaultdict/Counter, set operations. */
 IA.widget('dicts-sets', (root, ctx) => {
   const SCENES = [
-    { name: 'CRUD & .get', intro: 'A dict maps keys to values, like a <code>HashMap</code> that also remembers insertion order (3.7+).', java: 'map.put / map.get / map.getOrDefault / map.remove',
+    { name: 'basics & .get', intro: 'A dict maps keys to values, like a <code>HashMap</code> that also remembers insertion order (3.7+).', java: 'map.put / map.get / map.getOrDefault / map.remove',
       code: ['ages = {"ann": 31}', 'ages["bob"] = 25', 'ages["ann"] = 32', 'a = ages.get("cy", 0)', 'del ages["bob"]', 'ages["cy"]'],
       steps: [
         { line: 0, vars: [['ages', "{'ann': 31}", 1]], cap: 'A dict literal: <code>{key: value}</code>.' },
-        { line: 1, vars: [['ages', "{'ann': 31, 'bob': 25}", 1]], cap: 'Assign to a new key: insert.' },
-        { line: 2, vars: [['ages', "{'ann': 32, 'bob': 25}", 1]], cap: 'Assign to an existing key: update. The key keeps its original position.' },
+        { line: 1, vars: [['ages', "{'ann': 31, 'bob': 25}", 1]], cap: 'Assigning to a new key inserts it.' },
+        { line: 2, vars: [['ages', "{'ann': 32, 'bob': 25}", 1]], cap: 'Assigning to an existing key updates its value. The key keeps its original position.' },
         { line: 3, vars: [['ages', "{'ann': 32, 'bob': 25}"], ['a', 0, 1]], cap: '<code>.get(key, default)</code> never raises. Without a default it returns <code>None</code>.' },
-        { line: 4, vars: [['ages', "{'ann': 32}", 1], ['a', 0]], cap: '<code>del</code> removes a key (or use <code>.pop(key)</code> to get the value back).' },
+        { line: 4, vars: [['ages', "{'ann': 32}", 1], ['a', 0]], cap: '<code>del</code> removes a key. Use <code>.pop(key)</code> instead if you want the value back.' },
         { line: 5, vars: [['ages', "{'ann': 32}"], ['a', 0]], out: "KeyError: 'cy'", cap: 'Square-bracket lookup of a missing key raises <code>KeyError</code>. Java’s <code>get</code> returns null instead.' }
       ] },
     { name: 'iteration', intro: 'Looping over a dict gives its <b>keys</b>. Use <code>.items()</code> for pairs.', java: 'for (var e : map.entrySet()) { e.getKey(); e.getValue(); }',
@@ -18,26 +18,26 @@ IA.widget('dicts-sets', (root, ctx) => {
         { line: 2, vars: [['name', "'apple'", 1]], out: 'apple', cap: 'Plain iteration yields keys, in insertion order.' },
         { line: 2, vars: [['name', "'pear'", 1]], out: 'apple\npear', cap: 'Second key.' },
         { line: 4, vars: [['name', "'apple'", 1], ['qty', 3, 1]], out: 'apple\npear\napple 3', cap: '<code>.items()</code> yields <code>(key, value)</code> tuples, unpacked into two names.' },
-        { line: 4, vars: [['name', "'pear'", 1], ['qty', 0, 1]], out: 'apple\npear\napple 3\npear 0', cap: 'Do not add or remove keys while looping: <code>RuntimeError</code>. Loop over <code>list(stock)</code> if you must.' }
+        { line: 4, vars: [['name', "'pear'", 1], ['qty', 0, 1]], out: 'apple\npear\napple 3\npear 0', cap: 'Adding or removing keys inside this loop raises <code>RuntimeError</code>. To delete while looping, loop over <code>list(stock)</code>.' }
       ] },
     { name: 'Counter & defaultdict', intro: 'Two helpers from <code>collections</code> that remove “if key not in d” boilerplate.', java: 'map.merge(k, 1, Integer::sum) / map.computeIfAbsent(k, x -> new ArrayList<>()).add(v)',
       code: ['from collections import Counter, defaultdict', 'c = Counter("abca")', 'g = defaultdict(list)', 'g["x"].append(1)', 'g["x"].append(2)', 'n = c["z"]'],
       steps: [
-        { line: 1, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})", 1]], cap: 'Counter counts items of any iterable. Here, characters.' },
+        { line: 1, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})", 1]], cap: 'Counter counts the items of any iterable. Here it counts characters.' },
         { line: 2, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})"], ['g', 'defaultdict(list, {})', 1]], cap: 'defaultdict takes a <b>factory</b>: <code>list</code>, not <code>list()</code>.' },
-        { line: 3, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})"], ['g', "{'x': [1]}", 1]], cap: 'Missing key “x”: the factory makes <code>[]</code>, stores it, then <code>append</code> runs.' },
-        { line: 4, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})"], ['g', "{'x': [1, 2]}", 1]], cap: 'Key exists now: normal lookup.' },
-        { line: 5, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})"], ['g', "{'x': [1, 2]}"], ['n', 0, 1]], cap: 'A missing key in a Counter reads as 0 (and is not inserted).' }
+        { line: 3, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})"], ['g', "{'x': [1]}", 1]], cap: '“x” is missing, so the factory makes <code>[]</code> and stores it. Then <code>append</code> runs.' },
+        { line: 4, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})"], ['g', "{'x': [1, 2]}", 1]], cap: '“x” exists now, so this is a normal lookup.' },
+        { line: 5, vars: [['c', "Counter({'a': 2, 'b': 1, 'c': 1})"], ['g', "{'x': [1, 2]}"], ['n', 0, 1]], cap: 'A missing key in a Counter reads as 0. Unlike a defaultdict, the read does not insert it.' }
       ] },
     { name: 'set operations', intro: 'A set holds unique, hashable items with fast membership tests.', java: 'Set<Integer> with addAll / retainAll / removeAll (which mutate)',
       code: ['a = {1, 2, 3}', 'b = {2, 3, 4}', 'u = a | b', 'i = a & b', 'd = a - b', 's = a ^ b'],
       steps: [
-        { line: 0, vars: [['a', '{1, 2, 3}', 1]], cap: 'Braces with no colons make a set. (Empty <code>{}</code> is a dict; use <code>set()</code>.)' },
+        { line: 0, vars: [['a', '{1, 2, 3}', 1]], cap: 'Braces with no colons make a set. Empty <code>{}</code> is a dict, so write <code>set()</code> for an empty set.' },
         { line: 1, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}', 1]], cap: 'Second set.' },
-        { line: 2, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['u', '{1, 2, 3, 4}', 1]], cap: 'Union: in either.' },
-        { line: 3, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['u', '{1, 2, 3, 4}'], ['i', '{2, 3}', 1]], cap: 'Intersection: in both.' },
-        { line: 4, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['u', '{1, 2, 3, 4}'], ['i', '{2, 3}'], ['d', '{1}', 1]], cap: 'Difference: in a, not b.' },
-        { line: 5, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['i', '{2, 3}'], ['d', '{1}'], ['s', '{1, 4}', 1]], cap: 'Symmetric difference: in exactly one. All four return new sets; <code>a</code> is unchanged.' }
+        { line: 2, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['u', '{1, 2, 3, 4}', 1]], cap: 'Union: items in either set.' },
+        { line: 3, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['u', '{1, 2, 3, 4}'], ['i', '{2, 3}', 1]], cap: 'Intersection: items in both sets.' },
+        { line: 4, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['u', '{1, 2, 3, 4}'], ['i', '{2, 3}'], ['d', '{1}', 1]], cap: 'Difference: items in a but not in b.' },
+        { line: 5, vars: [['a', '{1, 2, 3}'], ['b', '{2, 3, 4}'], ['i', '{2, 3}'], ['d', '{1}'], ['s', '{1, 4}', 1]], cap: 'Symmetric difference: items in exactly one set. All four operators return new sets, so <code>a</code> is unchanged.' }
       ] }
   ];
   const { el, svg, sleep, reduced } = ctx;

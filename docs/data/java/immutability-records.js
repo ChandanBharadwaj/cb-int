@@ -4,18 +4,18 @@ IA.register({
   title: 'Immutability & records',
   tagline: '<code>final</code> freezes the pointer to an object (the <b>reference</b>), not the object. An object is immutable only if nobody can still change what is inside. Records make the outside easy. Copying what you are given makes the inside safe.',
   tldr: {
-    problem: '“Immutable” DTOs and config objects change under you. A caller kept the list it passed in. Or an “unmodifiable” wrapper is only a window onto a list someone still writes to.',
+    problem: '“Immutable” data transfer objects (DTOs) and config objects change under you. A caller kept the list it passed in. Or an “unmodifiable” wrapper is only a window onto a list someone still writes to.',
     model: 'Count the arrows. An object is immutable only if every field is final <i>and</i> everything it points to is immutable, or is a private copy that never leaks. Copy on the way in. Hand out unmodifiable data on the way out.',
     hook: '“Is a record immutable?” Shallowly. <code>record Order(List&lt;String&gt; items)</code> keeps the caller’s ArrayList unless the compact constructor does <code>items = List.copyOf(items)</code>.',
     facts: [
       { v: 'Java 16', l: 'records became standard, after previews in Java 14 and 15. Sealed types followed in Java 17' },
       { v: 'view ≠ copy', l: '<code>Collections.unmodifiableList</code> shows later changes to its backing list. <code>List.of</code> (Java 9) and <code>List.copyOf</code> (Java 10) are snapshots' },
-      { v: 'JLS §17.5', l: 'every thread sees an object’s final fields without locking, if <code>this</code> didn’t leak during construction' }
+      { v: 'JLS §17.5', l: 'is the Java Language Specification (JLS) rule: every thread sees an object’s final fields without locking, if <code>this</code> didn’t leak during construction' }
     ]
   },
   intro: {
     what: 'An <b>immutable</b> object can’t change after it is created. Every “change” makes a new object, the way <code>String.toUpperCase()</code> returns a new String. Such objects are easy to reason about. You can share them between threads, use them as map keys and cache them. A <b>record</b> (Java 16+) is a short way to declare a class that carries a fixed set of values.',
-    analogy: { icon: '🧾', title: 'A printed receipt vs a shared spreadsheet', text: 'A printed receipt never changes after it leaves the till. A shared spreadsheet looks the same on screen, but anyone with edit access can change it while you read. <code>final</code> gives you a link that can’t be redirected. Immutability means you got a printout.' },
+    analogy: { icon: '🧾', title: 'A printed receipt vs a shared spreadsheet', text: 'A printed receipt never changes after it leaves the cash register. A shared spreadsheet looks the same on screen, but anyone with edit access can change it while you read. <code>final</code> gives you a link that can’t be redirected. Immutability means you got a printout.' },
     steps: [
       { t: 'final stops reassignment', d: '<code>final List&lt;String&gt; xs = new ArrayList&lt;&gt;();</code> means <code>xs = …</code> won’t compile. <code>xs.add("a")</code> still works.' },
       { t: 'A record declares the state once', d: 'The compiler generates private final fields, a constructor, accessors, equals, hashCode and toString.', code: 'record Point(int x, int y) {}\nvar p = new Point(1, 2);\np.x();          // 1\np;              // Point[x=1, y=2]' },
@@ -36,14 +36,14 @@ IA.register({
   },
   gotchas: [
     { trap: '<code>final</code> on a mutable object', code: `private final Map<String, Price> prices = new HashMap<>();   // still writable
-public static final String[] CODES = {"EU", "US"};          // CODES[0] = "XX" compiles`, why: '<code>final</code> applies to the variable. Anyone who can reach the map or array can still change it. A <code>public static final</code> array is a classic security bug.', fix: 'Expose <code>Map.copyOf(prices)</code> or an unmodifiable view. Replace public arrays with <code>List.of(…)</code>.' },
+public static final String[] CODES = {"EU", "US"};          // CODES[0] = "XX" compiles`, why: '<code>final</code> applies to the variable. Anyone who can reach the map or array can still change it. Any code can overwrite the elements of a <code>public static final</code> array. That is a classic security bug.', fix: 'Expose <code>Map.copyOf(prices)</code> or an unmodifiable view. Replace public arrays with <code>List.of(…)</code>.' },
     { trap: 'Record components that are mutable', code: `record Order(List<String> items) {}
 var list = new ArrayList<>(List.of("pen"));
 var o = new Order(list);
 list.add("ink");          // o.items() is now [pen, ink]
 o.items().clear();        // and now []`, why: 'The generated constructor stores the reference it is given, and the generated accessor returns the same reference.', fix: 'Copy in the compact constructor: <code>items = List.copyOf(items);</code>. For arrays, <code>clone()</code> in the constructor <i>and</i> in your own accessor.' },
     { trap: 'An unmodifiable view is not a snapshot', code: `List<String> view = Collections.unmodifiableList(internal);
-internal.add("x");        // every holder of view sees "x"`, why: 'The wrapper passes every read to the list underneath. It is not thread-safe either. If another thread writes that list, readers of the view race with it.', fix: 'Return <code>List.copyOf(internal)</code> when callers need a stable value. Keep views for cheap read-only access to data you control.' },
+internal.add("x");        // every holder of view sees "x"`, why: 'The wrapper passes every read to the list underneath. It is not thread-safe either. If another thread writes that list, readers of the view can see a half-updated list or get <code>ConcurrentModificationException</code>.', fix: 'Return <code>List.copyOf(internal)</code> when callers need a stable value. Keep views for cheap read-only access to data you control.' },
     { trap: '<code>List.of</code> / <code>Set.of</code> / <code>Map.of</code> are strict', code: `List.of("a", null);                   // NullPointerException
 List.of("a").contains(null);          // NullPointerException, too
 Set.of(email, billingEmail);          // IllegalArgumentException if they are equal
@@ -77,7 +77,7 @@ lines.add(upsell);                                 // the cached Quote changes t
 }
 record Line(String sku, int qty, BigDecimal price) {}` },
     { title: 'Checkout failed for customers with one email address',
-      symptom: 'Checkout failed with a 500, only for customers whose billing email equals their account email: <code>IllegalArgumentException: duplicate element</code>.',
+      symptom: 'Checkout failed with an HTTP 500 error, only for customers whose billing email equals their account email: <code>IllegalArgumentException: duplicate element</code>.',
       diagnose: `Set<String> recipients = Set.of(account.email(), billing.email());   // throws if equal`,
       cause: '<code>Set.of</code> rejects duplicate arguments instead of de-duplicating them. Tests always used two different addresses.',
       fix: 'Use <code>Set.of</code> only for literal constants. For runtime data, collect into a set, then make it unmodifiable.',
@@ -172,7 +172,7 @@ public class Main {
         }
         System.out.println(new HashSet<>(List.of(a, b)).size());
     }
-}`, options: ['1 / 1', 'IAE / 1', '2 / 1', 'IAE / 2'], answer: 1, explain: '<code>Set.of</code> throws <code>IllegalArgumentException</code> on duplicate elements. A HashSet built from a List drops duplicates quietly. Prints <b>IAE</b> then <b>1</b>.', run: true, expect: 'IAE\n1' },
+}`, options: ['1 / 1', 'IAE / 1', '2 / 1', 'IAE / 2'], answer: 1, explain: '<code>Set.of</code> throws <code>IllegalArgumentException</code> on duplicate elements. A HashSet built from a List drops duplicates without an error. Prints <b>IAE</b> then <b>1</b>.', run: true, expect: 'IAE\n1' },
     { kind: 'predict', q: 'What does this print?', code: `import java.util.*;
 import java.util.stream.*;
 
@@ -196,12 +196,12 @@ public class Main {
     { q: 'How do you write a truly immutable class?', a: '<ol><li>Make the class <code>final</code>, or use a record, so subclasses can’t add mutable state.</li><li>Make all fields <code>private final</code>.</li><li>Don’t provide mutators. Return new instances (“withers”).</li><li>Copy changeable inputs in the constructor. Copy or wrap them in accessors.</li><li>Don’t let <code>this</code> escape during construction.</li></ol>', fu: 'Why copy before validating? Another thread could change the input between your check and your copy. Copy first, then validate the copy.', lvl: 'core' },
     { q: 'What does the compiler generate for a record? What can’t a record do?', a: '<p>Generated: private final fields, a constructor taking every field, accessors named like the components (<code>x()</code>, not <code>getX()</code>), and equals, hashCode and toString. A record is always <code>final</code> and extends <code>java.lang.Record</code>.</p><p>It can’t extend another class, declare extra instance fields, or have non-final state. It can implement interfaces, have static members and methods, declare nested types, and override any generated member.</p>', lvl: 'core' },
     { q: 'Canonical vs compact constructor?', a: '<p>The canonical constructor has the full parameter list and must set every field. The compact form (<code>Point { … }</code>) has no parameter list. You check or clean up the <i>parameters</i>. The compiler sets the fields at the end. You can’t assign <code>this.x</code> in a compact constructor. Other constructors must call the canonical one with <code>this(…)</code>.</p>', lvl: 'core' },
-    { q: 'List.of vs List.copyOf vs Collections.unmodifiableList vs Stream.toList?', a: '<ul><li><code>List.of(…)</code> (Java 9): an unmodifiable list of the arguments; nulls are rejected.</li><li><code>List.copyOf(c)</code> (Java 10): an unmodifiable snapshot; nulls are rejected; it may return <code>c</code> itself if c is already one of these lists.</li><li><code>Collections.unmodifiableList(l)</code>: a read-only <b>view</b> that shows changes to l; nulls are allowed.</li><li><code>stream.toList()</code> (Java 16): unmodifiable, and null elements are allowed.</li></ul>', lvl: 'core' },
+    { q: 'List.of vs List.copyOf vs Collections.unmodifiableList vs Stream.toList?', a: '<ul><li><code>List.of(…)</code> (Java 9): an unmodifiable list of the arguments. It rejects nulls.</li><li><code>List.copyOf(c)</code> (Java 10): an unmodifiable snapshot. It rejects nulls. It may return <code>c</code> itself if c is already one of these lists.</li><li><code>Collections.unmodifiableList(l)</code>: a read-only <b>view</b> that shows later changes to l. It allows nulls.</li><li><code>stream.toList()</code> (Java 16): unmodifiable. It allows null elements.</li></ul>', lvl: 'core' },
     { q: 'Why does immutability make concurrency easier?', a: '<p>No writes means no data races. Java also promises this: a thread that sees a finished object sees its final fields correctly. That holds even if the object was shared unsafely. Changeable objects need safe sharing (volatile, locks, concurrent collections) <i>and</i> locked access afterwards.</p>', lvl: 'deep' },
-    { q: 'Records with Jackson, Spring and JPA: what works?', a: '<ul><li>Jackson 2.12+ deserialises records through the canonical constructor.</li><li>Spring Boot 3 binds <code>@ConfigurationProperties</code> records through their constructor, with no <code>@ConstructorBinding</code> needed when there is one constructor.</li><li>Spring Data and JPQL constructor expressions (<code>select new …Dto(…)</code>) work well with records as read-only projections.</li><li>Records can’t be JPA <b>entities</b>: they are final, with no empty constructor and no changeable state. Hibernate 6.2+ supports records as <code>@Embeddable</code>s.</li></ul>', lvl: 'deep' },
-    { q: 'How does record serialization differ from normal Java serialization?', a: '<p>A record is saved as its field values. It is rebuilt by calling the <b>canonical constructor</b>, so your checks run. Normal classes are rebuilt without a constructor. A crafted byte stream can then skip your checks.</p>', lvl: 'deep' },
-    { q: 'Isn’t copying everything slow?', a: '<p>Usually not. Short-lived objects are cheap with modern GCs. <code>List.copyOf</code> of an already unmodifiable list returns it without copying. For big collections that change often, use collections that share structure (Vavr, PCollections). Or keep the changeable structure private behind a narrow API. Measure before optimising.</p>', lvl: 'deep' },
-    { q: 'How do you “modify” an immutable record?', a: '<p>Write withers that return a new instance: <code>Order withStatus(Status s) { return new Order(id, items, s); }</code>. That goes through the canonical constructor again, so checks still run. Java 21 has no built-in <code>with</code> expression. “Derived record creation” is a later, separate proposal.</p>', lvl: 'core' }
+    { q: 'Records with Jackson, Spring and JPA: what works?', a: '<ul><li>Jackson 2.12+ deserializes records through the canonical constructor.</li><li>Spring Boot 3 and 4 bind <code>@ConfigurationProperties</code> records through their constructor, with no <code>@ConstructorBinding</code> needed when there is one constructor.</li><li>Spring Data and JPQL constructor expressions (<code>select new …Dto(…)</code>) work well with records as read-only projections.</li><li>Records can’t be Jakarta Persistence (JPA) <b>entities</b>: they are final, with no empty constructor and no changeable state. Hibernate 6.2+ supports records as <code>@Embeddable</code>s.</li></ul>', lvl: 'deep' },
+    { q: 'How does record serialization differ from normal Java serialization?', a: '<p>A record is saved as its field values. It is rebuilt by calling the <b>canonical constructor</b>, so your checks run. Normal serializable classes are rebuilt without running their own constructors. A crafted byte stream can then skip your checks.</p>', lvl: 'deep' },
+    { q: 'Isn’t copying everything slow?', a: '<p>Usually not. Short-lived objects are cheap with modern garbage collectors (GCs). <code>List.copyOf</code> of an already unmodifiable list returns it without copying. For big collections that change often, use collections that share structure (Vavr, PCollections). Or keep the changeable structure private behind a narrow API. Measure before optimizing.</p>', lvl: 'deep' },
+    { q: 'How do you “modify” an immutable record?', a: '<p>Write withers that return a new instance: <code>Order withStatus(Status s) { return new Order(id, items, s); }</code>. That goes through the canonical constructor again, so checks still run. Java 25, the current long-term support (LTS) release, has no built-in <code>with</code> expression. JDK Enhancement Proposal (JEP) 468, “derived record creation”, proposes one as a preview feature.</p>', lvl: 'core' }
   ],
   code: [
     { title: 'Value object with invariants', lang: 'java', code: `public record Order(String id, List<Line> lines, Status status) {
@@ -225,7 +225,7 @@ public record Line(String sku, int qty, BigDecimal unitPrice) {
     public Line { if (qty <= 0) throw new IllegalArgumentException("qty"); }
     BigDecimal subtotal() { return unitPrice.multiply(BigDecimal.valueOf(qty)); }
 }` },
-    { title: 'Immutable config in Spring Boot 3', lang: 'java', code: `@ConfigurationProperties(prefix = "payments")
+    { title: 'Immutable config in Spring Boot 3+', lang: 'java', code: `@ConfigurationProperties(prefix = "payments")
 public record PaymentProps(
         @DefaultValue("5s") Duration timeout,
         @DefaultValue("3") int maxRetries,

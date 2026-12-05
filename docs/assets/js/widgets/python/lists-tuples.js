@@ -1,14 +1,14 @@
 /* Lists & tuples: indexing and slicing, append vs extend, sort vs sorted, unpacking. */
 IA.widget('lists-tuples', (root, ctx) => {
   const SCENES = [
-    { name: 'index & slice', intro: 'Indexes start at 0; negative indexes count from the end. A slice <code>[start:stop:step]</code> makes a <b>new list</b>.', java: 'list.get(1), list.subList(1, 4) (a view, not a copy!)',
+    { name: 'index & slice', intro: 'Indexes start at 0, and negative indexes count from the end. A slice <code>[start:stop:step]</code> makes a <b>new list</b>.', java: 'list.get(1), list.subList(1, 4) (a view, not a copy!)',
       code: ['a = [10, 20, 30, 40, 50]', 'x = a[1]', 'y = a[-1]', 'b = a[1:4]', 'c = a[::-1]'],
       steps: [
-        { line: 0, vars: [['a', '[10, 20, 30, 40, 50]', 1]], cap: 'Square brackets make a list: ordered, mutable, any types.' },
+        { line: 0, vars: [['a', '[10, 20, 30, 40, 50]', 1]], cap: 'Square brackets make a list. It is ordered, mutable (changeable), and can hold any types.' },
         { line: 1, vars: [['a', '[10, 20, 30, 40, 50]'], ['x', 20, 1]], cap: '<code>a[1]</code> is the second item.' },
         { line: 2, vars: [['a', '[10, 20, 30, 40, 50]'], ['x', 20], ['y', 50, 1]], cap: '<code>a[-1]</code> is the last item. No <code>a[a.length - 1]</code> needed.' },
-        { line: 3, vars: [['a', '[10, 20, 30, 40, 50]'], ['x', 20], ['y', 50], ['b', '[20, 30, 40]', 1]], cap: '<code>a[1:4]</code>: from index 1 up to but <b>not including</b> 4. A fresh copy.' },
-        { line: 4, vars: [['a', '[10, 20, 30, 40, 50]'], ['x', 20], ['y', 50], ['b', '[20, 30, 40]'], ['c', '[50, 40, 30, 20, 10]', 1]], cap: 'Step −1 walks backwards: the classic reversed copy.' }
+        { line: 3, vars: [['a', '[10, 20, 30, 40, 50]'], ['x', 20], ['y', 50], ['b', '[20, 30, 40]', 1]], cap: '<code>a[1:4]</code> runs from index 1 up to but <b>not including</b> 4. It is a fresh copy.' },
+        { line: 4, vars: [['a', '[10, 20, 30, 40, 50]'], ['x', 20], ['y', 50], ['b', '[20, 30, 40]'], ['c', '[50, 40, 30, 20, 10]', 1]], cap: 'A step of −1 walks backwards. This is the usual way to make a reversed copy.' }
       ] },
     { name: 'append vs extend', intro: '<code>append</code> adds <b>one</b> item (even if it is a list). <code>extend</code> adds each item of an iterable.', java: 'list.add(x) vs list.addAll(other)',
       code: ['a = [1, 2]', 'a.append([3, 4])', 'b = [1, 2]', 'b.extend([3, 4])', 'b += [5]'],
@@ -24,15 +24,15 @@ IA.widget('lists-tuples', (root, ctx) => {
       steps: [
         { line: 0, vars: [['nums', '[3, 1, 2]', 1]], cap: 'Unsorted.' },
         { line: 1, vars: [['nums', '[3, 1, 2]'], ['new', '[1, 2, 3]', 1]], cap: '<code>sorted</code> leaves <code>nums</code> alone.' },
-        { line: 2, vars: [['nums', '[1, 2, 3]', 1], ['new', '[1, 2, 3]'], ['r', 'None', 1]], cap: '<code>.sort()</code> sorted in place and returned <b>None</b>. Writing <code>nums = nums.sort()</code> loses your list.' },
-        { line: 4, vars: [['words', "['bb', 'a', 'ccc']"], ['w', "['ccc', 'bb', 'a']", 1]], cap: '<code>key=len</code> sorts by a computed value (like a Java <code>Comparator.comparing</code>). Sorting is stable.' }
+        { line: 2, vars: [['nums', '[1, 2, 3]', 1], ['new', '[1, 2, 3]'], ['r', 'None', 1]], cap: '<code>.sort()</code> sorted in place and returned <b>None</b>. Writing <code>nums = nums.sort()</code> would replace your list with None.' },
+        { line: 4, vars: [['words', "['bb', 'a', 'ccc']"], ['w', "['ccc', 'bb', 'a']", 1]], cap: '<code>key=len</code> sorts by a computed value, like Java’s <code>Comparator.comparing</code>. Sorting is stable: equal items keep their order.' }
       ] },
     { name: 'tuples & unpacking', intro: 'A tuple is an immutable sequence. Unpacking assigns its items to several names at once.', java: 'no tuples: you would write a record Pair(int a, int b)',
       code: ['p = (3, 4)', 'x, y = p', 'x, y = y, x', 'first, *rest = [1, 2, 3, 4]'],
       steps: [
-        { line: 0, vars: [['p', '(3, 4)', 1]], cap: 'Parentheses (really the comma) make a tuple. <code>p[0] = 9</code> would raise <code>TypeError</code>.' },
-        { line: 1, vars: [['p', '(3, 4)'], ['x', 3, 1], ['y', 4, 1]], cap: 'Unpacking: the counts must match or you get <code>ValueError</code>.' },
-        { line: 2, vars: [['p', '(3, 4)'], ['x', 4, 1], ['y', 3, 1]], cap: 'Swap without a temp variable: the right side builds a tuple first.' },
+        { line: 0, vars: [['p', '(3, 4)', 1]], cap: 'The comma makes a tuple; the parentheses only group. <code>p[0] = 9</code> would raise <code>TypeError</code>.' },
+        { line: 1, vars: [['p', '(3, 4)'], ['x', 3, 1], ['y', 4, 1]], cap: 'Unpacking assigns each item to a name. The counts must match, or Python raises <code>ValueError</code>.' },
+        { line: 2, vars: [['p', '(3, 4)'], ['x', 4, 1], ['y', 3, 1]], cap: 'This swaps without a temp variable. Python builds the right side as a tuple first.' },
         { line: 3, vars: [['first', 1, 1], ['rest', '[2, 3, 4]', 1]], cap: 'A starred name collects “the rest” as a <b>list</b>.' }
       ] }
   ];

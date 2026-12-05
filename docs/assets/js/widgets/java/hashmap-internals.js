@@ -62,7 +62,7 @@ IA.widget('hashmap-internals', (root, ctx) => {
       stage.append(svg('circle', { cx: px(p.i), cy: py(p.d), r: 17, fill: 'var(--surface)', stroke: p.d % 2 ? 'var(--err)' : 'var(--text)', 'stroke-width': 2 }));
       stage.append(svg('text', { x: px(p.i), y: py(p.d) + 4, 'text-anchor': 'middle', 'font-size': 11, 'font-family': 'var(--mono)', fill: 'var(--text)', text: p.k }));
     });
-    stage.append(svg('text', { x: W / 2, y: H - 10, 'text-anchor': 'middle', 'font-size': 12, fill: 'var(--text-3)', text: 'TreeNode bin: red-black tree ordered by hash, then compareTo (colours illustrative)' }));
+    stage.append(svg('text', { x: W / 2, y: H - 10, 'text-anchor': 'middle', 'font-size': 12, fill: 'var(--text-3)', text: 'TreeNode bin: red-black tree ordered by hash, then compareTo (colors illustrative)' }));
   }
   function statLine() {
     stats.innerHTML = '';
@@ -83,12 +83,12 @@ IA.widget('hashmap-internals', (root, ctx) => {
       const coll = chain.length > 1;
       let extra = '';
       if (mode === 'tree' && chain.length >= 9 && S.tree !== i) {
-        if (S.n < 64) { extra = ` The bucket now holds <b>${chain.length}</b> entries (≥ 8), so <code>treeifyBin</code> runs. But the table has only ${n0} buckets (&lt; MIN_TREEIFY_CAPACITY 64). So it <b>resizes to ${n0 * 2}</b> instead of building a tree. Every key still lands in bucket 7, so the list doesn’t shrink.`; grow(); }
-        else { S.tree = i; extra = ` The bucket holds ≥ 8 entries and the table has ${S.n} buckets. So the bucket becomes a <b>red-black tree</b>. Lookups in it become O(log n), because these keys are <code>Comparable</code>.`; }
+        if (S.n < 64) { extra = ` The bucket now holds <b>${chain.length}</b> entries (more than 8), so <code>treeifyBin</code> runs. But the table has only ${n0} buckets (&lt; MIN_TREEIFY_CAPACITY 64). So it <b>resizes to ${n0 * 2}</b> instead of building a tree. Every key still lands in bucket 7, so the list doesn’t shrink.`; grow(); }
+        else { S.tree = i; extra = ` The bucket holds more than 8 entries and the table has ${S.n} buckets. So the bucket becomes a <b>red-black tree</b>. Lookups in it become O(log n), because these keys are <code>Comparable</code>.`; }
       }
       S.msg = note + (mode === 'tree'
         ? `<code>put(${label})</code>: <code>hashCode()</code> always returns 7, so index = 7 &amp; ${n0 - 1} = <b>${i}</b>. ${coll ? `Collision: the node is appended at the <b>tail</b> (chain length ${chain.length}).` : ''}`
-        : `<code>put(${label})</code>: hash = ${hash} ^ (${hash} &gt;&gt;&gt; 16) = ${hash}; index = ${hash} &amp; ${n0 - 1} = <b>${i}</b>. ` + (coll ? `Bucket ${i} is taken, so the node is appended at the <b>tail</b> (Java 8+; Java 7 inserted at the head).` : 'Empty bucket: the node goes straight in.')) + extra;
+        : `<code>put(${label})</code>: hash = ${hash} ^ (${hash} &gt;&gt;&gt; 16) = ${hash}; index = ${hash} &amp; ${n0 - 1} = <b>${i}</b>. ` + (coll ? `Bucket ${i} is taken, so the new node goes at the <b>tail</b> of its list (Java 8+; Java 7 inserted at the head).` : 'Empty bucket: the node goes straight in.')) + extra;
       if (mode === 'put' && S.size > S.thr) S.pendingResize = true;
     }, t: () => S.msg + (S.pendingResize ? ` Now <b>size ${S.size} &gt; threshold ${S.thr}</b>: a resize follows.` : '') };
   }
@@ -109,11 +109,11 @@ IA.widget('hashmap-internals', (root, ctx) => {
     } else if (mode === 'tree') {
       code('record K(int id) implements Comparable<K> {\n    @Override public int hashCode() { return 7; }     // every key collides\n    public int compareTo(K o) { return Integer.compare(id, o.id); }\n}\nfor (int i = 1; i <= 11; i++) m.put(new K(i), i);');
       for (let i = 1; i <= 11; i++) st.push(putStep(i, 7, 'k' + i));
-      st.push({ run: () => { clearMarks(); S.hotB = null; }, t: () => 'Summary: a bucket becomes a tree when it holds <b>8+ entries</b> (TREEIFY_THRESHOLD) and the table has <b>≥ 64 buckets</b>. Below 64, HashMap resizes instead. After a remove or resize, a tree with <b>≤ 6</b> entries turns back into a list (UNTREEIFY_THRESHOLD). With a sane <code>hashCode()</code> a bin almost never reaches 8.' });
+      st.push({ run: () => { clearMarks(); S.hotB = null; }, t: () => 'Summary: a bucket becomes a tree when it grows past <b>8 entries</b> (TREEIFY_THRESHOLD = 8) and the table has <b>≥ 64 buckets</b>. Below 64, HashMap resizes instead. After a remove or resize, a tree with <b>≤ 6</b> entries turns back into a list (UNTREEIFY_THRESHOLD). With a sane <code>hashCode()</code> a bin almost never reaches 8.' });
     } else {
       const safe = mode === 'safe';
       code(safe
-        ? 'for (Iterator<Integer> it = m.keySet().iterator(); it.hasNext(); ) {\n    Integer k = it.next();\n    if (k == 1) it.remove();          // removes AND re-syncs expectedModCount\n}\n// or simply: m.keySet().removeIf(k -> k == 1);'
+        ? 'for (Iterator<Integer> it = m.keySet().iterator(); it.hasNext(); ) {\n    Integer k = it.next();\n    if (k == 1) it.remove();          // removes AND re-syncs expectedModCount\n}\n// or in one line: m.keySet().removeIf(k -> k == 1);'
         : 'for (Integer k : m.keySet()) {        // hidden Iterator\n    if (k == 1) m.remove(k);          // structural change behind the iterator’s back\n}');
       st.push({ run: () => { S.exp = S.mod; S.cur = null; S.nxt = 0; }, t: () => `The loop creates an iterator. It copies <b>expectedModCount = modCount = ${S.mod}</b> (four puts, four changes). It points <code>next</code> at the first entry: key 0 in bucket 0.` });
       st.push({ run: () => { S.cur = 0; S.nxt = 1; S.hotB = 0; }, t: 'hasNext() only checks <code>next != null</code>. next() first checks <code>modCount == expectedModCount</code> (OK). Then it returns key 0 and moves <code>next</code> to key 1.' });
@@ -125,7 +125,7 @@ IA.widget('hashmap-internals', (root, ctx) => {
         st.push({ run: () => { S.b[1][0].gone = true; S.mod++; S.size--; S.exp = S.mod; }, t: () => `<code>it.remove()</code> removes the entry through the iterator, then sets <b>expectedModCount = modCount = ${S.mod}</b>. The two counters agree again.` });
         st.push({ run: () => { S.cur = 2; S.nxt = 3; S.hotB = 2; }, t: 'next() passes the check and returns key 2.' });
         st.push({ run: () => { S.cur = 3; S.nxt = null; S.hotB = 3; }, t: 'Key 3, then <code>next</code> becomes null.' });
-        st.push({ run: () => { S.cur = null; S.hotB = null; S.banner = 'done: size 3'; S.bannerC = 'var(--ok)'; }, t: 'hasNext() is false and the loop ends: {0, 2, 3}. <code>removeIf</code> does the same thing in one line. For a map shared between threads, use <a href="concurrent-collections.html">ConcurrentHashMap</a>. Its iterators never throw CME.' });
+        st.push({ run: () => { S.cur = null; S.hotB = null; S.banner = 'done: size 3'; S.bannerC = 'var(--ok)'; }, t: 'hasNext() is false and the loop ends: {0, 2, 3}. <code>removeIf</code> does the same thing in one line. For a map shared between threads, use <a href="concurrent-collections.html">ConcurrentHashMap</a>. Its iterators never throw ConcurrentModificationException.' });
       }
     }
     return st;

@@ -25,7 +25,7 @@ IA.register({
     ],
     terms: [
       ['stack frame', 'The per-call storage for parameters and locals. It disappears when the method returns.'],
-      ['heap', 'Shared memory where objects live until the garbage collector frees them.'],
+      ['heap', 'Shared memory where objects live until the garbage collector (GC) frees them.'],
       ['reference', 'An address of an object, or <code>null</code>. Every non-primitive variable holds one.'],
       ['alias', 'Two variables that refer to the same object. A change made through one is seen through the other.'],
       ['identity vs equality', '<code>==</code> on references tests identity (same object). <code>equals</code> tests logical equality.'],
@@ -39,7 +39,7 @@ IA.register({
   gotchas: [
     { trap: 'Comparing boxed numbers with ==', code: `Long a = order.getCustomerId();   // Long, not long
 Long b = user.getId();
-if (a == b) { … }   // true for ids up to 127 in tests, false in production`, why: '<code>==</code> on two <code>Long</code> objects asks “same object?”. <code>Long.valueOf</code> caches −128…127. Small test ids share objects, so the bug hides in tests.', fix: 'Use <code>a.equals(b)</code>, <code>Objects.equals(a, b)</code> (null-safe), or unbox to <code>long</code> on purpose. Static analysis (IntelliJ, Error Prone’s <code>ReferenceEquality</code>) flags this.' },
+if (a == b) { … }   // true for ids up to 127 in tests, false in production`, why: '<code>==</code> on two <code>Long</code> objects asks “same object?”. <code>Long.valueOf</code> caches −128…127. Small test ids share objects, so the bug hides in tests.', fix: 'Compare values instead:<ul><li><code>Objects.equals(a, b)</code>, which is null-safe.</li><li><code>a.equals(b)</code>, if <code>a</code> is never null.</li><li>Unbox to <code>long</code> on purpose: <code>a.longValue() == b</code>.</li></ul>IntelliJ IDEA inspections and Error Prone’s <code>ReferenceEquality</code> check flag this bug.' },
     { trap: 'A getter that hands out your internal list', code: `class Team {
   private final List<String> members = new ArrayList<>();
   public List<String> getMembers() { return members; }  // alias leaks
@@ -52,12 +52,12 @@ buckets[0].add(42);                        // all three “contain” 42`, why: 
 List<String> l = Arrays.asList(arr);
 arr[0] = "z";          // l.get(0) is now "z"
 List<String> head = big.subList(0, 10);
-big.add("x");          // head is now invalid: ConcurrentModificationException on use`, why: 'Both lists read and write the original storage. Change one, and the other changes too. Adding to or removing from the parent breaks a <code>subList</code>.', fix: 'Wrap in <code>new ArrayList&lt;&gt;(…)</code> or use <code>List.copyOf(…)</code> when you need an independent list.' },
+big.add("x");          // head is now invalid: ConcurrentModificationException on use`, why: 'Both lists read and write the original storage. Change one, and the other changes too. After the parent list grows or shrinks, any use of the <code>subList</code> throws <code>ConcurrentModificationException</code>.', fix: 'Wrap in <code>new ArrayList&lt;&gt;(…)</code> or use <code>List.copyOf(…)</code> when you need an independent list.' },
     { trap: 'Expecting a parameter reassignment to reach the caller', code: `void load(Config cfg) {
   cfg = repository.find();   // caller still holds the old (often null) cfg
 }`, why: 'The parameter is a copy of the caller’s reference. Re-pointing it changes nothing outside.', fix: 'Return the new value. For several results, return a <code>record</code> (Java 16+) instead of “out parameters”.' },
     { trap: 'Unboxing a null reference', code: `Map<String, Integer> counts = new HashMap<>();
-int n = counts.get("missing");   // NullPointerException`, why: 'An <code>Integer</code> is a reference, so it can be <code>null</code>. Assigning it to an <code>int</code> calls <code>intValue()</code> on it.', fix: 'Use <code>getOrDefault(key, 0)</code>, <code>merge</code>, or keep it as <code>Integer</code> and check. Since Java 14, the NPE message names the null expression.' }
+int n = counts.get("missing");   // NullPointerException`, why: 'An <code>Integer</code> is a reference, so it can be <code>null</code>. Assigning it to an <code>int</code> calls <code>intValue()</code> on it. On null, that throws <code>NullPointerException</code> (NPE).', fix: 'Use <code>getOrDefault(key, 0)</code> or <code>merge</code>. Or keep the value as <code>Integer</code> and check it for null. Since Java 15, the NPE message names the expression that was null (Java 14 needed a flag).' }
   ],
   scenarios: [
     { title: 'Every new signup became an ADMIN',
@@ -88,15 +88,15 @@ roles.add("ADMIN");` },
 // or, with primitive ids in the domain model:
 .filter(p -> p.orderId() == order.id())   // long == long` },
     { title: 'A “read-only” mapper changed rows in the database',
-      symptom: 'Customer names in the database were suddenly upper-cased. The only recent change was an export endpoint that “just reads”.',
+      symptom: 'Customer names in the database were suddenly upper-cased. The only recent change was an export endpoint that “only reads”.',
       diagnose: `@Transactional
 public ExportDto export(long id) {
   Customer c = repo.findById(id).orElseThrow();   // managed entity
   normalize(c);                                    // c.setName(c.getName().toUpperCase())
   return ExportDto.from(c);
 }   // commit → Hibernate dirty-checks c → UPDATE customer SET name = …`,
-      cause: '<code>normalize</code> got a reference to the live JPA entity, not a copy. On commit, Hibernate compares the entity to its loaded snapshot. It sees the change and writes it.',
-      fix: 'Map to a DTO first and change the DTO. Or mark the method <code>@Transactional(readOnly = true)</code>. With Spring and Hibernate, changed entities are then not written. Best: don’t change entities you don’t own.',
+      cause: '<code>normalize</code> got a reference to the live Jakarta Persistence (JPA) entity, not a copy. On commit, Hibernate compares each loaded entity with its snapshot from load time (<i>dirty checking</i>). It sees the new name and issues an <code>UPDATE</code>.',
+      fix: 'Options:<ul><li>Map to a data transfer object (DTO) first, and change the DTO.</li><li>Mark the method <code>@Transactional(readOnly = true)</code>. With Spring and Hibernate, changed entities are then not written.</li><li>Best: don’t change entities you don’t own.</li></ul>',
       fixCode: `@Transactional(readOnly = true)
 public ExportDto export(long id) {
   Customer c = repo.findById(id).orElseThrow();
@@ -174,7 +174,7 @@ public class Main {
         arr[2] = "y";
         System.out.println(list + " " + Arrays.toString(arr));
     }
-}`, options: ['[z, b, c] [a, b, y]', '[z, b, y] [z, b, y]', '[a, b, c] [a, b, c]', 'UnsupportedOperationException'], answer: 1, explain: '<code>Arrays.asList</code> returns a fixed-size list <b>backed by the array</b>. <code>set</code> writes to the array and array writes show in the list. Only size-changing calls such as <code>add</code> throw <code>UnsupportedOperationException</code>. Prints <b>[z, b, y] [z, b, y]</b>.', run: true, expect: '[z, b, y] [z, b, y]' },
+}`, options: ['[z, b, c] [a, b, y]', '[z, b, y] [z, b, y]', '[a, b, c] [a, b, c]', 'UnsupportedOperationException'], answer: 1, explain: '<code>Arrays.asList</code> returns a fixed-size list <b>backed by the array</b>. <code>set</code> writes to the array, and array writes show in the list. Only size-changing calls such as <code>add</code> throw <code>UnsupportedOperationException</code>. Prints <b>[z, b, y] [z, b, y]</b>.', run: true, expect: '[z, b, y] [z, b, y]' },
     { kind: 'predict', q: 'What does this print?', code: `import java.util.*;
 
 public class Main {
@@ -189,20 +189,20 @@ public class Main {
             System.out.println("NPE");
         }
     }
-}`, options: ['true, then 0', 'true, then NPE', 'false, then 0', 'Compile error: Integer cannot be assigned to int'], answer: 1, explain: '<code>get</code> returns <code>null</code>. Assigning it to an <code>int</code> calls <code>intValue()</code> on null, which throws. Prints <b>true</b> then <b>NPE</b>.', run: true, expect: 'true\nNPE' },
+}`, options: ['true, then 0', 'true, then NPE', 'false, then 0', 'Compile error: Integer cannot be assigned to int'], answer: 1, explain: '<code>get</code> returns <code>null</code>. Assigning it to an <code>int</code> calls <code>intValue()</code> on null, which throws <code>NullPointerException</code>. Prints <b>true</b> then <b>NPE</b>.', run: true, expect: 'true\nNPE' },
     { kind: 'concept', q: 'Which statement about Java argument passing is correct?', options: ['Primitives are passed by value, objects by reference', 'Everything is passed by value; for objects the value is a reference', 'Everything is passed by reference, but Strings are copied', 'It depends on whether the parameter is <code>final</code>'], answer: 1, explain: 'There is one rule: the argument’s value is copied into the parameter. A reference is a value. True pass-by-reference would let the method change the caller’s variable, like C++ <code>T&amp;</code> or C# <code>ref</code>. Java can’t.' }
   ],
   interview: [
     { q: 'Is Java pass-by-value or pass-by-reference?', a: '<p>Always pass-by-value. For objects, the value is a <b>reference</b>. The method can change the object it points to. It can’t make the caller’s variable point elsewhere. Quickest proof: you can’t write a working <code>swap(a, b)</code>.</p>', fu: 'How would you return two values from a method? (A record, Java 16+.)', lvl: 'core' },
-    { q: 'What lives on the stack and what lives on the heap?', a: '<p>Each thread has a stack of frames holding parameters and locals: primitive values and references. Objects and arrays live on the heap, shared by all threads.</p><p>That is the mental model. In practice, the JIT compiler may skip the heap for an object that never leaves its method. Your code can’t tell the difference.</p>', lvl: 'core' },
-    { q: 'When is <code>==</code> correct on references?', a: '<ul><li>Enums: each constant is a singleton, and <code>==</code> is also null-safe.</li><li>Deliberate identity checks: <code>this == o</code> as the fast path in <code>equals</code>, or <code>IdentityHashMap</code>.</li><li>Comparing to <code>null</code>.</li></ul><p>For values such as String, boxed numbers, BigDecimal and dates, use <code>equals</code>. Note that <code>BigDecimal.equals</code> also compares scale: <code>2.0</code> is not equal to <code>2.00</code>. Use <code>compareTo</code> for numeric equality.</p>', lvl: 'core' },
-    { q: 'Why does <code>Integer a = 127, b = 127; a == b</code> give true but 128 gives false?', a: '<p>Autoboxing calls <code>Integer.valueOf</code>. It must return the same object for −128 to 127. Outside that range it usually makes a new object. <code>-XX:AutoBoxCacheMax</code> can raise the limit, so code that depends on either result is broken.</p>', fu: 'Which other wrappers cache? The JLS rule also covers Boolean, Byte, Short and Character up to <code>\\u007f</code>. <code>Long.valueOf</code> caches −128…127 per its Javadoc. Float and Double don’t cache.', lvl: 'core' },
-    { q: 'What is aliasing and how does it cause bugs?', a: '<p>Two references to one changeable object (an <i>alias</i>). A change through one name shows up through the other, often far away in the code. Typical sources: returning internal collections, storing a caller’s list without copying, <code>Arrays.fill</code> with one object, <code>Arrays.asList</code> and <code>subList</code> views, and caching a mutable object then mutating it.</p><p>Defences: immutable types, defensive copies at boundaries, and unmodifiable views.</p>', lvl: 'core' },
+    { q: 'What lives on the stack and what lives on the heap?', a: '<p>Each thread has a stack of frames holding parameters and locals: primitive values and references. Objects and arrays live on the heap, shared by all threads.</p><p>That is the mental model. In practice, the just-in-time (JIT) compiler can skip the heap for an object that never leaves its method (<i>escape analysis</i>). Your code can’t tell the difference.</p>', lvl: 'core' },
+    { q: 'When is <code>==</code> correct on references?', a: '<ul><li>Enums: each constant is a singleton, and <code>==</code> is also null-safe.</li><li>Deliberate identity checks: <code>this == o</code> as the fast path in <code>equals</code>, or <code>IdentityHashMap</code>.</li><li>Comparing to <code>null</code>.</li></ul><p>For values such as String, boxed numbers, BigDecimal and dates, use <code>equals</code>. Note that <code>BigDecimal.equals</code> also compares the scale (number of decimal places): <code>2.0</code> is not equal to <code>2.00</code>. Use <code>compareTo</code> for numeric equality.</p>', lvl: 'core' },
+    { q: 'Why does <code>Integer a = 127, b = 127; a == b</code> give true but 128 gives false?', a: '<p>Autoboxing calls <code>Integer.valueOf</code>. It must return the same object for −128 to 127. Outside that range it usually makes a new object. <code>-XX:AutoBoxCacheMax</code> can raise the limit, so code that depends on either result is broken.</p>', fu: 'Which other wrappers cache? The Java Language Specification (JLS) rule also covers Boolean, Byte, Short and Character up to <code>\\u007f</code>. <code>Long.valueOf</code> caches −128…127 per its Javadoc. Float and Double don’t cache.', lvl: 'core' },
+    { q: 'What is aliasing and how does it cause bugs?', a: '<p>Aliasing means two references to one changeable object. A change through one name shows up through the other, often far away in the code. Typical sources:</p><ul><li>returning internal collections</li><li>storing a caller’s list without copying it</li><li><code>Arrays.fill</code> with one object</li><li><code>Arrays.asList</code> and <code>subList</code> views</li><li>caching a mutable object, then mutating it</li></ul><p>Defenses: immutable types, defensive copies at boundaries, and unmodifiable views.</p>', lvl: 'core' },
     { q: 'Does <code>final</code> on a parameter or field make the object immutable?', a: '<p>No. <code>final</code> fixes the <b>reference</b>: the variable can’t be reassigned. The object it points to can still be mutated. A <code>final List</code> can still be cleared. Immutability is a property of the class. See <a href="immutability-records.html">Immutability & records</a>.</p>', lvl: 'core' },
-    { q: 'Strings are objects. Why do String parameters “behave like” primitives?', a: '<p>Because String is immutable. A callee can’t change the shared object, and anything that looks like a change (<code>s = s + "x"</code>) creates a new String and re-points only the local reference. The passing rules are the same as for any object.</p>', lvl: 'core' },
+    { q: 'Strings are objects. Why do String parameters “behave like” primitives?', a: '<p>Because String is immutable. A callee can’t change the shared object. Anything that looks like a change, such as <code>s = s + "x"</code>, creates a new String. It re-points only the local reference. The passing rules are the same as for any object.</p>', lvl: 'core' },
     { q: 'A method mutates an argument and the caller is surprised. How do you design APIs to avoid this?', a: '<ul><li>Prefer immutable parameter types: records, <code>List.of</code>, <code>java.time</code>.</li><li>Copy at the boundary: in a constructor <code>this.items = List.copyOf(items)</code>.</li><li>Name mutators clearly (<code>sortInPlace</code>) and return new values from everything else.</li><li>Document ownership in public APIs: who may modify what, and when.</li></ul>', lvl: 'deep' },
-    { q: 'What exactly is a reference at runtime? Can you do pointer arithmetic?', a: '<p>The spec only says it points to an object, or is <code>null</code>. In HotSpot it is a memory address, or a 32-bit <b>compressed oop</b> on heaps up to about 32 GB. The GC may <b>move</b> objects and update every reference. So Java has no pointer arithmetic. <code>System.identityHashCode</code> is stored in the object header, not taken from the address.</p>', lvl: 'deep' },
-    { q: 'How do aliasing and threads interact?', a: '<p>Two threads using one changeable object is a data race unless access is synchronised. Giving another thread a reference shares the object. It does not hand over a snapshot. Prefer passing immutable snapshots (<code>List.copyOf</code>) or using thread-safe structures, and make sure the object is safely published. See the Java Memory Model topic.</p>', lvl: 'deep' }
+    { q: 'What exactly is a reference at runtime? Can you do pointer arithmetic?', a: '<p>The spec only says it points to an object, or is <code>null</code>. In HotSpot it is a memory address, or a 32-bit <b>compressed oop</b> (a shortened “ordinary object pointer”) on heaps up to about 32 GB. The GC may <b>move</b> objects and update every reference. So Java has no pointer arithmetic. <code>System.identityHashCode</code> is generated once and stored in the object header. It is not the current address.</p>', lvl: 'deep' },
+    { q: 'How do aliasing and threads interact?', a: '<p>Two threads that use one changeable object, with at least one writing, have a data race unless access is synchronized. Giving another thread a reference shares the object. It does not hand over a snapshot. Prefer passing immutable snapshots (<code>List.copyOf</code>) or using thread-safe structures. Also publish the object safely (through a <code>final</code> or <code>volatile</code> field, or a lock), so the other thread sees it fully built. See the Java Memory Model topic.</p>', lvl: 'deep' }
   ],
   code: [
     { title: 'Defensive boundaries', lang: 'java', code: `public final class Team {

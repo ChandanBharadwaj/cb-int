@@ -35,45 +35,45 @@ IA.widget('context-managers', (root, ctx) => {
   const S = [
     { label: 'Body succeeds', code: ['with Conn("db") as c:', '    c.query("SELECT 1")', 'print("after")'],
       steps: [
-        { line: 0, stack: [], log: ['in', 'mgr = Conn("db")'], cap: 'The expression after <code>with</code> is evaluated first: it produces the <b>context manager</b> object.' },
-        { line: 0, stack: ['db connection'], log: ['in', 'c = mgr.__enter__()'], cap: 'Python calls <code>__enter__()</code>. Its <b>return value</b> is what <code>as c</code> binds. (For files it is the file itself; for many objects it is <code>self</code>, but it doesn’t have to be.)' },
+        { line: 0, stack: [], log: ['in', 'mgr = Conn("db")'], cap: 'Python evaluates the expression after <code>with</code> first. It produces the <b>context manager</b> object.' },
+        { line: 0, stack: ['db connection'], log: ['in', 'c = mgr.__enter__()'], cap: 'Python calls <code>__enter__()</code>. Its <b>return value</b> is what <code>as c</code> binds. (For files it is the file itself. Many objects return <code>self</code>, but they don’t have to.)' },
         { line: 1, stack: ['db connection'], log: ['', 'body: c.query(...)'], cap: 'The body runs.' },
         { line: 1, stack: ['db connection'], closing: 'db connection', log: ['outc', 'mgr.__exit__(None, None, None)'], cap: 'The body finished normally, so <code>__exit__</code> gets three <code>None</code>s. It runs no matter how the block ends: normal exit, <code>return</code>, <code>break</code> or an exception.' },
-        { line: 2, stack: [], log: ['ok', 'after'], cap: 'It is <code>try/finally</code> with a reusable, named cleanup.' }
+        { line: 2, stack: [], log: ['ok', 'after'], cap: 'A <code>with</code> block is <code>try/finally</code> with a reusable, named cleanup.' }
       ] },
     { label: 'Body raises', code: ['with Conn("db") as c:', '    c.query("SELEC 1")      # bad SQL', 'print("after")'],
       steps: [
         { line: 0, stack: ['db connection'], log: ['in', 'c = mgr.__enter__()'], cap: 'Enter as before.' },
         { line: 1, stack: ['db connection'], exc: 'DbError', log: ['ex', 'raise DbError("syntax error")'], cap: 'The body raises. The rest of the block is skipped.' },
-        { line: 1, stack: ['db connection'], closing: 'db connection', exc: 'DbError', log: ['outc', 'mgr.__exit__(DbError, err, tb) → None'], cap: '<code>__exit__</code> receives the exception type, instance and traceback. It can roll back, log, close… and its <b>return value</b> decides what happens next. <code>None</code>/False means “don’t suppress”.' },
-        { line: 2, stack: [], exc: 'DbError', log: ['ex', 'DbError propagates; "after" never prints'], cap: 'The connection was cleaned up, <i>and</i> the caller still sees the error. That is the behaviour you want 99% of the time.' }
+        { line: 1, stack: ['db connection'], closing: 'db connection', exc: 'DbError', log: ['outc', 'mgr.__exit__(DbError, err, tb) → None'], cap: '<code>__exit__</code> receives the exception type, instance and traceback. It can roll back, log or close. Its <b>return value</b> decides what happens next. <code>None</code> or False means “don’t suppress”.' },
+        { line: 2, stack: [], exc: 'DbError', log: ['ex', 'DbError propagates; "after" never prints'], cap: 'The connection was cleaned up, <i>and</i> the caller still sees the error. That is the behavior you almost always want.' }
       ] },
     { label: '__exit__ returns True', code: ['class Ignore:', '    def __enter__(self): return self', '    def __exit__(self, typ, exc, tb):', '        return typ is KeyError', '', 'with Ignore():', '    {}["missing"]', 'print("after")'],
       steps: [
         { line: 5, stack: ['Ignore'], log: ['in', '__enter__() → self'], cap: 'A context manager whose job is to swallow one exception type, like <code>contextlib.suppress(KeyError)</code>.' },
-        { line: 6, stack: ['Ignore'], exc: 'KeyError', log: ['ex', "raise KeyError('missing')"], cap: 'The body raises KeyError.' },
+        { line: 6, stack: ['Ignore'], exc: 'KeyError', log: ['ex', "raise KeyError('missing')"], cap: 'The body raises <code>KeyError</code>.' },
         { line: 3, stack: ['Ignore'], closing: 'Ignore', exc: 'KeyError', log: ['outc', '__exit__(KeyError, …) → True'], cap: 'A <b>truthy</b> return value tells Python the exception was handled.' },
-        { line: 7, stack: [], exc: 'KeyError', excDone: true, log: ['ok', 'after'], cap: 'Execution continues after the <code>with</code> block. Easy to do by accident: a cleanup method that happens to <code>return True</code> (or returns a non-empty value) silently hides every error.' }
+        { line: 7, stack: [], exc: 'KeyError', excDone: true, log: ['ok', 'after'], cap: 'Execution continues after the <code>with</code> block. This is easy to do by accident. A cleanup method that happens to return True, or any non-empty value, silently hides every error.' }
       ] },
     { label: '@contextmanager', code: ['@contextmanager', 'def transaction(conn):', '    conn.begin()', '    try:', '        yield conn', '    except Exception:', '        conn.rollback()', '        raise', '    else:', '        conn.commit()', '', 'with transaction(conn) as tx:', '    tx.execute("UPDATE ...")', '    raise ValueError("boom")'],
       steps: [
-        { line: 11, stack: [], log: ['in', 'mgr = transaction(conn)'], cap: '<code>@contextmanager</code> turns a generator into a context manager. Calling it builds the generator; nothing runs yet.' },
+        { line: 11, stack: [], log: ['in', 'mgr = transaction(conn)'], cap: '<code>@contextmanager</code> turns a generator into a context manager. Calling it builds the generator, but no generator code runs yet.' },
         { line: 2, stack: ['transaction'], log: ['in', '__enter__ → next(gen): conn.begin()'], cap: '<code>__enter__</code> runs the generator up to its <code>yield</code>. Everything before <code>yield</code> is setup.' },
         { line: 4, stack: ['transaction'], log: ['in', 'yield conn  → bound to tx'], cap: 'The yielded value becomes <code>as tx</code>. The generator is now <b>paused inside the try</b>.' },
-        { line: 13, stack: ['transaction'], exc: 'ValueError', log: ['ex', 'body raises ValueError("boom")'], cap: 'The body raises.' },
-        { line: 4, stack: ['transaction'], exc: 'ValueError', log: ['outc', '__exit__ → gen.throw(ValueError)'], cap: '<code>__exit__</code> <b>throws the exception into the generator</b>, at the paused <code>yield</code>. That is why the <code>yield</code> must be inside <code>try</code>: otherwise the cleanup after it never runs.' },
+        { line: 13, stack: ['transaction'], exc: 'ValueError', log: ['ex', 'body raises ValueError("boom")'], cap: 'The body raises <code>ValueError</code>.' },
+        { line: 4, stack: ['transaction'], exc: 'ValueError', log: ['outc', '__exit__ → gen.throw(ValueError)'], cap: '<code>__exit__</code> <b>throws the exception into the generator</b>, at the paused <code>yield</code>. That is why the <code>yield</code> must be inside <code>try</code>. Otherwise the cleanup after it never runs.' },
         { line: 6, stack: ['transaction'], closing: 'transaction', exc: 'ValueError', log: ['outc', 'except: conn.rollback(); raise'], cap: 'The generator’s <code>except</code> rolls back and re-raises.' },
-        { line: 13, stack: [], exc: 'ValueError', log: ['ex', 'ValueError propagates to the caller'], cap: 'Had the body succeeded, <code>__exit__</code> would call <code>next(gen)</code> instead, reaching the <code>else</code> → commit. If the generator swallows the exception (no re-raise), the error is suppressed.' }
+        { line: 13, stack: [], exc: 'ValueError', log: ['ex', 'ValueError propagates to the caller'], cap: 'If the body had succeeded, <code>__exit__</code> would call <code>next(gen)</code> instead. The generator would reach the <code>else</code> and commit. If the generator swallows the exception (no re-raise), Python suppresses the error.' }
       ] },
     { label: 'ExitStack unwinds', code: ['with ExitStack() as stack:', '    a = stack.enter_context(open("a.csv"))', '    b = stack.enter_context(open("b.csv"))', '    c = stack.enter_context(open("missing.csv"))', '    merge(a, b, c)'],
       steps: [
         { line: 0, stack: [], log: ['in', 'stack = ExitStack().__enter__()'], cap: '<code>ExitStack</code> manages a <b>dynamic</b> number of context managers: a list of files, a set of locks, optional resources.' },
         { line: 1, stack: ['a.csv'], log: ['in', 'enter_context(a): a.__enter__()'], cap: '<code>enter_context</code> enters a manager and pushes its <code>__exit__</code> onto the stack.' },
-        { line: 2, stack: ['a.csv', 'b.csv'], log: ['in', 'enter_context(b): b.__enter__()'], cap: 'Second file open.' },
-        { line: 3, stack: ['a.csv', 'b.csv'], exc: 'FileNotFoundError', log: ['ex', 'open("missing.csv") raises FileNotFoundError'], cap: 'Opening the third file fails <i>before</i> it is pushed. Without ExitStack, a and b would leak unless you nest three <code>with</code>s or hand-write try/finally.' },
+        { line: 2, stack: ['a.csv', 'b.csv'], log: ['in', 'enter_context(b): b.__enter__()'], cap: 'The second file opens.' },
+        { line: 3, stack: ['a.csv', 'b.csv'], exc: 'FileNotFoundError', log: ['ex', 'open("missing.csv") raises FileNotFoundError'], cap: 'Opening the third file fails <i>before</i> it is pushed. Without ExitStack, a and b would leak. You would need three nested <code>with</code>s or a hand-written try/finally.' },
         { line: 3, stack: ['a.csv', 'b.csv'], closing: 'b.csv', exc: 'FileNotFoundError', log: ['outc', 'b.__exit__(FileNotFoundError, …)'], cap: 'The stack unwinds in <b>LIFO</b> order, like nested <code>with</code>s: last opened, first closed.' },
-        { line: 3, stack: ['a.csv'], closing: 'a.csv', exc: 'FileNotFoundError', log: ['outc', 'a.__exit__(FileNotFoundError, …)'], cap: 'Then a. Each exit sees the in-flight exception and could suppress it.' },
-        { line: 4, stack: [], exc: 'FileNotFoundError', log: ['ex', 'FileNotFoundError propagates'], cap: 'Everything opened was closed. Other tools on the stack: <code>stack.callback(fn, *args)</code>, <code>stack.pop_all()</code> to hand resources to someone else, and <code>AsyncExitStack</code> for async code.' }
+        { line: 3, stack: ['a.csv'], closing: 'a.csv', exc: 'FileNotFoundError', log: ['outc', 'a.__exit__(FileNotFoundError, …)'], cap: 'Then a closes. Each exit sees the in-flight exception and could suppress it.' },
+        { line: 4, stack: [], exc: 'FileNotFoundError', log: ['ex', 'FileNotFoundError propagates'], cap: 'Everything opened was closed. <code>stack.callback(fn, *args)</code> registers a plain cleanup function. <code>stack.pop_all()</code> hands the resources to someone else. <code>AsyncExitStack</code> does the same for async code.' }
       ] }
   ];
   let si = 0, k = 0, gen = 0, running = false;

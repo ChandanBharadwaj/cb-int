@@ -87,7 +87,7 @@
     // ---- list: filter + transform
     function listSteps() {
       const nums = [3, 4, 7, 8]; const out = []; const st = [];
-      st.push({ line: 2, cap: 'The comprehension on line 1 does exactly what lines 3–6 do. We step through the <b>loop form</b>. First an empty list is created.', st: { src: nums, i: -1, out: [] } });
+      st.push({ line: 2, cap: 'The comprehension on line 1 does exactly what lines 3–6 do. We step through the <b>loop form</b>. First, Python creates an empty list.', st: { src: nums, i: -1, out: [] } });
       nums.forEach((x, i) => {
         st.push({ line: [0, 3], cap: `Take the next item: <code>x = ${x}</code>. In the comprehension this is the <code>for x in nums</code> part.`, st: { src: nums, i, x, out: out.slice() } });
         const ok = x % 2 === 0;
@@ -105,7 +105,7 @@
         const dup = w in out; out[w] = w.length;
         st.push({ line: 1, cap: dup ? `<code>'${w}'</code> is already a key. The new value <b>overwrites</b> the old one silently (Java’s <code>toMap</code> would throw <code>IllegalStateException</code>).` : `<code>w = '${w}'</code>: store key <code>'${w}'</code> → <code>len(w)</code> = ${w.length}.`, st: { src: words, i, dict: Object.assign({}, out), hotKey: w, dup } });
       });
-      st.push({ line: 2, cap: 'Three keys from four words. Insertion order is kept (dicts are ordered since 3.7); the duplicate kept its <i>first</i> position but the <i>last</i> value.', out: "{'hi': 2, 'hey': 3, 'yo': 2}", st: { src: words, i: -1, dict: Object.assign({}, out) } });
+      st.push({ line: 2, cap: 'Three keys from four words. Dicts keep insertion order (guaranteed since Python 3.7). The duplicate key kept its <i>first</i> position but got the <i>last</i> value.', out: "{'hi': 2, 'hey': 3, 'yo': 2}", st: { src: words, i: -1, dict: Object.assign({}, out) } });
       return st;
     }
     // ---- set: dedupe
@@ -116,7 +116,7 @@
         const c = w[0]; const dup = seen.includes(c); if (!dup) seen.push(c);
         st.push({ line: 1, cap: dup ? `<code>'${c}'</code> is already in the set, so adding it changes nothing.` : `Add <code>w[0]</code> = <code>'${c}'</code>.`, st: { src: words, i, set: seen.slice(), hot: c, dup } });
       });
-      st.push({ line: 2, cap: 'A set has <b>no guaranteed order</b>, so the code sorts before printing. Watch out: <code>{}</code> on its own is an empty <i>dict</i>; an empty set is <code>set()</code>.', out: "['a', 'b', 'c']", st: { src: words, i: -1, set: seen.slice() } });
+      st.push({ line: 2, cap: 'A set has <b>no guaranteed order</b>, so the code sorts before printing. Note: <code>{}</code> on its own is an empty <i>dict</i>. An empty set is <code>set()</code>.', out: "['a', 'b', 'c']", st: { src: words, i: -1, set: seen.slice() } });
       return st;
     }
     // ---- nested: flatten
@@ -127,18 +127,18 @@
         st.push({ line: [0, 3], cap: `Outer loop: <code>row = [${row.join(', ')}]</code>.`, st: { grid, r, out: out.slice() } });
         row.forEach((n, c) => { out.push(n); st.push({ line: [0, 4, 5], cap: `Inner loop: <code>n = ${n}</code> → append.`, st: { grid, r, c, out: out.slice(), fresh: out.length - 1 } }); });
       });
-      st.push({ line: 6, cap: 'Flattened. Two levels reads fine; at three levels, or with conditions on each, write plain loops instead.', out: '[1, 2, 3, 4, 5]', st: { grid, out: out.slice() } });
+      st.push({ line: 6, cap: 'Flattened. Two levels read fine. At three levels, or with a condition on each level, write plain loops instead.', out: '[1, 2, 3, 4, 5]', st: { grid, out: out.slice() } });
       return st;
     }
     // ---- generator expression: lazy
     function genSteps() {
       const nums = [3, 4, 7, 8]; let total = 0; const st = [];
-      st.push({ line: 0, cap: 'Round brackets make a <b>generator expression</b>. Nothing runs yet: Python just builds a small object that knows how to produce values on demand. No list is created.', st: { src: nums, i: -1, total: null, lazy: true } });
+      st.push({ line: 0, cap: 'Round brackets make a <b>generator expression</b>. Nothing runs yet. Python builds a small object that produces values on demand. No list is created.', st: { src: nums, i: -1, total: null, lazy: true } });
       nums.forEach((x, i) => {
         total += x * x;
         st.push({ line: 1, cap: `<code>sum()</code> asks for the next value. The generator computes <code>${x} * ${x}</code> = ${x * x}, hands it over, and forgets it. Running total: ${total}.`, st: { src: nums, i, total, cur: x * x } });
       });
-      st.push({ line: 2, cap: 'Memory stayed constant: one value at a time, like a Java <code>Stream</code>. A generator can be consumed <b>once</b>; a second <code>sum(squares)</code> gives 0.', out: String(total) + '\n0', st: { src: nums, i: -1, total, spent: true } });
+      st.push({ line: 2, cap: 'Memory stayed constant: one value at a time, like a Java <code>Stream</code>. A generator can be consumed only <b>once</b>. A second <code>sum(squares)</code> gives 0.', out: String(total) + '\n0', st: { src: nums, i: -1, total, spent: true } });
       return st;
     }
     const S = [
@@ -175,7 +175,7 @@
         h += `<div class="box hot"><h5>result set</h5><div class="row"><span class="arrow">{</span>${set.map((c) => `<span class="cell ${c === st.hot ? (st.dup ? 'bad' : 'hot new') : 'ok'}">'${c}'</span>`).join('')}<span class="arrow">}</span></div>${st.dup ? '<div class="note">duplicate ignored</div>' : ''}</div>`;
       }
       if (s.kind === 'gen') {
-        h += `<div class="box ${st.spent ? 'miss' : 'hot'}"><h5>generator object</h5><div class="kv">${st.spent ? 'exhausted: yields nothing more' : st.lazy ? 'paused before the first item' : 'just yielded <b>' + st.cur + '</b>'}</div></div>`;
+        h += `<div class="box ${st.spent ? 'miss' : 'hot'}"><h5>generator object</h5><div class="kv">${st.spent ? 'exhausted: yields nothing more' : st.lazy ? 'paused before the first item' : 'yielded <b>' + st.cur + '</b>'}</div></div>`;
         h += `<div class="box"><h5>sum() running total</h5><div class="kv"><b>${st.total == null ? '—' : st.total}</b></div><div class="note">no list in memory</div></div>`;
       }
       return h;

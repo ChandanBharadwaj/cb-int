@@ -138,30 +138,30 @@
       intro: 'A script has no <code>main</code>. Python starts at line 1 and runs each statement in order. Press <b>Step</b>.',
       steps: [
         { line: 0, cap: 'A line starting with <code>#</code> is a <b>comment</b>. Python skips it.' },
-        { line: 1, out: 'Hello', cap: '<code>print()</code> writes its arguments to stdout and adds a newline. No class, no <code>System.out</code>, no semicolon.' },
-        { line: 2, vars: [['name', 'str', '"Ada"']], chg: ['name'], cap: 'An assignment creates the name <code>name</code> and binds it to a str object. No type declaration.' },
+        { line: 1, out: 'Hello', cap: '<code>print()</code> writes its arguments to standard output (stdout) and adds a newline. You need no class, no <code>System.out</code> and no semicolon.' },
+        { line: 2, vars: [['name', 'str', '"Ada"']], chg: ['name'], cap: 'An assignment creates the name <code>name</code> and binds it to a str object. There is no type declaration.' },
         { line: 3, vars: [['name', 'str', '"Ada"'], ['greet', 'function', 'greet(who)']], chg: ['greet'], cap: '<code>def</code> is a statement too. Running it <b>creates a function object</b> and binds it to <code>greet</code>. The body does not run yet.' },
         { line: 5, cap: 'Now the function is called. Python jumps into the indented body.' },
         { line: 4, out: 'Hi Ada', cap: 'The body is the indented block under <code>def</code>. <code>print</code> with several arguments puts one space between them.' },
-        { line: 6, out: 'bye', cap: 'The block ended where the indentation went back. The script ends after the last line; the process exits with status 0.' }
+        { line: 6, out: 'bye', cap: 'The block ended where the indentation went back. The script ends after the last line, and the process exits with status 0.' }
       ] },
     { label: 'Indentation is syntax', code: ['x = 7', 'if x > 5:', '    print("big")', '    print("still inside if")', 'print("always")'],
       intro: 'Python has no <code>{ }</code> for blocks. The colon opens a block; the indentation <i>is</i> the block.',
       steps: [
         { line: 0, vars: [['x', 'int', '7']], chg: ['x'], cap: 'Bind <code>x</code> to the int 7.' },
-        { line: 1, cap: '<code>if x &gt; 5:</code> is True. The colon says “an indented block follows”. No parentheses needed around the condition.' },
+        { line: 1, cap: '<code>if x &gt; 5:</code> is True. The colon says “an indented block follows”. The condition needs no parentheses.' },
         { line: 2, out: 'big', cap: 'Lines indented under the <code>if</code> (4 spaces, by convention) belong to it.' },
         { line: 3, out: 'still inside if', cap: 'Same indentation, same block. In Java you would need braces to get two statements inside the <code>if</code>.' },
-        { line: 4, out: 'always', cap: 'Back at column 0: the block is over. Indent this line by mistake and it would only run when <code>x &gt; 5</code>. No compiler warning, just different behaviour.' }
+        { line: 4, out: 'always', cap: 'Back at column 0: the block is over. Indent this line by mistake and it runs only when <code>x &gt; 5</code>. Python gives no warning; the program behaves differently.' }
       ] },
     { label: 'REPL vs script', lang: 'python', code: ['>>> 2 + 3', '>>> x = 10', '>>> x * 2', '>>> "hi"', '>>> print("hi")'],
-      intro: 'Run <code>python3</code> with no file and you get the <b>REPL</b> (read–eval–print loop). It echoes the value of each expression.',
+      intro: 'Run <code>python3</code> with no file and you get the <b>REPL</b> (Read-Eval-Print Loop), an interactive prompt. It echoes the value of each expression.',
       steps: [
-        { line: 0, out: '5', cap: 'The REPL evaluates the expression and <b>echoes its repr</b>. In a script, a bare <code>2 + 3</code> line prints nothing.' },
+        { line: 0, out: '5', cap: 'The REPL evaluates the expression and <b>echoes its <code>repr()</code></b>, the developer view of the value. In a script, a bare <code>2 + 3</code> line prints nothing.' },
         { line: 1, vars: [['x', 'int', '10']], chg: ['x'], cap: 'Assignments are statements, not expressions, so the REPL echoes nothing.' },
         { line: 2, out: '20', cap: 'Names persist for the whole REPL session.' },
-        { line: 3, out: "'hi'", cap: 'Echo uses <code>repr()</code>, so a string shows its quotes. That is the developer view.' },
-        { line: 4, out: 'hi', cap: '<code>print()</code> uses <code>str()</code>: no quotes. <code>print</code> returns <code>None</code>, and the REPL never echoes <code>None</code>. In a script, always use <code>print</code>.' }
+        { line: 3, out: "'hi'", cap: 'The echo uses <code>repr()</code>, so a string shows its quotes.' },
+        { line: 4, out: 'hi', cap: '<code>print()</code> uses <code>str()</code>, so no quotes. <code>print</code> returns <code>None</code>, and the REPL never echoes <code>None</code>. In a script, always use <code>print</code>.' }
       ] }
   ];
   stepper(root, ctx, SC, { aria: 'Names created by the program so far', stageLabel: 'names in memory', empty: 'no names yet' });

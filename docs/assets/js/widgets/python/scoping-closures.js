@@ -72,9 +72,9 @@ IA.widget('scoping-closures', (root, ctx) => {
     { label: 'Default freezes value', code: ['fns = []', 'for i in range(3):', '    fns.append(lambda i=i: i)', 'print([f() for f in fns])'],
       steps: [
         { line: 2, scopes: [B, { id: 'G', t: 'Global (module)', v: [['fns', '[λ(i=0)]'], ['i', '0']] }], chg: ['G.fns'], cap: 'Default values are evaluated <b>once, when the function is created</b>, and stored in <code>__defaults__</code>. This lambda carries <code>(0,)</code>.' },
-        { line: 2, scopes: [B, { id: 'G', t: 'Global (module)', v: [['fns', '[λ(i=0), λ(i=1), λ(i=2)]'], ['i', '2']] }], chg: ['G.fns', 'G.i'], cap: 'Each lambda has its own frozen copy of the value at that iteration.' },
+        { line: 2, scopes: [B, { id: 'G', t: 'Global (module)', v: [['fns', '[λ(i=0), λ(i=1), λ(i=2)]'], ['i', '2']] }], chg: ['G.fns', 'G.i'], cap: 'Each lambda stores its own default: the value <code>i</code> had at that iteration.' },
         { line: 3, scopes: [B, { id: 'G', t: 'Global (module)', v: [['fns', '[λ(i=0), λ(i=1), λ(i=2)]'], ['i', '2']] }, { id: 'L', t: 'Local: fns[0]() call', v: [['i', '0  (from default)']] }], look: { n: 'i', path: ['L'], at: 'L' }, cap: 'Now <code>i</code> is a <b>parameter</b>, so it is local and the lookup stops immediately.' },
-        { line: 3, out: '[0, 1, 2]', cap: 'Same trick, opposite effect from the next scenario: defaults are evaluated once, which is exactly what goes wrong with a mutable default.' }
+        { line: 3, out: '[0, 1, 2]', cap: 'Defaults are evaluated once. Here that helps. In the next scenario, the same rule causes the mutable-default bug.' }
       ] },
     { label: 'Mutable default', code: ['def add(x, acc=[]):', '    acc.append(x)', '    return acc', 'print(add(1))', 'print(add(2))'],
       steps: [

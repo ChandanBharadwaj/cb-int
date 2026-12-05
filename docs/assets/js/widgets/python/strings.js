@@ -141,16 +141,16 @@
         { line: 1, chars: { s: 'Python', hi: [0], label: 's[0]', result: "'P'" }, cap: 'Indexing gives a one-character string. Python has no separate <code>char</code> type.' },
         { line: 2, chars: { s: 'Python', hi: [5], label: 's[-1]', result: "'n'" }, cap: 'Negative indexes count from the end: <code>s[-1]</code> is <code>s[len(s)-1]</code>.' },
         { line: 3, chars: { s: 'Python', hi: [1, 2, 3], label: 's[1:4]', result: "'yth'" }, cap: 'Indexes 1, 2, 3. Stop (4) is excluded, like Java’s <code>substring(1, 4)</code>.' },
-        { line: 4, chars: { s: 'Python', hi: [0, 2, 4], label: 's[::2]', result: "'Pto'" }, cap: 'Omitted start/stop mean “from the beginning / to the end”. Step 2 takes every second character.' },
-        { line: 5, chars: { s: 'Python', hi: [0, 1, 2, 3, 4, 5], label: 's[::-1]', result: "'nohtyP'" }, cap: 'A negative step walks backwards: the idiomatic way to reverse a string. Slices never raise <code>IndexError</code>; out-of-range bounds are clipped.' }
+        { line: 4, chars: { s: 'Python', hi: [0, 2, 4], label: 's[::2]', result: "'Pto'" }, cap: 'An omitted start means “from the beginning”, and an omitted stop means “to the end”. Step 2 takes every second character.' },
+        { line: 5, chars: { s: 'Python', hi: [0, 1, 2, 3, 4, 5], label: 's[::-1]', result: "'nohtyP'" }, cap: 'A negative step walks backwards. This is the idiomatic way to reverse a string. Slices never raise <code>IndexError</code>, because out-of-range bounds are clipped.' }
       ] },
     { label: 'Immutability', code: ['s = "cat"', 't = s.upper()', 's[0] = "b"', 's = "b" + s[1:]'],
       intro: 'Strings cannot change. Every “modifying” method returns a <b>new</b> string.',
       steps: [
         { line: 0, vars: [['s', 'str', '"cat"']], chars: { s: 'cat', hi: [], label: 's' }, chg: ['s'], cap: 'One str object.' },
-        { line: 1, vars: [['s', 'str', '"cat"'], ['t', 'str', '"CAT"']], chg: ['t'], cap: '<code>upper()</code> builds a new object. <code>s</code> is untouched. Same as Java’s <code>String</code>.' },
+        { line: 1, vars: [['s', 'str', '"cat"'], ['t', 'str', '"CAT"']], chg: ['t'], cap: '<code>upper()</code> builds a new object, and <code>s</code> is untouched. Java’s <code>String</code> works the same way.' },
         { line: 2, out: "TypeError: 'str' object does not support item assignment", err: true, chars: { s: 'cat', hi: [0], label: 's[0] = "b"' }, cap: 'You cannot assign into a string.' },
-        { line: 3, vars: [['s', 'str', '"bat"'], ['t', 'str', '"CAT"']], chars: { s: 'bat', hi: [0], label: 's (rebound)' }, chg: ['s'], cap: 'Build a new string and <b>rebind</b> the name. The old <code>"cat"</code> object is freed when nothing refers to it.' }
+        { line: 3, vars: [['s', 'str', '"bat"'], ['t', 'str', '"CAT"']], chars: { s: 'bat', hi: [0], label: 's (rebound)' }, chg: ['s'], cap: 'Build a new string and <b>rebind</b> the name. Python frees the old <code>"cat"</code> object once nothing refers to it.' }
       ] },
     { label: 'split & join', code: ['line = "a,b,c"', 'parts = line.split(",")', 'out = "-".join(parts)', 'print(parts, out)'],
       intro: '<code>split</code> turns one string into a list; <code>join</code> turns a list back into one string.',
@@ -158,7 +158,7 @@
         { line: 0, vars: [['line', 'str', '"a,b,c"']], chars: { s: 'a,b,c', hi: [1, 3], label: 'separators' }, chg: ['line'], cap: 'The commas are the separators.' },
         { line: 1, vars: [['line', 'str', '"a,b,c"'], ['parts', 'list', "['a', 'b', 'c']"]], chg: ['parts'], cap: '<code>split(",")</code> cuts at each comma. With no argument, <code>split()</code> splits on runs of whitespace and drops empty pieces.' },
         { line: 2, vars: [['line', 'str', '"a,b,c"'], ['parts', 'list', "['a', 'b', 'c']"], ['out', 'str', '"a-b-c"']], chars: { s: 'a-b-c', hi: [1, 3], label: '"-".join(parts)' }, chg: ['out'], cap: '<code>join</code> is a method on the <b>separator</b>, not on the list. Java: <code>String.join("-", parts)</code>.' },
-        { line: 3, out: "['a', 'b', 'c'] a-b-c", cap: 'Joining a list is linear time. Building a string with <code>+=</code> in a loop can be quadratic in general; prefer <code>join</code>.' }
+        { line: 3, out: "['a', 'b', 'c'] a-b-c", cap: '<code>join</code> takes time proportional to the total length. Building a string with <code>+=</code> in a loop can copy it on every pass, so the time grows with the square of the length. Prefer <code>join</code>.' }
       ] }
   ];
   stepper(root, ctx, SC, { aria: 'String characters with positive and negative indexes', stageLabel: 'characters & names', empty: 'nothing yet' });

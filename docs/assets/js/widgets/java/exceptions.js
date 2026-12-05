@@ -38,9 +38,9 @@ IA.widget('exceptions', (root, ctx) => {
       '}'],
     steps: [
       { l: 8, fr: ['main'], fly: ['', ['nothing pending']], s: 'main calls <code>f()</code>.' },
-      { l: 2, fr: ['main', 'f'], fly: ['exc', ['IllegalStateException: boom']], s: 'The try block throws. The exception is now <b>in flight</b>: the JVM looks for a handler, but must run the <code>finally</code> block first.' },
-      { l: 4, fr: ['main', 'f'], fly: ['ret', ['return 2']], gone: ['IllegalStateException: boom'], s: 'A <code>return</code> inside <code>finally</code> <b>replaces</b> whatever was in flight. The exception is discarded without a trace: no log, no stack trace. The same happens to a pending <code>return 1</code> from the try block.' },
-      { l: 8, fr: ['main'], fly: ['', ['f() returned 2']], gone: ['IllegalStateException: boom'], out: ['2'], s: 'Prints <b>2</b>, and the failure vanished. Never <code>return</code>, <code>break</code>, <code>continue</code> or <code>throw</code> out of a finally block. javac’s <code>-Xlint:finally</code> warns about this.' }
+      { l: 2, fr: ['main', 'f'], fly: ['exc', ['IllegalStateException: boom']], s: 'The try block throws. The exception is now <b>in flight</b>. The JVM looks for a handler, but it must run the <code>finally</code> block first.' },
+      { l: 4, fr: ['main', 'f'], fly: ['ret', ['return 2']], gone: ['IllegalStateException: boom'], s: 'A <code>return</code> inside <code>finally</code> <b>replaces</b> whatever was in flight. The JVM discards the exception with no log and no stack trace. A pending <code>return 1</code> from the try block would be discarded the same way.' },
+      { l: 8, fr: ['main'], fly: ['', ['f() returned 2']], gone: ['IllegalStateException: boom'], out: ['2'], s: 'Prints <b>2</b>, and the failure is gone. Never <code>return</code>, <code>break</code>, <code>continue</code> or <code>throw</code> out of a finally block. The compiler flag <code>-Xlint:finally</code> warns about this.' }
     ] },
     mask: { label: 'Masked by close()', code: [
       'InputStream in = open();',
@@ -50,10 +50,10 @@ IA.widget('exceptions', (root, ctx) => {
       '  in.close();    // throws IOException("close failed")',
       '}'],
     steps: [
-      { l: 0, fr: ['handler'], fly: ['', ['nothing pending']], res: [['in', 'open']], s: 'The pre-Java-7 pattern: open, then close in <code>finally</code>.' },
-      { l: 2, fr: ['handler'], fly: ['exc', ['IOException: read failed']], res: [['in', 'open']], s: '<code>read</code> fails. This is the exception you need in the logs: it explains what went wrong.' },
+      { l: 0, fr: ['handler'], fly: ['', ['nothing pending']], res: [['in', 'open']], s: 'The pattern from before Java 7: open the stream, then close it in <code>finally</code>.' },
+      { l: 2, fr: ['handler'], fly: ['exc', ['IOException: read failed']], res: [['in', 'open']], s: '<code>read</code> fails. This is the exception you need in the logs, because it explains what went wrong.' },
       { l: 4, fr: ['handler'], fly: ['exc', ['IOException: close failed']], gone: ['IOException: read failed'], res: [['in', 'failed to close']], s: '<code>close</code> throws too. An exception thrown from <code>finally</code> <b>replaces</b> the one in flight. The root cause is lost, and the logs show only “close failed”.' },
-      { l: 5, fr: ['caller'], fly: ['exc', ['IOException: close failed']], gone: ['IOException: read failed'], res: [['in', 'failed to close']], out: ['IOException: close failed', 1], s: 'The caller sees the wrong error. Try-with-resources fixes this: the next scenario keeps the body’s exception and attaches the close failures as <b>suppressed</b>.' }
+      { l: 5, fr: ['caller'], fly: ['exc', ['IOException: close failed']], gone: ['IOException: read failed'], res: [['in', 'failed to close']], out: ['IOException: close failed', 1], s: 'The caller sees the wrong error. Try-with-resources fixes this. The next scenario shows it keeping the body’s exception and attaching close failures as <b>suppressed</b> exceptions.' }
     ] },
     twr: { label: 'try-with-resources', code: [
       'record Res(String n) implements AutoCloseable {',
@@ -68,9 +68,9 @@ IA.widget('exceptions', (root, ctx) => {
       '  System.out.println(e.getMessage() + " " + e.getSuppressed().length);',
       '}'],
     steps: [
-      { l: 6, fr: ['main'], fly: ['', ['nothing pending']], res: [['a = Res(A)', 'open']], s: 'Resources open left to right. If opening <code>b</code> threw, <code>a</code> would still be closed.' },
+      { l: 6, fr: ['main'], fly: ['', ['nothing pending']], res: [['a = Res(A)', 'open']], s: 'Resources open left to right. If opening <code>b</code> threw, Java would still close <code>a</code>.' },
       { l: 6, fr: ['main'], fly: ['', ['nothing pending']], res: [['a = Res(A)', 'open'], ['b = Res(B)', 'open']], s: 'Both resources are open.' },
-      { l: 7, fr: ['main'], fly: ['exc', ['IllegalStateException: body']], res: [['a = Res(A)', 'open'], ['b = Res(B)', 'open']], s: 'The body throws. Before any <code>catch</code> runs, the resources are closed in <b>reverse order</b>.' },
+      { l: 7, fr: ['main'], fly: ['exc', ['IllegalStateException: body']], res: [['a = Res(A)', 'open'], ['b = Res(B)', 'open']], s: 'The body throws. Before any <code>catch</code> runs, Java closes the resources in <b>reverse order</b>.' },
       { l: 2, fr: ['main', 'b.close'], fly: ['exc', ['IllegalStateException: body']], res: [['a = Res(A)', 'open'], ['b = Res(B)', 'closing']], out: ['close B'], s: '<code>b</code> is closed first and prints “close B”…' },
       { l: 3, fr: ['main', 'b.close'], fly: ['exc', ['IllegalStateException: body']], res: [['a = Res(A)', 'open'], ['b = Res(B)', 'closed']], sup: ['IOException: close B'], s: '…and throws. The main exception keeps travelling. The close failure is attached to it with <code>addSuppressed</code>.' },
       { l: 3, fr: ['main', 'a.close'], fly: ['exc', ['IllegalStateException: body']], res: [['a = Res(A)', 'closed'], ['b = Res(B)', 'closed']], sup: ['IOException: close B', 'IOException: close A'], out: ['close A'], s: 'Then <code>a</code> is closed, prints “close A”, throws, and is suppressed too.' },
@@ -88,10 +88,10 @@ IA.widget('exceptions', (root, ctx) => {
       '@ExceptionHandler(OrderStoreException.class)',
       'ProblemDetail busy(OrderStoreException e) { … 503 … }'],
     steps: [
-      { l: 1, fr: ['controller', 'service', 'repository', 'JDBC driver'], fly: ['exc', ['SQLException: deadlock [40P01]']], s: 'A low-level, <b>checked</b> exception from the driver. Its type and SQL state mean nothing to the web layer.' },
-      { l: 4, fr: ['controller', 'service', 'repository'], fly: ['exc', ['OrderStoreException: save order 42', '  Caused by: SQLException: deadlock [40P01]']], s: '<b>Translation</b>: the repository catches it and throws an exception in its own terms, <b>passing the cause</b>. Nothing is lost, and it adds context (“order 42”).' },
+      { l: 1, fr: ['controller', 'service', 'repository', 'JDBC driver'], fly: ['exc', ['SQLException: deadlock [40P01]']], s: 'The database driver (JDBC, Java Database Connectivity) throws a low-level, <b>checked</b> exception. Its type and SQL state (a 5-character error code) mean nothing to the web layer.' },
+      { l: 4, fr: ['controller', 'service', 'repository'], fly: ['exc', ['OrderStoreException: save order 42', '  Caused by: SQLException: deadlock [40P01]']], s: '<b>Translation</b>: the repository catches it and throws an exception in its own terms, <b>passing the cause</b>. Nothing is lost, and the new message adds context (“order 42”).' },
       { l: 6, fr: ['controller', 'service'], fly: ['exc', ['OrderStoreException: save order 42', '  Caused by: SQLException: deadlock [40P01]']], s: 'It is unchecked, so the service neither catches nor declares it. The <code>@Transactional</code> proxy sees a RuntimeException and <b>rolls back</b>, which is Spring’s default for unchecked exceptions.' },
-      { l: 9, fr: ['controller advice'], fly: ['', ['HTTP 503 problem+json, retryable']], out: ['WARN save order 42 (cause logged once, here)'], s: 'One place at the edge maps it to HTTP and logs it <b>once</b>, with the full cause chain. Spring’s <code>SQLExceptionTranslator</code> does the same for JdbcTemplate and JPA. It turns a deadlock into a subclass of <code>PessimisticLockingFailureException</code>.' }
+      { l: 9, fr: ['controller advice'], fly: ['', ['HTTP 503 problem+json, retryable']], out: ['WARN save order 42 (cause logged once, here)'], s: 'One place at the edge maps it to an HTTP status and logs it <b>once</b>, with the full cause chain. Spring’s <code>SQLExceptionTranslator</code> does the same translation for JdbcTemplate and JPA. For example, it turns a deadlock into a subclass of <code>PessimisticLockingFailureException</code>.' }
     ] }
   };
 
@@ -155,7 +155,7 @@ IA.widget('exceptions', (root, ctx) => {
     out.innerHTML = ''; out.append(el('div', { class: 'h', text: 'stdout / uncaught' }));
     S.steps.slice(0, k + 1).forEach((s) => { if (s.out) out.append(el('div', { class: s.out[1] ? 'e' : '', text: s.out[0] })); });
     draw(st);
-    narr.innerHTML = ''; narr.append(el('span', { class: 'n', text: st ? `${k + 1}/${S.steps.length}` : '0' }), el('div', { class: 't', html: st ? st.s : 'Pick a scenario, then press <b>Play</b> or <b>Step</b>. The <b>in flight</b> box shows the pending return value or exception; watch what replaces it.' }));
+    narr.innerHTML = ''; narr.append(el('span', { class: 'n', text: st ? `${k + 1}/${S.steps.length}` : '0' }), el('div', { class: 't', html: st ? st.s : 'Pick a scenario, then press <b>Play</b> or <b>Step</b>. The <b>in flight</b> box shows the pending return value or exception. Watch what replaces it.' }));
     bStep.disabled = k >= S.steps.length - 1;
   }
   function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = -1; paint(); }

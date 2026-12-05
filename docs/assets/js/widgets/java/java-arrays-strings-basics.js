@@ -1,7 +1,7 @@
 /* Arrays & strings basics: array slots and indexes, immutable String methods, StringBuilder's growing buffer, and text-block indentation. */
 IA.widget('java-arrays-strings-basics', (root, ctx) => {
   const ARIA = 'Array slots with their indexes, String objects and a StringBuilder buffer changing as each line of Java runs';
-  const INTRO = 'Pick a scenario, then press <b>Play</b> or <b>Step</b>. In <b>Arrays</b> each box is one slot, labelled with its index. In the string scenarios boxes are variables and the objects they point to. Orange = just changed, red = error or surprise.';
+  const INTRO = 'Pick a scenario, then press <b>Play</b> or <b>Step</b>. In <b>Arrays</b> each box is one slot, labeled with its index. In the string scenarios, boxes are variables and the objects they point to. Orange = changed by this line, red = error or surprise.';
   const SC = {
     arr: { label: 'Arrays', cols: 5, head: 'array slots: [index] value', code: [
       'int[] scores = new int[5];',
@@ -13,10 +13,10 @@ IA.widget('java-arrays-strings-basics', (root, ctx) => {
     steps: [
       { l: 0, b: [['[0]', '0', 'hot'], ['[1]', '0', 'hot'], ['[2]', '0', 'hot'], ['[3]', '0', 'hot'], ['[4]', '0', 'hot']], s: '<code>new int[5]</code> makes 5 slots in a row, all set to the default <b>0</b>. The size is fixed forever.' },
       { l: 1, b: [['[0]', '90', 'hot'], ['[1]', '0'], ['[2]', '0'], ['[3]', '0'], ['[4]', '0']], s: 'Indexes start at <b>0</b>. <code>scores[0]</code> is the first slot.' },
-      { l: 2, b: [['[0]', '90', 'ok'], ['[1]', '0'], ['[2]', '0'], ['[3]', '75', 'hot'], ['[4]', '0']], s: 'Any slot can be read or written directly by index, in constant time.' },
+      { l: 2, b: [['[0]', '90', 'ok'], ['[1]', '0'], ['[2]', '0'], ['[3]', '75', 'hot'], ['[4]', '0']], s: 'You can read or write any slot directly by its index. Every access takes the same time, however long the array is.' },
       { l: 3, b: [['[0]', '90', 'ok'], ['[1]', '0'], ['[2]', '0'], ['[3]', '75', 'ok'], ['[4]', '0'], ['length', '5', 'chg']], s: '<code>length</code> is a field (no parentheses) for arrays. The last index is <code>length - 1</code> = 4.' },
-      { l: 4, b: [['[0]', '90', 'ok'], ['[1]', '0'], ['[2]', '0'], ['[3]', '75', 'ok'], ['[4]', '0'], ['[5]', 'no slot!', 'bad']], out: 'ArrayIndexOutOfBoundsException: Index 5 out of bounds for length 5', s: 'Java checks every index at run time. Slot 5 doesn’t exist, so it throws instead of corrupting memory (as C might).' },
-      { l: 5, b: [['[0]', '"Ann"', 'hot'], ['[1]', '"Bo"', 'hot']], s: 'An <b>array initialiser</b> <code>{…}</code> sets size and contents at once. Arrays of objects default to <code>null</code> when created with <code>new String[n]</code>.' }
+      { l: 4, b: [['[0]', '90', 'ok'], ['[1]', '0'], ['[2]', '0'], ['[3]', '75', 'ok'], ['[4]', '0'], ['[5]', 'no slot!', 'bad']], out: 'ArrayIndexOutOfBoundsException: Index 5 out of bounds for length 5', s: 'Java checks every index at run time. Slot 5 doesn’t exist, so the JVM throws an exception. In C, the same write could silently overwrite other memory.' },
+      { l: 5, b: [['[0]', '"Ann"', 'hot'], ['[1]', '"Bo"', 'hot']], s: 'An <b>array initializer</b> <code>{…}</code> sets the size and the contents at once. Arrays of objects default to <code>null</code> when created with <code>new String[n]</code>.' }
     ] },
     str: { label: 'String methods', cols: 2, code: [
       'String s = "  Hello, Java  ";',
@@ -28,7 +28,7 @@ IA.widget('java-arrays-strings-basics', (root, ctx) => {
       'String up = t.toUpperCase();'],
     steps: [
       { l: 0, b: [['s →', '"  Hello, Java  "', 'hot']], s: 'A <code>String</code> is an object holding text. Strings are <b>immutable</b>: no method ever changes this object.' },
-      { l: 1, b: [['s →', '"  Hello, Java  "', 'ok'], ['t → new object', '"Hello, Java"', 'hot']], s: '<code>trim()</code> returns a <b>new</b> String without the outer spaces. (<code>strip()</code>, Java 11+, also handles Unicode spaces.)' },
+      { l: 1, b: [['s →', '"  Hello, Java  "', 'ok'], ['t → new object', '"Hello, Java"', 'hot']], s: '<code>trim()</code> returns a <b>new</b> String without the outer spaces. (<code>strip()</code>, Java 11+, also removes Unicode whitespace.)' },
       { l: 2, b: [['s →', '"  Hello, Java  "', 'ok'], ['t →', '"Hello, Java"', 'ok'], ['int len', '11', 'hot']], s: 'For Strings <code>length()</code> is a method, with parentheses. (Arrays: <code>length</code> field. Lists: <code>size()</code>.)' },
       { l: 3, b: [['s →', '"  Hello, Java  "', 'ok'], ['t →', '"Hello, Java"', 'ok'], ['int len', '11', 'ok'], ['char c', "'J'  (index 7)", 'hot']], s: '<code>charAt(i)</code> uses 0-based indexes: H=0 e=1 l=2 l=3 o=4 ,=5 space=6 <b>J=7</b>.' },
       { l: 4, b: [['s →', '"  Hello, Java  "', 'ok'], ['t →', '"Hello, Java"', 'ok'], ['int len', '11', 'ok'], ['char c', "'J'", 'ok'], ['sub →', '"Hello"', 'hot']], s: '<code>substring(begin, end)</code>: <code>begin</code> is included, <code>end</code> is <b>excluded</b>. Indexes 0..4 → "Hello".' },
