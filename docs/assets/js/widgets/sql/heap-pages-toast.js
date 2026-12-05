@@ -24,7 +24,7 @@ IA.widget('heap-pages-toast', (root, ctx) => {
     const ff = +st.ff, S = [];
     let s = { lps: [], tups: [], p1: [], pk: [], si: [], toast: [], focus: null };
     const push = (say) => S.push(Object.assign(clone(s), { say }));
-    push('An empty 8 KB page. The 24-byte <b>page header</b> holds the LSN, checksum, and two offsets: <code>pd_lower</code> (end of the line-pointer array) and <code>pd_upper</code> (start of tuple data). Free space is everything in between.');
+    push('An empty 8 KB page. The 24-byte <b>page header</b> holds the Log Sequence Number (LSN), a checksum and two offsets. <code>pd_lower</code> marks the end of the line-pointer array. <code>pd_upper</code> marks the start of tuple data. Free space is everything in between.');
     const limit = Math.floor(PAGE * ff / 100);
     let n = 0;
     while (true) {
@@ -34,27 +34,27 @@ IA.widget('heap-pages-toast', (root, ctx) => {
       s.lps.forEach((l) => { l.c = ''; }); s.tups.forEach((t) => { t.c = ''; });
       s.lps.push({ slot, kind: 'n', c: 'new' }); s.tups.push({ slot, id: n, xmin: 700 + n, xmax: 0, ctid: `(0,${slot})`, fl: '', c: 'new' });
       s.pk.push({ k: n, tid: `(0,${slot})` }); s.si.push({ k: 'new', tid: `(0,${slot})` }); s.focus = slot;
-      push(n === 1 ? `INSERT id 1: a 4-byte <b>line pointer</b> is appended at the top (pd_lower grows down), and the 1,336-byte tuple is written at the <b>bottom</b> of the page (pd_upper moves up). Its address is <code>ctid (0,1)</code>.` : `INSERT id ${n} → line pointer ${slot}, tuple at ctid (0,${slot}). Both indexes get an entry pointing at (0,${slot}).`);
+      push(n === 1 ? `INSERT id 1: Postgres appends a 4-byte <b>line pointer</b> at the top, so pd_lower moves down. It writes the 1,336-byte tuple at the <b>bottom</b> of the page, so pd_upper moves up. The tuple’s address is <code>ctid (0,1)</code>.` : `INSERT id ${n}: line pointer ${slot}, tuple at ctid (0,${slot}). Both indexes get an entry pointing at (0,${slot}).`);
     }
     s.lps.forEach((l) => { l.c = ''; }); s.tups.forEach((t) => { t.c = ''; });
     const free = () => PAGE - HDR - s.lps.length * LPB - s.tups.length * TUP;
     push(ff < 100 ? `fillfactor ${ff}: the next INSERT would push the page past ${ff}% (${limit.toLocaleString()} B), so it goes to a new page. <b>${free().toLocaleString()} B stay reserved</b> for UPDATEs of these rows.` : `fillfactor 100: the page is packed with ${n} rows. Only <b>${free()} B</b> of free space remain.`);
     if (st.act === 'toast') {
       s.focus = null;
-      push('INSERT a row whose <code>body</code> is 5,000 bytes of random text. The tuple would be ~5 KB, above <b>TOAST_TUPLE_THRESHOLD (~2 KB)</b>, so the TOAST machinery runs before the tuple is placed.');
+      push('INSERT a row whose <code>body</code> is 5,000 bytes of random text. The tuple would be ~5 KB, above <b>TOAST_TUPLE_THRESHOLD (~2 KB)</b>. So Postgres runs TOAST before it places the tuple.');
       s.toast = [{ seq: 0, b: 1996 }, { seq: 1, b: 1996 }, { seq: 2, b: 1008 }];
-      push('Step 1: try to compress (pglz by default, lz4 in PG14+ if configured). Random text doesn’t shrink enough. Step 2: move it <b>out of line</b>: split into ~2 KB chunks stored as rows of <code>pg_toast.pg_toast_&lt;oid&gt;</code> (with its own index on chunk_id, chunk_seq).');
+      push('Step 1: try to compress (pglz by default, or lz4 in PG14+ if configured). Random text doesn’t shrink enough. Step 2: move the value <b>out of line</b>. Postgres splits it into ~2 KB chunks, stored as rows of <code>pg_toast.pg_toast_&lt;oid&gt;</code>. That table has its own index on (chunk_id, chunk_seq).');
       const slot = s.lps.length + 1; const small = 64;
       s.lps.push({ slot, kind: 'n', c: 'new' }); s.tups.push({ slot, id: 99, xmin: 902, xmax: 0, ctid: `(0,${slot})`, fl: 'HASEXTERNAL', c: 'new', size: small, toast: true });
       s.pk.push({ k: 99, tid: `(0,${slot})`, c: 'new' }); s.focus = slot;
-      push(`The heap tuple now holds an <b>18-byte TOAST pointer</b> instead of the value: the row is ~${small} B and fits even on this page. Reading <code>body</code> later costs extra chunk fetches; queries that don’t select it never touch the TOAST table.`);
+      push(`The heap tuple now holds an <b>18-byte TOAST pointer</b> instead of the value. The row is ~${small} B and fits even on this page. Reading <code>body</code> later costs extra chunk fetches. Queries that don’t select it never touch the TOAST table.`);
       return S;
     }
     const upd = 2, old = s.tups.find((t) => t.id === upd);
     const indexed = st.act === 'status';
     const fits = free() >= TUP + LPB;
     s.focus = old.slot;
-    push(`UPDATE id ${upd} SET ${indexed ? "status = 'paid' (indexed)" : "note = '…' (not indexed)"}. Postgres never overwrites: it writes a <b>new tuple version</b>. Free space on this page: ${free().toLocaleString()} B; a new version needs ${(TUP + LPB).toLocaleString()} B.`);
+    push(`UPDATE id ${upd} SET ${indexed ? "status = 'paid' (indexed)" : "note = '…' (not indexed)"}. Postgres never overwrites a row. It writes a <b>new tuple version</b>. Free space on this page: ${free().toLocaleString()} B. A new version needs ${(TUP + LPB).toLocaleString()} B.`);
     const hot = fits && !indexed;
     let nt;
     if (fits) {
@@ -66,18 +66,18 @@ IA.widget('heap-pages-toast', (root, ctx) => {
       old.xmax = 900; old.ctid = '(1,1)'; old.c = 'old';
     }
     s.focus = old.slot;
-    push(`The old version gets <code>xmax = 900</code> (the updating transaction) and its <code>t_ctid</code> now points to the new version <b>${nt.ctid}</b>. Readers with older snapshots still see the old one.` + (fits ? '' : ' There was no room here, so the new version went to <b>page 1</b>.'));
+    push(`The old version gets <code>xmax = 900</code>, the id of the updating transaction. Its <code>t_ctid</code> now points to the new version <b>${nt.ctid}</b>. Readers with older snapshots still see the old version.` + (fits ? '' : ' There was no room here, so the new version went to <b>page 1</b>.'));
     if (hot) {
-      push('<b>HOT update</b>: same page and no indexed column changed. Flags HOT_UPDATED / HEAP_ONLY_TUPLE are set and <b>no index entry is added</b>. An index lookup lands on (0,2) and follows the chain to the live version.');
+      push('<b>HOT update</b>: same page, and no indexed column changed. Postgres sets the HOT_UPDATED and HEAP_ONLY_TUPLE flags and <b>adds no index entry</b>. An index lookup lands on (0,2) and follows the chain to the live version.');
       const lp = s.lps.find((l) => l.slot === old.slot); lp.kind = 'r'; lp.to = nt.slot; lp.c = '';
       s.tups = s.tups.filter((t) => t !== old); s.focus = nt.slot;
-      push(`After commit, the next access to this page <b>prunes</b> it (no VACUUM needed): the dead version is removed and line pointer ${old.slot} becomes a <b>REDIRECT → ${nt.slot}</b>. The index still says (0,${old.slot}) and still works. pd_upper moved back by 1,336 B.`);
+      push(`After commit, a later read of this page can <b>prune</b> it, with no VACUUM needed. (Postgres prunes when a page runs low on free space.) The dead version is removed, and line pointer ${old.slot} becomes a <b>REDIRECT → ${nt.slot}</b>. The index still says (0,${old.slot}) and still works. pd_upper moved back by 1,336 B.`);
     } else {
       s.pk.push({ k: upd, tid: nt.ctid, c: 'new' }); s.si.push({ k: indexed ? 'paid' : 'new', tid: nt.ctid, c: 'new' });
-      push(`<b>Not HOT</b> (${!fits ? 'no room on the page' : 'an indexed column changed'}): <b>every index</b> on the table gets a new entry pointing at ${nt.ctid}, even the primary key whose value didn’t change. That is the write amplification: more WAL, index bloat, more vacuum work.`);
+      push(`<b>Not HOT</b> (${!fits ? 'no room on the page' : 'an indexed column changed'}). <b>Every index</b> on the table gets a new entry pointing at ${nt.ctid}, even the primary key, whose value didn’t change. That is write amplification: more WAL, more index bloat, more vacuum work.`);
       if (fits) { const lp = s.lps.find((l) => l.slot === old.slot); lp.kind = 'd'; s.tups = s.tups.filter((t) => t !== old); }
       s.focus = null;
-      push(fits ? `Pruning can remove the dead tuple, but line pointer ${old.slot} stays <b>DEAD</b> (not redirect) until VACUUM removes the stale index entries that point at it.` : 'The old version stays on page 0 until VACUUM removes it and its index entries. Rows of this table now spread across more pages. Lower fillfactor would have kept this update HOT.');
+      push(fits ? `Pruning can remove the dead tuple. But line pointer ${old.slot} stays <b>DEAD</b> (not a redirect) until VACUUM removes the stale index entries that point at it.` : 'The old version stays on page 0 until VACUUM removes it and its index entries. Rows of this table now spread across more pages. A lower fillfactor would have kept this update HOT.');
     }
     return S;
   }
