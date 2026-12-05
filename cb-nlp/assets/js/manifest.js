@@ -21,7 +21,7 @@ window.SITE_MANIFEST = {
       num: "M1",
       title: "Text Foundations",
       pages: [
-        { slug: "cleaning-and-normalisation", title: "Cleaning & Normalisation" },
+        { slug: "cleaning-and-normalisation", title: "Cleaning & Normalization" },
         { slug: "tokenization-in-practice", title: "Tokenization in Practice" },
         { slug: "classical-features-tfidf-bm25", title: "Classical Features: BoW, TF-IDF, BM25" },
         { slug: "classical-models", title: "Classical Models: LogReg, NB, SVM, fastText" }
@@ -78,7 +78,7 @@ window.SITE_MANIFEST = {
       num: "M6",
       title: "Text → Text",
       pages: [
-        { slug: "summarisation", title: "Summarisation" },
+        { slug: "summarisation", title: "Summarization" },
         { slug: "translation", title: "Translation" },
         { slug: "rewriting-and-correction", title: "Rewriting, Correction & Style" },
         { slug: "question-answering", title: "Question Answering" },
@@ -113,7 +113,7 @@ window.SITE_MANIFEST = {
       pages: [
         { slug: "eval-design-and-gold-sets", title: "Eval Design & Gold Sets" },
         { slug: "classification-metrics", title: "Classification Metrics" },
-        { slug: "extraction-metrics", title: "Sequence-Labelling & Extraction Metrics" },
+        { slug: "extraction-metrics", title: "Sequence-Labeling & Extraction Metrics" },
         { slug: "generation-metrics", title: "Generation Metrics" },
         { slug: "llm-judges-faithfulness-human-eval", title: "LLM Judges, Faithfulness & Human Eval" },
         { slug: "significance-online-and-tooling", title: "Significance, Online Tests & Tooling" }
@@ -140,7 +140,7 @@ window.SITE_MANIFEST = {
         { slug: "content-moderation", title: "Content Moderation" },
         { slug: "document-extraction", title: "Document Extraction" },
         { slug: "semantic-search", title: "Semantic Product & Knowledge Search" },
-        { slug: "transcript-summarisation-service", title: "Transcript Summarisation Service" },
+        { slug: "transcript-summarisation-service", title: "Transcript Summarization Service" },
         { slug: "batch-sentiment-analytics", title: "Batch Sentiment & Voice of Customer" },
         { slug: "intent-router-with-llm-fallback", title: "Intent Router with LLM Fallback" }
       ]
@@ -151,7 +151,7 @@ window.SITE_MANIFEST = {
       title: "Interview",
       pages: [
         { slug: "fundamentals-and-model-families", title: "Interview: Fundamentals & Model Families" },
-        { slug: "tasks-and-modelling-choices", title: "Interview: Tasks & Modelling Choices" },
+        { slug: "tasks-and-modelling-choices", title: "Interview: Tasks & Modeling Choices" },
         { slug: "evaluation-questions", title: "Interview: Evaluation" },
         { slug: "production-and-system-design", title: "Interview: Production & System Design" }
       ]
