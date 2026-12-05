@@ -34,38 +34,38 @@ IA.widget('latest-per-key', (root, ctx) => {
     if (st.m === 'distinct' || st.m === 'rownum') {
       order = R.slice().sort(cmp(tb)).map((r) => r.id); rowsRead = 7;
       if (!tb) { const i5 = order.indexOf(5), i6 = order.indexOf(6); if (i5 > i6) { order[i5] = 6; order[i6] = 5; } cls[5] = cls[6] = 'tie'; }
-      push(`Sort by <code>device_id, ts DESC${tb ? ', id DESC' : ''}</code> (or read an index in that order). Every row is read.` + (tb ? '' : ' Ids 5 and 6 compare <b>equal</b>: their relative order is up to the sort, not you.'));
+      push(`Sort by <code>device_id, ts DESC${tb ? ', id DESC' : ''}</code> (or read an index in that order). Postgres reads every row.` + (tb ? '' : ' Ids 5 and 6 compare <b>equal</b>, so the sort decides their order, not your query.'));
       let prev = null, n = 0;
       for (const id of order) { const r = byId(id);
         n = r.d === prev ? n + 1 : 1; const first = n === 1; prev = r.d;
         Object.keys(cls).forEach((k) => { if (cls[k] === 'cur') delete cls[k]; });
         cls[id] = first ? 'keep' : 'drop';
-        if (st.m === 'rownum') note[id] = 'rn = ' + n; else note[id] = first ? 'first of device ' + r.d : 'same device → skip';
+        if (st.m === 'rownum') note[id] = 'rn = ' + n; else note[id] = first ? 'first of device ' + r.d : 'same device: skip';
         if (r.d === 2 && !tb && first) note[id] += '  ⚠ arbitrary';
-        push(st.m === 'rownum' ? `Row ${id}: device ${r.d}, ${r.ts} → <code>row_number</code> = ${n}. ${first ? 'Kept by <code>WHERE rn = 1</code>.' : 'Filtered out.'}` : `Row ${id}: ${first ? 'first row of device ' + r.d + ' in this order → <b>keep</b>.' : 'device ' + r.d + ' already emitted → skip (Unique node).'}` + (r.d === 2 && first && !tb ? ' Without a tie-breaker, this could just as well have been the other 12:00 row.' : ''));
+        push(st.m === 'rownum' ? `Row ${id}: device ${r.d}, ${r.ts}, so <code>row_number</code> = ${n}. ${first ? '<code>WHERE rn = 1</code> keeps it.' : '<code>WHERE rn = 1</code> filters it out.'}` : `Row ${id}: ${first ? 'first row of device ' + r.d + ' in this order, so <b>keep</b> it.' : 'device ' + r.d + ' was already output, so the Unique node skips it.'}` + (r.d === 2 && first && !tb ? ' Without a tie-breaker, the other 12:00 row could have come first instead.' : ''));
       }
     } else if (st.m === 'lateral') {
       devs = DEV.map((d) => ({ d, c: '', got: '' }));
-      push('Drive from the small <code>devices</code> table. For each device, run the subquery: one descent of the index <code>(device_id, ts DESC, id DESC)</code>, stop after 1 row.');
+      push('Start from the small <code>devices</code> table. For each device, run the subquery. It descends the index <code>(device_id, ts DESC, id DESC)</code> once and stops after 1 row.');
       for (const dv of devs) { devs.forEach((x) => { if (x.c === 'cur') x.c = ''; }); dv.c = 'cur';
         Object.keys(cls).forEach((k) => { if (cls[k] === 'cur') delete cls[k]; });
         const rows = R.filter((r) => r.d === dv.d).sort(cmp(tb));
-        if (!rows.length) { dv.c = 'none'; dv.got = 'NULLs'; push(`Device ${dv.d}: the index has no entries → LIMIT 1 returns nothing. <code>LEFT JOIN … ON true</code> keeps the device with NULLs; <code>CROSS JOIN LATERAL</code> would drop it.`); continue; }
+        if (!rows.length) { dv.c = 'none'; dv.got = 'NULLs'; push(`Device ${dv.d}: the index has no entries, so LIMIT 1 returns nothing. <code>LEFT JOIN … ON true</code> keeps the device with NULLs. <code>CROSS JOIN LATERAL</code> would drop it.`); continue; }
         const w = rows[0]; cls[w.id] = 'keep'; rowsRead += 1; dv.got = 'id ' + w.id; note[w.id] = 'LIMIT 1 for device ' + dv.d + (dv.d === 2 && !tb ? '  ⚠ arbitrary' : '');
-        push(`Device ${dv.d}: seek to <code>device_id = ${dv.d}</code>, the first index entry is the newest: <b>id ${w.id}</b>. Other rows are never read.` + (dv.d === 2 && !tb ? ' Without <code>id DESC</code> either 12:00 row may come first.' : ''));
+        push(`Device ${dv.d}: seek to <code>device_id = ${dv.d}</code>. The first index entry is the newest: <b>id ${w.id}</b>. Postgres never reads the other rows.` + (dv.d === 2 && !tb ? ' Without <code>id DESC</code>, either 12:00 row may come first.' : ''));
       }
     } else {
-      push(`For each row, ask: is there a newer row for the same device? <code>${tb ? '(n.ts, n.id) &gt; (r.ts, r.id)' : 'n.ts &gt; r.ts'}</code>`);
+      push(`For each row, ask whether a newer row exists for the same device: <code>${tb ? '(n.ts, n.id) &gt; (r.ts, r.id)' : 'n.ts &gt; r.ts'}</code>`);
       for (const r of R) { Object.keys(cls).forEach((k) => { if (cls[k] === 'cur') delete cls[k]; });
         const newer = R.filter((n) => n.d === r.d && (n.ts > r.ts || (tb && n.ts === r.ts && n.id > r.id)));
         rowsRead += 1;
         cls[r.id] = newer.length ? 'drop' : 'keep'; note[r.id] = newer.length ? 'newer: id ' + newer.map((n) => n.id).join(', ') : 'no newer row';
-        push(`Row ${r.id} (device ${r.d}, ${r.ts}): ` + (newer.length ? `newer sibling exists (id ${newer.map((n) => n.id).join(', ')}) → drop.` : 'nothing newer → <b>keep</b>.') + (r.d === 2 && r.ts === '12:00' && !tb ? ' The other 12:00 row is not <i>strictly</i> newer, so <b>both</b> tied rows are kept.' : ''));
+        push(`Row ${r.id} (device ${r.d}, ${r.ts}): ` + (newer.length ? `a newer row exists (id ${newer.map((n) => n.id).join(', ')}), so drop it.` : 'nothing is newer, so <b>keep</b> it.') + (r.d === 2 && r.ts === '12:00' && !tb ? ' The other 12:00 row is not <i>strictly</i> newer, so <b>both</b> tied rows are kept.' : ''));
       }
     }
     Object.keys(cls).forEach((k) => { if (cls[k] === 'cur' || cls[k] === 'tie') delete cls[k]; });
     const kept = Object.values(cls).filter((v) => v === 'keep').length + (devs ? devs.filter((x) => x.c === 'none').length : 0);
-    S.push(Object.assign({}, S[S.length - 1], { cls, say: `Done: <b>${kept} result rows</b>. ` + (tb ? 'With <code>id</code> as the tie-breaker the answer is deterministic: device 2 → id 6.' : (st.m === 'anti' ? 'The tie produced two rows for device 2.' : 'Device 2’s pick is arbitrary: it can change between runs or plans.')) + (st.m === 'lateral' ? ' LATERAL also reported device 4, which no sort-based method can see.' : '') }));
+    S.push(Object.assign({}, S[S.length - 1], { cls, say: `Done: <b>${kept} result rows</b>. ` + (tb ? 'With <code>id</code> as the tie-breaker, the answer is the same every run: device 2 → id 6.' : (st.m === 'anti' ? 'The tie produced two rows for device 2.' : 'Device 2’s pick is arbitrary. It can change between runs or plans.')) + (st.m === 'lateral' ? ' LATERAL also reported device 4, which the sort-based methods can’t see because it has no readings.' : '') }));
     return S;
   }
   const tableHost = el('div', { class: 'tscroll' }), devHost = el('div', { class: 'devs' });
