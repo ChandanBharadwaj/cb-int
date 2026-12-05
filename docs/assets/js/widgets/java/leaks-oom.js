@@ -106,7 +106,7 @@ IA.widget('leaks-oom', (root, ctx) => {
       areas.forEach(([id, x, y, w, h, l]) => N(id, x, y, w, h, l, '', { fs: 12 }));
       const K = [
         ['heap', 'Java heap space', 'live set > -Xmx (leak, or genuinely too small heap, or one giant allocation)', 'heap dump → dominator tree'],
-        ['heap', 'GC overhead limit exceeded', 'Parallel GC spends > 98% of its time in GC and recovers < 2% of the heap, so the heap is full of live data', 'same as heap space'],
+        ['heap', 'GC overhead limit exceeded', 'Parallel GC (and G1 from JDK 26) spends > 98% of its time in GC and recovers < 2% of the heap, so the heap is full of live data', 'same as heap space'],
         ['heap', 'Requested array size exceeds VM limit', 'an array near Integer.MAX_VALUE elements, e.g. a size computed from bad input', 'find the allocation in the stack trace (here it IS the culprit)'],
         ['meta', 'Metaspace', 'too many classes: class-loader leak, runaway proxy or script generation', 'jcmd VM.classloader_stats, heap dump: loaders'],
         ['ccs', 'Compressed class space', 'class metadata pointers > CompressedClassSpaceSize (1 GB default)', 'same as Metaspace'],
