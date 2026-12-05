@@ -48,7 +48,7 @@ IA.register({
   scenarios: [
     { title: 'Prices stay wrong for exactly five minutes after some updates',
       symptom: 'Now and then, after a price change, the product page shows the old price for ~300 s. The write path does “update DB, delete key”.',
-      diagnose: 'Logs show a cache SET for the key a few ms <i>after</i> the DEL. It came from a request that ran its SELECT before the UPDATE committed.',
+      diagnose: '# Logs: a cache SET for the key lands a few ms AFTER the DEL.\n# It came from a request that ran its SELECT before the UPDATE committed.',
       cause: 'The stale-fill race. A reader missed and read the old row. It then stalled in a garbage-collection (GC) pause. It wrote the old value after the writer’s delete, and the TTL was 300 s.',
       fix: '<ul><li>Versioned fills: store <code>{version, value}</code>, and SET only if the version is newer (a Lua compare-and-set script).</li><li>Or invalidate from CDC, plus a second delete shortly after.</li><li>Lower the TTL for price data.</li></ul>',
       fixCode: `-- KEYS[1]=key ARGV[1]=version ARGV[2]=payload ARGV[3]=ttl

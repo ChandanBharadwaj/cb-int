@@ -140,10 +140,10 @@ IA.widget('concurrency-classics', (root, ctx) => {
       P(st, () => { S.out.push(String(S.buf.shift())); S.t.c = 'RUN'; S.hot = 'c'; S.note = 'consumer took 1 and is busy with it (slow)'; }, 'The consumer takes <b>1</b> and starts working on it. It is slower than the producer.');
       put(2); put(3); put(4);
       P(st, () => { S.t.p = 'WAIT'; S.hot = 'p'; S.banner = 'back-pressure'; S.bannerC = C.warn; S.note = 'put(5) on a full queue: the producer waits'; }, 'The producer tries <code>put(5)</code>, but the buffer is full. It waits on <code>notFull</code>. This is <b>back-pressure</b>: a fast producer can’t outrun a slow consumer or fill the heap.');
-      P(st, () => { S.out.push(String(S.buf.shift())); S.t.c = 'RUN'; S.hot = 'c'; S.note = 'take() frees a slot and signals notFull'; }, 'The consumer takes <b>2</b>. A slot is free, so <code>notFull</code> is signalled.');
+      P(st, () => { S.out.push(String(S.buf.shift())); S.t.c = 'RUN'; S.hot = 'c'; S.note = 'take() frees a slot and signals notFull'; }, 'The consumer takes <b>2</b>. A slot is free, so <code>notFull</code> is signaled.');
       P(st, () => { S.buf.push(5); S.made++; S.t.p = 'RUN'; S.hot = 'p'; S.banner = null; S.note = 'producer wakes, re-checks "while full", then puts 5'; }, 'The producer wakes, re-checks its <code>while (full)</code> condition, and puts <b>5</b>.');
       P(st, () => { S.buf.push(-1); S.made++; S.note = 'poison pill (-1): "no more items"'; }, 'Done producing: it puts a <b>poison pill</b> (−1) so the consumer knows when to stop. One pill per consumer.');
-      P(st, () => { while (S.buf.length > 1) S.out.push(String(S.buf.shift())); S.note = 'consumer drains 3, 4, 5'; }, 'The consumer drains 3, 4, 5, in FIFO order.');
+      P(st, () => { while (S.buf.length > 1) S.out.push(String(S.buf.shift())); S.note = 'consumer drains 3, 4, 5'; }, 'The consumer drains 3, 4, 5, in first-in, first-out (FIFO) order.');
       P(st, () => { S.buf.shift(); S.t.c = 'DONE'; S.t.p = 'DONE'; S.hot = null; S.banner = 'both threads exited'; S.bannerC = C.ok; S.note = 'consumer took the pill and returned'; }, 'It takes the pill and returns. Both threads end, so the JVM can exit. Without the pill the consumer would wait in <code>take()</code> forever.');
     } else if (mode === 'ring') {
       code('Semaphore[] s = { new Semaphore(1), new Semaphore(0), new Semaphore(0) };\n// thread k: for (v = k + 1; v <= 9; v += 3) {\n//     s[k].acquire();  print(v);  s[(k + 1) % 3].release();\n// }');
@@ -160,7 +160,7 @@ IA.widget('concurrency-classics', (root, ctx) => {
       for (let p = 0; p < 5; p++) {
         P(st, () => { S.forks[left(p)] = p; S.p[p] = 'HOLD 1'; S.hot = p; S.note = `P${p} picks up its left fork f${left(p)}`; }, `P${p} takes its left fork <b>f${left(p)}</b>.`);
       }
-      P(st, () => { S.p = S.p.map(() => 'BLOCKED'); S.cycle = true; S.banner = 'deadlock'; S.bannerC = C.err; S.note = 'each waits for its right fork, held by its neighbour'; }, 'Now each philosopher wants its right fork, but the neighbour holds it. P0 waits for P1, P1 for P2 … P4 for P0: a <b>cycle</b>. Nobody will ever eat.');
+      P(st, () => { S.p = S.p.map(() => 'BLOCKED'); S.cycle = true; S.banner = 'deadlock'; S.bannerC = C.err; S.note = 'each waits for its right fork, held by its neighbor'; }, 'Now each philosopher wants its right fork, but the neighbor holds it. P0 waits for P1, P1 for P2 … P4 for P0: a <b>cycle</b>. Nobody will ever eat.');
       P(st, () => { S.naive = false; S.cycle = false; S.forks = [null, null, null, null, null]; S.p = Array(5).fill('THINK'); S.banner = null; S.hot = null; S.note = 'fix: everyone takes min(left, right) first'; }, 'Fix: take the <b>lower-numbered</b> fork first. For P0–P3 that is still the left fork. For <b>P4</b> (forks f4 and f0) it is <b>f0</b>, its right fork.');
       for (let p = 0; p < 4; p++) P(st, () => { S.forks[p] = p; S.p[p] = 'HOLD 1'; S.hot = p; S.note = `P${p} takes f${p}`; }, `P${p} takes f${p}.`);
       P(st, () => { S.p[4] = 'WAIT'; S.hot = 4; S.note = 'P4 wants f0 first; P0 has it, so P4 waits holding nothing'; }, '<b>P4</b> reaches for <b>f0</b> first, but P0 has it, so P4 waits <i>holding nothing</i>. That leaves <b>f4</b> free.');

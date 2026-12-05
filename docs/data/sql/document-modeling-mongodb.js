@@ -75,7 +75,7 @@ INSERT INTO orders VALUES
       fix: 'Use the bucket pattern: one document per device per hour (<code>{deviceId, hour, readings: [...], count}</code>). Or use MongoDB time-series collections (5.0+). Migrate by splitting the array in a background job.' },
     { title: 'Order history page is slow after sharding',
       symptom: '“Last 20 orders for customer 7” went from 5 ms to 300 ms after the move to 6 shards.',
-      diagnose: '<code>explain()</code> shows <code>SHARD_MERGE</code> across all 6 shards.',
+      diagnose: '// explain() shows SHARD_MERGE across all 6 shards',
       cause: 'The shard key was hashed <code>_id</code>. The query filters on <code>customerId</code>, which is not in the shard key. So mongos, the query router, sends the query to every shard and merges the results.',
       fix: 'Shard on <code>{ customerId: 1, _id: 1 }</code>, or on hashed <code>customerId</code> if there are many customers of similar size. Since 5.0, <code>reshardCollection</code> changes the key online, but it copies the whole collection. 8.0 made resharding much faster. In 4.4 you can only refine the key by adding suffix fields.' },
     { title: 'Customer sees an order “disappear” after a failover',

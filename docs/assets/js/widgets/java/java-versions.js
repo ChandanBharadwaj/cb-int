@@ -32,7 +32,7 @@ IA.widget('java-versions', (root, ctx) => {
     { v: 21, d: 2023.7, lts: true, h: 'Java 21 (LTS) · September 2023', f: ['Virtual threads', 'Pattern matching for switch + record patterns', 'Sequenced collections (getFirst, reversed…)', 'Generational ZGC (opt-in)', 'Previews: structured concurrency, scoped values'] },
     { v: 24, d: 2025.2, h: 'Java 22–24 · 2024–2025', f: ['FFM API final (22): native calls without JNI', 'Unnamed variables and patterns: _ (22)', 'Generational ZGC is the default ZGC mode (23)', 'Stream gatherers; Class-File API (24)', 'synchronized no longer pins virtual threads (24)'] },
     { v: 25, d: 2025.7, lts: true, h: 'Java 25 (LTS) · September 2025', f: ['The current LTS', 'Scoped values final; structured concurrency still preview', 'Flexible constructor bodies; module import declarations', 'Compact source files and instance main: void main()', 'Compact object headers (opt-in); generational Shenandoah'] },
-    { v: 27, d: 2026.7, h: 'Java 26–27 · March and September 2026', f: ['Feature releases, not LTS', '26: HTTP/3 in HttpClient; Applet API removed', '26: warnings when reflection mutates final fields', '27: G1 is the default GC in all environments', 'Still preview: structured concurrency (26), lazy constants (27)'] }
+    { v: 27, d: 2026.7, h: 'Java 26–27 · March and September 2026', f: ['Feature releases, not LTS', '26: HTTP/3 in HttpClient; Applet API removed', '26: warnings when reflection mutates final fields', '27: G1 default everywhere; compact object headers on', 'Still preview in 27: structured concurrency, lazy constants'] }
   ];
   const HOPS = [
     { from: 8, to: 11, breaks: ['javax.xml.bind / JAX-WS / CORBA removed', 'Version string "1.8.0_x" → "11.0.x"', 'Default GC Parallel → G1', 'Illegal-reflective-access warnings'], fixes: ['Add jakarta.xml.bind + jaxb-runtime jars', 'Use Runtime.version().feature()', 'Compare GC logs; pick GC explicitly', 'Upgrade libraries now, while it is a warning'] },
@@ -80,7 +80,7 @@ IA.widget('java-versions', (root, ctx) => {
     }
     if (mode === 'migrate' && S.done) {
       stage.append(R(16, 124, W - 32, 200, { fill: 'var(--surface-2)', stroke: 'var(--ok)', sw: 2 }));
-      ['Order that works: build tools → libraries → JDK in CI → JDK in prod → new features.', 'Scan first: jdeps --jdk-internals and jdeprscan on every jar, not just yours.', 'Set JVM flags explicitly (GC, heap %, charsets), so new defaults can’t change behavior.', 'Spring Boot 2 → 3 is its own hop: Java 17+, javax → jakarta, Hibernate 6.', 'Then adopt: records, switch patterns, virtual threads, scoped values, gatherers.'].forEach((t, i) => stage.append(T(32, 156 + i * 34, (i + 1) + '. ' + t, { fs: 12.5 })));
+      ['Order that works: build tools → libraries → JDK in CI → JDK in prod → new features.', 'Scan first: jdeps --jdk-internals and jdeprscan on every jar, not only yours.', 'Set JVM flags explicitly (GC, heap %, charsets), so new defaults can’t change behavior.', 'Spring Boot 2 → 3 is its own hop: Java 17+, javax → jakarta, Hibernate 6.', 'Then adopt: records, switch patterns, virtual threads, scoped values, gatherers.'].forEach((t, i) => stage.append(T(32, 156 + i * 34, (i + 1) + '. ' + t, { fs: 12.5 })));
     }
     statLine();
   }
@@ -92,13 +92,13 @@ IA.widget('java-versions', (root, ctx) => {
   function plan() {
     const st = [];
     if (mode === 'timeline') {
-      REL.forEach((r, i) => st.push({ run: () => { S.sel = i; S.seen.add(i); }, t: () => (r.lts ? `<b>${r.h}</b>. LTS releases get years of updates from vendors; most teams move from one to the next.` : `<b>${r.h}</b>. A feature release: supported until the next one, six months later. Its finished features land in the next LTS.`) + (r.v === 21 ? ' This site assumes Java 21 unless a page says otherwise.' : r.v === 25 ? ' This is the current LTS.' : '') }));
+      REL.forEach((r, i) => st.push({ run: () => { S.sel = i; S.seen.add(i); }, t: () => (r.lts ? `<b>${r.h}</b>. LTS releases get years of updates from vendors. Most teams move from one LTS to the next.` : `<b>${r.h}</b>. A feature release. It gets updates only until the next release, six months later. Its finished features land in the next LTS.`) + (r.v === 21 ? ' This site assumes Java 21 unless a page says otherwise.' : r.v === 25 ? ' This is the current LTS.' : '') }));
     } else {
       HOPS.forEach((h, i) => {
         st.push({ run: () => { S.hop = i; S.fixed = false; S.done = false; }, t: `Hop ${i + 1}: <b>Java ${h.from} → ${h.to}</b>. These are the things that typically break. Step again for the fixes.` });
         st.push({ run: () => { S.fixed = true; }, t: `Fixes for Java ${h.from} → ${h.to}. Most are library and build upgrades rather than code changes.` });
       });
-      st.push({ run: () => { S.hop = null; S.done = true; }, t: 'The playbook. You can jump straight from 8 to 25. But you pay for every hop’s traps at once, so scan for all of them first.' });
+      st.push({ run: () => { S.hop = null; S.done = true; }, t: 'The playbook. You can jump straight from 8 to 25. But then every hop’s traps hit at once, so scan for all of them first.' });
     }
     return st;
   }

@@ -72,7 +72,7 @@ INSERT INTO product (id, title, body) VALUES
   scenarios: [
     { title: 'Indexing throughput collapses after a “fix” for stale search',
       symptom: 'After a release, bulk indexing fell from 20k docs/s to 800 docs/s. The segment count per shard jumped into the thousands, and the CPU is busy merging.',
-      diagnose: '<code>GET _cat/segments</code> shows thousands of tiny segments. The client now sends <code>?refresh=true</code> on every write.',
+      diagnose: 'GET _cat/segments\n# -> thousands of tiny segments\n# the client now sends ?refresh=true on every write',
       cause: 'A developer added <code>refresh=true</code> so a newly created item would show up in the list. Each request forced a refresh and created a tiny segment. Background merges then had to combine them all.',
       fix: '<ul><li>Remove the forced refresh.</li><li>Use <code>refresh=wait_for</code> only on the one user-facing write, or show the new item optimistically in the UI.</li><li>For backfills, set <code>refresh_interval: -1</code> and replicas to 0, then restore both.</li></ul>',
       fixCode: 'PUT products/_settings\n{ "index": { "refresh_interval": "-1", "number_of_replicas": 0 } }\n// ... bulk load ...\nPUT products/_settings\n{ "index": { "refresh_interval": "1s", "number_of_replicas": 1 } }', lang: 'json' },
