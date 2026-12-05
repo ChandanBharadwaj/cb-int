@@ -1,4 +1,4 @@
-# cb-ml — Modern AI/ML &amp; GenAI, the pragmatic way
+# cb-ml — Modern AI/ML & GenAI, the pragmatic way
 
 A hands-on, **mobile-friendly** learning site for modern AI/ML, Deep Learning, Transformers,
 NLP, Gen AI, LLMs and SLMs — built for engineers who ship. Every topic comes with an
@@ -20,12 +20,24 @@ Once GitHub Pages is enabled, it's here:
 
 ## What's inside
 
-- **Part 1 · Foundations** — What is ML? · Classical ML · Neural Networks &amp; Deep Learning · Tokenization, Embeddings &amp; NLP · Transformers &amp; Self-Attention · GenAI, LLMs &amp; SLMs
-- **Part 2 · Building with LLMs** — Prompt Engineering · RAG · Vector DBs &amp; Embeddings · Agents
-- **Part 3 · Train · Tune · Optimize · Evaluate** — Fine-tuning · Inference Optimization · Fitting &amp; Generalization · Metrics &amp; Evaluation
-- **Part 4 · Production &amp; Problem-Solving** — MLOps &amp; Production · When to Use ML (the ladder) · Problem → Solution · Multimodal
+- **Part 1 · Foundations** — What is ML? · When to Use ML (the ladder) · Classical ML · Fitting &amp; Generalization · Neural Networks &amp; Deep Learning · Tokenization, Embeddings &amp; NLP · Transformers &amp; Self-Attention · GenAI, LLMs &amp; SLMs
+- **Part 2 · Building with LLMs** — Prompt Engineering · Vector DBs &amp; Embeddings · RAG · Agents
+- **Part 3 · Train · Tune · Optimize · Evaluate** — Fine-tuning · Inference Optimization · Metrics &amp; Evaluation
+- **Part 4 · Production &amp; Problem-Solving** — MLOps &amp; Production · Problem → Solution · Multimodal
+- **Reference** — Glossary of every abbreviation and term used on the site
 
-Pages are added one at a time so each stays rich and complete.
+All 18 topic pages are live. Page order lives in one place: `CBML_NAV` in `assets/app.js`.
+
+## Writing style
+
+Pages are written for an engineer meeting the topic for the first time:
+
+- One idea per sentence, about 20 words at most. Active voice.
+- Plain words first, then the term in brackets. Spell out every abbreviation on first use, and link it to the glossary.
+- Explain each concept as: what it is → why it exists → a tiny example → the catch.
+- Say exactly what goes wrong; no vague warnings.
+- No filler (“just”, “simply”, “obviously”, “magic”, “huge deal”).
+- One term per concept, US spelling, numbers instead of adjectives.
 
 ## Tech
 

@@ -18,8 +18,12 @@ window.CBML_NAV = [
     items: [
       { href: "p1-what-is-ml.html", title: "What is Machine Learning?",
         desc: "The plain-language foundation: learning paradigms, features vs labels, training vs inference, and the end-to-end ML lifecycle." },
+      { href: "p4-when-to-use-ml.html", title: "When to Use ML (the Ladder)",
+        desc: "The escalation ladder: algorithm → classical ML → DL → LLM, with CPU/GPU & cost." },
       { href: "p1-classical-ml.html", title: "Classical Machine Learning",
         desc: "The baselines that still win — linear/logistic regression, decision trees, random forests, gradient-boosted trees, k-NN & k-means." },
+      { href: "p3-fitting-generalization.html", title: "Fitting & Generalization",
+        desc: "Over/underfitting, bias-variance, regularization, double descent, leakage." },
       { href: "p1-neural-networks.html", title: "Neural Networks & Deep Learning",
         desc: "From a single neuron to a deep network: the forward pass, backpropagation, gradient descent, and choosing DL over classical ML." },
       { href: "p1-tokenization-embeddings.html", title: "Tokenization, Embeddings & NLP",
@@ -36,10 +40,10 @@ window.CBML_NAV = [
     items: [
       { href: "p2-prompt-engineering.html", title: "Prompt Engineering",
         desc: "Few-shot, CoT/ReAct, structured output, and prompt-injection defence." },
-      { href: "p2-rag.html", title: "RAG",
-        desc: "Chunking, hybrid search, re-ranking, evaluation, and the real failure modes." },
       { href: "p2-vector-db-embeddings.html", title: "Vector DBs & Embeddings",
         desc: "Similarity metrics, ANN indexes (HNSW/IVF), hybrid + metadata filtering." },
+      { href: "p2-rag.html", title: "RAG",
+        desc: "Chunking, hybrid search, re-ranking, evaluation, and the real failure modes." },
       { href: "p2-agents.html", title: "Agents & Tool Use",
         desc: "ReAct loops, function calling, memory, MCP, and agent evaluation." },
     ],
@@ -52,8 +56,6 @@ window.CBML_NAV = [
         desc: "LoRA/QLoRA, RLHF vs DPO, and the decision: fine-tune vs RAG vs prompt." },
       { href: "p3-inference-optimization.html", title: "Inference Optimization",
         desc: "KV cache, quantization, batching, speculative decoding, latency SLAs." },
-      { href: "p3-fitting-generalization.html", title: "Fitting & Generalization",
-        desc: "Over/underfitting, bias-variance, regularization, double descent, leakage." },
       { href: "p3-metrics-evaluation.html", title: "Metrics & Evaluation",
         desc: "Precision/recall/threshold/calibration + LLM eval and LLM-as-judge." },
     ],
@@ -64,12 +66,18 @@ window.CBML_NAV = [
     items: [
       { href: "p4-mlops-production.html", title: "MLOps & Production",
         desc: "Drift/monitoring, canary/shadow deploys, guardrails, PII, responsible AI." },
-      { href: "p4-when-to-use-ml.html", title: "When to Use ML (the Ladder)",
-        desc: "The escalation ladder: algorithm → classical ML → DL → LLM, with CPU/GPU & cost." },
       { href: "p4-problem-solving.html", title: "Problem → Solution",
         desc: "Case studies mapping a problem to the right ML/GenAI combination." },
       { href: "p4-multimodal.html", title: "Multimodal (Overview)",
         desc: "VLMs/CLIP, diffusion, VQA, and multimodal RAG." },
+    ],
+  },
+  {
+    part: "Reference",
+    label: "Look-ups",
+    items: [
+      { href: "glossary.html", title: "Glossary",
+        desc: "Every abbreviation and term used on this site, explained in one or two plain sentences." },
     ],
   },
 ];
@@ -127,7 +135,10 @@ window.CBML_NAV = [
     var host = doc.getElementById("pageNav");
     if (!host) return;
     var flat = [];
-    window.CBML_NAV.forEach(function (g) { g.items.forEach(function (it) { flat.push(it); }); });
+    window.CBML_NAV.forEach(function (g) {
+      if (g.part === "Reference") return;          // look-up pages sit outside the reading order
+      g.items.forEach(function (it) { flat.push(it); });
+    });
     var built = flat.filter(function (it) { return !it.soon; });
     var idx = built.findIndex(function (it) { return it.href === current; });
     if (idx === -1) return;                       // current page not in the built list
