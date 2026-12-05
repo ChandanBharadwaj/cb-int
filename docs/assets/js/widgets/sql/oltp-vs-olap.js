@@ -63,19 +63,19 @@ IA.widget('oltp-vs-olap', (root, ctx) => {
       const g = {}; D.forEach((r) => { g[r[1]] = (g[r[1]] || 0) + r[4]; }); return Object.entries(g).map(([a, b]) => `${a}: ${b}`).join(' · '); };
     if (lay === 'row') {
       const ps = q === 'point' ? [1] : [0, 1, 2];
-      if (q === 'point') F.push(['A B-tree on <code>id</code> says row 4 lives on page 1 (Postgres stores a TID). One page to read.', () => {}]);
-      ps.forEach((p) => F.push([q === 'point' ? 'Read page 1. The whole row is right there: all 5 values in one place. This is what row stores are built for.' : `Read page ${p}. To get ${S.need.length === 1 ? 'one amount' : 'region + amount'} per row we must load every column of both rows on the page.`,
+      if (q === 'point') F.push(['A B-tree index on <code>id</code> says row 4 lives on page 1. Postgres stores this address as a tuple ID (TID). One page to read.', () => {}]);
+      ps.forEach((p) => F.push([q === 'point' ? 'Read page 1. The whole row is right there: all 5 values in one place. This is what row stores are built for.' : `Read page ${p}. To get ${S.need.length === 1 ? 'one amount' : 'region + amount'} per row, Postgres loads every column of both rows on the page.`,
         () => { P[p].classList.add('read'); cnt.pages++; [2 * p, 2 * p + 1].forEach((r) => COLS.forEach((_, ci) => { const need = S.rows.includes(r) && S.need.includes(ci); mark(r, ci, need); cnt.read++; if (need) cnt.need++; })); paintStats(); }]));
-      F.push([q === 'point' ? `Done: 1 page, 10 values read, 5 used (the neighbour row came along). Result: ${result()}.` : `Done: every page read; only ${Math.round(100 * cnt.need / 30) || (S.need.length * 6 / 30 * 100).toFixed(0)}% of the values were useful. With 40 columns instead of 5, it would be ~${S.need.length === 1 ? '2.5' : '5'}%.`,
+      F.push([q === 'point' ? `Done: 1 page, 10 values read, 5 used (the neighbor row came along). Result: ${result()}.` : `Done: every page read; only ${Math.round(100 * cnt.need / 30) || (S.need.length * 6 / 30 * 100).toFixed(0)}% of the values were useful. With 40 columns instead of 5, it would be ~${S.need.length === 1 ? '2.5' : '5'}%.`,
         () => { out.textContent = '→ ' + result(); }]);
     } else {
       const cis = S.need;
-      if (q === 'point') F.push(['Row 4 is position 3 in every column. To rebuild the row we must touch <b>every</b> column block.', () => {}]);
+      if (q === 'point') F.push(['Row 4 is position 3 in every column. To rebuild the row, the engine must touch <b>every</b> column block.', () => {}]);
       cis.forEach((ci) => F.push([q === 'point' ? `Read the <code>${COLS[ci]}</code> block and pick position 3.` : `Read only the <code>${COLS[ci]}</code> block${P[ci]._packed ? ` (compressed: ${P[ci]._n} entries instead of 6 values)` : ''}. The other columns are never touched.`,
         () => { P[ci].classList.add('read'); cnt.pages++; const n = P[ci]._packed ? P[ci]._n : 6; cnt.read += n; cnt.need += q === 'point' ? 1 : n;
           D.forEach((_, r) => mark(r, ci, q !== 'point' || r === 3)); paintStats(); }]));
-      if (q !== 'point') F.push(['Vectorized execution: the engine sums the whole batch of values in one tight loop (SIMD-friendly), instead of calling the aggregate once per row.', () => {}]);
-      F.push([q === 'point' ? `Done: 5 blocks for one row, and 25 of 30 values read were wasted. Column stores are bad at OLTP point reads and single-row updates. ${result()}.` : `Done: ${cnt.pages} block${cnt.pages > 1 ? 's' : ''} instead of all of them. With 40 columns, this query reads ${cis.length}/40 of the data${comp ? ', and compression shrinks it again' : ''}.`,
+      if (q !== 'point') F.push(['Vectorized execution: the engine sums the whole batch of values in one tight loop, using SIMD (one CPU instruction on many values). It does not call the aggregate once per row.', () => {}]);
+      F.push([q === 'point' ? `Done: 5 blocks for one row, and 25 of 30 values read were wasted. Column stores are slow at single-row reads and updates, the bread and butter of OLTP. ${result()}.` : `Done: ${cnt.pages} block${cnt.pages > 1 ? 's' : ''} instead of all of them. With 40 columns, this query reads ${cis.length}/40 of the data${comp ? ', and compression shrinks it again' : ''}.`,
         () => { out.textContent = '→ ' + result(); }]);
     }
     return F;

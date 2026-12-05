@@ -26,7 +26,7 @@ IA.widget('oltp-vs-olap-pipeline', (root, ctx) => {
   function draw() {
     gen++; tlH.innerHTML = tlP.innerHTML = tlW.innerHTML = ''; P = []; W = [];
     for (let i = 0; i < 12; i++) { tlH.append(el('div', { class: 'w-ovop-h', text: String(i * 2).padStart(2, '0') })); const p = el('div', { class: 'w-ovop-b' }); const w = el('div', { class: 'w-ovop-b' }); P.push(p); W.push(w); tlP.append(p); tlW.append(w); }
-    stats.innerHTML = ''; cap.firstChild.textContent = mode === 'cdc' ? 'CDC reads committed changes from the WAL through a replication slot and streams them within seconds.' : 'Batch ETL runs once (here at 22:00), selecting rows with updated_at > last run.';
+    stats.innerHTML = ''; cap.firstChild.textContent = mode === 'cdc' ? 'Change Data Capture (CDC) reads committed changes from the write-ahead log (WAL) through a replication slot. It streams them within seconds.' : 'Batch ETL runs once (here at 22:00). It selects rows with updated_at > last run.';
   }
   play.addEventListener('click', async () => {
     draw(); const g = gen; const w = (ms) => sleep(reduced ? 150 : ms);
@@ -35,14 +35,14 @@ IA.widget('oltp-vs-olap-pipeline', (root, ctx) => {
       if (e) { P[i].classList.add('ev'); P[i].textContent = e[2]; cap.firstChild.textContent = `${String(i * 2).padStart(2, '0')}:00 ${e[1]} committed in Postgres.`;
         if (mode === 'cdc') { await w(500); if (g !== gen) return; W[i].classList.add('land'); W[i].textContent = e[2]; cap.firstChild.textContent += ' CDC event lands in the warehouse seconds later.'; } }
       if (mode === 'batch' && i === 11) { P[i].classList.add('load'); W[i].classList.add('land'); W[i].textContent = '#7';
-        cap.firstChild.textContent = '22:00 batch job scans the table (load on the primary) and copies the latest state of #7. #8 was inserted and deleted the same day, so it never appears, and its delete is invisible to updated_at.'; }
+        cap.firstChild.textContent = '22:00: the batch job scans the table, which loads the primary. It copies the latest state of #7. #8 was inserted and deleted the same day, so it never appears. Its delete leaves no updated_at to find.'; }
       await w(700); if (g !== gen) return;
     }
     stats.innerHTML = '';
     const S = mode === 'cdc' ? [['freshness', 'seconds'], ['events delivered', '6 / 6'], ['deletes seen', 'yes'], ['primary load', 'WAL decoding'], ['risk', 'slot retains WAL if consumer stops']]
-      : [['freshness', 'up to 24 h'], ['events delivered', 'final state only'], ['deletes seen', 'no (unless soft delete)'], ['primary load', 'table scan at run time'], ['risk', 'late commits with older updated_at are missed']];
+      : [['freshness', 'up to 24 h'], ['events delivered', 'final state only'], ['deletes seen', 'no (unless soft delete)'], ['primary load', 'table scan at run time'], ['risk', 'misses late commits that carry an older updated_at']];
     S.forEach(([a, b]) => stats.append(el('span', { class: 'w-stat', html: `${a} <b>${b}</b>` })));
-    cap.firstChild.textContent = mode === 'cdc' ? 'Every change arrived, in commit order, including the delete and the intermediate updates. Consumers must be idempotent (dedupe on PK + LSN).' : 'Simple and cheap, but stale, blind to deletes, and it loses the history of intermediate updates.';
+    cap.firstChild.textContent = mode === 'cdc' ? 'Every change arrived in commit order, including the delete and the updates in between. Consumers must handle repeats safely: drop duplicates by primary key + log position (LSN).' : 'Simple and cheap. But the copy is up to a day old, it never sees deletes, and it loses the updates between runs.';
   });
   draw();
 });

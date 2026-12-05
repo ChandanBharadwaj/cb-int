@@ -44,16 +44,16 @@ IA.widget('mvcc-vacuum-xid', (root, ctx) => {
   }
   function plan() {
     const s = [
-      { a: 50 * M, t: 'Every write transaction takes the next 32-bit xid. Visibility compares xids <b>modulo 2³²</b>: the 2.1 billion behind “next xid” are the past, the 2.1 billion ahead are the future.' },
-      { a: 200 * M, t: 'The old row’s xmin is now 200M transactions old: <code>autovacuum_freeze_max_age</code> (default 200M). Autovacuum starts an <b>anti-wraparound</b> (“to prevent wraparound”) vacuum on the table, even if autovacuum is otherwise disabled for it.' }
+      { a: 50 * M, t: 'Every write transaction takes the next 32-bit transaction ID (xid). Postgres compares xids <b>modulo 2³²</b>. The 2.1 billion behind “next xid” are the past. The 2.1 billion ahead are the future.' },
+      { a: 200 * M, t: 'The old row’s xmin is now 200M transactions old, which reaches <code>autovacuum_freeze_max_age</code> (default 200M). Autovacuum starts an <b>anti-wraparound</b> (“to prevent wraparound”) vacuum on the table. It does this even if autovacuum is disabled for that table.' }
     ];
-    if (mode === 'ok') s.push({ a: 200 * M, freeze: true, t: 'VACUUM <b>freezes</b> the row: it sets a “frozen” flag in the tuple header, meaning “older than every xid”. Now the row is visible forever, wherever the counter goes, and <code>relfrozenxid</code> moves forward.' },
-      { a: 3000 * M, freeze: true, t: 'The counter wraps past 2³² and starts again at 3. Nothing bad happens: frozen rows don’t compare xids. That is the whole job of freezing.' });
-    else s.push({ a: 1000 * M, t: 'But the vacuum cannot freeze: an old snapshot (long transaction, abandoned replication slot, orphaned prepared transaction) still might need the original xid. Age keeps growing.' },
-      { a: 1600 * M, t: '<code>vacuum_failsafe_age</code> (1.6B, PG14+): VACUUM enters failsafe mode. It skips index cleanup and ignores cost-based throttling to freeze as fast as it can. It still can’t remove what the old snapshot pins.' },
-      { a: TWO31 - 40 * M, t: 'With 40M xids left the server logs <code>WARNING: database "app" must be vacuumed within … transactions</code> on every command.' },
-      { a: TWO31 - 3 * M, t: 'With 3M left (PG14+) Postgres <b>refuses to assign new xids</b>: <code>ERROR: database is not accepting commands that assign new transaction IDs to avoid wraparound data loss</code>. Reads still work; every write fails. This is a full outage.' },
-      { a: TWO31 + 10 * M, t: 'Why the hard stop? If the counter went past here, the old row’s xmin would land in the <b>future half</b> (red) and the row would suddenly become invisible: silent data loss. Fix: end the old transaction / drop the slot, then <code>VACUUM (FREEZE, VERBOSE)</code> the oldest tables.' });
+    if (mode === 'ok') s.push({ a: 200 * M, freeze: true, t: 'VACUUM <b>freezes</b> the row. It sets a “frozen” flag in the tuple header, meaning “older than every xid”. Now the row stays visible wherever the counter goes. The table’s <code>relfrozenxid</code> moves forward.' },
+      { a: 3000 * M, freeze: true, t: 'The counter wraps past 2³² and starts again at 3. Nothing bad happens, because frozen rows skip the xid comparison. Freezing exists for exactly this moment.' });
+    else s.push({ a: 1000 * M, t: 'But the vacuum cannot freeze. Something old might still need the original xid: a long transaction, an abandoned replication slot, or an orphaned prepared transaction. The age keeps growing.' },
+      { a: 1600 * M, t: 'At <code>vacuum_failsafe_age</code> (1.6B, PG14+), VACUUM enters failsafe mode. It skips index cleanup and stops throttling itself, to freeze as fast as it can. It still can’t freeze past what the old snapshot pins.' },
+      { a: TWO31 - 40 * M, t: 'With 40M xids left, the server logs <code>WARNING: database "app" must be vacuumed within … transactions</code> on every command.' },
+      { a: TWO31 - 3 * M, t: 'With 3M left (PG14+), Postgres <b>refuses to assign new xids</b>: <code>ERROR: database is not accepting commands that assign new transaction IDs to avoid wraparound data loss</code>. Reads still work. Every write fails. For most apps this is a full outage.' },
+      { a: TWO31 + 10 * M, t: 'Why the hard stop? Past this point, the old row’s xmin would land in the <b>future half</b> (red). The row would suddenly become invisible: silent data loss. Fix: end the old transaction or drop the slot. Then run <code>VACUUM (FREEZE, VERBOSE)</code> on the oldest tables.' });
     return s;
   }
   let steps = [];

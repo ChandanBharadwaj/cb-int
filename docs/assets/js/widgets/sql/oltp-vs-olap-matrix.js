@@ -3,11 +3,11 @@ IA.widget('oltp-vs-olap-matrix', (root, ctx) => {
   const { el } = ctx;
   const H = ['Engine', 'Deployment', 'Storage / compute', 'Strong at', 'Watch out for'];
   const R = [
-    ['Postgres (baseline)', 'Self-hosted / managed', 'Row store; replicas for isolation', 'Mixed workloads up to moderate size; rollups, BRIN, partitions', 'Large scans read whole rows; shares resources with OLTP'],
-    ['ClickHouse', 'Open source self-hosted / managed cloud', 'Columnar MergeTree; shared-nothing (cloud: separated storage)', 'Very fast scans and aggregates, real-time ingest, logs/events', 'Updates/deletes are heavy; joins need care; ops if self-hosted'],
+    ['Postgres (baseline)', 'Self-hosted / managed', 'Row store; replicas for isolation', 'Mixed workloads up to moderate size; rollups, BRIN, partitions', 'Large scans read whole rows; competes with transactions for resources'],
+    ['ClickHouse', 'Open source self-hosted / managed cloud', 'Columnar MergeTree; each server owns its data (cloud: shared object storage)', 'Very fast scans and aggregates, real-time ingest, logs/events', 'Updates and deletes are costly; joins need care; you run it if self-hosted'],
     ['Snowflake', 'Managed (AWS, Azure, GCP)', 'Separated storage and compute (virtual warehouses)', 'Concurrency via independent warehouses, data sharing, ELT', 'Credit-based cost can grow with idle or oversized warehouses'],
-    ['BigQuery', 'Serverless (Google Cloud)', 'Separated; pay per bytes scanned or reserved slots', 'No cluster management, huge scans, ML/GIS functions', 'SELECT * and unpartitioned scans are expensive'],
-    ['Redshift', 'Managed (AWS), provisioned or serverless', 'Columnar MPP; RA3 separates managed storage', 'AWS-native warehousing, Postgres-like SQL', 'Sort/dist keys and vacuum/analyze tuning on provisioned clusters'],
+    ['BigQuery', 'Serverless (Google Cloud)', 'Separated; pay per bytes scanned or for reserved capacity (slots)', 'No cluster management, huge scans, ML/GIS functions', 'SELECT * and unpartitioned scans are expensive'],
+    ['Redshift', 'Managed (AWS), provisioned or serverless', 'Columnar, massively parallel (MPP); RA3 nodes separate managed storage', 'AWS-native warehousing, Postgres-like SQL', 'Sort and distribution keys, VACUUM and ANALYZE tuning on provisioned clusters'],
     ['DuckDB', 'Embedded library (in-process)', 'Columnar, vectorized, single machine', 'Local analytics, Parquet/CSV, notebooks, CI tests', 'Single-node; not a multi-user server']
   ];
   let q = '', sortC = 0, dir = 1, f = 'all';
