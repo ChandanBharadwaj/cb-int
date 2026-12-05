@@ -4,11 +4,11 @@ IA.widget('choosing-collections-bigo', (root, ctx) => {
   const OPS = [
     ['idx', 'get(i)', 'Positional read.'],
     ['end', 'add/remove at end', 'Add or remove at the end. * = on average: now and then a grow copies the array.'],
-    ['front', 'add/remove at front', 'Queue/stack at the head.'],
+    ['front', 'add/remove at front', 'Queue or stack work at the head.'],
     ['find', 'contains / get(key)', 'Find by value or key.'],
     ['mid', 'insert mid (iterator)', 'Insert or remove where the iterator already is. Getting there is O(n) for every list.'],
     ['minmax', 'min / max / ordered', 'Smallest or largest element, or walking in sorted order.'],
-    ['mem', 'memory / element', 'Approximate overhead per element on 64-bit HotSpot with compressed oops, excluding the element object itself.']
+    ['mem', 'memory / element', 'Approximate overhead per element on 64-bit HotSpot with compressed pointers (4-byte references), excluding the element object itself.']
   ];
   const ROWS = [
     ['ArrayList', { idx: '1', end: '1*', front: 'n', find: 'n', mid: 'n', minmax: 'n', mem: '≈4 B + slack' }],
@@ -34,7 +34,7 @@ IA.widget('choosing-collections-bigo', (root, ctx) => {
     host.innerHTML = '';
     host.append(el('table', { class: 't rg', style: { minWidth: '680px' } }, el('thead', null, el('tr', null, el('th', { text: 'collection' }), OPS.map(([id, l]) => el('th', { text: l, style: id === sel ? { color: 'var(--accent)' } : null })))), tb));
     const o = OPS.find((x) => x[0] === sel);
-    note.innerHTML = ''; note.append(el('div', { class: 't', html: `<b>${o[1]}</b>: ${o[2]} Green = O(1), blue = O(log n), orange = O(n), grey = not offered.` }));
+    note.innerHTML = ''; note.append(el('div', { class: 't', html: `<b>${o[1]}</b>: ${o[2]} Green = O(1), blue = O(log n), orange = O(n), gray = not offered.` }));
   }
   OPS.forEach(([id, l]) => { const b = el('button', { text: l, class: id === sel ? 'on' : '' }); b.addEventListener('click', () => { sel = id; [...segO.children].forEach((x) => x.classList.toggle('on', x === b)); paint(); }); segO.append(b); });
   root.append(el('div', { class: 'w-controls' }, segO), host, note);

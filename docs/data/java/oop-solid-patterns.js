@@ -2,39 +2,39 @@ IA.register({
   track: 'java',
   slug: 'oop-solid-patterns',
   title: 'SOLID & design patterns',
-  tagline: '<b>SOLID</b> is five rules for code that is easy to change: one reason to change per class, extend without editing, honest subtypes, small interfaces, and depending on abstractions. <b>Design patterns</b> are named, reusable shapes (Singleton, Factory, Builder, Strategy, Observer, Decorator, Adapter, Template method). In Spring most of them are already built in.',
+  tagline: '<b>SOLID</b> is five rules for code that is easy to change: one reason to change per class, extend without editing, honest subtypes, small interfaces, and depending on abstractions. <b>Design patterns</b> are named, reusable code shapes (Singleton, Factory, Builder, Strategy, Observer, Decorator, Adapter, Template method). Spring already implements most of them for you.',
   tldr: {
-    problem: 'Interviewers ask you to name a principle, spot the violation in a snippet and fix it, or write a thread-safe Singleton. Many candidates recite definitions but can’t show the before/after, or don’t see that Spring beans, proxies and events are these patterns.',
-    model: 'Most of SOLID and most patterns come down to one move: <b>put an interface between the code that decides and the code that does</b>, then plug implementations in (by constructor, lambda, map or container). Composition over inheritance is the default.',
-    hook: '“Where do you see these patterns in Spring?” Singleton = default bean scope. Factory = <code>@Bean</code> methods / <code>BeanFactory</code>. Decorator/Proxy = <code>@Transactional</code>, <code>@Cacheable</code>. Observer = <code>ApplicationEvent</code> + <code>@EventListener</code>. Template method = <code>JdbcTemplate</code>. Strategy = injecting a <code>List</code> or <code>Map</code> of beans behind one interface.',
+    problem: 'Interviewers ask you to name a principle, spot the violation in a snippet and fix it, or write a thread-safe Singleton. Many candidates recite definitions but can’t show the before and after code. Others don’t see that Spring beans, proxies and events are these same patterns.',
+    model: 'Most of SOLID and most patterns come down to one move: <b>put an interface between the code that decides and the code that does the work</b>. Then plug implementations in, through a constructor, a lambda, a map or the Spring container. Prefer composition (holding an object) over inheritance (extending a class) by default.',
+    hook: '“Where do you see these patterns in Spring?”<ul><li>Singleton: the default bean scope.</li><li>Factory: <code>@Bean</code> methods and <code>BeanFactory</code>.</li><li>Decorator/Proxy: <code>@Transactional</code>, <code>@Cacheable</code>.</li><li>Observer: <code>ApplicationEvent</code> + <code>@EventListener</code>.</li><li>Template method: <code>JdbcTemplate</code>.</li><li>Strategy: injecting a <code>List</code> or <code>Map</code> of beans behind one interface.</li></ul>',
     facts: [
-      { v: '23', l: 'patterns in the 1994 “Gang of Four” book, grouped as creational, structural and behavioural' },
-      { v: 'volatile', l: 'is required for correct double-checked locking; it works since the Java 5 memory model (JSR-133)' },
-      { v: 'enum', l: 'singletons are protected by the JVM against reflective construction and duplicate deserialization (Effective Java, item 3)' }
+      { v: '23', l: 'patterns in the 1994 “Gang of Four” (GoF) book, grouped as creational, structural and behavioral' },
+      { v: 'volatile', l: 'is required for correct double-checked locking. It works since the Java 5 memory model (JSR-133)' },
+      { v: 'enum', l: 'singletons are protected by the JVM against creation through reflection and against duplicates from deserialization (Effective Java, item 3)' }
     ]
   },
   intro: {
-    what: '<b>SOLID</b> is five design guidelines. <b>S</b>ingle responsibility: a class has one reason to change. <b>O</b>pen/closed: add features by adding code, not editing working code. <b>L</b>iskov substitution: a subtype must work wherever its parent does. <b>I</b>nterface segregation: many small interfaces beat one fat one. <b>D</b>ependency inversion: depend on interfaces and receive implementations from outside. <b>Design patterns</b> are common solutions with names, so a team can say “wrap it in a decorator” and everyone knows the shape.',
-    analogy: { icon: '🧰', title: 'A workshop with standard sockets', text: 'Good workshops don’t hard-wire a drill to the wall (DIP). Each tool does one job (SRP). New tools plug into the same socket (OCP). A cordless drill must still drill (LSP). The kitchen doesn’t need the welder’s socket (ISP). Patterns are the jigs everyone recognises: an adapter plug, an extension cable that adds a fuse (decorator), a doorbell that rings every listener (observer).' },
+    what: '<b>SOLID</b> is five design guidelines.<ul><li><b>S</b>ingle Responsibility Principle (SRP): a class has one reason to change.</li><li><b>O</b>pen/Closed Principle (OCP): add features by adding code, not by editing working code.</li><li><b>L</b>iskov Substitution Principle (LSP): a subtype must work wherever its parent does.</li><li><b>I</b>nterface Segregation Principle (ISP): many small interfaces beat one large one.</li><li><b>D</b>ependency Inversion Principle (DIP): depend on interfaces, and receive implementations from outside.</li></ul><b>Design patterns</b> are common solutions with names. A team can say “wrap it in a decorator”, and everyone knows the code shape.',
+    analogy: { icon: '🧰', title: 'A workshop with standard sockets', text: 'Good workshops don’t hard-wire a drill to the wall (DIP). Each tool does one job (SRP). New tools plug into the same socket (OCP). A cordless drill must still drill (LSP). The kitchen doesn’t need the welder’s socket (ISP). Patterns are the standard fittings everyone recognizes: an adapter plug, an extension cable that adds a fuse (decorator), a doorbell that every listener hears (observer).' },
     steps: [
-      { t: 'Spot the change axis', d: 'Ask “what will change, and why?”. Separate things that change for different reasons (SRP).', code: 'class OrderService {\n    // tax + DB + email in one class = three reasons to change\n}' },
-      { t: 'Put an interface on it', d: 'Callers depend on the interface; implementations vary (OCP, DIP).', code: 'interface Notifier { void notify(String to, String body); }' },
-      { t: 'Inject, don’t new', d: 'Receive the implementation through the constructor. Spring does the wiring.', code: 'class SignupService {\n    private final Notifier notifier;\n    SignupService(Notifier n) { this.notifier = n; }\n}' },
-      { t: 'Pick a pattern for the shape', d: 'Creating objects: Factory, Builder, Singleton. Wrapping: Decorator, Adapter. Varying behaviour: Strategy, Template method, Observer.' },
-      { t: 'Prefer lambdas for one-method patterns', d: 'Strategy, Observer and simple factories often need no class at all in Java 8+.', code: 'Map<String, Supplier<Notifier>> factory = Map.of("sms", SmsNotifier::new);' }
+      { t: 'Spot the change axis', d: 'Ask “what will change, and why?” Separate code that changes for different reasons (SRP).', code: 'class OrderService {\n    // tax + DB + email in one class = three reasons to change\n}' },
+      { t: 'Put an interface on it', d: 'Callers depend on the interface. Implementations can vary behind it (OCP, DIP).', code: 'interface Notifier { void notify(String to, String body); }' },
+      { t: 'Inject, don’t new', d: 'Receive the implementation through the constructor instead of calling <code>new</code>. Spring does the wiring.', code: 'class SignupService {\n    private final Notifier notifier;\n    SignupService(Notifier n) { this.notifier = n; }\n}' },
+      { t: 'Pick a pattern for the shape', d: '<ul><li>Creating objects: Factory, Builder, Singleton.</li><li>Wrapping objects: Decorator, Adapter.</li><li>Varying behavior: Strategy, Template method, Observer.</li></ul>' },
+      { t: 'Prefer lambdas for one-method patterns', d: 'In Java 8+, Strategy, Observer and simple factories often need no class at all. A lambda implements the one method.', code: 'Map<String, Supplier<Notifier>> factory = Map.of("sms", SmsNotifier::new);' }
     ],
     terms: [
       ['SOLID', 'SRP, OCP, LSP, ISP, DIP: five guidelines for code that is easy to change.'],
       ['creational', 'Patterns about creating objects: Singleton, Factory, Builder.'],
       ['structural', 'Patterns about wrapping and combining objects: Decorator, Adapter, Proxy.'],
-      ['behavioural', 'Patterns about varying behaviour and communication: Strategy, Observer, Template method.'],
+      ['behavioral', 'Patterns about varying behavior and how objects communicate: Strategy, Observer, Template method.'],
       ['composition', 'Building behaviour by holding other objects (has-a) instead of extending them (is-a).'],
       ['dependency injection', 'Passing an object its collaborators from outside, usually through the constructor.']
     ]
   },
   visual: {
     title: 'DIP wiring, Singleton locking, Decorator chain and Observer fan-out',
-    caption: 'Pick a pattern and press <b>Play</b> or <b>Step</b>. <b>DIP + OCP</b> wires one service to two implementations. <b>Singleton (DCL)</b> races two threads through double-checked locking. <b>Decorator chain</b> sends a call through logging and caching wrappers. <b>Observer</b> notifies three listeners, one of which fails.'
+    caption: 'Pick a pattern and press <b>Play</b> or <b>Step</b>. <b>DIP + OCP</b> wires one service to two implementations. <b>Singleton (DCL)</b> races two threads through double-checked locking (DCL). <b>Decorator chain</b> sends a call through logging and caching wrappers. <b>Observer</b> notifies three listeners, and one of them fails.'
   },
   gotchas: [
     { trap: 'Double-checked locking without volatile', code: `private static Config instance;           // missing volatile
@@ -45,22 +45,22 @@ static Config get() {
         }
     }
     return instance;                       // may be half-constructed!
-}`, why: 'Without <code>volatile</code> there is no happens-before edge between the writer and an unlocked reader. The JIT or CPU may publish the reference before the constructor’s field writes are visible.', fix: 'Add <code>volatile</code>, or better use the holder idiom or an <code>enum</code>. In Spring, just make it a bean.' },
+}`, why: 'A <b>happens-before</b> edge is the Java Memory Model’s guarantee that one thread’s writes are visible to another. Without <code>volatile</code>, there is no such edge between the writer and a reader that skips the lock. The just-in-time (JIT) compiler or the CPU may then publish the reference before the constructor’s field writes are visible. The reader gets an object with default (null or zero) fields.', fix: 'Add <code>volatile</code>. Better, use the holder idiom or an <code>enum</code>. In Spring, make it a bean instead.' },
     { trap: 'Hand-rolled singletons inside a Spring app', code: `@Service
 class PricingService {
     private final RateCache cache = RateCache.getInstance();   // hidden global
-}`, why: 'A static singleton is invisible to the container: you can’t swap it in tests, configure it per profile, or have Spring manage its lifecycle. It is global mutable state with extra steps.', fix: 'Make it a <code>@Component</code>/<code>@Bean</code> (singleton scope by default) and inject it through the constructor.' },
+}`, why: 'The Spring container can’t see a static singleton. You can’t swap it in tests or configure it per profile, and Spring can’t manage its lifecycle. It is global mutable state behind a method call.', fix: 'Make it a <code>@Component</code> or <code>@Bean</code> (singleton scope by default), and inject it through the constructor.' },
     { trap: 'Observer leaks and self-removal during notify', code: `List<Listener> ls = new ArrayList<>();
 for (Listener l : ls) l.on(e);   // a listener calls ls.remove(this)
-// -> ConcurrentModificationException, or listeners silently skipped`, why: 'Modifying an <code>ArrayList</code> while iterating breaks the iterator. And listeners that are never removed keep their owners alive (memory leak).', fix: 'Use <code>CopyOnWriteArrayList</code> (iteration works on a snapshot), return an unsubscribe handle, and remove listeners when their owner shuts down.' },
-    { trap: 'Builder that shares mutable state with what it builds', code: `Request build() { return new Request(url, headers); }   // same list!`, why: 'Reusing the builder changes objects that were already built, because they hold the builder’s list.', fix: 'Copy in <code>build()</code> (<code>List.copyOf</code>) or in the record’s compact constructor.' },
-    { trap: 'Pattern for the sake of a pattern', code: `interface DiscountStrategyFactoryProvider { ... }   // for one if/else`, why: 'Every interface and indirection costs reading time. YAGNI: an <code>if</code> with two branches that never grows doesn’t need OCP.', fix: 'Introduce the abstraction when the second or third variant appears, or when you need a seam for tests. A lambda is often enough.' },
+// -> ConcurrentModificationException, or listeners silently skipped`, why: 'Removing from an <code>ArrayList</code> during a for-each loop makes the next <code>next()</code> call throw <code>ConcurrentModificationException</code>. In some positions the loop ends early and skips listeners instead. Separately, listeners that are never removed keep their owners in memory (a memory leak).', fix: '<ul><li>Use <code>CopyOnWriteArrayList</code>: iteration works on a snapshot.</li><li>Return an unsubscribe handle from <code>subscribe</code>.</li><li>Remove listeners when their owner shuts down.</li></ul>' },
+    { trap: 'Builder that shares mutable state with what it builds', code: `Request build() { return new Request(url, headers); }   // same list!`, why: 'Built objects hold the builder’s own list. Reusing the builder then changes objects that were already built.', fix: 'Copy the list with <code>List.copyOf</code>, either in <code>build()</code> or in the record’s compact constructor.' },
+    { trap: 'Pattern for the sake of a pattern', code: `interface DiscountStrategyFactoryProvider { ... }   // for one if/else`, why: 'Every interface and extra layer costs reading time. Apply YAGNI (“You Aren’t Gonna Need It”): an <code>if</code> with two branches that never grows doesn’t need OCP.', fix: 'Introduce the abstraction when the second or third variant appears. Or introduce it when tests need a seam (a place to swap in a fake). A lambda is often enough.' },
     { trap: '“Fixing” LSP with instanceof checks', code: `void resize(Rectangle r) {
     if (r instanceof Square) { ... } else { ... }
-}`, why: 'Callers that need to know the real subtype prove the subtype isn’t substitutable. Every new subtype means editing callers (also breaks OCP).', fix: 'Change the hierarchy: immutable shapes, a sealed interface, or separate types that don’t pretend to be each other.' }
+}`, why: 'If callers must check the real subtype, the subtype isn’t substitutable for its parent. Every new subtype then means editing callers, which also breaks OCP.', fix: 'Change the hierarchy instead. Use immutable shapes, a sealed interface, or separate types that don’t pretend to be each other.' }
   ],
   scenarios: [
-    { title: 'Every new payment provider is a risky deploy', symptom: 'Adding a provider touches <code>PaymentService</code>, a 600-line class with a <code>switch (provider)</code> in five methods. Two of the last three releases broke an existing provider.', diagnose: 'git log shows every provider change edits the same file. Tests for PayPal fail after a Stripe change.', cause: 'OCP and SRP violation: all variants live in one class, so changing one risks all.', fix: 'Extract a <code>PaymentProvider</code> interface with <code>supports(type)</code> and one <code>@Component</code> per provider. Inject <code>List&lt;PaymentProvider&gt;</code> and pick by <code>supports</code>. New providers are new classes only.', fixCode: `public interface PaymentProvider {
+    { title: 'Every new payment provider is a risky deploy', symptom: 'Adding a provider means editing <code>PaymentService</code>, a 600-line class with a <code>switch (provider)</code> in five methods. Two of the last three releases broke an existing provider.', diagnose: 'git log shows every provider change edits the same file. Tests for PayPal fail after a Stripe change.', cause: 'The class violates OCP and SRP. All variants live in one class, so a change for one provider can break the others.', fix: '<ul><li>Extract a <code>PaymentProvider</code> interface with <code>supports(type)</code>.</li><li>Write one <code>@Component</code> per provider.</li><li>Inject <code>List&lt;PaymentProvider&gt;</code> and pick the one whose <code>supports</code> returns true.</li></ul>A new provider is then a new class, with no edits to existing ones.', fixCode: `public interface PaymentProvider {
     boolean supports(String type);
     ChargeResult charge(ChargeRequest req);
 }
@@ -76,7 +76,7 @@ class PaymentService {
             .charge(req);
     }
 }` },
-    { title: 'Order flow fails when the analytics service is down', symptom: '<code>POST /orders</code> returns 500 whenever an analytics endpoint times out, even though orders are saved.', diagnose: 'The stack trace shows <code>AnalyticsClient.track</code> called directly from <code>OrderService.place</code> inside the transaction.', cause: 'The order service knows about every side effect (email, analytics, loyalty), so one failure aborts everything, and the transaction stays open during slow HTTP calls.', fix: 'Publish an <code>OrderPlaced</code> event (Observer). Side effects subscribe with <code>@TransactionalEventListener(phase = AFTER_COMMIT)</code>, optionally <code>@Async</code>, and handle their own errors.', fixCode: `@Service
+    { title: 'Order flow fails when the analytics service is down', symptom: '<code>POST /orders</code> returns HTTP 500 whenever an analytics endpoint times out.', diagnose: 'The stack trace shows <code>AnalyticsClient.track</code> called directly from <code>OrderService.place</code> inside the transaction.', cause: 'The order service calls every side effect itself (email, analytics, loyalty). So one failing side effect aborts the whole request. The database transaction also stays open during slow HTTP calls.', fix: 'Publish an <code>OrderPlaced</code> event (Observer). Side effects subscribe with <code>@TransactionalEventListener(phase = AFTER_COMMIT)</code>, so they run only after the order is committed. Add <code>@Async</code> to run them on another thread. Each listener handles its own errors.', fixCode: `@Service
 class OrderService {
     private final ApplicationEventPublisher events;
     OrderService(ApplicationEventPublisher events) { this.events = events; }
@@ -94,7 +94,7 @@ class AnalyticsListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     void on(OrderPlaced e) { /* call analytics; failures are logged, not propagated */ }
 }` },
-    { title: 'Unit tests need a real SMTP server', symptom: 'The signup test suite takes minutes and fails on CI without network access.', diagnose: '<code>SignupService</code> creates <code>new SmtpClient(host, port)</code> in its constructor.', cause: 'DIP violation: the high-level service depends on a concrete low-level class it creates itself.', fix: 'Introduce a <code>Notifier</code> interface, inject it, and give tests a fake or lambda. Production wiring stays in Spring config.', fixCode: `@Service
+    { title: 'Unit tests need a real SMTP server', symptom: 'The signup test suite takes minutes. It fails on the continuous integration (CI) server, which has no network access.', diagnose: '<code>SignupService</code> creates <code>new SmtpClient(host, port)</code> in its constructor.', cause: 'This violates DIP. The high-level service depends on a concrete low-level mail (SMTP) client that it creates itself.', fix: 'Introduce a <code>Notifier</code> interface and inject it. Tests pass a fake or a lambda. Production wiring stays in the Spring configuration.', fixCode: `@Service
 class SignupService {
     private final Notifier notifier;
     SignupService(Notifier notifier) { this.notifier = notifier; }
@@ -123,7 +123,7 @@ public class Main {
         for (Listener l : listeners) l.on("evt");
         System.out.println(" " + listeners.size());
     }
-}`, options: ['AB 1', 'A 1', 'ConcurrentModificationException', 'AB 2'], answer: 1, explain: 'After A removes itself, the list size is 1 and the iterator’s cursor is 1. <code>hasNext()</code> checks <code>cursor != size</code>, which is false, so the loop ends quietly and <b>B is skipped</b>. (Remove from a longer list and you get a <code>ConcurrentModificationException</code> instead.) Use <code>CopyOnWriteArrayList</code> for listener lists.', run: true, expect: 'A 1' },
+}`, options: ['AB 1', 'A 1', 'ConcurrentModificationException', 'AB 2'], answer: 1, explain: 'After A removes itself, the list size is 1 and the iterator’s cursor is 1. <code>hasNext()</code> checks <code>cursor != size</code>, which is false. So the loop ends with no error and <b>B is skipped</b>. Remove from a longer list and <code>next()</code> throws <code>ConcurrentModificationException</code> instead. Use <code>CopyOnWriteArrayList</code> for listener lists.', run: true, expect: 'A 1' },
     { kind: 'predict', q: 'Two decorators, two orders. How many calls reach the counter?', code: `public class Main {
     interface Svc { int get(); }
     static int hits = 0;
@@ -145,7 +145,7 @@ public class Main {
         for (int i = 0; i < 3; i++) { b.get(); }
         System.out.println(afterA + " " + (hits - afterA));
     }
-}`, options: ['3 3', '1 1', '1 3', '3 1'], answer: 2, explain: 'In <code>a</code> the cache is outermost, so only the first call goes through the counter: 1. In <code>b</code> the counter is outermost and counts every call before the cache answers: 3. Decorator order changes behaviour, just like the order of Spring proxies (e.g. retry outside or inside a transaction).', run: true, expect: '1 3' },
+}`, options: ['3 3', '1 1', '1 3', '3 1'], answer: 2, explain: 'In <code>a</code> the cache is outermost, so only the first call goes through the counter: 1. In <code>b</code> the counter is outermost and counts every call before the cache answers: 3. Decorator order changes behavior. The order of Spring proxies matters the same way, for example retry outside or inside a transaction.', run: true, expect: '1 3' },
     { kind: 'predict', q: 'Holder-idiom singleton. In what order do things happen?', code: `public class Main {
     static class Config {
         static { System.out.print("[outer]"); }
@@ -162,7 +162,7 @@ public class Main {
         Config b = Config.get();
         System.out.println(a == b);
     }
-}`, options: ['[outer][created][ping][main]true', '[outer][ping][main][created]true', '[ping][main][outer][created]true', '[outer][ping][main][created][created]false'], answer: 1, explain: 'Calling <code>ping()</code> initialises <code>Config</code> (static block), but not the nested <code>Holder</code>. <code>Holder</code> is initialised only on first access to <code>Holder.INSTANCE</code>, so the instance is created lazily, once, with JVM class-init guaranteeing thread safety.', run: true, expect: '[outer][ping][main][created]true' },
+}`, options: ['[outer][created][ping][main]true', '[outer][ping][main][created]true', '[ping][main][outer][created]true', '[outer][ping][main][created][created]false'], answer: 1, explain: 'Calling <code>ping()</code> initializes <code>Config</code> and runs its static block, but not the nested <code>Holder</code>. The JVM initializes <code>Holder</code> only on first access to <code>Holder.INSTANCE</code>. So the instance is created lazily and exactly once. The JVM’s class initialization lock makes this thread-safe.', run: true, expect: '[outer][ping][main][created]true' },
     { kind: 'predict', q: 'A builder is reused for a second request. What does this print?', code: `import java.util.ArrayList;
 import java.util.List;
 
@@ -183,24 +183,24 @@ public class Main {
         Request r2 = b.url("/b").header("trace").build();
         System.out.println(r1.url() + " " + r1.headers() + " | " + r2.url() + " " + r2.headers());
     }
-}`, options: ['/a [auth] | /b [auth, trace]', '/a [auth, trace] | /b [auth, trace]', '/b [auth, trace] | /b [auth, trace]', '/a [auth] | /b [trace]'], answer: 1, explain: 'The <code>url</code> String was copied into each record, but both records hold the <b>same</b> <code>ArrayList</code> as the builder. Adding <code>trace</code> later changes r1 too. Fix: <code>List.copyOf(headers)</code> in <code>build()</code> or in the record’s compact constructor.', run: true, expect: '/a [auth, trace] | /b [auth, trace]' },
-    { kind: 'concept', q: 'A <code>ReadOnlyRepository</code> implements <code>CrudRepository</code> and throws <code>UnsupportedOperationException</code> from <code>save</code> and <code>delete</code>. Which principles does this break?', options: ['Only SRP', 'ISP and LSP', 'Only DIP', 'OCP and DIP'], answer: 1, explain: 'ISP: the client was forced to depend on methods it can’t support. LSP: code holding a <code>CrudRepository</code> can’t safely call <code>save</code> on this subtype. Fix: split into <code>Reader</code>/<code>Writer</code> role interfaces.' },
-    { kind: 'concept', q: 'How does a Spring singleton bean differ from a GoF Singleton?', options: ['They are identical', 'A Spring singleton is one instance per container (per bean definition), created and injected by Spring; GoF is one per class loader, enforced by the class itself', 'Spring singletons are one per thread', 'Spring singletons are lazily created on every request'], answer: 1, explain: 'Spring’s <code>singleton</code> scope means one shared instance per bean definition per <code>ApplicationContext</code>. You can still create other instances with <code>new</code>, have two beans of the same class, or replace it in tests. A GoF Singleton enforces “only one” via a private constructor and static access.' },
-    { kind: 'concept', q: 'Which pattern is <code>JdbcTemplate.query(sql, rowMapper)</code> closest to?', options: ['Adapter', 'Template method (with a callback instead of a subclass)', 'Observer', 'Builder'], answer: 1, explain: 'JdbcTemplate owns the fixed workflow (get connection, prepare, execute, iterate, translate exceptions, close). You pass in only the varying step (<code>RowMapper</code>). It is the template-method idea done with composition instead of inheritance.' }
+}`, options: ['/a [auth] | /b [auth, trace]', '/a [auth, trace] | /b [auth, trace]', '/b [auth, trace] | /b [auth, trace]', '/a [auth] | /b [trace]'], answer: 1, explain: 'Each record got its own <code>url</code> reference. But both records hold the <b>same</b> <code>ArrayList</code> as the builder. Adding <code>trace</code> later changes r1 too. Fix: call <code>List.copyOf(headers)</code> in <code>build()</code> or in the record’s compact constructor.', run: true, expect: '/a [auth, trace] | /b [auth, trace]' },
+    { kind: 'concept', q: 'A <code>ReadOnlyRepository</code> implements <code>CrudRepository</code> and throws <code>UnsupportedOperationException</code> from <code>save</code> and <code>delete</code>. Which principles does this break?', options: ['Only SRP', 'ISP and LSP', 'Only DIP', 'OCP and DIP'], answer: 1, explain: 'ISP: the class was forced to implement methods it can’t support. LSP: code holding a <code>CrudRepository</code> can’t safely call <code>save</code> on this subtype. Fix: split it into <code>Reader</code> and <code>Writer</code> role interfaces.' },
+    { kind: 'concept', q: 'How does a Spring singleton bean differ from a Gang of Four (GoF) Singleton?', options: ['They are identical', 'A Spring singleton is one instance per container (per bean definition), created and injected by Spring. A GoF Singleton is one per class loader, enforced by the class itself', 'Spring singletons are one per thread', 'Spring singletons are lazily created on every request'], answer: 1, explain: 'Spring’s <code>singleton</code> scope means one shared instance per bean definition per <code>ApplicationContext</code>. You can still create other instances with <code>new</code>, define two beans of the same class, or replace it in tests. A GoF Singleton enforces “only one” with a private constructor and static access.' },
+    { kind: 'concept', q: 'Which pattern is <code>JdbcTemplate.query(sql, rowMapper)</code> closest to?', options: ['Adapter', 'Template method (with a callback instead of a subclass)', 'Observer', 'Builder'], answer: 1, explain: 'JdbcTemplate owns the fixed workflow: get a connection, prepare, execute, iterate, translate exceptions, close. You pass in only the step that varies (<code>RowMapper</code>). It is the template-method idea built with composition instead of inheritance.' }
   ],
   interview: [
-    { q: 'Explain SOLID in one line each.', a: '<ul><li><b>SRP</b>: a class should have one reason to change.</li><li><b>OCP</b>: add behaviour by adding code, not editing tested code.</li><li><b>LSP</b>: a subtype must work anywhere its parent is expected.</li><li><b>ISP</b>: clients shouldn’t depend on methods they don’t use.</li><li><b>DIP</b>: high-level policy and low-level details both depend on abstractions; details are injected.</li></ul>', fu: 'Give a violation you fixed in real code.', lvl: 'core' },
-    { q: 'What is the difference between dependency inversion and dependency injection?', a: '<p>DIP is the design rule: depend on abstractions owned by the high-level module. DI is a technique for supplying those implementations from outside (constructor, setter, container). Spring’s IoC container automates DI; you still have to design the interfaces for DIP.</p>', lvl: 'core' },
-    { q: 'Write a thread-safe lazy Singleton. Which variant would you choose?', a: '<p>Holder idiom: a private static nested class holding <code>static final INSTANCE</code>. Lazy, lock-free and thread-safe through JVM class-init guarantees. Enum when you also want protection from reflection and serialization. Double-checked locking needs <code>volatile</code>. In Spring apps, prefer a singleton-scoped bean.</p>', fu: 'Why does DCL need volatile?', lvl: 'core' },
-    { q: 'Why does double-checked locking need volatile?', a: '<p><code>instance = new Config()</code> is allocate, run constructor, assign reference. Without a happens-before edge, another thread reading the field outside the lock may see the reference before the constructor’s writes. <code>volatile</code> write/read creates that edge (Java 5+ memory model).</p>', lvl: 'deep' },
-    { q: 'How do you break a Singleton, and how do you protect it?', a: '<ul><li><b>Reflection</b>: <code>setAccessible(true)</code> on the private constructor. Guard by throwing if the instance exists, or use an enum.</li><li><b>Serialization</b>: deserializing creates a new object. Add <code>readResolve()</code> returning the instance, or use an enum.</li><li><b>Multiple class loaders</b>: one instance per loader.</li><li><b>Cloning</b>: don’t implement <code>Cloneable</code>.</li></ul>', lvl: 'deep' },
-    { q: 'Factory method vs abstract factory vs simple factory?', a: '<p><b>Simple factory</b>: one static method picks the class (<code>List.of</code>). <b>Factory method</b>: a base class defines an overridable creation method subclasses implement. <b>Abstract factory</b>: an interface creating a <i>family</i> of related objects (e.g. a UI toolkit’s button + checkbox). In modern Java a <code>Map&lt;String, Supplier&lt;T&gt;&gt;</code> often replaces all three for keyed creation.</p>', lvl: 'core' },
-    { q: 'When do you use a Builder instead of constructors?', a: '<p>Many optional parameters, several of the same type (unreadable positional calls), or cross-field validation. Build an immutable object and validate in <code>build()</code>. For records with 2–4 fields, the canonical constructor is usually enough.</p>', lvl: 'core' },
-    { q: 'Strategy vs Template method?', a: '<p>Both vary part of an algorithm. Template method uses <b>inheritance</b>: the base class fixes the steps, subclasses override some. Strategy uses <b>composition</b>: the context holds an interface and you swap implementations at run time. Strategy is usually more flexible and testable; with lambdas it’s also lighter.</p>', lvl: 'core' },
-    { q: 'Decorator vs Proxy vs Adapter?', a: '<p>All wrap an object. <b>Adapter</b> changes the interface so incompatible code fits. <b>Decorator</b> keeps the interface and adds behaviour, and can be stacked. <b>Proxy</b> keeps the interface and controls access (lazy loading, security, remote calls, transactions). Spring AOP proxies are often described as both proxy and decorator.</p>', fu: 'Why doesn’t @Transactional work on a self-invoked method?', lvl: 'deep' },
-    { q: 'Why doesn’t @Transactional (or @Cacheable) work when a bean calls its own method?', a: '<p>Spring applies these as a proxy wrapped around the bean. <code>this.method()</code> calls the target directly and skips the proxy, so no decorator logic runs. Move the method to another bean, inject the proxy, or use AspectJ weaving.</p>', lvl: 'deep' },
-    { q: 'Where is the Observer pattern in Spring, and what are its pitfalls?', a: '<p><code>ApplicationEventPublisher</code> + <code>@EventListener</code>. By default listeners run synchronously in the publisher’s thread and transaction, so a slow or failing listener affects the caller. Use <code>@TransactionalEventListener(AFTER_COMMIT)</code> to react only to committed data and <code>@Async</code> to decouple timing. Events are lost on crash: use an outbox table for must-deliver events.</p>', lvl: 'deep' },
-    { q: 'Give a real LSP violation from the JDK.', a: '<p><code>List.of(...)</code> and <code>Collections.unmodifiableList</code> return <code>List</code>s whose <code>add</code> throws <code>UnsupportedOperationException</code>. The JDK documents these as “optional operations”, a pragmatic trade-off, but callers can’t treat every <code>List</code> as writable. <code>java.sql.Timestamp extends Date</code> with a non-symmetric <code>equals</code> is another.</p>', lvl: 'deep' }
+    { q: 'Explain SOLID in one line each.', a: '<ul><li><b>Single Responsibility (SRP)</b>: a class should have one reason to change.</li><li><b>Open/Closed (OCP)</b>: add behavior by adding code, not by editing tested code.</li><li><b>Liskov Substitution (LSP)</b>: a subtype must work anywhere its parent is expected.</li><li><b>Interface Segregation (ISP)</b>: clients shouldn’t depend on methods they don’t use.</li><li><b>Dependency Inversion (DIP)</b>: high-level policy and low-level details both depend on abstractions. The details are injected.</li></ul>', fu: 'Give a violation you fixed in real code.', lvl: 'core' },
+    { q: 'What is the difference between dependency inversion and dependency injection?', a: '<p>DIP is the design rule: depend on abstractions owned by the high-level module. Dependency injection (DI) is a technique for supplying those implementations from outside, through a constructor, a setter or a container. Spring’s Inversion of Control (IoC) container automates DI. You still have to design the interfaces yourself to get DIP.</p>', lvl: 'core' },
+    { q: 'Write a thread-safe lazy Singleton. Which variant would you choose?', a: '<ul><li><b>Holder idiom</b>: a private static nested class holds <code>static final INSTANCE</code>. It is lazy, lock-free and thread-safe, because the JVM initializes a class only once.</li><li><b>Enum</b>: when you also want protection from reflection and serialization.</li><li><b>Double-checked locking</b>: works, but needs <code>volatile</code>.</li><li>In Spring apps, prefer a singleton-scoped bean.</li></ul>', fu: 'Why does double-checked locking (DCL) need volatile?', lvl: 'core' },
+    { q: 'Why does double-checked locking need volatile?', a: '<p><code>instance = new Config()</code> has three steps: allocate memory, run the constructor, assign the reference. The compiler or CPU may reorder them. Without a happens-before edge (a visibility guarantee between threads), another thread reading the field outside the lock may see the reference before the constructor’s writes. It then uses an object whose fields still hold default values. A <code>volatile</code> write followed by a <code>volatile</code> read creates that edge (Java 5+ memory model).</p>', lvl: 'deep' },
+    { q: 'How do you break a Singleton, and how do you protect it?', a: '<ul><li><b>Reflection</b>: <code>setAccessible(true)</code> on the private constructor. Guard by throwing if the instance exists, or use an enum.</li><li><b>Serialization</b>: deserializing creates a new object. Add <code>readResolve()</code> returning the instance, or use an enum.</li><li><b>Multiple class loaders</b>: each loader gets its own instance.</li><li><b>Cloning</b>: don’t implement <code>Cloneable</code>.</li></ul>', lvl: 'deep' },
+    { q: 'Factory method vs abstract factory vs simple factory?', a: '<ul><li><b>Simple factory</b>: one static method picks the class (<code>List.of</code>).</li><li><b>Factory method</b>: a base class declares an overridable creation method, and subclasses implement it.</li><li><b>Abstract factory</b>: an interface that creates a <i>family</i> of related objects, for example a user-interface toolkit’s button and checkbox.</li></ul><p>In modern Java, a <code>Map&lt;String, Supplier&lt;T&gt;&gt;</code> often replaces all three when you create objects by key.</p>', lvl: 'core' },
+    { q: 'When do you use a Builder instead of constructors?', a: '<p>Use one when the object has:</p><ul><li>many optional parameters;</li><li>several parameters of the same type, which make positional calls hard to read;</li><li>validation rules that span several fields.</li></ul><p>Build an immutable object and validate it in <code>build()</code>. For records with 2–4 fields, the canonical constructor is usually enough.</p>', lvl: 'core' },
+    { q: 'Strategy vs Template method?', a: '<p>Both vary part of an algorithm. Template method uses <b>inheritance</b>: the base class fixes the steps, and subclasses override some of them. Strategy uses <b>composition</b>: the context holds an interface, and you swap implementations at run time. Strategy is usually more flexible and easier to test. With lambdas it also needs less code.</p>', lvl: 'core' },
+    { q: 'Decorator vs Proxy vs Adapter?', a: '<p>All three wrap an object.</p><ul><li><b>Adapter</b> changes the interface so incompatible code fits.</li><li><b>Decorator</b> keeps the interface and adds behavior. You can stack several.</li><li><b>Proxy</b> keeps the interface and controls access: lazy loading, security, remote calls, transactions.</li></ul><p>Spring’s aspect-oriented programming (AOP) proxies are often described as both proxy and decorator.</p>', fu: 'Why doesn’t @Transactional work on a self-invoked method?', lvl: 'deep' },
+    { q: 'Why doesn’t @Transactional (or @Cacheable) work when a bean calls its own method?', a: '<p>Spring applies these annotations through a proxy wrapped around the bean. <code>this.method()</code> calls the target object directly and skips the proxy, so no transaction or cache logic runs. Fixes:</p><ul><li>Move the method to another bean.</li><li>Inject the bean’s own proxy and call through it.</li><li>Use AspectJ weaving, which changes the class bytecode instead of using a proxy.</li></ul>', lvl: 'deep' },
+    { q: 'Where is the Observer pattern in Spring, and what are its pitfalls?', a: '<p>Spring’s version is <code>ApplicationEventPublisher</code> + <code>@EventListener</code>. Pitfalls:</p><ul><li>By default, listeners run synchronously in the publisher’s thread and transaction. A slow or failing listener slows down or fails the caller.</li><li>Use <code>@TransactionalEventListener(AFTER_COMMIT)</code> to react only to committed data. Add <code>@Async</code> to run listeners on another thread.</li><li>In-memory events are lost if the process crashes. For events that must be delivered, write them to an outbox table in the same transaction.</li></ul>', lvl: 'deep' },
+    { q: 'Give a real LSP violation from the JDK.', a: '<p><code>List.of(...)</code> and <code>Collections.unmodifiableList</code> return <code>List</code>s whose <code>add</code> throws <code>UnsupportedOperationException</code>. The JDK documents these as “optional operations”, a deliberate trade-off. Still, callers can’t treat every <code>List</code> as writable. Another example: <code>java.sql.Timestamp</code> extends <code>Date</code>, but its <code>equals</code> is not symmetric with Date’s.</p>', lvl: 'deep' }
   ],
   code: [
     { title: 'SRP: god service → focused collaborators', lang: 'java', code: `// Java 21: SRP - Single Responsibility Principle ("one reason to change")
@@ -250,7 +250,7 @@ public class Main {
         System.out.println(svc.place(o) + " | saved " + repo.rows);
         // prints: mail to ann@x.io: total 1200 | saved [o-1:1200]
     }
-}`, note: 'Split when a class changes for different reasons (tax rules, storage, mail). In Spring this is the normal shape: a thin <code>@Service</code> orchestrating injected beans. Don’t over-split tiny classes that always change together.' },
+}`, note: 'Split a class when parts of it change for different reasons (tax rules, storage, mail). In Spring this is the normal shape: a thin <code>@Service</code> that coordinates injected beans. Don’t split tiny classes that always change together.' },
     { title: 'OCP: switch on type → pluggable rules', lang: 'java', code: `// Java 21: OCP - Open/Closed Principle ("open for extension, closed for modification")
 import java.util.List;
 
@@ -265,7 +265,7 @@ public class Main {
         };
     }
 
-    // FIX: depend on an abstraction; add behaviour by adding a class (or lambda).
+    // FIX: depend on an abstraction; add behavior by adding a class (or lambda).
     interface ShippingRule {
         boolean supports(String type);
         long cost(long weightG);
@@ -299,8 +299,8 @@ public class Main {
         System.out.println(calc.cost("EXPRESS", 1_500) + " " + calc.cost("DRONE", 800));
         // prints: 515 900
     }
-}`, note: 'Fits when new variants keep arriving (payment providers, shipping options). In Spring, inject <code>List&lt;ShippingRule&gt;</code> and every <code>@Component</code> implementing it is picked up automatically. For a small, closed set, a sealed interface plus an exhaustive <code>switch</code> is simpler.' },
-    { title: 'LSP: Square/Rectangle and throwing subtypes → honest types', lang: 'java', code: `// Java 21: LSP - Liskov Substitution Principle ("subtypes must honour the parent's contract")
+}`, note: 'Fits when new variants keep arriving (payment providers, shipping options). In Spring, inject <code>List&lt;ShippingRule&gt;</code>, and Spring adds every <code>@Component</code> that implements it. For a small, closed set, a sealed interface plus an exhaustive <code>switch</code> is simpler.' },
+    { title: 'LSP: Square/Rectangle and throwing subtypes → honest types', lang: 'java', code: `// Java 21: LSP - Liskov Substitution Principle ("subtypes must honor the parent's contract")
 import java.util.List;
 
 public class Main {
@@ -342,7 +342,7 @@ public class Main {
         System.out.println(shapes.stream().mapToInt(Shape::area).sum());
         // prints: 36
     }
-}`, note: 'A subtype must accept what the parent accepts and promise what the parent promises. Signs of trouble: overrides that throw <code>UnsupportedOperationException</code>, <code>instanceof</code> checks in callers, overrides that ignore arguments.' },
+}`, note: 'A subtype must accept everything the parent accepts and guarantee everything the parent guarantees. Warning signs:<ul><li>overrides that throw <code>UnsupportedOperationException</code>;</li><li><code>instanceof</code> checks in callers;</li><li>overrides that ignore their arguments.</li></ul>' },
     { title: 'ISP: fat interface → role interfaces', lang: 'java', code: `// Java 21: ISP - Interface Segregation Principle ("no client should depend on methods it doesn't use")
 public class Main {
     // VIOLATION: one fat interface; a read-only report client must implement writes.
@@ -387,7 +387,7 @@ public class Main {
         System.out.println(render(new ReportRepo(), "1") + " " + render(mem, "7"));
         // prints: <h1>report-1</h1> <h1>invoice-7</h1>
     }
-}`, note: 'Give clients the narrowest interface they need. Spring Data does this: <code>Repository</code>, <code>CrudRepository</code>, <code>ListCrudRepository</code>, <code>PagingAndSortingRepository</code>; extend only what you expose.' },
+}`, note: 'Give clients the narrowest interface they need. Spring Data does this with <code>Repository</code>, <code>CrudRepository</code>, <code>ListCrudRepository</code> and <code>PagingAndSortingRepository</code>. Extend only the ones whose methods you want to expose.' },
     { title: 'DIP: new inside the service → injected abstraction', lang: 'java', code: `// Java 21: DIP - Dependency Inversion Principle ("depend on abstractions, inject the details")
 import java.util.ArrayList;
 import java.util.List;
@@ -428,10 +428,10 @@ public class Main {
         System.out.println(new SignupService(lambda).signup("c@x.io"));
         // prints: LOG->c@x.io
     }
-}`, note: 'The policy owns the interface, the infrastructure implements it, and wiring happens outside. Spring’s constructor injection is DIP in practice; tests pass a fake or a lambda with no container.' },
+}`, note: 'The business logic owns the interface. The infrastructure code implements it. The wiring happens outside both. Spring’s constructor injection is DIP in practice. Tests pass a fake or a lambda and need no container.' },
     { title: 'Singleton 1–2: eager and synchronized lazy', lang: 'java', code: `// Java 21: Singleton, variations 1-2 - eager and synchronized lazy
 public class Main {
-    // 1) EAGER: created when the class initialises. Thread-safe for free (JVM class-init lock).
+    // 1) EAGER: created when the class initializes. Thread-safe for free (JVM class-init lock).
     static final class EagerConfig {
         private static final EagerConfig INSTANCE = new EagerConfig();
         private EagerConfig() { System.out.println("EagerConfig created"); }
@@ -463,7 +463,7 @@ public class Main {
         System.out.println("LazyConfig created " + LazyConfig.created + " time(s)");
         // prints: LazyConfig created 1 time(s)
     }
-}`, note: 'Eager is the simplest thread-safe choice when creation is cheap. Synchronized lazy is correct but locks on every call. In Spring you rarely write either: a bean is a singleton per container by default.' },
+}`, note: 'Eager is the simplest thread-safe choice when creation is cheap. Synchronized lazy is correct, but it takes a lock on every call. In Spring you rarely write either, because a bean is a singleton per container by default.' },
     { title: 'Singleton 3–4: double-checked locking and holder idiom', lang: 'java', code: `// Java 21: Singleton, variations 3-4 - double-checked locking and the holder idiom
 public class Main {
     // 3) DOUBLE-CHECKED LOCKING: lock only on the first creation.
@@ -504,7 +504,7 @@ public class Main {
         System.out.println(d == Dcl.getInstance());
         // prints: true
     }
-}`, note: 'Holder idiom is the clean lazy choice: no locks, no <code>volatile</code>. Use DCL (with <code>volatile</code>!) only when the instance depends on runtime state a static holder can’t see, e.g. lazily caching a per-object field.' },
+}`, note: 'The holder idiom is the cleanest lazy choice: no locks, no <code>volatile</code>. Use double-checked locking (DCL), always with <code>volatile</code>, only when a static holder can’t work. Example: lazily caching a per-object field that depends on runtime state.' },
     { title: 'Singleton 5: enum, plus reflection and serialization', lang: 'java', code: `// Java 21: Singleton, variation 5 - enum; and how reflection / serialization break the others
 import java.io.*;
 import java.lang.reflect.Constructor;
@@ -556,7 +556,7 @@ public class Main {
         System.out.println("enum same after deserialize? " + (roundTrip(IdGenerator.INSTANCE) == IdGenerator.INSTANCE));
         // prints: enum same after deserialize? true
     }
-}`, note: 'Enum is the most robust singleton (Effective Java item 3): the JVM blocks reflective construction and deserialization returns the same constant. Downsides: eager, can’t extend a class. Classic singletons need <code>readResolve()</code> if Serializable.' },
+}`, note: 'Enum is the most robust singleton (Effective Java, item 3). The JVM blocks creation through reflection, and deserialization returns the same constant. Downsides: it is created eagerly, and it can’t extend a class. Classic singletons that are Serializable need <code>readResolve()</code>.' },
     { title: 'Factory 1–2: simple factory and factory method', lang: 'java', code: `// Java 21: Factory, variations 1-2 - simple (static) factory and factory method
 public class Main {
     sealed interface Parser permits CsvParser, JsonParser { String parse(String raw); }
@@ -588,7 +588,7 @@ public class Main {
         // prints: imported json2 / imported csv2
         // JDK examples: List.of, Optional.of, Path.of (simple factories); Collection.iterator() (factory method).
     }
-}`, note: 'Simple factory: one place decides the class. Factory method: a base workflow lets subclasses choose the product. Spring’s <code>@Bean</code> methods and <code>FactoryBean</code> are factories the container calls.' },
+}`, note: 'Simple factory: one place decides the class. Factory method: a base class runs the workflow and lets subclasses choose the object it creates. Spring’s <code>@Bean</code> methods and <code>FactoryBean</code> are factories that the container calls.' },
     { title: 'Factory 3: Map<String, Supplier> registry', lang: 'java', code: `// Java 21: Factory, variation 3 - a registry Map<String, Supplier<T>> (no if/switch)
 import java.util.Map;
 import java.util.Set;
@@ -629,7 +629,7 @@ public class Main {
         System.out.println(withArg.get("slack").apply("dev").send("hi"));
         // prints: slack#dev: hi
     }
-}`, note: 'Replaces a growing <code>if</code>/<code>switch</code> with a lookup; adding a type is one <code>register</code> line. In Spring, inject <code>Map&lt;String, Notifier&gt;</code> and you get every bean keyed by its bean name for free.' },
+}`, note: 'This replaces a growing <code>if</code>/<code>switch</code> with a lookup. Adding a type is one <code>register</code> line. In Spring, inject <code>Map&lt;String, Notifier&gt;</code>, and Spring fills it with every matching bean, keyed by bean name.' },
     { title: 'Builder 1–2: classic builder with validation', lang: 'java', code: `// Java 21: Builder, variations 1-2 - classic builder, and builder with validation in build()
 import java.util.ArrayList;
 import java.util.List;
@@ -679,7 +679,7 @@ public class Main {
             // prints: invalid: timeoutMs must be > 0
         }
     }
-}`, note: 'Fits objects with many optional parameters or cross-field rules; validate once in <code>build()</code>. Lombok <code>@Builder</code> generates the boilerplate; Spring’s <code>RestClient.builder()</code> and <code>WebClient.builder()</code> are everyday examples.' },
+}`, note: 'Fits objects with many optional parameters or rules that span several fields. Validate once, in <code>build()</code>. Lombok’s <code>@Builder</code> generates the repetitive code. Spring’s <code>RestClient.builder()</code> and <code>WebClient.builder()</code> are everyday examples.' },
     { title: 'Builder 3: record + nested builder + wither', lang: 'java', code: `// Java 21: Builder, variation 3 - a record with a nested builder and "withers"
 import java.util.Objects;
 
@@ -713,7 +713,7 @@ public class Main {
         catch (NullPointerException e) { System.out.println("missing " + e.getMessage()); }
         // prints: missing name
     }
-}`, note: 'Keep the record as the source of truth (validation in the compact constructor) and add a small builder only for readability at call sites with many same-typed arguments.' },
+}`, note: 'Keep the record as the source of truth, with validation in its compact constructor. Add a small builder only to make call sites readable when there are many arguments of the same type.' },
     { title: 'Strategy: interface, lambda, enum', lang: 'java', code: `// Java 21: Strategy - interface, lambdas, and an enum of strategies
 import java.util.List;
 import java.util.Map;
@@ -765,7 +765,7 @@ public class Main {
         System.out.println(r.round(4_501) + " " + Rounding.DOWN.round(4_501));
         // prints: 4600 4500
     }
-}`, note: 'Interface + classes when strategies have state or dependencies (Spring beans). Lambdas for small stateless rules. Enum when the set is fixed and must be named in config or a DB column.' },
+}`, note: '<ul><li>Interface + classes: when strategies have state or dependencies (Spring beans).</li><li>Lambdas: for small stateless rules.</li><li>Enum: when the set is fixed and must be named in configuration or a database column.</li></ul>' },
     { title: 'Observer: listener interface and functional event bus', lang: 'java', code: `// Java 21: Observer - hand-rolled interface listeners and functional (Consumer) listeners
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -825,8 +825,8 @@ public class Main {
         System.out.println("done");
         // prints: done
     }
-}`, note: 'Fits “when X happens, several unrelated things react”. Isolate listener failures and use a thread-safe list. In Spring use <code>ApplicationEventPublisher</code> + <code>@EventListener</code> (or <code>@TransactionalEventListener</code> to fire after commit).' },
-    { title: 'Decorator: caching and logging wrappers', lang: 'java', code: `// Java 21: Decorator - add behaviour by wrapping, keeping the same interface
+}`, note: 'Fits “when X happens, several unrelated things react”. Catch each listener’s failures separately, and use a thread-safe list. In Spring, use <code>ApplicationEventPublisher</code> + <code>@EventListener</code>. Use <code>@TransactionalEventListener</code> to run listeners after the commit.' },
+    { title: 'Decorator: caching and logging wrappers', lang: 'java', code: `// Java 21: Decorator - add behavior by wrapping, keeping the same interface
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.UnaryOperator;
@@ -873,7 +873,7 @@ public class Main {
         // prints: 480 450
         // JDK: new BufferedInputStream(new FileInputStream(f)); Collections.unmodifiableList(list).
     }
-}`, note: 'Add cross-cutting behaviour without touching the component; order of wrapping matters. Spring’s <code>@Cacheable</code>, <code>@Transactional</code> and <code>@Retryable</code> are decorators applied as proxies.' },
+}`, note: 'Adds behavior that cuts across many classes (cross-cutting), without touching the component. The order of wrapping matters. Spring’s <code>@Cacheable</code>, <code>@Transactional</code> and <code>@Retryable</code> are decorators applied as proxies.' },
     { title: 'Adapter: third-party SDK → your port', lang: 'java', code: `// Java 21: Adapter - make an existing class fit the interface your code expects
 import java.util.ArrayList;
 import java.util.Enumeration;
