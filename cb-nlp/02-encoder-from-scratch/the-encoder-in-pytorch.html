@@ -13,19 +13,28 @@
   <h1>The Encoder in PyTorch</h1>
 
   <p>
-    This page writes <code>model.py</code>: a BERT-style encoder in about 200 lines of plain PyTorch,
-    with a masked-language-modelling head on top. Default size is 6 layers, hidden size 384, 6 heads
-    and a 16,384-token vocabulary, which comes to 17.3M parameters. The theory of each part
-    (attention, residuals, LayerNorm, positional embeddings) is taught in the Missing Middle track and
-    only recapped here; the goal is code you could train tomorrow, with every tensor shape written
-    down. Reading a model at this level is also what makes Hugging Face model code, error messages
-    and interview whiteboard questions easy.
+    This page writes <code>model.py</code>, a BERT-style encoder in about 200 lines of plain PyTorch.
+    BERT (Bidirectional Encoder Representations from Transformers) reads a whole text at once and
+    outputs one vector per token. On top of the encoder sits a head for masked language modeling (MLM),
+    the pretraining task where the model guesses hidden tokens. The default model has 6 layers,
+    hidden size 384, 6 attention heads and a 16,384-token vocabulary. That adds up to 17.3M parameters.
+    The Missing Middle track teaches the theory of each part (attention, residuals, LayerNorm,
+    positional embeddings), so this page only recaps it. The goal is code you could train tomorrow,
+    with every tensor shape written down. Reading a model at this level also makes Hugging Face model
+    code, error messages and whiteboard interview questions easier to follow.
   </p>
 
   <h2>Pipeline at a glance</h2>
 
-  <p>Shapes use <code>B</code> = batch, <code>L</code> = sequence length (128), <code>d</code> = hidden size (384),
-    <code>H</code> = heads (6), <code>Dh</code> = head size (64), <code>V</code> = vocabulary (16,384).</p>
+  <p>The shape comments on this page use these letters:</p>
+  <ul>
+    <li><code>B</code>: batch size.</li>
+    <li><code>L</code>: sequence length (128).</li>
+    <li><code>d</code>: hidden size (384).</li>
+    <li><code>H</code>: number of attention heads (6).</li>
+    <li><code>Dh</code>: head size (64).</li>
+    <li><code>V</code>: vocabulary size (16,384).</li>
+  </ul>
 
   <div class="flow-title">Forward pass of EncoderForMLM</div>
   <div class="flow" role="list" aria-label="Forward pass of the encoder with MLM head">
@@ -71,7 +80,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">LayerNorm 1</span>
       <span class="st-lib">nn.LayerNorm</span>
-      <span class="st-note">normalise each token vector</span>
+      <span class="st-note">normalize each token vector</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Self-attention</span>
@@ -98,11 +107,12 @@
   <h2>Config</h2>
 
   <p>
-    One dataclass holds every hyperparameter. Field names deliberately match Hugging Face's
-    <code>BertConfig</code> (<code>hidden_size</code>, <code>num_hidden_layers</code>…) so that the
-    wrapper in <a href="../02-encoder-from-scratch/heads-finetuning-and-modern-encoders.html">M2.4</a>
-    can copy them across. Head size is <code>384 / 6 = 64</code>, the same as BERT-base, and the
-    feed-forward width is the conventional 4 × d.
+    One dataclass holds every hyperparameter (a setting you choose before training). The field
+    names match Hugging Face's <code>BertConfig</code> on purpose, for example <code>hidden_size</code>.
+    That way the wrapper in
+    <a href="../02-encoder-from-scratch/heads-finetuning-and-modern-encoders.html">M2.4</a>
+    can copy them across. The head size is 384 / 6 = 64, the same as BERT-base. The feed-forward
+    width is 4 × d, the usual choice.
   </p>
 
 <pre><code># model.py: Config
@@ -128,7 +138,7 @@ class EncoderConfig:
     pre_norm: bool = True                  # False = original BERT (post-norm)
     pad_token_id: int = 0                  # [PAD]
     initializer_range: float = 0.02
-    use_sdpa: bool = True                  # fused attention kernel vs explicit maths
+    use_sdpa: bool = True                  # fused attention kernel vs explicit math
 
     def __post_init__(self):
         assert self.hidden_size % self.num_attention_heads == 0, "d must divide by H"
@@ -140,12 +150,14 @@ class EncoderConfig:
   <h2>Embeddings</h2>
 
   <p>
-    Attention is order-blind, so each token vector is the sum of a token embedding and a learned
-    position embedding, one row per position up to 512 (the BERT design; sinusoidal and rotary
-    alternatives are on
-    <a href="../../cb-ml-transformers/05-transformer/embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding</a>).
-    BERT also added segment (token type) embeddings for its sentence-pair task; we dropped NSP in
-    <a href="../02-encoder-from-scratch/data-and-tokenizer-pipeline.html">M2.1</a>, so they are gone.
+    Attention on its own ignores word order. So each token vector is the sum of two lookups: a
+    token embedding and a learned position embedding. The position table has one row per position,
+    up to 512, as in BERT. Sinusoidal and rotary alternatives are covered on
+    <a href="../../cb-ml-transformers/05-transformer/embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding</a>.
+    BERT also added segment (token type) embeddings for Next Sentence Prediction (NSP), its
+    sentence-pair task.
+    <a href="../02-encoder-from-scratch/data-and-tokenizer-pipeline.html">M2.1</a> dropped NSP, so
+    this model has no segment embeddings.
   </p>
 
 <pre><code># model.py: Embeddings
@@ -167,16 +179,16 @@ class Embeddings(nn.Module):
   <h2>Self-attention</h2>
 
   <p>
-    Each token emits a query, key and value; attention weights are a softmax over
-    <code>q·k / √Dh</code>, and the output is the weighted sum of values. Splitting <code>d</code> into
-    <code>H</code> heads of size <code>Dh</code> lets different heads attend to different relations.
-    The maths and intuition are on
+    Each token produces three vectors: a query, a key and a value. The attention weights are a
+    softmax over <code>q·k / √Dh</code>. The output for a token is the weighted sum of all the values.
+    The model splits <code>d</code> into H heads of size Dh, so each head can learn a different
+    relation between tokens. The math and intuition are on
     <a href="../../cb-ml-transformers/05-transformer/self-attention-qkv.html">Self-Attention: Q, K, V</a>
     and <a href="../../cb-ml-transformers/05-transformer/multi-head-attention.html">Multi-Head Attention</a>.
-    First the explicit version, so every intermediate tensor is visible:
+    Start with the explicit version, so you can see every intermediate tensor:
   </p>
 
-<pre><code># model.py: Self-attention, explicit maths (for learning and testing)
+<pre><code># model.py: Self-attention, explicit math (for learning and testing)
 def attention_explicit(q, k, v, mask=None, dropout_p: float = 0.0):
     # q, k, v: (B, H, L, Dh)   mask: (B, 1, 1, L) bool, True = may attend, or None
     scores = q @ k.transpose(-2, -1) / math.sqrt(q.size(-1))      # (B, H, L, L)
@@ -187,13 +199,14 @@ def attention_explicit(q, k, v, mask=None, dropout_p: float = 0.0):
     return probs @ v                                                # (B, H, L, Dh)</code></pre>
 
   <p>
-    Then the production version: <code>torch.nn.functional.scaled_dot_product_attention</code> (SDPA)
-    computes the same thing in one fused kernel that never materialises the <code>(L, L)</code>
-    matrix in GPU memory. PyTorch picks a backend at runtime: FlashAttention, memory-efficient
-    attention, cuDNN or the plain maths fallback. One caveat matters for us: the Flash backend does
-    not accept an arbitrary <code>attn_mask</code>, so a padding mask routes you to the
-    memory-efficient kernel. Packed pretraining blocks have no padding, which is why the training
-    loop in M2.3 passes <code>attention_mask=None</code>.
+    The production version calls <code>torch.nn.functional.scaled_dot_product_attention</code> (SDPA).
+    SDPA computes the same result in one fused kernel, a single GPU (graphics processing unit)
+    function that does every step. It never stores the full <code>(L, L)</code> score matrix in GPU
+    memory. PyTorch picks a backend at runtime: FlashAttention, memory-efficient attention, cuDNN or
+    the plain math fallback. One catch matters here. The FlashAttention backend does not accept a
+    custom <code>attn_mask</code>, so a padding mask sends you to the memory-efficient kernel.
+    Packed pretraining blocks contain no padding. That is why the training loop in M2.3 passes
+    <code>attention_mask=None</code>.
   </p>
 
 <pre><code># model.py: Self-attention module (one fused Q/K/V projection, SDPA by default)
@@ -223,21 +236,24 @@ class MultiHeadSelfAttention(nn.Module):
   <h3>Padding mask handling</h3>
 
   <p>
-    The tokenizer returns <code>attention_mask</code> as <code>(B, L)</code> with 1 for real tokens
-    and 0 for padding. We reshape it to <code>(B, 1, 1, L)</code> so it broadcasts over heads and over
-    query positions: every query may look at every real key and at no padding key. Two details trip
-    people up. SDPA's boolean mask means <em>True = attend</em>, the opposite of
-    <code>nn.MultiheadAttention</code>'s <code>key_padding_mask</code>. And padded <em>query</em>
-    rows still produce (meaningless) outputs; nothing downstream may use them, which is why
-    pooling in M2.4 and the loss's <code>-100</code> labels both ignore pad positions.
+    The tokenizer returns <code>attention_mask</code> with shape (B, L). It holds 1 for real tokens
+    and 0 for padding. The code reshapes it to <code>(B, 1, 1, L)</code> so it broadcasts over heads
+    and query positions. Each query can then look at every real key and at no padding key. Two
+    details often cause bugs. First, SDPA's boolean mask means <em>True = attend</em>. The
+    <code>key_padding_mask</code> of <code>nn.MultiheadAttention</code> uses the opposite convention.
+    Second, padded <em>query</em> rows still produce outputs, and those outputs are meaningless.
+    Nothing downstream may use them. That is why pooling in M2.4 and the <code>-100</code> labels in
+    the loss both skip pad positions.
   </p>
 
   <h2>Feed-forward with GELU</h2>
 
   <p>
-    After tokens exchange information in attention, the position-wise feed-forward network (FFN)
-    transforms each token on its own: expand to 4 × d, apply GELU (a smooth ReLU used by BERT and
-    GPT), project back. It holds two thirds of each block's parameters. See
+    Attention lets tokens exchange information. The position-wise feed-forward network (FFN) then
+    transforms each token on its own. It expands the vector to 4 × d, applies an activation, and
+    projects back to d. The activation is GELU (Gaussian Error Linear Unit), a smooth version of
+    ReLU (Rectified Linear Unit). BERT and GPT (Generative Pre-trained Transformer) models both use it.
+    The FFN holds two thirds of each block's parameters. See
     <a href="../../cb-ml-transformers/05-transformer/residuals-layernorm-ffn.html">Residuals, LayerNorm &amp; FFN</a>.
   </p>
 
@@ -255,13 +271,15 @@ class FeedForward(nn.Module):
   <h2>The block: pre-norm vs post-norm</h2>
 
   <p>
-    A block is attention then FFN, each wrapped in a residual connection and a LayerNorm. Where the
-    LayerNorm sits is the one real design choice. Original BERT is <em>post-norm</em>: normalise
-    after adding the residual. Almost every model since 2019 is <em>pre-norm</em>: normalise the
-    input to each sublayer and leave the residual path untouched, which keeps gradients well
-    behaved in deep stacks and makes training far less sensitive to learning rate and warmup.
-    Pre-norm needs one extra LayerNorm after the last block, because the residual stream itself is
-    never normalised.
+    A block runs attention, then the FFN. Each of the two sits inside a residual connection, which
+    adds the input back to the output. Each also has a LayerNorm, which rescales every token vector
+    to mean 0 and variance 1. The one real design choice is where the LayerNorm sits. Original BERT
+    is <em>post-norm</em>: it normalizes after adding the residual. Almost every model since 2019 is
+    <em>pre-norm</em>: it normalizes the input to each sublayer and leaves the residual path
+    untouched. Pre-norm keeps gradients stable in deep stacks. It also makes training far less
+    sensitive to the learning rate and to warmup (the first steps, where the learning rate ramps up
+    from zero). Pre-norm needs one extra LayerNorm after the last block, because nothing else
+    normalizes the residual stream.
   </p>
 
 <pre><code># model.py: EncoderBlock (both variants behind one flag)
@@ -287,7 +305,7 @@ class EncoderBlock(nn.Module):
     <tr><th></th><th>Post-norm (BERT 2018)</th><th>Pre-norm (our default)</th></tr>
     <tr><td>Formula</td><td><code>LN(x + f(x))</code></td><td><code>x + f(LN(x))</code></td></tr>
     <tr><td>Residual path</td><td>Passes through every LayerNorm</td><td>Clean identity path from input to output</td></tr>
-    <tr><td>Training stability</td><td>Needs careful warmup; deep stacks can diverge</td><td>Tolerates higher learning rates and short warmup</td></tr>
+    <tr><td>Training stability</td><td>Needs careful warmup. Deep stacks can diverge early in training.</td><td>Tolerates higher learning rates and short warmup</td></tr>
     <tr><td>Final quality</td><td>Sometimes slightly better when it trains well</td><td>The modern default (ModernBERT, NeoBERT, GPT, Llama)</td></tr>
     <tr><td>Extra parts</td><td>None</td><td>A final LayerNorm after the last block</td></tr>
   </table>
@@ -295,11 +313,11 @@ class EncoderBlock(nn.Module):
   <h2>Stacking: the Encoder</h2>
 
   <p>
-    The encoder is embeddings, N identical blocks and the final norm. It returns one contextual
-    vector per token, <code>(B, L, d)</code>, and knows nothing about tasks; heads are separate
-    modules so the same <code>Encoder</code> serves MLM here and classification in M2.4. Why stacking
-    works, and what different depths learn, is on
-    <a href="../../cb-ml-transformers/05-transformer/the-encoder-block-and-stacking.html">The Encoder Block &amp; Stacking</a>.
+    The encoder is the embeddings, N identical blocks and the final norm. It returns one contextual
+    vector per token, with shape (B, L, d). It knows nothing about tasks. Task heads are separate
+    modules, so the same <code>Encoder</code> serves MLM here and classification in M2.4.
+    <a href="../../cb-ml-transformers/05-transformer/the-encoder-block-and-stacking.html">The Encoder Block &amp; Stacking</a>
+    explains why stacking works and what different depths learn.
   </p>
 
 <pre><code># model.py: Encoder (the reusable body)
@@ -326,13 +344,13 @@ class Encoder(nn.Module):
   <h2>MLM head with weight tying</h2>
 
   <p>
-    The MLM head turns each token vector back into a score for every vocabulary entry. BERT's head is
-    a dense layer, GELU and LayerNorm (the "transform"), then a decoder of shape <code>d → V</code>.
-    <em>Weight tying</em> makes that decoder share its matrix with the input token embedding: both
-    are <code>(V, d)</code>, the input side maps an ID to a vector and the output side scores a vector
-    against every ID. Tying saves 6.3M parameters here (over a quarter of the model) and usually
-    improves small models because rare tokens get gradient from both ends. Only a per-token output
-    bias is separate.
+    The MLM head turns each token vector back into a score for every vocabulary entry. BERT's head
+    has two parts. First comes a "transform": a dense layer, GELU and LayerNorm. Then comes a decoder,
+    a linear layer that maps d to V. <em>Weight tying</em> means the decoder shares its matrix with
+    the input token embedding. Both matrices have shape <code>(V, d)</code>. The input side maps an ID
+    to a vector. The output side scores a vector against every ID. Tying saves 6.3M parameters here,
+    over a quarter of the untied model. It usually helps small models, because rare tokens get
+    gradient from both the input and the output side. Only a per-token output bias stays separate.
   </p>
 
 <pre><code># model.py: MLM head and the full pretraining model
@@ -370,26 +388,33 @@ class EncoderForMLM(nn.Module):
   <div class="keypoint callout">
     <div class="co-head">A cheap speed-up you will see in modern code</div>
     <p>
-      Only about 15% of positions have labels, yet the head computes <code>(B, L, V)</code> logits for
-      all of them, and with <code>V = 16,384</code> that output projection is a large share of the
-      FLOPs. ModernBERT-style training gathers the labelled positions first
-      (<code>h[labels != -100]</code>, shape <code>(M, d)</code>) and runs the head only on those. The
-      catch is a data-dependent shape, which <code>torch.compile</code> handles with dynamic shapes or
-      a recompile per distinct <code>M</code>; keep the simple version until profiling says otherwise.
+      Only about 15% of positions have labels. Yet the head computes <code>(B, L, V)</code> logits for
+      every position. With V = 16,384, the output projection is about a third of the forward-pass
+      floating-point operations (FLOPs) in this model, by a rough count. ModernBERT-style training
+      first gathers the labeled positions with <code>h[labels != -100]</code>, shape (M, d). It then
+      runs the head only on those M rows. The catch is that M changes from batch to batch.
+      <code>torch.compile</code> then needs dynamic shapes, or it recompiles for each new M. Keep the
+      simple version until profiling shows the head is a bottleneck.
     </p>
   </div>
 
-  <h2>Weight initialisation</h2>
+  <h2>Weight initialization</h2>
 
   <p>
-    PyTorch's default initialisation for <code>nn.Linear</code> is tuned for small MLPs, not deep
-    residual stacks. BERT initialises every Linear and Embedding weight from a normal distribution
-    with standard deviation 0.02, biases at zero and LayerNorm at identity (weight 1, bias 0). The
-    optional extra from GPT-2 scales the projections that write into the residual stream by
-    <code>1/√(2N)</code>, so the stream's variance does not grow with depth.
+    PyTorch's default initialization for <code>nn.Linear</code> suits small multi-layer perceptrons
+    (MLPs), not deep residual stacks. BERT's recipe has three rules:
+  </p>
+  <ul>
+    <li>Draw every Linear and Embedding weight from a normal distribution with standard deviation 0.02.</li>
+    <li>Set all biases to zero.</li>
+    <li>Start each LayerNorm at identity: weight 1, bias 0.</li>
+  </ul>
+  <p>
+    GPT-2 adds an optional extra rule. It scales the projections that write into the residual
+    stream by <code>1/√(2N)</code>. Without this, the variance of the stream grows with depth.
   </p>
 
-<pre><code># model.py: Weight initialisation
+<pre><code># model.py: Weight initialization
 def init_weights(model: nn.Module, cfg: EncoderConfig, scale_residual: bool = True) -&gt; None:
     std = cfg.initializer_range
     for module in model.modules():
@@ -413,11 +438,17 @@ def init_weights(model: nn.Module, cfg: EncoderConfig, scale_residual: bool = Tr
   <h2>Parameter count</h2>
 
   <p>
-    Counting parameters by hand is a standard interview exercise and the best check that the code
-    matches the design. Per block: attention is four <code>d × d</code> matrices plus biases, the FFN
-    is two <code>d × 4d</code> matrices plus biases, and there are two LayerNorms. Note that
-    <code>model.parameters()</code> yields a tied tensor once, so the decoder weight is not counted
-    twice. The same arithmetic for BERT-base gives its well-known ~110M (worked on
+    Counting parameters by hand is a standard interview exercise. It is also the best check that the
+    code matches the design. Each block contains:
+  </p>
+  <ul>
+    <li>attention: four <code>d × d</code> matrices plus biases;</li>
+    <li>the FFN: two <code>d × 4d</code> matrices plus biases;</li>
+    <li>two LayerNorms, each with a weight and a bias of size d.</li>
+  </ul>
+  <p>
+    <code>model.parameters()</code> yields a tied tensor only once, so the decoder weight is not
+    counted twice. The same arithmetic gives BERT-base its well-known ~110M parameters (worked on
     <a href="../../cb-ml-transformers/05-transformer/the-encoder-block-and-stacking.html">The Encoder Block &amp; Stacking</a>).
   </p>
 
@@ -443,16 +474,24 @@ def expected_params(cfg: EncoderConfig) -&gt; dict:
 print(expected_params(EncoderConfig()))
 # {'embeddings': 6488832, 'per_block': 1774464, 'blocks': 10646784,
 #  'final_norm': 768, 'mlm_head': 164992, 'total': 17301376}
-# 17.3M total; 6.3M (36%) of it is the token embedding. Untied it would be 23.6M.</code></pre>
+# 17.3M total. The token embedding is 6.3M (36%) of it. Untied, the total would be 23.6M.</code></pre>
 
   <h2>Shape-check smoke test</h2>
 
   <p>
-    Five checks that take seconds on a CPU and catch most bugs before you rent a GPU: output
-    shapes, the parameter count, loss at initialisation close to <code>ln V</code> (a uniform guess),
-    the explicit and fused attention paths agreeing, and padding not changing the outputs of real
-    tokens. Finally, the model must be able to memorise one batch (the helper first, then the test that
-    calls it); if it cannot overfit four sequences, it will not learn from a million.
+    Run five checks before you rent a GPU. They take seconds on a CPU (central processing unit) and
+    catch most bugs:
+  </p>
+  <ul>
+    <li>The output shapes are correct.</li>
+    <li>The parameter count matches the formula.</li>
+    <li>The loss at initialization is close to <code>ln V</code>, the loss of a uniform guess.</li>
+    <li>The explicit and fused attention paths agree.</li>
+    <li>Padding does not change the outputs at real tokens.</li>
+  </ul>
+  <p>
+    Finally, the model must be able to memorize one batch. The helper comes first, then the test
+    that calls it. If the model cannot overfit four sequences, it will not learn from a million.
   </p>
 
 <pre><code># model.py: Overfit one batch (uses MLMCollator from data.py)
@@ -471,7 +510,7 @@ def overfit_one_batch(model: EncoderForMLM, ids: torch.Tensor, steps: int = 300)
         if step % 100 == 0:
             print(step, round(loss.item(), 3))
     return loss.item()
-# 0 9.76   100 2.1   200 0.05      illustrative: it must head towards zero</code></pre>
+# 0 9.76   100 2.1   200 0.05      illustrative: the loss must head toward zero</code></pre>
 
 <pre><code># model.py: Smoke test: python model.py
 if __name__ == "__main__":
@@ -507,55 +546,55 @@ if __name__ == "__main__":
     assert torch.allclose(model.encoder(short), model.encoder(padded, am)[:, :100], atol=1e-5)
     print("shape checks passed")
 
-    # 5. memorise one batch (overfit_one_batch is defined just above)
+    # 5. memorize one batch (overfit_one_batch is defined above)
     overfit_one_batch(model, ids)</code></pre>
 
   <h2>Libraries on this page</h2>
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
-    <tr><td>torch.nn</td><td><code>Embedding</code>, <code>Linear</code>, <code>LayerNorm</code>, <code>Dropout</code>, <code>ModuleList</code>: every layer of the model</td><td>JAX with Flax/Equinox</td></tr>
-    <tr><td>torch.nn.functional</td><td><code>scaled_dot_product_attention</code> (fused attention), <code>gelu</code>, <code>cross_entropy</code></td><td><code>flash_attn</code> package for variable-length and sliding-window kernels; xFormers</td></tr>
-    <tr><td>dataclasses</td><td><code>EncoderConfig</code>, serialisable with <code>asdict</code> into checkpoints</td><td>pydantic; <code>transformers.PretrainedConfig</code> (M2.4)</td></tr>
-    <tr><td>transformers (reference)</td><td><code>BertModel</code> is the same architecture in post-norm form, useful to diff against</td><td>x-transformers, nanoGPT-style minimal repos</td></tr>
+    <tr><td>torch.nn</td><td>Every layer of the model: <code>Embedding</code>, <code>Linear</code>, LayerNorm, Dropout and ModuleList</td><td>JAX with Flax/Equinox</td></tr>
+    <tr><td>torch.nn.functional</td><td>Fused attention (<code>scaled_dot_product_attention</code>), the GELU activation and the cross-entropy loss</td><td>The <code>flash_attn</code> package, for variable-length and sliding-window kernels. xFormers.</td></tr>
+    <tr><td>dataclasses</td><td>Defines <code>EncoderConfig</code>. <code>asdict</code> turns it into a plain dict for checkpoints.</td><td>pydantic, or <code>transformers.PretrainedConfig</code> (M2.4)</td></tr>
+    <tr><td>transformers (reference)</td><td><code>BertModel</code> is the same architecture in post-norm form. Compare your outputs against it.</td><td>x-transformers, nanoGPT-style minimal repos</td></tr>
   </table>
 
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Memory at this size is not the problem.</strong> 17.3M parameters in fp32 with AdamW state is about 17.3M × 16 bytes ≈ 280&nbsp;MB. Activations dominate: they scale with <code>B × L × d × N</code>, plus <code>B × H × L²</code> attention scores if you use the explicit path, which SDPA avoids.</li>
-    <li><strong>Sequence length is quadratic in attention cost.</strong> At <code>L = 128</code> attention is a small share of FLOPs; at 8,192 it dominates, which is why long-context encoders use local attention and Flash kernels (M2.4).</li>
-    <li><strong>Make dimensions GPU-friendly.</strong> Hidden size, FFN width and vocabulary as multiples of 64 keep matmuls on tensor cores, which is why many recent models pick a vocabulary size that is a multiple of 64 rather than BERT's 30,522.</li>
-    <li><strong>Inference cost per text</strong> for a 17M encoder is one forward pass, a few milliseconds on a CPU for short inputs; serving is covered in <a href="../10-production/serving-encoders.html">M10.1</a>.</li>
+    <li><strong>Memory at this size is not the problem.</strong> Training 17.3M parameters in fp32 (32-bit floats) with the AdamW optimizer needs about 17.3M × 16 bytes ≈ 280&nbsp;MB. The 16 bytes are weights, gradients and two optimizer moments at 4 bytes each. Activations take most of the memory. They scale with <code>B × L × d × N</code>. The explicit attention path also stores <code>B × H × L²</code> scores per layer, which SDPA avoids.</li>
+    <li><strong>Attention cost grows with the square of sequence length.</strong> At L = 128, attention scores are about 3% of the forward FLOPs in this model, by a rough count. At L = 8,192 they are about two thirds. That is why long-context encoders use local attention and Flash kernels (M2.4).</li>
+    <li><strong>Make dimensions GPU-friendly.</strong> Keep hidden size, FFN width and vocabulary at multiples of 64. Matrix multiplies then run on tensor cores, the GPU units built for them. That is why many recent models pick a vocabulary size that is a multiple of 64, unlike BERT's 30,522.</li>
+    <li><strong>Inference cost per text</strong> for a 17M encoder is one forward pass. That takes a few milliseconds on a CPU for short inputs. Serving is covered in <a href="../10-production/serving-encoders.html">M10.1</a>.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Inverted mask semantics.</strong> SDPA's boolean mask is True = attend; <code>nn.MultiheadAttention</code>'s padding mask is True = ignore; additive float masks use 0 and -inf. Mixing them up silently makes tokens attend only to padding. The padding-invariance test catches it.</p>
-    <p><strong>Using <code>-inf</code> in low precision.</strong> A fully masked row of <code>-inf</code> gives NaN after softmax. Use <code>torch.finfo(dtype).min</code> and make sure every sequence has at least one real token.</p>
-    <p><strong>Tying before initialising.</strong> If you tie first, the decoder's initialisation can overwrite the embedding (including the zeroed <code>[PAD]</code> row). Initialise, then tie, and assert they are the same object.</p>
-    <p><strong><code>view</code> after <code>transpose</code>.</strong> After <code>transpose(1, 2)</code> the tensor is not contiguous; use <code>reshape</code> (or <code>.contiguous().view</code>) to merge heads, or you get a runtime error.</p>
-    <p><strong>Forgetting <code>model.eval()</code> in tests.</strong> Dropout makes two forward passes differ, so equivalence and padding tests fail for the wrong reason.</p>
+    <p><strong>Inverted mask semantics.</strong> SDPA's boolean mask uses True = attend. The padding mask of <code>nn.MultiheadAttention</code> uses True = ignore. Additive float masks use 0 to keep a position and -inf to block it. If you mix them up, tokens attend only to padding, and no error is raised. The padding-invariance test catches this.</p>
+    <p><strong>Using <code>-inf</code> in low precision.</strong> If every key in a row is masked with -inf, softmax returns NaN (not a number) for that row. Use <code>torch.finfo(dtype).min</code> instead. Also make sure every sequence has at least one real token.</p>
+    <p><strong>Tying before initializing.</strong> If you tie first, the decoder's initialization can overwrite the embedding, including the zeroed <code>[PAD]</code> row. Initialize first, then tie. Then assert that both names point to the same tensor object.</p>
+    <p><strong><code>view</code> after <code>transpose</code>.</strong> After <code>transpose(1, 2)</code> the tensor is not contiguous in memory. Calling <code>view</code> on it to merge heads raises a RuntimeError. Use <code>reshape</code>, or <code>.contiguous().view</code>, instead.</p>
+    <p><strong>Forgetting <code>model.eval()</code> in tests.</strong> In training mode, dropout zeroes random values, so two forward passes give different outputs. The equivalence and padding tests then fail even when the code is correct.</p>
   </div>
 
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/self-attention-qkv.html">Self-Attention: Q, K, V</a> and <a href="../../cb-ml-transformers/05-transformer/multi-head-attention.html">Multi-Head Attention</a>: the maths behind <code>attention_explicit</code>.</li>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/residuals-layernorm-ffn.html">Residuals, LayerNorm &amp; FFN</a>: why the residual stream and normalisation make depth trainable.</li>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/the-encoder-block-and-stacking.html">The Encoder Block &amp; Stacking</a>: BERT-base's 110M worked by hand, what each depth learns.</li>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding</a>: learned positions vs sinusoidal vs RoPE.</li>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model memory math</a>: bytes per parameter for weights, gradients and optimiser state.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/self-attention-qkv.html">Self-Attention: Q, K, V</a> and <a href="../../cb-ml-transformers/05-transformer/multi-head-attention.html">Multi-Head Attention</a>: the math behind <code>attention_explicit</code>.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/residuals-layernorm-ffn.html">Residuals, LayerNorm &amp; FFN</a>: how the residual stream and normalization make deep stacks trainable.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/the-encoder-block-and-stacking.html">The Encoder Block &amp; Stacking</a>: BERT-base's 110M parameters counted by hand, and what each depth learns.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding</a>: learned, sinusoidal and rotary (RoPE) positions compared.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model memory math</a>: bytes per parameter for weights, gradients and optimizer state.</li>
     </ul>
   </div>
 
   <h2>If you remember one thing</h2>
 
   <p>
-    An encoder is embeddings, then N copies of "normalise, attend, add; normalise, feed-forward,
-    add", then a head. Everything else is bookkeeping, and the bookkeeping is where bugs live:
-    annotate every shape, count parameters by formula, and test mask handling and overfitting on
-    one batch before you train for real.
+    An encoder is embeddings, then N copies of "normalize, attend, add, normalize, feed-forward,
+    add", then a head. The rest is bookkeeping, and most bugs live in the bookkeeping. Annotate
+    every shape and count parameters by formula. Before you train for real, test mask handling and
+    overfit one batch.
   </p>
 
   <div class="interview">
@@ -564,42 +603,42 @@ if __name__ == "__main__":
     <details>
       <summary>Walk me through the tensor shapes in multi-head self-attention.</summary>
       <div>
-        <p>The input is <code>(B, L, d)</code>. A fused linear layer produces Q, K and V, each <code>(B, L, d)</code>, which are reshaped to <code>(B, L, H, Dh)</code> and transposed to <code>(B, H, L, Dh)</code> with <code>d = H × Dh</code>. Scores are <code>Q Kᵀ / √Dh</code>, shape <code>(B, H, L, L)</code>; masking and softmax happen over the last axis, and multiplying by V gives <code>(B, H, L, Dh)</code>. Transpose back and reshape to <code>(B, L, d)</code> to concatenate heads, then the output projection keeps <code>(B, L, d)</code>. The <code>L × L</code> score tensor is what makes attention quadratic in memory, and what fused kernels avoid storing.</p>
+        <p>The input is <code>(B, L, d)</code>. One fused linear layer produces Q, K and V, each <code>(B, L, d)</code>. Each is reshaped to (B, L, H, Dh) and transposed to <code>(B, H, L, Dh)</code>, where d = H × Dh. The scores are <code>Q Kᵀ / √Dh</code>, with shape <code>(B, H, L, L)</code>. Masking and softmax run over the last axis. Multiplying by V gives <code>(B, H, L, Dh)</code>. To concatenate the heads, transpose back and reshape to <code>(B, L, d)</code>. The output projection keeps that shape. The L × L score tensor makes attention memory quadratic in sequence length, and fused kernels avoid storing it.</p>
       </div>
     </details>
 
     <details>
       <summary>What is the difference between pre-norm and post-norm, and why did the field move to pre-norm?</summary>
       <div>
-        <p>Post-norm applies LayerNorm after the residual addition, <code>LN(x + f(x))</code>; pre-norm applies it to the sublayer input, <code>x + f(LN(x))</code>. In pre-norm the residual path is an identity from input to output, so gradients flow directly to early layers and training is stable at higher learning rates with little warmup. Post-norm puts every LayerNorm on the residual path, which makes deep stacks prone to divergence early in training unless warmup is careful. The trade-off is that pre-norm needs a final LayerNorm, and some studies find well-tuned post-norm slightly better, but stability won: GPT-2 onwards, Llama, ModernBERT and NeoBERT are all pre-norm.</p>
+        <p>Post-norm applies LayerNorm after the residual addition: <code>LN(x + f(x))</code>. Pre-norm applies it to the sublayer input: <code>x + f(LN(x))</code>. In pre-norm, the residual path is an identity from input to output. Gradients flow straight to early layers, so training stays stable at higher learning rates with little warmup. Post-norm puts every LayerNorm on the residual path. Deep post-norm stacks tend to diverge early in training unless warmup is careful. Pre-norm needs a final LayerNorm, and some studies find well-tuned post-norm slightly better. Stability won anyway: GPT-2 onward, Llama, ModernBERT and NeoBERT are all pre-norm.</p>
       </div>
     </details>
 
     <details>
       <summary>How is the padding mask applied in an encoder, and what happens to padded positions?</summary>
       <div>
-        <p>The <code>(B, L)</code> attention mask is broadcast to <code>(B, 1, 1, L)</code> so that, for every head and every query, scores for padding keys are set to a very large negative number before softmax, giving them zero weight. Padded query positions still compute outputs, but those outputs are garbage and must be ignored downstream: the MLM loss uses label <code>-100</code> there and pooling uses a masked mean. A good test is that adding padding to a sequence does not change the outputs at its real positions.</p>
+        <p>The (B, L) attention mask is broadcast to <code>(B, 1, 1, L)</code>. For every head and every query, the scores for padding keys are set to a very large negative number before softmax. Those keys then get zero weight. Padded query positions still compute outputs, but those outputs are garbage. Downstream code must ignore them. The MLM loss uses label <code>-100</code> there, and pooling uses a masked mean. A good test: adding padding to a sequence must not change the outputs at its real positions.</p>
       </div>
     </details>
 
     <details>
       <summary>What is weight tying in the MLM head and why use it?</summary>
       <div>
-        <p>The input embedding is a <code>(V, d)</code> matrix that maps token IDs to vectors; the output decoder maps a <code>d</code>-vector to <code>V</code> logits and also needs a <code>(V, d)</code> matrix. Tying uses the same tensor for both, so a token's input vector is also the direction its output logit measures. It removes V × d parameters (6.3M of 23.6M in our model) and tends to improve small models because every token's embedding receives gradient whenever it is predicted, not only when it appears in input. Most BERT-style models tie; very large decoders sometimes untie because the parameter saving is negligible for them.</p>
+        <p>The input embedding is a <code>(V, d)</code> matrix that maps token IDs to vectors. The output decoder maps a d-vector to V logits, so it also needs a (V, d) matrix. Tying uses the same tensor for both. A token's input vector then also sets the direction its output logit measures. Tying removes V × d parameters, 6.3M of 23.6M in our model. It tends to help small models. Every token's embedding gets gradient whenever that token is predicted, not only when it appears in the input. Most BERT-style models tie. Some very large decoder models untie, because the saving is a tiny share of their parameters.</p>
       </div>
     </details>
 
     <details>
       <summary>Compute the parameter count of a 6-layer encoder with d = 384, FFN 1,536, vocab 16k and 512 positions.</summary>
       <div>
-        <p>Embeddings: 16,384 × 384 + 512 × 384 + 768 for LayerNorm ≈ 6.49M. Per block: attention 4 × (384² + 384) = 591k, FFN 2 × 384 × 1,536 + 1,536 + 384 = 1.18M, two LayerNorms 1.5k, total 1.77M; six blocks give 10.65M. A pre-norm final LayerNorm adds 768, and the MLM head adds a 384 × 384 dense layer, a LayerNorm and a 16,384 output bias, about 165k, with the decoder weight tied. Total ≈ 17.3M, of which over a third is the token embedding, which is why vocabulary size matters so much for small models.</p>
+        <p>Embeddings: 16,384 × 384 + 512 × 384 + 768 for LayerNorm ≈ 6.49M. Per block, attention is 4 × (384² + 384) = 591k. The FFN is 2 × 384 × 1,536 + 1,536 + 384 = 1.18M. Two LayerNorms add 1.5k, so one block totals 1.77M. Six blocks give 10.65M. The pre-norm final LayerNorm adds 768. The MLM head adds a 384 × 384 dense layer, a LayerNorm and a 16,384-entry output bias: about 165k, with the decoder weight tied. The total is ≈ 17.3M. Over a third of it is the token embedding, so vocabulary size matters a lot for small models.</p>
       </div>
     </details>
 
     <details>
       <summary>What does torch's scaled_dot_product_attention give you over writing attention yourself?</summary>
       <div>
-        <p>It dispatches to fused kernels (FlashAttention, memory-efficient attention or cuDNN) that compute softmax attention in tiles without ever storing the full <code>L × L</code> matrix, so memory is linear in sequence length and it is several times faster on long sequences. It also handles dropout, scaling and causal masking inside the kernel. The caveats are that not every backend supports every mask (the Flash backend takes no arbitrary <code>attn_mask</code>), the boolean mask convention is True = attend, and you should keep an explicit implementation around for tests.</p>
+        <p>It dispatches to fused kernels: FlashAttention, memory-efficient attention or cuDNN. These compute softmax attention in tiles and never store the full L × L matrix. Memory then grows linearly with sequence length, and long sequences run several times faster. The kernel also handles dropout, scaling and causal masking. There are three caveats. First, not every backend supports every mask: the Flash backend takes no custom <code>attn_mask</code>. Second, the boolean mask convention is True = attend. Third, you should keep an explicit implementation around for tests.</p>
       </div>
     </details>
   </div>

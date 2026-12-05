@@ -13,35 +13,50 @@
   <h1>Tokenization: BPE &amp; WordPiece</h1>
 
   <p>
-    The transformer module begins at the loading dock: before any attention happens,
-    text must become a sequence of IDs from a fixed vocabulary. That conversion —
-    tokenization — quietly explains a dozen oddities you've met in production: why
-    token counts never match word counts, why models fumble counting letters in
-    "strawberry", why non-English text costs more, and why your RAG chunker measures
-    tokens. All of it falls out of one greedy little algorithm.
+    Before a transformer can do anything, text must become a list of numbers.
+    Each number is an ID from a fixed vocabulary of text pieces called tokens.
+    This conversion step is tokenization. It explains several things you may have
+    seen in production:
+  </p>
+  <ul>
+    <li>Token counts never match word counts.</li>
+    <li>Models often miscount the letters in "strawberry".</li>
+    <li>Non-English text costs more per sentence.</li>
+    <li>Your Retrieval-Augmented Generation (RAG) chunker measures chunk size in tokens.</li>
+  </ul>
+  <p>
+    All four come from one small greedy algorithm, covered below.
   </p>
 
   <h2>Why not words? Why not characters?</h2>
 
   <p>
-    <strong>Words fail</strong> for the reason M2.4 taught: fixed vocabularies meet
-    unlimited language. "Kubernetes", "COVID-19", typos, German compound nouns — all
-    out-of-vocabulary, all mapped to a useless <code>&lt;UNK&gt;</code>.
-    <strong>Characters fail</strong> the opposite way: "understanding" becomes 13 steps
-    of nearly-meaningless input, sequences balloon (remember attention's O(n²) bill from
-    M4.4), and the model wastes capacity re-learning that t-h-e spells a word.
-    The answer sits between: <strong>subwords</strong> — frequent words stay whole,
-    rare words split into meaningful, reusable pieces. fastText's n-gram insight
-    (M2.4), industrialized.
+    <strong>Words fail</strong> for the reason M2.4 covered: a fixed word list cannot
+    cover open-ended language. Words like "Kubernetes" and "COVID-19" fall outside it.
+    So do typos and German compound nouns. These out-of-vocabulary (OOV) words all map
+    to one useless <code>&lt;UNK&gt;</code> ("unknown") token.
+  </p>
+  <p>
+    <strong>Characters fail</strong> the opposite way. "understanding" becomes 13
+    inputs that each carry almost no meaning. Sequences get ~4–5x longer. Attention
+    cost grows with the square of sequence length (O(n²), from M4.4), so longer
+    sequences cost far more compute. The model also spends capacity relearning that
+    t-h-e spells a word.
+  </p>
+  <p>
+    The answer sits between the two: <strong>subwords</strong>. Frequent words stay
+    whole. Rare words split into meaningful, reusable pieces. This is the fastText
+    character n-gram idea from M2.4, scaled up to industrial use.
   </p>
 
   <h2>BPE: the merge game</h2>
 
   <p>
-    <strong>Byte-Pair Encoding</strong> builds the vocabulary bottom-up from data.
-    Start with single characters. Then repeat one move: <em>find the most frequent
-    adjacent pair of tokens in the corpus, merge it into a new token, add it to the
-    vocabulary.</em> Run 30,000–100,000 merges. That's the entire algorithm:
+    <strong>Byte-Pair Encoding (BPE)</strong> builds the vocabulary from training text,
+    bottom-up. It starts with single characters. Then it repeats one step:
+    <em>find the most frequent adjacent pair of tokens in the corpus, merge that pair
+    into a new token, and add it to the vocabulary.</em> Typical runs do 30,000–100,000
+    merges. That loop is the entire algorithm:
   </p>
 
   <figure class="anim" id="fig-bpe">
@@ -73,7 +88,7 @@
       <g id="row5" class="sp-hide">
         <rect x="24" y="292" width="592" height="72" rx="10" fill="#fef3c7" stroke="#fcd34d"/>
         <text x="320" y="320" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">new word, never seen: "lowness" → low + n + es + s</text>
-        <text x="320" y="348" text-anchor="middle" font-size="17" fill="#92400e">no &lt;UNK&gt; possible — anything spells out of the pieces</text>
+        <text x="320" y="348" text-anchor="middle" font-size="17" fill="#92400e">no &lt;UNK&gt; possible: any word spells out of the pieces</text>
       </g>
     </svg>
     <p class="sp-caption" id="fig-bpe-cap"></p>
@@ -85,58 +100,70 @@
         svg: "#fig-bpe svg",
         caption: "#fig-bpe-cap",
         steps: [
-          { caption: "Everything starts as single characters — the guaranteed-coverage floor." },
-          { caption: "Count all adjacent pairs. 'l·o' appears 5 times — most frequent. Merge it: 'lo' joins the vocabulary.", show: ["#row1"] },
-          { caption: "Recount, merge again: 'lo·w' → 'low'. Frequent words are reassembling themselves.", show: ["#row2"] },
-          { caption: "More merges capture SUFFIXES: 'es', 'est', 'er'. Nobody told it about English morphology — frequency statistics discovered it.", show: ["#row3"] },
-          { caption: "The vocabulary is now a learned parts-kit: common words whole, common word-pieces ready for reuse.", show: ["#row4"] },
-          { caption: "The payoff: an unseen word tokenizes into known pieces. Rare/new/misspelled words cost more tokens but are never unrepresentable. This is how the OOV problem died.", show: ["#row5"], holdMs: 6000 }
+          { caption: "Everything starts as single characters. This floor guarantees any word can be written." },
+          { caption: "Count every adjacent pair. 'l·o' appears 5 times, the most of any pair. Merge it, and 'lo' joins the vocabulary.", show: ["#row1"] },
+          { caption: "Recount and merge again: 'lo·w' becomes 'low'. Frequent words reassemble themselves.", show: ["#row2"] },
+          { caption: "Later merges capture suffixes: 'es', 'est', 'er'. Nobody taught it English grammar. Frequency counts found these pieces.", show: ["#row3"] },
+          { caption: "The vocabulary is now a learned parts kit. Common words are whole. Common word pieces are ready for reuse.", show: ["#row4"] },
+          { caption: "The payoff: an unseen word splits into known pieces. Rare, new, or misspelled words cost more tokens, but every word can be represented. This removed the out-of-vocabulary (OOV) problem.", show: ["#row5"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
   <p>
-    Real tokenizers run this on hundreds of gigabytes, producing merge tables like:
-    rank 1 <code>"t"+"h"</code>, rank 2 <code>"th"+"e"</code>… down to rank 50,000.
-    At inference, text is tokenized by replaying merges in rank order — deterministic
-    and fast. The merge table <em>is</em> the tokenizer.
+    Real tokenizers run this loop on hundreds of gigabytes of text. The result is a
+    ranked merge table: rank 1 <code>"t"+"h"</code>, rank 2 <code>"th"+"e"</code>, and so
+    on down to rank 50,000. To tokenize new text, the tokenizer replays the merges in
+    rank order. This is fast and always gives the same output for the same input.
+    The merge table <em>is</em> the tokenizer.
   </p>
 
   <h2>WordPiece vs BPE vs SentencePiece: what actually differs</h2>
 
   <p>
-    Every subword tokenizer you'll meet is this same merge game with a different house
-    rule, and the differences leave visible fingerprints in your token dumps.
-    <strong>WordPiece</strong> (BERT/MiniLM family) changes the merge criterion: instead
-    of merging the most <em>frequent</em> pair, merge the pair that's most
-    <em>surprisingly</em> frequent together — frequency of the pair relative to its
-    parts' individual frequencies. The effect: "th"+"e" (both parts everywhere) ranks
-    lower than a pair like "##iz"+"##ation" that genuinely belongs together. Its
-    fingerprint is the <code>##</code> continuation prefix. <strong>Byte-level
-    BPE</strong> (GPT family) starts from the 256 raw bytes instead of characters, so
-    <em>any</em> string — emoji, Klingon, binary garbage — tokenizes; nothing is ever
-    OOV, at the cost that rare scripts spell out byte by byte.
-    <strong>SentencePiece</strong> (T5, Llama lineage) treats the space as just another
-    symbol — its fingerprint is the <code>▁</code> word-start marker — which makes it
-    language-agnostic (no assumption that spaces separate words; Thai and Chinese
-    thank it).
+    Every subword tokenizer you will meet plays this same merge game with one changed
+    rule. Each rule leaves a visible mark (a "fingerprint") in the tokens it outputs.
   </p>
+  <ul>
+    <li>
+      <strong>WordPiece</strong> (used by BERT, Bidirectional Encoder Representations from
+      Transformers, and MiniLM) changes how it picks the next merge. BPE merges the
+      most <em>frequent</em> pair. WordPiece merges the pair that appears together more
+      often than its parts' own frequencies predict. So "th"+"e" ranks low, because
+      both parts appear everywhere. A pair like "##iz"+"##ation" ranks high, because
+      those parts mostly appear together. Fingerprint: the <code>##</code> prefix that
+      marks a word continuation.
+    </li>
+    <li>
+      <strong>Byte-level BPE</strong> (used by the Generative Pre-trained Transformer,
+      GPT, family) starts from the 256 possible byte values instead of characters.
+      So it can tokenize any string, including emoji, Klingon, or binary garbage.
+      Nothing is ever OOV. The catch: rare scripts get spelled out byte by byte, which
+      costs many tokens.
+    </li>
+    <li>
+      <strong>SentencePiece</strong> (used by T5 and the Llama 1/2 family) treats the
+      space as one more symbol. Its fingerprint is the <code>▁</code> word-start marker.
+      It does not assume spaces separate words, so it works for languages such as Thai
+      and Chinese that do not use spaces that way.
+    </li>
+  </ul>
 
   <div class="formula">
     <div class="math">BPE: merge argmax count(a,b) &nbsp;·&nbsp; WordPiece: merge argmax count(ab) / (count(a)·count(b))</div>
     <div class="plain">
-      <b>In plain words:</b> BPE merges what's frequent; WordPiece merges what's
-      surprisingly frequent <em>together</em> — the same "informative pair" instinct
-      as M2.3's negative sampling, applied to spelling.
+      <b>In plain words:</b> BPE merges pairs that are frequent. WordPiece merges pairs
+      that appear together more often than chance predicts. This is the same
+      "informative pair" idea as negative sampling in M2.3, applied to spelling.
     </div>
   </div>
 
   <table>
     <tr><th>Model family</th><th>Scheme</th><th>Vocab</th><th>Fingerprint</th></tr>
     <tr><td>BERT / MiniLM</td><td>WordPiece</td><td>30,522</td><td><code>##</code> continuations</td></tr>
-    <tr><td>GPT-2 → GPT-4</td><td>byte-level BPE</td><td>50k → 100k</td><td>leading-space tokens, zero OOV</td></tr>
-    <tr><td>Llama-3 / Qwen</td><td>BPE (large)</td><td>128k+</td><td>better multilingual fertility</td></tr>
+    <tr><td>GPT-2 → GPT-4o</td><td>byte-level BPE</td><td>50k → 100k → 200k</td><td>leading-space tokens, zero OOV</td></tr>
+    <tr><td>Llama-3 / Qwen</td><td>BPE (large)</td><td>128k+</td><td>fewer tokens per word in non-English text</td></tr>
     <tr><td>T5 / ALBERT</td><td>SentencePiece</td><td>32k</td><td><code>▁</code> word-start marker</td></tr>
   </table>
 
@@ -149,7 +176,7 @@
       <g id="c1">
         <rect x="24" y="36" width="592" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
         <text x="40" y="64" font-size="17" class="sv-ink" font-weight="700">"strawberry" has how many r's?</text>
-        <text x="40" y="94" font-size="17" class="mono" fill="#1d4ed8">model sees: [str][aw][berry] — three opaque IDs, no letters at all</text>
+        <text x="40" y="94" font-size="17" class="mono" fill="#1d4ed8">model sees: [str][aw][berry]: three opaque IDs, no letters at all</text>
       </g>
       <g id="c2" class="sp-hide">
         <rect x="24" y="128" width="592" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
@@ -164,7 +191,7 @@
       <g id="c4" class="sp-hide">
         <rect x="24" y="312" width="592" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
         <text x="40" y="340" font-size="17" class="sv-ink" font-weight="700">"why do I chunk documents by tokens, not characters?"</text>
-        <text x="40" y="370" font-size="17" class="mono" fill="#1d4ed8">context windows, pricing, model input limits — ALL denominated in tokens</text>
+        <text x="40" y="370" font-size="17" class="mono" fill="#1d4ed8">context windows, pricing, model input limits: ALL counted in tokens</text>
       </g>
     </svg>
     <p class="sp-caption" id="fig-cq-cap"></p>
@@ -176,10 +203,10 @@
         svg: "#fig-conseq svg",
         caption: "#fig-cq-cap",
         steps: [
-          { caption: "The famous letter-counting failure isn't stupidity — the model literally never sees letters. It sees subword IDs; 'berry' is one opaque symbol. Asking it to count r's is asking you to count the r's in a word you only heard spoken." },
-          { caption: "Token ≈ ¾ of an English word on average. Common words = 1 token; rare/technical words shatter. Your API bill is counted in these.", show: ["#c2"] },
-          { caption: "Tokenizer fairness is data-driven: languages underrepresented in the training corpus get worse merges — 2–4× more tokens for the same meaning, which means 2–4× cost and context usage.", show: ["#c3"] },
-          { caption: "And your RAG chunker's token-based splitting isn't convention — it's matching the units the model, its window, and its pricing actually operate in.", show: ["#c4"], holdMs: 5800 }
+          { caption: "The letter-counting failure is not stupidity. The model never sees letters. It sees subword IDs, and 'berry' is one opaque symbol. It is like counting the r's in a word you only heard spoken." },
+          { caption: "On average, one token is about ¾ of an English word. Common words take 1 token. Rare or technical words split into several. Your Application Programming Interface (API) bill counts these tokens.", show: ["#c2"] },
+          { caption: "Languages with little training data get worse merges. The same meaning takes 2–4x more tokens. That means 2–4x the cost and 2–4x the context used.", show: ["#c3"] },
+          { caption: "Your RAG chunker splits by tokens for a reason. Tokens are the unit the model reads, the unit its context window counts, and the unit you pay for.", show: ["#c4"], holdMs: 5800 }
         ]
       });
     });
@@ -188,29 +215,41 @@
   <h2>Tokenizer pathologies you will hit in production</h2>
 
   <p>
-    Three more, subtler than the famous four, each worth a war story.
-    <strong>Digit splitting:</strong> "1234567" might tokenize as
-    <code>[123][45][67]</code> — arbitrary groupings learned from corpus frequency —
-    so arithmetic must operate on chunks whose boundaries carry no numeric meaning;
-    one reason models calculate better when asked to write digits separated by spaces
-    (and why newer tokenizers force single-digit tokens).
-    <strong>Whitespace sensitivity:</strong> <code>"hello"</code> and
-    <code>" hello"</code> are <em>different tokens</em> in byte-level BPE — most words'
-    common form includes the leading space. A prompt ending mid-word, or a stray
-    trailing space before the model's turn, shifts the entire tokenization and can
-    measurably change outputs. <strong>Glitch tokens:</strong> vocabulary entries whose
-    training data was scraped away (deleted subreddits, dead usernames) leave
-    embeddings that were never meaningfully updated — feeding one in produces bizarre,
-    unstable behavior. All three share the lesson: the tokenizer is <strong>frozen
-    statistics of its training corpus</strong>, and whatever was rare there pays
-    forever.
+    Three more failure modes are subtler than the four above.
+  </p>
+  <ul>
+    <li>
+      <strong>Digit splitting.</strong> "1234567" might tokenize as
+      <code>[123][45][67]</code>. These groups come from corpus frequency, not place
+      value. So the model must do arithmetic on chunks whose boundaries mean nothing
+      numerically. This is one reason models calculate better when told to write
+      digits separated by spaces. It is also why newer tokenizers (Llama-3 among them)
+      cap number tokens at 1–3 digits, and some use one token per digit.
+    </li>
+    <li>
+      <strong>Whitespace sensitivity.</strong> In byte-level BPE, <code>"hello"</code>
+      and <code>" hello"</code> are <em>different tokens</em>. Most words usually appear
+      with their leading space attached. A prompt that ends mid-word, or a stray
+      trailing space before the model's turn, shifts the tokenization. That shift can
+      measurably change the output.
+    </li>
+    <li>
+      <strong>Glitch tokens.</strong> Some vocabulary entries came from text that was
+      later removed from the training data, such as deleted subreddits or dead
+      usernames. Their embeddings were never properly trained. Feeding one in produces
+      strange, unstable output.
+    </li>
+  </ul>
+  <p>
+    All three teach one lesson. The tokenizer is <strong>frozen statistics of its
+    training corpus</strong>. Whatever was rare in that corpus costs more, permanently.
   </p>
 
   <figure class="anim" id="fig-langtax">
     <div class="fig-title">Animation · The tokenizer tax across languages</div>
     <svg viewBox="0 0 640 360" aria-labelledby="fig-lt-t">
       <title id="fig-lt-t">The same meaning costing different token counts across languages</title>
-      <text x="30" y="40" font-size="18" class="sv-ink" font-weight="700">"please review the attached invoice" — same meaning, three languages</text>
+      <text x="30" y="40" font-size="18" class="sv-ink" font-weight="700">"please review the attached invoice": same meaning, three languages</text>
       <g id="lt-en">
         <text x="30" y="86" font-size="17" class="mono" fill="#1d4ed8">English</text>
         <rect x="150" y="68" width="120" height="30" rx="7" fill="#2563eb"/>
@@ -224,7 +263,7 @@
       <g id="lt-kn" class="sp-hide">
         <text x="30" y="206" font-size="17" class="mono" fill="#b91c1c">Kannada</text>
         <rect x="150" y="188" width="410" height="30" rx="7" fill="#dc2626"/>
-        <text x="150" y="240" font-size="17" class="mono" fill="#b91c1c">41 tokens — 3.4× English</text>
+        <text x="150" y="240" font-size="17" class="mono" fill="#b91c1c">41 tokens: 3.4× English</text>
       </g>
       <g id="lt-price" class="sp-hide">
         <rect x="30" y="262" width="580" height="44" rx="10" fill="#fee2e2" stroke="#fca5a5"/>
@@ -233,7 +272,7 @@
       </g>
       <g id="lt-punch" class="sp-hide">
         <rect x="30" y="318" width="580" height="34" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
-        <text x="320" y="341" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">the tokenizer is frozen corpus statistics — rare-there pays forever</text>
+        <text x="320" y="341" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">the tokenizer is frozen corpus statistics: rare there, costly forever</text>
       </g>
     </svg>
     <p class="sp-caption" id="fig-lt-cap"></p>
@@ -245,11 +284,11 @@
         svg: "#fig-langtax svg",
         caption: "#fig-lt-cap",
         steps: [
-          { caption: "An English sentence: 12 tokens. English dominated the tokenizer's training data, so its merges are long and efficient." },
-          { caption: "The German equivalent: 19 — compound nouns shatter into pieces the merge table half-knows.", show: ["#lt-de"] },
-          { caption: "The Kannada equivalent: 41 tokens — 3.4× English. Underrepresented scripts get few merges; some spell out nearly byte-by-byte.", show: ["#lt-kn"] },
-          { caption: "That multiplier is not cosmetic: it's the API bill, the context budget, and how many retrieved chunks fit — all scaled by 3.4× for the same meaning.", show: ["#lt-price"], holdMs: 5400 },
-          { caption: "One sentence to keep: a tokenizer is frozen statistics of its training corpus. Llama-3 grew its vocab to 128k largely to cut this exact tax.", show: ["#lt-punch"], holdMs: 5600 }
+          { caption: "An English sentence takes 12 tokens (illustrative counts). English dominated the tokenizer's training data, so its merges are long and efficient." },
+          { caption: "The German version takes 19. Compound nouns split into pieces the merge table only partly knows.", show: ["#lt-de"] },
+          { caption: "The Kannada version takes 41 tokens, 3.4x English. Scripts with little training data get few merges. Some text is spelled out almost byte by byte.", show: ["#lt-kn"] },
+          { caption: "That multiplier has real effects. The API bill, the context budget, and the number of retrieved chunks that fit all scale by 3.4x for the same meaning.", show: ["#lt-price"], holdMs: 5400 },
+          { caption: "Remember this: a tokenizer is frozen statistics of its training corpus. Llama-3 grew its vocabulary from 32k to 128k tokens, in part to shrink this tax.", show: ["#lt-punch"], holdMs: 5600 }
         ]
       });
     });
@@ -258,29 +297,34 @@
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
-      Same sentence — <em>"The transformer architecture revolutionized NLP"</em> —
-      through three real tokenizers: GPT-4's <code>cl100k_base</code> (100k vocab):
-      <strong>8 tokens</strong>; GPT-2 (50k): <strong>9 tokens</strong>; BERT WordPiece
-      (30k): <strong>10 tokens</strong> including <code>##ized</code>. Rule-of-thumb
-      economics: 1 token ≈ 4 characters ≈ 0.75 English words. Vocab-size trade-off in
-      one line: bigger vocab → shorter sequences (cheaper attention) but a bigger
-      embedding table — 100k tokens × 4096 dims ≈ <strong>400M parameters</strong>
-      before the first transformer layer even runs. Fertility check: cl100k averages
-      ≈ 0.75 words per token on English prose; Llama-3's move from a 32k to a 128k
-      vocabulary cut non-English token counts by double-digit percentages — a pricing
-      and context-window decision disguised as a preprocessing detail.
+      Take one sentence, <em>"The transformer architecture revolutionized NLP"</em>
+      (NLP is Natural Language Processing), and run it through three real tokenizers:
+    </p>
+    <ul>
+      <li>GPT-4's <code>cl100k_base</code> (100k vocabulary): <strong>8 tokens</strong>.</li>
+      <li>GPT-2 (50k vocabulary): <strong>9 tokens</strong>.</li>
+      <li>BERT WordPiece (30k vocabulary): <strong>10 tokens</strong>, including <code>##ized</code>.</li>
+    </ul>
+    <p>
+      Rule of thumb for English: 1 token ≈ 4 characters ≈ 0.75 words.
+      Vocabulary size is a trade-off. A bigger vocabulary gives shorter sequences, so
+      attention costs less. But the embedding table grows. 100k tokens × 4,096 dimensions
+      ≈ <strong>400M parameters</strong>, before the first transformer layer runs.
+      Llama-3 moved from a 32k to a 128k vocabulary. That cut non-English token counts by
+      double-digit percentages. A choice that looks like preprocessing is really a
+      pricing and context-window decision.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Look at MiniLM's config with today's eyes: <code>"vocab_size": 30522</code> —
-      that's a WordPiece vocabulary, and it's why M1.3's parameter audit found an
-      11.7M-parameter embedding table (30,522 × 384). When your RAG splitter is set to
-      "512 tokens max", that's MiniLM's <code>max_position_embeddings</code> —
-      next page explains that number. And every "context window exceeded" error you've
-      ever caught was this page's units doing the counting.
+      Look at MiniLM's config again: <code>"vocab_size": 30522</code>. That is a
+      WordPiece vocabulary. It explains the 11.7M-parameter embedding table that M1.3's
+      parameter audit found (30,522 × 384). Your RAG splitter's "512 tokens max" setting
+      comes from MiniLM's <code>max_position_embeddings</code>. The next page explains
+      that number. Every "context window exceeded" error you have caught was counted in
+      this page's units.
     </p>
   </div>
 
@@ -295,7 +339,7 @@ bert = AutoTokenizer.from_pretrained("sentence-transformers/all-MiniLM-L6-v2")
 
 for text in ["The transformer architecture revolutionized NLP",
              "unhappiness", "strawberry", "Kubernetes pod eviction",
-             "ಕನ್ನಡ ಭಾಷೆ"]:                       # try your own languages!
+             "ಕನ್ನಡ ಭಾಷೆ"]:                       # try your own languages
     g = [gpt4.decode([t]) for t in gpt4.encode(text)]
     b = bert.tokenize(text)
     print(f"\n{text!r}")
@@ -304,50 +348,51 @@ for text in ["The transformer architecture revolutionized NLP",
 </code></pre>
     <p>
       Paste in a real prompt from your chatbot and a chunk from your RAG corpus.
-      Finding a domain term that shatters into 6 tokens tells you something practical:
-      that term's meaning is being assembled from pieces every single call — one reason
-      domain fine-tuning (M8/M9) helps.
+      Look for domain terms that split into many tokens, say 6. The model rebuilds that
+      term's meaning from pieces on every call. This is one reason domain fine-tuning
+      (M8/M9) helps.
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    Tokenization = a <strong>learned compression dictionary</strong>: greedy merges of
-    frequent pairs, giving frequent words one ID and spelling everything else from
-    pieces — OOV eliminated by construction. Models see only these IDs (never letters),
-    all limits and prices are denominated in them, and the tokenizer's training data
-    decides who pays more. Now the IDs need meaning — next page, the embedding table.
+    Tokenization is a <strong>learned compression dictionary</strong>. It greedily
+    merges frequent pairs. Frequent words get one ID, and everything else is spelled
+    from pieces, so no word is ever out of vocabulary. Models see only these IDs, never
+    letters. All limits and prices are counted in tokens. The tokenizer's training
+    data decides which languages pay more. Next, the IDs need meaning: the next page
+    covers the embedding table.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
-      <summary>Why do all modern LLMs use subword tokenization rather than words or characters?</summary>
-      <div><p>Words: unbounded vocabulary → OOV failures and giant embedding tables. Characters: guaranteed coverage but sequences 4–5× longer (quadratic attention cost) and semantically empty units. Subwords interpolate: ~30k–100k units where frequent words stay whole and rare words decompose into meaningful, reusable pieces — full coverage, moderate lengths, morphology captured for free.</p></div>
+      <summary>Why do all modern Large Language Models (LLMs) use subword tokenization rather than words or characters?</summary>
+      <div><p>Words give an unbounded vocabulary. That causes out-of-vocabulary (OOV) failures and huge embedding tables. Characters cover everything, but sequences get 4–5x longer, and attention cost grows with the square of length. Each character also carries almost no meaning. Subwords sit in between: about 30k–200k units. Frequent words stay whole, and rare words split into meaningful, reusable pieces. You get full coverage, moderate sequence lengths, and word structure (morphology) captured without extra work.</p></div>
     </details>
     <details>
       <summary>Walk through the BPE training algorithm and how inference-time tokenization works.</summary>
-      <div><p>Training: initialize the vocab with characters (or bytes); repeatedly count all adjacent token pairs in the corpus, merge the most frequent pair into a new symbol, record the merge; stop at the target vocab size. Inference: split text to characters, then apply the recorded merges in learned priority order until no more apply. Deterministic, fast, and the merge table IS the tokenizer.</p></div>
+      <div><p>Training: start the vocabulary with characters (or bytes). Count all adjacent token pairs in the corpus. Merge the most frequent pair into a new symbol and record the merge. Repeat until the vocabulary reaches the target size. Inference: split text into characters. Apply the recorded merges in their learned priority order until none apply. This is fast and gives the same output every time. The merge table is the tokenizer.</p></div>
     </details>
     <details>
       <summary>Why can't LLMs reliably count letters or reverse words?</summary>
-      <div><p>They never observe characters — input is subword IDs, and "berry" is a single opaque embedding with no internal letter structure exposed. Character-level facts are only learnable indirectly (from spelling-related text in training data), which is unreliable. Tasks that force per-character access (counting, reversing, acrostics) probe exactly the representation gap the tokenizer created. Fixes: tool use (let it call code), or character-level prompting tricks.</p></div>
+      <div><p>They never see characters. The input is subword IDs, and "berry" is one opaque embedding with no letter structure exposed. The model can learn spelling facts only indirectly, from spelling-related text in its training data. That learning is unreliable. Counting, reversing, and acrostics all need per-character access, which the tokenizer removed. Fixes: let the model call code (a tool call), or prompt it to spell the word out first.</p></div>
     </details>
     <details>
       <summary>What are the trade-offs in choosing vocabulary size?</summary>
-      <div><p>Larger vocab: shorter sequences (cheaper O(n²) attention, more content per context window) and whole-word tokens for more terms, but a bigger embedding table (vocab × d parameters — can dwarf small models), rarer tokens get under-trained embeddings, and softmax over the vocab costs more. Smaller vocab: the reverse. Sweet spots have drifted up with model size: 30k (BERT) → 50k (GPT-2) → 100k+ (GPT-4) → 128k–256k (multilingual frontier models, partly for language equity).</p></div>
+      <div><p>A larger vocabulary has these benefits:</p><ul><li>Shorter sequences, so attention (O(n²) in length) costs less.</li><li>More content fits per context window.</li><li>More terms get a whole-word token.</li></ul><p>It also has costs:</p><ul><li>A bigger embedding table (vocab × d parameters), which can dominate small models.</li><li>Rare tokens get under-trained embeddings.</li><li>The output softmax over the vocabulary costs more.</li></ul><p>A smaller vocabulary reverses each point. Typical sizes have grown with model size: 30k (BERT), 50k (GPT-2), 100k (GPT-4), then 128k–256k (Llama-3, GPT-4o, Gemma). Part of that growth aims at fairer costs across languages.</p></div>
     </details>
     <details>
       <summary>How does byte-level BPE guarantee zero OOV, and at what cost?</summary>
-      <div><p>Its base alphabet is the 256 possible bytes, and every string is a byte sequence — so worst case, any input spells out byte-by-byte using base tokens that always exist. No character, emoji, or binary blob can be unrepresentable, which is why GPT-family models never emit an &lt;UNK&gt;. The costs: text the merge table doesn't know (rare scripts, novel formats) explodes into very long token sequences (cost, context, and quality tax), and byte pieces of multi-byte characters are semantically meaningless units the model must learn to reassemble. Coverage is guaranteed; efficiency and meaningful units are not.</p></div>
+      <div><p>Its base alphabet is the 256 possible bytes, and every string is a byte sequence. In the worst case, any input spells out byte by byte using base tokens that always exist. No character, emoji, or binary blob is unrepresentable. That is why GPT-family models never emit an &lt;UNK&gt; token. The costs: text the merge table does not know (rare scripts, new formats) turns into very long token sequences. That raises cost, uses more context, and lowers quality. Byte pieces of multi-byte characters also carry no meaning, so the model must learn to reassemble them. Coverage is guaranteed. Efficiency and meaningful units are not.</p></div>
     </details>
     <details>
       <summary>Why can a single leading space change a model's output, and what should prompt authors do about it?</summary>
-      <div><p>In byte-level BPE the space belongs to the token — <code>" hello"</code> and <code>"hello"</code> are different IDs with different learned embeddings, because most words were seen with a leading space mid-sentence. A prompt ending in a trailing space, or a completion boundary that splits a word, shifts the whole tokenization into lower-frequency tokens the model saw less often — measurably degrading output. Practical rules: end prompts at natural token boundaries (no trailing spaces), don't force the model to start mid-word, and when debugging weird completions, print the token IDs — tokenization mismatch is a classic silent culprit.</p></div>
+      <div><p>In byte-level BPE the space belongs to the token. <code>" hello"</code> and <code>"hello"</code> are different IDs with different learned embeddings. Most words were seen mid-sentence with a leading space. A trailing space at the end of a prompt, or a boundary that splits a word, pushes the text into rarer tokens. The model saw those less often, so output quality measurably drops. Practical rules:</p><ul><li>End prompts at natural token boundaries, with no trailing spaces.</li><li>Do not force the model to start mid-word.</li><li>When debugging odd completions, print the token IDs. A tokenization mismatch is a common hidden cause.</li></ul></div>
     </details>
     <details>
       <summary>Your multilingual users report higher costs and worse quality than English users. Explain via tokenization.</summary>
-      <div><p>The tokenizer's merges were learned on training data where English dominates, so English gets efficient long merges while other scripts fragment into many short tokens — the same content costs 2–4× more tokens (direct pricing impact), consumes context window faster, and gives the model fewer, noisier units to reason over (quality impact). Mitigations: models with multilingual-balanced tokenizers, or language-specific models. This is a great interview answer because it connects an invisible preprocessing choice to user-visible cost and fairness.</p></div>
+      <div><p>The tokenizer learned its merges on English-dominated data. English gets long, efficient merges. Other scripts split into many short tokens. The same content then costs 2–4x more tokens, which raises the bill directly. It also fills the context window faster. The model gets more, noisier units to reason over, which hurts quality. Mitigations: pick models with tokenizers trained on balanced multilingual data, or use language-specific models. This answer works well in interviews because it links a hidden preprocessing choice to user-visible cost and fairness.</p></div>
     </details>
   </div>
 

@@ -13,13 +13,23 @@
   <h1>Question Answering</h1>
 
   <p>
-    Question answering (QA) returns an answer to a natural-language question, either from text you
-    supply or from what a model already knows. It is a family of tasks, not one: picking a span out
-    of a passage, writing a grounded answer with citations, matching a question to a curated FAQ,
-    chaining facts across documents, reading a table, or following up in a conversation. RAG is the
-    best-known system built from these parts; its retrieval internals are taught in
+    Question Answering (QA) returns an answer to a question written in plain language. The answer
+    comes either from text you supply or from what a model learned in training. QA is a family of
+    tasks, not one task:
+  </p>
+  <ul>
+    <li>picking a span (a stretch of text) out of a passage;</li>
+    <li>writing an answer backed by citations to the source text (a grounded answer);</li>
+    <li>matching a question to a curated list of Frequently Asked Questions (FAQ);</li>
+    <li>chaining facts across documents;</li>
+    <li>reading a table;</li>
+    <li>answering a follow-up in a conversation.</li>
+  </ul>
+  <p>
+    Retrieval-Augmented Generation (RAG) is the best-known system built from these parts. Its
+    retrieval side is taught in
     <a href="../../cb-ml-transformers/12-your-stack/rag-internals.html">RAG internals</a> and
-    <a href="../../cb-ml/p2-rag.html">RAG</a>. This page covers the reading and answering side and
+    <a href="../../cb-ml/p2-rag.html">RAG</a>. This page covers the reading and answering side, and
     how to choose between the variants.
   </p>
 
@@ -67,45 +77,59 @@
 
   <table class="libs">
     <tr><th>Variant</th><th>Input</th><th>Output</th><th>Typical model</th></tr>
-    <tr><td>Extractive</td><td>Question + passage</td><td>A span copied from the passage, or no answer</td><td>Encoder with start/end head (RoBERTa, DeBERTa fine-tuned on SQuAD 2.0)</td></tr>
-    <tr><td>Generative, open-book</td><td>Question + passages</td><td>Free text with citations, or abstention</td><td>Instruct LLM</td></tr>
-    <tr><td>Closed-book</td><td>Question only</td><td>Free text from the model's weights</td><td>LLM (no grounding: risky for facts)</td></tr>
+    <tr><td>Extractive</td><td>Question + passage</td><td>A span copied from the passage, or no answer</td><td>Encoder with a start/end head (RoBERTa or DeBERTa fine-tuned on the Stanford Question Answering Dataset (SQuAD) 2.0)</td></tr>
+    <tr><td>Generative, open-book</td><td>Question + passages</td><td>Free text with citations, or a refusal to answer (abstention)</td><td>Instruction-tuned Large Language Model (LLM)</td></tr>
+    <tr><td>Closed-book</td><td>Question only</td><td>Free text from the model's weights</td><td>LLM (no source text, so risky for facts)</td></tr>
     <tr><td>Open-domain</td><td>Question + a corpus</td><td>Retrieve, then read (extractive or generative)</td><td>Retriever + reader = RAG</td></tr>
-    <tr><td>FAQ matching</td><td>Question + curated Q/A pairs</td><td>A pre-written answer</td><td>Bi-encoder, question-to-question similarity</td></tr>
-    <tr><td>Multi-hop</td><td>Question needing several facts</td><td>Answer built from a chain of lookups</td><td>LLM with iterative retrieval</td></tr>
-    <tr><td>Table QA</td><td>Question + table</td><td>Cell, aggregate or SQL result</td><td>TAPAS, LLM over a small table, text-to-SQL</td></tr>
+    <tr><td>FAQ matching</td><td>Question + curated question-answer pairs</td><td>A pre-written answer</td><td>Bi-encoder (embeds each text separately); question-to-question similarity</td></tr>
+    <tr><td>Multi-hop</td><td>Question needing several facts</td><td>Answer built from a chain of lookups</td><td>LLM with repeated retrieval</td></tr>
+    <tr><td>Table QA</td><td>Question + table</td><td>Cell, aggregate or Structured Query Language (SQL) result</td><td>TAPAS, LLM over a small table, text-to-SQL</td></tr>
     <tr><td>Conversational</td><td>Question + chat history</td><td>Answer to a follow-up</td><td>Query rewriter + any of the above</td></tr>
   </table>
 
   <h2>Closed-book vs open-book</h2>
 
   <p>
-    <strong>Closed-book</strong> QA asks the model to answer from its parameters. It is fast and needs
-    no infrastructure, but knowledge is frozen at the training cutoff, cannot be cited, and is
-    unreliable for long-tail facts and for anything about <em>your</em> company. <strong>Open-book</strong>
-    QA gives the model the relevant text at query time and asks it to answer only from that text.
-    For product, policy, support and internal-knowledge questions, open-book is the default; closed-book
-    is acceptable for general knowledge where an occasional error is tolerable.
+    <strong>Closed-book</strong> QA asks the model to answer from what it stored in its weights
+    during training. It is fast and needs no extra infrastructure. It has three problems:
+  </p>
+  <ul>
+    <li>its knowledge stops at the training cutoff date;</li>
+    <li>it cannot cite a source;</li>
+    <li>it is unreliable for rare facts and for anything about <em>your</em> company.</li>
+  </ul>
+  <p>
+    <strong>Open-book</strong> QA gives the model the relevant text at query time. It tells the
+    model to answer only from that text. Open-book is the default for product, policy, support and
+    internal-knowledge questions. Closed-book is acceptable for general knowledge, where an
+    occasional error does little harm.
   </p>
 
   <h2>Extractive QA with an encoder</h2>
 
   <p>
-    An extractive reader is an encoder (<a href="../03-model-families/encoder-only-models.html">M3.1</a>)
-    with a two-output linear head. The question and passage are packed as
-    <code>&lt;s&gt; question &lt;/s&gt;&lt;/s&gt; passage &lt;/s&gt;</code>; for every token the head
-    outputs a <strong>start logit</strong> and an <strong>end logit</strong>. The answer is the span
-    (<em>i</em>, <em>j</em>) with <em>i</em> ≤ <em>j</em>, inside the passage, that maximises
-    start[<em>i</em>] + end[<em>j</em>]. Models trained on SQuAD 2.0 also learn to put the "no answer"
-    prediction on the first token (<code>&lt;s&gt;</code> / <code>[CLS]</code>): its start+end score is
-    the <strong>null score</strong>, and you answer only when the best span beats it by a threshold.
+    An extractive reader is an encoder model
+    (<a href="../03-model-families/encoder-only-models.html">M3.1</a>) with a small output layer
+    (a linear head) that gives two numbers per token. The input packs the question and passage
+    together: <code>&lt;s&gt; question &lt;/s&gt;&lt;/s&gt; passage &lt;/s&gt;</code>. For every
+    token, the head outputs a <strong>start logit</strong> and an <strong>end logit</strong>. A
+    logit is a raw score: higher means "more likely the answer starts (or ends) here".
+  </p>
+  <p>
+    The answer is the span from token <em>i</em> to token <em>j</em> that maximizes
+    start[<em>i</em>] + end[<em>j</em>]. The span must lie inside the passage, with <em>i</em> ≤
+    <em>j</em>. Models trained on SQuAD 2.0 also learn to signal "no answer" on the first token
+    (<code>&lt;s&gt;</code>, or <code>[CLS]</code> in BERT-style models). The start plus end score
+    at that token is the <strong>null score</strong>. You answer only when the best span beats the
+    null score by a threshold.
   </p>
 
   <p>
-    Encoders read 512 tokens at most (384 is the usual training length), so longer contexts are cut
-    into <strong>overlapping windows</strong>: each window holds the full question plus a slice of
-    the passage, and consecutive slices overlap by a <strong>stride</strong> so an answer near a
-    boundary appears whole in at least one window. You then pick the best span across all windows.
+    Encoders read at most 512 tokens, and 384 is the usual training length. So longer contexts are
+    cut into <strong>overlapping windows</strong>. Each window holds the full question plus a slice
+    of the passage. Neighboring slices overlap by a fixed number of tokens (the
+    <strong>stride</strong>). An answer near a slice boundary then appears whole in at least one
+    window. You pick the best span across all windows.
   </p>
 
 <pre><code>import numpy as np
@@ -164,22 +188,35 @@ print(answer_extractive("Can I get a refund in cash?", ctx)["has_answer"])
 # False   (illustrative scores)</code></pre>
 
   <p>
-    Tune <code>null_threshold</code> on a dev set that contains unanswerable questions: raise it to
-    abstain more often (higher precision), lower it to answer more (higher recall). Scores are raw
-    logit sums and are not comparable across models. The same logic is packaged as
-    <code>pipeline("question-answering", model=NAME)</code> with <code>doc_stride</code>,
-    <code>max_seq_len</code>, <code>top_k</code> and <code>handle_impossible_answer=True</code>; write it
-    yourself when you need custom thresholds, batching over many passages, or ONNX export
-    (<a href="../10-production/serving-encoders.html">M10.1</a>).
+    Tune <code>null_threshold</code> on a development (dev) set that contains unanswerable
+    questions. Raise it to abstain more often, which raises precision. Lower it to answer more
+    often, which raises recall. Scores are raw logit sums, so you cannot compare them across models.
   </p>
+  <p>
+    The same logic ships as <code>pipeline("question-answering", model=NAME)</code>. Its options
+    include <code>doc_stride</code>, <code>max_seq_len</code>, <code>top_k</code> and
+    <code>handle_impossible_answer=True</code>. Write the loop yourself when you need any of these:
+  </p>
+  <ul>
+    <li>custom thresholds;</li>
+    <li>batching over many passages;</li>
+    <li>export to Open Neural Network Exchange (ONNX) format
+      (<a href="../10-production/serving-encoders.html">M10.1</a>).</li>
+  </ul>
 
   <h2>Generative QA over provided context</h2>
 
   <p>
-    A generative reader is an LLM prompted with numbered passages and strict rules: answer only from
-    the passages, cite passage numbers, and say so when the answer is not there. Ask for a structured
-    response with an explicit <code>answerable</code> flag and a supporting quote, so abstention and
-    grounding are machine-checkable rather than buried in prose.
+    A generative reader is an LLM that gets numbered passages and three strict rules:
+  </p>
+  <ul>
+    <li>answer only from the passages;</li>
+    <li>cite the passage numbers;</li>
+    <li>say so when the answer is not there.</li>
+  </ul>
+  <p>
+    Ask for a structured response with an explicit <code>answerable</code> flag and a supporting
+    quote. Code can then check both abstention and grounding. In free prose they would be hidden.
   </p>
 
 <pre><code>from openai import OpenAI
@@ -216,11 +253,12 @@ def answer_generative(question: str, passages: list[str]) -&gt; GroundedAnswer:
     return ans</code></pre>
 
   <p>
-    Abstention has to be designed and measured: include unanswerable questions in the eval set (20 to
-    30% is common) and track both wrong answers and wrong refusals. Models tend to answer from prior
-    knowledge when passages are close but not sufficient; the quote check catches many of these.
-    For stronger checks, score answer-passage entailment with an NLI model or an LLM judge
-    (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>).
+    You have to design and measure abstention. Include unanswerable questions in the evaluation set;
+    20 to 30% is common. Track both wrong answers and wrong refusals. When passages are close to the
+    topic but miss the answer, models tend to answer from their training data instead. The quote
+    check catches many of these cases. For stronger checks, test whether the passage logically
+    supports (entails) the answer. Use a Natural Language Inference (NLI) model or an
+    LLM-as-a-judge (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>).
   </p>
 
   <h2>Open-domain QA: retrieve, then read</h2>
@@ -235,24 +273,31 @@ def answer_generative(question: str, passages: list[str]) -&gt; GroundedAnswer:
   </div>
 
   <p>
-    Open-domain QA is retrieve-then-read: a retriever narrows a large corpus to a handful of passages
-    and a reader answers from them. Most failures are retrieval failures (the right passage never
-    reached the reader), so measure retrieval recall separately from answer quality. Chunking,
-    indexing, hybrid search and reranking are covered in
+    Open-domain QA works in two steps. A retriever narrows a large corpus to a handful of passages.
+    A reader then answers from them. Most failures are retrieval failures: the right passage never
+    reached the reader. So measure retrieval recall separately from answer quality. Three pages
+    cover chunking, indexing, hybrid search and re-ranking:
     <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>,
     <a href="../../cb-ml-transformers/12-your-stack/rag-internals.html">RAG internals</a> and
-    <a href="../../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; retrieval quality</a>;
-    a full build is <a href="../11-pipelines/semantic-search.html">M11.4</a>.
+    <a href="../../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; retrieval quality</a>.
+    <a href="../11-pipelines/semantic-search.html">M11.4</a> is a full build.
   </p>
 
   <h2>FAQ matching: the cheapest production QA</h2>
 
   <p>
-    If a support team already maintains answers to the top few hundred questions, the best QA system
-    is often a <strong>question-to-question</strong> matcher: embed the curated questions (plus a few
-    paraphrases of each), embed the user question, and return the curated answer when similarity is
-    high. Answers are pre-approved, so there is nothing to hallucinate; it runs in milliseconds on CPU;
-    and the unmatched questions tell you which FAQs to write next. Fall back to RAG below the threshold.
+    A support team may already maintain answers to its top few hundred questions. Then the best QA
+    system is often a <strong>question-to-question</strong> matcher:
+  </p>
+  <ol>
+    <li>Embed the curated questions, plus a few paraphrases of each.</li>
+    <li>Embed the user's question.</li>
+    <li>When similarity is high, return the curated answer.</li>
+    <li>Below the threshold, fall back to RAG.</li>
+  </ol>
+  <p>
+    The answers are pre-approved, so the model cannot invent anything. Matching runs in milliseconds
+    on a Central Processing Unit (CPU). The unmatched questions tell you which FAQs to write next.
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer, util
@@ -288,56 +333,74 @@ def faq_answer(question: str, auto: float = 0.80, suggest: float = 0.65) -&gt; d
 
 print(faq_answer("my refund still hasn't arrived"))
 # {'mode': 'auto', 'faq': 'refund-time', 'answer': 'Card refunds take 3 to 5 working days.', 'score': 0.84}
-# thresholds are illustrative: tune them on logged questions labelled with the right FAQ</code></pre>
+# thresholds are illustrative: tune them on logged questions labeled with the right FAQ</code></pre>
 
   <h2>When extractive beats generative</h2>
 
   <ul>
-    <li><strong>Verbatim:</strong> the answer is literally a span of the source, so it cannot paraphrase a policy into something subtly different. Regulated domains often require this.</li>
-    <li><strong>Auditable:</strong> you can highlight the exact characters in the document, which is the best possible citation.</li>
-    <li><strong>Fast and cheap:</strong> one forward pass of a ~125M to 400M parameter encoder per window, tens of milliseconds on CPU, no per-token generation cost.</li>
-    <li><strong>Calibrated abstention:</strong> the null score gives a tunable "no answer" threshold.</li>
+    <li><strong>Verbatim:</strong> the answer is a span copied from the source. It cannot paraphrase a policy into something with a slightly different meaning. Regulated domains often require this.</li>
+    <li><strong>Auditable:</strong> you can highlight the exact characters in the document. That is the most precise citation possible.</li>
+    <li><strong>Fast and cheap:</strong> one forward pass of a ~125M to 400M parameter encoder per window. That takes tens of milliseconds on a CPU, with no token-by-token generation.</li>
+    <li><strong>Tunable abstention:</strong> the null score gives a "no answer" threshold you can adjust.</li>
   </ul>
 
   <p>
-    Generative wins when the answer must be synthesised from several passages, needs a yes/no with
-    explanation, a list, a calculation, or must be phrased for a particular user. A common hybrid:
-    generative answer plus an extractive or quote-level highlight as the citation.
+    Generative wins when the answer needs any of these:
+  </p>
+  <ul>
+    <li>combining facts from several passages;</li>
+    <li>a yes or no with an explanation;</li>
+    <li>a list or a calculation;</li>
+    <li>wording for a particular user.</li>
+  </ul>
+  <p>
+    A common hybrid generates the answer and highlights an extracted span or quote as the citation.
   </p>
 
   <h2>Multi-hop QA</h2>
 
   <p>
-    Multi-hop questions need facts from more than one place: "Which team owns the service that
-    raised last night's P1?" requires the incident record, then the service catalogue. Single-shot
-    retrieval usually finds only the first hop. Two patterns work: <strong>decompose</strong> (an LLM
-    splits the question into sub-questions, each answered in turn, later ones using earlier answers)
-    and <strong>iterative retrieval</strong> (retrieve, read, generate the next query, repeat for a
-    bounded number of steps). Both are agent loops with tool calls
-    (<a href="../../cb-ml-transformers/12-your-stack/tool-calling-and-agents.html">Tool calling &amp; agents</a>);
-    cap the number of hops, keep citations per hop, and evaluate on multi-hop sets such as HotpotQA
-    or your own chained questions.
+    A multi-hop question needs facts from more than one place. "Which team owns the service that
+    raised last night's top-priority (P1) incident?" needs the incident record first, then the
+    service catalog. A single retrieval step usually finds only the first fact (hop). Two patterns
+    work:
+  </p>
+  <ul>
+    <li><strong>Decompose.</strong> An LLM splits the question into sub-questions and answers them
+      in turn. Later sub-questions use earlier answers.</li>
+    <li><strong>Iterative retrieval.</strong> Retrieve, read, write the next query, and repeat up to
+      a fixed number of steps.</li>
+  </ul>
+  <p>
+    Both are agent loops with tool calls
+    (<a href="../../cb-ml-transformers/12-your-stack/tool-calling-and-agents.html">Tool calling &amp; agents</a>).
+    Cap the number of hops, and keep citations for each hop. Evaluate on multi-hop sets such as
+    HotpotQA, or on your own chained questions.
   </p>
 
   <h2>Table QA</h2>
 
   <p>
-    For a small table (a few dozen rows), serialise it as Markdown or CSV into the LLM prompt and ask
-    for the answer with the cells used. For a database or any table too large for a prompt, generate
-    SQL instead and let the database do the counting and aggregation
-    (<a href="text-to-sql-and-decoding-control.html">M6.5</a>); LLMs are unreliable at arithmetic over
-    many rows. Encoder table models such as TAPAS select cells and an aggregation operator, and are
-    available as <code>pipeline("table-question-answering", model="google/tapas-base-finetuned-wtq")</code>,
-    but they are limited to small tables and rarely used in new systems.
+    For a small table of a few dozen rows, write it into the LLM prompt as Markdown or
+    Comma-Separated Values (CSV). Ask for the answer plus the cells used. For a database, or any
+    table too large for a prompt, generate SQL instead. The database then does the counting and
+    aggregation (<a href="text-to-sql-and-decoding-control.html">M6.5</a>). LLMs often make
+    arithmetic mistakes over many rows.
+  </p>
+  <p>
+    Encoder table models such as TAPAS pick cells and an aggregation operator, such as SUM or
+    COUNT. They are available as
+    <code>pipeline("table-question-answering", model="google/tapas-base-finetuned-wtq")</code>. The
+    catch: they only handle small tables, and new systems rarely use them.
   </p>
 
   <h2>Conversational QA and query rewriting</h2>
 
   <p>
-    In a chat, follow-ups depend on history: "and for PayPal?" means nothing to a retriever. Rewrite
-    each turn into a <strong>standalone question</strong> before retrieval or FAQ matching, then answer
-    with the history available to the reader. The rewrite is a short, cheap call and a good place for
-    a small model; log rewrites, because a bad rewrite looks like a retrieval failure.
+    In a chat, follow-ups depend on history. "And for PayPal?" means nothing to a retriever. Rewrite
+    each turn into a <strong>standalone question</strong> before retrieval or FAQ matching. Then
+    answer with the history available to the reader. The rewrite is a short, cheap call, so a small
+    model can do it. Log every rewrite. A bad rewrite looks like a retrieval failure in the metrics.
   </p>
 
 <pre><code>REWRITE = ("Rewrite the user's last message as a standalone question that can be understood "
@@ -360,22 +423,31 @@ print(standalone_question(history, "and for PayPal?"))
   <h2>Evaluation</h2>
 
   <p>
-    Extractive QA uses <strong>exact match</strong> (EM: normalised prediction equals a gold answer)
-    and <strong>token F1</strong> (overlap of normalised tokens, max over gold answers), with
-    unanswerable questions scored correct only when the system abstains. Generative answers are rarely
-    worded like the reference, so EM and F1 understate them; use <strong>answer correctness</strong>
-    and <strong>faithfulness</strong> judged by an LLM against the reference and the passages, with a
-    human-labelled calibration set. Definitions:
-    <a href="../09-evaluation/generation-metrics.html">M9.4</a>; judges and faithfulness:
-    <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>; RAG-specific metrics:
-    <a href="../../cb-ml-transformers/12-your-stack/rag-evaluation.html">RAG evaluation</a>.
+    Extractive QA uses two metrics:
+  </p>
+  <ul>
+    <li><strong>Exact Match</strong> (EM): the normalized prediction equals a gold answer.
+      Normalizing means lowercasing and removing punctuation and articles.</li>
+    <li><strong>Token F1</strong>: the overlap of normalized tokens with a gold answer, taking the
+      best gold answer.</li>
+  </ul>
+  <p>
+    An unanswerable question counts as correct only when the system abstains. Generative answers
+    are rarely worded like the reference, so EM and F1 score them too low. Instead, have an
+    LLM-as-a-judge grade <strong>answer correctness</strong> against the reference and
+    <strong>faithfulness</strong> to the passages. Calibrate the judge on a human-labeled set.
+    <a href="../09-evaluation/generation-metrics.html">M9.4</a> defines the metrics.
+    <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a> covers judges and
+    faithfulness.
+    <a href="../../cb-ml-transformers/12-your-stack/rag-evaluation.html">RAG evaluation</a> covers
+    RAG-specific metrics.
   </p>
 
 <pre><code>import collections
 import re
 import string
 
-def normalise(s: str) -&gt; str:                       # SQuAD normalisation
+def normalise(s: str) -&gt; str:                       # SQuAD answer normalization
     s = s.lower()
     s = "".join(ch for ch in s if ch not in set(string.punctuation))
     s = re.sub(r"\b(a|an|the)\b", " ", s)

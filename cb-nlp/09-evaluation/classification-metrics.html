@@ -13,13 +13,14 @@
   <h1>Classification Metrics</h1>
 
   <p>
-    Every text → label task (intent, sentiment, toxicity, routing, spam, language ID) is scored from the same
-    raw material: the gold label, the predicted label, and usually a predicted probability. This page goes
-    through every metric you are likely to report or be asked about, each with what it measures, its formula,
-    a worked example by hand, the scikit-learn call, and the situation where it misleads. Precision and recall
-    themselves are introduced in <a href="../../cb-ml-transformers/03-neural-nets/measuring-models.html">Measuring Models</a>
-    and <a href="../../cb-ml/p3-metrics-evaluation.html">Metrics &amp; Evaluation</a>; here we go further into
-    averaging, multilabel, threshold-free metrics, calibration and costs.
+    A text classifier reads a text and returns one label (intent, sentiment, toxicity, routing, spam, language).
+    You score every such task from the same three inputs: the correct (gold) label, the predicted label, and
+    usually a predicted probability. This page covers each metric you are likely to report or be asked about.
+    For each one you get what it measures, its formula, a worked example by hand, the scikit-learn call, and
+    the case where it misleads. Precision and recall are introduced in
+    <a href="../../cb-ml-transformers/03-neural-nets/measuring-models.html">Measuring Models</a>
+    and <a href="../../cb-ml/p3-metrics-evaluation.html">Metrics &amp; Evaluation</a>. This page goes further:
+    averaging, multilabel tasks, threshold-free metrics, calibration and costs.
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -33,7 +34,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Confusion matrix</span>
       <span class="st-lib">sklearn · confusion_matrix</span>
-      <span class="st-note">where every prediction lands</span>
+      <span class="st-note">where each prediction lands</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Per-class P / R / F</span>
@@ -43,12 +44,12 @@
     <div class="stage" role="listitem">
       <span class="st-name">Threshold-free</span>
       <span class="st-lib">roc_auc_score · average_precision_score</span>
-      <span class="st-note">ranking quality</span>
+      <span class="st-note">how well scores rank items</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Calibration</span>
       <span class="st-lib">calibration_curve · log_loss · ECE</span>
-      <span class="st-note">can you trust the probability?</span>
+      <span class="st-note">does 0.8 mean 80%?</span>
     </div>
     <div class="stage warn" role="listitem">
       <span class="st-name">Operating point &amp; cost</span>
@@ -65,8 +66,9 @@
   <h2>Predict scores</h2>
 
   <p>
-    Keep the full probability vector for every gold item, not just the argmax. Most metrics below need it,
-    and re-running inference later to get it is how evaluation reports drift away from what was shipped.
+    Save the full probability vector for every item in the gold set (the frozen, human-labeled test set).
+    Do not keep only the top class (the argmax). Most metrics below need the probabilities. If you re-run
+    inference later to get them, the model or code may have changed, and the report no longer matches what shipped.
   </p>
 
 <pre><code>import numpy as np
@@ -90,14 +92,14 @@ def predict_proba(texts, batch_size=64):
 proba = predict_proba(gold.text.tolist())        # shape (n_items, n_classes)
 y_pred = proba.argmax(1)
 y_true = gold.label.map({l: i for i, l in enumerate(labels)}).to_numpy()
-np.savez("preds_gs-intent-v3.npz", proba=proba, y_true=y_true)   # keep for every metric below</code></pre>
+np.savez("preds_gs-intent-v3.npz", proba=proba, y_true=y_true)   # saved once, reused by every metric below</code></pre>
 
   <h2>Confusion matrix</h2>
 
   <p>
-    <strong>Measures:</strong> counts of (true class, predicted class) pairs; every other metric on this page
-    except the probability-based ones is a function of it. Rows are gold labels, columns are predictions
-    (scikit-learn's convention). The running example: 100 tickets in three classes.
+    <strong>Measures:</strong> how many items fall in each (true class, predicted class) pair. Every metric on
+    this page is computed from it, except the ones that use probabilities. Rows are gold labels and columns are
+    predictions, which is scikit-learn's convention. The running example is 100 support tickets in three classes.
   </p>
 
   <table class="libs">
@@ -109,18 +111,18 @@ np.savez("preds_gs-intent-v3.npz", proba=proba, y_true=y_true)   # keep for ever
   </table>
 
   <h3>Accuracy, and when it lies</h3>
-  <p><strong>Measures:</strong> the fraction of items predicted correctly.</p>
+  <p><strong>Measures:</strong> the share of items the model labels correctly.</p>
   <div class="formula">
     <div class="math">accuracy = Σ<sub>k</sub> C<sub>kk</sub> / N = (TP + TN) / N in the binary case</div>
   </div>
-  <p><strong>By hand:</strong> (76 + 9 + 1) / 100 = <strong>0.86</strong>. A model that always says "billing" scores 0.80.</p>
-  <p><strong>Misleads when:</strong> classes are imbalanced. In a binary fraud problem with 10 frauds in 1,000 items, predicting "not fraud" every time gives 99% accuracy and catches nothing. Accuracy is fine only when classes are roughly balanced and all errors cost the same.</p>
+  <p><strong>By hand:</strong> (76 + 9 + 1) / 100 = <strong>0.86</strong>. A model that always answers "billing" scores 0.80.</p>
+  <p><strong>Misleads when:</strong> classes are imbalanced. Take a binary fraud task with 10 frauds in 1,000 items. A model that always says "not fraud" gets 99% accuracy and catches zero frauds. Use accuracy only when classes are roughly balanced and every error costs the same.</p>
 
   <h2>Per-class P / R / F</h2>
 
   <div class="formula">
     <div class="math">P = TP / (TP + FP)&nbsp;&nbsp; R = TP / (TP + FN)&nbsp;&nbsp; F<sub>1</sub> = 2PR / (P + R)&nbsp;&nbsp; F<sub>β</sub> = (1 + β²) PR / (β²P + R)</div>
-    <div class="plain"><b>Precision</b>: of what we flagged as class k, how much was k (column of the matrix). <b>Recall</b>: of the true k, how much did we find (row). <b>F<sub>β</sub></b> weights recall β times as much as precision: F<sub>2</sub> for recall-critical tasks, F<sub>0.5</sub> for precision-critical ones.</div>
+    <div class="plain">TP, FP and FN are true positives, false positives and false negatives; TN is true negatives. <b>Precision</b> (P): of the items we labeled class k, the share that really are k (one column of the matrix). <b>Recall</b> (R): of the items that really are k, the share we found (one row). F1 is their harmonic mean. <b>F<sub>β</sub></b> counts recall β times as much as precision. Use F<sub>2</sub> when misses are costly and F<sub>0.5</sub> when false alarms are costly.</div>
   </div>
 
   <p><strong>By hand</strong>, per class from the matrix:</p>
@@ -132,11 +134,12 @@ np.savez("preds_gs-intent-v3.npz", proba=proba, y_true=y_true)   # keep for ever
   </table>
 
   <p>
-    For a binary fraud detector with TP = 8, FN = 2, FP = 20, TN = 970: accuracy 0.978, P = 0.286, R = 0.80,
-    F1 = 0.421, F2 = 0.588 (recall-weighted, looks better), F0.5 = 0.328 (precision-weighted, looks worse).
-    Same predictions, three different stories: choose β from the cost of errors before you look at the numbers.
+    Take a binary fraud detector with TP = 8, FN = 2, FP = 20 and TN = 970. Accuracy is 0.978, P = 0.286,
+    R = 0.80 and F1 = 0.421. F2 weights recall and gives 0.588. F0.5 weights precision and gives 0.328.
+    The predictions are identical, yet the three scores tell three different stories. Pick β from the cost of
+    each error type before you look at the numbers.
   </p>
-  <p><strong>Misleads when:</strong> F1 is reported for a problem where false negatives and false positives have very different costs (use F<sub>β</sub> or a cost, below), or when precision is computed on a class the model almost never predicts (2 predictions → precision jumps between 0, 0.5 and 1).</p>
+  <p><strong>Misleads when:</strong> you report F1 although false negatives and false positives cost very different amounts (use F<sub>β</sub> or a cost matrix, below). It also misleads when the model rarely predicts a class. With 2 predictions, that class's precision can only be 0, 0.5 or 1.</p>
 
 <pre><code>from sklearn.metrics import (classification_report, confusion_matrix,
                              precision_recall_fscore_support, fbeta_score)
@@ -167,37 +170,37 @@ f2_fraud = fbeta_score(y_true, y_pred, beta=2, labels=["fraud"], average=None)</
 
   <div class="formula">
     <div class="math">macro-F1 = (1/K) Σ<sub>k</sub> F1<sub>k</sub>&nbsp;&nbsp; weighted-F1 = Σ<sub>k</sub> (n<sub>k</sub>/N) F1<sub>k</sub>&nbsp;&nbsp; micro-F1 = F1 of pooled TP, FP, FN</div>
-    <div class="plain"><b>Macro</b>: every class counts equally. <b>Weighted</b>: classes count by support, so it tracks the majority class. <b>Micro</b>: every item counts equally; in single-label multiclass it equals accuracy.</div>
+    <div class="plain"><b>Macro</b>: every class counts equally. <b>Weighted</b>: each class counts by its number of items (support), so the majority class dominates. <b>Micro</b>: every item counts equally. In single-label multiclass tasks, micro-F1 equals accuracy.</div>
   </div>
 
   <p>
-    <strong>By hand</strong> on the 3-class matrix: macro-F1 = (0.916 + 0.667 + 0.286) / 3 = <strong>0.623</strong>;
-    weighted-F1 = 0.80 × 0.916 + 0.15 × 0.667 + 0.05 × 0.286 = <strong>0.847</strong>; micro-F1 = accuracy =
+    <strong>By hand</strong> on the 3-class matrix: macro-F1 = (0.916 + 0.667 + 0.286) / 3 = <strong>0.623</strong>.
+    Weighted-F1 = 0.80 × 0.916 + 0.15 × 0.667 + 0.05 × 0.286 = <strong>0.847</strong>. Micro-F1 = accuracy =
     <strong>0.860</strong>. The always-billing baseline gets micro-F1 0.80 but macro-F1 0.296. Micro and weighted
-    say "nearly as good as the baseline plus a bit"; macro says "fraud and shipping are badly served". If every
-    class matters, macro is the headline and the per-class table is the evidence.
+    suggest the model is a little better than the baseline. Macro shows that fraud and shipping are handled badly.
+    If every class matters, lead with macro-F1 and show the per-class table as evidence.
   </p>
   <p>
-    Two definitions of macro-F1 exist: the mean of per-class F1 (scikit-learn, the usual one) and the harmonic
-    mean of macro-P and macro-R. They differ; say which one you report.
+    Macro-F1 has two definitions. scikit-learn and most papers use the mean of per-class F1. Some papers use the
+    harmonic mean of macro-P and macro-R instead. The two give different numbers, so state which one you report.
   </p>
-  <p><strong>Misleads when:</strong> macro-F1 on classes with a handful of test items is very noisy (one fraud flip moves it by several points); weighted-F1 hides rare-class failure; micro-F1 in single-label tasks is just accuracy under another name.</p>
+  <p><strong>Misleads when:</strong> a class has only a handful of test items, so one flipped fraud prediction moves macro-F1 by several points. Weighted-F1 hides failure on rare classes. In single-label tasks, micro-F1 is accuracy under another name.</p>
 
   <h3>Balanced accuracy, MCC and Cohen's kappa</h3>
 
-  <p>Three single numbers that stay honest under imbalance.</p>
+  <p>These three single numbers stay honest when classes are imbalanced.</p>
 
   <div class="formula">
     <div class="math">balanced acc = (1/K) Σ<sub>k</sub> R<sub>k</sub>&nbsp;&nbsp; MCC = (TP·TN − FP·FN) / √((TP+FP)(TP+FN)(TN+FP)(TN+FN))&nbsp;&nbsp; κ = (p<sub>o</sub> − p<sub>e</sub>) / (1 − p<sub>e</sub>)</div>
-    <div class="plain"><b>Balanced accuracy</b> is macro recall. <b>MCC</b> (Matthews correlation coefficient) is the correlation between predicted and true labels, from −1 to +1, using all four cells; it has a multiclass generalisation. <b>κ</b> is the agreement-beyond-chance from M9.1, with the model as one "annotator" and gold as the other.</div>
+    <div class="plain"><b>Balanced accuracy</b> is the mean recall over classes (macro recall). The <b>Matthews correlation coefficient (MCC)</b> is the correlation between predicted and true labels. It runs from −1 to +1, uses all four cells, and has a multiclass version. <b>Cohen's kappa (κ)</b> is agreement beyond chance, as in M9.1. Here the model plays one annotator and the gold labels play the other.</div>
   </div>
   <p>
-    <strong>By hand</strong>, binary fraud (TP 8, FN 2, FP 20, TN 970): balanced accuracy = (0.80 + 970/990)/2 = 0.890;
-    MCC = (8·970 − 20·2)/√(28·10·990·972) = 7720/16415 = <strong>0.470</strong>; κ = 0.412. The always-negative model:
-    accuracy 0.99, balanced accuracy 0.50, MCC 0 (scikit-learn returns 0 when a denominator term is zero).
+    <strong>By hand</strong>, binary fraud (TP 8, FN 2, FP 20, TN 970): balanced accuracy = (0.80 + 970/990)/2 = 0.890.
+    MCC = (8·970 − 20·2)/√(28·10·990·972) = 7720/16415 = <strong>0.470</strong>, and κ = 0.412. The always-negative
+    model gets accuracy 0.99, balanced accuracy 0.50 and MCC 0. (scikit-learn returns MCC 0 when a denominator term is zero.)
     On the 3-class matrix: balanced accuracy 0.583, MCC 0.533, κ 0.522.
   </p>
-  <p><strong>Misleads when:</strong> MCC and κ are hard to explain to stakeholders and do not map to a business cost; balanced accuracy ignores precision completely, so a model that floods a rare class with false positives can still score well.</p>
+  <p><strong>Misleads when:</strong> you show MCC or κ to stakeholders: both are hard to explain and do not map to a business cost. Balanced accuracy ignores precision entirely. A model that floods a rare class with false positives can still score well on it.</p>
 
 <pre><code>from sklearn.metrics import (balanced_accuracy_score, matthews_corrcoef,
                              cohen_kappa_score, f1_score)
@@ -209,7 +212,7 @@ print(balanced_accuracy_score(y_true, y_pred))         # 0.583
 print(matthews_corrcoef(y_true, y_pred))               # 0.533
 print(cohen_kappa_score(y_true, y_pred))               # 0.522
 
-# Binary fraud example from counts
+# Binary fraud example built from the four counts
 import numpy as np
 yt = np.array([1] * 10 + [0] * 990)
 yp = np.array([1] * 8 + [0] * 2 + [1] * 20 + [0] * 970)
@@ -219,9 +222,9 @@ print(round(matthews_corrcoef(yt, np.zeros_like(yt)), 3))   # 0.0 for "never fra
   <h3>Multilabel metrics</h3>
 
   <p>
-    In <strong>multilabel</strong> tasks each text can have several labels (a ticket is both <em>billing</em> and
-    <em>urgent</em>). Labels become a binary indicator matrix and there are more ways to average. Worked example,
-    3 tickets × 3 labels [billing, refund, urgent]:
+    In <strong>multilabel</strong> tasks one text can carry several labels, for example a ticket that is both
+    <em>billing</em> and <em>urgent</em>. Labels become a 0/1 matrix with one column per label, and there are more
+    ways to average. Worked example with 3 tickets and 3 labels [billing, refund, urgent]:
   </p>
 
   <table class="libs">
@@ -233,17 +236,17 @@ print(round(matthews_corrcoef(yt, np.zeros_like(yt)), 3))   # 0.0 for "never fra
 
   <div class="formula">
     <div class="math">subset acc = (1/N) Σ<sub>i</sub> 1[Ŷ<sub>i</sub> = Y<sub>i</sub>]&nbsp;&nbsp; Hamming loss = (1/(N·L)) Σ<sub>i</sub> |Ŷ<sub>i</sub> Δ Y<sub>i</sub>|&nbsp;&nbsp; samples-F1 = (1/N) Σ<sub>i</sub> F1(Ŷ<sub>i</sub>, Y<sub>i</sub>)</div>
-    <div class="plain"><b>Δ</b> is the symmetric difference (labels wrongly added or missed). Micro and macro work per label column as in the multiclass case.</div>
+    <div class="plain"><b>Δ</b> is the symmetric difference: labels wrongly added plus labels missed. L is the number of labels. Micro and macro averaging work per label column, as in the multiclass case.</div>
   </div>
 
   <ul>
-    <li><strong>Subset accuracy</strong> (exact match): only t2 is fully right, 1/3 = <strong>0.333</strong>. Harsh: one missed label out of ten counts as a total miss.</li>
-    <li><strong>Hamming loss</strong>: 2 wrong cells (t1 refund, t3 urgent) out of 9 = <strong>0.222</strong>. Lenient: with many labels and sparse gold, predicting nothing scores well.</li>
-    <li><strong>Micro-F1</strong>: TP = 3, FP = 0, FN = 2 → P = 1.0, R = 0.6, F1 = <strong>0.75</strong>.</li>
-    <li><strong>Macro-F1</strong>: per label billing 1.0, refund 0.0, urgent 0.667 → <strong>0.556</strong>.</li>
-    <li><strong>Samples-F1</strong>: per ticket 0.667, 1.0, 0.667 → <strong>0.778</strong>.</li>
+    <li><strong>Subset accuracy</strong> (exact match): only t2 is fully right, so 1/3 = <strong>0.333</strong>. It is harsh: one missed label out of ten counts as a total miss.</li>
+    <li><strong>Hamming loss</strong>: 2 wrong cells (t1 refund, t3 urgent) out of 9 = <strong>0.222</strong>. It is lenient: with many labels and few gold labels per item, predicting nothing scores well.</li>
+    <li><strong>Micro-F1</strong>: TP = 3, FP = 0, FN = 2, so P = 1.0, R = 0.6 and F1 = <strong>0.75</strong>.</li>
+    <li><strong>Macro-F1</strong>: per label, billing 1.0, refund 0.0, urgent 0.667, mean <strong>0.556</strong>.</li>
+    <li><strong>Samples-F1</strong>: per ticket 0.667, 1.0, 0.667, mean <strong>0.778</strong>.</li>
   </ul>
-  <p><strong>Misleads when:</strong> a single average is reported without per-label numbers; label cardinality (labels per item) differs between gold and predictions, which per-label thresholds usually cause; or the threshold is a global 0.5 although each label needs its own (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>).</p>
+  <p><strong>Misleads when:</strong> you report one average without per-label numbers. It also misleads when the model predicts more or fewer labels per item than gold has, which badly set per-label thresholds usually cause. A third trap is one global 0.5 threshold when each label needs its own (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>).</p>
 
 <pre><code>import numpy as np
 from sklearn.metrics import accuracy_score, hamming_loss, f1_score, classification_report
@@ -260,41 +263,42 @@ print(f1_score(Y, Yh, average="macro", zero_division=0))    # 0.556
 print(f1_score(Y, Yh, average="samples"))          # 0.778
 print(classification_report(Y, Yh, target_names=mlb.classes_, zero_division=0))
 
-# per-label thresholds tuned on the dev set, applied to test probabilities
+# one threshold per label, tuned on the dev set, applied to test probabilities
 thresholds = np.array([0.45, 0.30, 0.60])
 Yh_test = (proba_test &gt;= thresholds).astype(int)</code></pre>
 
   <h2>Threshold-free</h2>
 
   <p>
-    Precision, recall and F1 depend on a threshold. Threshold-free metrics evaluate the <em>ranking</em> the
-    scores induce, which is what you want when choosing between models before the threshold is set.
+    Precision, recall and F1 depend on a threshold: the score above which you predict "positive".
+    Threshold-free metrics instead score how well the model <em>ranks</em> positives above negatives.
+    Use them to compare models before you have chosen a threshold.
   </p>
 
   <h3>ROC-AUC</h3>
-  <p><strong>Measures:</strong> the probability that a randomly chosen positive gets a higher score than a randomly chosen negative; the area under the curve of true positive rate against false positive rate as the threshold moves.</p>
+  <p><strong>Measures:</strong> the chance that a random positive gets a higher score than a random negative. Geometrically, it is the Area Under the Receiver Operating Characteristic curve (ROC-AUC). That curve plots the true positive rate (TPR) against the false positive rate (FPR) as the threshold moves.</p>
   <div class="formula">
     <div class="math">AUC = P(s(x<sup>+</sup>) &gt; s(x<sup>−</sup>)),&nbsp; TPR = TP/(TP+FN),&nbsp; FPR = FP/(FP+TN)</div>
   </div>
-  <p><strong>By hand:</strong> six items ranked by score with labels 1, 0, 1, 0, 0, 1 (highest first). Positive pairs that are ordered correctly: the first positive beats 3 negatives, the second beats 2, the last beats 0: 5 of 9 pairs, AUC = <strong>0.556</strong>.</p>
-  <p><strong>Misleads when:</strong> classes are heavily imbalanced. FPR divides by the (huge) number of negatives, so 1,000 false positives among 1,000,000 negatives is an FPR of 0.001 and barely moves the curve, while your reviewers drown. ROC-AUC of 0.98 is common for models that are useless at any precision you could ship.</p>
+  <p><strong>By hand:</strong> six items, ranked by score from highest, have labels 1, 0, 1, 0, 0, 1. Count the (positive, negative) pairs in the right order. The first positive beats 3 negatives, the second beats 2 and the last beats 0. That is 5 of 9 pairs, so AUC = <strong>0.556</strong>.</p>
+  <p><strong>Misleads when:</strong> classes are heavily imbalanced. FPR divides by the number of negatives, which is large. 1,000 false positives among 1,000,000 negatives is an FPR of 0.001 and barely moves the curve. Your reviewers still have to read all 1,000. A model with ROC-AUC 0.98 can have precision too low to ship at any useful recall.</p>
 
   <h3>PR-AUC and average precision</h3>
-  <p><strong>Measures:</strong> the area under the precision-recall curve; average precision (AP) is the step-wise version: precision at each rank where a positive is found, weighted by the recall gained there.</p>
+  <p><strong>Measures:</strong> the area under the precision-recall curve (PR-AUC). Average precision (AP) is the step-wise version. At each rank where a positive appears, take the precision there and weight it by the recall gained.</p>
   <div class="formula">
     <div class="math">AP = Σ<sub>n</sub> (R<sub>n</sub> − R<sub>n−1</sub>) · P<sub>n</sub></div>
-    <div class="plain">The baseline for a random model is the positive rate (0.01 for 1% prevalence), not 0.5. That is what makes it informative under imbalance.</div>
+    <div class="plain">A random model's AP equals the positive rate (0.01 at 1% prevalence), not 0.5. That low baseline makes AP informative under imbalance.</div>
   </div>
-  <p><strong>By hand:</strong> same ranking 1, 0, 1, 0, 0, 1. Positives are found at ranks 1, 3, 6 with precision 1/1, 2/3, 3/6; each adds 1/3 recall. AP = (1 + 0.667 + 0.5)/3 = <strong>0.722</strong>, against a random baseline of 0.5 (3 positives in 6).</p>
-  <p><strong>Misleads when:</strong> the positive rate differs between test set and production (AP depends on prevalence, so a balanced test set overstates it), and trapezoidal "PR-AUC" interpolation is optimistic; prefer <code>average_precision_score</code> over <code>auc(recall, precision)</code>.</p>
+  <p><strong>By hand:</strong> same ranking 1, 0, 1, 0, 0, 1. Positives appear at ranks 1, 3 and 6, with precision 1/1, 2/3 and 3/6. Each adds 1/3 recall. AP = (1 + 0.667 + 0.5)/3 = <strong>0.722</strong>. The random baseline is 0.5 (3 positives in 6).</p>
+  <p><strong>Misleads when:</strong> the positive rate (prevalence) on the test set differs from production. AP depends on prevalence, so a balanced test set overstates it. Trapezoidal "PR-AUC" interpolation is also optimistic, so prefer <code>average_precision_score</code> over <code>auc(recall, precision)</code>.</p>
 
   <h3>Top-k accuracy</h3>
-  <p><strong>Measures:</strong> the fraction of items whose gold label is among the k highest-scored classes. Useful when the UI shows a shortlist (suggested tags, a "did you mean" menu, an agent picking among top-3 intents).</p>
+  <p><strong>Measures:</strong> the share of items whose gold label is among the k highest-scored classes. Use it when the user interface (UI) shows a shortlist. Examples: suggested tags, a "did you mean" menu, or an agent picking among the top 3 intents.</p>
   <div class="formula">
     <div class="math">top-k acc = (1/N) Σ<sub>i</sub> 1[y<sub>i</sub> ∈ top<sub>k</sub>(s<sub>i</sub>)]</div>
   </div>
-  <p><strong>By hand:</strong> 4 tickets, gold in position 1, 3, 2, 1 of the ranked classes: top-1 = 2/4 = 0.5, top-2 = 3/4 = 0.75, top-3 = 1.0.</p>
-  <p><strong>Misleads when:</strong> k is close to the number of classes (top-3 of 4 is nearly free), or the product actually acts on the top-1 only.</p>
+  <p><strong>By hand:</strong> 4 tickets have their gold label at positions 1, 3, 2 and 1 of the ranked classes. Top-1 = 2/4 = 0.5, top-2 = 3/4 = 0.75, top-3 = 1.0.</p>
+  <p><strong>Misleads when:</strong> k is close to the number of classes (top-3 of 4 classes is almost guaranteed), or when the product acts on the top-1 class only.</p>
 
 <pre><code>import numpy as np
 from sklearn.metrics import (roc_auc_score, average_precision_score, roc_curve,
@@ -311,43 +315,44 @@ ap_per_class = [average_precision_score(y_true == k, proba[:, k]) for k in range
 
 print(top_k_accuracy_score(y_true, proba, k=3, labels=np.arange(proba.shape[1])))
 
-# Curves for plotting or picking a threshold
+# Curves for plotting or for picking a threshold
 fpr, tpr, roc_thr = roc_curve(y_fraud, score_fraud)
 prec, rec, pr_thr = precision_recall_curve(y_fraud, score_fraud)</code></pre>
 
   <h2>Calibration</h2>
 
   <p>
-    A model is <strong>calibrated</strong> if, among items it gives probability 0.8, about 80% are positive.
-    Calibration matters whenever the probability is used: thresholds, routing to humans, combining scores,
-    showing confidence. Fine-tuned transformers are often over-confident; LLM verbalised confidences are often
-    poorly calibrated. Fixes (temperature scaling, isotonic) are in <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>.
+    A model is <strong>calibrated</strong> when its probabilities match reality. Among items it scores 0.8,
+    about 80% should be positive. Calibration matters whenever you use the probability itself. Examples are
+    thresholds, routing to humans, combining scores and showing confidence to users. Fine-tuned transformers are
+    often over-confident. Large language models (LLMs) that state their confidence in words are often poorly calibrated.
+    The fixes (temperature scaling, isotonic regression) are in <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>.
   </p>
 
   <h3>Log loss (cross-entropy)</h3>
-  <p><strong>Measures:</strong> the average negative log probability the model gave to the true class; it punishes confident mistakes heavily.</p>
+  <p><strong>Measures:</strong> the average negative log of the probability the model gave the true class. It punishes confident mistakes heavily.</p>
   <div class="formula">
     <div class="math">log loss = −(1/N) Σ<sub>i</sub> log p<sub>i</sub>(y<sub>i</sub>)</div>
   </div>
-  <p><strong>By hand:</strong> binary labels 1, 0, 1, 0 with predicted P(positive) 0.9, 0.2, 0.6, 0.7. Probabilities of the true class: 0.9, 0.8, 0.6, 0.3. log loss = −(ln 0.9 + ln 0.8 + ln 0.6 + ln 0.3)/4 = <strong>0.511</strong>. The single confident miss (0.3 on the truth) contributes over half.</p>
-  <p><strong>Misleads when:</strong> a few mislabelled gold items with confident correct predictions dominate the average; it is also unbounded, so one probability of 1e-9 can swamp everything (scikit-learn clips).</p>
+  <p><strong>By hand:</strong> binary labels 1, 0, 1, 0 get predicted P(positive) 0.9, 0.2, 0.6, 0.7. The probabilities of the true class are 0.9, 0.8, 0.6, 0.3. Log loss = −(ln 0.9 + ln 0.8 + ln 0.6 + ln 0.3)/4 = <strong>0.511</strong>. The one confident miss (0.3 on the truth) contributes over half.</p>
+  <p><strong>Misleads when:</strong> a few gold items have wrong labels and the model confidently predicts the right answer for them; those items dominate the average. Log loss is also unbounded: one probability of 1e-9 on the true class can outweigh everything else. scikit-learn clips probabilities to limit this.</p>
 
   <h3>Brier score</h3>
-  <p><strong>Measures:</strong> the mean squared error between the predicted probability and the 0/1 outcome; bounded and less dominated by single confident errors than log loss.</p>
+  <p><strong>Measures:</strong> the mean squared error between the predicted probability and the 0/1 outcome. It is bounded, so single confident errors dominate it less than log loss.</p>
   <div class="formula">
     <div class="math">Brier = (1/N) Σ<sub>i</sub> (p<sub>i</sub> − y<sub>i</sub>)²</div>
   </div>
-  <p><strong>By hand:</strong> same four items: (0.1² + 0.2² + 0.4² + 0.7²)/4 = (0.01 + 0.04 + 0.16 + 0.49)/4 = <strong>0.175</strong>. Always predicting the base rate 0.5 gives 0.25.</p>
-  <p><strong>Misleads when:</strong> positives are rare: predicting the base rate everywhere gets a low Brier score. Compare against that baseline (Brier skill score).</p>
+  <p><strong>By hand:</strong> the same four items give (0.1² + 0.2² + 0.4² + 0.7²)/4 = (0.01 + 0.04 + 0.16 + 0.49)/4 = <strong>0.175</strong>. Always predicting the base rate 0.5 gives 0.25.</p>
+  <p><strong>Misleads when:</strong> positives are rare. Predicting the base rate everywhere then earns a low Brier score. Compare against that baseline (the Brier skill score).</p>
 
   <h3>Reliability diagram and ECE</h3>
-  <p><strong>Measures:</strong> expected calibration error is the average gap between confidence and accuracy across confidence bins, weighted by how many items fall in each bin.</p>
+  <p><strong>Measures:</strong> Expected Calibration Error (ECE) groups predictions into confidence bins. It averages the gap between confidence and accuracy over the bins, weighted by how many items each bin holds.</p>
   <div class="formula">
     <div class="math">ECE = Σ<sub>b</sub> (|B<sub>b</sub>| / N) · | acc(B<sub>b</sub>) − conf(B<sub>b</sub>) |</div>
-    <div class="plain">A <b>reliability diagram</b> plots acc(B<sub>b</sub>) against conf(B<sub>b</sub>) per bin; a calibrated model lies on the diagonal.</div>
+    <div class="plain">A <b>reliability diagram</b> plots acc(B<sub>b</sub>) against conf(B<sub>b</sub>) for each bin. A calibrated model lies on the diagonal.</div>
   </div>
-  <p><strong>By hand:</strong> 20 predictions in two bins. Bin [0.8, 1.0]: 10 items, mean confidence 0.9, 7 correct (accuracy 0.7), gap 0.2. Bin [0.5, 0.8): 10 items, mean confidence 0.6, 6 correct, gap 0. ECE = 10/20 × 0.2 + 10/20 × 0 = <strong>0.10</strong>: the model is over-confident at the top.</p>
-  <p><strong>Misleads when:</strong> the number of bins changes the value, sparse bins are noisy, and a model that predicts the base rate for everything has ECE near 0 while being useless. Report ECE with log loss or Brier, and look at the diagram.</p>
+  <p><strong>By hand:</strong> 20 predictions fall in two bins. Bin [0.8, 1.0] has 10 items, mean confidence 0.9 and 7 correct (accuracy 0.7), so the gap is 0.2. Bin [0.5, 0.8) has 10 items, mean confidence 0.6 and 6 correct, so the gap is 0. ECE = 10/20 × 0.2 + 10/20 × 0 = <strong>0.10</strong>. The model is over-confident in its top bin.</p>
+  <p><strong>Misleads when:</strong> you change the number of bins, which changes the value. Sparse bins are noisy. A model that predicts the base rate for every item has ECE near 0 and is useless. Report ECE together with log loss or Brier, and look at the diagram.</p>
 
 <pre><code>import numpy as np
 import matplotlib.pyplot as plt
@@ -382,11 +387,11 @@ plt.savefig("reliability_fraud.png", dpi=120)</code></pre>
 
   <h3>Metrics at an operating point</h3>
   <p>
-    Products ship one threshold, and requirements are usually written as constraints: "catch 95% of fraud
-    reports" or "no more than 1% of normal tickets sent to the fraud queue". Report the metric that the
-    constraint implies: <strong>precision at recall ≥ 0.95</strong>, or <strong>recall at FPR ≤ 0.01</strong>.
-    Choose the threshold on the dev set and report the resulting numbers on test; picking it on test is
-    tuning on test.
+    A product ships one threshold, called the operating point. Requirements usually arrive as constraints:
+    "catch 95% of fraud reports" or "send no more than 1% of normal tickets to the fraud queue". Report the
+    metric each constraint implies: <strong>precision at recall ≥ 0.95</strong>, or <strong>recall at FPR ≤ 0.01</strong>.
+    Choose the threshold on the dev set (the tuning split) and report the resulting numbers on the test set.
+    If you pick the threshold on test, you are tuning on test, and the reported numbers are inflated.
   </p>
 
 <pre><code>import numpy as np
@@ -394,7 +399,7 @@ from sklearn.metrics import precision_recall_curve, roc_curve
 
 def precision_at_recall(y, s, min_recall):
     p, r, thr = precision_recall_curve(y, s)
-    ok = r[:-1] &gt;= min_recall                  # last point has no threshold
+    ok = r[:-1] &gt;= min_recall                  # the last point has no threshold
     best = np.argmax(np.where(ok, p[:-1], -1))
     return p[best], r[best], thr[best]
 
@@ -413,13 +418,13 @@ print(f"threshold {t_star:.3f}: test precision {tp / (tp + fp):.3f}, recall {tp 
 print("recall @ FPR&lt;=1%:", recall_at_fpr(y_test, s_test, 0.01))</code></pre>
 
   <h3>Cost-sensitive evaluation</h3>
-  <p><strong>Measures:</strong> the expected business cost of the model's decisions, using a cost matrix with one cost per (gold, predicted) cell.</p>
+  <p><strong>Measures:</strong> the expected business cost of the model's decisions. A cost matrix assigns one cost to each (gold, predicted) cell.</p>
   <div class="formula">
     <div class="math">expected cost = (1/N) Σ<sub>j,k</sub> C<sub>jk</sub> · cost<sub>jk</sub>;&nbsp;&nbsp; predict positive if p · cost<sub>FN</sub> &gt; (1 − p) · cost<sub>FP</sub></div>
-    <div class="plain">With <b>calibrated</b> probabilities the cost-optimal threshold is cost<sub>FP</sub> / (cost<sub>FP</sub> + cost<sub>FN</sub>).</div>
+    <div class="plain">If the probabilities are <b>calibrated</b>, the cost-optimal threshold is cost<sub>FP</sub> / (cost<sub>FP</sub> + cost<sub>FN</sub>).</div>
   </div>
-  <p><strong>By hand:</strong> a missed fraud report costs £100 (chargeback, escalation), a false alarm costs £5 (two minutes of an analyst). Threshold = 5 / (5 + 100) = <strong>0.048</strong>: flag anything above 4.8% fraud probability. For the binary example (FN 2, FP 20) the cost is 2 × 100 + 20 × 5 = £300 per 1,000 tickets; "never flag" costs 10 × 100 = £1,000.</p>
-  <p><strong>Misleads when:</strong> the costs are guessed rather than agreed with the business owner, or the probabilities are not calibrated, in which case tune the threshold empirically on dev by minimising cost directly.</p>
+  <p><strong>By hand</strong> (illustrative costs): a missed fraud report costs £100 in chargebacks and escalation. A false alarm costs £5, about two minutes of an analyst's time. Threshold = 5 / (5 + 100) = <strong>0.048</strong>, so flag anything above 4.8% fraud probability. In the binary example (FN 2, FP 20), the cost is 2 × 100 + 20 × 5 = £300 per 1,000 tickets. "Never flag" costs 10 × 100 = £1,000.</p>
+  <p><strong>Misleads when:</strong> someone guessed the costs instead of agreeing them with the business owner. It also misleads when the probabilities are not calibrated. In that case, tune the threshold on dev by minimizing the cost directly.</p>
 
 <pre><code>import numpy as np
 from sklearn.metrics import confusion_matrix
@@ -444,10 +449,10 @@ print(f"test cost per ticket: {expected_cost(y_test, s_test, t_cost):.3f}")
   <h2>Slice report</h2>
 
   <p>
-    The final report is per class and per slice, with support and an interval (M9.1 has the slice code). For
-    Hugging Face training loops, the <code>evaluate</code> library wraps the same scikit-learn metrics in a
-    uniform <code>compute()</code> interface; it is convenient inside <code>Trainer</code>, though the Hugging Face
-    team now points to LightEval for LLM evaluation.
+    The final report breaks results down per class and per slice (a subgroup such as language or channel).
+    Each number comes with its support and a confidence interval; M9.1 has the slice code. In Hugging Face training
+    loops, the <code>evaluate</code> library wraps the same scikit-learn metrics behind one <code>compute()</code> call.
+    It is convenient inside <code>Trainer</code>. For LLM evaluation, Hugging Face now recommends its LightEval library instead.
   </p>
 
 <pre><code>import numpy as np
@@ -470,22 +475,22 @@ def compute_metrics(eval_pred):
 
 # trainer = Trainer(model=model, args=args, train_dataset=train_ds,
 #                   eval_dataset=dev_ds, compute_metrics=compute_metrics)
-# trainer.evaluate(test_ds)   # once, at the end</code></pre>
+# trainer.evaluate(test_ds)   # run once, at the very end</code></pre>
 
   <h2>Metric selection</h2>
 
   <table class="libs">
     <tr><th>If your task is</th><th>Report</th><th>Watch</th></tr>
-    <tr><td>Balanced multiclass, equal error costs</td><td>Accuracy, macro-F1, confusion matrix</td><td>Specific confused pairs in the matrix</td></tr>
+    <tr><td>Balanced multiclass, equal error costs</td><td>Accuracy, macro-F1, confusion matrix</td><td>Which class pairs the matrix confuses</td></tr>
     <tr><td>Imbalanced multiclass where every class matters (intents)</td><td>Macro-F1 + per-class P/R with support</td><td>Classes with tiny support; weighted-F1 hiding them</td></tr>
-    <tr><td>Rare positive class (fraud, abuse, churn risk)</td><td>PR-AUC / AP, precision at the required recall, MCC</td><td>ROC-AUC looking great; prevalence differing between test and prod</td></tr>
-    <tr><td>Recall-critical screening (PII, safety)</td><td>Recall at fixed precision or FPR, F2</td><td>Alert volume (FP per day) for the people who review</td></tr>
-    <tr><td>Precision-critical automation (auto-close, auto-refund)</td><td>Precision at fixed recall, F0.5, coverage</td><td>How much traffic is actually automated</td></tr>
-    <tr><td>Multilabel tagging</td><td>Micro- and macro-F1, per-label P/R, samples-F1</td><td>Per-label thresholds; Hamming loss looking good when predicting nothing</td></tr>
-    <tr><td>Shortlist UI or agent tool selection</td><td>Top-k accuracy (k = list length)</td><td>Whether downstream uses top-1 only</td></tr>
-    <tr><td>Probabilities used downstream (routing, triage)</td><td>Log loss, Brier, ECE, reliability diagram</td><td>Over-confidence after fine-tuning; drift in calibration</td></tr>
-    <tr><td>Known business costs</td><td>Expected cost at the chosen threshold</td><td>Costs agreed with the owner, threshold chosen on dev</td></tr>
-    <tr><td>Comparing annotators or model vs human</td><td>Cohen's κ</td><td>Kappa paradox under extreme prevalence</td></tr>
+    <tr><td>Rare positive class (fraud, abuse, churn risk)</td><td>PR-AUC / AP, precision at the required recall, MCC</td><td>ROC-AUC looking great; prevalence differing between test and production</td></tr>
+    <tr><td>Recall-critical screening (personally identifiable information (PII), safety)</td><td>Recall at fixed precision or FPR, F2</td><td>Alert volume (false positives per day) for the people who review</td></tr>
+    <tr><td>Precision-critical automation (auto-close, auto-refund)</td><td>Precision at fixed recall, F0.5, coverage</td><td>Share of traffic actually automated</td></tr>
+    <tr><td>Multilabel tagging</td><td>Micro- and macro-F1, per-label P/R, samples-F1</td><td>Per-label thresholds; Hamming loss looking good when the model predicts nothing</td></tr>
+    <tr><td>Shortlist UI or agent tool selection</td><td>Top-k accuracy (k = list length)</td><td>Whether downstream code uses only the top-1</td></tr>
+    <tr><td>Probabilities used downstream (routing, triage)</td><td>Log loss, Brier, ECE, reliability diagram</td><td>Over-confidence after fine-tuning; calibration drifting over time</td></tr>
+    <tr><td>Known business costs</td><td>Expected cost at the chosen threshold</td><td>Costs agreed with the owner; threshold chosen on dev</td></tr>
+    <tr><td>Comparing annotators, or model vs human</td><td>Cohen's κ</td><td>The kappa paradox: κ drops when one class is extremely common</td></tr>
   </table>
 
   <h2>Libraries on this page</h2>
@@ -493,48 +498,48 @@ def compute_metrics(eval_pred):
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
     <tr><td>scikit-learn</td><td><code>confusion_matrix</code>, <code>classification_report</code>, <code>f1_score</code>, <code>matthews_corrcoef</code>, <code>average_precision_score</code>, <code>roc_auc_score</code>, <code>precision_recall_curve</code>, <code>calibration_curve</code>, <code>top_k_accuracy_score</code>, <code>log_loss</code>, <code>brier_score_loss</code></td><td><code>torchmetrics</code> (GPU, streaming), <code>evaluate</code></td></tr>
-    <tr><td>evaluate</td><td>Uniform <code>load(...).compute()</code> wrappers used in <code>Trainer</code> callbacks</td><td>Plain scikit-learn calls</td></tr>
-    <tr><td>torchmetrics</td><td>Same metrics computed incrementally on GPU during training, plus <code>CalibrationError</code> (ECE)</td><td>scikit-learn after collecting predictions</td></tr>
+    <tr><td>evaluate</td><td>Same-shaped <code>load(...).compute()</code> wrappers, used in <code>Trainer</code> callbacks</td><td>Plain scikit-learn calls</td></tr>
+    <tr><td>torchmetrics</td><td>The same metrics, updated batch by batch on the GPU during training, plus <code>CalibrationError</code> (ECE)</td><td>scikit-learn after collecting predictions</td></tr>
     <tr><td>netcal</td><td>ECE variants, reliability diagrams and calibration methods</td><td>The 15-line ECE function above</td></tr>
-    <tr><td>matplotlib</td><td>Reliability diagrams, PR curves, confusion matrix heatmaps (<code>ConfusionMatrixDisplay</code>)</td><td>plotly, MLflow artefacts</td></tr>
+    <tr><td>matplotlib</td><td>Reliability diagrams, PR curves, confusion matrix heatmaps (<code>ConfusionMatrixDisplay</code>)</td><td>plotly, MLflow artifacts</td></tr>
   </table>
 
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Log the full report, not one number.</strong> Store per-class P/R/F, support, the confusion matrix and calibration with each model version (M9.6 shows MLflow). A macro-F1 regression is diagnosed from the per-class rows.</li>
-    <li><strong>Prevalence shifts.</strong> Precision and AP depend on how common the positive class is. If production prevalence differs from the gold set's (because you oversampled), re-weight or report recall and FPR, which do not depend on prevalence, and convert to expected precision at the production rate.</li>
-    <li><strong>Thresholds are configuration.</strong> Keep them in config with the model version, chosen on dev, monitored in production by the fraction of items above threshold. A sudden change in that rate is the earliest drift signal (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
-    <li><strong>Typical values.</strong> On well-defined intent sets with a few thousand training examples, fine-tuned encoders commonly reach macro-F1 in the 0.85 to 0.95 range; noisy sentiment or topic labels often plateau near the annotator agreement ceiling. Treat these as orientation, not targets.</li>
-    <li><strong>Abstention.</strong> If low-confidence items go to a human, report two numbers: coverage (share automated) and accuracy on the automated share, as a curve over the confidence threshold.</li>
+    <li><strong>Log the full report, not one number.</strong> Store per-class P/R/F, support, the confusion matrix and calibration with each model version (M9.6 shows MLflow). When macro-F1 drops, the per-class rows tell you which class caused it.</li>
+    <li><strong>Prevalence shifts.</strong> Precision and AP depend on how common the positive class is. Your gold set may be oversampled, so production prevalence differs. Then re-weight, or report recall and FPR, which do not depend on prevalence. Convert those to expected precision at the production rate.</li>
+    <li><strong>Thresholds are configuration.</strong> Store them in config next to the model version and choose them on dev. In production, monitor the share of items above the threshold. A sudden change in that share is the earliest drift signal (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+    <li><strong>Typical values.</strong> Fine-tuned encoders on well-defined intent sets, with a few thousand training examples, commonly reach macro-F1 between 0.85 and 0.95. Noisy sentiment or topic labels often stall near the level at which annotators agree with each other. Treat these ranges as orientation, not targets.</li>
+    <li><strong>Abstention.</strong> If low-confidence items go to a human, report two numbers: coverage (the share automated) and accuracy on that share. Plot both as a curve over the confidence threshold.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Headline accuracy on imbalanced data.</strong> 99% accuracy with 1% positives is the all-negative model. Lead with macro-F1, AP or MCC and show the baseline.</p>
-    <p><strong>ROC-AUC for rare events.</strong> It stays high while precision at usable recall is poor. Use PR curves and AP.</p>
-    <p><strong>Choosing the threshold on test.</strong> The reported precision/recall then overstate what you will see. Choose on dev, freeze, report on test.</p>
-    <p><strong>Unspecified averaging.</strong> "F1 = 0.86" with no "macro" or "micro" is ambiguous; in single-label tasks micro-F1 is just accuracy.</p>
-    <p><strong>Treating softmax outputs as calibrated.</strong> Fine-tuned models are often over-confident. Measure ECE and calibrate before using probabilities for routing.</p>
+    <p><strong>Headline accuracy on imbalanced data.</strong> With 1% positives, 99% accuracy is what the all-negative model scores. Lead with macro-F1, AP or MCC, and show the baseline.</p>
+    <p><strong>ROC-AUC for rare events.</strong> It stays high while precision at a usable recall is poor. Use PR curves and AP.</p>
+    <p><strong>Choosing the threshold on test.</strong> The reported precision and recall then overstate what production will show. Choose on dev, freeze it, report on test.</p>
+    <p><strong>Unspecified averaging.</strong> "F1 = 0.86" without "macro" or "micro" is ambiguous. In single-label tasks, micro-F1 equals accuracy.</p>
+    <p><strong>Treating softmax outputs as calibrated.</strong> Fine-tuned models are often over-confident. Measure ECE and calibrate before you route on probabilities.</p>
   </div>
 
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/03-neural-nets/measuring-models.html">Measuring Models: Precision, Recall, F1</a>: the basics with animations.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/03-neural-nets/measuring-models.html">Measuring Models: Precision, Recall, F1</a>: the basics, with animations.</li>
       <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p3-metrics-evaluation.html">Metrics &amp; Evaluation</a>: threshold sweeps, ROC vs PR, calibration intuition.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; cross-entropy</a>: why log loss is the training objective.</li>
-      <li><span class="trk">Applied NLP</span> <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6 Imbalance, thresholds &amp; calibration</a>: fixing what these metrics reveal.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6 Imbalance, thresholds &amp; calibration</a>: how to fix what these metrics reveal.</li>
     </ul>
   </div>
 
   <h2>If you remember one thing</h2>
 
   <p>
-    Pick the metric from the cost of errors and the class balance, before you see any numbers: macro-F1 with
-    the per-class table when every class matters, AP and precision-at-recall when positives are rare, expected
-    cost when the business can price mistakes, and calibration metrics whenever a probability is used. Always
-    show the baseline and the support behind each number.
+    Pick the metric from the cost of errors and the class balance, before you see any numbers.
+    Use macro-F1 plus the per-class table when every class matters. Use AP and precision-at-recall when positives
+    are rare. Use expected cost when the business can price mistakes. Add calibration metrics whenever a
+    probability drives a decision. Always show the baseline and the support behind each number.
   </p>
 
   <div class="interview">
@@ -543,42 +548,42 @@ def compute_metrics(eval_pred):
     <details>
       <summary>Explain macro, micro and weighted F1 and when you would report each.</summary>
       <div>
-        <p>Macro-F1 averages per-class F1 so each class counts equally; micro-F1 pools all true positives, false positives and false negatives, so each item counts equally, and in single-label multiclass it equals accuracy; weighted-F1 averages per-class F1 weighted by support, so it follows the big classes. In an 80/15/5 example the three can read 0.62, 0.86 and 0.85 for the same predictions. I report macro-F1 as the headline when rare classes matter (intents, moderation categories) and always include the per-class table with support, because macro on tiny classes is noisy.</p>
+        <p>Macro-F1 averages per-class F1, so each class counts equally. Micro-F1 pools all true positives, false positives and false negatives, so each item counts equally; in single-label multiclass it equals accuracy. Weighted-F1 weights per-class F1 by support, so it follows the big classes. In an 80/15/5 example, the same predictions can score 0.62, 0.86 and 0.85. I lead with macro-F1 when rare classes matter, such as intents or moderation categories. I always add the per-class table with support, because macro-F1 on tiny classes is noisy.</p>
       </div>
     </details>
 
     <details>
       <summary>Why is PR-AUC preferred over ROC-AUC for imbalanced problems?</summary>
       <div>
-        <p>ROC uses the false positive rate, which divides false positives by the number of negatives; with a million negatives, thousands of false positives barely move it, so ROC-AUC stays high. Precision divides by the number of predicted positives, so the same false positives crush it, which matches what reviewers experience. The random baseline for AP is the prevalence rather than 0.5, so the number is informative. The caveat is that AP depends on prevalence, so the test set's positive rate should match production or be corrected for.</p>
+        <p>ROC uses the false positive rate, which divides false positives by the number of negatives. With a million negatives, thousands of false positives barely move it, so ROC-AUC stays high. Precision divides by the number of predicted positives, so the same false positives pull it down hard. That matches what reviewers experience. A random model's AP equals the prevalence rather than 0.5, so the number carries information. The catch: AP depends on prevalence, so the test set's positive rate must match production or be corrected for.</p>
       </div>
     </details>
 
     <details>
       <summary>What is MCC and why do people recommend it?</summary>
       <div>
-        <p>The Matthews correlation coefficient is the correlation between predicted and true binary labels: (TP·TN − FP·FN) divided by the square root of the product of the four marginal sums. It ranges from −1 to 1, is 0 for constant or random predictions, and is high only when all four cells are good, so it does not reward predicting the majority class. Its downside is interpretability for stakeholders, so I report it alongside per-class precision and recall rather than instead of them.</p>
+        <p>The Matthews correlation coefficient is the correlation between predicted and true binary labels. It is (TP·TN − FP·FN) divided by the square root of the product of the four marginal sums. It ranges from −1 to 1 and is 0 for constant or random predictions. It is high only when all four cells are good, so predicting the majority class earns nothing. Stakeholders find it hard to interpret, so I report it next to per-class precision and recall, not instead of them.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you evaluate calibration, and why does it matter for an NLP classifier?</summary>
       <div>
-        <p>Bin predictions by confidence and compare mean confidence with accuracy in each bin: the reliability diagram shows it, and ECE summarises it as the support-weighted mean gap. I also report a proper scoring rule, log loss or Brier score, since ECE can be near zero for a useless constant predictor. It matters whenever the probability drives a decision: routing low-confidence tickets to humans, thresholds for auto-actions, or combining model scores. Fine-tuned transformers are typically over-confident, and temperature scaling on a dev set usually fixes most of it.</p>
+        <p>I bin predictions by confidence and compare mean confidence with accuracy in each bin. The reliability diagram shows this, and Expected Calibration Error (ECE) summarizes it as the support-weighted mean gap. I also report a proper scoring rule, log loss or Brier score, because a useless constant predictor can have ECE near zero. Calibration matters whenever the probability drives a decision: routing low-confidence tickets to humans, auto-action thresholds, or combining model scores. Fine-tuned transformers are typically over-confident. Temperature scaling fitted on a dev set usually removes most of that gap.</p>
       </div>
     </details>
 
     <details>
       <summary>Product says "we must catch 95% of fraud reports". How do you pick and report the threshold?</summary>
       <div>
-        <p>That is a recall constraint, so I sweep thresholds on the dev set with precision_recall_curve, take the highest-precision threshold whose recall is at least 0.95, freeze it, and report precision and recall at that threshold on the test set with confidence intervals. I would also translate precision into the reviewer workload, false positives per day at production volume. If misses and false alarms have known costs, I would show the cost-minimising threshold as well, which with calibrated probabilities is cost_FP divided by cost_FP plus cost_FN.</p>
+        <p>That is a recall constraint. I sweep thresholds on the dev set with precision_recall_curve and take the highest-precision threshold whose recall is at least 0.95. I freeze it and report precision and recall at that threshold on the test set, with confidence intervals. I also translate precision into reviewer workload: false positives per day at production volume. If misses and false alarms have known costs, I show the cost-minimizing threshold too. With calibrated probabilities, it is cost_FP divided by (cost_FP + cost_FN).</p>
       </div>
     </details>
 
     <details>
       <summary>Which metrics would you use for a multilabel content tagger?</summary>
       <div>
-        <p>Per-label precision and recall first, because labels differ in frequency and importance, then micro-F1 for overall volume-weighted quality and macro-F1 so rare tags count. Samples-F1 tells you how good the tag set per document is, which matches what a user sees. Subset accuracy is usually too harsh with many labels and Hamming loss too lenient because predicting nothing scores well when gold is sparse. I would tune one threshold per label on dev, since a global 0.5 rarely fits all labels.</p>
+        <p>I start with per-label precision and recall, because labels differ in frequency and importance. Then I add micro-F1 for overall volume-weighted quality and macro-F1 so rare tags count. Samples-F1 scores the tag set per document, which matches what a user sees. Subset accuracy is usually too harsh with many labels. Hamming loss is too lenient, because predicting nothing scores well when gold labels are sparse. I tune one threshold per label on dev, since a global 0.5 rarely fits every label.</p>
       </div>
     </details>
   </div>

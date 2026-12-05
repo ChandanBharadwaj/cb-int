@@ -13,36 +13,37 @@
   <h1>Support-Ticket Triage &amp; Routing</h1>
 
   <p>
-    A ticket arrives by email, web form or chat. Within a second the system has to decide what it is about,
-    how urgent it is, which order or product it concerns, which past tickets and help articles are relevant,
-    and which queue should own it, then either route it automatically or hand it to a human triager with
-    suggestions. This page assembles the techniques from M4, M5 and M7 into one production system and spends
-    its time on how the stages connect: the data contract between them, where the confidence gates sit, and
-    how agent corrections become the next training set.
+    A support ticket arrives by email, web form or chat. Within about a second, the system must work out
+    what the ticket is about, how urgent it is, and which order or product it concerns. It also finds
+    relevant past tickets and help articles, and picks the team queue that should own the ticket. Then it
+    routes the ticket automatically or hands it to a human triager (a person who sorts tickets) with
+    suggestions. This page combines techniques from M4 (classification), M5 (extraction) and M7 (similarity
+    search) into one production system. It focuses on how the stages connect: the data contract between
+    them, where the confidence gates sit, and how agent corrections become the next training set.
   </p>
 
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
     <div class="co-head">Illustrative numbers</div>
-    <p>Every number in this section and in the budgets below is an example chosen to make the arithmetic concrete, not a benchmark. Replace them with your own volumes and prices.</p>
+    <p>Every number in this section and in the budgets below is an example. It makes the arithmetic concrete and is not a benchmark. Replace the numbers with your own volumes and prices.</p>
   </div>
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
-    <tr><td>Volume</td><td>40,000 tickets/day, peaks of 5/s after an outage</td><td>Encoders on CPU are enough; the LLM step must be optional and async</td></tr>
-    <tr><td>Latency</td><td>Triage result p95 &lt; 300 ms after the ticket is stored; reply draft within 10 s</td><td>Classify and route synchronously; draft asynchronously</td></tr>
-    <tr><td>Taxonomy</td><td>30 intents, 4 urgency levels, 3 sentiment classes, 25 queues</td><td>Multiclass heads plus a rules table that maps intent and urgency to queue</td></tr>
-    <tr><td>Accuracy</td><td>Auto-route at &ge; 95% precision; cover &ge; 60% of tickets; P1 urgency recall &ge; 98%</td><td>Per-class thresholds and an asymmetric policy for urgency</td></tr>
-    <tr><td>Languages</td><td>12 languages, 80% English</td><td>Language ID first; multilingual encoder or a per-language fallback queue</td></tr>
-    <tr><td>Privacy</td><td>Card numbers, emails, phone numbers never leave the region or reach an external LLM</td><td>Redaction before any model that logs or calls out</td></tr>
+    <tr><td>Volume</td><td>40,000 tickets/day, peaks of 5/s after an outage</td><td>Small encoder models (BERT-style text classifiers) on ordinary CPUs (central processing units) handle this load. The large language model (LLM) step must be optional and asynchronous.</td></tr>
+    <tr><td>Latency</td><td>95% of triage results (p95) within 300 ms of storing the ticket. Reply draft within 10 s.</td><td>Classify and route synchronously. Draft the reply asynchronously.</td></tr>
+    <tr><td>Taxonomy</td><td>30 intents, 4 urgency levels, 3 sentiment classes, 25 queues</td><td>Each task gets its own multiclass output layer (head). A rules table maps intent and urgency to a queue.</td></tr>
+    <tr><td>Accuracy</td><td>Auto-routed tickets &ge; 95% correct (precision). &ge; 60% of tickets auto-routed (coverage). &ge; 98% of top-priority P1 tickets caught (recall).</td><td>Each class gets its own threshold. Urgency uses an asymmetric policy that favors catching P1s.</td></tr>
+    <tr><td>Languages</td><td>12 languages, 80% English</td><td>Detect the language first. Then use a multilingual encoder, or send unsupported languages to a fallback queue.</td></tr>
+    <tr><td>Privacy</td><td>Personally identifiable information (PII), such as card numbers, emails and phone numbers, never leaves the region or reaches an external LLM.</td><td>Redact PII before any model that logs text or calls an outside service.</td></tr>
   </table>
 
-  <p>Tickets that start as phone calls are transcribed upstream; speech-to-text is out of scope here, and the pipeline sees only text.</p>
+  <p>Some tickets start as phone calls. An upstream system transcribes them, so this pipeline sees only text. Speech-to-text is out of scope here.</p>
 
   <h2>Pipeline at a glance</h2>
 
-  <p>The online path runs once per ticket. Stages 2 to 7 are synchronous and CPU-only; the draft is an optional asynchronous branch.</p>
+  <p>The online path runs once per ticket. Stages 2 to 7 run synchronously on CPU only. The reply draft is an optional asynchronous branch.</p>
 
   <div class="flow-title">Online: serving path</div>
   <div class="flow" role="list" aria-label="Online ticket triage path">
@@ -91,9 +92,9 @@
   <h2>Offline path: from corrections to the next model</h2>
 
   <p>
-    The offline path is what makes triage improve. Every time an agent changes the queue, the intent or the
-    urgency, that is a label. The loop below turns those corrections into a retrained model without letting
-    the model's own mistakes leak back in as truth.
+    The offline path is how triage improves over time. Each time an agent changes the queue, intent or
+    urgency, that change is a new label. The loop below turns those corrections into a retrained model. It
+    also stops the model's own mistakes from coming back as training truth.
   </p>
 
   <div class="flow-title">Offline: data → labels → train → eval → deploy → monitor → retrain</div>
@@ -135,10 +136,10 @@
   <h3>The data contract</h3>
 
   <p>
-    Before any model, fix the shape of what flows between stages. The triage result is a versioned record:
-    every downstream consumer (the routing service, the agent UI, the feedback log) reads the same fields,
-    and the model and taxonomy versions travel with every prediction so that a correction can later be
-    matched to the model that made the mistake.
+    Before you build any model, fix the shape of the data that flows between stages. The triage result is
+    a versioned record. Every downstream consumer reads the same fields: the routing service, the agent user
+    interface (UI) and the feedback log. Each prediction also carries the model version and the taxonomy
+    version. Later, you can then match a correction to the model that made the mistake.
   </p>
 
 <pre><code>from datetime import datetime
@@ -161,7 +162,7 @@ class Scored(BaseModel):
 class Entity(BaseModel):
     type: Literal["order_id", "product", "sku"]
     text: str
-    verified: bool                         # found in the orders / catalogue tables
+    verified: bool                         # found in the orders / catalog tables
 
 class TriageResult(BaseModel):
     ticket_id: str
@@ -181,11 +182,12 @@ class TriageResult(BaseModel):
   <h3>Clean + redact</h3>
 
   <p>
-    Email tickets carry quoted history, signatures and legal footers that drown the actual request.
-    Strip them first, then redact PII with Presidio (<a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>).
-    One ordering decision matters: order ids are not PII but some recognisers will mask them, so the
-    order-id regex runs on the cleaned text before redaction and its spans are added to an allow list.
-    Cleaning itself is covered in <a href="../01-text-foundations/cleaning-and-normalisation.html">M1.1</a>.
+    Email tickets carry quoted history, signatures and legal footers. These hide the actual request, so the
+    cleaner strips them first. Then Presidio, an open-source PII library from Microsoft, masks the PII
+    (<a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>). One ordering choice matters.
+    Order ids are not PII, but some Presidio detectors (recognizers) mask them anyway. So the order-id regex
+    runs on the cleaned text before redaction, and its matches go on an allow list. Cleaning itself is
+    covered in <a href="../01-text-foundations/cleaning-and-normalisation.html">M1.1</a>.
   </p>
 
 <pre><code>import re
@@ -198,7 +200,7 @@ QUOTE_START = re.compile(r"^(On .+ wrote:|-----Original Message-----|From: .+)$"
 SIGNATURE = re.compile(r"^(--\s*$|Sent from my |Kind regards|Best regards)", re.M | re.I)
 ORDER_ID = re.compile(r"\b[A-Z]-?\d{4,8}\b")
 
-analyzer = AnalyzerEngine()            # spaCy-backed; load once per process
+analyzer = AnalyzerEngine()            # backed by spaCy; load once per process
 anonymizer = AnonymizerEngine()
 PII = ["EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "PERSON"]
 
@@ -228,9 +230,11 @@ def redact(text: str, lang: str = "en") -&gt; str:
   <h3>Language ID</h3>
 
   <p>
-    Language ID decides which redaction model, which classifier and which human queue apply. The NLLB
-    fastText model covers about 200 languages and runs in microseconds. Short tickets ("refund pls") are
-    unreliable, so below a confidence floor the result falls back to the customer's account locale.
+    Language identification (language ID, or LID) decides which redaction model, classifier and human queue
+    apply to a ticket. This page uses the fastText model from Meta's No Language Left Behind (NLLB) project.
+    It covers about 200 languages and runs in microseconds. It is unreliable on short tickets such as
+    "refund pls". So when confidence is below 0.6, or the text is under 20 characters, the code falls back
+    to the customer's account locale.
   </p>
 
 <pre><code>import fasttext
@@ -252,13 +256,14 @@ def detect_language(text: str, account_locale: str) -&gt; tuple[str, float]:
   <h3>Classify: intent, urgency, sentiment</h3>
 
   <p>
-    Three questions, one ticket. Two designs work. <strong>Separate models</strong> are simpler to own
-    and retrain independently. A <strong>multi-task model</strong> (one shared encoder, three linear heads)
-    costs one forward pass instead of three and lets urgency borrow features from intent. With 40k tickets a
-    day the cost difference is small; the deciding factor is usually that intent labels arrive daily from
-    corrections while urgency labels are sparse, and a shared encoder lets the sparse task benefit from
-    the dense one. The training recipe is <a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>;
-    the multi-head module is a few lines on top of it.
+    Each ticket needs three answers: intent, urgency and sentiment. Two designs work.
+    <strong>Separate models</strong> are easier to own, and you can retrain each one on its own.
+    A <strong>multi-task model</strong> has one shared encoder and three linear heads. It costs one forward
+    pass instead of three. It also lets urgency reuse features learned for intent. At 40k tickets a day,
+    the cost difference is small. The deciding factor is usually label supply. Intent labels arrive daily
+    from corrections, while urgency labels are rare. A shared encoder lets the rare task learn from the
+    frequent one. The training recipe is in <a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>.
+    The multi-head module adds a few lines on top of it.
   </p>
 
 <pre><code>import torch
@@ -289,9 +294,12 @@ def multitask_loss(logits, labels, weights=(1.0, 2.0, 0.5)):
     return sum(w * ce(lg, y) for w, lg, y in zip(weights, logits, labels))</code></pre>
 
   <p>
-    At serving time the model is exported to ONNX and quantised (<a href="../10-production/serving-encoders.html">M10.1</a>).
-    Each head's logits are divided by a temperature fitted on a held-out set so that a probability of 0.95
-    means right about 95% of the time; the thresholds in the routing step depend on that
+    For serving, the model is exported to the Open Neural Network Exchange (ONNX) format. It is then
+    quantized: its weights are stored as 8-bit integers (int8), which cuts CPU latency
+    (<a href="../10-production/serving-encoders.html">M10.1</a>). Each head is also calibrated, so its
+    probabilities match how often it is right. The code divides each head's raw scores (logits) by a
+    temperature fitted on a held-out set. After that, a probability of 0.95 means the label is right about
+    95% of the time. The routing thresholds depend on this
     (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>).
   </p>
 
@@ -324,11 +332,12 @@ def classify(text: str) -&gt; dict:
   <h3>Extract entities</h3>
 
   <p>
-    Order ids follow a format, so a regex finds them with near-perfect precision; product names do not,
-    so GLiNER finds those (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>). The
-    important step is the last one: <strong>verify</strong> every extracted id against the orders table
-    for this customer. An unverified order id is still shown to the agent, but it never drives automation
-    such as a refund macro.
+    Order ids follow a fixed format, so a regex finds them with near-perfect precision. Product names have
+    no fixed format. GLiNER finds those. It is a small named entity recognition (NER) model that finds
+    entity types you name at run time (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>).
+    The last step matters most: <strong>verify</strong> every extracted id against this customer's rows in
+    the orders table. The agent still sees an unverified order id. But it never drives automation, such
+    as a refund macro (a saved reply with an attached action).
   </p>
 
 <pre><code>from gliner import GLiNER
@@ -355,11 +364,13 @@ def extract_entities(text: str, customer_id: str | None, conn: psycopg.Connectio
   <h3>Retrieve similar tickets and KB articles</h3>
 
   <p>
-    Two lookups share one embedding: resolved tickets with the same problem (and the macro that closed them),
-    and help-centre articles. Both live in Postgres with pgvector, so the filter on language and product
-    line is an ordinary <code>WHERE</code> clause. Search design is covered in
-    <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a> and
-    <a href="semantic-search.html">M11.4</a>; here plain dense retrieval over a few million rows is enough.
+    Two lookups share one embedding (a vector that represents the meaning of the text). The first finds
+    resolved tickets with the same problem, plus the macro that closed them. The second finds help-center
+    articles in the knowledge base (KB). Both tables live in Postgres with the pgvector extension. So the
+    filter on language and product line is an ordinary <code>WHERE</code> clause. Search design is covered
+    in <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a> and
+    <a href="semantic-search.html">M11.4</a>. Here, plain dense (vector-only) retrieval over a few million
+    rows is enough.
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer
@@ -379,18 +390,19 @@ def retrieve_similar(text: str, lang: str, conn: psycopg.Connection, k: int = 5)
         """SELECT article_id, 1 - (embedding &lt;=&gt; %s) AS sim
              FROM kb_articles WHERE language = %s AND published
             ORDER BY embedding &lt;=&gt; %s LIMIT 3""", (q, lang, q)).fetchall()
-    return {"tickets": [t for t in tickets if t[2] &gt; 0.75],   # weak matches are noise
+    return {"tickets": [t for t in tickets if t[2] &gt; 0.75],   # weaker matches are usually unrelated
             "articles": [a for a in articles if a[1] &gt; 0.6]}</code></pre>
 
   <h3>Route: rules and confidence thresholds</h3>
 
   <p>
-    The model predicts <em>what</em> the ticket is; a rules table owned by the support operations team
-    decides <em>where</em> it goes. Keeping the mapping out of the model means a queue reorganisation is a
-    config change, not a retrain. The thresholds are per intent, chosen offline so that each auto-routed
-    intent meets the 95% precision target. Urgency is asymmetric: the cost of missing a P1 is far higher
-    than a false alarm, so P1 is assigned when its probability passes a low bar, and a keyword safety net
-    ("outage", "data breach", "legal action") overrides the model.
+    The model predicts <em>what</em> the ticket is. A rules table decides <em>where</em> it goes, and the
+    support operations team owns that table. Keeping this mapping out of the model means a queue
+    reorganization is a config change, not a retrain. Each intent has its own threshold. You choose the
+    thresholds offline so that each auto-routed intent meets the 95% precision target. Urgency is
+    asymmetric, because missing a P1 costs far more than a false alarm. So the code assigns P1 when its
+    probability passes a low bar of 0.25. A keyword safety net ("outage", "data breach", "legal action")
+    also forces P1, whatever the model says.
   </p>
 
 <pre><code>import yaml
@@ -418,9 +430,11 @@ def route(text: str, lang: str, cls: dict, entities: list[dict]) -&gt; dict:
     return {"decision": "auto_route", "queue": RULES[intent]["queue"], "urgency": urgency,
             "reason": f"threshold:{intent}"}</code></pre>
 
-  <p>The service glue sits in the reader's stack. A Spring Boot consumer reads the ticket event, calls the
-    Python triage service over HTTP, and writes the result back; <a href="../10-production/nlp-from-java-and-spring.html">M10.5</a>
-    covers timeouts, circuit breakers and the alternative of running the ONNX model in the JVM.</p>
+  <p>The service glue lives in the reader's existing stack. A Spring Boot consumer reads the ticket event
+    from Kafka. It calls the Python triage service over HTTP (Hypertext Transfer Protocol) and writes the
+    result back. <a href="../10-production/nlp-from-java-and-spring.html">M10.5</a> covers timeouts and
+    circuit breakers. It also covers the alternative: running the ONNX model inside the Java Virtual
+    Machine (JVM).</p>
 
 <pre data-lang="java"><code>@KafkaListener(topics = "tickets.created", groupId = "triage")
 public void onTicket(TicketCreated evt) {
@@ -442,12 +456,13 @@ public void onTicket(TicketCreated evt) {
   <h3>Draft reply (optional, async)</h3>
 
   <p>
-    The draft worker consumes <code>triage.completed</code>, builds a prompt from the <em>redacted</em> ticket,
-    the top KB articles and the macro of the most similar resolved ticket, and calls an LLM through the
-    company gateway. The draft is shown to the agent, never sent automatically in v1 and v2: the ticket is
-    untrusted input and could contain instructions aimed at the model
-    (<a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">prompt injection</a>). Reply
-    generation patterns are in <a href="../06-text-to-text/question-answering.html">M6.4</a>.
+    The draft worker consumes <code>triage.completed</code> events. It builds a prompt from three inputs: the
+    <em>redacted</em> ticket, the top KB articles, and the macro of the most similar resolved ticket. Then it
+    calls an LLM through the company gateway. The agent sees the draft, and v1 and v2 never send it
+    automatically. The reason is that the ticket is untrusted input. A customer can write instructions aimed
+    at the model
+    (<a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">prompt injection</a>).
+    Reply generation patterns are in <a href="../06-text-to-text/question-answering.html">M6.4</a>.
   </p>
 
 <pre><code>from openai import OpenAI
@@ -474,11 +489,16 @@ def draft_reply(redacted_ticket: str, lang: str, articles: list[str], macro: str
   <h3>Feedback and retraining</h3>
 
   <p>
-    The agent UI records the final intent, urgency and queue, plus whether the draft was sent unchanged,
-    edited or discarded. Turning that into training data needs three filters: drop tickets in the frozen gold
-    set (or you will train on your test set), keep corrections and a <em>sample</em> of accepted predictions
-    (accepting a suggestion is weak evidence, because agents under time pressure accept plausible labels),
-    and send a random audit sample to label QA. Monitoring of override rates is covered in
+    The agent UI records the final intent, urgency and queue. It also records whether the agent sent the
+    draft unchanged, edited it or discarded it. Three filters turn this log into training data:
+  </p>
+  <ul>
+    <li>Drop tickets in the frozen gold set (the fixed, carefully labeled test set). Otherwise you train on your test set, and test scores become too optimistic.</li>
+    <li>Keep every correction, but only a <em>sample</em> of accepted predictions. Acceptance is weak evidence, because agents under time pressure accept plausible labels.</li>
+    <li>Send a random audit sample to label quality assurance (QA).</li>
+  </ul>
+  <p>
+    Monitoring of override rates is covered in
     <a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>.
   </p>
 
@@ -524,19 +544,19 @@ def pick_thresholds(y_true: list[str], probs: pd.DataFrame, target: float = 0.95
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
     <tr><td>Language ID</td><td>fastText NLLB LID</td><td>Account locale; <code>lingua</code> for short texts</td><td>Microseconds per call, about 200 languages</td></tr>
-    <tr><td>Intent / urgency / sentiment</td><td>Multi-head fine-tuned encoder (mmBERT-base or XLM-R base), ONNX int8</td><td>TF-IDF + logistic regression per task (<a href="../04-classification/tfidf-linear-baseline.html">M4.2</a>); LLM zero-shot with an enum when no labels exist yet</td><td>10 to 30 ms on CPU, calibratable, testable with a fixed gold set</td></tr>
-    <tr><td>Entities</td><td>Regex for ids + GLiNER for product names</td><td>Fine-tuned token classifier once labels exist</td><td>Ids have formats; products change too often for a fixed label set</td></tr>
+    <tr><td>Intent / urgency / sentiment</td><td>Multi-head fine-tuned encoder (mmBERT-base or XLM-R base), ONNX int8</td><td>Per task: term frequency-inverse document frequency (TF-IDF) features plus logistic regression (<a href="../04-classification/tfidf-linear-baseline.html">M4.2</a>). Before any labels exist: an LLM with no examples (zero-shot) that picks from a fixed list (enum).</td><td>10 to 30 ms on CPU. You can calibrate it and test it on a fixed gold set.</td></tr>
+    <tr><td>Entities</td><td>Regex for ids + GLiNER for product names</td><td>Fine-tuned token classifier once labels exist</td><td>Ids have fixed formats. Products change too often for a fixed label set.</td></tr>
     <tr><td>Retrieval</td><td>bge-m3 embeddings in pgvector</td><td>Postgres full-text search</td><td>Already in the stack; multilingual</td></tr>
-    <tr><td>Draft</td><td>Mid-size instruction LLM via gateway</td><td>Macro text only</td><td>Drafting is optional; the system must work without it</td></tr>
+    <tr><td>Draft</td><td>Mid-size instruction-tuned LLM via the gateway</td><td>Macro text only</td><td>Drafting is optional. The system must work without it.</td></tr>
   </table>
 
   <h2>Evaluation plan</h2>
 
   <ul>
-    <li><strong>Gold set.</strong> 2,000 tickets stratified by intent and language, double-labelled against a written taxonomy guide, frozen per taxonomy version (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).</li>
-    <li><strong>Offline metrics.</strong> Macro-F1 and per-class F1 for intent; recall of P1 for urgency; coverage at 95% precision (the share of tickets the thresholds would auto-route); expected calibration error per head (<a href="../09-evaluation/classification-metrics.html">M9.2</a>). Entity exact-match F1 for order ids (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>). Recall@5 for "the macro that eventually closed the ticket appears in the similar tickets".</li>
-    <li><strong>Draft quality.</strong> Rubric-based LLM judge plus agent outcome (sent as is / edited / discarded) (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>).</li>
-    <li><strong>Online metrics.</strong> Auto-route rate, re-route rate within 24 hours (the misroute proxy), time to first response, agent override rate per intent, draft acceptance rate. New models go out as a shadow, then a canary on a share of queues, compared with a significance test (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).</li>
+    <li><strong>Gold set.</strong> 2,000 tickets, stratified by intent and language so every group is represented. Two people label each ticket against a written taxonomy guide. The set is frozen per taxonomy version (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).</li>
+    <li><strong>Offline metrics.</strong> For intent: macro-F1 (F1 averaged equally over classes) and per-class F1. For urgency: P1 recall. Coverage at 95% precision: the share of tickets the thresholds would auto-route. Expected calibration error (ECE) per head: the gap between stated probability and real accuracy (<a href="../09-evaluation/classification-metrics.html">M9.2</a>). For order ids: entity exact-match F1 (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>). For retrieval: Recall@5, meaning the macro that finally closed the ticket appears among the 5 similar tickets.</li>
+    <li><strong>Draft quality.</strong> An LLM-as-a-judge scores drafts against a rubric. Agent outcomes count too: sent as is, edited or discarded (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>).</li>
+    <li><strong>Online metrics.</strong> Auto-route rate, re-route rate within 24 hours (a proxy for misroutes), time to first response, agent override rate per intent, and draft acceptance rate. A new model first runs in shadow mode: it scores live tickets, but nobody acts on its output. Then a canary release gives it a share of queues. A significance test compares old and new (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).</li>
   </ul>
 
   <h2>Cost and latency budget</h2>
@@ -554,61 +574,62 @@ def pick_thresholds(y_true: list[str], probs: pd.DataFrame, target: float = 0.95
   </table>
 
   <p>
-    LLM cost, illustrative: 40,000 drafts × 1,500 input tokens = 60M input tokens/day, and × 250 output
-    tokens = 10M output tokens/day. At an example price of $0.50 per million input and $1.50 per million
-    output tokens that is $30 + $15 = <strong>$45/day</strong>. The encoders run on two or three CPU pods
-    that cost less than that. Drafting only for tickets routed to queues where agents actually use drafts
-    is the easiest saving (<a href="../10-production/serving-llms-and-cost-control.html">M10.2</a>).
+    LLM cost, illustrative: 40,000 drafts × 1,500 input tokens = 60M input tokens/day. Each draft also
+    produces 250 output tokens, so 40,000 × 250 = 10M output tokens/day. At an example price of $0.50 per
+    million input tokens and $1.50 per million output tokens, that is $30 + $15 = <strong>$45/day</strong>.
+    Two or three CPU pods run the encoders for less than that. The easiest saving is to draft only for
+    queues where agents actually use the drafts
+    (<a href="../10-production/serving-llms-and-cost-control.html">M10.2</a>).
   </p>
 
   <h2>Libraries on this page</h2>
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
-    <tr><td>ftfy, re</td><td>Fix mojibake, strip quoted history and signatures</td><td><code>mail-parser</code>, <code>email_reply_parser</code></td></tr>
-    <tr><td>presidio</td><td>PII detection and masking before any model that logs or calls out</td><td>GLiNER PII models, cloud DLP APIs</td></tr>
+    <tr><td>ftfy, re</td><td>Fixes mojibake (garbled characters from a wrong text encoding). Strips quoted history and signatures.</td><td><code>mail-parser</code>, <code>email_reply_parser</code></td></tr>
+    <tr><td>presidio</td><td>Detects and masks PII before any model that logs text or calls out</td><td>GLiNER PII models, cloud data loss prevention (DLP) services</td></tr>
     <tr><td>fasttext</td><td>Language ID with the NLLB LID model</td><td><code>lingua-language-detector</code>, GlotLID</td></tr>
-    <tr><td>transformers, torch</td><td>Shared encoder with three heads, training</td><td>Three SetFit models (<a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>)</td></tr>
-    <tr><td>optimum, onnxruntime</td><td>Export and CPU serving with int8 quantisation</td><td>Triton, TEI for classification</td></tr>
+    <tr><td>transformers, torch</td><td>Trains the shared encoder with three heads</td><td>Three SetFit models (<a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>)</td></tr>
+    <tr><td>optimum, onnxruntime</td><td>Export and CPU serving with int8 quantization</td><td>Triton, Text Embeddings Inference (TEI) for classification</td></tr>
     <tr><td>gliner</td><td>Zero-shot product name extraction</td><td>spaCy NER, LLM with a schema</td></tr>
-    <tr><td>sentence-transformers, pgvector</td><td>Similar-ticket and KB retrieval</td><td>OpenSearch k-NN, TEI server</td></tr>
+    <tr><td>sentence-transformers, pgvector</td><td>Similar-ticket and KB retrieval</td><td>OpenSearch k-nearest-neighbor (k-NN) search, TEI server</td></tr>
     <tr><td>openai (client)</td><td>OpenAI-compatible call to the internal gateway for drafts</td><td>vLLM directly, any provider SDK</td></tr>
-    <tr><td>scikit-learn, mlflow</td><td>Threshold selection; model registry and lineage</td><td>Custom scripts; W&amp;B registry</td></tr>
+    <tr><td>scikit-learn, mlflow</td><td>Threshold selection; model registry and lineage</td><td>Custom scripts; Weights &amp; Biases (W&amp;B) registry</td></tr>
   </table>
 
   <h2>In production: failure modes and guardrails</h2>
 
   <ul>
-    <li><strong>Outage storms.</strong> A payment outage produces thousands of near-identical tickets in an hour. Cluster incoming tickets on embeddings over a sliding window; when a cluster grows fast, attach its tickets to one incident and route them together (<a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a>).</li>
-    <li><strong>New products and new intents.</strong> A launch creates tickets the taxonomy does not cover; they get forced into the nearest intent with low confidence. Watch the "other" rate and the low-confidence rate per day; a rising trend is the signal to extend the taxonomy.</li>
-    <li><strong>Silent drift in agent behaviour.</strong> If override rates fall to near zero, agents may have stopped checking. Keep a weekly random audit of auto-routed tickets labelled by QA, independent of agent actions.</li>
-    <li><strong>PII in logs.</strong> Request logging in the triage service must log the redacted text only. Test this with synthetic tickets that contain fake card numbers.</li>
-    <li><strong>Degraded mode.</strong> If the triage service times out, the Spring consumer routes to the general triage queue with a flag; the business keeps working without the model.</li>
-    <li><strong>Taxonomy changes.</strong> Renaming or splitting an intent invalidates old labels. Version the taxonomy, map old labels to new where possible, and relabel only the split classes.</li>
+    <li><strong>Outage storms.</strong> A payment outage can produce thousands of near-identical tickets in an hour. Cluster incoming tickets by embedding over a sliding window. When a cluster grows fast, attach its tickets to one incident and route them together (<a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a>).</li>
+    <li><strong>New products and new intents.</strong> A launch creates tickets the taxonomy does not cover. The model forces them into the nearest intent with low confidence. Track the daily "other" rate and the low-confidence rate. A rising trend tells you to extend the taxonomy.</li>
+    <li><strong>Silent drift in agent behavior.</strong> If override rates fall to near zero, agents may have stopped checking. Keep a weekly random audit of auto-routed tickets. QA labels it, independent of agent actions.</li>
+    <li><strong>PII in logs.</strong> The triage service must log only the redacted text. Test this with synthetic tickets that contain fake card numbers.</li>
+    <li><strong>Degraded mode.</strong> If the triage service times out, the Spring consumer sends the ticket to the general triage queue with a flag. The business keeps working without the model.</li>
+    <li><strong>Taxonomy changes.</strong> Renaming or splitting an intent invalidates old labels. Version the taxonomy and map old labels to new ones where possible. Relabel only the split classes.</li>
   </ul>
 
   <h2>How it evolves</h2>
 
   <ul>
-    <li><strong>v1: suggest, do not route.</strong> An LLM or NLI zero-shot classifier (<a href="../04-classification/zero-shot-nli-and-llm.html">M4.5</a>) suggests intent and urgency in the agent UI; humans route everything. The real output of v1 is a few thousand labelled tickets and an agreed taxonomy.</li>
-    <li><strong>v2: auto-route the confident share.</strong> Fine-tuned multi-head encoder, per-intent thresholds, entity verification, similar-ticket retrieval. Typical outcome is that the high-volume, well-defined intents (order status, password reset, refund request) route automatically and the long tail stays with humans.</li>
-    <li><strong>v3: drafts and automation.</strong> Grounded reply drafts, active learning that sends the most uncertain tickets to label QA, distillation of LLM labels for rare intents (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>), and for a few intents with verified entities, a deterministic action (send order status) instead of a queue.</li>
+    <li><strong>v1: suggest, do not route.</strong> An LLM or a natural language inference (NLI) zero-shot classifier suggests intent and urgency in the agent UI (<a href="../04-classification/zero-shot-nli-and-llm.html">M4.5</a>). Humans route everything. The real output of v1 is a few thousand labeled tickets and an agreed taxonomy.</li>
+    <li><strong>v2: auto-route the confident share.</strong> Add the fine-tuned multi-head encoder, per-intent thresholds, entity verification and similar-ticket retrieval. Typically the high-volume, well-defined intents route automatically: order status, password reset, refund request. The long tail stays with humans.</li>
+    <li><strong>v3: drafts and automation.</strong> Add grounded reply drafts. Add active learning, which sends the most uncertain tickets to label QA. Distill LLM labels into the small model for rare intents (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>). For a few intents with verified entities, replace the queue with a deterministic action, such as sending the order status.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Training on accepted suggestions.</strong> Labels that agents merely accepted reflect the model's own bias back at it. Weight them down and audit a random sample.</p>
-    <p><strong>One global threshold.</strong> A single 0.8 cut-off is too strict for easy intents and too loose for confusable ones. Thresholds are per intent and come from the calibration set.</p>
-    <p><strong>Letting the model own the routing table.</strong> If queue names are model labels, every reorganisation needs a retrain. Predict intent; map to queue in config.</p>
-    <p><strong>Redacting the fields you need.</strong> A generic recogniser masks order ids and SKUs. Extract or allow-list them before redaction.</p>
-    <p><strong>Evaluating on yesterday's tickets only.</strong> Seasonal intents (returns after holidays) disappear from a recent-only test set. Keep the frozen, stratified gold set alongside a rolling recent set.</p>
+    <p><strong>Training on accepted suggestions.</strong> Labels that agents only accepted repeat the model's own bias back to it. Give them a lower weight and audit a random sample.</p>
+    <p><strong>One global threshold.</strong> A single 0.8 cut-off is too strict for easy intents and too loose for confusable ones. Set a threshold per intent from the calibration set.</p>
+    <p><strong>Letting the model own the routing table.</strong> If queue names are model labels, every reorganization needs a retrain. Predict the intent, then map it to a queue in config.</p>
+    <p><strong>Redacting the fields you need.</strong> A generic recognizer masks order ids and stock keeping units (SKUs). Extract them or allow-list them before redaction.</p>
+    <p><strong>Evaluating on yesterday's tickets only.</strong> Seasonal intents, such as returns after holidays, vanish from a recent-only test set. Keep the frozen, stratified gold set next to a rolling recent set.</p>
   </div>
 
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Applied NLP</span> <a href="../04-classification/imbalance-thresholds-calibration.html">Imbalance, thresholds &amp; calibration</a>: the threshold maths the routing step relies on.</li>
-      <li><span class="trk">Applied NLP</span> <a href="../05-extraction/pii-detection-and-redaction.html">PII detection &amp; redaction</a>: recognisers, custom patterns and reversible pseudonymisation.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../04-classification/imbalance-thresholds-calibration.html">Imbalance, thresholds &amp; calibration</a>: the threshold math the routing step relies on.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../05-extraction/pii-detection-and-redaction.html">PII detection &amp; redaction</a>: recognizers, custom patterns and reversible pseudonymization.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">Safety, injection &amp; guardrails</a>: why customer text must never act as instructions to the drafter.</li>
       <li><span class="trk">Interview Atlas</span> <a href="../../atlas/kafka/consumer-groups.html">Kafka consumer groups</a>: scaling the triage consumer across partitions.</li>
       <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-mlops-production.html">MLOps in production</a>: registry, deployment and monitoring patterns used in the offline loop.</li>
@@ -618,10 +639,10 @@ def pick_thresholds(y_true: list[str], probs: pd.DataFrame, target: float = 0.95
   <h2>If you remember one thing</h2>
 
   <p>
-    Triage is three cheap classifiers, a verified extraction and a lookup, glued together by a rules table and
-    per-class thresholds. The model says what the ticket is and how sure it is; configuration says where it
-    goes; humans handle everything below the threshold, and their corrections are the training data for the
-    next version.
+    Triage is three cheap classifiers, a verified extraction and a lookup. A rules table and per-class
+    thresholds glue them together. The model says what the ticket is and how sure it is. Configuration says
+    where it goes. Humans handle everything below the threshold, and their corrections become the training
+    data for the next version.
   </p>
 
   <div class="interview">
@@ -630,42 +651,42 @@ def pick_thresholds(y_true: list[str], probs: pd.DataFrame, target: float = 0.95
     <details>
       <summary>Design a support-ticket triage system for 40,000 tickets a day in 12 languages.</summary>
       <div>
-        <p>I would split it into a synchronous triage path and an asynchronous draft path. Synchronously: clean and redact, detect language, run one multi-head encoder for intent, urgency and sentiment, extract and verify order ids, retrieve similar resolved tickets from pgvector, then map intent to queue through a rules table with per-intent confidence thresholds. Everything below threshold goes to a human triage queue with the suggestions shown. Asynchronously, an LLM drafts a reply grounded on KB articles for the agent to edit. Agent corrections feed a retraining loop with a frozen gold set and shadow deployment.</p>
+        <p>I would split it into a synchronous triage path and an asynchronous draft path. The synchronous path cleans and redacts the text, detects the language, and runs one multi-head encoder for intent, urgency and sentiment. It then extracts and verifies order ids and retrieves similar resolved tickets from pgvector. A rules table maps intent to queue, gated by per-intent confidence thresholds, and anything below threshold goes to a human triage queue with the suggestions shown. Asynchronously, an LLM drafts a reply grounded on KB articles for the agent to edit. Agent corrections feed a retraining loop with a frozen gold set and shadow deployment.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you choose the confidence threshold for auto-routing?</summary>
       <div>
-        <p>First calibrate the model, for example with temperature scaling on a held-out set, so probabilities mean what they say. Then, per intent, compute the precision of auto-routing as a function of threshold on a calibration set and take the lowest threshold that meets the business target, such as 95%. Intents with too few examples to estimate precision never auto-route. The output is coverage at target precision, which is the number the business cares about, and it is re-estimated after every retrain.</p>
+        <p>First I calibrate the model, for example with temperature scaling on a held-out set, so a probability of 0.9 means right about 90% of the time. Then, per intent, I compute auto-route precision at each threshold on a calibration set. I take the lowest threshold that meets the business target, such as 95%. Intents with too few examples to estimate precision never auto-route. The output is coverage at target precision, which is the number the business cares about, and I re-estimate it after every retrain.</p>
       </div>
     </details>
 
     <details>
       <summary>One multi-task model or three separate classifiers for intent, urgency and sentiment?</summary>
       <div>
-        <p>A shared encoder with three heads costs one forward pass and lets a task with few labels (urgency) benefit from representations learned on a task with many (intent). Separate models are simpler to retrain and debug independently, and a regression in one task cannot affect another. I would start with separate small models if labels for each task arrive at different rates and owners differ, and merge into a multi-task model when latency or serving cost matters, using masked losses so tickets missing one label still train the others.</p>
+        <p>A shared encoder with three heads costs one forward pass. It also lets a task with few labels (urgency) learn from a task with many (intent). Separate models are easier to retrain and debug one at a time, and a regression in one task cannot affect another. I would start with separate small models if each task's labels arrive at different rates and have different owners. I would merge them into a multi-task model when latency or serving cost matters. Masked losses let a ticket that lacks one label still train the other heads.</p>
       </div>
     </details>
 
     <details>
       <summary>Agents' corrections are your training data. What can go wrong?</summary>
       <div>
-        <p>Agents accept plausible suggestions under time pressure, so accepted predictions over-represent what the model already believes; that is a feedback loop. Corrections are also noisy and depend on the agent. I would weight corrections higher than acceptances, sample only part of the accepted ones, exclude the gold set, track per-agent agreement with QA, and keep a random audit sample labelled independently of the model. Monitoring should flag a falling override rate as a possible sign that agents stopped checking.</p>
+        <p>Agents under time pressure accept plausible suggestions. So accepted predictions over-represent what the model already believes, which creates a feedback loop. Corrections are also noisy and vary by agent. I would weight corrections above acceptances, keep only a sample of accepted labels, and exclude the gold set. I would also track each agent's agreement with QA and keep a random audit sample labeled independently of the model. Monitoring should flag a falling override rate, because it can mean agents stopped checking.</p>
       </div>
     </details>
 
     <details>
       <summary>Urgency errors are asymmetric. How does the design reflect that?</summary>
       <div>
-        <p>Missing a P1 (an outage or a legal threat) costs far more than over-prioritising a P3. So P1 is assigned whenever its calibrated probability passes a low threshold chosen for very high recall, a keyword safety net can force P1 regardless of the model, and the metric that gates deployment is P1 recall, not accuracy or macro-F1. False P1s are monitored as a cost, but they never block a release the way missed P1s do.</p>
+        <p>Missing a P1, such as an outage or a legal threat, costs far more than over-prioritizing a P3. So the system assigns P1 whenever its calibrated probability passes a low threshold chosen for very high recall. A keyword safety net can also force P1, whatever the model says. The metric that gates deployment is P1 recall, not accuracy or macro-F1. False P1s are monitored as a cost, but they never block a release the way missed P1s do.</p>
       </div>
     </details>
 
     <details>
       <summary>Where do you put the LLM, and how do you stop it from doing damage?</summary>
       <div>
-        <p>Only in the optional draft step, after routing, and asynchronous so it never blocks triage. It receives redacted text, KB articles and the closing macro of a similar ticket, and is instructed to stop with a marker when the sources do not answer the question. The ticket text is wrapped and treated as data because it can contain injected instructions. The draft has no tools and is never sent without an agent in v1 and v2; the system works with the LLM switched off.</p>
+        <p>The LLM sits only in the optional draft step, after routing. It runs asynchronously, so it never blocks triage. It receives redacted text, KB articles and the closing macro of a similar ticket. Its instructions say to stop with a marker when the sources do not answer the question. The ticket text is wrapped in tags and treated as data, because it can contain injected instructions. The drafter has no tools, an agent must approve every draft in v1 and v2, and the system still works with the LLM switched off.</p>
       </div>
     </details>
   </div>

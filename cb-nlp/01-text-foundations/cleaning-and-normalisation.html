@@ -13,18 +13,28 @@
   <h1>Cleaning &amp; Normalisation</h1>
 
   <p>
-    Every text system starts with a corpus that is dirtier than it looks: broken encodings, HTML
-    boilerplate, invisible characters, look-alike letters, mixed languages and thousands of copies
-    of the same email footer. Cleaning is the deterministic code that turns raw bytes into the text a
-    model should see. It is cheap to write, easy to get subtly wrong, and it must run
-    <em>identically</em> at training time and at serving time. This page walks the stages in the order
-    you run them, with the library that does each one.
+    Every text system starts with a collection of documents (a corpus) that is dirtier than it looks.
+    Typical problems include:
+  </p>
+  <ul>
+    <li>broken encodings and invisible characters,</li>
+    <li>leftover HTML page furniture (boilerplate),</li>
+    <li>look-alike letters from other alphabets,</li>
+    <li>mixed languages,</li>
+    <li>thousands of copies of the same email footer.</li>
+  </ul>
+  <p>
+    Cleaning is the code that turns raw bytes into the text a model should see.
+    It is deterministic: the same input always gives the same output.
+    It is cheap to write and easy to get subtly wrong.
+    It must also run <em>identically</em> at training time and at serving time.
+    This page walks through the stages in the order you run them, with the library for each one.
   </p>
 
   <h2>Pipeline at a glance</h2>
 
-  <p>Run the stages in this order. Each later stage assumes the earlier ones have happened (you cannot
-    detect a language reliably in mojibake, and you cannot deduplicate before you normalise).</p>
+  <p>Run the stages in this order. Each stage assumes the earlier ones have run.
+    For example, language detection fails on garbled text, and deduplication misses copies that are not yet normalized.</p>
 
   <div class="flow" role="list" aria-label="Text cleaning pipeline">
     <div class="stage in" role="listitem">
@@ -38,7 +48,7 @@
       <span class="st-note">HTML → main text</span>
     </div>
     <div class="stage" role="listitem">
-      <span class="st-name">Normalise Unicode</span>
+      <span class="st-name">Normalize Unicode</span>
       <span class="st-lib">unicodedata · confusable_homoglyphs</span>
       <span class="st-note">NFC/NFKC, invisible chars removed</span>
     </div>
@@ -72,25 +82,34 @@
   <div class="keypoint callout">
     <div class="co-head">Two kinds of cleaning</div>
     <p>
-      <strong>Repair</strong> (fix encoding, strip markup, normalise Unicode, drop invisible characters)
-      is almost always right, for every model. <strong>Reduction</strong> (lowercase, remove stop words,
-      stem, strip punctuation) throws information away. Classical bag-of-words models often benefit
-      from reduction; transformer models are hurt by it. Keep the two in separate functions so you never
-      apply the second by accident.
+      <strong>Repair</strong> fixes damage: bad encoding, markup, inconsistent Unicode, invisible characters.
+      Repair is almost always right, for every model.
+      <strong>Reduction</strong> throws information away: lowercasing, removing stop words, stemming, stripping punctuation.
+      Classical bag-of-words models often gain from reduction.
+      Transformer models lose accuracy from it.
+      Keep the two in separate functions, so nobody applies reduction to a transformer by accident.
     </p>
   </div>
 
   <h2>1. Decode &amp; repair</h2>
 
   <p>
-    A Python <code>str</code> is a sequence of Unicode code points; files and HTTP bodies are
-    <code>bytes</code>. Decoding with the wrong codec gives <strong>mojibake</strong>: UTF-8 bytes read
-    as Windows-1252, so <code>café</code> becomes <code>cafÃ©</code>. It is common in CSV exports,
-    old databases with a Latin-1 column, and emails that were re-encoded twice. Two tools cover it:
-    <code>charset-normalizer</code> guesses the encoding of unknown bytes (it is what
-    <code>requests</code> uses), and <code>ftfy</code> ("fixes text for you") detects and reverses
-    mojibake that has already happened, plus a set of small repairs (curly quotes, HTML entities left
-    in plain text, broken surrogate pairs).
+    A Python <code>str</code> is a sequence of Unicode code points.
+    Files and HTTP bodies arrive as <code>bytes</code>.
+    Decoding bytes with the wrong codec garbles the text (<strong>mojibake</strong>).
+    For example, UTF-8 bytes read as Windows-1252 turn <code>café</code> into <code>cafÃ©</code>.
+    Mojibake is common in three places:
+  </p>
+  <ul>
+    <li>CSV exports,</li>
+    <li>old databases with a Latin-1 column,</li>
+    <li>emails that were re-encoded twice.</li>
+  </ul>
+  <p>
+    Two tools cover it.
+    <code>charset-normalizer</code> guesses the encoding of unknown bytes; the <code>requests</code> library uses it.
+    <code>ftfy</code> ("fixes text for you") detects mojibake that has already happened and reverses it.
+    It also makes small repairs, such as curly quotes, HTML entities left in plain text and broken surrogate pairs.
   </p>
 
 <pre><code>from charset_normalizer import from_bytes
@@ -117,20 +136,25 @@ cfg = ftfy.TextFixerConfig(uncurl_quotes=False, unescape_html=False)
 print(ftfy.fix_text("â€œhiâ€\x9d", config=cfg))   # “hi”</code></pre>
 
   <p>
-    Fix encodings at the boundary where bytes enter your system (the ingest job, the HTTP handler),
-    and store UTF-8 from then on. In Postgres that means a UTF8 database; in Java,
-    <code>new String(bytes, StandardCharsets.UTF_8)</code> rather than the platform default.
+    Fix encodings at the boundary where bytes enter your system, such as the ingest job or the HTTP handler.
+    Store UTF-8 from then on.
+    In Postgres, that means a UTF8 database.
+    In Java, it means <code>new String(bytes, StandardCharsets.UTF_8)</code> rather than the platform default.
   </p>
 
   <h2>2. Strip markup</h2>
 
   <p>
-    Web pages, help-centre articles and emails arrive as HTML. There are two different jobs here.
-    <strong>Tag stripping</strong> keeps all visible text and removes tags (fine for a ticket body
-    that contains a little formatting). <strong>Main-content extraction</strong> also removes
-    navigation, cookie banners, footers and sidebars (essential for crawled pages, where boilerplate
-    can be most of the text). <code>trafilatura</code> does the second; <code>selectolax</code>
-    (a fast C-backed parser) and <code>BeautifulSoup</code> do the first.
+    Web pages, help-center articles and emails arrive as HTML.
+    Two different jobs apply here:
+  </p>
+  <ul>
+    <li><strong>Tag stripping</strong> removes the tags and keeps all visible text. That is enough for a ticket body with a little formatting.</li>
+    <li><strong>Main-content extraction</strong> also removes navigation, cookie banners, footers and sidebars. Crawled pages need it, because boilerplate can be most of the text.</li>
+  </ul>
+  <p>
+    <code>trafilatura</code> does main-content extraction.
+    <code>selectolax</code> (a fast parser written in C) and <code>BeautifulSoup</code> do tag stripping.
   </p>
 
 <pre><code>import html
@@ -159,53 +183,64 @@ def strip_tags_bs4(fragment: str) -&gt; str:
     return soup.get_text(separator=" ")
 
 print(strip_tags_fast("&lt;p&gt;Refund &lt;b&gt;£49.99&lt;/b&gt;&lt;br&gt;please&lt;/p&gt;"))
-# Refund £49.99 please   (spacing varies; normalise whitespace afterwards)
+# Refund £49.99 please   (spacing varies; normalize whitespace afterwards)
 
 # Entities left in plain text (from a CSV, not HTML) need html.unescape, not a parser
 print(html.unescape("Tom &amp;amp; Jerry &amp;lt;3"))   # Tom &amp; Jerry &lt;3</code></pre>
 
   <p>
-    Always pass <code>separator=" "</code>: the default joins adjacent blocks with no space, so
-    <code>&lt;li&gt;red&lt;/li&gt;&lt;li&gt;shoe&lt;/li&gt;</code> becomes <code>redshoe</code>, a token
-    that matches nothing. For email, also strip quoted replies and signatures before modelling
-    (<code>email-reply-parser</code> or simple rules on "On ... wrote:"), or every reply in a thread
-    carries the text of the first message.
+    Always pass <code>separator=" "</code>.
+    The default joins adjacent blocks with no space.
+    <code>&lt;li&gt;red&lt;/li&gt;&lt;li&gt;shoe&lt;/li&gt;</code> then becomes <code>redshoe</code>, a token that matches nothing.
+    For email, also strip quoted replies and signatures before modeling.
+    Use <code>email-reply-parser</code> or rules on "On ... wrote:".
+    Otherwise every reply in a thread repeats the text of the first message.
   </p>
 
-  <h2>3. Normalise Unicode</h2>
+  <h2>3. Normalize Unicode</h2>
 
   <p>
-    The same visible string can be several different code-point sequences. <code>é</code> can be one
-    code point (U+00E9) or <code>e</code> plus a combining accent (U+0301); the two compare unequal,
-    hash differently and tokenize differently. <strong>Unicode normalisation</strong> picks one
-    canonical form. The four forms differ on two axes: composed vs decomposed, and canonical vs
-    compatibility.
+    The same visible string can be stored as different code-point sequences.
+    For example, <code>é</code> can be one code point (U+00E9).
+    It can also be <code>e</code> followed by a combining accent (U+0301).
+    The two versions compare unequal, hash differently and tokenize differently.
+    <strong>Unicode normalization</strong> rewrites every string into one standard form.
+    There are four Normalization Forms (NF). They differ on two axes:
   </p>
+  <ul>
+    <li>composed (one code point per letter) versus decomposed (base letter plus marks),</li>
+    <li>canonical (same meaning only) versus compatibility (also folds look-alike variants).</li>
+  </ul>
 
   <table class="libs">
     <tr><th>Form</th><th>What it does</th><th>Use it for</th></tr>
-    <tr><td>NFC</td><td>Canonical composition: <code>e</code>+accent → <code>é</code>. Changes nothing a reader would see.</td><td>The safe default for storage and for transformer input.</td></tr>
-    <tr><td>NFD</td><td>Canonical decomposition: <code>é</code> → <code>e</code>+accent.</td><td>A step towards accent stripping (drop the combining marks).</td></tr>
-    <tr><td>NFKC</td><td>Compatibility composition: also folds full-width <code>ＡＢＣ</code> → <code>ABC</code>, ligature <code>ﬁ</code> → <code>fi</code>, <code>²</code> → <code>2</code>, <code>①</code> → <code>1</code>.</td><td>Search keys, dedup keys, matching ids and codes, classical features. Many tokenizers apply it internally.</td></tr>
+    <tr><td>NFC</td><td>Canonical composition: <code>e</code>+accent → <code>é</code>. A reader sees no change.</td><td>The safe default for storage and for transformer input.</td></tr>
+    <tr><td>NFD</td><td>Canonical decomposition: <code>é</code> → <code>e</code>+accent.</td><td>A first step for accent stripping: decompose, then drop the combining marks.</td></tr>
+    <tr><td>NFKC</td><td>Compatibility composition. It also folds full-width <code>ＡＢＣ</code> → <code>ABC</code>, ligature <code>ﬁ</code> → <code>fi</code>, <code>²</code> → <code>2</code> and <code>①</code> → <code>1</code>.</td><td>Search keys, deduplication keys, matching IDs and codes, classical features. Many tokenizers apply it internally.</td></tr>
     <tr><td>NFKD</td><td>Compatibility decomposition.</td><td>Rarely needed directly.</td></tr>
   </table>
 
   <p>
-    NFKC is lossy: <code>x²</code> becomes <code>x2</code> and <code>½</code> becomes <code>1⁄2</code>.
-    That is right for a dedup key and wrong for a chemistry paper. <strong>Case folding</strong>
-    (<code>str.casefold()</code>) is the Unicode-correct version of lower-casing for comparison:
-    <code>"Straße".casefold() == "strasse"</code>, while <code>.lower()</code> keeps the ß.
+    NFKC loses information: <code>x²</code> becomes <code>x2</code>, and <code>½</code> becomes <code>1⁄2</code>.
+    That is right for a deduplication key and wrong for a chemistry paper.
+    <strong>Case folding</strong> is the Unicode-correct way to lowercase text for comparison.
+    For example, <code>"Straße".casefold() == "strasse"</code>, while <code>.lower()</code> keeps the ß.
   </p>
 
   <p>
-    Two further problems are invisible. <strong>Zero-width characters</strong> (U+200B zero-width
-    space, U+FEFF byte-order mark, U+00AD soft hyphen, U+2060 word joiner) split words without showing
-    anything; they arrive from copy-paste, PDFs and spam that tries to dodge filters. Be careful with
-    U+200C and U+200D: they carry meaning in Persian, Hindi and inside emoji sequences such as 👩‍💻.
-    <strong>Confusables</strong> (homoglyphs) are characters from different scripts that look the
-    same: Cyrillic <code>а</code> (U+0430) and Latin <code>a</code>. NFKC does not fold them. They
-    matter for abuse, phishing and spam detection, where <code>pаypal</code> is an attack.
+    Two more problems are invisible.
   </p>
+  <ul>
+    <li><strong>Zero-width characters</strong> split words without showing anything.
+      Examples are U+200B (zero-width space), U+FEFF (byte-order mark), U+00AD (soft hyphen) and U+2060 (word joiner).
+      They arrive from copy-paste, PDFs and spam that tries to dodge filters.
+      Keep U+200C and U+200D unless you have a reason to remove them.
+      They carry meaning in Persian, Hindi and emoji sequences such as 👩‍💻.</li>
+    <li><strong>Confusables</strong> (homoglyphs) are characters from different scripts that look the same.
+      For example, Cyrillic <code>а</code> (U+0430) looks like Latin <code>a</code>.
+      NFKC does not fold them.
+      They matter for abuse, phishing and spam detection, where <code>pаypal</code> is an attack.</li>
+  </ul>
 
 <pre><code>import re
 import unicodedata
@@ -243,22 +278,27 @@ print(bool(confusables.is_dangerous("paypal")))        # False</code></pre>
   <div class="connect callout">
     <div class="co-head">Java equivalent</div>
     <p>
-      <code>java.text.Normalizer.normalize(s, Normalizer.Form.NFKC)</code> gives the same result as
-      Python's <code>unicodedata.normalize("NFKC", s)</code> when both use the same Unicode version.
-      ICU4J's <code>SpoofChecker</code> is the JVM tool for confusables. If your serving path is Java,
-      reuse the golden-file test described below to prove both sides agree.
+      <code>java.text.Normalizer.normalize(s, Normalizer.Form.NFKC)</code> matches Python's
+      <code>unicodedata.normalize("NFKC", s)</code> when both use the same Unicode version.
+      On the Java Virtual Machine (JVM), the confusables tool is <code>SpoofChecker</code> in ICU4J
+      (International Components for Unicode).
+      If your serving path is Java, reuse the golden-file test described below.
+      It proves both sides produce the same output.
     </p>
   </div>
 
   <h2>4. Whitespace, URLs and emoji</h2>
 
   <p>
-    Collapse runs of spaces and tabs, normalise line endings, and decide what each special span
-    means for your task. A URL is noise for sentiment but signal for spam. An emoji is noise for
-    invoice extraction but strong signal for sentiment. The usual move is to <strong>mask</strong>:
-    replace the span with a placeholder token so the model knows "a URL was here" without memorising
-    millions of distinct URLs. Masking also removes some personal data from training text (full PII
-    handling is in <a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>).
+    Collapse runs of spaces and tabs, and normalize line endings.
+    Then decide what each special span means for your task.
+    A URL is noise for sentiment but a strong spam signal.
+    An emoji is noise for invoice extraction but a strong sentiment signal.
+    The usual move is to <strong>mask</strong> the span: replace it with a placeholder token.
+    The model then learns "a URL was here" without memorizing millions of distinct URLs.
+    Masking also removes some personal data from training text.
+    Full handling of Personally Identifiable Information (PII) is in
+    <a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>.
   </p>
 
 <pre><code>import re
@@ -291,29 +331,32 @@ print(mask_spans(normalise_whitespace(msg), emoji_mode="text"))
 # see [URL] or mail [EMAIL]</code></pre>
 
   <p>
-    If you add placeholder strings like <code>[URL]</code> and fine-tune a transformer, consider
-    registering them as special tokens so they stay one token
-    (<a href="tokenization-in-practice.html">M1.2</a>). Otherwise they split into
-    <code>[</code>, <code>URL</code>, <code>]</code>, which still works but wastes context.
+    Placeholders like <code>[URL]</code> can split into three tokens: <code>[</code>, <code>URL</code> and <code>]</code>.
+    That still works, but it wastes context.
+    If you fine-tune a transformer, consider registering placeholders as special tokens, so each stays one token
+    (<a href="tokenization-in-practice.html">M1.2</a>).
   </p>
 
   <h2>5. Identify language</h2>
 
   <p>
-    Language identification (LID) decides which model, tokenizer, stop-word list or translation step
-    a text gets, and lets you drop languages you do not support. It is a classification task with a
-    tiny, fast model. Three libraries cover most needs:
+    Language identification (LID) decides which model, tokenizer, stop-word list or translation step a text gets.
+    It also lets you drop languages you do not support.
+    It is a classification task with a tiny, fast model.
+    Three libraries cover most needs:
   </p>
   <ul>
-    <li><strong>fastText <code>lid.176</code></strong>: Meta's model for 176 languages. The compressed
-      <code>lid.176.ftz</code> is under 1&nbsp;MB, the <code>.bin</code> is larger and slightly more
-      accurate. Very fast, good on paragraphs, weaker on a few words. For wider coverage (well over a
-      thousand languages) GlotLID uses the same fastText format.</li>
-    <li><strong>lingua</strong> (<code>lingua-language-detector</code>): rule plus n-gram models, Rust
-      core, notably better on short text such as tweets and search queries. You can restrict it to the
-      languages you expect, which improves both speed and accuracy.</li>
-    <li><strong>CLD3</strong> (<code>gcld3</code>): Google's small neural model from Chromium.
-      Reasonable middle ground; returns an <code>is_reliable</code> flag.</li>
+    <li><strong>fastText <code>lid.176</code></strong>: Meta's model for 176 languages.
+      The compressed <code>lid.176.ftz</code> is under 1&nbsp;MB.
+      The <code>.bin</code> file is larger and slightly more accurate.
+      It is very fast, good on paragraphs and weaker on a few words.
+      For wider coverage (well over a thousand languages), GlotLID uses the same fastText format.</li>
+    <li><strong>lingua</strong> (<code>lingua-language-detector</code>): rules plus n-gram models, with a Rust core.
+      An n-gram is a run of n consecutive characters or words.
+      Lingua is noticeably better on short text such as social posts and search queries.
+      You can restrict it to the languages you expect, which improves both speed and accuracy.</li>
+    <li><strong>CLD3</strong> (<code>gcld3</code>, Compact Language Detector 3): Google's small neural model from Chromium.
+      It is a middle ground, and it returns an <code>is_reliable</code> flag.</li>
   </ul>
 
 <pre><code>import fasttext            # pip install fasttext-numpy2 (see note below) or fasttext
@@ -348,27 +391,36 @@ def route(text: str) -&gt; str:
   <div class="realnum callout">
     <div class="co-head">Packaging note (late 2026)</div>
     <p>
-      Meta archived the fastText GitHub repository in March 2024. The last official
-      <code>fasttext</code> wheel calls <code>np.array(..., copy=False)</code> inside
-      <code>predict()</code>, which raises a <code>ValueError</code> under NumPy 2. Either pin
-      <code>numpy&lt;2</code> or install a maintained fork such as <code>fasttext-numpy2</code>; the
-      import name stays <code>fasttext</code>. Pin whichever you choose in your lock file.
+      Meta archived the fastText GitHub repository in March 2024.
+      The last official <code>fasttext</code> wheel calls <code>np.array(..., copy=False)</code> inside <code>predict()</code>.
+      Under NumPy 2, that call raises a <code>ValueError</code>.
+      Either pin <code>numpy&lt;2</code>, or install a maintained fork such as <code>fasttext-numpy2</code>.
+      The import name stays <code>fasttext</code>.
+      Pin whichever you choose in your lock file.
     </p>
   </div>
 
   <p>
-    Mixed-language text (code-switching, an English product name inside a German review) is common.
-    Take the top two predictions and treat a close second as "mixed"; lingua also has
-    <code>detect_multiple_languages_of()</code> for span-level detection.
+    Mixed-language text is common, for example an English product name inside a German review (code-switching).
+    Take the top two predictions, and treat a close second as "mixed".
+    Lingua also has <code>detect_multiple_languages_of()</code>, which labels each span of a text.
   </p>
 
   <h2>6. Segment sentences (when the task needs it)</h2>
 
   <p>
-    Transformers read whole passages, so most classification pipelines skip this stage. You need
-    sentences for extractive summarisation, sentence-level sentiment, translation of long documents,
-    and for chunking text for retrieval on sentence boundaries. Splitting on <code>". "</code> breaks on
-    "Dr.", "e.g.", "3.5", "U.S." and on text with no punctuation at all (chat, transcripts).
+    Transformers read whole passages, so most classification pipelines skip this stage.
+    You need sentences for four kinds of work:
+  </p>
+  <ul>
+    <li>extractive summarization, which picks whole sentences from the source,</li>
+    <li>sentence-level sentiment,</li>
+    <li>translation of long documents,</li>
+    <li>chunking text on sentence boundaries for retrieval.</li>
+  </ul>
+  <p>
+    Splitting on <code>". "</code> fails on "Dr.", "e.g.", "3.5" and "U.S.".
+    It also fails on text with no punctuation at all, such as chat and transcripts.
   </p>
 
 <pre><code>import pysbd
@@ -393,31 +445,47 @@ sat = SaT("sat-3l-sm")
 print(sat.split("hi i was charged twice can you refund it thanks"))
 # ['hi i was charged twice ', 'can you refund it ', 'thanks']   (illustrative)</code></pre>
 
+  <p>
+    In the code comments, POS means part-of-speech tags and NER means Named Entity Recognition.
+    ASR text is output from Automatic Speech Recognition, which usually has no punctuation.
+  </p>
+
   <h2>7. Deduplicate: exact, then near-duplicate</h2>
 
   <p>
-    Duplicates do three kinds of damage. They overweight some examples in training, they leak test
-    items into the training set (your F1 goes up and means nothing), and they waste annotation and
-    embedding budget. Templates, auto-replies, forwarded emails and scraped mirrors make duplicates far
-    more common than people expect. Do it in two passes.
+    Duplicates do three kinds of damage:
+  </p>
+  <ul>
+    <li>They give some examples extra weight in training.</li>
+    <li>They leak test items into the training set. Your F1 score goes up and means nothing.</li>
+    <li>They waste annotation and embedding budget.</li>
+  </ul>
+  <p>
+    Templates, auto-replies, forwarded emails and scraped mirrors make duplicates far more common than people expect.
+    Remove them in two passes.
   </p>
 
   <p>
-    <strong>Exact dedup</strong>: hash a normalised key (NFKC, casefold, collapsed whitespace) and keep
-    the first row per hash. <strong>Near-dup</strong>: two texts are near-duplicates if their sets of
-    <strong>shingles</strong> (overlapping word or character n-grams) have high
-    <strong>Jaccard similarity</strong>, |A ∩ B| / |A ∪ B|. Comparing every pair is O(n²), so you use
-    <strong>MinHash</strong> (a short signature whose per-slot agreement rate estimates Jaccard) plus
-    <strong>locality-sensitive hashing (LSH)</strong> (split the signature into bands and only compare
-    documents that collide in at least one band).
+    <strong>Exact deduplication</strong>: hash a normalized key and keep the first row per hash.
+    The key is the text after NFKC, case folding and whitespace collapsing.
   </p>
+  <p>
+    <strong>Near-duplicate removal</strong> works on <strong>shingles</strong>: overlapping word or character n-grams.
+    Two texts are near-duplicates if their shingle sets have high <strong>Jaccard similarity</strong>, |A ∩ B| / |A ∪ B|.
+    Comparing every pair takes O(n²) time, which is too slow for large corpora.
+    Two techniques fix that:
+  </p>
+  <ul>
+    <li><strong>MinHash</strong> builds a short signature per document. The share of matching signature slots estimates the Jaccard similarity.</li>
+    <li><strong>Locality-sensitive hashing (LSH)</strong> splits each signature into bands. It compares only documents that collide in at least one band.</li>
+  </ul>
 
   <div class="flow-title">Near-duplicate removal</div>
   <div class="flow" role="list" aria-label="MinHash LSH deduplication">
     <div class="stage in" role="listitem">
       <span class="st-name">Dedup key</span>
       <span class="st-lib">unicodedata · casefold</span>
-      <span class="st-note">normalised text</span>
+      <span class="st-note">normalized text</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Shingle</span>
@@ -483,12 +551,17 @@ def dedup(docs: dict[str, str], threshold: float = 0.8) -&gt; list[str]:
     return keep</code></pre>
 
   <p>
-    <strong>SimHash</strong> is the other classic: each document gets one 64-bit fingerprint, and
-    near-duplicates differ in only a few bits (small Hamming distance). It is compact and fits a
-    database column, which is why web crawlers use it; MinHash estimates Jaccard more directly and is
-    easier to tune. At crawl scale, Spark ML has <code>MinHashLSH</code> and Hugging Face's
-    <code>datatrove</code> and NVIDIA's NeMo Curator ship dedup stages. Semantic dedup with embeddings
-    (paraphrases, not just copies) is in <a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>.
+    <strong>SimHash</strong> is the other classic method.
+    Each document gets one 64-bit fingerprint.
+    Near-duplicates differ in only a few bits, which is a small Hamming distance.
+    The fingerprint is compact and fits a database column, so web crawlers use it.
+    MinHash estimates Jaccard similarity more directly and is easier to tune.
+  </p>
+  <p>
+    At crawl scale, three tools ship deduplication stages:
+    Spark ML's <code>MinHashLSH</code>, Hugging Face's <code>datatrove</code> and NVIDIA's NeMo Curator.
+    <a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a> covers semantic deduplication with embeddings.
+    It catches paraphrases as well as copies.
   </p>
 
 <pre><code>from simhash import Simhash, SimhashIndex
@@ -511,9 +584,10 @@ print(index.get_near_dups(fps["t2"]))              # ['t1', 't2'] in some order<
   <div class="pitfall callout">
     <div class="co-head">Dedup before you split</div>
     <p>
-      Deduplicate the whole labelled pool <em>before</em> the train/validation/test split, or split by
-      cluster (all near-duplicates go to the same side). Otherwise the same templated ticket appears in
-      train and test, and the score measures memory, not generalisation
+      Deduplicate the whole labeled pool <em>before</em> the train/validation/test split.
+      The alternative is to split by cluster, so all near-duplicates go to the same side.
+      Otherwise the same templated ticket appears in both train and test.
+      The score then measures memory, not how well the model handles new text (generalization)
       (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).
     </p>
   </div>
@@ -521,24 +595,33 @@ print(index.get_near_dups(fps["t2"]))              # ['t1', 't2'] in some order<
   <h2>What not to do for transformer models</h2>
 
   <p>
-    Classic NLP tutorials lowercase, strip punctuation, remove stop words and stem. Those steps came
-    from bag-of-words models, where shrinking the vocabulary helps. A pretrained transformer was
-    trained on nearly raw text, so its tokenizer and weights expect raw text. Removing
-    <em>"not"</em> as a stop word flips sentiment; lowercasing a cased model loses the difference
-    between "Apple" and "apple" and between "US" and "us"; stemming produces strings the model never
-    saw in pretraining.
+    Classic NLP tutorials lowercase, strip punctuation, remove stop words and stem.
+    Stemming cuts words to a crude root, so "processed" becomes "process".
+    Those steps come from bag-of-words models, where a smaller vocabulary helps.
+    A pretrained transformer learned from nearly raw text, so its tokenizer and weights expect raw text.
+    Reduction harms it in three ways:
   </p>
+  <ul>
+    <li>Removing <em>"not"</em> as a stop word flips the sentiment.</li>
+    <li>Lowercasing input for a cased model erases the difference between "Apple" and "apple", or "US" and "us".</li>
+    <li>Stemming produces strings the model never saw in pretraining.</li>
+  </ul>
 
   <table class="libs">
-    <tr><th>Step</th><th>Classical (TF-IDF, NB, fastText)</th><th>Cased transformer (RoBERTa, ModernBERT, LLMs)</th></tr>
-    <tr><td>Fix encoding, strip HTML, NFC, drop invisible chars</td><td>Yes</td><td>Yes</td></tr>
-    <tr><td>Mask URLs, emails, numbers</td><td>Often helps</td><td>Optional; helps privacy and generalisation</td></tr>
-    <tr><td>Lowercase</td><td>Usually (the vectorizer does it)</td><td>No. Uncased models (bert-base-uncased) lowercase inside the tokenizer, so do not do it twice</td></tr>
+    <tr><th>Step</th><th>Classical (TF-IDF, Naive Bayes, fastText)</th><th>Cased transformer (RoBERTa, ModernBERT, LLMs)</th></tr>
+    <tr><td>Fix encoding, strip HTML, NFC, drop invisible characters</td><td>Yes</td><td>Yes</td></tr>
+    <tr><td>Mask URLs, emails, numbers</td><td>Often helps</td><td>Optional. Helps privacy and generalization.</td></tr>
+    <tr><td>Lowercase</td><td>Usually (the vectorizer does it)</td><td>No. Uncased models (bert-base-uncased) lowercase inside the tokenizer, so do not do it twice.</td></tr>
     <tr><td>Strip accents / NFKC</td><td>Often helps</td><td>No, unless the tokenizer does it itself</td></tr>
-    <tr><td>Remove stop words</td><td>Sometimes (TF-IDF already down-weights them)</td><td>No: negations and function words carry meaning</td></tr>
-    <tr><td>Stem / lemmatise</td><td>Sometimes, for small data</td><td>No</td></tr>
-    <tr><td>Remove punctuation and emoji</td><td>Depends on task</td><td>No: "!!!" and 😡 are signal</td></tr>
+    <tr><td>Remove stop words</td><td>Sometimes (TF-IDF already gives them low weight)</td><td>No. Negations and function words carry meaning.</td></tr>
+    <tr><td>Stem / lemmatize</td><td>Sometimes, for small data</td><td>No</td></tr>
+    <tr><td>Remove punctuation and emoji</td><td>Depends on task</td><td>No. "!!!" and 😡 are signal.</td></tr>
   </table>
+
+  <p>
+    TF-IDF is Term Frequency-Inverse Document Frequency, a word-weighting scheme (<a href="classical-features-tfidf-bm25.html">M1.3</a>).
+    Lemmatizing maps a word to its dictionary form, so "processed" becomes "process".
+  </p>
 
 <pre><code>import re
 import spacy
@@ -552,7 +635,7 @@ def repair(text: str) -&gt; str:
     return normalise_whitespace(normalise_unicode(text, "NFC"))
 
 def reduce_for_classical(text: str) -&gt; str:
-    """Only for bag-of-words models: lemmatise, drop stop words and punctuation."""
+    """Only for bag-of-words models: lemmatize, drop stop words and punctuation."""
     doc = _nlp(repair(text).lower())
     keep = [t.lemma_ for t in doc if not (t.is_stop and t.lower_ not in {"not", "no", "never"})
             and not t.is_punct and not t.is_space]
@@ -566,12 +649,17 @@ print(reduce_for_classical("&lt;p&gt;The refund was NOT processed!!&lt;/p&gt;"))
   <h2>Identical at train and serve time</h2>
 
   <p>
-    <strong>Training-serving skew</strong> is when the text the model sees in production is processed
-    differently from its training text. It is silent: no error, just worse predictions. The cause is
-    nearly always two implementations of "clean", one in a notebook and one in the API. The fix is
-    boring engineering: one function in one package, imported by the training job and the service,
-    with a version string saved into the dataset metadata and the model card, and golden tests.
+    <strong>Training-serving skew</strong> means production text goes through different processing than training text.
+    It raises no error.
+    The model returns predictions as usual, but they are less accurate.
+    The cause is nearly always two versions of "clean": one in a notebook and one in the API.
+    The fix is routine engineering:
   </p>
+  <ul>
+    <li>one function in one package, imported by both the training job and the service,</li>
+    <li>a version string saved in the dataset metadata and the model card,</li>
+    <li>golden tests: fixed inputs with their expected outputs.</li>
+  </ul>
 
   <div class="flow-title">One cleaning function, two callers</div>
   <div class="flow" role="list" aria-label="Shared preprocessing for training and serving">
@@ -607,7 +695,7 @@ import unicodedata
 import ftfy
 # INVISIBLE, URL and normalise_whitespace are defined in this module as shown above
 
-CLEAN_VERSION = "2026.11.1"          # bump on ANY behaviour change, even a regex tweak
+CLEAN_VERSION = "2026.11.1"          # bump on ANY behavior change, even a regex tweak
 
 def clean(text: str) -&gt; str:
     text = ftfy.fix_text(text)
@@ -636,20 +724,21 @@ if CLEAN_VERSION != MODEL_CLEAN_VERSION:          # fail fast at startup, not pe
                        f"service has v{CLEAN_VERSION}")</code></pre>
 
   <p>
-    Log the fraction of requests that <code>clean()</code> changed and the language mix per day.
-    A sudden jump usually means an upstream system changed its encoding or started sending HTML, and
-    it shows up there before it shows up in accuracy
+    Each day, log the fraction of requests that <code>clean()</code> changed, and the language mix.
+    A sudden jump usually means an upstream system changed its encoding or started sending HTML.
+    These logs show the change before accuracy drops
     (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).
   </p>
 
   <h2>Batch processing at scale</h2>
 
   <p>
-    For up to tens of millions of rows on one machine, Hugging Face <code>datasets</code> is the
-    simplest choice: it memory-maps Arrow files, runs <code>map</code> in parallel processes and caches
-    the result keyed by the function's hash. Beyond one machine, or when the data already lives in a
-    lakehouse, use Spark with a <code>pandas_udf</code> (vectorised, Arrow-based, much faster than a
-    row-at-a-time Python UDF).
+    Up to tens of millions of rows on one machine, Hugging Face <code>datasets</code> is the easiest choice.
+    It memory-maps Arrow files and runs <code>map</code> in parallel processes.
+    It also caches the result, keyed by a hash of your function.
+    Beyond one machine, or when the data already lives in a data lakehouse, use Spark.
+    Write the cleaning step as a <code>pandas_udf</code>, a user-defined function (UDF) that processes whole column batches.
+    It is much faster than a Python UDF that runs one row at a time.
   </p>
 
 <pre><code>from datasets import load_dataset
@@ -699,43 +788,48 @@ pairs.filter("datasetA.id &lt; datasetB.id").select("datasetA.id", "datasetB.id"
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
     <tr><td>charset-normalizer</td><td>Guesses the encoding of unknown bytes</td><td>chardet, cchardet</td></tr>
-    <tr><td>ftfy</td><td>Repairs mojibake and small Unicode damage in strings</td><td>Manual <code>encode("cp1252").decode("utf-8")</code> (fragile)</td></tr>
-    <tr><td>trafilatura</td><td>Main-content extraction from web pages</td><td>readability-lxml, jusText, resiliparse</td></tr>
+    <tr><td>ftfy</td><td>Repairs mojibake and small Unicode damage in strings</td><td>Manual <code>encode("cp1252").decode("utf-8")</code> (breaks on text that was not garbled)</td></tr>
+    <tr><td>trafilatura</td><td>Extracts the main content from web pages</td><td>readability-lxml, jusText, resiliparse</td></tr>
     <tr><td>selectolax</td><td>Very fast HTML parsing and tag stripping</td><td>BeautifulSoup + lxml (slower, more forgiving)</td></tr>
-    <tr><td>unicodedata (stdlib)</td><td>NFC/NFKC normalisation, character categories</td><td>PyICU, <code>java.text.Normalizer</code></td></tr>
-    <tr><td>confusable_homoglyphs</td><td>Detects mixed-script look-alike characters</td><td>ICU SpoofChecker</td></tr>
-    <tr><td>emoji</td><td>Demojize, remove or list emoji</td><td>Regex on Unicode emoji ranges</td></tr>
+    <tr><td>unicodedata (stdlib)</td><td>NFC and NFKC normalization, character categories</td><td>PyICU, <code>java.text.Normalizer</code></td></tr>
+    <tr><td>confusable_homoglyphs</td><td>Detects look-alike characters from mixed scripts</td><td>ICU SpoofChecker</td></tr>
+    <tr><td>emoji</td><td>Converts emoji to text names, removes them or lists them</td><td>Regex on Unicode emoji ranges</td></tr>
     <tr><td>fasttext (lid.176), lingua, gcld3</td><td>Language identification</td><td>GlotLID, OpenLID, langdetect (older)</td></tr>
     <tr><td>pysbd, spaCy, wtpsplit</td><td>Sentence segmentation</td><td>NLTK punkt, stanza</td></tr>
-    <tr><td>datasketch, simhash</td><td>MinHash/LSH and SimHash near-duplicate detection</td><td>Spark ML MinHashLSH, datatrove, NeMo Curator</td></tr>
+    <tr><td>datasketch, simhash</td><td>Near-duplicate detection with MinHash/LSH and SimHash</td><td>Spark ML MinHashLSH, datatrove, NeMo Curator</td></tr>
     <tr><td>datasets, pyspark</td><td>Parallel batch cleaning</td><td>Ray Data, Dask, Polars with map_batches</td></tr>
   </table>
 
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Cost is low, so measure, do not guess.</strong> Regex, NFC and fastText LID process
-      thousands of short texts per second per core; trafilatura and LLM-free sentence splitting are
-      slower. Profile with a real sample before you add workers.</li>
-    <li><strong>Keep the raw text.</strong> Store raw and clean side by side. When you change
-      <code>clean()</code> you re-derive the clean column instead of re-crawling or re-exporting.</li>
-    <li><strong>Report what cleaning did.</strong> A per-run data-quality summary (rows dropped by
-      language, by length, by exact dup, by near-dup; percentage changed by ftfy) catches upstream
-      breakage early and is the first thing a reviewer will ask for.</li>
-    <li><strong>MinHash memory.</strong> datasketch stores each hash as a 64-bit integer, so 128
-      permutations is about 1&nbsp;KB per document before LSH overhead; 10 million documents need
-      roughly 10&nbsp;GB, which is when you move to Spark or a dedicated tool.</li>
-    <li><strong>Thresholds are task-specific.</strong> A Jaccard of 0.8 on word 5-grams is a common
-      starting point for documents; short texts (tweets, titles) need character shingles and a
-      different threshold. Inspect a sample of removed pairs before trusting it.</li>
+    <li><strong>Cost is low, so measure it instead of guessing.</strong> Regex, NFC and fastText LID process
+      thousands of short texts per second per core.
+      Trafilatura and sentence splitting without an LLM are slower.
+      Profile a real sample before you add workers.</li>
+    <li><strong>Keep the raw text.</strong> Store raw and clean text side by side.
+      When you change <code>clean()</code>, you re-derive the clean column.
+      You do not need to re-crawl or re-export.</li>
+    <li><strong>Report what cleaning did.</strong> Produce a data-quality summary on every run.
+      List rows dropped by language, by length, as exact duplicates and as near-duplicates.
+      Add the percentage of rows that ftfy changed.
+      The summary catches upstream breakage early, and reviewers ask for it first.</li>
+    <li><strong>MinHash memory.</strong> datasketch stores each hash as a 64-bit integer.
+      128 permutations take about 1&nbsp;KB per document before LSH overhead.
+      10 million documents need roughly 10&nbsp;GB.
+      At that size, move to Spark or a dedicated tool.</li>
+    <li><strong>Thresholds are task-specific.</strong> A Jaccard threshold of 0.8 on word 5-grams is a common
+      starting point for documents.
+      Short texts, such as social posts and titles, need character shingles and a different threshold.
+      Inspect a sample of removed pairs before you trust it.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Cleaning in the notebook only.</strong> The model is trained on cleaned text and served raw text. Accuracy drops a few points with no error anywhere. One shared, versioned function.</p>
-    <p><strong>Applying classical reduction to a transformer.</strong> Lowercasing, stop-word removal and stemming before a cased model lose signal ("not", "US", "Apple") and give text the model never saw in pretraining.</p>
-    <p><strong>NFKC everywhere.</strong> It is right for keys and search, wrong for content where <code>²</code>, <code>½</code> or full-width forms carry meaning. Use NFC for model input unless the tokenizer itself applies NFKC.</p>
-    <p><strong>Removing ZWJ/ZWNJ blindly.</strong> U+200D and U+200C build emoji sequences and change spelling in Persian and Indic scripts. Remove only the characters you have proven are noise.</p>
+    <p><strong>Cleaning in the notebook only.</strong> The model trains on cleaned text but receives raw text in production. Accuracy drops a few points and no error appears anywhere. Use one shared, versioned function.</p>
+    <p><strong>Applying classical reduction to a transformer.</strong> Lowercasing, stop-word removal and stemming lose signal before a cased model sees it ("not", "US", "Apple"). They also produce text the model never saw in pretraining.</p>
+    <p><strong>NFKC everywhere.</strong> NFKC is right for keys and search. It is wrong for content where <code>²</code>, <code>½</code> or full-width forms carry meaning. Use NFC for model input, unless the tokenizer applies NFKC itself.</p>
+    <p><strong>Removing ZWJ/ZWNJ blindly.</strong> The zero-width joiner (U+200D) and non-joiner (U+200C) build emoji sequences. They also change spelling in Persian and Indic scripts. Remove only the characters you have proven are noise.</p>
     <p><strong>Deduplicating after the split.</strong> Near-duplicate templates leak from train to test and inflate every metric.</p>
   </div>
 
@@ -743,19 +837,19 @@ pairs.filter("datasetA.id &lt; datasetB.id").select("datasetA.id", "datasetB.id"
     <div class="co-head">Go deeper</div>
     <ul>
       <li><span class="trk">Interview Atlas</span> <a href="../../atlas/python/strings.html">Python strings</a>: <code>str</code> vs <code>bytes</code>, encodings and <code>UnicodeDecodeError</code>.</li>
-      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/spark/udfs.html">Spark UDFs</a>: why <code>pandas_udf</code> beats a row-at-a-time Python UDF.</li>
-      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/sql/jsonb-full-text-search.html">Postgres full-text search</a>: how <code>to_tsvector</code> normalises text inside the database.</li>
-      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/web-crawler.html">Web crawler</a>: checksum plus SimHash dedup at billions of pages.</li>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/tokenization-bpe-wordpiece.html">Tokenization: BPE &amp; WordPiece</a>: what the tokenizer does to your cleaned text next.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/spark/udfs.html">Spark UDFs</a>: why <code>pandas_udf</code> beats a Python UDF that runs one row at a time.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/sql/jsonb-full-text-search.html">Postgres full-text search</a>: how <code>to_tsvector</code> normalizes text inside the database.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/web-crawler.html">Web crawler</a>: checksum plus SimHash deduplication across billions of pages.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/tokenization-bpe-wordpiece.html">Tokenization: BPE &amp; WordPiece</a>: what the tokenizer does next to your cleaned text.</li>
     </ul>
   </div>
 
   <h2>If you remember one thing</h2>
 
   <p>
-    Repair always, reduce only for classical models, and put the whole thing in one versioned
-    function that training and serving both import. Then deduplicate before you split, or your
-    evaluation is measuring copies.
+    Always repair. Reduce only for classical models.
+    Put all cleaning in one versioned function that training and serving both import.
+    Deduplicate before you split, or your evaluation measures copies.
   </p>
 
   <div class="interview">
@@ -764,42 +858,49 @@ pairs.filter("datasetA.id &lt; datasetB.id").select("datasetA.id", "datasetB.id"
     <details>
       <summary>What preprocessing would you apply before fine-tuning a cased transformer classifier, and what would you avoid?</summary>
       <div>
-        <p>I would repair the text: fix encodings with ftfy, strip HTML, apply NFC, remove zero-width and control characters, collapse whitespace, and optionally mask URLs and emails. I would deduplicate and filter by language. I would not lowercase, remove stop words, stem or strip punctuation, because the tokenizer and pretrained weights expect natural text and those steps remove signal such as negation and capitalisation. If the model is uncased, its tokenizer already lowercases, so I still would not do it myself. The same function runs at serving time.</p>
+        <p>I would repair the text. That means fixing encodings with ftfy, stripping HTML and applying NFC. I would also remove zero-width and control characters, collapse whitespace, and optionally mask URLs and emails. Then I would deduplicate and filter by language. I would not lowercase, remove stop words, stem or strip punctuation. The tokenizer and pretrained weights expect natural text, and those steps remove signal such as negation and capitalization. If the model is uncased, its tokenizer already lowercases, so I still would not do it myself. The same function runs at serving time.</p>
       </div>
     </details>
 
     <details>
       <summary>Explain NFC versus NFKC and when you would use each.</summary>
       <div>
-        <p>Both compose characters into a canonical form so that visually identical strings compare equal. NFC only applies canonical equivalences, such as <code>e</code> plus a combining accent becoming <code>é</code>, so it never changes meaning and is the right default for storage and model input. NFKC also applies compatibility mappings: full-width letters to ASCII, ligatures to letters, superscript two to 2. That is lossy, so I use it for dedup keys, search keys and matching codes or ids, not for content where those characters matter. Neither handles cross-script homoglyphs, which need a confusables check.</p>
+        <p>Both rewrite text into one standard form, so visually identical strings compare equal. NFC applies only canonical equivalences. For example, <code>e</code> plus a combining accent becomes <code>é</code>. NFC never changes meaning, so it is the right default for storage and model input. NFKC also applies compatibility mappings: full-width letters to ASCII, ligatures to letters, superscript two to 2. That loses information. I use NFKC for deduplication keys, search keys and matching codes or IDs. I avoid it for content where those characters matter. Neither form handles look-alike letters from other scripts; those need a confusables check.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you find near-duplicates in 50 million documents?</summary>
       <div>
-        <p>First remove exact duplicates by hashing a normalised key. For near-duplicates, represent each document as a set of word or character shingles and compute a MinHash signature, whose slot agreement rate estimates Jaccard similarity. LSH splits the signature into bands and only compares documents that collide in a band, which turns an O(n²) problem into roughly linear work. I verify candidates with exact Jaccard, cluster with union-find and keep one per cluster. At 50 million documents I would run it in Spark (MinHashLSH) or a tool such as datatrove rather than in a single process. SimHash is an alternative when I want one 64-bit fingerprint per document stored in a column.</p>
+        <p>First I remove exact duplicates by hashing a normalized key. For near-duplicates, I turn each document into a set of word or character shingles. I compute a MinHash signature per document; the share of matching slots estimates Jaccard similarity. Locality-sensitive hashing (LSH) splits each signature into bands and compares only documents that collide in a band. That turns an O(n²) problem into roughly linear work. I verify candidates with exact Jaccard, cluster them with union-find and keep one document per cluster. At 50 million documents I would run this in Spark (MinHashLSH) or a tool such as datatrove, not in one process. SimHash is an alternative when I want one 64-bit fingerprint per document in a database column.</p>
       </div>
     </details>
 
     <details>
       <summary>What is training-serving skew in text preprocessing and how do you prevent it?</summary>
       <div>
-        <p>It is when production text goes through different preprocessing from training text, for example the notebook stripped HTML but the API does not. The model still returns predictions, just worse ones, so nothing alerts. I prevent it with one cleaning package imported by both the training job and the service, a version string saved with the dataset and the model in the registry, a startup check that they match, and golden tests (input, expected output) that run in CI. If another language such as Java reimplements the cleaning, it runs the same golden file.</p>
+        <p>Skew means production text goes through different preprocessing than training text. For example, the notebook stripped HTML but the API does not. The model still returns predictions, only less accurate ones, so no alert fires. I prevent it in four ways:</p>
+        <ul>
+          <li>one cleaning package, imported by both the training job and the service,</li>
+          <li>a version string saved with the dataset and with the model in the registry,</li>
+          <li>a startup check that the two versions match,</li>
+          <li>golden tests (input, expected output) that run in Continuous Integration (CI).</li>
+        </ul>
+        <p>If another language such as Java reimplements the cleaning, it runs the same golden file.</p>
       </div>
     </details>
 
     <details>
       <summary>Which language identification library would you pick for search queries, and why?</summary>
       <div>
-        <p>Search queries are two or three words, which is where fastText lid.176 and CLD3 are weakest because they rely on character n-gram statistics over longer text. lingua is more accurate on short text, and restricting it to the languages the product supports improves accuracy and speed further. I would also set a minimum confidence and return "undetermined" instead of guessing, then fall back to the user's locale. For long documents fastText is faster and accurate enough.</p>
+        <p>Search queries are two or three words long. fastText lid.176 and CLD3 are weakest there, because they rely on character n-gram statistics over longer text. lingua is more accurate on short text. Restricting it to the languages the product supports improves accuracy and speed further. I would also set a minimum confidence and return "undetermined" instead of guessing. The fallback is then the user's locale. For long documents, fastText is faster and accurate enough.</p>
       </div>
     </details>
 
     <details>
       <summary>Why must deduplication happen before the train/test split?</summary>
       <div>
-        <p>If near-duplicates are split across train and test, the model can score well by recognising a template it has already seen, not by generalising. That inflates offline metrics and the gap appears only in production. Deduplicating the whole pool first, or assigning whole duplicate clusters to one side of the split, removes that leakage. The same logic applies to grouping by customer or thread when messages from one conversation are very similar.</p>
+        <p>Suppose near-duplicates land in both train and test. The model can then score well by recognizing a template it has already seen. It has not learned to handle new text. Offline metrics go up, and the gap appears only in production. Deduplicating the whole pool first removes that leakage. So does assigning each duplicate cluster to one side of the split. The same logic applies to grouping by customer or thread, because messages from one conversation are often very similar.</p>
       </div>
     </details>
   </div>
