@@ -49,7 +49,7 @@ ANALYZE;`,
       { label: 'Top-N per dept', sql: `-- top 2 earners per department, ties included\nSELECT dept, name, salary, r FROM (\n  SELECT e.*, dense_rank() OVER (PARTITION BY dept ORDER BY salary DESC) AS r\n  FROM employees e) t\nWHERE r <= 2\nORDER BY dept, r, name;`, note: 'eng returns 3 people: Ana and Bo tie for 1st, and Cy is 2nd. ROW_NUMBER would return exactly 2 per department, and which tied person it drops would be arbitrary.' },
       { label: 'Filter: why a subquery', sql: `-- evaluation order: FROM → WHERE → GROUP BY → HAVING → WINDOW → SELECT → ORDER BY\nSELECT name, salary, rank() OVER (ORDER BY salary DESC) AS r\nFROM employees\nWHERE dept = 'eng'      -- runs FIRST: ranks only eng\nORDER BY r;`, note: 'WHERE removes rows before ranking, so Ana is rank 1 among eng only. To rank company-wide and then show eng, rank in a subquery and filter outside it.' },
       { label: 'Run Condition (PG15+)', sql: `EXPLAIN (COSTS OFF)\nSELECT * FROM (\n  SELECT id, dept, row_number() OVER (PARTITION BY dept ORDER BY salary DESC, id) AS rn\n  FROM big_emp) t\nWHERE rn <= 3;`, note: 'Look for <code>Run Condition: (row_number() OVER w1 &lt;= 3)</code>. WindowAgg stops emitting rows after 3 per partition. The Sort below it still processes all 50,000 rows.' },
-      { label: 'Dedupe, keep latest', sql: `CREATE TEMP TABLE contacts (id int, email text, updated_at date);\nINSERT INTO contacts VALUES (1,'a@x.io','2026-01-01'),(2,'a@x.io','2026-02-01'),(3,'a@x.io','2026-02-01'),(4,'b@x.io','2026-01-05');\n\nSELECT id, email, updated_at FROM (\n  SELECT c.*, row_number() OVER (PARTITION BY email\n                                 ORDER BY updated_at DESC, id DESC) AS rn  -- tiebreaker!\n  FROM contacts c) t\nWHERE rn = 1 ORDER BY email;`, note: 'ids 2 and 3 tie on updated_at. Without <code>id DESC</code>, the plan decides which one survives.' }
+      { label: 'Remove duplicates, keep latest', sql: `CREATE TEMP TABLE contacts (id int, email text, updated_at date);\nINSERT INTO contacts VALUES (1,'a@x.io','2026-01-01'),(2,'a@x.io','2026-02-01'),(3,'a@x.io','2026-02-01'),(4,'b@x.io','2026-01-05');\n\nSELECT id, email, updated_at FROM (\n  SELECT c.*, row_number() OVER (PARTITION BY email\n                                 ORDER BY updated_at DESC, id DESC) AS rn  -- tiebreaker!\n  FROM contacts c) t\nWHERE rn = 1 ORDER BY email;`, note: 'ids 2 and 3 tie on updated_at. Without <code>id DESC</code>, the plan decides which one survives.' }
     ]
   },
   gotchas: [
@@ -61,7 +61,7 @@ ANALYZE;`,
     { trap: 'NTILE buckets are by row count, not by value', why: '<code>ntile(4)</code> on 10 rows gives bucket sizes 3,3,2,2. Tied values can land in different buckets.', fix: 'For value-based quantiles, use <code>percentile_cont</code> or <code>percent_rank()</code>, or define buckets with explicit thresholds.' }
   ],
   scenarios: [
-    { title: 'Dedupe job deleted a different row every night',
+    { title: 'Deduplication job deleted a different row every night',
       symptom: 'A nightly “keep the newest contact per email” job changed the downstream customer relationship management (CRM) system every day, even when no contacts had changed.',
       diagnose: `SELECT email, updated_at, count(*) FROM contacts\nGROUP BY 1, 2 HAVING count(*) > 1;   -- 31,000 ties on the same timestamp (bulk import)`,
       cause: 'The job used <code>row_number() OVER (PARTITION BY email ORDER BY updated_at DESC)</code>, and many rows tied. A parallel sort returned tied rows in a different order on each run, so a different row got rn = 1.',

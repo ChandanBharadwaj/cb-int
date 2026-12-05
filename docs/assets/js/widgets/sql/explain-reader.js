@@ -94,7 +94,7 @@ Execution Time: 41.2 ms`
     if (hot >= 0) msgs.push(`Hottest node: <b>${esc(N[hot].name)}</b>, ${N[hot].self.toFixed(1)} ms self time.`);
     if (worst >= 0) msgs.push(`Deepest bad estimate: <b>${esc(N[worst].name)}</b> (${Math.round(N[worst].est).toLocaleString('en-US')} estimated vs ${Math.round(N[worst].rows).toLocaleString('en-US')} actual per loop). Fix it first: everything above it was planned with wrong numbers.`);
     if (N.some((n) => n.props.some((p) => /Disk:|Disk Usage|Batches: ([2-9]|\d\d)/.test(p)) || /temp /.test(n.buf))) msgs.push('A node spilled to disk (temp buffers, Disk, or Batches > 1). Check work_mem or reduce its input.');
-    if (N.some((n) => n.loops >= 1000)) msgs.push('A node ran 1,000+ loops. Its printed time is per loop, so the totals above multiply by loops.');
+    if (N.some((n) => n.loops >= 1000)) msgs.push('A node ran 1,000+ loops. Its printed time is per loop, so the totals above are multiplied by loops.');
     if (msgs.length) cap.firstChild.innerHTML = msgs.join(' ');
   }
   bGo.addEventListener('click', analyze);

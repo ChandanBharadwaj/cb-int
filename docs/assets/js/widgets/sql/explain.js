@@ -22,8 +22,8 @@ IA.widget('explain', (root, ctx) => {
       ],
       order: [
         [3, 'Hash Join first needs its <b>build side</b>. It pulls every row from Seq Scan on customers. Estimate 5,000, actual 5,000: perfect.'],
-        [2, 'Hash consumes all 5,000 rows into an in-memory hash table (300 kB, fits in work_mem). It returns nothing until the build is finished, so its startup cost equals its total cost.'],
-        [1, 'Now the <b>probe side</b>: the index scan on orders streams 22,641 rows up. Estimate 22,572. Within 1%, so the planner chose the right join method.'],
+        [2, 'Hash reads all 5,000 rows into an in-memory hash table (300 kB, fits in work_mem). It returns nothing until the build is finished, so its startup cost equals its total cost.'],
+        [1, 'Now the <b>probe side</b>: the index scan on orders streams 22,641 rows up. The estimate was 22,572, within 1%, so the planner chose the right join method.'],
         [0, 'Each order row probes the hash table and the matches go to the client. Total 39.9 ms. The node’s <b>self time</b> is its total minus its children’s.']
       ]
     },
@@ -36,8 +36,8 @@ IA.widget('explain', (root, ctx) => {
         { l: 'Index Scan using customers_pkey', d: 'Index Cond: id = o.customer_id', cost: '0.28..5.65', est: 1, act: 1, loops: 48000, t: 0.005, p: 0, x: 440, y: 150, buf: 'hit=144k' }
       ],
       order: [
-        [1, 'The outer side runs first. The planner multiplied the two selectivities as if status and region were independent and expected <b>3 rows</b>. <span class="w-explain-bad">48,000</span> arrive. 16,000× off.'],
-        [2, 'For <i>each</i> outer row the inner index scan runs once: <b>loops=48,000</b>. Per loop it looks harmless: 0.005 ms and 1 row. Turn on × loops: 240 ms and 144k buffer hits.'],
+        [1, 'The outer side runs first. The planner multiplied the two selectivities as if status and region were independent and expected <b>3 rows</b>. <span class="w-explain-bad">48,000</span> arrive: 16,000× more.'],
+        [2, 'For <i>each</i> outer row the inner index scan runs once: <b>loops=48,000</b>. Per loop it looks harmless: 0.005 ms and 1 row. Turn on × loops to see the totals: 240 ms and 144k buffer hits.'],
         [0, 'With 3 outer rows a nested loop would have been ideal. With 48,000 it does 48,000 random index probes. A hash join would have taken about 40 ms.']
       ]
     }
@@ -102,7 +102,7 @@ IA.widget('explain', (root, ctx) => {
     if (k === P.order.length) {
       const { h, self } = hottest(); G.forEach((x) => x.g.setAttribute('class', 'w-explain-n done')); G[h].g.setAttribute('class', 'w-explain-n hot');
       let bad = -1; P.nodes.forEach((n, j) => { if (Math.max(n.act / n.est, n.est / n.act) >= 10 && (bad < 0 || n.y > P.nodes[bad].y)) bad = j; });
-      narr.firstChild.innerHTML = `Hottest node: <b>${P.nodes[h].l}</b>, self time ${fmtT(self[h])}.` + (bad >= 0 ? ` Root cause: the misestimate on <b>${P.nodes[bad].l}</b> (bottom-most red badge). Fix the estimate (ANALYZE, CREATE STATISTICS) and the join method fixes itself.` : ' No node is off by 10× or more. This plan is healthy; to make it faster, reduce the rows read.');
+      narr.firstChild.innerHTML = `Hottest node: <b>${P.nodes[h].l}</b>, self time ${fmtT(self[h])}.` + (bad >= 0 ? ` Root cause: the misestimate on <b>${P.nodes[bad].l}</b> (bottom-most red badge). Fix the estimate (ANALYZE, CREATE STATISTICS), and the planner picks the right join method.` : ' No node is off by 10× or more. This plan is healthy. To make it faster, reduce the rows it reads.');
       k++; bStep.disabled = true; renderStats(); return true;
     }
     const [i, why] = P.order[k++];
