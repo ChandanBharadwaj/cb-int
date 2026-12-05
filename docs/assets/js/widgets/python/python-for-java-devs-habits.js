@@ -1,4 +1,4 @@
-/* Java habits that hurt in Python: clickable cards (habit → why it hurts → do this instead), with a progress count. */
+/* Java habits that hurt in Python: clickable cards (habit → what goes wrong → do this instead), with a progress count. */
 IA.widget('python-for-java-devs-habits', (root, ctx) => {
   const { el, reduced } = ctx;
   if (!document.getElementById('w-pyhb-style')) {
@@ -18,20 +18,20 @@ IA.widget('python-for-java-devs-habits', (root, ctx) => {
 ` }));
   }
   const H = [
-    ['Getters and setters', 'getBalance() / setBalance(v)', 'No access control exists, so they protect nothing and double the API surface.', 'Plain attributes; add <code>@property</code> later without changing callers.'],
-    ['Field declarations in the class body', 'class Cart:\n    items = []', 'Creates one <b>class</b> attribute shared by every instance, like a <code>static</code> field.', 'Set instance state in <code>__init__</code>, or <code>@dataclass</code> with <code>field(default_factory=list)</code>.'],
-    ['Mutable default arguments', 'def f(x, acc=[])', 'The default is built once at <code>def</code> time and reused by every call.', 'Default to <code>None</code> and create the list inside.'],
-    ['Thread pools for CPU work', 'ThreadPoolExecutor(cores)', 'The GIL runs one thread of bytecode at a time on the default build.', '<code>ProcessPoolExecutor</code>, NumPy, or C extensions that release the GIL.'],
-    ['Type hints as runtime checks', 'def charge(amount: int)', 'The interpreter ignores annotations; <code>charge("100")</code> runs.', 'mypy/pyright in CI; Pydantic for untrusted input.'],
-    ['One class per file, deep packages', 'service/impl/OrderServiceImpl.py', 'Long imports, circular-import errors at startup, indirection with no benefit.', 'Shallow packages by feature; several related classes per module.'],
-    ['Factories and DI containers', 'OrderServiceFactory.create()', 'A function or class is already a factory; containers hide wiring.', 'Pass dependencies as parameters; wire them in one composition root.'],
-    ['Index-based loops', 'for i in range(len(xs)):', 'Noisy and error-prone; slower than iterating directly.', '<code>for x in xs</code>, <code>enumerate</code>, <code>zip</code>, comprehensions.'],
-    ['== for identity, equals() for values', 'if status is "paid":', '<code>is</code> is identity; <code>==</code> is value equality. Swapping them works by accident, sometimes.', '<code>==</code> for values, <code>is</code> only for <code>None</code> and sentinels.'],
-    ['Catching Exception and moving on', 'except Exception: pass', 'Hides bugs; with a bare <code>except:</code> it even swallows Ctrl-C and <code>sys.exit()</code>.', 'Catch narrow types; at boundaries, <code>log.exception</code> and re-raise or count.'],
-    ['Overloading by signature', 'def f(a) / def f(a, b)', 'The second <code>def</code> silently replaces the first.', 'Defaults, keyword-only args, <code>@classmethod</code> constructors, <code>singledispatch</code>.'],
-    ['Utility classes of static methods', 'class StringUtils:\n    @staticmethod …', 'A class used as a namespace adds nothing: modules already are namespaces.', 'Module-level functions: <code>from app.text import slugify</code>.'],
-    ['Checked-exception thinking', 'throws IOException', 'Nothing forces handling, so “it compiles” says nothing about error paths.', 'A small domain hierarchy, <code>raise … from e</code>, tests for failure paths.'],
-    ['Long-lived mutable singletons', 'static Map<String, X> CACHE', 'Module globals are per <b>process</b>: with 4 workers you get 4 caches; tests leak state.', 'Explicit objects passed in; Redis for shared state; <code>lru_cache</code> with a bound.']
+    ['Getters and setters', 'getBalance() / setBalance(v)', 'Python has no access control, so they protect nothing and double the API surface.', 'Use plain attributes. Add <code>@property</code> later; callers do not change.'],
+    ['Field declarations in the class body', 'class Cart:\n    items = []', 'It creates one <b>class</b> attribute shared by every instance, like a <code>static</code> field.', 'Set instance state in <code>__init__</code>, or use <code>@dataclass</code> with <code>field(default_factory=list)</code>.'],
+    ['Mutable default arguments', 'def f(x, acc=[])', 'Python builds the default once, when the <code>def</code> runs, and every call reuses it.', 'Default to <code>None</code> and create the list inside.'],
+    ['Thread pools for CPU work', 'ThreadPoolExecutor(cores)', 'On the default build, the GIL lets one thread run bytecode at a time.', 'Use <code>ProcessPoolExecutor</code>, NumPy, or C extensions that release the GIL.'],
+    ['Type hints as runtime checks', 'def charge(amount: int)', 'The interpreter ignores annotations, so <code>charge("100")</code> runs.', 'Run mypy or pyright in CI. Use Pydantic for untrusted input.'],
+    ['One class per file, deep packages', 'service/impl/OrderServiceImpl.py', 'Long imports, circular-import errors at startup, and indirection with no benefit.', 'Use shallow packages by feature, with several related classes per module.'],
+    ['Factories and DI containers', 'OrderServiceFactory.create()', 'A function or class is already a factory. Containers hide the wiring.', 'Pass dependencies as parameters. Wire them in one composition root.'],
+    ['Index-based loops', 'for i in range(len(xs)):', 'Noisy, prone to off-by-one bugs, and slower than iterating directly.', '<code>for x in xs</code>, <code>enumerate</code>, <code>zip</code>, comprehensions.'],
+    ['== for identity, equals() for values', 'if status is "paid":', '<code>is</code> compares identity; <code>==</code> compares values. Swapped, the code works only when CPython happens to reuse one object.', 'Use <code>==</code> for values. Use <code>is</code> only for <code>None</code> and sentinels.'],
+    ['Catching Exception and moving on', 'except Exception: pass', 'It hides bugs. A bare <code>except:</code> even swallows Ctrl-C and <code>sys.exit()</code>.', 'Catch narrow types. At boundaries, call <code>log.exception</code>, then re-raise or count the error.'],
+    ['Overloading by signature', 'def f(a) / def f(a, b)', 'The second <code>def</code> silently replaces the first.', 'Use defaults, keyword-only args, <code>@classmethod</code> constructors or <code>singledispatch</code>.'],
+    ['Utility classes of static methods', 'class StringUtils:\n    @staticmethod …', 'A class used only as a namespace adds nothing: modules already are namespaces.', 'Use module-level functions: <code>from app.text import slugify</code>.'],
+    ['Checked-exception thinking', 'throws IOException', 'Nothing forces handling, so “it compiles” says nothing about error paths.', 'Keep a small domain hierarchy, use <code>raise … from e</code>, and test failure paths.'],
+    ['Long-lived mutable singletons', 'static Map<String, X> CACHE', 'Module globals exist once per <b>process</b>: 4 worker processes means 4 caches. Tests also leak state through them.', 'Pass explicit objects in. Use Redis for shared state, and <code>lru_cache</code> with a size limit.']
   ];
   const opened = new Set();
   const stat = el('span', { class: 'w-stat' });
@@ -42,7 +42,7 @@ IA.widget('python-for-java-devs-habits', (root, ctx) => {
     const c = el('button', { class: 'hb', 'aria-expanded': 'false' },
       el('div', { class: 'h' }, el('span', { class: 'i', text: '⚠' }), el('span', { text: t })),
       el('div', { class: 'j', text: j }),
-      el('div', { class: 'b' }, el('div', { html: '<b>Why it hurts:</b> ' + why }), el('div', { class: 'fix', html: '<b>Instead:</b> ' + fix })));
+      el('div', { class: 'b' }, el('div', { html: '<b>What goes wrong:</b> ' + why }), el('div', { class: 'fix', html: '<b>Instead:</b> ' + fix })));
     c.addEventListener('click', () => { const on = !c.classList.contains('open'); c.classList.toggle('open', on); c.setAttribute('aria-expanded', String(on)); if (on) opened.add(i); paint(); });
     grid.append(c); return c;
   });

@@ -29,14 +29,14 @@ IA.widget('python-for-java-devs', (root, ctx) => {
 @dataclass(frozen=True, slots=True)
 class Money:
     amount: int
-    currency: str = "EUR"`, n: '<code>@dataclass</code> writes <code>__init__</code>, <code>__repr__</code> and <code>__eq__</code>; <code>frozen=True</code> adds immutability and <code>__hash__</code>. No getters: read <code>m.amount</code> directly.' },
+    currency: str = "EUR"`, n: '<code>@dataclass</code> writes <code>__init__</code>, <code>__repr__</code> and <code>__eq__</code>. <code>frozen=True</code> adds immutability and <code>__hash__</code>. There are no getters: read <code>m.amount</code> directly.' },
     { c: 'Everyday', t: 'Index loops → iteration', j: `for (int i = 0; i < names.size(); i++) {
     System.out.println(i + " " + names.get(i));
 }
 for (int i = 0; i < a.size(); i++) pairs.add(a.get(i) + b.get(i));`, p: `for i, name in enumerate(names):
     print(i, name)
 
-pairs = [x + y for x, y in zip(a, b)]`, n: 'Iterate over things, not indexes. <code>enumerate</code> gives the index when you need it; <code>zip</code> walks several sequences together (3.10+: <code>zip(a, b, strict=True)</code> raises if lengths differ).' },
+pairs = [x + y for x, y in zip(a, b)]`, n: 'Iterate over items, not indexes. <code>enumerate</code> gives the index when you need it. <code>zip</code> walks several sequences together. Since 3.10, <code>zip(a, b, strict=True)</code> raises <code>ValueError</code> if the lengths differ.' },
     { c: 'Everyday', t: 'Streams → comprehensions', j: `Map<String, Long> totals = orders.stream()
     .filter(o -> o.paid())
     .collect(groupingBy(Order::customer,
@@ -45,7 +45,7 @@ for o in orders:
     if o.paid:
         totals[o.customer] += o.amount
 
-big = [o.id for o in orders if o.amount > 100]`, n: 'Comprehensions cover filter/map/collect for lists, sets and dicts. For grouping, a plain loop with <code>defaultdict</code> is clearer than <code>itertools.groupby</code>, which only groups <i>adjacent</i> items.' },
+big = [o.id for o in orders if o.amount > 100]`, n: 'Comprehensions cover filter, map and collect for lists, sets and dicts. For grouping, a plain loop with <code>defaultdict</code> is clearer than <code>itertools.groupby</code>. <code>groupby</code> only groups <i>adjacent</i> items, so unsorted input gives split groups.' },
     { c: 'Everyday', t: 'null / Optional → None', j: `Optional<User> u = repo.find(id);
 String city = u.map(User::address)
                .map(Address::city)
@@ -53,7 +53,7 @@ String city = u.map(User::address)
 city = user.address.city if user and user.address else "unknown"
 
 if (u := repo.find(id)) is not None:
-    greet(u)`, n: 'Return <code>None</code> and annotate <code>-&gt; User | None</code>; the type checker forces callers to handle it. Compare with <code>is None</code>. There is no <code>?.</code> operator.' },
+    greet(u)`, n: 'Return <code>None</code> and annotate <code>-&gt; User | None</code>. The type checker then forces callers to handle the None case. Compare with <code>is None</code>. Python has no <code>?.</code> operator.' },
     // ---------- types ----------
     { c: 'Types & interfaces', t: 'interface → Protocol', j: `public interface Notifier {
     void send(String to, String text);
@@ -62,19 +62,19 @@ public class EmailNotifier implements Notifier { ... }`, p: `class Notifier(Prot
     def send(self, to: str, text: str) -> None: ...
 
 class EmailNotifier:          # no "implements"
-    def send(self, to: str, text: str) -> None: ...`, n: 'Structural typing: any class with a matching <code>send</code> fits, and mypy/pyright check it statically. Use <code>abc.ABC</code> when you want nominal inheritance, shared code, or runtime enforcement of abstract methods.' },
+    def send(self, to: str, text: str) -> None: ...`, n: 'Structural typing: any class with a matching <code>send</code> fits, and mypy or pyright check it before runtime. Use <code>abc.ABC</code> when you want explicit inheritance, shared code, or runtime enforcement of abstract methods.' },
     { c: 'Types & interfaces', t: 'Generics', j: `public static <T extends Comparable<T>> T max(List<T> xs) { ... }
 Map<String, List<Integer>> index = new HashMap<>();`, p: `def biggest[T: (int, float)](xs: list[T]) -> T:   # 3.12 syntax
     return max(xs)
 
-index: dict[str, list[int]] = {}`, n: 'Hints are not enforced at runtime and there is no type erasure debate: they are metadata for tools. 3.12 adds inline type parameters (PEP 695); before that, use <code>TypeVar</code>.' },
+index: dict[str, list[int]] = {}`, n: 'Type hints are not enforced at runtime: they are metadata for tools. So there is no type-erasure debate. 3.12 adds inline type parameters (PEP 695). Before 3.12, declare a <code>TypeVar</code>.' },
     { c: 'Types & interfaces', t: 'Overloads → defaults & keywords', j: `Conn connect(String host) { return connect(host, 5432); }
 Conn connect(String host, int port) { return connect(host, port, true); }
 Conn connect(String host, int port, boolean ssl) { ... }`, p: `def connect(host: str, port: int = 5432, *, ssl: bool = True,
             timeout: float = 5.0) -> Conn:
     ...
 
-connect("db", ssl=False)`, n: 'A second <code>def</code> with the same name replaces the first. Defaults and keyword-only arguments (after <code>*</code>) replace overload chains; <code>@classmethod</code> gives named alternate constructors.' },
+connect("db", ssl=False)`, n: 'A second <code>def</code> with the same name replaces the first. Defaults and keyword-only arguments (after <code>*</code>) replace overload chains. <code>@classmethod</code> gives named alternate constructors.' },
     { c: 'Types & interfaces', t: 'enum', j: `public enum Status { NEW, PAID, SHIPPED }
 Status s = Status.valueOf("PAID");`, p: `from enum import StrEnum
 
@@ -83,13 +83,13 @@ class Status(StrEnum):          # 3.11+
     PAID = "paid"
 
 s = Status("paid")              # lookup by value
-assert s == "paid"              # StrEnum members are str`, n: '<code>Enum</code> members are singletons, compared with <code>is</code> or <code>==</code>. <code>StrEnum</code> and <code>IntEnum</code> also behave like their base type, which is handy for JSON and databases.' },
+assert s == "paid"              # StrEnum members are str`, n: '<code>Enum</code> members are singletons, so compare them with <code>is</code> or <code>==</code>. <code>StrEnum</code> and <code>IntEnum</code> members also behave like their base type. That helps with JSON and databases.' },
     // ---------- errors ----------
     { c: 'Errors', t: 'Checked exceptions → none', j: `public Config load(Path p) throws IOException, ConfigException {
     ...
 }`, p: `def load(path: Path) -> Config:
     """Raises ConfigError if the file is missing or invalid."""
-    ...`, n: 'Nothing forces callers to handle or declare exceptions. Document the important ones, keep a small domain hierarchy, and handle errors at a few boundaries.' },
+    ...`, n: 'Nothing forces callers to handle or declare exceptions. Document the important ones. Keep a small domain hierarchy, and handle errors at a few boundaries.' },
     { c: 'Errors', t: 'Wrapping a cause', j: `try {
     return mapper.readValue(text, Config.class);
 } catch (JsonProcessingException e) {
@@ -97,42 +97,42 @@ assert s == "paid"              # StrEnum members are str`, n: '<code>Enum</code
 }`, p: `try:
     return Config.model_validate_json(text)
 except ValidationError as e:
-    raise ConfigError("bad config") from e`, n: '<code>from e</code> sets <code>__cause__</code>, like the <code>cause</code> constructor argument. The traceback prints both, joined by “The above exception was the direct cause…”.' },
+    raise ConfigError("bad config") from e`, n: '<code>from e</code> sets <code>__cause__</code>, like the cause argument of a Java exception constructor. The traceback prints both, joined by “The above exception was the direct cause…”.' },
     { c: 'Errors', t: 'try-with-resources → with', j: `try (var conn = ds.getConnection();
      var st = conn.prepareStatement(sql)) {
     ...
 }`, p: `with pool.connection() as conn, conn.cursor() as cur:
-    cur.execute(sql)`, n: 'Any object with <code>__enter__</code>/<code>__exit__</code> works, and <code>contextlib.contextmanager</code> turns a generator into one. See <a href="context-managers.html">Context managers</a>.' },
+    cur.execute(sql)`, n: 'Any object with <code>__enter__</code> and <code>__exit__</code> works. <code>contextlib.contextmanager</code> turns a generator into one. See <a href="context-managers.html">Context managers</a>.' },
     { c: 'Errors', t: 'catch (Exception e)', j: `catch (Exception e) {      // also catches InterruptedException
     log.error("failed", e);
 }`, p: `except Exception:          # NOT KeyboardInterrupt, SystemExit, CancelledError
-    log.exception("failed")  # ERROR + traceback`, n: '<code>except Exception</code> deliberately skips <code>BaseException</code>-only types, so Ctrl-C, <code>sys.exit()</code> and asyncio cancellation keep working. <code>log.exception</code> is the <code>log.error(msg, e)</code> equivalent.' },
+    log.exception("failed")  # ERROR + traceback`, n: '<code>except Exception</code> skips exceptions that derive only from <code>BaseException</code>. So Ctrl-C (KeyboardInterrupt), <code>sys.exit()</code> and asyncio cancellation still work. <code>log.exception</code> logs at ERROR level with the traceback, like <code>log.error(msg, e)</code>.' },
     // ---------- concurrency ----------
     { c: 'Concurrency', t: 'Thread pool for CPU work', j: `ExecutorService ex = Executors.newFixedThreadPool(cores);
 List<Future<Score>> fs = docs.stream()
     .map(d -> ex.submit(() -> score(d))).toList();`, p: `from concurrent.futures import ProcessPoolExecutor
 
 with ProcessPoolExecutor() as ex:       # processes, not threads
-    scores = list(ex.map(score, docs, chunksize=64))`, n: 'The GIL lets one thread run Python bytecode at a time (default build), so CPU-bound work needs processes. Threads remain right for blocking I/O. See <a href="gil.html">The GIL</a>.' },
+    scores = list(ex.map(score, docs, chunksize=64))`, n: 'On the default build, the GIL lets one thread run Python bytecode at a time. So CPU-bound work needs processes. Threads are still right for blocking I/O. See <a href="gil.html">The GIL</a>.' },
     { c: 'Concurrency', t: 'CompletableFuture → asyncio', j: `var a = CompletableFuture.supplyAsync(() -> search(q));
 var b = CompletableFuture.supplyAsync(() -> weather(city));
 CompletableFuture.allOf(a, b).join();`, p: `async with asyncio.TaskGroup() as tg:        # 3.11+
     a = tg.create_task(search(q))
     b = tg.create_task(weather(city))
-print(a.result(), b.result())`, n: 'One thread, many concurrent waits, with explicit <code>await</code> points. Closest to virtual threads, except a blocking call inside a coroutine stalls everything. See <a href="asyncio.html">asyncio</a>.' },
+print(a.result(), b.result())`, n: 'One thread handles many concurrent waits, with explicit <code>await</code> points. This is closest to virtual threads. The catch: one blocking call inside a coroutine stalls every task on the loop. See <a href="asyncio.html">asyncio</a>.' },
     { c: 'Concurrency', t: 'synchronized / AtomicInteger', j: `private final AtomicInteger hits = new AtomicInteger();
 hits.incrementAndGet();
 synchronized (lock) { balance += amount; }`, p: `lock = threading.Lock()
 with lock:
     hits += 1          # += is NOT atomic, even with the GIL
-    balance += amount`, n: 'The GIL protects the interpreter’s internals, not your invariants: <code>x += 1</code> is several bytecodes and threads can interleave between them. Use a <code>Lock</code> or <code>queue.Queue</code>.' },
+    balance += amount`, n: 'The GIL protects the interpreter’s internals, not your invariants. <code>x += 1</code> is several bytecodes, and threads can interleave between them. Use a <code>Lock</code> or a <code>queue.Queue</code>.' },
     { c: 'Concurrency', t: 'ThreadLocal / MDC → contextvars', j: `MDC.put("requestId", id);
 private static final ThreadLocal<User> CURRENT = new ThreadLocal<>();`, p: `request_id: ContextVar[str] = ContextVar("request_id", default="-")
 token = request_id.set(rid)
 try:
     ...
 finally:
-    request_id.reset(token)`, n: '<code>contextvars</code> follow asyncio tasks as well as threads; a thread-local would leak between coroutines sharing one thread.' },
+    request_id.reset(token)`, n: '<code>contextvars</code> follow asyncio tasks as well as threads. A thread-local would leak values between coroutines that share one thread.' },
     // ---------- build ----------
     { c: 'Build & run', t: 'Maven → pyproject + uv', j: `<dependency>
   <groupId>com.fasterxml.jackson.core</groupId>
@@ -144,7 +144,7 @@ mvn test`, p: `# pyproject.toml
 dependencies = ["pydantic>=2.7,<3"]
 
 uv lock && uv sync --locked
-uv run pytest`, n: 'Ranges in <code>pyproject.toml</code>, exact versions in a committed lockfile, one virtual environment per project instead of a classpath. See <a href="packaging.html">Packaging</a>.' },
+uv run pytest`, n: 'Put version ranges in <code>pyproject.toml</code> and exact versions in a committed lockfile. Each project gets one virtual environment instead of a classpath. See <a href="packaging.html">Packaging</a>.' },
     { c: 'Build & run', t: 'main()', j: `public class Main {
     public static void main(String[] args) { ... }
 }`, p: `def main() -> None:
@@ -153,7 +153,7 @@ uv run pytest`, n: 'Ranges in <code>pyproject.toml</code>, exact versions in a c
 if __name__ == "__main__":     # only when run as a script
     main()
 
-# pyproject: [project.scripts] orders = "orders.cli:main"`, n: 'Importing a module runs its top-level code, so guard script behaviour with <code>__name__ == "__main__"</code>. Console entry points generate an executable in the venv’s <code>bin/</code>.' },
+# pyproject: [project.scripts] orders = "orders.cli:main"`, n: 'Importing a module runs its top-level code, so guard script behavior with <code>__name__ == "__main__"</code>. A console entry point makes the installer generate an executable in the virtual environment’s <code>bin/</code>.' },
     { c: 'Build & run', t: 'Spring DI → explicit wiring', j: `@Service
 class OrderService {
     OrderService(OrderRepository repo, Clock clock) { ... }
@@ -161,11 +161,11 @@ class OrderService {
     def __init__(self, repo: OrderRepository, clock: Callable[[], datetime]):
         self.repo, self.clock = repo, clock
 
-service = OrderService(PgOrderRepository(engine), datetime.now)   # composition root`, n: 'Constructor injection stays; the container goes. Wire the graph in one place (the app factory). FastAPI’s <code>Depends</code> and pytest fixtures cover per-request and per-test wiring.' },
+service = OrderService(PgOrderRepository(engine), datetime.now)   # composition root`, n: 'Constructor injection stays; the container goes. Wire the graph in one place, the app factory. FastAPI’s <code>Depends</code> and pytest fixtures cover per-request and per-test wiring.' },
     { c: 'Build & run', t: 'Checkstyle, SpotBugs, javac → ruff, mypy', j: `mvn compile         # type errors stop the build
 mvn checkstyle:check spotbugs:check`, p: `ruff check . && ruff format --check .
 mypy --strict src/          # or: pyright
-pytest -q`, n: 'Python has no compile step that checks types. Put a type checker and a linter in CI, or type errors only show up at runtime.' }
+pytest -q`, n: 'Python has no compile step that checks types. Put a type checker and a linter in CI. Otherwise type errors show up only at runtime.' }
   ];
   const CATS = ['All', ...new Set(P.map((x) => x.c))];
   let cat = 'All', k = 0, gen = 0, running = false;
