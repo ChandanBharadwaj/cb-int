@@ -134,7 +134,7 @@ window.IA_CATALOG = {
           { n: '26', slug: 'profiling-jfr', title: 'Profiling & JFR', sub: 'JFR & JMC; async-profiler flame graphs; CPU vs alloc profiling; safepoint bias', depth: 'X', status: 'done' },
           { n: '27', slug: 'io-nio', title: 'I/O & NIO', sub: 'blocking vs non-blocking; buffers & channels; memory-mapped files; selectors', depth: 'D', status: 'done' }]},
         { id: 'M5', name: 'Drill', topics: [
-          { n: '★', slug: 'tricky-java', title: 'Tricky Java (timed)', sub: '50 mixed puzzles across the track', depth: 'X', status: 'done' }]}
+          { n: '★', slug: 'tricky-java', title: 'Tricky Java (timed)', sub: '48 mixed puzzles across the track', depth: 'X', status: 'done' }]}
       ]
     },
     {
@@ -290,7 +290,7 @@ window.IA_CATALOG = {
           { n: '25', slug: 'serving-agents', title: 'Serving agents in production', sub: 'FastAPI + SSE; background jobs; idempotent tools; cost & latency budgets', depth: 'X', status: 'done' }]},
         { id: 'M5', name: 'Wrap-up & drill', topics: [
           { n: '26', slug: 'python-versions', title: 'Python 3.9 → 3.15 tour', sub: 'what interviewers ask per version: match, exception groups & TaskGroup, PEP 695/701, free-threading & JIT status, deferred annotations, t-strings, UTF-8 default, lazy imports, frozendict; migration gotchas', depth: 'F', status: 'done' },
-          { n: '★', slug: 'tricky-python', title: 'Tricky Python (timed)', sub: '50 mixed puzzles', depth: 'X', status: 'done' }]}
+          { n: '★', slug: 'tricky-python', title: 'Tricky Python (timed)', sub: '46 mixed puzzles', depth: 'X', status: 'done' }]}
       ]
     },
     {
