@@ -116,7 +116,7 @@ IA.widget('virtual-threads', (root, ctx) => {
     const st = [];
     if (mode === 'mount') {
       code('try (var ex = Executors.newVirtualThreadPerTaskExecutor()) {\n    for (int i = 1; i <= 6; i++) ex.submit(() -> handle(request));   // v1 … v6\n}\n// handle(): blocking socket reads, Thread.sleep, plain JDBC… on 2 carriers');
-      P(st, () => { mount(0, 'v1'); mount(1, 'v2'); }, 'Six virtual threads start. They are just objects in the run queue. The scheduler <b>mounts</b> v1 on worker-1 and v2 on worker-2. Their frames now live on the carriers’ stacks.');
+      P(st, () => { mount(0, 'v1'); mount(1, 'v2'); }, 'Six virtual threads start. For now they are plain objects in the run queue. The scheduler <b>mounts</b> v1 on worker-1 and v2 on worker-2. Their frames now live on the carriers’ stacks.');
       P(st, () => { unmount(0, 'socket read'); S.poll = ['v1: fd 41 readable?']; }, 'v1 calls <code>socket.read()</code> and no bytes are ready. The JDK registers the socket with the I/O poller, a watcher that reports when data arrives. It then puts v1 to sleep (<b>parks</b> it). v1’s frames are copied to the heap, and worker-1 is <b>free</b>. No OS thread waits for the network.');
       P(st, () => { mount(0, 'v3'); }, 'worker-1 immediately mounts the next runnable thread, v3.');
       P(st, () => { unmount(1, 'sleep(100)'); S.poll = ['v1: fd 41 readable?', 'v2: timer +100 ms']; }, 'v2 calls <code>Thread.sleep(100)</code>. Same thing: it parks with a timer and unmounts.');
