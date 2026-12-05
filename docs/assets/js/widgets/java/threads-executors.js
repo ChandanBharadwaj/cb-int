@@ -219,7 +219,7 @@ IA.widget('threads-executors', (root, ctx) => {
     } else {
       st.push({ run: () => { S.state = 'STOP'; S.queue.forEach((id) => S.rejected.push({ id, k: 'returned' })); S.queue = []; S.workers.forEach((w) => { w.flag = 'interrupt!'; }); S.hotW = null; }, t: '<code>shutdownNow()</code>: runState <b>STOP</b>. The queue is emptied. The 3 tasks that never started are <b>returned</b> as a <code>List&lt;Runnable&gt;</code>. Log or save them, or they are lost. Every worker gets <code>interrupt()</code>.' });
       st.push({ run: () => { const w = S.workers[0]; S.done.push(w.task); w.task = null; w.dead = true; w.note = 'exited'; w.flag = null; S.hotW = 0; }, t: 'T1 was in <code>Thread.sleep</code>, which throws <code>InterruptedException</code> when interrupted. The task cleans up and returns. The worker sees STOP and exits.' });
-      st.push({ run: () => { S.hotW = 1; S.workers[1].flag = 'ignores it'; }, t: 'T2 is a CPU loop that never checks <code>Thread.interrupted()</code>. An interrupt only sets a flag, so <b>T2 keeps running</b>. There is no safe way to kill a thread: since Java 20, <code>Thread.stop</code> always throws.' });
+      st.push({ run: () => { S.hotW = 1; S.workers[1].flag = 'ignores it'; }, t: 'T2 is a CPU loop that never checks <code>Thread.interrupted()</code>. An interrupt only sets a flag, so <b>T2 keeps running</b>. There is no safe way to kill a thread: <code>Thread.stop</code> throws on Java 20–25 and is gone in 26.' });
       st.push({ run: () => { S.hotW = null; }, t: '<code>awaitTermination(10, SECONDS)</code> returns <b>false</b>. The pool stays in STOP until T2 ends. On Kubernetes, the pod is killed (SIGKILL) at the end of its grace period. Make long tasks check the interrupt flag.' });
     }
     return st;
