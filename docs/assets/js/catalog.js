@@ -244,6 +244,7 @@ window.IA_CATALOG = {
       text: { gotchaSub: 'The traps that separate “writes Python” from “knows why Python did that”.', codeTitle: 'In your stack', codeLabel: 'Python', codeSub: 'Production-style Python, plus the Java equivalent where it helps.', footer: 'Interview Atlas · CPython 3.12+ unless noted. 3.14 and 3.15 changes are called out.', metaDesc: 'Animated visual, a real Python playground in your browser, gotchas, real-world incidents, puzzles and interview questions.' },
       modules: [
         { id: 'B', name: 'Basics (start here)', topics: [
+          { n: 'B0', slug: 'python-for-java-devs', title: 'Python for Java developers', sub: 'idiom mapping; duck typing vs interfaces; where Java habits hurt', depth: 'F', status: 'done' },
           { n: 'B1', slug: 'py-setup-first-program', title: 'Running Python', sub: 'installing; REPL vs script; print; comments; indentation as syntax', depth: 'F', status: 'done' },
           { n: 'B2', slug: 'variables-types', title: 'Variables & basic types', sub: 'int/float/bool/str/None; dynamic typing; type(); casting', depth: 'F', status: 'done' },
           { n: 'B3', slug: 'operators-expressions', title: 'Operators & expressions', sub: 'arithmetic (//, %, **); comparison chaining; and/or/not; truthiness', depth: 'F', status: 'done' },
@@ -280,16 +281,15 @@ window.IA_CATALOG = {
           { n: '17', slug: 'pytest', title: 'Testing with pytest', sub: 'fixtures & scopes; parametrize; mocking & monkeypatch; coverage', depth: 'D', status: 'done' },
           { n: '18', slug: 'performance', title: 'Profiling & performance', sub: 'cProfile & py-spy; vectorize with NumPy; C extensions & Cython; common slow patterns', depth: 'D', status: 'done' },
           { n: '19', slug: 'fastapi', title: 'FastAPI services', sub: 'routing & dependency injection; Pydantic models; async endpoints; production serving (uvicorn/gunicorn)', depth: 'D', status: 'done' },
-          { n: '20', slug: 'errors-logging', title: 'Exceptions & logging', sub: 'exception hierarchy & chaining; ExceptionGroup; logging config; structured logs', depth: 'D', status: 'done' },
-          { n: '21', slug: 'python-for-java-devs', title: 'Python for Java developers', sub: 'idiom mapping; duck typing vs interfaces; where Java habits hurt', depth: 'F', status: 'done' },
-          { n: '22', slug: 'python-versions', title: 'Python 3.9 → 3.15 tour', sub: 'what interviewers ask per version: match, exception groups & TaskGroup, PEP 695/701, free-threading & JIT status, deferred annotations, t-strings, UTF-8 default, lazy imports, frozendict; migration gotchas', depth: 'F', status: 'done' }]},
-        { id: 'M5', name: 'AI agents in practice', topics: [
-          { n: '23', slug: 'agent-loop-tool-use', title: 'The agent loop & tool use', sub: 'tool schemas; the loop; stop conditions; parallel tool calls', depth: 'D', status: 'done' },
-          { n: '24', slug: 'agent-frameworks', title: 'Agent frameworks', sub: 'plain loop vs LangGraph vs Claude Agent SDK; when a framework helps', depth: 'D', status: 'done' },
-          { n: '25', slug: 'agent-memory-rag', title: 'Agent memory & RAG', sub: 'context window vs long-term memory; pgvector retrieval; summarization', depth: 'D', status: 'done' },
-          { n: '26', slug: 'agent-evals-guardrails', title: 'Evals & guardrails', sub: 'eval sets; LLM-as-judge; tracing; prompt injection; tool permissions', depth: 'X', status: 'done' },
-          { n: '27', slug: 'serving-agents', title: 'Serving agents in production', sub: 'FastAPI + SSE; background jobs; idempotent tools; cost & latency budgets', depth: 'X', status: 'done' }]},
-        { id: 'M4', name: 'Drill', topics: [
+          { n: '20', slug: 'errors-logging', title: 'Exceptions & logging', sub: 'exception hierarchy & chaining; ExceptionGroup; logging config; structured logs', depth: 'D', status: 'done' }]},
+        { id: 'M4', name: 'AI agents in practice', topics: [
+          { n: '21', slug: 'agent-loop-tool-use', title: 'The agent loop & tool use', sub: 'tool schemas; the loop; stop conditions; parallel tool calls', depth: 'D', status: 'done' },
+          { n: '22', slug: 'agent-frameworks', title: 'Agent frameworks', sub: 'plain loop vs LangGraph vs Claude Agent SDK; when a framework helps', depth: 'D', status: 'done' },
+          { n: '23', slug: 'agent-memory-rag', title: 'Agent memory & RAG', sub: 'context window vs long-term memory; pgvector retrieval; summarization', depth: 'D', status: 'done' },
+          { n: '24', slug: 'agent-evals-guardrails', title: 'Evals & guardrails', sub: 'eval sets; LLM-as-judge; tracing; prompt injection; tool permissions', depth: 'X', status: 'done' },
+          { n: '25', slug: 'serving-agents', title: 'Serving agents in production', sub: 'FastAPI + SSE; background jobs; idempotent tools; cost & latency budgets', depth: 'X', status: 'done' }]},
+        { id: 'M5', name: 'Wrap-up & drill', topics: [
+          { n: '26', slug: 'python-versions', title: 'Python 3.9 → 3.15 tour', sub: 'what interviewers ask per version: match, exception groups & TaskGroup, PEP 695/701, free-threading & JIT status, deferred annotations, t-strings, UTF-8 default, lazy imports, frozendict; migration gotchas', depth: 'F', status: 'done' },
           { n: '★', slug: 'tricky-python', title: 'Tricky Python (timed)', sub: '50 mixed puzzles', depth: 'X', status: 'done' }]}
       ]
     },
