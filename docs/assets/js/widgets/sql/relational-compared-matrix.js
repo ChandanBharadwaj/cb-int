@@ -5,15 +5,15 @@ IA.widget('relational-compared-matrix', (root, ctx) => {
   const R = [
     ['Storage', 'Table layout', 'Heap; all indexes are secondary', 'Clustered on PK (always)', 'Heap by default; index-organized tables optional', 'Clustered index by default; heaps allowed'],
     ['Storage', 'Index points to', 'Physical TID (page, slot)', 'PK value', 'ROWID', 'Clustered key (or RID on heaps)'],
-    ['MVCC', 'Old versions kept in', 'Table heap (dead tuples)', 'Undo log', 'Undo segments', 'Version store (tempdb, or in-DB with ADR); opt-in for RC'],
+    ['MVCC', 'Old versions kept in', 'Table heap (dead tuples)', 'Undo log', 'Undo segments', 'Version store (tempdb, or in the database with Accelerated Database Recovery); opt-in for Read Committed'],
     ['MVCC', 'Cleanup', 'VACUUM / autovacuum, freezing', 'Purge threads', 'Undo retention', 'Version store cleanup'],
-    ['MVCC', 'Default isolation', 'READ COMMITTED', 'REPEATABLE READ', 'READ COMMITTED', 'READ COMMITTED (locking unless RCSI)'],
-    ['Replication', 'Built-in HA / replicas', 'Physical streaming; logical (PG10+)', 'Binlog async / semi-sync; Group Replication', 'Data Guard; RAC (shared disk)', 'Always On Availability Groups; log shipping'],
+    ['MVCC', 'Default isolation', 'READ COMMITTED', 'REPEATABLE READ', 'READ COMMITTED', 'READ COMMITTED (readers take locks unless Read Committed Snapshot Isolation, RCSI, is on)'],
+    ['Replication', 'Built-in HA / replicas', 'Physical streaming; logical (PG10+)', 'Binlog async / semi-sync; Group Replication', 'Data Guard; Real Application Clusters (RAC, shared disk)', 'Always On Availability Groups; log shipping'],
     ['Replication', 'Scale-out writes', 'Not in core; Citus extension', 'Vitess (external)', 'RAC shares one database across nodes', 'Not built in'],
     ['Features', 'Extensibility', 'Rich: custom types, index methods, extensions', 'Plugins; limited', 'Large built-in feature set', 'CLR integration; large built-in set'],
-    ['Features', 'JSON', 'jsonb + GIN indexes', 'JSON type, generated-column indexes', 'JSON support (native type in recent releases)', 'JSON functions; native json type in newer versions'],
+    ['Features', 'JSON', 'jsonb + GIN indexes', 'JSON type, generated-column indexes', 'Native JSON type since 21c', 'JSON functions; native json type in SQL Server 2025 and Azure SQL'],
     ['Features', 'Process model', 'Process per connection: pool it', 'Thread per connection', 'Dedicated or shared server processes', 'Threads'],
-    ['Cost', 'Licence', 'PostgreSQL Licence (permissive, free)', 'GPLv2 Community; commercial Enterprise', 'Commercial, per processor / named user; paid options', 'Commercial per core or server+CAL; free Express/Developer editions'],
+    ['Cost', 'License', 'PostgreSQL License (permissive, free)', 'GPLv2 Community; commercial Enterprise', 'Commercial, per processor / named user; paid options', 'Commercial, per core or per server plus client access licenses (CALs); free Express and Developer editions'],
     ['Ecosystem', 'Managed offerings', 'Every major cloud; many vendors', 'Every major cloud', 'Oracle Cloud; RDS for Oracle', 'Azure SQL; RDS for SQL Server'],
     ['Ecosystem', 'Typical home', 'New builds, startups, geospatial, AI features', 'Web/LAMP estates, high-volume simple OLTP', 'Large enterprises, ERP, banking', 'Microsoft/.NET enterprises, BI stack']
   ];

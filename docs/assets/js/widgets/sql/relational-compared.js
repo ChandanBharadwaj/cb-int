@@ -52,17 +52,17 @@ IA.widget('relational-compared', (root, ctx) => {
         F.push(['The leaf does not store a disk address. It stores the <b>primary key value</b> (42). In InnoDB, every secondary index entry carries the PK.', () => { hot('s2'); hop(1); }]);
         F.push(['So we descend a <b>second</b> B-tree: the clustered PRIMARY index, from its root…', () => { hot('p0'); hop(2); }]);
         F.push(['…to the leaf that holds the whole row. Two tree descents per lookup. A covering secondary index (all needed columns in the index) skips the second one.', () => { hot('p2'); hop(3); }]);
-        F.push(['Consequence: a wide PK (e.g. a 36-char UUID string) bloats <i>every</i> secondary index, and random PKs cause page splits in the clustered tree. Prefer small, roughly increasing keys.', () => hot()]);
+        F.push(['Consequence: a wide PK, such as a 36-character UUID string, makes <i>every</i> secondary index bigger. Random PKs also cause page splits in the clustered tree. Prefer small, roughly increasing keys.', () => hot()]);
       } else {
         const ora = eng === 'ora';
         lane('sec', 'idx_email (B-tree)', ora ? 'leaf: email → ROWID' : 'leaf: email → TID (page, slot)', [['s1', ora ? 'asha@x.io → AAAB.3.1' : 'asha@x.io → (0,4)'], ['s2', ora ? 'ben@x.io → AAAB.7.2' : 'ben@x.io → (3,7)'], ['s3', ora ? 'chen@x.io → AAAB.1.5' : 'chen@x.io → (1,2)']]);
         lane('heap', ora ? 'heap table (default)' : 'heap (unordered pages)', 'rows live wherever there was free space', [['h0', 'page 0: …'], ['h1', 'page 1: …'], ['h3', ora ? 'block 7 row 2: {42, ben@x.io, Ben}' : 'page 3 slot 7: {42, ben@x.io, Ben}']]);
         setHops(['index descent', ora ? 'read ROWID' : 'read TID', 'jump to heap page', ora ? 'consistent read check' : 'visibility check']);
         F.push(['Descend the B-tree on email.', () => { hot('s2'); hop(0); }]);
-        F.push([ora ? 'The leaf stores a <b>ROWID</b>: a physical address of the row.' : 'The leaf stores a <b>TID</b> <code>(3,7)</code>: page 3, line pointer 7. A physical address, not the PK.', () => { hot('s2'); hop(1); }]);
-        F.push(['One jump to that heap page. No second tree descent, and the PK index is just another secondary index.', () => { hot('h3'); hop(2); }]);
-        F.push([ora ? 'Oracle checks the block against your snapshot and, if needed, rebuilds the old version from undo.' : 'Postgres checks the tuple’s <code>xmin/xmax</code> against your snapshot. An <b>index-only scan</b> can skip the heap when the visibility map says the page is all-visible.', () => { hot('h3'); hop(3); }]);
-        F.push([ora ? 'Oracle also offers index-organized tables (IOTs), which behave like InnoDB’s clustered layout.' : 'Trade-off: an UPDATE that creates a new tuple on another page must add entries to every index (unless it is a HOT update on the same page). <code>CLUSTER</code> reorders once; it is not maintained.', () => hot()]);
+        F.push([ora ? 'The leaf stores a <b>ROWID</b>: a physical address of the row.' : 'The leaf stores a <b>TID</b> (tuple ID), <code>(3,7)</code>: page 3, slot 7. That is a physical address, not the PK.', () => { hot('s2'); hop(1); }]);
+        F.push(['One jump to that heap page. There is no second tree descent. The PK index is an ordinary secondary index.', () => { hot('h3'); hop(2); }]);
+        F.push([ora ? 'Oracle checks the block against your snapshot and, if needed, rebuilds the old version from undo.' : 'Postgres checks the tuple’s <code>xmin/xmax</code> (the IDs of the transactions that created and deleted it) against your snapshot. An <b>index-only scan</b> can skip the heap when the visibility map says the page is all-visible.', () => { hot('h3'); hop(3); }]);
+        F.push([ora ? 'Oracle also offers index-organized tables (IOTs), which behave like InnoDB’s clustered layout.' : 'Trade-off: an UPDATE that puts the new tuple on another page must add entries to every index. A Heap-Only Tuple (HOT) update on the same page avoids that. <code>CLUSTER</code> reorders the table once, and Postgres does not maintain that order.', () => hot()]);
       }
     } else {
       code("-- session A (old snapshot)          -- session B\nBEGIN ISOLATION LEVEL REPEATABLE READ;\nSELECT balance FROM acct WHERE id=1;  UPDATE acct SET balance=80 WHERE id=1; COMMIT;\nSELECT balance FROM acct WHERE id=1;  -- still 100");
@@ -72,10 +72,10 @@ IA.widget('relational-compared', (root, ctx) => {
         lane('vac', 'VACUUM', 'removes versions no snapshot can see', [['vq', 'idle']]);
         setHops(['A snapshot', 'B writes new tuple', 'A reads old tuple', 'A ends', 'VACUUM']);
         F.push(['Session A takes a snapshot. The row has one version, created by transaction 500.', () => { hot('v1'); hop(0); }]);
-        F.push(['B (xid 612) updates: Postgres does <b>not</b> overwrite. It writes a <b>new tuple</b> in the heap and stamps the old one with <code>xmax=612</code>. If the new tuple fits on the same page and no indexed column changed, it is a HOT update and the index is not touched.', () => { items.v1.textContent = 'id=1 bal=100  xmin=500 xmax=612'; items.v1.classList.add('old'); add('heap', 'v2', 'id=1 bal=80   xmin=612 xmax=–'); hot('v2'); hop(1); }]);
-        F.push(['A reads again: 612 is not in A’s snapshot, so the old tuple (100) is visible to A and the new one is not. Readers never block writers.', () => { hot('v1'); hop(2); }]);
+        F.push(['B (transaction ID 612) updates the row. Postgres does <b>not</b> overwrite it. It writes a <b>new tuple</b> in the heap and stamps the old one with <code>xmax=612</code>, meaning “deleted by 612”. If the new tuple fits on the same page and no indexed column changed, this is a HOT update and the index is not touched.', () => { items.v1.textContent = 'id=1 bal=100  xmin=500 xmax=612'; items.v1.classList.add('old'); add('heap', 'v2', 'id=1 bal=80   xmin=612 xmax=–'); hot('v2'); hop(1); }]);
+        F.push(['A reads again. Transaction 612 is not in A’s snapshot, so A sees the old tuple (100), not the new one. Readers never block writers.', () => { hot('v1'); hop(2); }]);
         F.push(['A commits. Now no snapshot needs the 100 version: it is a <b>dead tuple</b>, still taking space in the table.', () => { items.v1.classList.add('dead'); hot(); hop(3); }]);
-        F.push(['(Auto)VACUUM later marks the space reusable and cleans index pointers. A long-running transaction holds back this cleanup, so the table <b>bloats</b>. Old versions live in the table itself.', () => { items.vq.textContent = 'removed 1 dead tuple'; items.v1.classList.add('gone'); hot('vq'); hop(4); }]);
+        F.push(['(Auto)VACUUM later cleans up index pointers and marks the space reusable. A long-running transaction holds back this cleanup, so the table <b>bloats</b>. Old versions live in the table itself.', () => { items.vq.textContent = 'removed 1 dead tuple'; items.v1.classList.add('gone'); hot('vq'); hop(4); }]);
       } else {
         const ora = eng === 'ora';
         lane('tbl', ora ? 'table block' : 'clustered index leaf', 'holds only the latest version', [['r', 'id=1 bal=100  trx=500']]);
@@ -84,9 +84,9 @@ IA.widget('relational-compared', (root, ctx) => {
         setHops(['A snapshot', 'B updates in place', 'A rebuilds from undo', 'A ends', ora ? 'undo expires' : 'purge']);
         F.push(['Session A takes a snapshot (a read view). The row has one version.', () => { hot('r'); hop(0); }]);
         F.push([`B updates <b>in place</b>: the row now says 80. The old value is copied to the <b>${ora ? 'undo segment' : 'undo log'}</b>, and the row keeps a pointer to it.`, () => { items.uq.textContent = 'before-image: bal=100 (trx 500)'; items.uq.classList.add('new'); items.r.textContent = 'id=1 bal=80   trx=612 → undo'; hot('r', 'uq'); hop(1); }]);
-        F.push(['A reads again: the current row is too new for A’s snapshot, so the engine follows the pointer and <b>rebuilds</b> the old version from undo. Old readers pay extra work; the table itself does not grow.', () => { hot('uq'); hop(2); }]);
+        F.push(['A reads again: the current row is too new for A’s snapshot, so the engine follows the pointer and <b>rebuilds</b> the old version from undo. Old readers pay extra work. The table itself does not grow.', () => { hot('uq'); hop(2); }]);
         F.push(['A commits. The before-image is no longer needed by anyone.', () => { items.uq.classList.add('dead'); hot(); hop(3); }]);
-        F.push([ora ? 'Undo is reused after the retention period. A query that needs undo that has already been overwritten fails with <code>ORA-01555: snapshot too old</code>.' : 'The purge thread removes old undo. A long transaction makes the undo history (“history list length”) grow and slows reads that must walk long version chains.', () => { items.pq.textContent = ora ? 'undo space reused' : 'purged 1 record'; items.uq.classList.add('gone'); hot('pq'); hop(4); }]);
+        F.push([ora ? 'Undo is reused after the retention period. A query that needs undo that has already been overwritten fails with <code>ORA-01555: snapshot too old</code>.' : 'The purge thread removes old undo. A long transaction makes the undo history (“history list length”) grow. Reads then slow down, because they must walk long version chains.', () => { items.pq.textContent = ora ? 'undo space reused' : 'purged 1 record'; items.uq.classList.add('gone'); hot('pq'); hop(4); }]);
       }
     }
     return F;

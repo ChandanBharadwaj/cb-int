@@ -11,7 +11,7 @@ IA.widget('relational-compared-intro', (root, ctx) => {
 .w-rci-n { font-size: 12px; color: var(--text-2); min-height: 18px; }
 ` }));
   const mk = (title, cat, shelf) => { const c = cat.map((t) => el('span', { class: 'w-rci-b', text: t })); const s = shelf.map((t) => el('span', { class: 'w-rci-b', text: t })); const n = el('div', { class: 'w-rci-n' });
-    return { c, s, n, node: el('div', { class: 'w-rci-lib' }, el('h5', { text: title }), el('div', { class: 'tiny', text: 'catalogue (index on name)' }), el('div', { class: 'w-rci-row' }, c), el('div', { class: 'tiny', text: 'shelves' }), el('div', { class: 'w-rci-row' }, s), n) }; };
+    return { c, s, n, node: el('div', { class: 'w-rci-lib' }, el('h5', { text: title }), el('div', { class: 'tiny', text: 'catalog (index on name)' }), el('div', { class: 'w-rci-row' }, c), el('div', { class: 'tiny', text: 'shelves' }), el('div', { class: 'w-rci-row' }, s), n) }; };
   const H = mk('Heap (Postgres)', ['Asha→slot 4', 'Ben→slot 2', 'Chen→slot 1'], ['1: Chen', '2: Ben', '3: Dina', '4: Asha']);
   const C = mk('Clustered (InnoDB)', ['Asha→id 1', 'Ben→id 2', 'Chen→id 3'], ['id 1 Asha', 'id 2 Ben', 'id 3 Chen', 'id 4 Dina']);
   const cap = el('div', { class: 'caption', 'aria-live': 'polite' }, el('div', { class: 't', text: 'Press “Show me” to find Ben in both libraries.' }));
@@ -22,10 +22,10 @@ IA.widget('relational-compared-intro', (root, ctx) => {
     const g = ++gen; const all = [...H.c, ...H.s, ...C.c, ...C.s]; all.forEach((b) => b.classList.remove('hl')); H.n.textContent = C.n.textContent = '';
     const w = () => sleep(reduced ? 400 : 2200);
     const seq = [
-      () => { H.c[1].classList.add('hl'); C.c[1].classList.add('hl'); cap.firstChild.textContent = 'Both look up “Ben” in the catalogue (an index on name).'; },
+      () => { H.c[1].classList.add('hl'); C.c[1].classList.add('hl'); cap.firstChild.textContent = 'Both look up “Ben” in the catalog (an index on name).'; },
       () => { H.s[1].classList.add('hl'); H.n.textContent = '1 jump: the card says exactly where.'; cap.firstChild.textContent = 'Heap: the card holds a physical location (slot 2). Go straight there.'; },
       () => { C.n.textContent = 'card gives id 2, then search the sorted shelves…'; cap.firstChild.textContent = 'Clustered: the card holds the book’s ID, not a location. You still have to find id 2 on the sorted shelves.'; },
-      () => { C.s[1].classList.add('hl'); C.n.textContent = '2 searches, but shelves are always in id order.'; cap.firstChild.textContent = 'Found. The extra search is the price; the reward is that ranges by id (1–3) sit next to each other.'; }
+      () => { C.s[1].classList.add('hl'); C.n.textContent = '2 searches, but shelves are always in id order.'; cap.firstChild.textContent = 'Found. The extra search is the price. The reward: ranges by id (1–3) sit next to each other.'; }
     ];
     for (const f of seq) { if (g !== gen) return; f(); await w(); }
   });
