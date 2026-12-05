@@ -441,14 +441,27 @@ def classify_long(text, model, tok, max_length=512, stride=128, agg="mean"):
   </table>
 
 <pre><code># Back-translation EN → DE → EN, filtered so the label still holds
-from transformers import pipeline as hf_pipeline
+# transformers v5 removed the "translation" pipeline, so call generate() directly.
+import torch
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, pipeline as hf_pipeline
 
-en_de = hf_pipeline("translation", model="Helsinki-NLP/opus-mt-en-de", device=0)
-de_en = hf_pipeline("translation", model="Helsinki-NLP/opus-mt-de-en", device=0)
+def load_mt(name):
+    return AutoTokenizer.from_pretrained(name), AutoModelForSeq2SeqLM.from_pretrained(name).to("cuda").eval()
+
+en_de = load_mt("Helsinki-NLP/opus-mt-en-de")
+de_en = load_mt("Helsinki-NLP/opus-mt-de-en")
+
+@torch.no_grad()
+def translate(mt, texts, batch_size=32, **gen):
+    tok, model = mt
+    out = []
+    for i in range(0, len(texts), batch_size):
+        enc = tok(texts[i:i + batch_size], return_tensors="pt", padding=True, truncation=True).to(model.device)
+        out += tok.batch_decode(model.generate(**enc, max_new_tokens=256, **gen), skip_special_tokens=True)
+    return out
 
 def back_translate(texts):
-    de = [o["translation_text"] for o in en_de(texts, batch_size=32, max_length=256)]
-    return [o["translation_text"] for o in de_en(de, batch_size=32, max_length=256, do_sample=True, top_p=0.9)]
+    return translate(de_en, translate(en_de, texts), do_sample=True, top_p=0.9)
 
 src = train_df[train_df.label.isin(rare_classes)]                 # augment where data is thin
 aug = src.assign(text=back_translate(src.text.tolist()), augmented=True)

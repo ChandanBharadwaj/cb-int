@@ -2,39 +2,40 @@ IA.register({
   track: 'python',
   slug: 'imports',
   title: 'Import system',
-  tagline: '<code>import x</code> is a run-time statement. It checks the <b><code>sys.modules</code> cache</b>, otherwise asks finders to search <b><code>sys.path</code></b>, creates a module, <b>caches it before running it</b>, executes its top-level code once, and binds a name. Those five steps explain shadowed stdlib modules, circular-import errors and “why did my module run twice?”.',
+  tagline: '<code>import x</code> is a statement that runs when the line executes, not at compile time. It checks the <b><code>sys.modules</code> cache</b>. On a miss, it asks finders to search <b><code>sys.path</code></b>. Then it creates a module, <b>caches it before running it</b>, executes its top-level code once, and binds a name. These five steps explain shadowed stdlib modules, circular-import errors and “why did my module run twice?”.',
   tldr: {
-    problem: 'Import bugs show up as startup failures and heisenbugs: <code>ImportError: cannot import name … (most likely due to a circular import)</code>, a local <code>logging.py</code> breaking a library, code that works with <code>python -m</code> but not as a script, or a “singleton” that exists twice.',
-    model: 'A module is an object in <code>sys.modules</code>, created by executing a file top to bottom. <b>Lookup order:</b> cache → <code>sys.meta_path</code> finders (built-in, frozen, then the path finder over <code>sys.path</code>, in order, first match wins). The new module goes into the cache <i>before</i> its code runs, so a re-entrant import gets the half-built module instead of recursing.',
-    hook: '“Why does <code>from a import X</code> fail in a cycle when <code>import a</code> works?” Both get the partially initialised module from <code>sys.modules</code>. <code>from … import X</code> needs <code>X</code> to exist <i>right now</i>; <code>import a</code> only binds the module and looks up <code>a.X</code> later, when it’s finally defined.',
+    problem: 'Import bugs show up as startup failures and as bugs that are hard to reproduce:<ul><li><code>ImportError: cannot import name … (most likely due to a circular import)</code>;</li><li>a local <code>logging.py</code> breaking a library;</li><li>code that works with <code>python -m</code> but not as a script;</li><li>a “singleton” that exists twice.</li></ul>',
+    model: 'A module is an object in <code>sys.modules</code>, created by executing a file top to bottom. <b>Lookup order:</b> the cache first. Then the finders on <code>sys.meta_path</code>: built-in, frozen, then the path finder, which searches <code>sys.path</code> in order. The first match wins. The new module goes into the cache <i>before</i> its code runs. So an import cycle gets the half-built module instead of recursing forever.',
+    hook: '“Why does <code>from a import X</code> fail in a cycle when <code>import a</code> works?” Both get the partially initialized module from <code>sys.modules</code>. <code>from … import X</code> needs <code>X</code> to exist <i>right now</i>. <code>import a</code> only binds the module. It looks up <code>a.X</code> later, when <code>X</code> is finally defined.',
     facts: [
       { v: 'once', l: 'a module’s top-level code runs once per process (per <code>sys.modules</code> key). Every later import is a dictionary lookup' },
       { v: 'sys.path[0]', l: 'is the directory of the script you ran (<code>python tools/x.py</code> → <code>tools/</code>), or the current directory for <code>python -m</code>. 3.11+: <code>-P</code> / <code>PYTHONSAFEPATH</code> skips it' },
-      { v: '__main__', l: 'the name of the module you ran. Imported again under its real name, the same file runs a second time as a separate module' }
+      { v: '__main__', l: 'the name of the module you ran. If another module imports it under its real name, the same file runs a second time as a separate module' }
     ]
   },
   intro: {
-    what: 'A <b>module</b> is just a <code>.py</code> file; a <b>package</b> is a folder of modules (usually with an <code>__init__.py</code>). <code>import</code> finds the file, runs it to create the module’s variables, functions and classes, and gives you a name to reach them. Python remembers every module it has loaded, so importing it again elsewhere is instant and returns the very same object.',
-    analogy: { icon: '📚', title: 'A library with a reading room', text: 'When you ask for a book, the librarian first checks the reading-room table: if someone already fetched it, you get that same copy. Otherwise they search the shelves in a fixed order (your own desk first, then the standard collection, then installed extras) and take the first match, even if it is the wrong book with the right title. They put it on the table the moment they find it, before anyone has finished reading it.' },
+    what: 'A <b>module</b> is a <code>.py</code> file. A <b>package</b> is a folder of modules, usually with an <code>__init__.py</code>. <code>import</code> finds the file and runs it, which creates the module’s variables, functions and classes. Then it gives you a name to reach them. Python remembers every module it has loaded. Importing the module again elsewhere is instant and returns the very same object.',
+    analogy: { icon: '📚', title: 'A library with a reading room', text: 'When you ask for a book, the librarian first checks the reading-room table. If someone already fetched it, you get that same copy. Otherwise they search the shelves in a fixed order: your own desk first, then the standard collection, then installed extras. They take the first match, even if it is the wrong book with the right title. They put it on the table the moment they find it, before anyone has finished reading it.' },
     steps: [
-      { t: 'A file is a module', d: 'Running <code>import shop</code> executes <code>shop.py</code> once and gives you a module object.', code: '# shop.py\nTAX = 0.2\ndef total(x):\n    return x * (1 + TAX)\n\n# main.py\nimport shop\nprint(shop.total(100))' },
-      { t: 'Python searches sys.path', d: 'A list of folders: the script’s folder first, then the standard library, then <code>site-packages</code> (installed packages). First match wins.', code: 'import sys\nprint(sys.path)' },
-      { t: 'Loaded modules are cached', d: '<code>sys.modules</code> maps names to loaded modules. A second <code>import shop</code> just returns <code>sys.modules["shop"]</code>.' },
-      { t: 'Packages group modules', d: 'A folder with <code>__init__.py</code>. <code>import shop.cart</code> runs <code>shop/__init__.py</code>, then <code>shop/cart.py</code>.' },
+      { t: 'A file is a module', d: '<code>import shop</code> executes <code>shop.py</code> once and gives you a module object.', code: '# shop.py\nTAX = 0.2\ndef total(x):\n    return x * (1 + TAX)\n\n# main.py\nimport shop\nprint(shop.total(100))' },
+      { t: 'Python searches sys.path', d: '<code>sys.path</code> is a list of folders. The script’s folder comes first, then the standard library, then <code>site-packages</code> (installed packages). The first match wins.', code: 'import sys\nprint(sys.path)' },
+      { t: 'Loaded modules are cached', d: '<code>sys.modules</code> maps names to loaded modules. A second <code>import shop</code> returns <code>sys.modules["shop"]</code> without running anything.' },
+      { t: 'Packages group modules', d: 'A package is a folder with <code>__init__.py</code>. <code>import shop.cart</code> runs <code>shop/__init__.py</code>, then <code>shop/cart.py</code>.' },
       { t: '__main__ is the script you ran', d: 'Code under <code>if __name__ == "__main__":</code> runs only when the file is executed directly, not when it is imported.', code: 'def main(): ...\n\nif __name__ == "__main__":\n    main()' }
     ],
     terms: [
-      ['module', 'An object created by running a <code>.py</code> file (or a built-in / C extension). Its globals are its attributes.'],
+      ['module', 'An object created by running a <code>.py</code> file (or a built-in or C extension). Its global variables are its attributes.'],
       ['package', 'A module that can contain submodules: a directory, normally with <code>__init__.py</code>.'],
+      ['stdlib', 'The standard library: the modules that ship with Python, such as <code>json</code> and <code>logging</code>.'],
       ['sys.path', 'The ordered list of places the path finder searches.'],
       ['sys.modules', 'The cache of loaded modules: <code>dict[str, module]</code>.'],
-      ['finder / loader', 'A finder locates a module and returns a <code>ModuleSpec</code>; a loader creates and executes it.'],
+      ['finder / loader', 'A finder locates a module and returns a <code>ModuleSpec</code> (its name, file and loader). A loader creates and executes the module.'],
       ['__main__', 'The module name given to the program you started (<code>python app.py</code> or <code>python -m pkg</code>).']
     ]
   },
   visual: {
     title: 'Follow one import statement',
-    caption: 'Pick a scenario and press <b>Play</b> or <b>Step</b>. Watch the cache check, the finders, the walk down <code>sys.path</code> (first match wins), the module being cached <i>before</i> it runs, and finally the name being bound. The shadowing and circular scenarios break exactly where real projects break.'
+    caption: 'Pick a scenario and press <b>Play</b> or <b>Step</b>. Watch the cache check, the finders, and the walk down <code>sys.path</code> (first match wins). Then the module is cached <i>before</i> it runs, and finally the name is bound. The shadowing and circular scenarios fail at the same step where real projects fail.'
   },
   playground: {
     kind: 'python',
