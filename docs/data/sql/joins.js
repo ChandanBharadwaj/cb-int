@@ -109,8 +109,9 @@ List<Customer> findAllWithOrders();
 List<Customer> findAllWithOrdersDistinct();`, note: 'Never <code>join fetch</code> two collections (bags, meaning unordered lists) at once. You get a MultipleBagFetchException, or every combination of rows from both (a Cartesian product).' },
     { title: 'LEFT JOIN with a Spring Data projection', lang: 'java', code: `public interface CustomerOrderCount { String getName(); long getOrders(); }
 
+// count(o.id), not count(*): customers with no paid orders must count 0, not 1
 @Query("""
-  select c.name as name, count(o.id) as orders     -- count(o.id), not count(*)
+  select c.name as name, count(o.id) as orders
   from Customer c left join c.orders o on o.status = 'paid'
   group by c.name""")
 List<CustomerOrderCount> paidOrderCounts();` }

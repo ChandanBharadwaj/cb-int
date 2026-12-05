@@ -31,7 +31,7 @@ IA.widget('join-algorithms-cost', (root, ctx) => {
     const valid = rows.filter((r) => r[1] != null); const max = Math.max(...valid.map((r) => Math.log10(r[1] + 10))); const win = valid.reduce((a, b) => (b[1] < a[1] ? b : a));
     bars.innerHTML = '';
     rows.forEach(([n, v, why]) => bars.append(el('div', { class: 'w-jac-row' + (n === win[0] ? ' win' : '') }, el('span', { text: n }), el('div', null, el('div', { class: 'w-jac-bar', style: { width: v == null ? '0' : (100 * Math.log10(v + 10) / max) + '%' } }), el('div', { class: 'tiny', text: why })), el('span', { text: v == null ? 'n/a' : fmt(v) }))));
-    cap.firstChild.innerHTML = `Winner: <b>${win[0]}</b>. ` + (win[0] === 'Nested Loop' ? 'A small outer side and an index: each probe is cheap and there is nothing to build.' : win[0].startsWith('NL') ? 'Few distinct outer keys: Memoize answers repeated keys from its cache.' : win[0] === 'Hash Join' ? 'Two big unsorted inputs: read each once, no random I/O.' : 'Both inputs come sorted, so a single zipper pass is cheapest and the output stays ordered.') + ' Bars are on a log scale.';
+    cap.firstChild.innerHTML = `Winner: <b>${win[0]}</b>. ` + (win[0] === 'Nested Loop' ? 'A small outer side and an index: each lookup is cheap, and there is nothing to build.' : win[0].startsWith('NL') ? 'Few distinct outer keys: Memoize answers repeated keys from its cache.' : win[0] === 'Hash Join' ? 'Two big unsorted inputs: Postgres reads each one once, with no random reads.' : 'Both inputs come sorted, so a single zipper pass is cheapest and the output stays ordered.') + ' Bars are on a log scale.';
   }
   calc();
 });

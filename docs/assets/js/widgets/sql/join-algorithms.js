@@ -37,7 +37,7 @@ IA.widget('join-algorithms', (root, ctx) => {
     if (alg === 'nl') {
       const sortedKeys = CUST.map((c) => c.k).sort((a, b) => a - b);
       let cmp = 0, probes = 0;
-      push(opt === 'idx' ? 'Outer side: orders. For each order, probe the B-tree index on customers.id. One lookup costs about log₂(N) comparisons, not N.' : 'No usable index on the inner side: for each order, Postgres must scan <b>every</b> customer row. Cost grows as outer × inner.', { mid: { kind: 'index', keys: opt === 'idx' ? sortedKeys : null }, c: { 'index probes': 0, 'comparisons': 0 } });
+      push(opt === 'idx' ? 'The outer side is orders. For each order, Postgres looks up the B-tree index on customers.id. One lookup costs about log₂(N) comparisons, not N.' : 'The inner side has no usable index. For each order, Postgres must scan <b>every</b> customer row, so the cost grows as outer × inner.', { mid: { kind: 'index', keys: opt === 'idx' ? sortedKeys : null }, c: { 'index probes': 0, 'comparisons': 0 } });
       ORD.forEach((o, i) => {
         const j = CUST.findIndex((c) => c.k === o.k);
         if (opt === 'idx') { probes++; cmp += 3; } else cmp += CUST.length;
@@ -45,13 +45,13 @@ IA.widget('join-algorithms', (root, ctx) => {
         push(n ? `Order ${o.id}: customer_id ${o.k}. ${opt === 'idx' ? 'Index lookup finds' : `Compared with all ${CUST.length} customers, found`} <b>${n}</b>. Emit the pair.` : `Order ${o.id}: customer_id ${o.k}. ${opt === 'idx' ? 'The index has no key 7' : 'None of the 5 customers matches'}, so an inner join emits nothing.`,
           { hiL: [i], hiR: opt === 'idx' ? [] : CUST.map((_, x) => x), okR: j >= 0 ? [j] : [], missL: j >= 0 ? [] : [i], res: res.slice(), mid: { kind: 'index', keys: opt === 'idx' ? sortedKeys : null, hot: o.k }, c: { 'index probes': probes, 'comparisons': cmp } });
       });
-      push(`Done. ${opt === 'idx' ? `6 index probes (~${cmp} key comparisons). With 6 million orders it would be 6 million random probes: that is when hash join wins.` : `${cmp} comparisons = 6 × 5. At 1 M × 1 M rows that is 10¹² comparisons. Never acceptable: add the index or let the planner hash.`}`, { hiL: [], hiR: [], okR: [], missL: [] });
+      push(`Done. ${opt === 'idx' ? `6 index probes (~${cmp} key comparisons). With 6 million orders it would be 6 million random probes: that is when hash join wins.` : `${cmp} comparisons = 6 × 5. At 1 M × 1 M rows that is 10¹² comparisons. Add the index, or let the planner use a hash join.`}`, { hiL: [], hiR: [], okR: [], missL: [] });
     }
     if (alg === 'hash') {
       const spill = opt === 'spill'; const NB = 3; const buckets = [[], [], []]; const disk = { b: [], p: [] };
       const batch = (key) => (spill ? key % 2 : 0);
       st.lab = ['orders (probe side)', 'customers (build side)'];
-      push(spill ? 'Build side: customers (the smaller input). This time work_mem holds only half of it, so Postgres uses <b>2 batches</b>: rows whose hash says “batch 1” go to a temp file.' : 'Phase 1, <b>build</b>: read the smaller input (customers) into an in-memory hash table. Bucket = hash(id) mod 3.', { mid: { kind: 'hash', buckets: buckets.map((b) => b.slice()), disk: { b: [], p: [] }, spill }, c: { 'hash inserts': 0, 'probes': 0, 'temp rows written': 0 } });
+      push(spill ? 'The build side is customers (the smaller input). This time work_mem holds only half of it, so Postgres uses <b>2 batches</b>. Rows whose hash says “batch 1” go to a temp file.' : 'Phase 1, <b>build</b>: read the smaller input (customers) into an in-memory hash table. Bucket = hash(id) mod 3.', { mid: { kind: 'hash', buckets: buckets.map((b) => b.slice()), disk: { b: [], p: [] }, spill }, c: { 'hash inserts': 0, 'probes': 0, 'temp rows written': 0 } });
       let ins = 0, pr = 0, tw = 0;
       CUST.forEach((c, j) => {
         if (batch(c.k) === 0) { buckets[c.k % NB].push(c.k); ins++; } else { disk.b.push(c.k); tw++; }
@@ -60,15 +60,15 @@ IA.widget('join-algorithms', (root, ctx) => {
       });
       ORD.forEach((o, i) => {
         if (batch(o.k) === 1) { disk.p.push(o.id); tw++;
-          push(`Order ${o.id} (customer_id ${o.k}) hashes to batch 1. Its partner, if any, is on disk too, so the order is written to a temp file to be joined later.`, { hiL: [i], hiR: [], okR: [], mid: { kind: 'hash', buckets: buckets.map((b) => b.slice()), disk: { b: disk.b.slice(), p: disk.p.slice() }, spill, hot: 'p' }, c: { 'temp rows written': tw } }); return; }
+          push(`Order ${o.id} (customer_id ${o.k}) hashes to batch 1. Its matching customer, if any, is on disk too. So the order goes to a temp file, to be joined later.`, { hiL: [i], hiR: [], okR: [], mid: { kind: 'hash', buckets: buckets.map((b) => b.slice()), disk: { b: disk.b.slice(), p: disk.p.slice() }, spill, hot: 'p' }, c: { 'temp rows written': tw } }); return; }
         pr++; const n = add(o); const j = CUST.findIndex((c) => c.k === o.k);
         push(`Phase 2, <b>probe</b>: order ${o.id} hashes customer_id ${o.k} to bucket ${o.k % NB}. ${n ? `Found <b>${n}</b>. Emit.` : 'The bucket has no key ' + o.k + '. No match.'}`, { hiL: [i], hiR: [], okR: j >= 0 ? [j] : [], missL: n ? [] : [i], res: res.slice(), mid: { kind: 'hash', buckets: buckets.map((b) => b.slice()), disk: { b: disk.b.slice(), p: disk.p.slice() }, spill, hot: o.k % NB }, c: { 'probes': pr } });
       });
       if (spill) {
         const b2 = [[], [], []]; disk.b.forEach((key) => b2[key % NB].push(key));
-        push('Batch 0 is finished. Now Postgres frees the hash table, reads batch 1 of customers back from the temp file and builds a new table from it.', { hiL: [], okR: [], missL: [], mid: { kind: 'hash', buckets: b2.map((b) => b.slice()), disk: { b: [], p: disk.p.slice() }, spill, hot: 'mem' }, c: {} });
+        push('Batch 0 is finished. Postgres frees the hash table, reads batch 1 of customers back from the temp file, and builds a new table from it.', { hiL: [], okR: [], missL: [], mid: { kind: 'hash', buckets: b2.map((b) => b.slice()), disk: { b: [], p: disk.p.slice() }, spill, hot: 'mem' }, c: {} });
         disk.p.slice().forEach((id) => { const o = ORD.find((x) => x.id === id); const i = ORD.indexOf(o); pr++; const n = add(o); const j = CUST.findIndex((c) => c.k === o.k); disk.p.splice(disk.p.indexOf(id), 1);
-          push(`Read order ${id} back from the temp file and probe: ${n ? `found <b>${n}</b>.` : 'no match.'} Every spilled row was written once and read once: extra I/O.`, { hiL: [i], okR: j >= 0 ? [j] : [], missL: n ? [] : [i], res: res.slice(), mid: { kind: 'hash', buckets: b2.map((b) => b.slice()), disk: { b: [], p: disk.p.slice() }, spill, hot: o.k % NB }, c: { 'probes': pr } }); });
+          push(`Read order ${id} back from the temp file and probe: ${n ? `found <b>${n}</b>.` : 'no match.'} Every spilled row was written once and read once: extra disk work.`, { hiL: [i], okR: j >= 0 ? [j] : [], missL: n ? [] : [i], res: res.slice(), mid: { kind: 'hash', buckets: b2.map((b) => b.slice()), disk: { b: [], p: disk.p.slice() }, spill, hot: o.k % NB }, c: { 'probes': pr } }); });
       }
       push(spill ? `Done. Same 5 rows, but ${tw} rows went to disk and back. EXPLAIN shows <code>Batches: 2</code> and temp read/written. Raising work_mem would avoid it.` : 'Done. Each input was read exactly once: build O(M), probe O(N). EXPLAIN shows <code>Batches: 1</code>.', { hiL: [], hiR: [], okR: [], missL: [] });
     }
@@ -76,14 +76,14 @@ IA.widget('join-algorithms', (root, ctx) => {
       const Ls = ORD.map((_, i) => i).sort((a, b) => ORD[a].k - ORD[b].k); const Rs = CUST.map((_, i) => i).sort((a, b) => CUST[a].k - CUST[b].k);
       let cmp = 0;
       if (opt === 'sort') {
-        push('Merge join needs both inputs <b>sorted by the join key</b>. Neither is, so the plan has a Sort node under each side. That costs O(N log N) and memory.', { mid: { kind: 'merge', note: 'Sort ↓ both inputs' }, c: { comparisons: 0, sorted: 'no' } });
+        push('A merge join needs both inputs <b>sorted by the join key</b>. Neither is, so the plan has a Sort node under each side. Sorting costs O(N log N) time and memory.', { mid: { kind: 'merge', note: 'Sort ↓ both inputs' }, c: { comparisons: 0, sorted: 'no' } });
         push('Both sides sorted by key. (With an index on each join column, this order would come for free.)', { L: Ls, R: Rs, mid: { kind: 'merge', note: 'sorted' }, c: { sorted: 'by Sort' } });
       } else push('Both inputs arrive <b>already sorted</b> by the join key from B-tree indexes (Index Scans), so no Sort node is needed.', { L: Ls, R: Rs, mid: { kind: 'merge', note: 'sorted by index' }, c: { comparisons: 0, sorted: 'by index' } });
       let a = 0, b = 0;
       while (a < Ls.length && b < Rs.length) {
         const o = ORD[Ls[a]], c = CUST[Rs[b]]; cmp++;
         if (o.k === c.k) { add(o); push(`Pointers: order ${o.id} (${o.k}) vs ${c.n} (${c.k}). <b>Equal</b>: emit, advance the order pointer.${a + 1 < Ls.length && ORD[Ls[a + 1]].k === o.k ? ' The next order has the same key, so the customer pointer stays (mark/restore).' : ''}`, { L: Ls, R: Rs, hiL: [Ls[a]], hiR: [Rs[b]], okR: [Rs[b]], missL: [], res: res.slice(), mid: { kind: 'merge', pa: a, pb: b }, c: { comparisons: cmp } }); a++; }
-        else if (o.k < c.k) { push(`Order key ${o.k} &lt; customer key ${c.k}: no partner can follow. Advance the order pointer.`, { L: Ls, R: Rs, hiL: [Ls[a]], hiR: [Rs[b]], okR: [], missL: [Ls[a]], mid: { kind: 'merge', pa: a, pb: b }, c: { comparisons: cmp } }); a++; }
+        else if (o.k < c.k) { push(`Order key ${o.k} &lt; customer key ${c.k}: no matching customer can follow. Advance the order pointer.`, { L: Ls, R: Rs, hiL: [Ls[a]], hiR: [Rs[b]], okR: [], missL: [Ls[a]], mid: { kind: 'merge', pa: a, pb: b }, c: { comparisons: cmp } }); a++; }
         else { push(`Customer key ${c.k} &lt; order key ${o.k}: advance the customer pointer.`, { L: Ls, R: Rs, hiL: [Ls[a]], hiR: [Rs[b]], okR: [], missL: [], mid: { kind: 'merge', pa: a, pb: b }, c: { comparisons: cmp } }); b++; }
       }
       push(`The customer side is exhausted, so the remaining order (key 7) cannot match. Done after ${cmp} comparisons: each input was walked once, like a zipper. The output is sorted by the key for free.`, { L: Ls, R: Rs, hiL: [], hiR: [], okR: [], missL: [Ls[Ls.length - 1]], mid: { kind: 'merge' } });
