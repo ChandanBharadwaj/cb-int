@@ -2,32 +2,32 @@ IA.register({
   track: 'java',
   slug: 'concurrency-classics',
   title: 'Classic concurrency programs',
-  tagline: 'The same ten programs come up in almost every Java concurrency round: <b>odd/even with two threads</b>, <b>producer-consumer</b>, <b>a bounded blocking queue</b>, <b>T1, T2, T3 printing in turn</b>, <b>latches, barriers and semaphores</b>, <b>deadlock and its fixes</b>, <b>thread-safe counters</b>, <b>a rate limiter</b>, <b>a lazy singleton</b> and <b>dining philosophers</b>. They all reduce to one skill: make a thread wait until a condition on shared state is true, then hand over cleanly.',
+  tagline: 'The same ten programs come up in almost every Java concurrency round: <b>odd/even with two threads</b>, <b>producer-consumer</b>, <b>a bounded blocking queue</b>, <b>T1, T2, T3 printing in turn</b>, <b>latches, barriers and semaphores</b>, <b>deadlock and its fixes</b>, <b>thread-safe counters</b>, <b>a rate limiter</b>, <b>a lazy singleton</b> and <b>dining philosophers</b>. They all test one skill: make a thread wait until a condition on shared state is true, then hand the turn to the right thread.',
   tldr: {
-    problem: 'Under time pressure, hand-written coordination goes wrong in the same few ways. <code>if</code> instead of <code>while</code> around <code>wait()</code>. <code>notify()</code> waking the wrong thread. A lock not released on the exception path. Two locks taken in opposite orders. A thread that never exits, so the program hangs.',
-    model: 'Every classic is <b>shared state + a turn rule + a way to wait</b>. The state is a counter, a buffer or a set of forks. The rule is “my parity”, “buffer not full” or “lower fork first”. The wait is <code>wait/notifyAll</code>, a <code>Condition</code>, a <code>Semaphore</code> or a <code>BlockingQueue</code>. Pick the highest-level tool that fits: <code>BlockingQueue</code> &gt; <code>Semaphore</code>/latch/barrier &gt; <code>Lock</code>+<code>Condition</code> &gt; <code>wait/notify</code>.',
-    hook: '“Print 1 to 10 with two threads, odd and even.” Write the two-semaphore version first (short, hard to get wrong). Then offer <code>wait/notifyAll</code> and explain the <code>while</code> loop. Then say what you would really use in production, and why.',
+    problem: 'Under time pressure, hand-written coordination goes wrong in the same few ways:<ul><li><code>if</code> instead of <code>while</code> around <code>wait()</code>;</li><li><code>notify()</code> waking the wrong thread;</li><li>a lock not released when an exception is thrown;</li><li>two locks taken in opposite orders;</li><li>a thread that never exits, so the program hangs.</li></ul>',
+    model: 'Every classic is <b>shared state + a turn rule + a way to wait</b>. The state is a counter, a buffer or a set of forks. The rule is “my parity”, “buffer not full” or “lower fork first”. The wait is <code>wait/notifyAll</code>, a <code>Condition</code>, a <code>Semaphore</code> or a <code>BlockingQueue</code>. Pick the highest-level tool that fits. From highest to lowest: <code>BlockingQueue</code>, then <code>Semaphore</code>/latch/barrier, then <code>Lock</code>+<code>Condition</code>, then <code>wait/notify</code>.',
+    hook: '“Print 1 to 10 with two threads, odd and even.” Write the two-semaphore version first, because it is short and hard to get wrong. Then offer <code>wait/notifyAll</code> and explain the <code>while</code> loop. Then say what you would really use in production, and why.',
     facts: [
-      { v: 'Java 5', l: 'added <code>java.util.concurrent</code> (JSR 166): <code>BlockingQueue</code>, <code>Semaphore</code>, <code>CountDownLatch</code>, <code>CyclicBarrier</code>, <code>ReentrantLock</code>/<code>Condition</code>, atomics. <code>Phaser</code> came in Java 7, <code>LongAdder</code> in Java 8' },
-      { v: 'while', l: 'not <code>if</code>, around every <code>wait()</code>/<code>await()</code>: the javadoc allows spurious wakeups, and another thread may take the item first' },
-      { v: '4', l: 'conditions for deadlock (Coffman): mutual exclusion, hold and wait, no preemption, circular wait. Break any one; lock ordering breaks “circular wait”' }
+      { v: 'Java 5', l: 'added <code>java.util.concurrent</code> (Java Specification Request, JSR 166): <code>BlockingQueue</code>, <code>Semaphore</code>, <code>CountDownLatch</code>, <code>CyclicBarrier</code>, <code>ReentrantLock</code>/<code>Condition</code>, atomics. <code>Phaser</code> came in Java 7, <code>LongAdder</code> in Java 8' },
+      { v: 'while', l: 'not <code>if</code>, around every <code>wait()</code>/<code>await()</code>. The Javadoc allows wakeups with no signal (spurious wakeups), and another thread may take the item first' },
+      { v: '4', l: 'conditions for deadlock (Coffman): mutual exclusion, hold and wait, no preemption, circular wait. Break any one to prevent deadlock. Lock ordering breaks “circular wait”' }
     ]
   },
   intro: {
-    what: 'Threads that share data must take turns. Each classic program is a small, concrete version of that: two threads printing odd and even numbers alternately, a producer filling a buffer that a consumer empties, five philosophers sharing five forks. Interviewers use them because they show quickly whether you can make threads <b>wait for a condition</b> without losing updates, deadlocking or spinning forever.',
-    analogy: { icon: '🏃', title: 'A relay race', text: 'Only the runner holding the baton may run. The others wait at their marks, not running in circles. When a runner finishes their leg they hand the baton to exactly the next runner. Semaphores are batons. <code>wait/notifyAll</code> is shouting “next!” and letting everyone check whose turn it is.' },
+    what: 'Threads that share data must take turns. Each classic program is a small, concrete version of that. Two threads print odd and even numbers alternately. A producer fills a buffer that a consumer empties. Five philosophers share five forks. Interviewers use them because they show quickly whether you can make threads <b>wait for a condition</b>. The threads must not lose updates, deadlock, or loop forever burning CPU (spin).',
+    analogy: { icon: '🏃', title: 'A relay race', text: 'Only the runner holding the baton may run. The others wait at their marks, not running in circles. When a runner finishes their leg, they hand the baton to exactly the next runner. Semaphores are batons. <code>wait/notifyAll</code> is shouting “next!” and letting everyone check whose turn it is.' },
     steps: [
-      { t: 'Name the shared state', d: 'A counter, a queue, a set of forks. Every read and write of it must happen under the same lock (or through an atomic/concurrent class).' },
-      { t: 'Write the turn rule as a condition', d: '“next is odd”, “buffer not full”, “(next − 1) % 3 == myId”. A thread proceeds only when its condition is true.' },
-      { t: 'Wait in a loop, signal after changing state', d: 'Check the condition in a <code>while</code> loop, wait if false, and wake others after you change the state.', code: 'synchronized (lock) {\n    while (!myTurn()) lock.wait();\n    doStep();\n    lock.notifyAll();\n}' },
+      { t: 'Name the shared state', d: 'It is a counter, a queue or a set of forks. Every read and write of it must happen under the same lock, or go through an atomic or concurrent class.' },
+      { t: 'Write the turn rule as a condition', d: 'Examples: “next is odd”, “buffer not full”, “(next − 1) % 3 == myId”. A thread proceeds only when its condition is true.' },
+      { t: 'Wait in a loop, signal after changing state', d: 'Check the condition in a <code>while</code> loop, and wait if it is false. Wake the others after you change the state.', code: 'synchronized (lock) {\n    while (!myTurn()) lock.wait();\n    doStep();\n    lock.notifyAll();\n}' },
       { t: 'Prefer a higher-level tool', d: 'A <code>BlockingQueue</code> or <code>Semaphore</code> often removes the loop and the lock entirely.', code: 'BlockingQueue<Job> q = new ArrayBlockingQueue<>(100);\nq.put(job);        // producer waits when full\nJob j = q.take();  // consumer waits when empty' },
-      { t: 'Make it terminate', d: 'Every thread needs an exit: a max count, a poison pill, an interrupt, or a timeout. Join with a timeout in tests.' }
+      { t: 'Make it terminate', d: 'Every thread needs an exit: a max count, a poison pill, an interrupt or a timeout. In tests, call <code>join</code> with a timeout.' }
     ],
     terms: [
-      ['monitor', 'The lock and wait set built into every Java object. <code>synchronized</code> takes it; <code>wait/notify</code> use its wait set.'],
+      ['monitor', 'The lock and wait set built into every Java object. <code>synchronized</code> takes the lock. <code>wait/notify</code> use the wait set (the list of threads waiting on that object).'],
       ['Condition', 'A separate wait set on a <code>ReentrantLock</code>. One lock can have several (“not full”, “not empty”).'],
-      ['Semaphore', 'A counter of permits. <code>acquire()</code> takes one (waits if none), <code>release()</code> adds one. With 0/1 permits it works as a turn baton.'],
-      ['back-pressure', 'A full buffer makes the producer wait, so a fast producer can’t run a slow consumer out of memory.'],
+      ['Semaphore', 'A counter of permits. <code>acquire()</code> takes one, and waits if none is left. <code>release()</code> adds one. With 0 or 1 permits it works as a turn baton.'],
+      ['back-pressure', 'A full buffer makes the producer wait. So a fast producer can’t fill the heap with items that a slow consumer hasn’t handled yet.'],
       ['poison pill', 'A special item put in a queue to tell a consumer to stop.'],
       ['lock ordering', 'Everyone takes several locks in the same global order, so a waiting cycle (deadlock) can’t form.']
     ]
@@ -40,38 +40,38 @@ IA.register({
     { trap: '<code>if</code> instead of <code>while</code> around <code>wait()</code>', code: `synchronized (lock) {
     if (queue.isEmpty()) lock.wait();   // ✗ woken spuriously, or another consumer got there first
     return queue.remove();              // NoSuchElementException
-}`, why: 'A woken thread is not told why it woke. The javadoc allows spurious wakeups. With <code>notifyAll</code>, several consumers wake for one item and only one can have it.', fix: 'Always <code>while (!condition) lock.wait();</code>. The same goes for <code>Condition.await()</code>.' },
+}`, why: 'A woken thread is not told why it woke. The Javadoc allows spurious wakeups. With <code>notifyAll</code>, several consumers wake for one item, and only one can have it. The others call <code>remove()</code> on an empty queue, which throws <code>NoSuchElementException</code>.', fix: 'Always write <code>while (!condition) lock.wait();</code>. The same goes for <code>Condition.await()</code>.' },
     { trap: '<code>notify()</code> with more than two kinds of waiter', code: `// 3 threads printing in turn, all waiting on one monitor
-lock.notify();   // ✗ may wake T1 when it is T3's turn; T1 waits again, nobody else wakes`, why: '<code>notify()</code> wakes one arbitrary waiter. If it is the wrong one, it re-checks its condition, waits again, and the signal is lost. All threads end up waiting: the program hangs.', fix: 'Use <code>notifyAll()</code> with a shared monitor. Or give each thread its own <code>Condition</code> or <code>Semaphore</code> and signal exactly the next one.' },
-    { trap: 'Calling <code>wait()</code>/<code>notify()</code> without holding the monitor', code: `void ready() { lock.notifyAll(); }   // ✗ IllegalMonitorStateException`, why: 'They operate on the monitor’s wait set, so the caller must own the monitor. The check is at runtime, so it compiles fine.', fix: 'Call them inside <code>synchronized (lock)</code> on the <b>same</b> object you wait on. With <code>Condition</code>, hold the owning <code>ReentrantLock</code>.' },
+lock.notify();   // ✗ may wake T1 when it is T3's turn; T1 waits again, nobody else wakes`, why: '<code>notify()</code> wakes one arbitrary waiter. If it wakes the wrong one, that thread re-checks its condition and waits again. The signal is lost. All threads end up waiting, and the program hangs.', fix: 'Use <code>notifyAll()</code> with a shared monitor. Or give each thread its own <code>Condition</code> or <code>Semaphore</code>, and signal exactly the next one.' },
+    { trap: 'Calling <code>wait()</code>/<code>notify()</code> without holding the monitor', code: `void ready() { lock.notifyAll(); }   // ✗ IllegalMonitorStateException`, why: 'They work on the monitor’s wait set, so the caller must own the monitor. The JVM checks this at runtime and throws <code>IllegalMonitorStateException</code>. The compiler doesn’t check it.', fix: 'Call them inside <code>synchronized (lock)</code> on the <b>same</b> object you wait on. With a <code>Condition</code>, hold the <code>ReentrantLock</code> that created it, or <code>await</code>/<code>signal</code> throw the same exception.' },
     { trap: 'Threads that never exit', code: `while (true) {
     Job j = queue.take();   // ✗ consumer waits forever after the last job
     handle(j);
-}`, why: 'Non-daemon threads keep the JVM alive. In an interview the demo hangs; in production shutdown hangs until the pod is killed.', fix: 'Give every loop an exit: a poison pill per consumer, <code>poll(timeout)</code>, interruption (<code>shutdownNow()</code>), or a known item count.' },
+}`, why: 'Non-daemon threads keep the Java Virtual Machine (JVM) alive. In an interview, the demo never exits. In production, shutdown hangs until the pod is killed.', fix: 'Give every loop an exit:<ul><li>a poison pill per consumer;</li><li><code>poll(timeout)</code>;</li><li>interruption (<code>shutdownNow()</code>);</li><li>or a known item count.</li></ul>' },
     { trap: 'Double-checked locking without <code>volatile</code>', code: `private static Config instance;          // ✗ not volatile
 static Config get() {
     if (instance == null) synchronized (Config.class) {
         if (instance == null) instance = new Config();
     }
     return instance;                       // may be a half-built object
-}`, why: 'Without a happens-before edge, another thread can see the reference before the constructor’s writes. It reads default field values from a “constructed” object.', fix: 'Make the field <code>volatile</code> (Java 5+ memory model), or use the holder idiom, or an <code>enum</code>.' },
+}`, why: 'A happens-before edge is the Java Memory Model’s guarantee that one thread’s writes are visible to another. Without one, another thread can see the reference before the constructor’s writes. It then reads default field values (0, null) from a “constructed” object.', fix: 'Make the field <code>volatile</code> (Java 5+ memory model). Or use the holder idiom, or an <code>enum</code>.' },
     { trap: 'Releasing a permit you never acquired', code: `try {
     sem.acquire();          // throws InterruptedException before acquiring
     work();
 } finally {
     sem.release();          // ✗ adds a permit that was never taken
-}`, why: 'A <code>Semaphore</code> has no owner. <code>release()</code> always adds a permit, so the limit silently grows by one each time this path runs.', fix: 'Acquire <b>before</b> the <code>try</code>: <code>sem.acquire(); try { work(); } finally { sem.release(); }</code>.' }
+}`, why: 'A <code>Semaphore</code> has no owner. <code>release()</code> always adds a permit. So the limit grows by one, with no error, each time this path runs.', fix: 'Acquire <b>before</b> the <code>try</code>: <code>sem.acquire(); try { work(); } finally { sem.release(); }</code>.' }
   ],
   scenarios: [
     { title: 'An in-house job queue that hangs after a burst',
-      symptom: 'A worker service built on a hand-written bounded queue stops processing after traffic peaks. Threads are alive, CPU is idle, the queue is full, and producers are blocked.',
+      symptom: 'A worker service uses a hand-written bounded queue. After traffic peaks, it stops processing. Threads are alive and the CPU is idle. The queue is full, and producers are blocked.',
       diagnose: `jcmd <pid> Thread.print | grep -A3 'State: WAITING'
 #   java.lang.Thread.State: WAITING (on object monitor)
 #     at java.lang.Object.wait(Native Method)
 #     at com.acme.JobQueue.take(JobQueue.java:31)   <- consumers waiting while the queue is FULL
 #     at com.acme.JobQueue.put(JobQueue.java:22)    <- producers waiting too`,
-      cause: 'The queue uses one monitor for “not full” and “not empty” and calls <code>notify()</code>. A producer’s <code>notify()</code> woke another producer instead of a consumer. That producer saw “full” and waited again. The wake-up was lost, and everyone ended up waiting.',
-      fix: 'Replace the class with <code>ArrayBlockingQueue</code>. If you must keep it, use <code>notifyAll()</code>, or a <code>ReentrantLock</code> with separate <code>notFull</code>/<code>notEmpty</code> conditions and <code>signal()</code> on the right one.',
+      cause: 'The queue uses one monitor for both “not full” and “not empty”, and calls <code>notify()</code>. A producer’s <code>notify()</code> woke another producer instead of a consumer. That producer saw “full” and waited again. The wake-up was lost, and everyone ended up waiting.',
+      fix: 'Replace the class with <code>ArrayBlockingQueue</code>. If you must keep it, use <code>notifyAll()</code>. Or use a <code>ReentrantLock</code> with separate <code>notFull</code>/<code>notEmpty</code> conditions, and call <code>signal()</code> on the right one.',
       fixCode: `private final ReentrantLock lock = new ReentrantLock();
 private final Condition notFull = lock.newCondition(), notEmpty = lock.newCondition();
 
@@ -84,10 +84,10 @@ public void put(Job j) throws InterruptedException {
     } finally { lock.unlock(); }
 }` },
     { title: 'Nightly batch stuck at “waiting for workers”',
-      symptom: 'A batch job splits work across 8 threads and waits on a <code>CountDownLatch(8)</code>. About once a month it never finishes. The log shows 7 workers done.',
-      diagnose: 'A thread dump shows <code>main</code> in <code>CountDownLatch.await</code> and no worker threads left. Logs show one worker failed with a <code>DataIntegrityViolationException</code> earlier.',
-      cause: 'Workers called <code>latch.countDown()</code> at the end of the <code>try</code> block. The failing worker threw before reaching it, so the count stuck at 1 forever. <code>await()</code> had no timeout.',
-      fix: 'Count down in <code>finally</code>, await with a timeout, and record failures. Better still, submit <code>Callable</code>s to an executor and use <code>invokeAll</code>: failures come back in the futures.',
+      symptom: 'A batch job splits work across 8 threads and waits on a <code>CountDownLatch(8)</code>. About once a month, it never finishes. The log shows 7 workers done.',
+      diagnose: 'A thread dump shows <code>main</code> in <code>CountDownLatch.await</code> and no worker threads left. The logs show that one worker failed earlier with a <code>DataIntegrityViolationException</code>.',
+      cause: 'Workers called <code>latch.countDown()</code> at the end of the <code>try</code> block. The failing worker threw before reaching it, so the count stayed at 1 forever. <code>await()</code> had no timeout.',
+      fix: '<ul><li>Count down in <code>finally</code>.</li><li>Await with a timeout.</li><li>Record failures.</li></ul>Better still, submit <code>Callable</code>s to an executor and use <code>invokeAll</code>. Failures then come back in the futures.',
       fixCode: `for (Chunk c : chunks) pool.submit(() -> {
     try { process(c); }
     catch (Exception e) { failures.add(e); }
@@ -96,10 +96,10 @@ public void put(Job j) throws InterruptedException {
 if (!done.await(30, TimeUnit.MINUTES)) throw new IllegalStateException("workers timed out");
 if (!failures.isEmpty()) throw new BatchFailedException(failures);` },
     { title: 'A per-tenant rate limiter that lets bursts through',
-      symptom: 'A partner API starts returning 429s even though the service “limits to 100 requests per second” per tenant. Bursts at the start of each second reach 300+.',
-      diagnose: 'The limiter is a fixed-window counter reset by a scheduled task every second, in a plain <code>HashMap&lt;String, Integer&gt;</code>. Under load some counts are lost (races), and two windows back to back allow 2× the limit across a boundary.',
-      cause: 'Fixed windows allow double bursts at the edges, and the unsynchronised map undercounts.',
-      fix: 'Use a token bucket per tenant (capacity = allowed burst, refill = rate), computed lazily from elapsed time inside a <code>synchronized</code> method. Keep the buckets in a <code>ConcurrentHashMap</code> via <code>computeIfAbsent</code>. For a limit shared across pods, keep the bucket in Redis, or use a library such as Bucket4j or Resilience4j.',
+      symptom: 'A partner API starts returning HTTP 429 (Too Many Requests), though the service “limits to 100 requests per second” per tenant. Bursts at the start of each second reach 300+.',
+      diagnose: 'The limiter is a fixed-window counter in a plain <code>HashMap&lt;String, Integer&gt;</code>. A scheduled task resets it every second. Under load, races lose some counts. And two windows back to back allow 2× the limit across a boundary.',
+      cause: 'Fixed windows allow double bursts at the edges. The unsynchronized map undercounts.',
+      fix: '<ul><li>Use a token bucket per tenant (capacity = allowed burst, refill = rate). Compute it lazily from elapsed time inside a <code>synchronized</code> method.</li><li>Keep the buckets in a <code>ConcurrentHashMap</code> via <code>computeIfAbsent</code>.</li><li>For a limit shared across pods, keep the bucket in Redis, or use a library such as Bucket4j.</li></ul>',
       fixCode: `private final ConcurrentHashMap<String, TokenBucket> buckets = new ConcurrentHashMap<>();
 
 boolean allow(String tenant) {
@@ -121,7 +121,7 @@ public class Main {
         odd.start(); even.start();
         odd.join(); even.join();
     }
-}`, options: ['odd 1, even 2, odd 3, even 4', 'even 2, odd 1, even 4, odd 3', 'It deadlocks', 'The order varies between runs'], answer: 1, run: true, expect: 'even 2\nodd 1\neven 4\nodd 3', explain: 'The initial permits decide who goes first. <code>evenTurn</code> starts with 1, so the even thread runs first and then hands the turn to odd. They still alternate strictly, so the output is always the same: <b>even 2, odd 1, even 4, odd 3</b>. Start order of the threads doesn’t matter; the permits do.' },
+}`, options: ['odd 1, even 2, odd 3, even 4', 'even 2, odd 1, even 4, odd 3', 'It deadlocks', 'The order varies between runs'], answer: 1, run: true, expect: 'even 2\nodd 1\neven 4\nodd 3', explain: 'The initial permits decide who goes first. <code>evenTurn</code> starts with 1, so the even thread runs first and then hands the turn to odd. They still alternate strictly, so the output is always the same: <b>even 2, odd 1, even 4, odd 3</b>. The order in which the threads start doesn’t matter. The permits do.' },
     { kind: 'predict', q: 'A <code>CountDownLatch(3)</code> is counted down five times. Output?', code: `import java.util.concurrent.*;
 
 public class Main {
@@ -131,7 +131,7 @@ public class Main {
         System.out.println(latch.getCount());
         System.out.println(latch.await(10, TimeUnit.MILLISECONDS));
     }
-}`, options: ['-2 then true', '0 then true', '0 then false', 'IllegalStateException'], answer: 1, run: true, expect: '0\ntrue', explain: 'The count stops at <b>0</b>; extra <code>countDown()</code> calls do nothing. Once it is zero, <code>await</code> returns <b>true</b> at once, and always will: a latch cannot be reset. Use <code>CyclicBarrier</code> or <code>Phaser</code> for something reusable.' },
+}`, options: ['-2 then true', '0 then true', '0 then false', 'IllegalStateException'], answer: 1, run: true, expect: '0\ntrue', explain: 'The count stops at <b>0</b>. Extra <code>countDown()</code> calls do nothing. Once it is zero, <code>await</code> returns <b>true</b> at once, and always will, because a latch cannot be reset. Use <code>CyclicBarrier</code> or <code>Phaser</code> for something reusable.' },
     { kind: 'predict', q: 'Semaphores have no owner. What does this print?', code: `import java.util.concurrent.*;
 
 public class Main {
@@ -143,7 +143,7 @@ public class Main {
         System.out.println(s.tryAcquire(3));
         System.out.println(s.availablePermits());
     }
-}`, options: ['1, false, 1', '3, true, 0', 'IllegalMonitorStateException', '1, true, 0'], answer: 1, run: true, expect: '3\ntrue\n0', explain: 'Any thread may <code>release()</code>, even without acquiring first, and each call adds a permit. Starting at 1, two releases make <b>3</b>; <code>tryAcquire(3)</code> takes them all (<b>true</b>), leaving <b>0</b>. That is why a <code>release()</code> in a <code>finally</code> that also runs when <code>acquire()</code> failed slowly raises your limit.' },
+}`, options: ['1, false, 1', '3, true, 0', 'IllegalMonitorStateException', '1, true, 0'], answer: 1, run: true, expect: '3\ntrue\n0', explain: 'Any thread may call <code>release()</code>, even without acquiring first, and each call adds a permit. Starting at 1, two releases make <b>3</b>. <code>tryAcquire(3)</code> takes them all (<b>true</b>), leaving <b>0</b>. So a <code>release()</code> in a <code>finally</code> block that also runs when <code>acquire()</code> failed raises your limit by one each time.' },
     { kind: 'predict', q: 'Three parties meet at a <code>CyclicBarrier</code> twice. What is printed?', code: `import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -161,7 +161,7 @@ public class Main {
         for (Thread t : ts) t.join();
         System.out.println(trips.get() + " " + barrier.getNumberWaiting() + " " + barrier.isBroken());
     }
-}`, options: ['6 0 false', '2 0 false', '1 3 false', '2 0 true'], answer: 1, run: true, expect: '2 0 false', explain: 'The barrier action runs once per <i>trip</i> (when the third party arrives), not once per thread. Two rounds → <b>2</b>. After each trip the barrier resets, so nobody is waiting (<b>0</b>) and it is not broken (<b>false</b>). Contrast with a latch, which is one-shot.' },
+}`, options: ['6 0 false', '2 0 false', '1 3 false', '2 0 true'], answer: 1, run: true, expect: '2 0 false', explain: 'The barrier action runs once per <i>trip</i> (when the third party arrives), not once per thread. Two rounds give <b>2</b>. After each trip the barrier resets, so nobody is waiting (<b>0</b>) and it is not broken (<b>false</b>). A latch, by contrast, is one-shot.' },
     { kind: 'predict', q: 'A synchronized method calls another synchronized method on the same object. Output?', code: `public class Main {
     synchronized void outer() {
         System.out.println("outer");
@@ -173,22 +173,22 @@ public class Main {
     public static void main(String[] a) {
         new Main().outer();
     }
-}`, options: ['outer, then a deadlock', 'outer, inner holds lock: true', 'outer, inner holds lock: false', 'IllegalMonitorStateException'], answer: 1, run: true, expect: 'outer\ninner holds lock: true', explain: 'Java monitors are <b>reentrant</b>: the owner may lock again and a hold count tracks it. So a thread can’t deadlock with itself this way. <code>ReentrantLock</code> works the same; <code>StampedLock</code> and <code>Semaphore</code> do not.' },
-    { kind: 'concept', q: 'Three threads print 1..9 in turn, all waiting on one monitor with <code>while (!myTurn) lock.wait();</code>. Which change can make the program hang?', options: ['Replacing notifyAll() with notify()', 'Starting the threads in reverse order', 'Using a ReentrantLock with one Condition per thread', 'Increasing the count to 900'], answer: 0, explain: '<code>notify()</code> wakes one arbitrary waiter. If that is not the thread whose turn it is, it checks its condition, waits again, and the wake-up is lost. Then all three threads wait forever. Start order doesn’t matter because of the turn check, and per-thread conditions are the precise fix.' },
-    { kind: 'concept', q: 'Dining philosophers deadlock when all five pick up their left fork at once. Which change <b>guarantees</b> no deadlock?', options: ['Sleep a random time between taking the left and the right fork', 'Philosopher 4 picks up the right fork first (lower-numbered fork first)', 'Use ReentrantLock(true), a fair lock', 'Make the forks volatile'], answer: 1, explain: 'Taking the lower-numbered fork first gives a global order, so the waiting cycle can’t close: that breaks the “circular wait” condition. Random sleeps only make the deadlock rarer. Fair locks change who gets a lock next, not whether a cycle can form. <code>volatile</code> is about visibility, not locking.' }
+}`, options: ['outer, then a deadlock', 'outer, inner holds lock: true', 'outer, inner holds lock: false', 'IllegalMonitorStateException'], answer: 1, run: true, expect: 'outer\ninner holds lock: true', explain: 'Java monitors are <b>reentrant</b>: the owner may lock again, and a hold count tracks how many times. So a thread can’t deadlock with itself this way. <code>ReentrantLock</code> works the same. <code>StampedLock</code> and <code>Semaphore</code> do not: a second acquire by the same thread blocks.' },
+    { kind: 'concept', q: 'Three threads print 1..9 in turn, all waiting on one monitor with <code>while (!myTurn) lock.wait();</code>. Which change can make the program hang?', options: ['Replacing notifyAll() with notify()', 'Starting the threads in reverse order', 'Using a ReentrantLock with one Condition per thread', 'Increasing the count to 900'], answer: 0, explain: '<code>notify()</code> wakes one arbitrary waiter. If that is not the thread whose turn it is, it checks its condition and waits again. The wake-up is lost, and all three threads wait forever. Start order doesn’t matter, because of the turn check. Per-thread conditions are the precise fix.' },
+    { kind: 'concept', q: 'Dining philosophers deadlock when all five pick up their left fork at once. Which change <b>guarantees</b> no deadlock?', options: ['Sleep a random time between taking the left and the right fork', 'Philosopher 4 picks up the right fork first (lower-numbered fork first)', 'Use ReentrantLock(true), a fair lock', 'Make the forks volatile'], answer: 1, explain: 'Taking the lower-numbered fork first gives a global order, so the waiting cycle can’t close. That breaks the “circular wait” condition. Random sleeps only make the deadlock rarer. Fair locks change who gets a lock next, not whether a cycle can form. <code>volatile</code> is about visibility, not locking.' }
   ],
   interview: [
-    { q: 'Print odd and even numbers with two threads. Walk me through your options.', a: '<ul><li><b>Two semaphores</b> (permits 1 and 0): each thread acquires its own and releases the other’s. Short and hard to get wrong.</li><li><b>wait/notifyAll</b> on one monitor with a shared counter; each thread waits <code>while</code> it is not its parity.</li><li><b>ReentrantLock + two Conditions</b>: same, but <code>signal()</code> wakes exactly the other thread.</li><li><b>AtomicInteger spin</b>: no blocking, lowest latency, burns a core per thread.</li></ul><p>In every version, make sure both threads exit at the end.</p>', fu: 'What happens with <code>if</code> instead of <code>while</code>? (A spurious wakeup lets a thread print out of turn.)', lvl: 'core' },
-    { q: 'Implement a producer-consumer. What would you use in production?', a: '<p>An <code>ArrayBlockingQueue</code> (or <code>LinkedBlockingQueue</code> with a capacity). <code>put</code> waits when full, which gives back-pressure, and <code>take</code> waits when empty. Stop consumers with one poison pill each, or interrupt them. By hand you would use a lock with <code>notFull</code>/<code>notEmpty</code> conditions, which is how <code>ArrayBlockingQueue</code> works inside.</p>', fu: 'Why bounded? (An unbounded queue turns a slow consumer into an OutOfMemoryError instead of slowing the producer.)', lvl: 'core' },
-    { q: 'Write a bounded blocking queue.', a: '<p>A circular array, <code>count</code>, <code>head</code>, <code>tail</code>, one <code>ReentrantLock</code> and two conditions. <code>put</code>: lock, <code>while (count == capacity) notFull.await()</code>, insert, <code>notEmpty.signal()</code>, unlock in <code>finally</code>. <code>take</code> mirrors it. Add timed <code>offer</code>/<code>poll</code> using <code>awaitNanos</code>, which returns the time left. With <code>synchronized</code> you must use <code>notifyAll()</code>, because producers and consumers share one wait set.</p>', lvl: 'core' },
-    { q: 'CountDownLatch vs CyclicBarrier vs Semaphore vs Phaser?', a: '<ul><li><b>CountDownLatch</b>: wait until N events have happened. One-shot; any thread can count down.</li><li><b>CyclicBarrier</b>: N threads wait for each other, then all continue. Reusable, with an optional action per trip. A timeout or interrupt breaks it for everyone.</li><li><b>Semaphore</b>: at most N at a time inside a section. No meeting point, no owner.</li><li><b>Phaser</b> (Java 7): a reusable barrier where parties can register and deregister between phases.</li></ul>', lvl: 'core' },
-    { q: 'How do you print 1..N in order with three threads?', a: '<p>Thread <i>k</i> may print when <code>(next − 1) % 3 == k</code>. Options: one monitor with <code>notifyAll</code> (simple, but wakes everyone each step); a ring of three semaphores where each thread releases the next one’s (wakes exactly one); or one lock with a <code>Condition</code> per thread. Join all threads, and make sure each sees the end condition and exits.</p>', lvl: 'core' },
-    { q: 'Show me a deadlock and two ways to fix it.', a: '<p>Two threads take locks A and B in opposite orders; each holds one and waits forever for the other. Fixes: (1) <b>global lock order</b>, e.g. always the lower account id first, so no cycle can form; (2) <b><code>tryLock(timeout)</code></b> on the second lock, and on failure release everything, back off for a <i>random</i> time and retry. To detect one: a thread dump prints “Found one Java-level deadlock”, or call <code>ThreadMXBean.findDeadlockedThreads()</code>.</p>', fu: 'Why random back-off? (Fixed back-off can make both threads retry in lock-step forever: a livelock.)', lvl: 'core' },
-    { q: 'Compare ways to build a thread-safe counter.', a: '<ul><li><code>int++</code>: read-add-write, loses updates.</li><li><code>synchronized</code>: correct; it can get slow when many threads contend for the same lock.</li><li><code>AtomicInteger</code>: a lock-free CAS loop; good when you need the exact value often.</li><li><code>LongAdder</code>: striped cells, fastest for hot write-mostly counters; <code>sum()</code> is not an atomic snapshot.</li></ul><p><code>volatile</code> alone doesn’t help: it gives visibility, not atomicity.</p>', lvl: 'core' },
-    { q: 'Design a rate limiter for one JVM.', a: '<p>A <b>token bucket</b>: capacity <i>C</i> (allowed burst), refill rate <i>R</i>. On each call, add <code>elapsed × R</code> tokens (capped at <i>C</i>), then take one if available. Do this in a <code>synchronized</code> method, or with CAS on immutable state. No background thread is needed. One bucket per key in a <code>ConcurrentHashMap</code> via <code>computeIfAbsent</code>. Inject the clock so it is testable. Across pods, keep the state in Redis (a Lua script or a library).</p>', fu: 'Token bucket vs fixed window? (A fixed window lets up to 2× through around window boundaries.)', lvl: 'deep' },
-    { q: 'Why does double-checked locking need <code>volatile</code>?', a: '<p><code>instance = new Config()</code> is not one step. Without a happens-before edge, another thread may see the reference before it sees the constructor’s writes, because the JIT or CPU can reorder them. The volatile write publishes the fully built object; the volatile read on the fast path sees it. Since Java 5 this is guaranteed by the memory model (JSR 133). Simpler alternatives: the holder idiom (lazy, the JVM makes class initialization safe) or an <code>enum</code>.</p>', lvl: 'deep' },
-    { q: 'Solve dining philosophers. Which conditions does each fix break?', a: '<ul><li><b>Lower-numbered fork first</b>: breaks circular wait.</li><li><b><code>tryLock</code> with timeout, put the left fork back</b>: breaks hold-and-wait (with random back-off against livelock).</li><li><b>A waiter allowing N−1 at the table</b> (<code>Semaphore(N-1)</code>): one seat is always empty, so at least one philosopher can get both forks.</li></ul>', lvl: 'deep' },
-    { q: 'How do you test code like this?', a: '<p>Run many iterations with more threads than cores and assert invariants: totals, no duplicates, max concurrency ≤ the limit. Start threads together with a latch to make races likelier. Always <code>join</code>/<code>get</code> with timeouts so a deadlock fails the test instead of hanging CI. Inject clocks for time-based logic. For memory-model questions, use jcstress (the OpenJDK harness for concurrency stress tests).</p>', lvl: 'deep' }
+    { q: 'Print odd and even numbers with two threads. Walk me through your options.', a: '<ul><li><b>Two semaphores</b> (permits 1 and 0): each thread acquires its own and releases the other’s. Short and hard to get wrong.</li><li><b>wait/notifyAll</b> on one monitor with a shared counter. Each thread waits <code>while</code> it is not its parity.</li><li><b>ReentrantLock + two Conditions</b>: same, but <code>signal()</code> wakes exactly the other thread.</li><li><b>AtomicInteger spin</b>: no blocking and the lowest latency, but each thread keeps one core at 100%.</li></ul><p>In every version, make sure both threads exit at the end.</p>', fu: 'What happens with <code>if</code> instead of <code>while</code>? (A spurious wakeup lets a thread print out of turn.)', lvl: 'core' },
+    { q: 'Implement a producer-consumer. What would you use in production?', a: '<p>An <code>ArrayBlockingQueue</code>, or a <code>LinkedBlockingQueue</code> with a capacity. <code>put</code> waits when the queue is full, which gives back-pressure. <code>take</code> waits when it is empty. Stop consumers with one poison pill each, or interrupt them. By hand, you would use a lock with <code>notFull</code>/<code>notEmpty</code> conditions. That is how <code>ArrayBlockingQueue</code> works inside.</p>', fu: 'Why bounded? (With an unbounded queue, a slow consumer lets items pile up until the JVM throws <code>OutOfMemoryError</code>. A bounded queue slows the producer instead.)', lvl: 'core' },
+    { q: 'Write a bounded blocking queue.', a: '<p>Use a circular array, <code>count</code>, <code>head</code>, <code>tail</code>, one <code>ReentrantLock</code> and two conditions. <code>put</code> works like this:</p><ol><li>lock;</li><li><code>while (count == capacity) notFull.await()</code>;</li><li>insert;</li><li><code>notEmpty.signal()</code>;</li><li>unlock in <code>finally</code>.</li></ol><p><code>take</code> mirrors it. Add timed <code>offer</code>/<code>poll</code> using <code>awaitNanos</code>, which returns the time left. With <code>synchronized</code> you must use <code>notifyAll()</code>, because producers and consumers share one wait set.</p>', lvl: 'core' },
+    { q: 'CountDownLatch vs CyclicBarrier vs Semaphore vs Phaser?', a: '<ul><li><b>CountDownLatch</b>: wait until N events have happened. One-shot. Any thread can count down.</li><li><b>CyclicBarrier</b>: N threads wait for each other, then all continue. Reusable, with an optional action per trip. A timeout or interrupt breaks it for everyone.</li><li><b>Semaphore</b>: at most N at a time inside a section. No meeting point, no owner.</li><li><b>Phaser</b> (Java 7): a reusable barrier where parties can register and deregister between phases.</li></ul>', lvl: 'core' },
+    { q: 'How do you print 1..N in order with three threads?', a: '<p>Thread <i>k</i> may print when <code>(next − 1) % 3 == k</code>. Options:</p><ul><li>one monitor with <code>notifyAll</code>: simple, but it wakes every thread at each step;</li><li>a ring of three semaphores, where each thread releases the next one’s: wakes exactly one thread;</li><li>one lock with a <code>Condition</code> per thread.</li></ul><p>Join all threads, and make sure each one sees the end condition and exits.</p>', lvl: 'core' },
+    { q: 'Show me a deadlock and two ways to fix it.', a: '<p>Two threads take locks A and B in opposite orders. Each holds one and waits forever for the other. Fixes:</p><ol><li><b>Global lock order</b>, for example always the lower account id first, so no cycle can form.</li><li><b><code>tryLock(timeout)</code></b> on the second lock. On failure, release everything, back off for a <i>random</i> time and retry.</li></ol><p>To detect one, take a thread dump: it prints “Found one Java-level deadlock”. Or call <code>ThreadMXBean.findDeadlockedThreads()</code>.</p>', fu: 'Why random back-off? (With a fixed back-off, both threads can retry in lock-step forever: a livelock.)', lvl: 'core' },
+    { q: 'Compare ways to build a thread-safe counter.', a: '<ul><li><code>int++</code>: read-add-write, so it loses updates.</li><li><code>synchronized</code>: correct, but it slows down when many threads compete for the same lock.</li><li><code>AtomicInteger</code>: a lock-free compare-and-set (CAS) loop. Good when you need the exact value often.</li><li><code>LongAdder</code>: spreads writes over separate cells (striping). Fastest for hot, write-mostly counters, but <code>sum()</code> is not an atomic snapshot.</li></ul><p><code>volatile</code> alone doesn’t help: it gives visibility, not atomicity.</p>', lvl: 'core' },
+    { q: 'Design a rate limiter for one JVM.', a: '<p>A <b>token bucket</b>: capacity <i>C</i> (allowed burst), refill rate <i>R</i>. On each call, add <code>elapsed × R</code> tokens (capped at <i>C</i>), then take one if available. Do this in a <code>synchronized</code> method, or with CAS on immutable state. No background thread is needed. Keep one bucket per key in a <code>ConcurrentHashMap</code> via <code>computeIfAbsent</code>. Inject the clock so it is testable. Across pods, keep the state in Redis, updated by a Lua script or a library.</p>', fu: 'Token bucket vs fixed window? (A fixed window lets up to 2× through around window boundaries.)', lvl: 'deep' },
+    { q: 'Why does double-checked locking need <code>volatile</code>?', a: '<p><code>instance = new Config()</code> is not one step. Without a happens-before edge, another thread may see the reference before it sees the constructor’s writes. The just-in-time (JIT) compiler or the CPU can reorder them. The volatile write publishes the fully built object, and the volatile read on the fast path sees it. Since Java 5, the memory model (JSR 133) guarantees this. Simpler alternatives are the holder idiom (lazy, because the JVM makes class initialization safe) or an <code>enum</code>.</p>', lvl: 'deep' },
+    { q: 'Solve dining philosophers. Which conditions does each fix break?', a: '<ul><li><b>Lower-numbered fork first</b>: breaks circular wait.</li><li><b><code>tryLock</code> with timeout, put the left fork back</b>: breaks hold-and-wait. Add a random back-off against livelock.</li><li><b>A waiter allowing N−1 at the table</b> (<code>Semaphore(N-1)</code>): one seat is always empty, so at least one philosopher can get both forks. That breaks circular wait too.</li></ul>', lvl: 'deep' },
+    { q: 'How do you test code like this?', a: '<ul><li>Run many iterations with more threads than cores. Assert invariants: totals, no duplicates, max concurrency ≤ the limit.</li><li>Start threads together with a latch to make races more likely.</li><li>Always call <code>join</code>/<code>get</code> with timeouts. Then a deadlock fails the test instead of hanging the continuous integration (CI) build.</li><li>Inject clocks for time-based logic.</li><li>For memory-model questions, use jcstress (the OpenJDK harness for concurrency stress tests).</li></ul>', lvl: 'deep' }
   ],
   code: [
     { title: 'Odd/even 1 · wait/notify on a shared monitor', lang: 'java', code: `public class Main {
@@ -230,7 +230,7 @@ public class Main {
 // odd: 9
 // even: 10
 // done`,
-      note: 'The answer most interviewers expect first. One lock, one shared counter, each thread waits in a <code>while</code> loop until it is its turn. Use <code>notifyAll</code> (or <code>notify</code> here, since there are exactly two threads). Works on any Java version.' },
+      note: 'This is the answer most interviewers expect first. One lock and one shared counter. Each thread waits in a <code>while</code> loop until it is its turn. Use <code>notifyAll</code> (or <code>notify</code> here, since there are exactly two threads). Works on any Java version.' },
     { title: 'Odd/even 2 · two Semaphores (ping-pong)', lang: 'java', code: `import java.util.concurrent.*;
 
 public class Main {
@@ -270,7 +270,7 @@ public class Main {
 // odd: 9
 // even: 10
 // done`,
-      note: 'The cleanest version to write on a whiteboard: each thread owns a semaphore, acquires its own and releases the other’s. No shared “turn” variable and no spurious-wakeup loop. The initial permits (1 and 0) decide who goes first.' },
+      note: 'The cleanest version to write on a whiteboard. Each thread owns a semaphore. It acquires its own and releases the other’s. There is no shared “turn” variable and no spurious-wakeup loop. The initial permits (1 and 0) decide who goes first.' },
     { title: 'Odd/even 3 · ReentrantLock with two Conditions', lang: 'java', code: `import java.util.concurrent.locks.*;
 
 public class Main {
@@ -314,7 +314,7 @@ public class Main {
 // odd: 9
 // even: 10
 // done`,
-      note: 'Same idea as wait/notify, but each thread waits on its own <code>Condition</code>, so a <code>signal()</code> wakes exactly the right thread. Mention it when the interviewer asks “how would you avoid notifyAll waking everyone?” It also generalises to N threads (one condition each).' },
+      note: 'Same idea as wait/notify, but each thread waits on its own <code>Condition</code>, so a <code>signal()</code> wakes exactly the right thread. Mention it when the interviewer asks “how would you avoid notifyAll waking everyone?” It also generalizes to N threads (one condition each).' },
     { title: 'Odd/even 4 · AtomicInteger busy-spin (lock-free)', lang: 'java', code: `import java.util.concurrent.atomic.*;
 
 public class Main {
@@ -353,7 +353,7 @@ public class Main {
 // odd: 9
 // even: 10
 // done`,
-      note: 'No locks and no waiting: each thread spins until the counter has its parity. Lowest latency hand-off, but it burns a full CPU core per thread while waiting. Fine for a puzzle or ultra-low-latency pinned threads; the wrong answer for normal services. <code>Thread.onSpinWait()</code> is a CPU hint for spin loops (Java 9+).' },
+      note: 'No locks and no blocking: each thread loops (spins) until the counter has its parity. This is the lowest-latency hand-off, but each waiting thread keeps a full CPU core at 100%. It fits a puzzle, or ultra-low-latency threads pinned to their own cores. It is the wrong answer for normal services. <code>Thread.onSpinWait()</code> (Java 9+) tells the CPU it is in a spin loop.' },
     { title: 'Producer-consumer 1 · wait/notifyAll on a bounded buffer', lang: 'java', code: `import java.util.*;
 
 public class Main {
@@ -407,7 +407,7 @@ public class Main {
 // consumed 10
 // sum = 55
 // buffer never exceeded capacity: true`,
-      note: 'The textbook version: a bounded <code>Deque</code> guarded by <code>synchronized</code>. The producer waits while full, the consumer waits while empty, both in <code>while</code> loops. Use it to show you understand monitors; in real code prefer a <code>BlockingQueue</code>.' },
+      note: 'The textbook version: a bounded <code>Deque</code> guarded by <code>synchronized</code>. The producer waits while the buffer is full. The consumer waits while it is empty. Both wait in <code>while</code> loops. Use it to show you understand monitors. In real code, prefer a <code>BlockingQueue</code>.' },
     { title: 'Producer-consumer 2 · BlockingQueue with a poison pill', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -455,7 +455,7 @@ public class Main {
 // items handled = 100
 // all consumers stopped: true
 // (perConsumer's split, e.g. {consumer-1=37, ...}, differs on every run, so it is not printed)`,
-      note: 'What you would actually ship: <code>ArrayBlockingQueue</code> does the waiting for you and its capacity gives back-pressure. Stop consumers with a <b>poison pill</b>, one per consumer. Several consumers run in parallel, so which consumer gets which item varies; totals do not.' },
+      note: 'This is what you would actually ship. <code>ArrayBlockingQueue</code> does the waiting for you, and its capacity gives back-pressure. Stop consumers with a <b>poison pill</b>, one per consumer. Several consumers run in parallel, so which consumer gets which item varies. The totals do not.' },
     { title: 'Producer-consumer 3 · Lock with notFull / notEmpty Conditions', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -510,7 +510,7 @@ public class Main {
 // prints:
 // items taken = 1000
 // sum = 250500 (expected 250500)`,
-      note: 'This is how <code>ArrayBlockingQueue</code> is built inside: one lock, two conditions, a circular array. Signalling the right condition avoids waking producers when only consumers can make progress. Several producers and consumers here, so print order varies; the checks at the end do not.' },
+      note: 'This is how <code>ArrayBlockingQueue</code> is built inside: one lock, two conditions, a circular array. Signaling the right condition avoids waking producers when only consumers can make progress. There are several producers and consumers here, so the print order varies. The checks at the end do not.' },
     { title: 'Bounded blocking queue 1 · synchronized, generic', lang: 'java', code: `import java.util.*;
 
 public class Main {
@@ -556,7 +556,7 @@ public class Main {
 // put(c) returned after a take
 // take = a
 // take = b, take = c, size = 0`,
-      note: 'The usual “implement a BlockingQueue” answer: a generic class with <code>put</code>/<code>take</code>, built on the intrinsic monitor. Point out the <code>while</code> loops, <code>notifyAll</code> (producers and consumers share one wait set) and that <code>InterruptedException</code> is passed on.' },
+      note: 'The usual “implement a BlockingQueue” answer: a generic class with <code>put</code>/<code>take</code>, built on the object’s built-in (intrinsic) monitor. Point out the <code>while</code> loops and <code>notifyAll</code> (producers and consumers share one wait set). Also point out that <code>InterruptedException</code> is passed on to the caller.' },
     { title: 'Bounded blocking queue 2 · Lock + Conditions with timed offer/poll', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.locks.*;
 
@@ -624,7 +624,7 @@ public class Main {
 // consumer polled 1
 // offer 3 (wait up to 1 s) = true
 // poll = 2, poll = 3, poll on empty = null`,
-      note: 'The senior answer: separate <code>notFull</code>/<code>notEmpty</code> conditions and <b>timed</b> variants. <code>offer(x, timeout)</code> and <code>poll(timeout)</code> are what you want in services: a request thread should give up and return 503 rather than block forever. <code>awaitNanos</code> returns the time left, which handles spurious wakeups correctly.' },
+      note: 'The senior answer: separate <code>notFull</code>/<code>notEmpty</code> conditions and <b>timed</b> variants. Services want <code>offer(x, timeout)</code> and <code>poll(timeout)</code>. A request thread should give up and return HTTP 503 (Service Unavailable) rather than block forever. <code>awaitNanos</code> returns the time left, so a spurious wakeup doesn’t restart the full timeout.' },
     { title: 'Print 1..N in order with 3 threads · 1. wait/notifyAll and a turn counter', lang: 'java', code: `import java.util.*;
 
 public class Main {
@@ -664,7 +664,7 @@ public class Main {
 // T1 -> 7
 // T2 -> 8
 // T3 -> 9`,
-      note: 'Generalises odd/even: thread <i>k</i> prints when <code>next % N == k</code>. <code>notifyAll</code> is required here (with <code>notify</code> the wrong thread may be woken and everyone sleeps). Simple, but every step wakes all N threads.' },
+      note: 'This generalizes odd/even: thread <i>k</i> prints when <code>next % N == k</code>. <code>notifyAll</code> is required here. With <code>notify</code>, the wrong thread may wake, wait again, and leave every thread waiting. Simple, but every step wakes all N threads.' },
     { title: 'Print 1..N in order with 3 threads · 2. a ring of Semaphores', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 
@@ -699,7 +699,7 @@ public class Main {
 // T1 -> 7
 // T2 -> 8
 // T3 -> 9`,
-      note: 'Each thread acquires its own semaphore and releases the next one’s: a baton passed round a ring. Only the right thread ever wakes. The neatest whiteboard answer for “T1, T2, T3 print in turn”.' },
+      note: 'Each thread acquires its own semaphore and releases the next one’s: a baton passed around a ring. Only the right thread ever wakes. The neatest whiteboard answer for “T1, T2, T3 print in turn”.' },
     { title: 'Print 1..N in order with 3 threads · 3. one Lock, one Condition per thread', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.locks.*;
 
@@ -743,7 +743,7 @@ public class Main {
 // T1 -> 7
 // T2 -> 8
 // T3 -> 9`,
-      note: 'Same targeted wake-up as the semaphore ring, written with a lock: each thread waits on its own <code>Condition</code> and signals only its successor. Choose it when the threads also share other state that the lock protects.' },
+      note: 'The same targeted wake-up as the semaphore ring, written with a lock. Each thread waits on its own <code>Condition</code> and signals only the next thread. Choose it when the threads also share other state that the lock protects.' },
     { title: 'Synchronizers 1 · CountDownLatch: wait for N events (one-shot)', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -781,7 +781,7 @@ public class Main {
 // before opening, done = 0
 // all finished in time = true, done = 4, started early = 0
 // count now = 0; a latch cannot be reset`,
-      note: 'Fits “start when everything is ready” and “wait until N workers finish”. Count goes down only, never resets. Two classic uses: a start gate (count 1, many waiters) and a finish line (count N, one waiter).' },
+      note: 'Fits “start when everything is ready” and “wait until N workers finish”. The count only goes down and never resets. Two classic uses: a start gate (count 1, many waiters) and a finish line (count N, one waiter).' },
     { title: 'Synchronizers 2 · CyclicBarrier: N threads meet, repeatedly', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -870,7 +870,7 @@ public class Main {
 // 20 tasks, 10 threads, 3 permits -> max inside = 3
 // first tryAcquire = true, second = false, available = 0
 // after release, available = 1`,
-      note: 'Fits limiting access to a resource with a fixed number of slots: connections, a partner’s rate of parallel calls, GPU jobs. Not about order or meeting points, only about <i>how many at once</i>. Acquire before <code>try</code>, release in <code>finally</code>.' },
+      note: 'Fits limiting access to a resource with a fixed number of slots: connections, a partner’s limit on parallel calls, GPU jobs. It is not about order or meeting points, only about <i>how many at once</i>. Acquire before <code>try</code>, and release in <code>finally</code>.' },
     { title: 'Synchronizers 4 · Phaser: a barrier whose parties can change', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 
@@ -909,7 +909,7 @@ public class Main {
 // phase 2 done with 1 parties
 // phase 3 done with 0 parties
 // terminated = true`,
-      note: 'Fits phased work where the number of participants changes: workers <code>register()</code> and <code>arriveAndDeregister()</code> as they come and go. It can replace both a latch and a barrier. Override <code>onAdvance</code> to run code per phase and to decide when to stop.' },
+      note: 'Fits phased work where the number of participants changes. Workers call <code>register()</code> and <code>arriveAndDeregister()</code> as they come and go. It can replace both a latch and a barrier. Override <code>onAdvance</code> to run code per phase and to decide when to stop.' },
     { title: 'Deadlock 1 · the demo (detected, and the program still exits)', lang: 'java', code: `import java.lang.management.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -986,7 +986,7 @@ public class Main {
 // prints:
 // finished without deadlock
 // a = 1000, b = 1000, total = 2000`,
-      note: 'The standard fix: every code path takes the locks in the same global order (by account id, by <code>System.identityHashCode</code> with a tie-breaker, …). A cycle can’t form, so no deadlock is possible. It costs nothing at runtime; the hard part is enforcing it across the codebase.' },
+      note: 'The standard fix: every code path takes the locks in the same global order. Order by account id, or by <code>System.identityHashCode</code> with a tie-breaker. A cycle can’t form, so no deadlock is possible. It costs nothing at runtime. The hard part is enforcing it across the codebase.' },
     { title: 'Deadlock 3 · fix with tryLock, timeout and random back-off', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 import java.util.concurrent.locks.*;
@@ -1028,7 +1028,7 @@ public class Main {
 }
 // prints:
 // finished without deadlock, total = 2000`,
-      note: 'When you can’t impose a global order (locks discovered at runtime, plug-in code), take the second lock with <code>tryLock(timeout)</code>. On failure release everything, back off for a random time and retry. The randomness prevents livelock, where both threads retry in lock-step forever.' },
+      note: 'Sometimes you can’t impose a global order, for example with locks discovered at runtime or plug-in code. Then take the second lock with <code>tryLock(timeout)</code>. On failure, release everything, back off for a random time and retry. The randomness prevents livelock, where both threads retry in lock-step forever.' },
     { title: 'Thread-safe counter 1 · unsafe vs synchronized vs AtomicInteger vs LongAdder', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -1068,7 +1068,7 @@ public class Main {
 // synchronized  value=8000000   ok      482 ms
 // AtomicInteger value=8000000   ok      192 ms
 // LongAdder     value=8000000   ok       29 ms`,
-      note: '<b>int++</b>: wrong under concurrency (read-add-write). <b>synchronized</b>: correct, simple, slowest under heavy contention. <b>AtomicInteger</b>: lock-free CAS; best when you need the exact value often. <b>LongAdder</b>: spreads writes across cells; best for hot write-mostly counters (metrics), reading <code>sum()</code> is the cost. Timings vary a lot by machine; compare the ratios, not the numbers.' },
+      note: '<ul><li><b>int++</b>: wrong under concurrency (read-add-write).</li><li><b>synchronized</b>: correct and simple, but slowest under heavy contention.</li><li><b>AtomicInteger</b>: lock-free CAS. Best when you need the exact value often.</li><li><b>LongAdder</b>: spreads writes across cells. Best for hot, write-mostly counters (metrics). Reading <code>sum()</code> is the cost.</li></ul>Timings vary a lot by machine. Compare the ratios, not the numbers.' },
     { title: 'Thread-safe counter 2 · CAS loops by hand and with updateAndGet', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -1115,7 +1115,7 @@ public class Main {
 // 2 capped counter = 10
 // 3 max latency = 251
 // 4 getAndIncrement = 5, incrementAndGet = 7`,
-      note: 'When the update is more than +1 (a max, a capped counter, a state machine), write a compare-and-set loop or use <code>updateAndGet</code>/<code>accumulateAndGet</code>, which loop for you. The function may run more than once under contention, so it must be pure (no side effects).' },
+      note: 'Some updates are more than +1: a max, a capped counter, a state machine. For those, write a compare-and-set loop, or use <code>updateAndGet</code>/<code>accumulateAndGet</code>, which loop for you. The function may run more than once under contention, so it must be pure (no side effects).' },
     { title: 'Rate limiter 1 · token bucket with lazy refill (deterministic clock)', lang: 'java', code: `import java.util.function.*;
 
 public class Main {
@@ -1169,7 +1169,7 @@ public class Main {
 // t=100 ms, 2 calls : Yn
 // t=450 ms, 5 calls : YYYnn
 // after 10 s idle   : YYYYYnn   (capped at capacity 5)`,
-      note: 'The common interview design: capacity <i>C</i> tokens (the burst), refilled at <i>R</i> per second. No background thread: tokens are topped up from elapsed time on each call. The clock is injected, so the behaviour is testable and this output is exact. Fits per-user / per-API-key limits inside one JVM.' },
+      note: 'The common interview design: capacity <i>C</i> tokens (the burst), refilled at <i>R</i> per second. There is no background thread: each call tops up the tokens from the elapsed time. The clock is injected, so the behavior is testable and this output is exact. Fits per-user or per-API-key limits inside one JVM.' },
     { title: 'Rate limiter 2 · token bucket under real threads', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -1211,7 +1211,7 @@ public class Main {
 // allowed in ~1 s: about 120 (20 burst + 100/s) -> within 100..140: true
 // most attempts were rejected: true
 // (the exact allowed/rejected counts vary per run and machine)`,
-      note: 'The same bucket with the real clock, hit by 8 threads for one second. Allowed ≈ burst + rate × time, whatever the number of callers. A lock-free version is possible (CAS on a packed state) but the <code>synchronized</code> one is usually fast enough. For a limit shared by many pods, keep the bucket in Redis instead.' },
+      note: 'The same bucket with the real clock, hit by 8 threads for one second. Allowed ≈ burst + rate × time, whatever the number of callers. A lock-free version is possible (CAS on a packed state), but the <code>synchronized</code> one is usually fast enough. For a limit shared by many pods, keep the bucket in Redis instead.' },
     { title: 'Thread-safe singleton 1 · double-checked locking (volatile!)', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -1258,7 +1258,7 @@ public class Main {
 // distinct instances = 1
 // constructor ran    = 1
 // region             = eu-west-1`,
-      note: 'Lazy creation with a lock only on the first calls. The field <b>must</b> be <code>volatile</code>: without it another thread can see a non-null reference to an object whose constructor writes are not yet visible. The local variable avoids a second volatile read. Asked often; rarely the best choice today.' },
+      note: 'Lazy creation, with a lock only on the first calls. The field <b>must</b> be <code>volatile</code>. Without it, another thread can see a non-null reference to an object whose constructor writes are not yet visible. The local variable avoids a second volatile read. Interviewers ask for it often, but it is rarely the best choice today.' },
     { title: 'Thread-safe singleton 2 · holder idiom and enum', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 
@@ -1306,7 +1306,7 @@ public class Main {
 // Registry created
 // holder: distinct instances = 1
 // enum: 1000 ids, unique = 1000, max = 1000`,
-      note: '<b>Holder idiom</b>: lazy and lock-free; the JVM runs a class initializer once and safely, on first access to <code>Holder</code>. The preferred lazy singleton in plain Java. <b>enum</b>: the simplest, also safe against serialization and reflection, but eager (created when the enum class initializes). In Spring, a bean is already a singleton; you rarely need either.' },
+      note: '<b>Holder idiom</b>: lazy and lock-free. The JVM runs a class initializer once and safely, on first access to <code>Holder</code>. It is the preferred lazy singleton in plain Java. <b>enum</b>: the simplest, and also safe against serialization and reflection. But it is eager: the instance is created when the enum class initializes. In Spring, a bean is already a singleton, so you rarely need either.' },
     { title: 'Dining philosophers 1 · resource ordering (lower fork first)', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -1346,7 +1346,7 @@ public class Main {
 // prints:
 // meals per philosopher = [100, 100, 100, 100, 100]
 // no deadlock`,
-      note: 'Five philosophers, five forks, each needs both neighbours’ forks. Naively “left then right” deadlocks when all pick up their left fork together. Fix: number the forks and always take the lower number first. One philosopher then reaches the other way, so the cycle can’t close. This is lock ordering again.' },
+      note: 'Five philosophers share five forks, and each needs the forks on both sides. The naive “left then right” deadlocks when all pick up their left fork together. Fix: number the forks and always take the lower number first. One philosopher then reaches the other way, so the cycle can’t close. This is lock ordering again.' },
     { title: 'Dining philosophers 2 · tryLock: put the left fork back', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -1392,7 +1392,7 @@ public class Main {
 // prints:
 // meals per philosopher = [100, 100, 100, 100, 100]
 // no deadlock`,
-      note: 'Each philosopher takes the left fork, then <i>tries</i> the right one with a timeout. On failure they put the left fork down, wait a random moment, and try again. No ordering rule is needed. The random pause prevents livelock. Good when locks can’t be globally ordered.' },
+      note: 'Each philosopher takes the left fork, then <i>tries</i> the right one with a timeout. On failure, they put the left fork down, wait a random moment, and try again. No ordering rule is needed. The random pause prevents livelock. Good when locks can’t be globally ordered.' },
     { title: 'Dining philosophers 3 · a waiter (Semaphore with N−1 seats)', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -1436,6 +1436,6 @@ public class Main {
 // prints:
 // meals per philosopher = [100, 100, 100, 100, 100]
 // never more than 4 seated: true`,
-      note: 'Let at most four of the five sit at the table at once (a <code>Semaphore(N-1)</code>). With one seat empty, at least one seated philosopher can always get both forks, so a cycle can’t form. Plain left-then-right fork order is fine. This is “limit concurrency to break the cycle”.' }
+      note: 'Let at most four of the five sit at the table at once, with a <code>Semaphore(N-1)</code>. With one seat empty, at least one seated philosopher can always get both forks, so a cycle can’t form. Plain left-then-right fork order is then fine. This is “limit concurrency to break the cycle”.' }
   ]
 });

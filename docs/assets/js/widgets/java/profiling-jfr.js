@@ -146,8 +146,8 @@ IA.widget('profiling-jfr', (root, ctx) => {
     const st = [];
     if (mode === 'bias') {
       const ticks = [5, 15, 25, 35, 45, 55, 65, 75, 85, 95];
-      ticks.forEach((t, i) => st.push({ run: () => { S.ticks.push({ t, snap: POLLS.find((p) => p >= t) }); }, t: i === 0 ? 'Every 10 ms the profiler wants a sample. The thread is in <code>Report.build</code>.' : i === 1 ? 'Now the thread is deep inside <code>Crc.update</code>. It’s a tight <code>int</code> loop the JIT compiled <b>with no safepoint check</b> inside.' : `Sample at ${t} ms.` }));
-      st.push({ run: () => { S.biased = true; }, t: 'A <b>safepoint-biased</b> sampler (JVMTI <code>GetAllStackTraces</code>, older tools) can’t stop the thread where it is. It waits for the next safepoint check (orange arrows). So every sample during the loop lands at its exit, back in <code>Report.build</code>.' });
+      ticks.forEach((t, i) => st.push({ run: () => { S.ticks.push({ t, snap: POLLS.find((p) => p >= t) }); }, t: i === 0 ? 'Every 10 ms the profiler wants a sample. The thread is in <code>Report.build</code>.' : i === 1 ? 'Now the thread is deep inside <code>Crc.update</code>. It is a tight <code>int</code> loop that the just-in-time (JIT) compiler compiled <b>with no safepoint check</b> inside.' : `Sample at ${t} ms.` }));
+      st.push({ run: () => { S.biased = true; }, t: 'A <b>safepoint-biased</b> sampler (older tools using the JVM Tool Interface, JVMTI) cannot stop the thread where it is. It waits for the next safepoint check (orange arrows). So every sample during the loop lands at its exit, back in <code>Report.build</code>.' });
       st.push({ run: () => { S.showBiased = true; }, t: 'So the biased profile says <b>Report.build is 90%</b> and <b>Crc.update is 0%</b>. You would optimize the wrong method.' });
       st.push({ run: () => { S.showTrue = true; S.biased = false; }, t: 'async-profiler and JFR’s sampler record the stack wherever the thread is: <b>Crc.update 7/10</b>. Add <code>-XX:+DebugNonSafepoints</code> so samples in inlined code get the right method and line.' });
       return st;
@@ -157,7 +157,7 @@ IA.widget('profiling-jfr', (root, ctx) => {
     const finale = {
       cpu: [['Pattern.compile', 'BeanSerializer.serialize'], 'Read the <b>plateaus</b>: wide boxes with nothing on top are time spent right there. <code>Pattern.compile</code> on every request (16%) is the easy win. Compile it once into a <code>static final Pattern</code>. Serialization (30%) is biggest, but harder to shrink. Note what is <i>missing</i>: the database and partner call barely show in a CPU profile.'],
       wall: [['LockSupport.park', 'SocketInputStream.read', 'HikariPool.getConnection'], 'Same service, wall clock. Now <b>waiting</b> dominates. Request threads park in <code>HikariPool.getConnection</code>: the pool is too small, or connections are held too long. They also sit in socket reads on the partner. The CPU profile showed none of this. Idle pool threads in <code>getTask</code> appear too, so filter to request threads.'],
-      alloc: [['ByteArrayBuilder.<init> (byte[])', 'String.format (byte[], String)'], 'Allocation view, weighted by bytes. Jackson buffers and <code>String.format</code> in a log line make most of the garbage. That drives young-GC frequency. Fix those sites first (reuse the <code>ObjectMapper</code>, stream output, parameterized logging). Then think about GC flags.']
+      alloc: [['ByteArrayBuilder.<init> (byte[])', 'String.format (byte[], String)'], 'Allocation view, weighted by bytes. Jackson buffers and <code>String.format</code> in a log line make most of the garbage. That garbage drives how often young garbage collection (GC) runs. Fix those sites first (reuse the <code>ObjectMapper</code>, stream output, parameterized logging). Then think about GC flags.']
     }[mode];
     st.push({ run: () => { S.hl = finale[0]; S.last = null; }, t: finale[1] });
     return st;
@@ -165,7 +165,7 @@ IA.widget('profiling-jfr', (root, ctx) => {
   function reset() {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0;
     S = { samples: [], last: null, hl: null, ticks: [], biased: false, showBiased: false, showTrue: false };
-    hoverLine.textContent = mode === 'bias' ? '' : 'Hover a box to see its share.';
+    hoverLine.textContent = mode === 'bias' ? '' : 'Hover over a box to see its share.';
     steps = plan(); render(); bStep.disabled = false;
     say({ cpu: 'An order API under load. Each step merges a batch of CPU samples into the flame graph. Press Play or Step.', wall: 'The same API, sampled by wall clock: every thread, running or not.', alloc: 'The same API, sampled by bytes allocated.', bias: 'Why some profilers blame the wrong method.' }[mode]);
   }
