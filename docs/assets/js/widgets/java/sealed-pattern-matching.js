@@ -98,7 +98,7 @@ IA.widget('sealed-pattern-matching', (root, ctx) => {
       }
       if (c.t === 'null') {
         marks[i] = ['✓ match', 'ok'];
-        st.push({ l: c.line, marks: { ...marks }, cur: i, node: 'null', s: '<code>case null</code> (Java 21+) handles null inside the switch. Without it, a pattern switch on null throws <b>NullPointerException</b>, just as old-style switches always did.', done: true, res: c.res() });
+        st.push({ l: c.line, marks: { ...marks }, cur: i, node: 'null', s: '<code>case null</code> (Java 21+) handles null inside the switch. Without it, a pattern switch on null throws <b>NullPointerException</b>, as old-style switches always did.', done: true, res: c.res() });
         break;
       }
       marks[i] = ['✓ type', 'hot'];
