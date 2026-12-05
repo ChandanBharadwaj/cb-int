@@ -34,7 +34,7 @@ IA.register({
   },
   visual: {
     title: 'Watch a list change',
-    caption: 'Choose an example and press <b>Step</b>. Each box shows a name and the value it refers to. The highlighted box has just changed. Compare the Python on the left with the Java line under it.'
+    caption: 'Choose an example and press <b>Step</b>. Each box shows a name and the value it refers to. The highlighted box changed in this step. Compare the Python on the left with the Java line under it.'
   },
   playground: {
     kind: 'python',
