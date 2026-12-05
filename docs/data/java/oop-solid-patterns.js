@@ -76,7 +76,7 @@ class PaymentService {
             .charge(req);
     }
 }` },
-    { title: 'Order flow fails when the analytics service is down', symptom: '<code>POST /orders</code> returns HTTP 500 whenever an analytics endpoint times out.', diagnose: 'The stack trace shows <code>AnalyticsClient.track</code> called directly from <code>OrderService.place</code> inside the transaction.', cause: 'The order service calls every side effect itself (email, analytics, loyalty). One failing side effect aborts the request. The transaction also stays open during slow HTTP calls.', fix: 'Publish an <code>OrderPlaced</code> event (Observer). Side effects subscribe with <code>@TransactionalEventListener(phase = AFTER_COMMIT)</code>, so they run only after the order is committed. Add <code>@Async</code> to run them on another thread. Each listener handles its own errors.', fixCode: `@Service
+    { title: 'Order flow fails when the analytics service is down', symptom: '<code>POST /orders</code> returns HTTP 500 whenever an analytics endpoint times out.', diagnose: '// The stack trace shows AnalyticsClient.track called directly from OrderService.place inside the transaction.', cause: 'The order service calls every side effect itself (email, analytics, loyalty). One failing side effect aborts the request. The transaction also stays open during slow HTTP calls.', fix: 'Publish an <code>OrderPlaced</code> event (Observer). Side effects subscribe with <code>@TransactionalEventListener(phase = AFTER_COMMIT)</code>, so they run only after the order is committed. Add <code>@Async</code> to run them on another thread. Each listener handles its own errors.', fixCode: `@Service
 class OrderService {
     private final ApplicationEventPublisher events;
     OrderService(ApplicationEventPublisher events) { this.events = events; }
@@ -94,7 +94,7 @@ class AnalyticsListener {
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     void on(OrderPlaced e) { /* call analytics; failures are logged, not propagated */ }
 }` },
-    { title: 'Unit tests need a real SMTP server', symptom: 'The signup test suite takes minutes. It fails on the continuous integration (CI) server, which has no network access.', diagnose: '<code>SignupService</code> creates <code>new SmtpClient(host, port)</code> in its constructor.', cause: 'This violates DIP. The high-level service depends on a concrete low-level mail (SMTP) client that it creates itself.', fix: 'Introduce a <code>Notifier</code> interface and inject it. Tests pass a fake or a lambda. Production wiring stays in the Spring configuration.', fixCode: `@Service
+    { title: 'Unit tests need a real SMTP server', symptom: 'The signup test suite takes minutes. It fails on the continuous integration (CI) server, which has no network access.', diagnose: '// SignupService creates new SmtpClient(host, port) in its constructor.', cause: 'This violates DIP. The high-level service depends on a concrete low-level mail (SMTP) client that it creates itself.', fix: 'Introduce a <code>Notifier</code> interface and inject it. Tests pass a fake or a lambda. Production wiring stays in the Spring configuration.', fixCode: `@Service
 class SignupService {
     private final Notifier notifier;
     SignupService(Notifier notifier) { this.notifier = notifier; }
