@@ -12,7 +12,7 @@ IA.widget('tricky-java-basics', (root, ctx) => {
         System.out.println("b");
         System.out.print("c");
     }
-}`, o: ['a\nb\nc', 'ab\nc', 'abc', 'a b\nc'], a: 1, x: '<code>print</code> writes without a newline; <code>println</code> adds one after its text.' },
+}`, o: ['a\nb\nc', 'ab\nc', 'abc', 'a b\nc'], a: 1, x: '<code>print</code> writes without a newline. <code>println</code> adds one after its text.' },
     // ---------- B2 Variables & primitive types ----------
     { t: 'Types & variables', s: 'java-types-variables', q: 'What does this print?', run: true, expect: '-2147483648\n-2147483648', code: `public class Main {
     public static void main(String[] args) {
@@ -28,14 +28,14 @@ IA.widget('tricky-java-basics', (root, ctx) => {
         Integer a = 127, b = 127, c = 128, d = 128;
         System.out.println((a == b) + " " + (c == d) + " " + c.equals(d));
     }
-}`, o: ['true true true', 'true false true', 'false false true', 'true false false'], a: 1, x: '<code>==</code> on wrappers asks “same object?”. Values −128..127 are cached, so 127 gives the same object. 128 (by default) does not. Compare values with <code>equals</code>.' },
+}`, o: ['true true true', 'true false true', 'false false true', 'true false false'], a: 1, x: '<code>==</code> on wrappers asks “same object?”. Autoboxing reuses cached objects for −128 to 127, so both 127s are the same object. With default JVM settings, each 128 is a new object. Compare values with <code>equals</code>.' },
     { t: 'Types & variables', s: 'java-types-variables', q: 'What does this print?', run: true, expect: '3.0 3.5 3', code: `public class Main {
     public static void main(String[] args) {
         double d = 7 / 2;
         System.out.println(d + " " + 7 / 2.0 + " " + (int) 3.99);
     }
-}`, o: ['3.5 3.5 4', '3.0 3.5 3', '3.5 3.5 3', '3 3.5 3'], a: 1, x: '<code>7 / 2</code> is whole-number division (3). Only then does it become <code>3.0</code>. Make one side a double to get 3.5. A cast to <code>int</code> cuts off the decimals.' },
-    { t: 'Types & variables', s: 'java-types-variables', q: 'What happens?', code: 'Integer n = null;\nint m = n;', o: ['m is 0', 'Compile error', 'NullPointerException at runtime when n is unboxed', 'm is null'], a: 2, x: 'Turning an <code>Integer</code> into an <code>int</code> calls <code>n.intValue()</code>, which throws a <code>NullPointerException</code>. It compiles fine. Common with <code>map.get(key)</code> stored in an <code>int</code>.' },
+}`, o: ['3.5 3.5 4', '3.0 3.5 3', '3.5 3.5 3', '3 3.5 3'], a: 1, x: '<code>7 / 2</code> is whole-number division (3). Only then is the result widened to <code>3.0</code>. Make one side a double to get 3.5. A cast to <code>int</code> cuts off the decimals.' },
+    { t: 'Types & variables', s: 'java-types-variables', q: 'What happens?', code: 'Integer n = null;\nint m = n;', o: ['m is 0', 'Compile error', 'NullPointerException at runtime when n is unboxed', 'm is null'], a: 2, x: 'Turning an <code>Integer</code> into an <code>int</code> (unboxing) calls <code>n.intValue()</code>. On <code>null</code>, that throws a <code>NullPointerException</code>. It compiles fine. This often happens when <code>map.get(key)</code> is stored in an <code>int</code>.' },
     // ---------- B3 Operators & control flow ----------
     { t: 'Operators & control flow', s: 'java-operators-control-flow', q: 'What does this print?', run: true, expect: '1 -3 -1', code: `public class Main {
     public static void main(String[] args) {
@@ -74,7 +74,7 @@ IA.widget('tricky-java-basics', (root, ctx) => {
         } while (i < 3);
         System.out.println(x + " " + i);
     }
-}`, o: ['12 5', '12 6', '12.7 6', 'Compile error: lossy conversion'], a: 1, x: '<code>+=</code> hides a cast: <code>x = (int) (x + 2.7)</code>, so 12. (<code>x = x + 2.7</code> would not compile.) A <code>do/while</code> body always runs at least once.' },
+}`, o: ['12 5', '12 6', '12.7 6', 'Compile error: lossy conversion'], a: 1, x: '<code>+=</code> hides a cast: <code>x = (int) (x + 2.7)</code>, so 12. (<code>x = x + 2.7</code> fails with “possible lossy conversion from double to int”.) A <code>do/while</code> body always runs at least once.' },
     // ---------- B4 Arrays & strings ----------
     { t: 'Arrays & strings', s: 'java-arrays-strings-basics', q: 'What does this print?', run: true, expect: 'hi 3345', code: `public class Main {
     public static void main(String[] args) {
@@ -82,7 +82,7 @@ IA.widget('tricky-java-basics', (root, ctx) => {
         s.toUpperCase();
         System.out.println(s + " " + (1 + 2 + "3" + 4 + 5));
     }
-}`, o: ['HI 3345', 'hi 15', 'hi 3345', 'hi 12345'], a: 2, x: 'Strings never change. <code>toUpperCase()</code> returns a new string, which is ignored here. <code>+</code> runs left to right: 1 + 2 is 3, then joining strings takes over: "33", "334", "3345".' },
+}`, o: ['HI 3345', 'hi 15', 'hi 3345', 'hi 12345'], a: 2, x: 'Strings are immutable: they never change. <code>toUpperCase()</code> returns a new string, which this code ignores. <code>+</code> runs left to right: 1 + 2 is 3, then joining strings takes over: "33", "334", "3345".' },
     { t: 'Arrays & strings', s: 'java-arrays-strings-basics', q: 'What does this print?', run: true, expect: 'false true', code: `public class Main {
     public static void main(String[] args) {
         String a = "java";
@@ -124,7 +124,7 @@ public class Main {
     public static void main(String[] args) {
         System.out.println(f(5) + " " + f(5L) + " " + f(Integer.valueOf(5)));
     }
-}`, o: ['int long int', 'int long Object', 'int int Object', 'Compile error: ambiguous'], a: 1, x: 'The compiler picks the method version at compile time, from the <b>declared</b> argument types. An <code>Integer</code> matches <code>Object</code> directly. So turning it into an <code>int</code> is never tried.' },
+}`, o: ['int long int', 'int long Object', 'int int Object', 'Compile error: ambiguous'], a: 1, x: 'The compiler picks the overload at compile time, from the <b>declared</b> argument types. An <code>Integer</code> matches <code>Object</code> without any conversion. So unboxing it to an <code>int</code> is never tried.' },
     { t: 'Methods', s: 'java-methods', q: 'What does this print?', run: true, expect: '0 6 9', code: `public class Main {
     static int sum(int... nums) {
         int s = 0;
@@ -135,8 +135,8 @@ public class Main {
     public static void main(String[] args) {
         System.out.println(sum() + " " + sum(1, 2, 3) + " " + sum(new int[] {4, 5}));
     }
-}`, o: ['Compile error: sum() needs an argument', '0 6 9', '0 6 45', 'NullPointerException'], a: 1, x: 'Varargs (<code>...</code>) is an array parameter. Zero arguments give an empty array, not null. You can also pass an array directly.' },
-    { t: 'Methods', s: 'java-methods', q: 'In <code>Main</code>, <code>void greet() { … }</code> is called from <code>public static void main</code> as <code>greet();</code>. Result?', o: ['It works', 'Compile error: non-static method greet() cannot be referenced from a static context', 'NullPointerException', 'It runs on a default Main instance'], a: 1, x: '<code>main</code> is static, so there is no <code>this</code>. Make <code>greet</code> static, or create an object: <code>new Main().greet()</code>.' },
+}`, o: ['Compile error: sum() needs an argument', '0 6 9', '0 6 45', 'NullPointerException'], a: 1, x: 'A varargs parameter (<code>int...</code>) is an array parameter. Zero arguments give an empty array, not null. You can also pass an array directly.' },
+    { t: 'Methods', s: 'java-methods', q: 'In <code>Main</code>, <code>void greet() { … }</code> is called from <code>public static void main</code> as <code>greet();</code>. Result?', o: ['It works', 'Compile error: non-static method greet() cannot be referenced from a static context', 'NullPointerException', 'It runs on a default Main instance'], a: 1, x: '<code>main</code> is static, so there is no <code>this</code> object to call <code>greet</code> on. Make <code>greet</code> static, or create an object: <code>new Main().greet()</code>.' },
     // ---------- B6 Classes & objects ----------
     { t: 'Classes & objects', s: 'java-classes-objects', q: 'What does this print?', run: true, expect: 'null', code: `public class Main {
     static class Person {
@@ -166,8 +166,8 @@ public class Main {
         System.out.println(a.id + " " + b.id + " " + Counter.count);
     }
 }`, o: ['1 1 1', '1 2 2', '2 2 2', '1 2 1'], a: 1, x: 'A <code>static</code> field belongs to the class: one copy shared by all objects. An instance field is per object.' },
-    { t: 'Classes & objects', s: 'java-classes-objects', q: 'Class <code>Point</code> declares only <code>Point(int x, int y)</code>. Another class writes <code>new Point()</code>. Result?', o: ['A point at (0, 0)', 'Compile error: the default no-arg constructor is only generated when a class declares no constructors', 'NullPointerException', 'A point with null fields'], a: 1, x: 'Once you write any constructor, Java no longer adds the implicit no-arg one. Add <code>Point() { this(0, 0); }</code> if you need it.' },
-    { t: 'Classes & objects', s: 'java-classes-objects', q: 'A field has <b>no</b> access modifier. Who can access it?', o: ['Everyone', 'Only the class itself', 'Classes in the same package', 'Subclasses only'], a: 2, x: 'No modifier means package-private: the same package only. <code>private</code> is the class only; <code>protected</code> adds subclasses; <code>public</code> is everyone.' },
+    { t: 'Classes & objects', s: 'java-classes-objects', q: 'Class <code>Point</code> declares only <code>Point(int x, int y)</code>. Another class writes <code>new Point()</code>. Result?', o: ['A point at (0, 0)', 'Compile error: the default no-arg constructor is only generated when a class declares no constructors', 'NullPointerException', 'A point with null fields'], a: 1, x: 'Once you write any constructor, the compiler no longer adds the implicit no-argument one. If you need it, add <code>Point() { this(0, 0); }</code>.' },
+    { t: 'Classes & objects', s: 'java-classes-objects', q: 'A field has <b>no</b> access modifier. Who can access it?', o: ['Everyone', 'Only the class itself', 'Classes in the same package', 'Subclasses only'], a: 2, x: 'No modifier means package-private: the same package only. <code>private</code> means the class only. <code>protected</code> adds subclasses. <code>public</code> means everyone.' },
     // ---------- B7 Inheritance & interfaces ----------
     { t: 'Inheritance & interfaces', s: 'java-inheritance-interfaces', q: 'What does this print?', run: true, expect: 'woof', code: `public class Main {
     static class Animal {
@@ -182,7 +182,7 @@ public class Main {
         Animal a = new Dog();
         System.out.println(a.sound());
     }
-}`, o: ['...', 'woof', 'Compile error: Animal has no Dog methods', 'ClassCastException'], a: 1, x: 'Overridden methods are picked at runtime from the <b>object’s</b> class, not the variable’s type. That is <i>polymorphism</i>.' },
+}`, o: ['...', 'woof', 'Compile error: Animal has no Dog methods', 'ClassCastException'], a: 1, x: 'The JVM picks an overridden method at run time from the <b>object’s</b> class, not the variable’s type. That is <i>polymorphism</i>.' },
     { t: 'Inheritance & interfaces', s: 'java-inheritance-interfaces', q: 'What does this print?', run: true, expect: 'A B', code: `public class Main {
     static class A {
         String name = "A";
@@ -198,7 +198,7 @@ public class Main {
         A x = new B();
         System.out.println(x.name + " " + x.get());
     }
-}`, o: ['B B', 'A A', 'A B', 'B A'], a: 2, x: 'Fields are <b>not</b> polymorphic: <code>x.name</code> uses the declared type <code>A</code>. Methods are: <code>x.get()</code> runs <code>B.get()</code>. Keep fields private and expose methods.' },
+}`, o: ['B B', 'A A', 'A B', 'B A'], a: 2, x: 'Fields are <b>not</b> picked at run time: <code>x.name</code> uses the declared type <code>A</code>. Methods are: <code>x.get()</code> runs <code>B.get()</code>. Keep fields private and expose methods.' },
     { t: 'Inheritance & interfaces', s: 'java-inheritance-interfaces', q: 'What does this print?', run: true, expect: 'AB', code: `public class Main {
     static class A {
         A() { System.out.print("A"); }
@@ -212,7 +212,7 @@ public class Main {
         System.out.println();
     }
 }`, o: ['B', 'BA', 'AB', 'A'], a: 2, x: 'Every constructor first calls a parent constructor. If you write none, the compiler adds <code>super()</code>. So the parent part is built first.' },
-    { t: 'Inheritance & interfaces', s: 'java-inheritance-interfaces', q: 'Class <code>C</code> implements interfaces <code>X</code> and <code>Y</code>, and both declare <code>default String hi()</code>. <code>C</code> does not override <code>hi</code>. Result?', o: ['X’s version wins (listed first)', 'Y’s version wins (listed last)', 'Compile error: C must override hi() to resolve the conflict', 'Runtime error when hi() is called'], a: 2, x: 'With two conflicting defaults, the class must override the method. It can delegate with <code>X.super.hi()</code>.' },
+    { t: 'Inheritance & interfaces', s: 'java-inheritance-interfaces', q: 'Class <code>C</code> implements interfaces <code>X</code> and <code>Y</code>, and both declare <code>default String hi()</code>. <code>C</code> does not override <code>hi</code>. Result?', o: ['X’s version wins (listed first)', 'Y’s version wins (listed last)', 'Compile error: C must override hi() to resolve the conflict', 'Runtime error when hi() is called'], a: 2, x: 'With two conflicting defaults, the class must override the method. Otherwise compilation fails (“inherits unrelated defaults”). The override can delegate with <code>X.super.hi()</code>.' },
     // ---------- B8 Collections ----------
     { t: 'Collections', s: 'java-collections-basics', q: 'What does this print?', run: true, expect: 'UOE', code: `import java.util.List;
 
@@ -226,7 +226,7 @@ public class Main {
             System.out.println("UOE");
         }
     }
-}`, o: ['[1, 2, 3]', '[1, 2]', 'UOE', 'Compile error'], a: 2, x: '<code>List.of</code> (Java 9+) returns a list you <b>can’t change</b>. <code>add</code> compiles but throws at runtime. Need to change it? Wrap it: <code>new ArrayList&lt;&gt;(List.of(…))</code>.' },
+}`, o: ['[1, 2, 3]', '[1, 2]', 'UOE', 'Compile error'], a: 2, x: '<code>List.of</code> (Java 9+) returns a list you <b>can’t change</b>. <code>add</code> compiles but throws <code>UnsupportedOperationException</code> at run time. Need to change it? Copy it: <code>new ArrayList&lt;&gt;(List.of(…))</code>.' },
     { t: 'Collections', s: 'java-collections-basics', q: 'What does this print?', run: true, expect: '[30]', code: `import java.util.ArrayList;
 import java.util.List;
 
@@ -248,7 +248,7 @@ public class Main {
         m.put("a", 2);
         System.out.println(m.size() + " " + m.get("a") + " " + m.get("z") + " " + m.getOrDefault("z", 0));
     }
-}`, o: ['2 1 null 0', '1 2 null 0', '1 2 0 0', '1 1 null 0'], a: 1, x: 'Keys are unique: a second <code>put</code> replaces the value. <code>get</code> on a missing key returns <code>null</code> (careful when storing it in an <code>int</code>). <code>getOrDefault</code> avoids that.' }
+}`, o: ['2 1 null 0', '1 2 null 0', '1 2 0 0', '1 1 null 0'], a: 1, x: 'Keys are unique, so a second <code>put</code> replaces the value. <code>get</code> on a missing key returns <code>null</code>. Storing that <code>null</code> in an <code>int</code> throws <code>NullPointerException</code>. <code>getOrDefault</code> avoids that.' }
   ];
   /*Q-END*/
   /*Q-END*/
@@ -334,7 +334,7 @@ public class Main {
     const pool = Q.filter((q) => topic === 'All' || q.t === topic); deck = shuffle(pool).slice(0, count);
     bPlay.textContent = '▶ Start'; bStep.textContent = 'Skip ›'; bStep.disabled = true; card.innerHTML = '';
     card.append(el('p', { html: `<b>${deck.length}</b> question${deck.length === 1 ? '' : 's'} (${topic === 'All' ? 'all topics' : topic}), <b>${secs} s</b> each. No running code: predict the result in your head, like in an interview.`, style: { margin: 0 } }));
-    renderStats(); say('Choose a topic, how many questions and the time limit, then press Start.');
+    renderStats(); say('Choose a topic, the number of questions and the time limit. Then press Start.');
   }
   bPlay.addEventListener('click', () => { reset(); started = true; bStep.disabled = false; bPlay.textContent = '↻ Restart'; show(); });
   bStep.addEventListener('click', next);

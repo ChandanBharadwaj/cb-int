@@ -45,23 +45,23 @@ IA.widget('errors-logging-flow', (root, ctx) => {
     const json = (lvl) => `{"level": "${lvl}", "logger": "app.orders", "msg": "${call === 'exc' ? 'charge failed' : 'order paid'}"${call === 'info' ? ', "order_id": 42' : ''}${call === 'exc' ? ', "exc_info": "Traceback … PaymentError: card declined"' : ''}}`;
     if (call === 'lib') {
       S.push({ at: 'urllib3', cls: { urllib3: 'on' }, cap: 'A library logs at INFO. <code>urllib3</code> has no level of its own, so its <b>effective level</b> is the first one set on the way up: root’s WARNING.' });
-      S.push({ at: 'urllib3', cls: { urllib3: 'no' }, rec: false, cap: 'INFO &lt; WARNING: dropped before a LogRecord is even created. This is why library INFO logs “disappear”: set <code>logging.getLogger("urllib3").setLevel(logging.INFO)</code> if you want them.' });
+      S.push({ at: 'urllib3', cls: { urllib3: 'no' }, rec: false, cap: 'INFO &lt; WARNING, so the call is dropped before a LogRecord is even created. This is why library INFO logs “disappear”. To see them, set <code>logging.getLogger("urllib3").setLevel(logging.INFO)</code>.' });
       return S;
     }
-    S.push({ at: 'app.orders', cls: { 'app.orders': 'on' }, cap: `<code>${C.code}</code> on logger <code>app.orders</code>. First check: <code>isEnabledFor(${C.lvl})</code> against the <b>effective</b> level, inherited from <code>app</code>: INFO.` });
+    S.push({ at: 'app.orders', cls: { 'app.orders': 'on' }, cap: `<code>${C.code}</code> on logger <code>app.orders</code>. First check: <code>isEnabledFor(${C.lvl})</code> against the <b>effective</b> level. <code>app.orders</code> inherits INFO from <code>app</code>.` });
     if (call === 'debug') {
-      S.push({ at: 'app.orders', cls: { 'app.orders': 'no' }, cap: 'DEBUG &lt; INFO: the call returns immediately. No record is built and <code>cart</code> is never formatted. That cheap early exit is why you pass <code>%s</code> arguments instead of f-strings.' });
+      S.push({ at: 'app.orders', cls: { 'app.orders': 'no' }, cap: 'DEBUG &lt; INFO, so the call returns immediately. No record is built, and <code>cart</code> is never formatted. This cheap early exit is why you pass <code>%s</code> arguments instead of f-strings.' });
       return S;
     }
     S.push({ at: 'app.orders', cls: { 'app.orders': 'ok' }, rec: true, cap: `Enabled. A <b>LogRecord</b> is created: name, level, msg + args, file and line, thread, taskName (3.12+)${call === 'info' ? ', plus <code>order_id=42</code> from <code>extra</code>' : ', plus <code>exc_info</code>, because <code>log.exception</code> is meant to be called inside <code>except</code>'}.` });
     S.push({ at: 'app', cls: { 'app.orders': 'ok', app: 'on' }, rec: true, up1: true, cap: '<code>app.orders</code> has no handlers. <code>propagate</code> is True (the default), so the record goes to the parent’s handlers. Note: the parent logger’s <i>level</i> is not checked again.' });
-    S.push({ at: 'h1', cls: { 'app.orders': 'ok', app: 'ok' }, hcls: { h1: 'on' }, rec: true, up1: true, cap: '<code>app</code>’s handler: its own level (INFO) passes, its <b>JSON formatter</b> turns the record into one line, and it writes to stdout.', stdout: json(C.lvl) });
+    S.push({ at: 'h1', cls: { 'app.orders': 'ok', app: 'ok' }, hcls: { h1: 'on' }, rec: true, up1: true, cap: 'The handler on <code>app</code> has its own level (INFO), and the record passes it. Its <b>JSON formatter</b> turns the record into one line, which the handler writes to stdout.', stdout: json(C.lvl) });
     if (!prop) {
-      S.push({ at: 'app', cls: { 'app.orders': 'ok', app: 'ok' }, hcls: { h1: 'ok', h2: 'off' }, cut: true, rec: true, up1: true, stdout: json(C.lvl), cap: '<code>app.propagate = False</code>: the journey stops here. Root’s handler never sees the record, so there is exactly one copy, in JSON.' });
+      S.push({ at: 'app', cls: { 'app.orders': 'ok', app: 'ok' }, hcls: { h1: 'ok', h2: 'off' }, cut: true, rec: true, up1: true, stdout: json(C.lvl), cap: '<code>app.propagate = False</code>, so the journey stops here. Root’s handler never sees the record. There is exactly one copy, in JSON.' });
       return S;
     }
     S.push({ at: 'root', cls: { 'app.orders': 'ok', app: 'ok', root: 'on' }, hcls: { h1: 'ok' }, rec: true, up1: true, up2: true, stdout: json(C.lvl), cap: '<code>app.propagate</code> is True too, so the record continues to <b>root</b>. Root’s level is WARNING, but that is <b>not checked</b> during propagation, even for an INFO record.' });
-    S.push({ at: 'h2', cls: { 'app.orders': 'ok', app: 'ok', root: 'ok' }, hcls: { h1: 'ok', h2: 'on' }, rec: true, up1: true, up2: true, stdout: json(C.lvl), stderr: text(C.lvl), cap: 'Root’s handler (level NOTSET) accepts it and its text formatter writes a second copy to stderr. <b>Every event is logged twice</b>, in two formats. Fix: handlers only on root, or <code>propagate = False</code> on <code>app</code>.' });
+    S.push({ at: 'h2', cls: { 'app.orders': 'ok', app: 'ok', root: 'ok' }, hcls: { h1: 'ok', h2: 'on' }, rec: true, up1: true, up2: true, stdout: json(C.lvl), stderr: text(C.lvl), cap: 'Root’s handler (level NOTSET) accepts it, and its text formatter writes a second copy to stderr. <b>Every event is logged twice</b>, in two formats. Fix: put handlers only on root, or set <code>propagate = False</code> on <code>app</code>.' });
     return S;
   }
   let call = 'info', prop = true, k = 0, gen = 0, running = false, S = plan(call, prop);

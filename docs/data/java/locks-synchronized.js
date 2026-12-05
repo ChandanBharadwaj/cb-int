@@ -214,7 +214,7 @@ public class Main {
             return x;
         } finally { lock.unlock(); }
     }
-}`, note: 'This is essentially <code>ArrayBlockingQueue</code>. In real code, use the JDK class.' },
+}`, note: 'This is how <code>ArrayBlockingQueue</code> works inside. In real code, use the JDK class.' },
     { title: 'Two locks without deadlock', lang: 'java', code: `// transfer between accounts: always lock the lower id first
 void transfer(Account a, Account b, BigDecimal amt) {
     Account first = a.id() < b.id() ? a : b;
@@ -237,7 +237,7 @@ boolean tryTransfer(Account a, Account b, BigDecimal amt) throws InterruptedExce
         try { a.debit(amt); b.credit(amt); return true; }
         finally { b.lock().unlock(); }
     } finally { a.lock().unlock(); }
-}`, note: 'In a service backed by Postgres, the row locks (<code>SELECT … FOR UPDATE</code> in id order) are usually the real lock. They work across pods.' },
+}`, note: 'In a service backed by Postgres, the database row locks are usually the real lock (<code>SELECT … FOR UPDATE</code>, in id order). They work across pods.' },
     { title: 'StampedLock optimistic read', lang: 'java', code: `final class Position {
     private double lat, lon;
     private final StampedLock sl = new StampedLock();
@@ -249,7 +249,7 @@ boolean tryTransfer(Account a, Account b, BigDecimal amt) throws InterruptedExce
     }
 
     double distanceTo(double tLat, double tLon) {
-        long s = sl.tryOptimisticRead();      // no lock, just a version stamp
+        long s = sl.tryOptimisticRead();      // no lock, only a version stamp
         double la = lat, lo = lon;            // copy into locals
         if (!sl.validate(s)) {                // a writer got in: fall back to a real read lock
             s = sl.readLock();
@@ -258,7 +258,7 @@ boolean tryTransfer(Account a, Account b, BigDecimal amt) throws InterruptedExce
         }
         return haversine(la, lo, tLat, tLon); // use only the validated copies
     }
-}`, note: 'Not reentrant, no Conditions. Never use optimistically read values (follow pointers, index arrays) before <code>validate</code> succeeds.' },
+}`, note: 'Not reentrant, and no Conditions. Don’t act on optimistically read values before <code>validate</code> succeeds. For example, don’t follow them as pointers or use them as array indexes.' },
     { title: 'synchronized · method vs block vs static', lang: 'java', code: `import java.util.*;
 
 public class Main {
@@ -325,7 +325,7 @@ public class Main {
 // synchronized block  : 400000
 // static synchronized : 400000
 // mixed locks lost updates? true      <- usually true on a multi-core machine; it is a race`,
-      note: '<b>synchronized method</b>: the whole method is one critical section, locked on <code>this</code>. <b>synchronized block</b> on a private lock: keep the critical section small and stop outsiders locking your object. <b>static synchronized</b>: locks the <code>Class</code> object, for static state. The last case shows why mixing the two protects nothing: they are different locks.' },
+      note: '<ul><li><b>synchronized method</b>: the whole method is one critical section, locked on <code>this</code>.</li><li><b>synchronized block</b> on a private lock: keeps the critical section small, and outside code can’t take your lock.</li><li><b>static synchronized</b>: locks the <code>Class</code> object. Use it for static state.</li></ul>The last case mixes static and instance methods. They use two different locks, so the field is not protected.' },
     { title: 'ReentrantLock · lock, tryLock(timeout), lockInterruptibly', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.locks.*;
 
@@ -389,7 +389,7 @@ public class Main {
 // 3 tryLock(100 ms)    = false after >= 100 ms: true
 // 4 waiter interrupted while waiting -> gives up cleanly
 // 5 tryLock(2 s)       = true`,
-      note: '<b>lock()</b> in try/finally: the plain replacement for <code>synchronized</code> (and on Java 21–23 it does not pin virtual threads). <b>tryLock(timeout)</b>: you would rather fail or retry than wait forever, e.g. to avoid deadlock. <b>lockInterruptibly()</b>: waiting must be cancellable (shutdown, <code>Future.cancel(true)</code>).' },
+      note: '<ul><li><b>lock()</b> in try/finally: the direct replacement for <code>synchronized</code>. On Java 21–23 it does not pin virtual threads.</li><li><b>tryLock(timeout)</b>: you would rather fail or retry than wait forever, for example to avoid deadlock.</li><li><b>lockInterruptibly()</b>: the wait must be cancellable (shutdown, <code>Future.cancel(true)</code>).</li></ul>' },
     { title: 'ReadWriteLock · a read-mostly cache', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -452,7 +452,7 @@ public class Main {
 // readers overlapped (max > 1): true
 // reader returned EUR, readers inside during write = 0
 // now USD`,
-      note: 'Fits data read far more often than written, where reads take some time (config, reference data). Readers share the read lock; a writer waits for them and then has the map to itself. For simple key-value caches, <code>ConcurrentHashMap</code> is usually simpler and faster.' },
+      note: 'Fits data that is read far more often than written, where each read takes some time (config, reference data). Readers share the read lock. A writer waits for them to leave, then has the map to itself. For plain key-value caches, <code>ConcurrentHashMap</code> is usually simpler and faster.' },
     { title: 'StampedLock · optimistic read with fallback', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.locks.*;
 
@@ -468,7 +468,7 @@ public class Main {
         }
 
         double distance(Runnable betweenReadAndValidate) {
-            long stamp = sl.tryOptimisticRead();         // no lock, just a version number
+            long stamp = sl.tryOptimisticRead();         // no lock, only a version number
             double cx = x, cy = y;                       // copy into locals FIRST
             betweenReadAndValidate.run();                // (demo hook: a writer may sneak in)
             if (!sl.validate(stamp)) {                   // a write happened: our copy may be torn
@@ -509,7 +509,7 @@ public class Main {
 // 1 distance = 5.0, fallbacks = 0
 // 2 distance = 10.0, fallbacks = 1
 // 3 every read was a consistent (x, y) pair: true`,
-      note: 'Fits tiny, very hot read paths (coordinates, a price, a config snapshot) where readers vastly outnumber writers. The optimistic read takes no lock at all; you must copy the fields into locals, then <code>validate()</code>. Not reentrant, no <code>Condition</code>s, so keep it to small value holders.' },
+      note: 'Fits tiny, very hot read paths where readers far outnumber writers: coordinates, a price, a config snapshot. The optimistic read takes no lock at all. You must copy the fields into locals, then call <code>validate()</code>. It is not reentrant and has no <code>Condition</code>s, so keep it to small value holders.' },
     { title: 'wait/notify vs Condition · a one-slot mailbox', lang: 'java', code: `import java.util.*;
 import java.util.concurrent.locks.*;
 
@@ -578,7 +578,7 @@ public class Main {
 // prints:
 // wait/notifyAll : [1, 2, 3, 4, 5]
 // Condition      : [1, 2, 3, 4, 5]`,
-      note: 'Both do the same job: sleep until a condition on shared state becomes true. <b>wait/notifyAll</b>: built into every object, fine for one condition. <b>Lock + Condition</b>: several wait sets on one lock (“not full” and “not empty”), timed waits, and it works with <code>tryLock</code>. In both: wait in a <code>while</code> loop, signal while holding the lock.' },
+      note: 'Both do the same job: sleep until a condition on shared state becomes true.<ul><li><b>wait/notifyAll</b>: built into every object. Fine for one condition.</li><li><b>Lock + Condition</b>: several wait sets on one lock (“not full” and “not empty”), timed waits, and <code>tryLock</code>.</li></ul>In both, wait in a <code>while</code> loop, and signal while holding the lock.' },
     { title: 'volatile · a stop flag (and two alternatives)', lang: 'java', code: `import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
 
@@ -628,6 +628,6 @@ public class Main {
 // 2 cleanup ran once by stopper
 // 3 blocked consumer woken by interrupt
 // 3 still alive? false`,
-      note: '<b>volatile boolean</b>: one thread writes, others only read; the simplest stop signal. <b>AtomicBoolean</b>: when you also need compare-and-set (“stop only once”). <b>interrupt</b>: when the worker blocks in <code>sleep</code>/<code>take</code>/<code>wait</code>, because a flag alone won’t wake it. Without <code>volatile</code>, the JIT may hoist the read out of the loop and the worker can spin forever.' }
+      note: '<ul><li><b>volatile boolean</b>: one thread writes, others only read. The simplest stop signal.</li><li><b>AtomicBoolean</b>: you also need compare-and-set (“stop only once”).</li><li><b>interrupt</b>: the worker blocks in <code>sleep</code>, <code>take</code> or <code>wait</code>, and a flag alone won’t wake it.</li></ul>Without <code>volatile</code>, the just-in-time (JIT) compiler may move the read out of the loop. The worker then spins forever.' }
   ]
 });
