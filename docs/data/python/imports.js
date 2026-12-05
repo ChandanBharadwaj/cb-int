@@ -154,7 +154,7 @@ finally:
   main.py           # import logging → your file, not the stdlib`, lang: 'text', why: 'The script’s directory is <code>sys.path[0]</code>. Python searches it before the standard library and <code>site-packages</code>. So any library that imports <code>logging</code> (or <code>random</code>, <code>json</code>, <code>email</code>…) gets your file too. It then fails with an <code>AttributeError</code> when it calls a function your file lacks.', fix: '<ul><li>Don’t name modules after stdlib or dependency modules. Put them in a package: <code>myapp/logging_utils.py</code>.</li><li>Check which file loads: <code>python -c "import logging; print(logging.__file__)"</code>.</li><li>On 3.13+, the error message names the shadowing file.</li></ul>' },
     { trap: 'Running a package module as a script', code: `$ python myapp/jobs/reindex.py
 ImportError: attempted relative import with no known parent package
-$ python -m myapp.jobs.reindex      # works`, lang: 'bash', why: 'Run as a script, the file is <code>__main__</code> and belongs to no package. Also, <code>sys.path[0]</code> is <code>myapp/jobs/</code>. So <code>from . import x</code> raises the <code>ImportError</code> above, and <code>import myapp</code> raises <code>ModuleNotFoundError</code>.', fix: 'Run modules with <code>python -m package.module</code> from the project root. Or expose them as console-script entry points in <code>pyproject.toml</code>.' },
+$ python -m myapp.jobs.reindex      # works`, lang: 'bash', why: 'Run as a script, the file is <code>__main__</code> and belongs to no package. Also, <code>sys.path[0]</code> is <code>myapp/jobs/</code>. So <code>from . import x</code> raises the <code>ImportError</code> above, and <code>import myapp</code> raises <code>ModuleNotFoundError</code> unless the package is installed.', fix: 'Run modules with <code>python -m package.module</code> from the project root. Or expose them as console-script entry points in <code>pyproject.toml</code>.' },
     { trap: '<code>from x import name</code> inside an import cycle', code: `# models.py
 from services import audit     # services is still half-built
 # services.py
@@ -169,13 +169,13 @@ importlib.reload(config)    # config.LEVEL is new; LEVEL is still the old object
   ],
   scenarios: [
     { title: 'Container cold start went from 2 s to 14 s',
-      symptom: 'After adding an “AI features” module, every pod (and every CLI invocation, even <code>--help</code>) takes 14 s to start. Readiness probes time out during deploys.',
+      symptom: 'After an “AI features” module was added, every pod takes 14 s to start. So does every CLI invocation, even <code>--help</code>. Readiness probes time out during deploys.',
       diagnose: `$ python -X importtime -c "import app.main" 2> import.log
 $ sort -t'|' -k2 -n import.log | tail -5
 import time:   1803211 | 11904877 | app.ai.embeddings      # cumulative µs`,
       diagnoseLang: 'bash',
-      cause: '<code>app/ai/embeddings.py</code> imports a large ML stack and loads a model at module level, and <code>app/__init__.py</code> imports <code>app.ai</code> eagerly, so every entry point pays for it.',
-      fix: 'Move the heavy import and the model load into a function that runs on first use, and stop re-exporting heavy submodules from package <code>__init__.py</code> files.',
+      cause: '<code>app/ai/embeddings.py</code> imports a large machine-learning (ML) stack and loads a model at module level. <code>app/__init__.py</code> imports <code>app.ai</code> on every import of <code>app</code>. So every entry point pays about 12 s for it.',
+      fix: 'Move the heavy import and the model load into a function that runs on first use. Stop re-exporting heavy submodules from package <code>__init__.py</code> files.',
       fixCode: `# app/ai/embeddings.py
 from functools import cache
 
@@ -187,12 +187,12 @@ def _model():
 def embed(texts: list[str]):
     return _model().encode(texts)` },
     { title: '<code>AttributeError: module \'random\' has no attribute \'choice\'</code> in a third-party library',
-      symptom: 'A data-science notebook folder suddenly fails inside an HTTP client library that uses <code>random.choice</code> for retries. Nothing in the library changed.',
+      symptom: 'Code in a data-science notebook folder suddenly fails inside an HTTP client library. The library uses <code>random.choice</code> for retries. Nothing in the library changed.',
       diagnose: `$ python -c "import random; print(random.__file__)"
 /home/dev/experiments/random.py`,
       diagnoseLang: 'bash',
-      cause: 'Someone saved an experiment as <code>random.py</code> next to the notebook. That directory is first on <code>sys.path</code>, so <i>every</i> <code>import random</code> in the process, including the library’s, gets the local file.',
-      fix: 'Rename the file (and delete its <code>__pycache__</code>). On 3.13 the error message names the shadowing file directly. Add a CI check that no module name collides with <code>sys.stdlib_module_names</code>.',
+      cause: 'Someone saved an experiment as <code>random.py</code> next to the notebook. That directory is first on <code>sys.path</code>. So <i>every</i> <code>import random</code> in the process gets the local file, including the library’s.',
+      fix: 'Rename the file and delete its <code>__pycache__</code>. On 3.13+, the error message names the shadowing file directly. Add a continuous integration (CI) check that no module name collides with <code>sys.stdlib_module_names</code>.',
       fixCode: `import pathlib, sys
 clashes = [p for p in pathlib.Path("src").rglob("*.py") if p.stem in sys.stdlib_module_names]
 assert not clashes, f"rename these: {clashes}"` },
@@ -203,8 +203,8 @@ from app.services.pricing import price_for      # new: for a helper method
 class Order: ...
 # app/services/pricing.py
 from app.models import Order                    # only used in annotations`,
-      cause: '<code>models</code> imports <code>pricing</code>, and <code>pricing</code> imports a name from <code>models</code> before <code>models</code> has defined it.',
-      fix: 'Annotation-only imports go under <code>TYPE_CHECKING</code> (with string or postponed annotations), and the helper call imports lazily or moves to the service layer.',
+      cause: '<code>models</code> imports <code>pricing</code>. <code>pricing</code> then imports a name from <code>models</code> before <code>models</code> has defined it.',
+      fix: 'Move imports used only in annotations under <code>TYPE_CHECKING</code>, with string or postponed annotations. For the helper call, import it inside the function that needs it, or move the call to the service layer.',
       fixCode: `# app/services/pricing.py
 from __future__ import annotations
 from typing import TYPE_CHECKING
@@ -213,11 +213,11 @@ if TYPE_CHECKING:
 
 def price_for(order: Order) -> int: ...` },
     { title: 'Every background job runs twice',
-      symptom: 'A worker started with <code>python worker.py</code> registers each job handler twice, so every job runs twice and sends duplicate emails.',
+      symptom: 'A worker started with <code>python worker.py</code> registers each job handler twice. Every job runs twice and sends duplicate emails.',
       diagnose: `print(__name__, id(sys.modules[__name__]))   # in worker.py: printed twice,
 # once as "__main__" and once as "worker"`,
-      cause: '<code>worker.py</code> defines the registry and handlers and is run as a script (<code>__main__</code>). A plugin module does <code>from worker import register</code>, which executes <code>worker.py</code> again as <code>worker</code>: a second registry, and the plugin registers into it as well.',
-      fix: 'Move the registry and handlers into a package module, keep the script a thin entry point, and run it with <code>python -m</code> or a console-script entry point.',
+      cause: '<code>worker.py</code> defines the registry and handlers, and runs as a script (<code>__main__</code>). A plugin module does <code>from worker import register</code>. That executes <code>worker.py</code> again, as <code>worker</code>. Now there is a second registry, and the plugin registers into it as well.',
+      fix: '<ul><li>Move the registry and handlers into a package module.</li><li>Keep the script a thin entry point.</li><li>Run it with <code>python -m</code> or a console-script entry point.</li></ul>',
       fixCode: `# jobs/registry.py  ← the only definition of REGISTRY
 # jobs/__main__.py
 from jobs.worker import main
@@ -238,7 +238,7 @@ import counter
 import counter
 counter.n += 1
 import counter as again
-print(again.n, again is counter)`, options: ['loading counter<br>1 True', 'loading counter<br>loading counter<br>0 False', 'loading counter<br>loading counter<br>loading counter<br>1 True', 'loading counter<br>0 True'], answer: 0, run: true, expect: 'loading counter\n1 True', explain: 'The first import executes the file and caches the module in <code>sys.modules</code>. Later imports, under any alias, return the <b>same object</b>, so the mutation is visible and the print runs once.' },
+print(again.n, again is counter)`, options: ['loading counter<br>1 True', 'loading counter<br>loading counter<br>0 False', 'loading counter<br>loading counter<br>loading counter<br>1 True', 'loading counter<br>0 True'], answer: 0, run: true, expect: 'loading counter\n1 True', explain: 'The first import executes the file and caches the module in <code>sys.modules</code>. Later imports, under any alias, return the <b>same object</b>. So the mutation is visible, and the print runs once.' },
     { kind: 'predict', q: 'Two modules import names from each other. What does this print?', code: `import sys, tempfile, pathlib
 sys.dont_write_bytecode = True
 tmp = pathlib.Path(tempfile.mkdtemp())
@@ -255,7 +255,7 @@ try:
     import a
 except ImportError as e:
     print(type(e).__name__, "partially initialized" in str(e))
-print("a" in sys.modules, "b" in sys.modules)`, options: ['Nothing is raised; prints True True', 'ImportError True<br>False False', 'ImportError True<br>True True', 'RecursionError'], answer: 1, run: true, expect: 'ImportError True\nFalse False', explain: '<code>a</code> is cached, starts running, imports <code>b</code>; <code>b</code> asks for <code>X</code> from the half-built <code>a</code>, which has no <code>X</code> yet. The error mentions a “partially initialized module”. When a module’s execution fails, the import system <b>removes it from <code>sys.modules</code></b>, so neither stays cached.' },
+print("a" in sys.modules, "b" in sys.modules)`, options: ['Nothing is raised; prints True True', 'ImportError True<br>False False', 'ImportError True<br>True True', 'RecursionError'], answer: 1, run: true, expect: 'ImportError True\nFalse False', explain: '<code>a</code> is cached, starts running, and imports <code>b</code>. <code>b</code> asks for <code>X</code> from the half-built <code>a</code>, which has no <code>X</code> yet. The <code>ImportError</code> mentions a “partially initialized module”. When a module’s execution fails, the import system <b>removes it from <code>sys.modules</code></b>. So neither module stays cached.' },
     { kind: 'predict', q: 'Same cycle, but <code>b</code> imports the module and reads the attribute later. What does this print?', code: `import sys, tempfile, pathlib
 sys.dont_write_bytecode = True
 tmp = pathlib.Path(tempfile.mkdtemp())
@@ -272,7 +272,7 @@ sys.path.insert(0, str(tmp))
 
 import a
 import b
-print(b.get())`, options: ['1', 'ImportError', 'AttributeError: partially initialized module', 'None'], answer: 0, run: true, expect: '1', explain: 'In <code>b</code>, <code>import a</code> just binds the (half-built) module object, which is fine. <code>a.X</code> is only looked up when <code>get()</code> is called, long after <code>a</code> finished running and defined <code>X</code>.' },
+print(b.get())`, options: ['1', 'ImportError', 'AttributeError: partially initialized module', 'None'], answer: 0, run: true, expect: '1', explain: 'In <code>b</code>, <code>import a</code> only binds the half-built module object, which is fine. Python looks up <code>a.X</code> only when <code>get()</code> is called. By then <code>a</code> has finished running and defined <code>X</code>.' },
     { kind: 'predict', q: 'This simulates <code>python app.py</code> for a file that imports itself. What does it print?', code: `import runpy, sys, tempfile, pathlib
 sys.dont_write_bytecode = True
 tmp = pathlib.Path(tempfile.mkdtemp())
@@ -282,7 +282,7 @@ import app
 """)
 sys.path.insert(0, str(tmp))
 
-runpy.run_path(str(tmp / "app.py"), run_name="__main__")`, options: ['running as __main__', 'running as __main__<br>running as app', 'running as app<br>running as __main__', 'An infinite loop of prints'], answer: 1, run: true, expect: 'running as __main__\nrunning as app', explain: 'The script runs as <code>__main__</code>. <code>import app</code> looks for <code>sys.modules["app"]</code>, finds nothing (the running module is cached as <code>__main__</code>), and executes the file <b>again</b> under the name <code>app</code>. Inside that second run, <code>import app</code> hits the cache, so there is no third.' },
+runpy.run_path(str(tmp / "app.py"), run_name="__main__")`, options: ['running as __main__', 'running as __main__<br>running as app', 'running as app<br>running as __main__', 'An infinite loop of prints'], answer: 1, run: true, expect: 'running as __main__\nrunning as app', explain: 'The script runs as <code>__main__</code>. <code>import app</code> looks for <code>sys.modules["app"]</code> and finds nothing, because the running module is cached as <code>__main__</code>. So it executes the file <b>again</b> under the name <code>app</code>. Inside that second run, <code>import app</code> hits the cache, so there is no third run.' },
     { kind: 'predict', q: 'What does this print?', code: `import sys, tempfile, pathlib
 sys.dont_write_bytecode = True
 tmp = pathlib.Path(tempfile.mkdtemp())
@@ -294,7 +294,7 @@ sys.path.insert(0, str(tmp))
 
 import shop.cart
 import shop.cart
-print("shop" in dir(), "cart" in dir())`, options: ['init cart<br>False True', 'init shop<br>init cart<br>True False', 'init shop<br>init cart<br>init shop<br>init cart<br>True True', 'init shop<br>init cart<br>True True'], answer: 1, run: true, expect: 'init shop\ninit cart\nTrue False', explain: 'Importing a submodule first imports every parent package, so <code>shop/__init__.py</code> runs before <code>cart.py</code>, each once. <code>import shop.cart</code> binds only the top-level name <code>shop</code>; reach the submodule as <code>shop.cart</code>.' },
+print("shop" in dir(), "cart" in dir())`, options: ['init cart<br>False True', 'init shop<br>init cart<br>True False', 'init shop<br>init cart<br>init shop<br>init cart<br>True True', 'init shop<br>init cart<br>True True'], answer: 1, run: true, expect: 'init shop\ninit cart\nTrue False', explain: 'Importing a submodule first imports every parent package. So <code>shop/__init__.py</code> runs before <code>cart.py</code>, each once. <code>import shop.cart</code> binds only the top-level name <code>shop</code>. You reach the submodule as <code>shop.cart</code>.' },
     { kind: 'predict', q: 'What does this print?', code: `import importlib, sys, tempfile, pathlib
 sys.dont_write_bytecode = True
 tmp = pathlib.Path(tempfile.mkdtemp())
@@ -305,9 +305,9 @@ import cfg
 from cfg import LEVEL
 (tmp / "cfg.py").write_text("""LEVEL = "debug" """)
 importlib.reload(cfg)
-print(cfg.LEVEL, LEVEL)`, options: ['debug debug', 'info info', 'debug info', 'info debug'], answer: 2, run: true, expect: 'debug info', explain: '<code>reload</code> re-executes the file into the same module object, so <code>cfg.LEVEL</code> is new. <code>from cfg import LEVEL</code> copied a reference into this namespace earlier, and nothing updates it.' },
-    { kind: 'concept', q: 'From the repository root you run <code>python tools/report.py</code>. What is <code>sys.path[0]</code>?', options: ['The repository root (current directory)', 'The <code>tools/</code> directory (absolute path)', '<code>site-packages</code>', 'An empty string'], answer: 1, explain: 'For a script, Python prepends the script’s directory, not the working directory. That is why <code>import mypackage</code> from the repo root fails inside <code>tools/report.py</code>, and why <code>python -m tools.report</code> (which prepends the current directory) behaves differently.' },
-    { kind: 'concept', q: 'Which statement about <code>if __name__ == "__main__":</code> is correct?', options: ['It makes the module load faster', 'Code under it runs when the file is executed directly, not when it is imported, which is also what the spawn start method of <code>multiprocessing</code> relies on', 'It is required for every module', 'It prevents the module from being imported twice'], answer: 1, explain: 'An imported module has <code>__name__</code> set to its dotted name. Process pools using <i>spawn</i> re-import your main module in each child, so unguarded top-level code would run again there. See <a href="threading-multiprocessing.html">Threads vs processes</a>.' }
+print(cfg.LEVEL, LEVEL)`, options: ['debug debug', 'info info', 'debug info', 'info debug'], answer: 2, run: true, expect: 'debug info', explain: '<code>reload</code> re-executes the file into the same module object, so <code>cfg.LEVEL</code> is new. <code>from cfg import LEVEL</code> copied a reference into this namespace earlier. Nothing updates that copy.' },
+    { kind: 'concept', q: 'From the repository root you run <code>python tools/report.py</code>. What is <code>sys.path[0]</code>?', options: ['The repository root (current directory)', 'The <code>tools/</code> directory (absolute path)', '<code>site-packages</code>', 'An empty string'], answer: 1, explain: 'For a script, Python prepends the script’s directory, not the working directory. So inside <code>tools/report.py</code>, <code>import mypackage</code> (which lives at the repo root) raises <code>ModuleNotFoundError</code>. <code>python -m tools.report</code> prepends the current directory instead, so the same import works.' },
+    { kind: 'concept', q: 'Which statement about <code>if __name__ == "__main__":</code> is correct?', options: ['It makes the module load faster', 'Code under it runs when the file is executed directly, not when it is imported. The spawn start method of <code>multiprocessing</code> relies on this', 'It is required for every module', 'It prevents the module from being imported twice'], answer: 1, explain: 'An imported module has <code>__name__</code> set to its dotted name. Process pools that use the <i>spawn</i> start method re-import your main module in each child process. Unguarded top-level code would run again in every child. See <a href="threading-multiprocessing.html">Threads vs processes</a>.' }
   ],
   interview: [
     { q: 'Walk through what happens on <code>import requests</code>.', a: '<ol><li>Check <code>sys.modules["requests"]</code>; on a hit, bind the name and stop.</li><li>Ask each finder on <code>sys.meta_path</code> for a spec: built-in modules, frozen modules, then <code>PathFinder</code>.</li><li><code>PathFinder</code> walks <code>sys.path</code> in order; for each entry a path-entry finder (cached in <code>sys.path_importer_cache</code>) looks for a package directory, a <code>.py</code>, a compiled <code>.pyc</code> or an extension module. First match returns a <code>ModuleSpec</code>.</li><li>The loader creates the module object, which is inserted into <code>sys.modules</code>, then executes its code in the module’s namespace.</li><li>The name <code>requests</code> is bound in the importing namespace.</li></ol>', lvl: 'core' },

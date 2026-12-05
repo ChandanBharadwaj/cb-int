@@ -60,7 +60,7 @@ IA.widget('dunder-methods', (root, ctx) => {
         { line: null, n: { c: 'Deck.__iter__', r: 'not defined', s: 'skip' }, cap: 'Then for <code>__iter__</code>, to scan the items.' },
         { line: 2, n: { c: '__getitem__(0), (1), (2)', r: '1, 2, 3', s: 'try' }, cap: 'Last resort: the old <b>sequence protocol</b>. Python calls <code>__getitem__</code> with 0, 1, 2… until it finds a match or gets <code>IndexError</code>.' },
         { line: null, n: { c: '3 == 3', r: 'True', s: 'ok' }, cap: 'Found at index 2. (For a missing value, the <code>IndexError</code> from <code>cards[3]</code> ends the scan and gives False.)' },
-        { line: null, n: { c: 'performance', r: 'O(n)', s: 'ni' }, cap: 'This fallback also makes <code>for</code> and <code>iter()</code> work. Define <code>__contains__</code> when you can do better than a linear scan.' }
+        { line: null, n: { c: 'performance', r: 'O(n)', s: 'ni' }, cap: 'The scan is O(n): it checks every item until a match. This fallback also makes <code>for</code> and <code>iter()</code> work. Define <code>__contains__</code> when you can do better than a linear scan.' }
       ] },
     { label: 'truthiness', expr: 'if Cart():', code: ['class Cart:', '    def __init__(self):', '        self.items = []', '    def __len__(self):', '        return len(self.items)', '', '# no __bool__'],
       steps: [
@@ -72,14 +72,14 @@ IA.widget('dunder-methods', (root, ctx) => {
     { label: 'str / repr', expr: 'print(Money(5)); f"{m!r}"', code: ['class Money:', '    def __init__(self, cents):', '        self.cents = cents', '    def __repr__(self):', '        return f"Money({self.cents})"', '', '# no __str__'],
       steps: [
         { line: null, n: { c: 'print → str(m) → Money.__str__', r: 'inherited object.__str__', s: 'skip' }, cap: '<code>print</code> calls <code>str()</code>. Money doesn’t define <code>__str__</code>, so the one from <code>object</code> runs.' },
-        { line: 4, n: { c: 'object.__str__ → Money.__repr__', r: 'Money(5)', s: 'ok' }, cap: '<code>object.__str__</code> just calls <code>repr()</code>. So defining <code>__repr__</code> alone covers both.' },
+        { line: 4, n: { c: 'object.__str__ → Money.__repr__', r: 'Money(5)', s: 'ok' }, cap: '<code>object.__str__</code> calls <code>repr()</code>. So defining <code>__repr__</code> alone covers both.' },
         { line: 4, n: { c: 'f"{m!r}" / [m] / logging %r', r: 'Money(5)', s: 'ok' }, cap: 'Containers always use <code>repr</code> for their items, so a good <code>__repr__</code> is what you see in lists, logs and debuggers.' },
         { line: null, n: { c: 'rule of thumb', r: 'repr: unambiguous', s: 'ni' }, cap: '<code>__repr__</code> is for developers: unambiguous, ideally valid Python. <code>__str__</code> is for end users. Never put secrets in either.' }
       ] },
     { label: '__slots__', expr: 'p.z = 1', code: ['class P:', '    __slots__ = ("x", "y")', '    def __init__(self, x, y):', '        self.x, self.y = x, y', '', 'p = P(1, 2)'],
       steps: [
         { line: 1, n: { c: 'class creation', r: 'slot descriptors x, y', s: 'ok' }, cap: '<code>__slots__</code> makes the class reserve fixed storage for <code>x</code> and <code>y</code> and skip the per-instance <code>__dict__</code>.' },
-        { line: null, n: { c: 'type(p).__mro__ lookup "z"', r: 'no descriptor', s: 'skip' }, cap: 'Setting an attribute first checks the type for a data descriptor named <code>z</code>. There isn’t one.' },
+        { line: null, n: { c: 'type(p).__mro__ lookup "z"', r: 'no descriptor', s: 'skip' }, cap: 'Setting an attribute first checks the type for a data descriptor named <code>z</code> (an object that controls access to that attribute, like a slot). There isn’t one.' },
         { line: null, n: { c: 'p.__dict__', r: 'does not exist', s: 'skip' }, cap: 'Normally the value would go into the instance dict. With slots, there is no dict.' },
         { line: null, n: { c: 'raise AttributeError', r: "'P' object has no attribute 'z'", s: 'fail' }, cap: 'Typos in attribute names now fail loudly, and each instance is smaller. Slots must be declared in <b>every</b> class of a hierarchy, or a subclass gets a <code>__dict__</code> back.' }
       ] }

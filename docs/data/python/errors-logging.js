@@ -221,7 +221,7 @@ except Exception as e:
     e.add_note(f"step={step.name} record_id={record.id}")          # 3.11+
     log.exception("step failed", extra={"step": step.name, "record_id": record.id})
     raise StepFailed(step.name) from e` },
-    { title: 'Retries stopped working after “modernising” to TaskGroup',
+    { title: 'Retries stopped working after “modernizing” to TaskGroup',
       symptom: 'An agent called three tools concurrently. The team switched from <code>asyncio.gather</code> to <code>asyncio.TaskGroup</code>. After that, transient tool timeouts failed whole requests instead of being retried.',
       diagnose: `try:
     async with asyncio.TaskGroup() as tg:

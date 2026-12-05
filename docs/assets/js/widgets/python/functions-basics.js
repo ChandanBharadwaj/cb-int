@@ -1,34 +1,34 @@
 /* Functions: def/return, default & keyword args, *args/**kwargs, lambda; watch how arguments bind to parameters. */
 IA.widget('functions-basics', (root, ctx) => {
   const SCENES = [
-    { name: 'def & return', intro: 'Define with <code>def</code>, give back a value with <code>return</code>. No return types, no <code>public static</code>.', java: 'static int[] minMax(int[] xs) { ... }  // two results needs an array or record',
+    { name: 'def & return', intro: 'Define a function with <code>def</code> and give back a value with <code>return</code>. There are no return types and no <code>public static</code>.', java: 'static int[] minMax(int[] xs) { ... }  // two results need an array or a record',
       code: ['def min_max(xs):', '    return min(xs), max(xs)', '', 'lo, hi = min_max([4, 1, 9])', 'r = print("hi")'],
       steps: [
         { line: 0, vars: [['min_max', '<function min_max>', 1]], cap: '<code>def</code> runs at this point and binds the name to a function object. The body has not run yet.' },
         { line: 1, vars: [['xs', '[4, 1, 9]', 1]], cap: 'Calling it binds <code>xs</code> inside a fresh local scope.' },
-        { line: 3, vars: [['lo', 1, 1], ['hi', 9, 1]], cap: '<code>return a, b</code> returns <b>one tuple</b>; the caller unpacks it.' },
+        { line: 3, vars: [['lo', 1, 1], ['hi', 9, 1]], cap: '<code>return a, b</code> returns <b>one tuple</b>, and the caller unpacks it.' },
         { line: 4, vars: [['lo', 1], ['hi', 9], ['r', 'None', 1]], out: 'hi', cap: 'A function with no <code>return</code> returns <code>None</code>. <code>print</code> is one of them.' }
       ] },
     { name: 'defaults & keywords', intro: 'Parameters can have defaults, and callers can pass arguments <b>by name</b> in any order.', java: 'no named args; you would write overloads or a builder',
       code: ['def greet(name, greeting="Hello", punct="!"):', '    return f"{greeting}, {name}{punct}"', '', 'greet("Ann")', 'greet("Bo", punct="?")', 'greet(greeting="Hi", name="Cy")'],
       steps: [
-        { line: 3, vars: [['name', "'Ann'", 1], ['greeting', "'Hello' (default)"], ['punct', "'!' (default)"]], out: "'Hello, Ann!'", cap: 'Only the required argument; the defaults fill in the rest.' },
-        { line: 4, vars: [['name', "'Bo'", 1], ['greeting', "'Hello' (default)"], ['punct', "'?'", 1]], out: "'Hello, Bo?'", cap: 'Skip <code>greeting</code> and set <code>punct</code> by name.' },
-        { line: 5, vars: [['name', "'Cy'", 1], ['greeting', "'Hi'", 1], ['punct', "'!' (default)"]], out: "'Hi, Cy!'", cap: 'All by keyword, any order. Positional arguments must come before keyword ones.' }
+        { line: 3, vars: [['name', "'Ann'", 1], ['greeting', "'Hello' (default)"], ['punct', "'!' (default)"]], out: "'Hello, Ann!'", cap: 'The call passes only the required argument. The defaults fill in the rest.' },
+        { line: 4, vars: [['name', "'Bo'", 1], ['greeting', "'Hello' (default)"], ['punct', "'?'", 1]], out: "'Hello, Bo?'", cap: 'This call skips <code>greeting</code> and sets <code>punct</code> by name.' },
+        { line: 5, vars: [['name', "'Cy'", 1], ['greeting', "'Hi'", 1], ['punct', "'!' (default)"]], out: "'Hi, Cy!'", cap: 'Every argument is passed by keyword, in any order. Positional arguments must always come before keyword ones.' }
       ] },
-    { name: '*args / **kwargs', intro: '<code>*args</code> collects extra positional arguments into a tuple; <code>**kwargs</code> collects extra keyword arguments into a dict.', java: 'String... args is the varargs part; there is no **kwargs',
+    { name: '*args / **kwargs', intro: '<code>*args</code> collects extra positional arguments into a tuple. <code>**kwargs</code> collects extra keyword arguments into a dict.', java: 'String... args is the varargs part; there is no **kwargs',
       code: ['def log(msg, *args, level="INFO", **extra):', '    ...', '', 'log("hi %s %s", "a", "b", user="ann", id=7)'],
       steps: [
         { line: 3, vars: [['msg', "'hi %s %s'", 1]], cap: 'The first positional argument fills <code>msg</code>.' },
-        { line: 3, vars: [['msg', "'hi %s %s'"], ['args', "('a', 'b')", 1]], cap: 'Leftover positionals land in the tuple <code>args</code>.' },
-        { line: 3, vars: [['msg', "'hi %s %s'"], ['args', "('a', 'b')"], ['level', "'INFO' (default)", 1]], cap: '<code>level</code> sits after <code>*args</code>, so it is <b>keyword-only</b>: it can never be filled positionally.' },
-        { line: 3, vars: [['msg', "'hi %s %s'"], ['args', "('a', 'b')"], ['level', "'INFO' (default)"], ['extra', "{'user': 'ann', 'id': 7}", 1]], cap: 'Unknown keywords land in the dict <code>extra</code>. The names <code>args</code>/<code>kwargs</code> are convention; the stars do the work.' }
+        { line: 3, vars: [['msg', "'hi %s %s'"], ['args', "('a', 'b')", 1]], cap: 'Leftover positional arguments land in the tuple <code>args</code>.' },
+        { line: 3, vars: [['msg', "'hi %s %s'"], ['args', "('a', 'b')"], ['level', "'INFO' (default)", 1]], cap: '<code>level</code> sits after <code>*args</code>, so it is <b>keyword-only</b>. A positional argument can never fill it.' },
+        { line: 3, vars: [['msg', "'hi %s %s'"], ['args', "('a', 'b')"], ['level', "'INFO' (default)"], ['extra', "{'user': 'ann', 'id': 7}", 1]], cap: 'Unknown keywords land in the dict <code>extra</code>. The names <code>args</code> and <code>kwargs</code> are only a convention. The stars do the work.' }
       ] },
-    { name: 'lambda', intro: 'A <code>lambda</code> is a one-expression anonymous function, mostly used as a <code>key=</code> argument.', java: 'people.sort(Comparator.comparing(p -> p.age()))',
+    { name: 'lambda', intro: 'A <code>lambda</code> is an unnamed function made of one expression. It is mostly used as a <code>key=</code> argument.', java: 'people.sort(Comparator.comparing(p -> p.age()))',
       code: ['people = [("ann", 31), ("bo", 25)]', 'by_age = lambda p: p[1]', 'people.sort(key=by_age)'],
       steps: [
         { line: 0, vars: [['people', "[('ann', 31), ('bo', 25)]", 1]], cap: 'A list of (name, age) tuples.' },
-        { line: 1, vars: [['people', "[('ann', 31), ('bo', 25)]"], ['by_age', '<function <lambda>>', 1]], cap: '<code>lambda p: p[1]</code> is the same as <code>def f(p): return p[1]</code>. One expression, implicit return. (Assigning one to a name is legal, but style guides say use <code>def</code>.)' },
+        { line: 1, vars: [['people', "[('ann', 31), ('bo', 25)]"], ['by_age', '<function <lambda>>', 1]], cap: '<code>lambda p: p[1]</code> is the same as <code>def f(p): return p[1]</code>. It holds one expression, and its value is returned automatically. Assigning a lambda to a name is legal, but PEP 8 (the style guide) says to use <code>def</code> instead.' },
         { line: 2, vars: [['people', "[('bo', 25), ('ann', 31)]", 1], ['by_age', '<function <lambda>>']], cap: '<code>sort</code> calls the key once per item and sorts by the results.' }
       ] }
   ];

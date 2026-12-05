@@ -262,7 +262,7 @@ d = {"a": [1]}
 for _ in range(3):
     d.setdefault("a", expensive())
 print(calls, d)`, options: ['0 {\'a\': [1]}', '1 {\'a\': [1]}', '3 {\'a\': [1]}', '3 {\'a\': []}'], answer: 2, run: true, expect: "3 {'a': [1]}", explain: 'Python evaluates arguments <b>before</b> the call. So the default is built every time, even though the key exists and the default is thrown away. Use <code>if key not in d: d[key] = expensive()</code> instead. Or use <code>collections.defaultdict</code>, which calls the factory only on a miss.' },
-    { kind: 'concept', q: 'Which function would you optimise first?', code: `   ncalls  tottime  cumtime  function
+    { kind: 'concept', q: 'Which function would you optimize first?', code: `   ncalls  tottime  cumtime  function
         1    0.002    9.810  handle_request
         1    0.010    6.020  load_users
       400    5.900    5.950  db_query
