@@ -51,25 +51,25 @@ IA.widget('null-three-valued-logic', (root, ctx) => {
     });
     const intro = op === 'notin' ? `<code>${fmt(x)} NOT IN (${list})</code> is shorthand for <code>${L.map((v) => fmt(x) + ' &lt;&gt; ' + fmt(v)).join(' AND ')}</code>.`
       : op === 'in' ? `<code>${fmt(x)} IN (${list})</code> is shorthand for <code>${L.map((v) => fmt(x) + ' = ' + fmt(v)).join(' OR ')}</code>.`
-      : 'NOT EXISTS runs the subquery and asks one question: did <b>any</b> row come back? A row only comes back when its WHERE is TRUE.';
+      : 'NOT EXISTS runs the subquery and asks one question: did <b>any</b> row come back? A row comes back only when its WHERE is TRUE.';
     s.push({ cap: intro, run: () => {} });
     let acc = op === 'notin' ? 'T' : 'F'; let found = false;
     L.forEach((v, i) => {
       const r = op === 'notin' ? not(eq(x, v)) : eq(x, v);
       const before = acc;
       if (op === 'notin') acc = and(acc, r); else if (op === 'in') acc = or(acc, r); else if (r === 'T') found = true;
-      const why = r === 'U' ? `Comparing with NULL gives <b>UNKNOWN</b>, never TRUE or FALSE. NULL means “some value we don’t know”: it might be ${fmt(x)}, it might not.`
+      const why = r === 'U' ? `Comparing with NULL gives <b>UNKNOWN</b>, never TRUE or FALSE. NULL means “some value we don’t know”. It might be ${fmt(x)}, or it might not.`
         : `<code>${fmt(x)} ${op === 'notin' ? '&lt;&gt;' : '='} ${fmt(v)}</code> is <b>${NAME[r]}</b>.`;
-      const comb = op === 'notexists' ? (r === 'T' ? ' A row is returned, so EXISTS is satisfied.' : ' No row returned for this value: UNKNOWN counts as “not matched”.')
+      const comb = op === 'notexists' ? (r === 'T' ? ' A row is returned, so EXISTS is satisfied.' : ' No row comes back for this value. UNKNOWN counts as “not matched”.')
         : ` Running ${op === 'in' ? 'OR' : 'AND'}: ${NAME[before]} ${op === 'in' ? 'OR' : 'AND'} ${NAME[r]} = <b>${NAME[acc]}</b>.`;
       s.push({ cap: why + comb, run: () => { terms.forEach((q) => q.t.classList.remove('cur')); terms[i].t.classList.add('cur'); terms[i].val.textContent = NAME[r]; terms[i].val.className = 'w-n3v-v ' + r; } });
     });
     const final = op === 'notexists' ? (found ? 'F' : 'T') : acc;
     const keep = final === 'T';
     let fin;
-    if (op === 'notin' && final === 'U') fin = 'TRUE AND … AND UNKNOWN can never become TRUE. One NULL in the list makes NOT IN return <b>UNKNOWN for every value not in the list</b>, so it returns no rows at all.';
-    else if (op === 'notexists') fin = found ? 'A match exists, so NOT EXISTS is FALSE: row dropped.' : 'No subquery row came back, so NOT EXISTS is <b>TRUE</b>. NULLs in the list can’t poison it. This is why NOT EXISTS is the safe anti-join.';
-    else if (op === 'in' && final === 'U') fin = 'IN gives UNKNOWN here, but WHERE treats it like FALSE, so the result is the same as “not found”. IN is mostly harmless; its negation is the trap.';
+    if (op === 'notin' && final === 'U') fin = 'TRUE AND … AND UNKNOWN can never become TRUE. One NULL in the list makes NOT IN return <b>UNKNOWN for every value not in the list</b>. So the query returns no rows at all.';
+    else if (op === 'notexists') fin = found ? 'A match exists, so NOT EXISTS is FALSE and the row is dropped.' : 'No subquery row came back, so NOT EXISTS is <b>TRUE</b>. A NULL in the list can’t turn it into UNKNOWN. That is why NOT EXISTS is the safe way to ask “no match” (an anti-join).';
+    else if (op === 'in' && final === 'U') fin = 'IN gives UNKNOWN here, but WHERE treats it like FALSE. So the result is the same as “not found”. IN is mostly harmless. Its negation, NOT IN, is the trap.';
     else fin = `Result is <b>${NAME[final]}</b>.`;
     s.push({ cap: fin + (keep ? ' WHERE keeps the row.' : ` WHERE keeps only TRUE, so the row is <b>dropped</b>.${final === 'U' ? ' (A CHECK constraint, by contrast, passes on UNKNOWN.)' : ''}`), run: () => {
       terms.forEach((q) => q.t.classList.remove('cur'));
@@ -80,7 +80,7 @@ IA.widget('null-three-valued-logic', (root, ctx) => {
   function reset() {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; steps = plan();
     num.textContent = '0/' + steps.length; bStep.disabled = false;
-    say('Pick an operator, the list and x, then press Play to evaluate it term by term in three-valued logic.');
+    say('Pick an operator, the list and x. Then press Play to evaluate the condition term by term in three-valued logic.');
   }
   function step() { if (k >= steps.length) return false; const s = steps[k++]; s.run(); say(s.cap); num.textContent = k + '/' + steps.length; if (k >= steps.length) bStep.disabled = true; return true; }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });

@@ -57,7 +57,7 @@ IA.widget('deadlocks-optimistic', (root, ctx) => {
     s.push({ run: () => { S.wait.T2 = null; S.hold.A = 'T2'; S.log.push(['', '… UPDATE 1']); S.clock = '1.0 s'; }, t: 'T2’s wait on A ends, and its UPDATE completes. The server log shows both queries and both process IDs, e.g. “Process 123 waits for ShareLock on transaction 456; blocked by process 789”.' });
     s.push({ run: () => { S.hold = { A: null, B: null }; S.tx.T2 = 'COMMIT'; S.ok++; S.log.push(['', 'COMMIT;']); S.clock = '1.1 s'; }, t: 'T2 commits.' + (mode === 'dead' ? ' T1’s transfer is <b>lost</b> unless the application retries. Every app that can deadlock needs a retry for deadlock_detected (40P01) and serialization_failure (40001).' : '') });
     if (mode === 'retry') {
-      s.push({ run: () => { S.tx.T1 = 'retry #1'; S.hold.A = 'T1'; S.log.push(['ROLLBACK; -- back-off 50 ms, retry', ''], [U(1, '- 100'), '']); S.clock = '1.2 s'; }, t: 'The app catches 40P01 and rolls back. It waits a short random back-off, then <b>re-runs the whole transaction</b>, not just the failed statement.' });
+      s.push({ run: () => { S.tx.T1 = 'retry #1'; S.hold.A = 'T1'; S.log.push(['ROLLBACK; -- back-off 50 ms, retry', ''], [U(1, '- 100'), '']); S.clock = '1.2 s'; }, t: 'The app catches 40P01 and rolls back. It waits a short random back-off, then <b>re-runs the whole transaction</b>, not only the failed statement.' });
       s.push({ run: () => { S.hold.B = 'T1'; S.log.push([U(2, '+ 100'), '']); }, t: 'This time T2 is gone, so T1 gets both rows.' });
       s.push({ run: () => { S.hold = { A: null, B: null }; S.tx.T1 = 'COMMIT'; S.ok++; S.log.push(['COMMIT;', '']); }, t: 'Both transfers committed after one retry. Retries hide occasional deadlocks. A consistent lock order removes them.' });
     }

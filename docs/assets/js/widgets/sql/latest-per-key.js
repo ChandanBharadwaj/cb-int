@@ -65,7 +65,7 @@ IA.widget('latest-per-key', (root, ctx) => {
     }
     Object.keys(cls).forEach((k) => { if (cls[k] === 'cur' || cls[k] === 'tie') delete cls[k]; });
     const kept = Object.values(cls).filter((v) => v === 'keep').length + (devs ? devs.filter((x) => x.c === 'none').length : 0);
-    S.push(Object.assign({}, S[S.length - 1], { cls, say: `Done: <b>${kept} result rows</b>. ` + (tb ? 'With <code>id</code> as the tie-breaker, the answer is the same every run: device 2 → id 6.' : (st.m === 'anti' ? 'The tie produced two rows for device 2.' : 'Device 2’s pick is arbitrary. It can change between runs or plans.')) + (st.m === 'lateral' ? ' LATERAL also reported device 4, which the sort-based methods can’t see because it has no readings.' : '') }));
+    S.push(Object.assign({}, S[S.length - 1], { cls, say: `Done: <b>${kept} result rows</b>. ` + (tb ? 'With <code>id</code> as the tie-breaker, the answer is the same every run: device 2 → id 6.' : (st.m === 'anti' ? 'The tie produced two rows for device 2.' : 'Device 2’s pick is arbitrary. It can change between runs or plans.')) + (st.m === 'lateral' ? ' LATERAL also reported device 4. The other three methods can’t see it, because they read only <code>readings</code>.' : '') }));
     return S;
   }
   const tableHost = el('div', { class: 'tscroll' }), devHost = el('div', { class: 'devs' });

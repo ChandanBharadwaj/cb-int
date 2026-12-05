@@ -26,22 +26,22 @@ IA.widget('postgres-in-production-replica', (root, ctx) => {
   }
   function plan() {
     const s = [
-      { run: () => { S.hot = 'p'; S.arrow = 'p'; S.app = 'POST /orders/7/pay'; S.p = 101; S.pv = 'paid'; S.lag = '300 ms'; }, t: 'The user pays. The write goes to the primary: <code>UPDATE orders SET status = \'paid\'</code>, committed at LSN 101. Async replication ships the WAL a moment later.' }
+      { run: () => { S.hot = 'p'; S.arrow = 'p'; S.app = 'POST /orders/7/pay'; S.p = 101; S.pv = 'paid'; S.lag = '300 ms'; }, t: 'The user pays. The write goes to the primary: <code>UPDATE orders SET status = \'paid\'</code>. It commits at log sequence number (LSN) 101. Asynchronous replication ships the write-ahead log (WAL) a moment later.' }
     ];
     if (mode === 'naive') {
-      s.push({ run: () => { S.hot = 'r'; S.arrow = 'r'; S.app = 'GET /orders/7'; S.bad = true; }, t: 'The browser immediately reloads the order. The read-only route goes to the replica, which has replayed only up to LSN 100: <b>status = new</b>. “I paid, but it says unpaid!”, and the user pays twice.' });
-      s.push({ run: () => { S.r = 101; S.rv = 'paid'; S.bad = false; S.hot = 'r'; S.arrow = null; S.app = 'refresh → paid'; }, t: '300 ms later the replica catches up. Replication lag is usually milliseconds, but spikes to seconds or minutes under heavy writes, vacuum, long replica queries, or network issues. Measure it: <code>SELECT now() - pg_last_xact_replay_timestamp()</code> on the replica, or <code>replay_lag</code> in <code>pg_stat_replication</code> on the primary.' });
+      s.push({ run: () => { S.hot = 'r'; S.arrow = 'r'; S.app = 'GET /orders/7'; S.bad = true; }, t: 'The browser immediately reloads the order. The read-only route goes to the replica, which has replayed only up to LSN 100. It returns <b>status = new</b>. “I paid, but it says unpaid!” The user pays twice.' });
+      s.push({ run: () => { S.r = 101; S.rv = 'paid'; S.bad = false; S.hot = 'r'; S.arrow = null; S.app = 'refresh → paid'; }, t: '300 ms later, the replica catches up. Replication lag is usually milliseconds. It spikes to seconds or minutes under heavy writes, vacuum, long replica queries, or network issues. To measure it, run <code>SELECT now() - pg_last_xact_replay_timestamp()</code> on the replica. Or check <code>replay_lag</code> in pg_stat_replication on the primary.' });
     } else if (mode === 'sticky') {
-      s.push({ run: () => { S.hot = 'p'; S.arrow = 'p'; S.app = 'GET /orders/7 (sticky)'; }, t: 'The app remembers “this user wrote within the last N seconds” (a cookie or session flag) and routes their reads to the <b>primary</b> for that window. The user sees <b>paid</b>.' });
-      s.push({ run: () => { S.r = 101; S.rv = 'paid'; S.arrow = null; S.hot = null; S.app = 'later reads → replica'; }, t: 'After the window, reads go back to the replica. Simple and common. It only protects the user who wrote: other users may still briefly see the old status, which is usually fine.' });
+      s.push({ run: () => { S.hot = 'p'; S.arrow = 'p'; S.app = 'GET /orders/7 (sticky)'; }, t: 'The app remembers “this user wrote within the last N seconds” in a cookie or session flag. For that window, it routes their reads to the <b>primary</b>. The user sees <b>paid</b>.' });
+      s.push({ run: () => { S.r = 101; S.rv = 'paid'; S.arrow = null; S.hot = null; S.app = 'later reads → replica'; }, t: 'After the window, reads go back to the replica. This is simple and common. It only protects the user who wrote. Other users may briefly see the old status, which is usually fine.' });
     } else {
-      s.push({ run: () => { S.hot = 'app'; S.app = 'remember LSN 101'; }, t: 'After the commit, the app reads <code>pg_current_wal_lsn()</code> (101) and keeps it with the user’s session or returns it as a token.' });
-      s.push({ run: () => { S.hot = 'r'; S.arrow = 'r'; S.app = 'wait: replay ≥ 101?'; }, t: 'Before reading from the replica it checks <code>pg_last_wal_replay_lsn() &gt;= \'0/101\'</code>. Not yet: it waits briefly (or falls back to the primary after a timeout).' });
-      s.push({ run: () => { S.r = 101; S.rv = 'paid'; S.app = 'GET → paid'; }, t: 'The replica reaches LSN 101 and the read returns <b>paid</b>. Exact read-your-writes, with replicas still taking the load. More moving parts, so most teams start with the sticky window.' });
+      s.push({ run: () => { S.hot = 'app'; S.app = 'remember LSN 101'; }, t: 'After the commit, the app reads <code>pg_current_wal_lsn()</code> (101). It stores that with the user’s session, or returns it to the client as a token.' });
+      s.push({ run: () => { S.hot = 'r'; S.arrow = 'r'; S.app = 'wait: replay ≥ 101?'; }, t: 'Before reading from the replica, it checks <code>pg_last_wal_replay_lsn() &gt;= \'0/101\'</code>. Not yet, so it waits briefly. After a timeout, it falls back to the primary.' });
+      s.push({ run: () => { S.r = 101; S.rv = 'paid'; S.app = 'GET → paid'; }, t: 'The replica reaches LSN 101, and the read returns <b>paid</b>. This gives exact read-your-writes, and replicas still take the read load. It has more moving parts, so most teams start with the sticky window.' });
     }
     return s;
   }
-  function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; S = { p: 100, r: 100, pv: 'new', rv: 'new', app: 'idle', hot: null, arrow: null, bad: false, lag: '0' }; steps = plan(); bStep.disabled = false; draw(); say('An app with one primary and one async streaming replica. Pick a routing strategy and press Play.'); }
+  function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; S = { p: 100, r: 100, pv: 'new', rv: 'new', app: 'idle', hot: null, arrow: null, bad: false, lag: '0' }; steps = plan(); bStep.disabled = false; draw(); say('An app with one primary and one asynchronous streaming replica. Pick a routing strategy and press Play.'); }
   function step() { if (k >= steps.length) return false; const x = steps[k++]; x.run(); draw(); say(x.t); if (k >= steps.length) bStep.disabled = true; return true; }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });
   bReset.addEventListener('click', reset);

@@ -21,16 +21,16 @@ IA.widget('postgres-in-production-pool', (root, ctx) => {
       bar('Postgres backends' + (bouncer === 'tx' ? ' (PgBouncer default_pool_size)' : ''), server, maxConn, over ? 'var(--err)' : server > ideal * 4 ? 'var(--warn)' : 'var(--ok)'),
       el('div', { class: 'w-stats' }, el('span', { class: 'w-stat', html: `max_connections <b>${maxConn}</b>` }), el('span', { class: 'w-stat', html: `rule of thumb ≈ cores × 2 + 1 = <b>${ideal}</b> busy backends` })),
       el('div', { class: 'caption' }, el('div', { class: 't', html: over
-        ? `<b>${client} connections won’t fit.</b> New pods fail with <code>FATAL: sorry, too many clients already</code>. And even below the limit, hundreds of backends competing for ${cores} cores make every query slower (context switches, lock contention, memory per backend).`
-        : bouncer === 'tx' ? `PgBouncer multiplexes ${client} client connections onto ~${server} server connections, assigning one only <b>for the duration of a transaction</b>. That breaks anything that relies on session state (list below).`
-        : `${client} backends is OK for max_connections, but more than ${ideal * 4} active ones on ${cores} cores usually <b>lowers</b> throughput. Smaller pools + a queue in the app beat big pools.` })));
+        ? `<b>${client} connections won’t fit.</b> New pods fail with <code>FATAL: sorry, too many clients already</code>. Even below the limit, hundreds of backends competing for ${cores} cores slow every query. The CPU spends time switching between processes, locks get contended, and each backend uses memory.`
+        : bouncer === 'tx' ? `PgBouncer shares ~${server} server connections among ${client} client connections. A client holds a server connection only <b>for the duration of a transaction</b>. That breaks anything that relies on session state (list below).`
+        : `${client} backends fit within max_connections. But more than ${ideal * 4} active ones on ${cores} cores usually <b>lower</b> throughput. Smaller pools plus a queue in the app beat big pools.` })));
     if (bouncer === 'tx') out.append(el('div', { class: 'tscroll', style: { marginTop: '8px' } }, el('table', { class: 't' }, el('thead', null, el('tr', null, ['Breaks in transaction mode', 'What to do'].map((h) => el('th', { text: h })))),
       el('tbody', null, [
         ['Server-side prepared statements (pgJDBC switches to them after prepareThreshold = 5 executions)', 'PgBouncer 1.21+ with max_prepared_statements > 0 tracks protocol-level prepares; otherwise set prepareThreshold=0'],
         ['SET / SET search_path / SET ROLE that outlive the transaction', 'Use SET LOCAL or set_config(…, true) inside the transaction'],
         ['Session advisory locks (pg_advisory_lock)', 'pg_advisory_xact_lock'],
         ['LISTEN / NOTIFY, WITH HOLD cursors, temp tables across transactions', 'A separate direct (session) connection for these'],
-        ['Long transactions', 'They pin a server connection, so pool exhaustion moves to PgBouncer']
+        ['Long transactions', 'They pin a server connection, so PgBouncer’s pool runs out instead']
       ].map((r) => el('tr', null, r.map((c) => el('td', { text: c }))))))));
   }
   draw();

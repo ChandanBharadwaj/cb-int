@@ -77,26 +77,26 @@ IA.widget('pgvector-similarity-search', (root, ctx) => {
   }
   function plan() {
     const R = solve(mode, filter); V = { R }; const s = []; const f = filter;
-    const tail = () => { const miss = K - R.hit; if (R.result.length < K) return ` Only <b>${R.result.length} of ${K}</b> rows come back, although the table has plenty that match. Red rings are the true neighbours the index never offered.`;
-      return miss ? ` Green rings are returned rows. <b>Red rings are the ${miss} true neighbour${miss > 1 ? 's' : ''} it missed</b>: recall ${R.hit}/${K}. No error, no warning.` : ` Recall ${R.hit}/${K} on this query: same rows as the exact scan, for a fraction of the work.`; };
+    const tail = () => { const miss = K - R.hit; if (R.result.length < K) return ` Only <b>${R.result.length} of ${K}</b> rows come back, although the table has plenty that match. Red rings are true neighbors the index never offered.`;
+      return miss ? ` Green rings are returned rows. <b>Red rings are the ${miss} true neighbor${miss > 1 ? 's' : ''} it missed</b>: recall ${R.hit}/${K}. Postgres raises no error and no warning.` : ` Recall is ${R.hit}/${K} on this query: the same rows as the exact scan, for a fraction of the work.`; };
     if (mode === 'exact') {
-      s.push({ run: () => { V.scanned = true; }, t: `No vector index: Postgres reads every row and computes <code>embedding &lt;=&gt; $1</code> for all ${P.length} points${f ? ', after discarding rows that fail the WHERE clause (hollow points)' : ''}. Cost grows linearly with the table.` });
-      s.push({ run: () => { V.result = true; }, t: `It sorts by distance and keeps the top ${K}. This is <b>exact</b>: recall is 100% by definition${f ? ', and the filter is applied before the LIMIT, so you always get 5 rows if 5 exist' : ''}. Fine for thousands of rows, or when a selective filter leaves few candidates.` });
+      s.push({ run: () => { V.scanned = true; }, t: `With no vector index, Postgres reads every row and computes <code>embedding &lt;=&gt; $1</code> for all ${P.length} points${f ? ', after discarding rows that fail the WHERE clause (hollow points)' : ''}. Cost grows linearly with the table.` });
+      s.push({ run: () => { V.result = true; }, t: `It sorts by distance and keeps the top ${K}. This is <b>exact</b>, so recall is 100%${f ? '. The filter runs before the LIMIT, so you always get 5 rows if 5 exist' : ''}. This works well for thousands of rows, or when a filter leaves few candidates.` });
     } else if (mode === 'hnsw') {
-      s.push({ run: () => { V.edges = true; }, t: 'HNSW stores a <b>graph</b>: each vector is linked to a few near neighbours (<code>m</code>, default 16; 3 here). The real index has several layers, with sparse upper layers for long jumps. Building this graph is the expensive part.' });
-      s.push({ run: () => { V.path = true; V.scanned = true; }, t: `The search starts at an entry point and walks greedily towards the query, always expanding the closest unexplored node. It touched ${R.scanned.length} of ${P.length} vectors. On a toy set that is a large share; on millions of rows it is a tiny one, because the walk grows roughly with the logarithm of the table.` });
-      s.push({ run: () => { V.cand = true; }, t: `It keeps a candidate list of size <code>hnsw.ef_search</code> (default 40; ${EF} here), shown as dashed rings. The index scan returns <b>only these</b> to the executor, nearest first.` });
+      s.push({ run: () => { V.edges = true; }, t: 'HNSW stores a <b>graph</b>. Each vector links to a few near neighbors: <code>m</code> of them (default 16, 3 here). The real index has several layers. Sparse upper layers allow long jumps. Building this graph is the expensive part.' });
+      s.push({ run: () => { V.path = true; V.scanned = true; }, t: `The search starts at an entry point and walks toward the query. At each step it expands the closest node it has not explored yet. It touched ${R.scanned.length} of ${P.length} vectors. On a toy set that is a large share. On millions of rows it is a tiny one, because the walk grows roughly with the logarithm of the table size.` });
+      s.push({ run: () => { V.cand = true; }, t: `It keeps a candidate list of size <code>hnsw.ef_search</code> (default 40, ${EF} here), shown as dashed rings. The index scan returns <b>only these</b> to the executor, nearest first.` });
       s.push({ run: () => { V.result = true; }, t: (f ? `The WHERE clause runs <b>after</b> the index scan. Of ${EF} candidates, only those with category A survive.` : `LIMIT ${K} takes the first ${K} candidates.`) + tail() + (f && R.result.length < K ? ' Fixes: <code>hnsw.iterative_scan</code> (pgvector 0.8+), a larger <code>ef_search</code>, or a partial index per category.' : '') });
     } else {
-      s.push({ run: () => { V.cells = true; }, t: `IVFFlat ran k-means at build time and assigned every vector to its nearest of <code>lists</code> centroids (${CENT.length} here, squares L1–L${CENT.length}). That is why it needs data <b>before</b> you create the index.` });
-      s.push({ run: () => { V.lists = true; }, t: `Query time: compare the query with the ${CENT.length} centroids and pick the nearest <code>ivfflat.probes</code> list${R.lists.length > 1 ? 's' : ''} (${R.lists.map((j) => 'L' + (j + 1)).join(', ')}). The default is <b>1</b>.` });
-      s.push({ run: () => { V.scanned = true; }, t: `Only the ${R.scanned.length} vectors in ${R.lists.length > 1 ? 'those lists' : 'that list'} are compared. Everything else is skipped, including true neighbours that sit just across a cell boundary.` });
-      s.push({ run: () => { V.result = true; }, t: (f ? 'The filter is applied to the rows the index returns.' : '') + tail() + (mode === 'ivf1' ? ' More probes trade speed for recall: try probes=3.' : '') });
+      s.push({ run: () => { V.cells = true; }, t: `At build time, IVFFlat ran k-means clustering to pick <code>lists</code> center points (centroids): ${CENT.length} here, squares L1–L${CENT.length}. It assigned every vector to its nearest centroid. That is why it needs data <b>before</b> you create the index.` });
+      s.push({ run: () => { V.lists = true; }, t: `At query time, Postgres compares the query with the ${CENT.length} centroids. It picks the nearest <code>ivfflat.probes</code> list${R.lists.length > 1 ? 's' : ''} (${R.lists.map((j) => 'L' + (j + 1)).join(', ')}). The default is <b>1</b>.` });
+      s.push({ run: () => { V.scanned = true; }, t: `Postgres compares only the ${R.scanned.length} vectors in ${R.lists.length > 1 ? 'those lists' : 'that list'}. It skips everything else, including true neighbors right across a cell boundary.` });
+      s.push({ run: () => { V.result = true; }, t: (f ? 'The filter runs on the rows the index returns.' : '') + tail() + (mode === 'ivf1' ? ' More probes buy recall at the cost of speed: try probes=3.' : '') });
     }
     return s;
   }
   function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; steps = plan(); bStep.disabled = false; draw();
-    say(`${P.length} embeddings, flattened to 2-D. The query asks for the ${K} nearest${filter ? ' <b>with category = ‘A’</b> (solid points; a quarter of the table)' : ''}. Pick a method and press Play.`); }
+    say(`${P.length} embeddings, flattened to 2-D. The query asks for the ${K} nearest${filter ? ' <b>with category = ‘A’</b> (solid points, a quarter of the table)' : ''}. Pick a method and press Play.`); }
   function step() { if (k >= steps.length) return false; const x = steps[k++]; x.run(); draw(); say(x.t); if (k >= steps.length) bStep.disabled = true; return true; }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });
   bReset.addEventListener('click', reset);
