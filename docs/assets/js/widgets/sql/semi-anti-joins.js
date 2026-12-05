@@ -61,7 +61,7 @@ IA.widget('semi-anti-joins', (root, ctx) => {
         if (last) {
           let v; let tail;
           if (mode === 'EXISTS' || mode === 'IN') { v = eq ? 'k' : (mode === 'IN' && sawU ? 'u' : 'd'); tail = eq ? `First match, so ${name} is kept${j < os.length - 1 ? ' and the remaining orders are never read (early exit)' : ''}.` : v === 'u' ? `No match, but a NULL was seen: IN is UNKNOWN. WHERE drops it, same as false, so the positive form is safe.` : `No match: ${name} is dropped.`; }
-          else if (mode === 'NOT EXISTS') { v = eq ? 'd' : 'k'; tail = eq ? `A match exists, so ${name} is dropped${j < os.length - 1 ? '. Early exit: the rest is skipped' : ''}.` : `No order matched ${name}, so the anti join keeps the row. The NULL row simply never matches.`; }
+          else if (mode === 'NOT EXISTS') { v = eq ? 'd' : 'k'; tail = eq ? `A match exists, so ${name} is dropped${j < os.length - 1 ? '. Early exit: the rest is skipped' : ''}.` : `No order matched ${name}, so the anti join keeps the row. The NULL row never matches.`; }
           else if (mode === 'NOT IN') { v = eq ? 'd' : sawU ? 'u' : 'k'; tail = eq ? `Found ${id} in the list: NOT IN is false, ${name} is dropped (early exit).` : sawU ? `true AND … AND UNKNOWN = UNKNOWN. ${name} has no orders, yet WHERE drops the row.` : `All comparisons true: ${name} is kept.`; }
           else { v = hit ? 'd' : 'k'; tail = hit ? `The join emitted ${hit} row${hit > 1 ? 's' : ''} for ${name} (no early exit: it needs every match), then WHERE o.id IS NULL throws ${hit > 1 ? 'them' : 'it'} away.` : `No match, so the join adds one NULL-padded row. o.id IS NULL is true, so ${name} is kept.`; }
           s.done = v; s.why = why + ' ' + tail; s.skipFrom = j + 1;

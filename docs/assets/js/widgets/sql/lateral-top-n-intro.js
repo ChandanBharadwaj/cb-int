@@ -16,7 +16,7 @@ IA.widget('lateral-top-n-intro', (root, ctx) => {
     for (let i = 0; i < BOX.length; i++) {
       const [n, ls] = BOX[i]; cap.firstChild.textContent = `Stop at ${n}’s mailbox. The inner query runs with customer = ${n}.`;
       await T(1800); if (g !== gen) return;
-      if (!ls.length) { cap.firstChild.textContent = `${n}’s box is empty. CROSS JOIN LATERAL skips him; LEFT JOIN LATERAL … ON true would add a row with NULL.`; await T(3000); continue; }
+      if (!ls.length) { cap.firstChild.textContent = `${n}’s box is empty. CROSS JOIN LATERAL skips him. LEFT JOIN LATERAL … ON true would add a row with NULL.`; await T(3000); continue; }
       for (let j = 0; j < Math.min(2, ls.length); j++) {
         boxes[i].items[j].classList.add('hl'); resBody.append(el('tr', { class: 'hl' }, el('td', { text: n }), el('td', { text: ls[j] })));
         cap.firstChild.textContent = `Take letter ${j + 1}: ${ls[j]}.`; await T(1500); if (g !== gen) return;
@@ -25,6 +25,6 @@ IA.widget('lateral-top-n-intro', (root, ctx) => {
       if (ls.length > 2) { cap.firstChild.textContent = 'Two taken, so stop. The older letter underneath is never touched.'; await T(2400); if (g !== gen) return; }
     }
     [...resBody.children].forEach((t) => t.classList.remove('hl'));
-    cap.firstChild.textContent = 'Done: one small lookup per customer. Because each stack is already sorted (an index), we never sort anything.';
+    cap.firstChild.textContent = 'Done: one small lookup per customer. Each stack is already sorted (like an index), so nothing needs sorting.';
   });
 });

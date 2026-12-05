@@ -89,7 +89,7 @@ INSERT INTO bookings (room, during) VALUES (1,'[2026-03-02 09:00Z,2026-03-02 10:
       symptom: 'Overlapping bookings exist, although the service checks availability first.',
       diagnose: `SELECT a.id, b.id FROM bookings a JOIN bookings b\n  ON a.room = b.room AND a.id < b.id AND a.during && b.during;`,
       cause: 'A check-then-insert race. Under Read Committed, each transaction sees only data committed before its query started. Both saw the room free, and both inserted.',
-      fix: 'Add an exclusion constraint, so the database rejects the second insert atomically. Catch exclusion_violation (23P01) and show “just taken”.',
+      fix: 'Add an exclusion constraint, so the database rejects the second insert atomically. Catch exclusion_violation (23P01) and show “already booked”.',
       fixCode: `CREATE EXTENSION IF NOT EXISTS btree_gist;\nALTER TABLE bookings ADD CONSTRAINT no_overlap\n  EXCLUDE USING gist (room WITH =, during WITH &&);` }
   ],
   puzzles: [

@@ -47,8 +47,8 @@ IA.widget('lateral-top-n', (root, ctx) => {
         : `Loop ${ci + 1}: c.id = ${id}. No usable index: scan all ${O.length} orders, keep ${mine.length} with customer_id = ${id}, sort them by created_at DESC, keep ${take.length}.`;
       out.push({ ci, phase: 'probe', mine, take, read, why: probeWhy });
       const rows = take.length ? take.map((o) => [name, o[0], o[2]]) : left ? [[name, null, null]] : [];
-      const emitWhy = take.length ? `Emit ${take.length} row${take.length > 1 ? 's' : ''} for ${name}${mine.length > N ? ` (${mine.length - N} older order${mine.length - N > 1 ? 's' : ''} never touched${idx ? '' : ', but they were still scanned and sorted'})` : ''}.`
-        : left ? `${name}’s subquery is empty. LEFT JOIN … ON true keeps the customer, padded with NULLs.` : `${name}’s subquery is empty. CROSS JOIN LATERAL drops the customer, just like an inner join.`;
+      const emitWhy = take.length ? `Output ${take.length} row${take.length > 1 ? 's' : ''} for ${name}${mine.length > N ? ` (${mine.length - N} older order${mine.length - N > 1 ? 's' : ''} never touched${idx ? '' : ', but they were still scanned and sorted'})` : ''}.`
+        : left ? `${name}’s subquery is empty. LEFT JOIN … ON true keeps the customer, padded with NULLs.` : `${name}’s subquery is empty. CROSS JOIN LATERAL drops the customer, as an inner join would.`;
       out.push({ ci, phase: 'emit', mine, take, rows, read, why: emitWhy });
     });
     return out;
@@ -86,7 +86,7 @@ IA.widget('lateral-top-n', (root, ctx) => {
   function step() {
     if (k >= steps.length) return false; const s = steps[k++]; render(k); say(k, s.why);
     if (k >= steps.length) { bStep.disabled = true; const best = C.reduce((a, [id]) => a + Math.min(N, O.filter((o) => o[1] === id).length), 0);
-      say(k, s.why + ` Done: ${s.read} order rows read${idx ? ` (the minimum possible: ${best})` : ` vs ${best} with the index. With 200M orders, that gap is the whole incident`}.`); }
+      say(k, s.why + ` Done: ${s.read} order rows read${idx ? ` (the minimum possible: ${best})` : ` vs ${best} with the index. With 200M orders, this gap decides whether the query takes milliseconds or times out`}.`); }
     return true;
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });
