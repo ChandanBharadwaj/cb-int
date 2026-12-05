@@ -29,7 +29,7 @@ IA.register({
       ['replica', 'A read-only copy of the database. The primary streams its change log, the write-ahead log (WAL), to keep it up to date.'],
       ['replication lag', 'How far behind the primary a replica is.'],
       ['major upgrade', 'Moving to a new major version, often with pg_upgrade. PG18’s pg_upgrade keeps planner statistics, so queries plan well right away instead of after a full ANALYZE.'],
-      ['OAuth login (PG18+)', 'Postgres 18 can authenticate clients with OAuth 2.0 bearer tokens (method <code>oauth</code> in pg_hba.conf). A validator module checks tokens for your identity provider.']
+      ['OAuth login (PG18+)', 'Postgres 18 can authenticate clients with OAuth 2.0 bearer tokens (method <code>oauth</code> in pg_hba.conf). A validator module checks the tokens.']
     ]
   },
   visual: {
@@ -78,7 +78,7 @@ INSERT INTO orders SELECT g, 1 + g % 100, g % 500, NULL FROM generate_series(1, 
       fix: '<ul><li>Sort by <b>total</b> time, not mean.</li><li>Fix the N+1 with a join fetch or batch fetching.</li><li>Reset stats after deploys (<code>pg_stat_statements_reset()</code>) to compare before and after.</li></ul>',
       fixCode: `spring.jpa.properties.hibernate.default_batch_fetch_size=100` },
     { title: 'Duplicate payments after moving reads to a replica',
-      symptom: 'Support tickets say: “I paid, but the order still said unpaid, so I paid again.” They started the week reads moved to a replica.',
+      symptom: 'Tickets say: “I paid, but the order said unpaid, so I paid again.” They started the week reads moved to a replica.',
       diagnose: `-- on the primary\nSELECT application_name, replay_lag FROM pg_stat_replication;\n-- on the replica\nSELECT now() - pg_last_xact_replay_timestamp() AS lag;`,
       cause: 'The order page read from the replica right after the payment write. Lag was normally 20 ms, but during nightly batch jobs it spiked to 8 s.',
       fix: 'Guarantee read-your-writes: after a write, route that user’s reads to the primary for 10 s. Also make the payment endpoint safe to repeat (idempotent) with an idempotency key and a unique constraint. Then a double click can’t charge twice.' }
