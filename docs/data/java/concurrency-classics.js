@@ -85,7 +85,7 @@ public void put(Job j) throws InterruptedException {
 }` },
     { title: 'Nightly batch stuck at “waiting for workers”',
       symptom: 'A batch job splits work across 8 threads and waits on a <code>CountDownLatch(8)</code>. About once a month, it never finishes. The log shows 7 workers done.',
-      diagnose: 'A thread dump shows <code>main</code> in <code>CountDownLatch.await</code> and no worker threads left. The logs show that one worker failed earlier with a <code>DataIntegrityViolationException</code>.',
+      diagnose: '// A thread dump shows main in CountDownLatch.await and no worker threads left.\n// The logs show that one worker failed earlier with a DataIntegrityViolationException.',
       cause: 'Workers called <code>latch.countDown()</code> at the end of the <code>try</code> block. The failing worker threw before reaching it, so the count stayed at 1 forever. <code>await()</code> had no timeout.',
       fix: '<ul><li>Count down in <code>finally</code>.</li><li>Await with a timeout.</li><li>Record failures.</li></ul>Better still, submit <code>Callable</code>s to an executor and use <code>invokeAll</code>. Failures then come back in the futures.',
       fixCode: `for (Chunk c : chunks) pool.submit(() -> {
@@ -97,7 +97,7 @@ if (!done.await(30, TimeUnit.MINUTES)) throw new IllegalStateException("workers 
 if (!failures.isEmpty()) throw new BatchFailedException(failures);` },
     { title: 'A per-tenant rate limiter that lets bursts through',
       symptom: 'A partner API starts returning HTTP 429 (Too Many Requests), though the service “limits to 100 requests per second” per tenant. Bursts at the start of each second reach 300+.',
-      diagnose: 'The limiter is a fixed-window counter in a plain <code>HashMap&lt;String, Integer&gt;</code>. A scheduled task resets it every second. Under load, races lose some counts. And two windows back to back allow 2× the limit across a boundary.',
+      diagnose: '// The limiter is a fixed-window counter in a plain HashMap<String, Integer>.\n// A scheduled task resets it every second.\n// Under load, races lose some counts.\n// And two windows back to back allow 2× the limit across a boundary.',
       cause: 'Fixed windows allow double bursts at the edges. The unsynchronized map undercounts.',
       fix: '<ul><li>Use a token bucket per tenant (capacity = allowed burst, refill = rate). Compute it lazily from elapsed time inside a <code>synchronized</code> method.</li><li>Keep the buckets in a <code>ConcurrentHashMap</code> via <code>computeIfAbsent</code>.</li><li>For a limit shared across pods, keep the bucket in Redis, or use a library such as Bucket4j.</li></ul>',
       fixCode: `private final ConcurrentHashMap<String, TokenBucket> buckets = new ConcurrentHashMap<>();
