@@ -13,16 +13,16 @@ IA.widget('partitioning', (root, ctx) => {
   const M = {
     range: { key: 'created_at', parts: [['2025_01', '[2025-01-01, 02-01)'], ['2025_02', '[2025-02-01, 03-01)'], ['2025_03', '[2025-03-01, 04-01)'], ['2025_04', '[2025-04-01, 05-01)']],
       rows: [['2025-03-14', 2], ['2025-01-02', 0], ['2025-04-30', 3], ['2025-02-28', 1], ['2025-07-04', -1], ['2025-03-01', 2]],
-      why: (v, p) => p < 0 ? `${v} is after every range bound.` : `${v} falls in [${['Jan 1', 'Feb 1', 'Mar 1', 'Apr 1'][p]}, ${['Feb 1', 'Mar 1', 'Apr 1', 'May 1'][p]}): lower bound inclusive, upper exclusive.`,
-      q: "WHERE created_at >= '2025-03-01' AND created_at < '2025-04-01'", scan: [2], qWhy: 'The range fits entirely inside March, so 3 of 4 partitions (and the default) are pruned at plan time.' },
+      why: (v, p) => p < 0 ? `${v} is after every range bound.` : `${v} falls in [${['Jan 1', 'Feb 1', 'Mar 1', 'Apr 1'][p]}, ${['Feb 1', 'Mar 1', 'Apr 1', 'May 1'][p]}). The lower bound is included, the upper bound excluded.`,
+      q: "WHERE created_at >= '2025-03-01' AND created_at < '2025-04-01'", scan: [2], qWhy: 'The range fits entirely inside March. So the planner prunes 3 of the 4 partitions, plus the default.' },
     list: { key: 'region', parts: [['EU', 'IN (DE, FR, NL)'], ['US', 'IN (US, CA)'], ['APAC', 'IN (JP, IN, AU)'], ['LATAM', 'IN (BR, MX)']],
       rows: [['DE', 0], ['US', 1], ['JP', 2], ['BR', 3], ['ZA', -1], ['NL', 0]],
       why: (v, p) => p < 0 ? `${v} is in no partition’s value list.` : `${v} is listed in partition ${['EU', 'US', 'APAC', 'LATAM'][p]}.`,
-      q: "WHERE region = 'US'", scan: [1], qWhy: 'Equality on the list key: only the US partition can contain it.' },
+      q: "WHERE region = 'US'", scan: [1], qWhy: 'The query tests the list key for equality. Only the US partition can contain the value.' },
     hash: { key: 'user_id', parts: [['p0', 'REMAINDER 0'], ['p1', 'REMAINDER 1'], ['p2', 'REMAINDER 2'], ['p3', 'REMAINDER 3']],
       rows: [['42', 2], ['7', 3], ['1001', 0], ['3', 1], ['18', 2], ['1', 0]],
-      why: (v, p) => `hash(${v}) mod 4 = ${p}. Every value has a home, so hash partitioning never needs a default.`,
-      q: 'WHERE user_id = 42', scan: [2], qWhy: 'Equality: Postgres hashes 42 and scans only p2. A range such as user_id &lt; 42 would scan all four: hash pruning works only for equality.' }
+      why: (v, p) => `hash(${v}) mod 4 = ${p}. Every value maps to some partition, so hash partitioning never needs a default.`,
+      q: 'WHERE user_id = 42', scan: [2], qWhy: 'For equality, Postgres hashes 42 and scans only p2. A range such as user_id &lt; 42 would scan all four. Hash pruning works only for equality.' }
   };
   let meth = 'range'; let def = true; let speed = 2400; let gen = 0; let running = false; let k = 0;
   const mkSeg = (items, cur, on) => { const s = el('div', { class: 'seg' }); items.forEach(([v, l]) => { const b = el('button', { text: l, class: v === cur ? 'on' : '' }); b.addEventListener('click', () => { [...s.children].forEach((x) => x.classList.toggle('on', x === b)); on(v); }); s.append(b); }); return s; };
@@ -70,7 +70,7 @@ IA.widget('partitioning', (root, ctx) => {
     if (i < m.rows.length) {
       const [v, p0] = m.rows[i]; const p = p0 < 0 && hasDef() ? 4 : p0; const err = p < 0;
       const c = chip(v, 380, 48, err);
-      narr.firstChild.innerHTML = `Row ${m.key} = <b>${v}</b>: ${m.why(v, p0)}` + (err ? ' No default partition, so the INSERT fails: <code>ERROR: no partition of relation "events" found for row</code>.' : p === 4 ? ' It lands in the <b>default</b> partition. Later, creating that month’s partition will fail until these rows move.' : '');
+      narr.firstChild.innerHTML = `Row ${m.key} = <b>${v}</b>: ${m.why(v, p0)}` + (err ? ' No default partition, so the INSERT fails: <code>ERROR: no partition of relation "events" found for row</code>.' : p === 4 ? ' It lands in the <b>default</b> partition. Creating that month’s partition later will fail until these rows move out.' : '');
       if (err) { await move(c, [[380, 48], [380, 117]], g0); errors++; if (!reduced) await sleep(300); if (g0 === gen) { c.remove(); stage.append(svg('text', { x: 520, y: 122, 'font-size': 12.5, 'font-weight': 700, fill: 'var(--err)', text: `✗ ${v}: no partition` })); } }
       else { const b = P[p].b; P[p].r.setAttribute('class', 'w-part-p hit'); const ty = b.y + 58 + fill[p] * 30; fill[p]++;
         await move(c, [[380, 48], [380, 117], [b.x + b.w / 2, b.y - 6], [b.x + b.w / 2, ty]], g0); }
@@ -87,7 +87,7 @@ IA.widget('partitioning', (root, ctx) => {
     gen++; running = false; k = 0; errors = 0; bPlay.textContent = '▶ Play'; bStep.disabled = false; draw(); stats.innerHTML = '';
     const m = M[meth];
     sqlBox.innerHTML = ''; sqlBox.append(el('pre', { html: IA.highlight(`CREATE TABLE events (…) PARTITION BY ${meth.toUpperCase()} (${m.key});\nCREATE TABLE events_${m.parts[0][0].toLowerCase()} PARTITION OF events FOR VALUES ${meth === 'hash' ? 'WITH (MODULUS 4, REMAINDER 0)' : meth === 'list' ? "IN ('DE','FR','NL')" : "FROM ('2025-01-01') TO ('2025-02-01')"};\n…${hasDef() ? '\nCREATE TABLE events_default PARTITION OF events DEFAULT;' : ''}`, 'sql') }));
-    narr.firstChild.innerHTML = 'Press Play: six rows are inserted into the parent, one by one, then a query runs.';
+    narr.firstChild.innerHTML = 'Press Play. Six rows go into the parent one by one. Then a query runs.';
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });
   bReset.addEventListener('click', reset);

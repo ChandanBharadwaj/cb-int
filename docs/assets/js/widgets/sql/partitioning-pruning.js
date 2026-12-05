@@ -11,13 +11,13 @@ IA.widget('partitioning-pruning', (root, ctx) => {
   const NAMES = ['2025_01', '2025_02', '2025_03', '2025_04', 'default'];
   // s = scanned, r = in plan but skipped at run time, x = pruned at plan time
   const C = [
-    { l: 'one day in March', w: "created_at >= '2025-03-05' AND created_at < '2025-03-06'", p: 'xxsxx', when: 'Plan time', why: 'Constants on the bare key: only March can match.' },
-    { l: 'open-ended range', w: "created_at >= '2025-03-15'", p: 'xxsss', when: 'Plan time', why: 'March and April match, and the <b>default</b> partition is kept too: it could hold any date after April.' },
+    { l: 'one day in March', w: "created_at >= '2025-03-05' AND created_at < '2025-03-06'", p: 'xxsxx', when: 'Plan time', why: 'The WHERE clause compares the bare key with constants. Only March can match.' },
+    { l: 'open-ended range', w: "created_at >= '2025-03-15'", p: 'xxsss', when: 'Plan time', why: 'March and April match. The <b>default</b> partition is kept too, because it could hold any date after April.' },
     { l: 'across a boundary', w: "created_at BETWEEN '2025-01-31' AND '2025-02-01'", p: 'ssxxx', when: 'Plan time', why: 'Two partitions overlap the range. The default is excluded because both bounds are inside defined partitions.' },
     { l: 'function on the key', w: "date_trunc('month', created_at) = '2025-03-01'", p: 'sssss', when: 'No pruning', why: 'Pruning cannot reason through a function. Rewrite it as a range on the bare column.' },
     { l: 'no key at all', w: 'tenant_id = 7', p: 'sssss', when: 'No pruning', why: 'Every partition’s index on (tenant_id, created_at) is searched. Add a time window to the query.' },
-    { l: 'subquery value', w: "created_at >= (SELECT timestamptz '2025-04-10')", p: 'rrrss', when: 'Run time', why: 'The value is known only during execution. The plan lists all partitions; three show <code>(never executed)</code>.' },
-    { l: 'generic plan $1', w: 'created_at = $1   -- EXECUTE q(\'2025-02-10\')', p: 'rsrrr', when: 'Executor start', why: 'A generic plan contains all partitions; when it starts, Postgres prunes using the parameter and EXPLAIN shows <code>Subplans Removed: 4</code>.' }
+    { l: 'subquery value', w: "created_at >= (SELECT timestamptz '2025-04-10')", p: 'rrrss', when: 'Run time', why: 'The value is known only during execution. The plan lists all partitions, and three show <code>(never executed)</code>.' },
+    { l: 'generic plan $1', w: 'created_at = $1   -- EXECUTE q(\'2025-02-10\')', p: 'rsrrr', when: 'Executor start', why: 'A generic (reusable) plan contains all partitions. When execution starts, Postgres prunes using the parameter value. EXPLAIN shows <code>Subplans Removed: 4</code>.' }
   ];
   let cur = 0;
   const seg = el('div', { class: 'seg' }); const code = el('div', { class: 'codebox' }); const grid = el('div', { class: 'w-part-x-grid' }); const cap = el('div', { class: 'caption', 'aria-live': 'polite' }, el('div', { class: 't' }));
