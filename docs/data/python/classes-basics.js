@@ -196,7 +196,7 @@ print(u.name, User.count, User.is_valid("asha!"))`, note: 'Python has no constru
 Greeter().hello()
 # TypeError: Greeter.hello() takes 0 positional arguments but 1 was given`, why: 'Calling through an instance always passes the instance as the first argument. With no parameter to receive it, the call raises <code>TypeError</code>. A related slip: inside a method, a bare <code>balance</code> (without <code>self.</code>) is a local variable, not the attribute.', fix: 'Start every instance method with <code>self</code>. Use <code>self.</code> for every attribute access inside it.' },
     { trap: 'Mutable class attribute shared by all instances', code: `class Cart:
-    items = []        # Java habit: "field initialiser"
+    items = []        # Java habit: "field initializer"
 `, why: 'The class body runs once. <code>items</code> is one list stored on the class. Every instance that appends to <code>self.items</code> changes that same list.', fix: 'Create per-object state in <code>__init__</code>: <code>self.items = []</code>. With dataclasses, use <code>field(default_factory=list)</code>.' },
     { trap: 'Parent __init__ never runs', code: `class Base:
     def __init__(self):

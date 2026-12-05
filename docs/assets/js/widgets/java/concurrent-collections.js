@@ -112,8 +112,8 @@ IA.widget('concurrent-collections', (root, ctx) => {
       P(() => { ev(1, 'next() → a'); }, 'T1 reads a. No lock is involved in reading.');
       P(() => { ev(2, 'add(d): lock, copy 3 → 4', 'wait'); S.arrays.push(['a', 'b', 'c', 'd']); S.stats = [['copies', '1 × n']]; }, 'T2 calls <code>add(d)</code>. Under a lock, it <b>copies</b> the whole array into a new one with d at the end. Every write is O(n) and makes a new array.');
       P(() => { ev(2, 'setArray(#2)', 'ok'); S.cur = 1; }, 'T2 swaps in the new array with a volatile write. New readers see a, b, c, d.');
-      P(() => { ev(1, 'next() → b, next() → c'); ev(1, 'hasNext() → false', 'ok'); }, 'T1 keeps walking <b>its</b> copy: b, c, done. It never sees d and never throws CME. <code>it.remove()</code> would throw UnsupportedOperationException.');
-      P(() => { S.snap = null; S.arrays.shift(); S.cur = 0; }, 'Once T1 finishes, array #1 is garbage. Great for data you mostly read (listeners, routing tables, config). Terrible for lists you write often: 10k elements × 1k writes/s is 10M copies per second.');
+      P(() => { ev(1, 'next() → b, next() → c'); ev(1, 'hasNext() → false', 'ok'); }, 'T1 keeps walking <b>its</b> copy: b, c, done. It never sees d and never throws <code>ConcurrentModificationException</code>. <code>it.remove()</code> would throw <code>UnsupportedOperationException</code>.');
+      P(() => { S.snap = null; S.arrays.shift(); S.cur = 0; }, 'Once T1 finishes, array #1 is garbage. Good for data you mostly read: listeners, routing tables, config. Bad for lists you write often: 10k elements × 1k writes/s copies 10M references per second.');
     } else if (mode === 'bq') {
       S.t2 = 'Consumer T2';
       code('BlockingQueue<Job> q = new ArrayBlockingQueue<>(2);\n// T1 (producer): q.put(job)     blocks when full\n// T2 (consumer): q.take()        blocks when empty');
@@ -123,12 +123,12 @@ IA.widget('concurrent-collections', (root, ctx) => {
       P(() => { ev(1, 'put(J2)', 'ok'); ev(1, 'put(J3)', 'ok'); S.q = ['J2', 'J3']; }, 'The producer is faster: J2 and J3 fill the queue to its capacity of 2.');
       P(() => { ev(1, 'put(J4) → full, wait', 'wait'); S.wNF = true; S.busy = { 1: 'WAITING', 2: 'RUNNABLE' }; }, '<code>put(J4)</code> waits on <b>notFull</b>. This is <b>backpressure</b>: a slow consumer slows the producer down, so memory can’t grow forever.');
       P(() => { ev(2, 'take() → J2', 'ok'); S.q = ['J4', 'J3']; S.wNF = false; ev(1, 'put(J4) resumes', 'ok'); S.busy = { 1: 'RUNNABLE', 2: 'RUNNABLE' }; }, 'The consumer takes J2, signals notFull, and the producer’s put completes into the freed slot (it is a circular buffer).');
-      P(() => { ev(1, 'offer(J5, 50ms) → false', 'err'); S.stats = [['rejected', 1]]; }, 'In request code, prefer <code>offer(e, timeout)</code>. It returns <b>false</b> when the queue stays full. Then you can drop work or return 503, instead of hanging the request thread.');
+      P(() => { ev(1, 'offer(J5, 50ms) → false', 'err'); S.stats = [['rejected', 1]]; }, 'In request code, prefer <code>offer(e, timeout)</code>. It returns <b>false</b> when the queue stays full. Then you can drop the work or return HTTP 503, instead of hanging the request thread.');
     } else {
       code('ConcurrentSkipListMap<Integer, Slot> m = …;   // keys 10..70\nm.floorKey(45);          // lock-free, O(log n) expected');
       const W2 = [['2:10', null, null, 'Start at the top level. 10 ≤ 45. The next key on this level is 50 &gt; 45, so go <b>down</b>.'], ['1:10', '2:10', null, 'Level 1, still at 10. Next is 30 ≤ 45: move right.'], ['1:30', null, '1:30', '30 ≤ 45. Next is 50 &gt; 45: go down.'], ['0:30', '1:30', null, 'Base level at 30. Next is 40 ≤ 45: move right.'], ['0:40', null, '0:40', '40 ≤ 45, next is 50 &gt; 45, and there is no level below. Answer: <b>40</b>.']];
       W2.forEach(([at, down, edge, t], i) => P(() => { S.at = at; if (down) S.down.add(down); if (edge) S.edges.add(edge); if (i === W2.length - 1) S.res.add(40); S.stats = [['nodes visited', i + 1]]; }, t));
-      P(() => { S.at = null; }, 'Each node gets shortcut levels at random: about half go one level up, a quarter two levels, and so on. So searches take O(log n) on average. Inserts and deletes use CAS on <code>next</code> pointers, with no locks. It is the concurrent <b>sorted</b> map. Use it where many threads would share a TreeMap. <code>size()</code> is O(n).');
+      P(() => { S.at = null; }, 'Each node gets shortcut levels at random. About half reach level 1, a quarter reach level 2, and so on. So searches take O(log n) on average. Inserts and deletes use CAS on <code>next</code> pointers, with no locks. It is the concurrent <b>sorted</b> map. Use it where many threads would share a TreeMap. On current JDKs <code>size()</code> reads a LongAdder count: cheap, but an estimate during writes.');
     }
     return st;
   }
@@ -137,7 +137,7 @@ IA.widget('concurrent-collections', (root, ctx) => {
     S = { ev: [], busy: null, lock: null, cell: mode === 'count' ? '"/home" → 5' : '(empty)', side: '', side2: '', stats: [], title: { race: 'ConcurrentHashMap cache', count: 'ConcurrentHashMap hits', cow: 'CopyOnWriteArrayList', bq: 'ArrayBlockingQueue(2)', skip: '' }[mode],
       arrays: [['a', 'b', 'c']], cur: 0, snap: null, q: [null, null], wNF: false, wNE: false, at: null, edges: new Set(), down: new Set(), res: new Set() };
     steps = plan(); render(); bStep.disabled = false;
-    say({ race: 'Two request threads want the same cached FX rates. Press Play: first the naive version, then <code>computeIfAbsent</code>.', count: 'Two threads count hits for the same path. Press Play: first get+put, then <code>merge</code>.', cow: 'A listener list is read on every event and changed rarely. Press Play to watch a write during an iteration.', bq: 'A producer and a consumer share a queue of capacity 2. Press Play.', skip: 'A skip list holding 10 … 70. Press Play to find the greatest key ≤ 45.' }[mode]);
+    say({ race: 'Two request threads want the same cached currency exchange (FX) rates. Press Play: first the naive version, then <code>computeIfAbsent</code>.', count: 'Two threads count hits for the same path. Press Play: first get+put, then <code>merge</code>.', cow: 'A listener list is read on every event and changed rarely. Press Play to watch a write during an iteration.', bq: 'A producer and a consumer share a queue of capacity 2. Press Play.', skip: 'A skip list holding 10 … 70. Press Play to find the greatest key ≤ 45.' }[mode]);
   }
   function step() {
     if (k >= steps.length) return false; const s = steps[k++]; s.run(); render(); say(typeof s.t === 'function' ? s.t() : s.t);
