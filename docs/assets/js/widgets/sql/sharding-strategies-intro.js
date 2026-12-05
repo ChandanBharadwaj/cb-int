@@ -14,9 +14,9 @@ IA.widget('sharding-strategies-intro', (root, ctx) => {
   const big = 77;
   const H = (n) => ((n * 2654435761) >>> 0) % 3;
   const M = {
-    range: [(n) => n < 34 ? 0 : n < 67 ? 1 : 2, ['1–33', '34–66', '67–100'], 'Range: neighbours stay together (fast range scans), but new ids all land on the last shard.'],
-    hash: [H, ['hash%3=0', 'hash%3=1', 'hash%3=2'], 'Hash: spread is even, but “ids 40–60” must ask every shard.'],
-    dir: [(n) => n === big ? 3 : dir[n], ['lookup', 'lookup', 'lookup', 'whale'], 'Directory: a lookup table decides. Customer 77 is huge, so it gets its own shard.']
+    range: [(n) => n < 34 ? 0 : n < 67 ? 1 : 2, ['1–33', '34–66', '67–100'], 'Range: neighboring ids stay together, so range scans are fast. But every new (higher) id lands on the last shard.'],
+    hash: [H, ['hash%3=0', 'hash%3=1', 'hash%3=2'], 'Hash: rows spread evenly. But a range query like “ids 40–60” must ask every shard.'],
+    dir: [(n) => n === big ? 3 : dir[n], ['lookup', 'lookup', 'lookup', 'whale'], 'Directory: a lookup table picks the shard. Customer 77 is huge, so it gets a shard of its own.']
   };
   const out = el('div', { class: 'sh' }), note = el('div', { class: 'note' });
   const seg = el('div', { class: 'seg', 'aria-label': 'Scheme' });

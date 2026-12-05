@@ -51,7 +51,7 @@ IA.widget('sharding-strategies', (root, ctx) => {
     cmp.innerHTML = '';
     cmp.append(el('div', { class: 'good', html: `consistent hashing<b>${Math.round(moved.size / KEYS.length * 100)}%</b>${moved.size} of ${KEYS.length} keys moved` }),
       el('div', { class: 'bad', html: `hash % N<b>${Math.round(mm / KEYS.length * 100)}%</b>${mm} of ${KEYS.length} keys moved` }));
-    narr.firstChild.innerHTML = `${what}. Keys outlined in red changed owner. On the ring only the arc next to the changed node moves; with <code>% N</code> almost every key gets a new home.`;
+    narr.firstChild.innerHTML = `${what}. Keys outlined in red changed owner. On the ring, only keys on the arc next to the changed node move. With <code>% N</code>, almost every key moves to a different node.`;
     draw(moved);
     if (!reduced) setTimeout(() => draw(null), 2500);
   }

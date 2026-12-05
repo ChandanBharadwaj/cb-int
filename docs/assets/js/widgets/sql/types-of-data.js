@@ -12,18 +12,18 @@ IA.widget('types-of-data', (root, ctx) => {
 .w-tod-bin .w-tod-card{display:block;margin-bottom:5px}
 .w-tod-pg{font-size:11.5px;color:var(--ok);margin-top:3px;font-family:var(--mono)}` }));
   const S = [
-    { id: 'row', show: "order 42 | Asha | 19.99 | PAID", bin: 0, pg: 'orders table: typed columns', why: 'A fixed set of fields with known types. The schema is declared <b>before</b> the data is written (schema-on-write), so bad values are rejected at INSERT.' },
-    { id: 'csv', show: 'sku,qty\\nTEA,2', bin: 0, pg: 'COPY into a table', why: 'A CSV export has columns and rows, so it is structured. <code>COPY</code> loads it straight into a table.' },
-    { id: 'api', show: '{"carrier":"DHL","eta":"..","extra":{..}}', bin: 1, pg: 'jsonb column + GIN index', why: 'JSON carries its own field names but no enforced schema. Each payload can differ. You interpret it when reading (schema-on-read).' },
-    { id: 'log', show: 'ts=09:30 level=WARN user=42 msg="slow"', bin: 1, pg: 'jsonb, or parsed into columns', why: 'A key=value log line has some structure, but fields come and go. It is semi-structured until you parse it into columns.' },
-    { id: 'pdf', show: 'invoice-42.pdf (180 KB)', bin: 2, pg: 'object storage + a row with its key', why: 'A PDF is a blob of bytes. The database can’t see fields inside it. Store the file in object storage (S3) and keep a <b>row with metadata</b> pointing to it.' },
-    { id: 'txt', show: '"Mug arrived chipped, please help"', bin: 2, pg: 'text column + full-text search', why: 'Free text has no fields. Postgres can still search it with <code>tsvector</code> full-text search, or bring in extracted fields later.' },
-    { id: 'img', show: 'photo.jpg (2.4 MB)', bin: 2, pg: 'object storage (bytea only if small)', why: 'Images are large and opaque. <code>bytea</code> works for small files, but big blobs bloat backups and WAL. Keep them in object storage.' }
+    { id: 'row', show: "order 42 | Asha | 19.99 | PAID", bin: 0, pg: 'orders table: typed columns', why: 'A fixed set of fields with known types. You declare the schema <b>before</b> writing any data (schema-on-write). Postgres rejects bad values at INSERT.' },
+    { id: 'csv', show: 'sku,qty\\nTEA,2', bin: 0, pg: 'COPY into a table', why: 'A comma-separated values (CSV) export has columns and rows, so it is structured. <code>COPY</code> loads it straight into a table.' },
+    { id: 'api', show: '{"carrier":"DHL","eta":"..","extra":{..}}', bin: 1, pg: 'jsonb column + GIN index', why: 'JSON carries its own field names, but nothing enforces a schema. Each payload can differ. You interpret it when you read it (schema-on-read).' },
+    { id: 'log', show: 'ts=09:30 level=WARN user=42 msg="slow"', bin: 1, pg: 'jsonb, or parsed into columns', why: 'A key=value log line has some structure, but fields appear and disappear between lines. It stays semi-structured until you parse it into columns.' },
+    { id: 'pdf', show: 'invoice-42.pdf (180 KB)', bin: 2, pg: 'object storage + a row with its key', why: 'A PDF is a blob of bytes. The database can’t see fields inside it. Store the file in object storage (such as Amazon S3). Keep a <b>row with metadata</b> that points to it.' },
+    { id: 'txt', show: '"Mug arrived chipped, please help"', bin: 2, pg: 'text column + full-text search', why: 'Free text has no fields. Postgres can still search it with <code>tsvector</code> full-text search. You can also extract fields from it later.' },
+    { id: 'img', show: 'photo.jpg (2.4 MB)', bin: 2, pg: 'object storage (bytea only if small)', why: 'Images are large, and the database can’t read inside them. <code>bytea</code> works for small files. Big blobs inflate backups and the Write-Ahead Log (WAL), so keep them in object storage.' }
   ];
   const BINS = [
     ['Structured', 'fixed columns · schema-on-write · SQL'],
     ['Semi-structured', 'self-describing keys · schema-on-read · JSON paths'],
-    ['Unstructured', 'no fields · search / ML · bytes']
+    ['Unstructured', 'no fields · search / machine learning · bytes']
   ];
   let lens = 'ex'; let gen = 0; let k = 0; let running = false; let speed = 2400;
   const seg = (opts, cur, on) => { const s = el('div', { class: 'seg' }); opts.forEach(([v, l]) => { const b = el('button', { text: l, class: v === cur ? 'on' : '' }); b.addEventListener('click', () => { [...s.children].forEach((x) => x.classList.toggle('on', x === b)); on(v); }); s.append(b); }); return s; };
@@ -50,7 +50,7 @@ IA.widget('types-of-data', (root, ctx) => {
     if (k > S.length) return false;
     cards.forEach((c) => c.classList.remove('hot'));
     if (k === S.length) {
-      say(lens === 'pg' ? 'Postgres covers all three: <b>columns</b> for structured, <b>jsonb</b> for semi-structured, <b>text/bytea</b> or a row pointing to object storage for unstructured.' : 'Structure is a spectrum. The more you know about the shape up front, the more the database can check, index and optimize for you.');
+      say(lens === 'pg' ? 'Postgres covers all three. It uses <b>columns</b> for structured data and <b>jsonb</b> for semi-structured data. For unstructured data it uses <b>text/bytea</b>, or a row pointing to object storage.' : 'Structure is a spectrum. The more you know about the shape up front, the more the database can check, index and optimize for you.');
       k++; num.textContent = k + '/' + (S.length + 1); bStep.disabled = true; return true;
     }
     const s = S[k]; const c = cards[k];

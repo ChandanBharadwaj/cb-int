@@ -24,23 +24,23 @@ IA.widget('distributed-sql-pacelc', (root, ctx) => {
     Object.entries(N).forEach(([n, [x, y]]) => pic.append(svg('circle', { cx: x + 60, cy: y, r: 34, fill: 'var(--surface)', stroke: 'var(--accent)', 'stroke-width': 2 }),
       svg('text', { x: x + 60, y: y - 4, 'text-anchor': 'middle', 'font-size': 15, 'font-weight': 700, fill: 'var(--text)', text: n }), svg('text', { x: x + 60, y: y + 16, 'text-anchor': 'middle', 'font-size': 15, 'font-family': 'var(--mono)', fill: 'var(--accent)', text: String(val[n]) })));
     box.firstChild.innerHTML = part
-      ? (sys === 'cp' ? '<b>P → C</b>: during a partition, only the side with a majority accepts writes. The minority refuses, so there is never a conflicting value. Availability is lost on side R.' : '<b>P → A</b>: both sides keep accepting writes. Values diverge and are reconciled when the link heals, often last-writer-wins: one write is silently lost.')
-      : (sys === 'cp' ? '<b>E → C</b> (else, consistency): no partition, but every write still waits for a quorum round trip. You pay latency every day for consistency.' : '<b>E → L</b> (else, latency): writes are acknowledged by the local replica and copied asynchronously. Fast, but a read on another replica can be stale for a while.');
+      ? (sys === 'cp' ? '<b>P → C</b>: during a partition, only the side with a majority accepts writes. The minority refuses, so there is never a conflicting value. Availability is lost on side R.' : '<b>P → A</b>: both sides keep accepting writes. Values diverge. When the link heals, the system reconciles them, often by last-writer-wins: one write is silently lost.')
+      : (sys === 'cp' ? '<b>E → C</b> (else, consistency): there is no partition, but every write still waits for a round trip to a majority. You pay latency every day for consistency.' : '<b>E → L</b> (else, latency): the local replica confirms writes and copies them in the background. Fast, but a read on another replica can return old data for a while.');
   }
   wL.addEventListener('click', () => {
-    if (!part) { val = { A1: 80, A2: 80, B: 80 }; add(sys === 'cp' ? 'Left write: quorum reached across the link → committed everywhere (+1 RTT).' : 'Left write: acked locally at once; copied to R shortly after.', 'ok'); }
+    if (!part) { val = { A1: 80, A2: 80, B: 80 }; add(sys === 'cp' ? 'Left write: a majority confirmed across the link → committed everywhere (+1 round trip).' : 'Left write: confirmed locally at once. Copied to R shortly after.', 'ok'); }
     else if (sys === 'cp') { val.A1 = val.A2 = 80; add('Left write: L has 2 of 3 replicas → majority → committed. R is behind until the link heals.', 'ok'); }
     else { val.A1 = val.A2 = 80; add('Left write: accepted on L. R does not know yet.', 'warn'); }
     paint();
   });
   wR.addEventListener('click', () => {
-    if (!part) { val = { A1: 50, A2: 50, B: 50 }; add(sys === 'cp' ? 'Right write: forwarded to the leader, quorum reached → committed.' : 'Right write: acked locally; replicated asynchronously.', 'ok'); }
+    if (!part) { val = { A1: 50, A2: 50, B: 50 }; add(sys === 'cp' ? 'Right write: forwarded to the leader, a majority confirmed → committed.' : 'Right write: confirmed locally. Copied to the other side in the background.', 'ok'); }
     else if (sys === 'cp') add('Right write: <b>rejected</b>. R cannot reach a majority (1 of 3). The client gets an error or a timeout.', 'err');
     else { val.B = 50; add('Right write: accepted on R. L and R now <b>disagree</b> (80 vs 50). After healing, last-writer-wins keeps one.', 'warn'); }
     paint();
   });
   rR.addEventListener('click', () => {
-    if (part && sys === 'cp') add('Read on R: a consistent read needs the leader / a majority → <b>unavailable</b> (a stale follower read is possible if you explicitly allow it).', 'err');
+    if (part && sys === 'cp') add('Read on R: a consistent read needs the leader or a majority → <b>unavailable</b>. A possibly stale follower read works if you explicitly allow it.', 'err');
     else if (sys === 'ap' && (part || val.B !== val.A1)) add(`Read on R: returns <b>${val.B}</b>, which may be stale.`, 'warn');
     else add(`Read on R: <b>${val.B}</b> (consistent).`, 'ok');
   });

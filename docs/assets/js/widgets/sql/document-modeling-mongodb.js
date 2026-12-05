@@ -26,7 +26,7 @@ IA.widget('document-modeling-mongodb', (root, ctx) => {
   const OPS = {
     read: { label: 'Read order 1001 with customer', embed: { r: ['o1'], w: [], t: 'One document read. Everything needed is inside order 1001.' },
       ref: { r: ['o1', 'c7'], w: [], t: 'Two reads: the order, then the customer by id (a second query or a $lookup).' } },
-    email: { label: 'Customer changes email', embed: { r: ['o1', 'o2', 'o3'], w: ['o1', 'o2', 'o3'], t: 'Every order that copied the email must be rewritten (updateMany: atomic per document only). Thousands of orders = thousands of writes.' },
+    email: { label: 'Customer changes email', embed: { r: ['o1', 'o2', 'o3'], w: ['o1', 'o2', 'o3'], t: 'Every order that copied the email must be rewritten. updateMany is atomic per document only, so readers can see a mix of old and new emails. 1,000 orders means 1,000 writes.' },
       ref: { r: ['c7'], w: ['c7'], t: 'One document write. All orders see the new email on their next lookup.' } },
     item: { label: 'Add item to order 1003', embed: { r: [], w: ['o3'], t: 'One atomic $push into order 1003. Same in both models: line items are owned and bounded, so embed them.' },
       ref: { r: [], w: ['o3'], t: 'One atomic $push into order 1003. Same in both models: line items are owned and bounded, so embed them.' } }

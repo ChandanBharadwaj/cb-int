@@ -67,18 +67,18 @@ IA.widget('distributed-sql', (root, ctx) => {
     const out = [];
     out.push([`The client in ${NAME[client]} sends <code>UPDATE … WHERE id = 42</code>. The range holding id 42 has its leader in ${L.label}. ${client === lr ? 'Same region: about 0.5 ms one way.' : `Different region: half of a ${cl} ms round trip just to get there.`}`,
       () => { fly(cp, L.pos, 'var(--accent)', gen, 'write'); elapsed += cl / 2; paintStats(0); }]);
-    out.push(['The leader appends the write to its Raft log. It is <b>not committed yet</b>: one copy is not durable enough. That is 1 vote of the 2 needed.',
+    out.push(['The leader appends the write to its Raft log. It is <b>not committed yet</b>: one copy could be lost with this server. That is 1 vote of the 2 needed.',
       () => { logs[L.id].textContent = 'log: w42 …'; nodes[L.id].setAttribute('fill', 'var(--accent-soft)'); paintStats(1); }]);
-    out.push([`The leader sends <b>AppendEntries</b> to both followers in parallel (${fr.map((x) => x.f.label + ' ' + x.ms + ' ms RTT').join(', ')}).`,
+    out.push([`The leader sends <b>AppendEntries</b> (the Raft message that copies log entries) to both followers in parallel (${fr.map((x) => x.f.label + ' ' + x.ms + ' ms RTT').join(', ')}).`,
       () => { F.forEach((f) => fly(L.pos, f.pos, 'var(--warn)', gen, 'append')); }]);
-    out.push([`${fast.f.label} persists the entry and acks first. Leader + 1 follower = <b>majority (2 of 3): committed</b>. The leader waited ${fast.ms} ms, the RTT to its <i>nearest</i> follower.`,
+    out.push([`${fast.f.label} saves the entry and confirms first. Leader + 1 follower = <b>majority (2 of 3): committed</b>. The leader waited ${fast.ms} ms, the RTT to its <i>nearest</i> follower.`,
       () => { logs[fast.f.id].textContent = 'log: w42 ✓'; logs[L.id].textContent = 'w42 committed ✓'; nodes[fast.f.id].setAttribute('fill', 'var(--accent-soft)'); fly(fast.f.pos, L.pos, 'var(--ok)', gen, 'ack'); elapsed += fast.ms; paintStats(2); }]);
-    out.push([`${slow.f.label} acks later (${slow.ms} ms). Nobody waits for it: with 3 replicas, one slow or dead replica does not block commits. Lose two, and writes stop.`,
+    out.push([`${slow.f.label} confirms later (${slow.ms} ms). Nobody waits for it: with 3 replicas, one slow or dead replica does not block commits. Lose two, and writes stop.`,
       () => { logs[slow.f.id].textContent = 'log: w42 ✓'; nodes[slow.f.id].setAttribute('fill', 'var(--accent-soft)'); fly(slow.f.pos, L.pos, 'var(--text-3)', gen, 'ack'); paintStats(3); }]);
     out.push([`The leader replies to the client: the other half of the ${client === lr ? '~1' : cl} ms round trip.`,
       () => { fly(L.pos, cp, 'var(--ok)', gen, 'OK'); elapsed += client === lr ? 0.5 : cl / 2; paintStats(3); }]);
     const total = Math.round((client === lr ? 1 : cl) + fast.ms);
-    out.push([`Commit latency ≈ client↔leader RTT (${client === lr ? '~1' : cl} ms) + leader↔nearest follower RTT (${fast.ms} ms) ≈ <b>${total} ms</b>. ${topo === 'single' ? 'Three AZs in one region: fast, but a full region outage stops writes.' : client === lr ? 'Moving the leader to the writer’s region is the biggest win; the quorum hop to another region remains.' : 'Try putting the leader in the client’s region: locality matters more than anything else.'}`,
+    out.push([`Commit latency ≈ client↔leader RTT (${client === lr ? '~1' : cl} ms) + leader↔nearest follower RTT (${fast.ms} ms) ≈ <b>${total} ms</b>. ${topo === 'single' ? 'Three AZs in one region: fast, but a full region outage stops writes.' : client === lr ? 'Moving the leader to the writer’s region is the biggest win. The hop to a second region for the majority vote remains.' : 'Try putting the leader in the client’s region. Leader placement changes latency more than any other setting.'}`,
       () => { paintStats(3); }]);
     return out;
   }

@@ -33,11 +33,11 @@ IA.widget('pivot-percentiles', (root, ctx) => {
     if (stage >= 3) { const dx = X + c.di * (BW + GAP) + BW / 2; st.append(svg('text', { x: Math.min(Math.max(dx, 80), W - 80), y: 232, 'text-anchor': 'middle', 'font-size': 22, 'font-weight': 700, fill: 'var(--warn)', text: `disc = ${c.disc}` })); }
   }
   const STEPS = [
-    () => 'The rows arrive in whatever order the scan produces. An ordered-set aggregate needs them sorted: that’s what WITHIN GROUP (ORDER BY ms) says.',
-    () => 'Sorted. Now each value has a position 0…n−1 and a cumulative fraction (cume_dist) i/n.',
-    () => { const c = calc(); return `percentile_disc(${p}): return the first value whose cume_dist ≥ ${p}. That is value #${c.di + 1}: ${c.disc}. Always an actual row value.`; },
-    () => { const c = calc(); return `percentile_cont(${p}): position = ${p} × (n−1) = ${+c.pos.toFixed(2)}. ${c.f === 0 ? `That lands exactly on ${c.v[c.lo]}, no interpolation needed.` : `Between ${c.v[c.lo]} and ${c.v[c.hi]}: ${c.v[c.lo]} + ${+c.f.toFixed(2)} × (${c.v[c.hi]} − ${c.v[c.lo]}) = ${+c.cont.toFixed(2)}. A value that may not exist in the data.`}`; },
-    () => { const c = calc(); return `Compare: disc ${c.disc}, cont ${+c.cont.toFixed(2)}, avg ${+c.avg.toFixed(2)}. The 90 ms outlier drags the average, not the median. ${set === 'even' && p === 0.5 ? 'With an even n, cont gives the textbook median (mean of the two middle values); disc gives the lower one.' : ''}`; }
+    () => 'The rows arrive in whatever order the scan produces. An ordered-set aggregate needs them sorted. WITHIN GROUP (ORDER BY ms) tells it how to sort.',
+    () => 'Sorted. Now each value has a position 0…n−1 and a cumulative fraction (cume_dist): the share of values at or below it.',
+    () => { const c = calc(); return `percentile_disc(${p}) returns the first value whose cume_dist ≥ ${p}. That is value #${c.di + 1}: ${c.disc}. It is always an actual row value.`; },
+    () => { const c = calc(); return `percentile_cont(${p}): position = ${p} × (n−1) = ${+c.pos.toFixed(2)}. ${c.f === 0 ? `That lands exactly on ${c.v[c.lo]}, no interpolation needed.` : `It falls between ${c.v[c.lo]} and ${c.v[c.hi]}: ${c.v[c.lo]} + ${+c.f.toFixed(2)} × (${c.v[c.hi]} − ${c.v[c.lo]}) = ${+c.cont.toFixed(2)}. That value may not exist in the data.`}`; },
+    () => { const c = calc(); return `Compare: disc ${c.disc}, cont ${+c.cont.toFixed(2)}, avg ${+c.avg.toFixed(2)}. The 90 ms outlier drags the average, not the median. ${set === 'even' && p === 0.5 ? 'With an even n, cont gives the textbook median (the mean of the two middle values). disc gives the lower one.' : ''}`; }
   ];
   function step() {
     if (k >= STEPS.length) return false; k++; draw([0, 2, 3, 4, 4][k - 1]); narr.firstChild.textContent = STEPS[k - 1]();
@@ -48,7 +48,7 @@ IA.widget('pivot-percentiles', (root, ctx) => {
   function reset() {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; bStep.disabled = false; stats.innerHTML = ''; draw(0);
     sqlBox.innerHTML = ''; sqlBox.append(el('pre', { html: IA.highlight(`SELECT percentile_disc(${p}) WITHIN GROUP (ORDER BY ms) AS disc,\n       percentile_cont(${p}) WITHIN GROUP (ORDER BY ms) AS cont\nFROM latency;   -- ${SETS[set].join(', ')}`, 'sql') }));
-    narr.firstChild.textContent = 'Press Play. Pick a fraction and an even or odd row count; disc and cont only agree sometimes.';
+    narr.firstChild.textContent = 'Pick a fraction and an even or odd row count, then press Play. disc and cont agree only in some cases.';
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });
   bReset.addEventListener('click', reset);

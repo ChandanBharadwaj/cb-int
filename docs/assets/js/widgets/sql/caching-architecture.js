@@ -23,9 +23,9 @@ IA.widget('caching-architecture', (root, ctx) => {
       ['C', 'A', 'miss (nil)', '', null, null, 'Miss: the app (not the cache) is responsible for loading.'],
       ['A', 'D', 'SELECT … id=7', '', null, null, 'Read the source of truth.'],
       ['D', 'A', 'v1', 'ok', null, null, 'DB returns v1.'],
-      ['A', 'C', 'SET user:7 v1 EX 300', '', 'v1', null, 'Populate with a TTL so a missed invalidation heals itself.'],
+      ['A', 'C', 'SET user:7 v1 EX 300', '', 'v1', null, 'Store it with a time to live (TTL). If an invalidation is ever missed, the stale value still expires.'],
       ['B', 'C', 'GET user:7', '', null, null, 'Next reader…'],
-      ['C', 'B', 'hit v1', 'ok', null, null, '…hits. Only misses pay the DB round-trip.']] },
+      ['C', 'B', 'hit v1', 'ok', null, null, '…hits. Only misses pay the database round-trip.']] },
     write: { name: 'Write: update DB, delete key', steps: [
       ['A', 'D', 'UPDATE … v2; COMMIT', '', null, 'v2', 'Write to the DB first. The DB is the truth.'],
       ['A', 'C', 'DEL user:7', '', '—', null, 'Then delete (not set) the key. Delete is idempotent and safe to retry.'],
@@ -44,12 +44,12 @@ IA.widget('caching-architecture', (root, ctx) => {
       ['A', 'C', 'PUT user:7 v2', '', null, null, 'The app writes to the cache layer (a library or proxy).'],
       ['C', 'D', 'UPDATE v2 (sync)', '', null, 'v2', 'The cache layer writes the DB synchronously…'],
       ['D', 'C', 'OK', 'ok', 'v2', null, '…then updates its own copy.'],
-      ['C', 'A', 'OK', 'ok', null, null, 'Ack after both. Reads are always warm, writes pay both latencies; rarely-read data still fills the cache.']] },
+      ['C', 'A', 'OK', 'ok', null, null, 'Confirms after both writes. Reads always find the value, but writes pay both latencies. Rarely read data fills the cache too.']] },
     behind: { name: 'Write-behind', steps: [
       ['A', 'C', 'PUT v2', '', 'v2', null, 'The cache accepts the write…'],
       ['C', 'A', 'OK (fast)', 'ok', null, null, '…and acks immediately. DB still has v1.'],
       ['A', 'C', 'PUT v3', '', 'v3', null, 'More writes coalesce in memory.'],
-      ['C', 'D', 'flush v3 (batch)', '', null, 'v3', 'A background flusher writes the latest value in batches: great for counters.'],
+      ['C', 'D', 'flush v3 (batch)', '', null, 'v3', 'A background flusher writes the latest value in batches. This suits counters well.'],
       ['C', 'C', 'crash before flush = lost', 'bad', null, null, '<b>Risk:</b> acknowledged writes live only in cache memory until flushed. Others reading the DB see old data.']] }
   };
   let pat = 'race', k = 0, gen = 0, running = false, st;
@@ -117,7 +117,7 @@ IA.widget('caching-architecture-intro', (root, ctx) => {
 ` }));
   const rows = [];
   const box = el('div');
-  const cap = el('div', { class: 'caption' }, el('div', { class: 't', text: 'Ten requests for the same product. Only the first pays the database.' }));
+  const cap = el('div', { class: 'caption' }, el('div', { class: 't', text: 'Ten requests for the same product. Only the misses pay the database cost.' }));
   const btn = el('button', { class: 'btn primary', text: '▶ Send 10 requests' });
   root.append(el('div', { class: 'w-controls' }, btn), box, cap);
   let gen = 0;

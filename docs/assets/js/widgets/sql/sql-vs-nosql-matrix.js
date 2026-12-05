@@ -3,13 +3,13 @@ IA.widget('sql-vs-nosql-matrix', (root, ctx) => {
   const { el } = ctx;
   const H = ['Family', 'Example', 'Canonical use', 'Classic failure mode', 'Postgres covers it with', 'Where Postgres stops'];
   const R = [
-    ['Document', 'MongoDB', 'Catalog, CMS, aggregates read whole', 'Duplicated data drifts; unbounded arrays; 16 MB docs', 'jsonb + GIN, expression indexes', 'Native auto-sharding of documents; team already on Mongo'],
-    ['Key-value', 'Redis, DynamoDB', 'Sessions, carts, rate limits, profiles', 'Hot partition; queries not by key', 'PK lookups, hash partitioning, UNLOGGED tables', 'Sub-ms reads at very high QPS (Redis); serverless scale (DynamoDB)'],
-    ['Wide-column', 'Cassandra, ScyllaDB', 'Chat, events, IoT writes across DCs', 'Unmodelled queries, tombstones, huge partitions', 'Composite B-tree indexes, partitioning', 'Write rate beyond one primary; multi-DC writes'],
+    ['Document', 'MongoDB', 'Catalog, CMS, aggregates read whole', 'Duplicated data drifts apart; arrays that keep growing; 16 MB limit', 'jsonb + GIN, expression indexes', 'Native auto-sharding of documents; team already on Mongo'],
+    ['Key-value', 'Redis, DynamoDB', 'Sessions, carts, rate limits, profiles', 'Hot partition; any query not by key', 'PK lookups, hash partitioning, UNLOGGED tables', 'Sub-millisecond reads at very high request rates (Redis); serverless scale (DynamoDB)'],
+    ['Wide-column', 'Cassandra, ScyllaDB', 'Chat, events, IoT writes across data centers', 'Unmodelled queries, tombstones, huge partitions', 'Composite B-tree indexes, partitioning', 'Write rate beyond one primary server; writes in several data centers'],
     ['Graph', 'Neo4j', 'Fraud rings, recommendations, paths', 'Supernodes; global aggregates; sharding', 'Edge tables + WITH RECURSIVE', 'Deep variable-length traversals on large graphs'],
-    ['Search', 'Elasticsearch, OpenSearch', 'Product / log search, facets', 'Used as primary DB; NRT visibility; reindexing', 'tsvector + GIN, pg_trgm, unaccent', 'Relevance tuning, facets, typo tolerance at large scale'],
-    ['Time-series', 'TimescaleDB, InfluxDB', 'Metrics, telemetry, prices', 'No time predicate scans all; high cardinality', 'Range partitioning, BRIN, TimescaleDB (extension)', 'Huge analytic scans: columnar stores like ClickHouse'],
-    ['Vector', 'pgvector, dedicated vector DBs', 'RAG, semantic search, recommendations', 'Approximate recall; filtered k-NN returns too few', 'pgvector HNSW / IVFFlat', 'Very large collections or QPS beyond one node']
+    ['Search', 'Elasticsearch, OpenSearch', 'Product / log search, facets', 'Used as the primary database; writes searchable only after refresh; reindexing', 'tsvector + GIN, pg_trgm, unaccent', 'Relevance tuning, facets, typo tolerance at large scale'],
+    ['Time-series', 'TimescaleDB, InfluxDB', 'Metrics, telemetry, prices', 'A query without a time filter scans every chunk; millions of distinct series', 'Range partitioning, BRIN, TimescaleDB (extension)', 'Huge analytic scans: columnar stores like ClickHouse'],
+    ['Vector', 'pgvector, dedicated vector DBs', 'RAG, semantic search, recommendations', 'Results are approximate; a filtered search returns too few rows', 'pgvector HNSW / IVFFlat', 'Very large collections or query rates beyond one server']
   ];
   let q = '', sortC = 0, dir = 1, cols = 'all';
   const inp = el('input', { type: 'search', placeholder: 'Filter…', 'aria-label': 'Filter', style: { padding: '6px 10px', border: '1px solid var(--border)', borderRadius: '8px', background: 'var(--surface)', color: 'var(--text)', maxWidth: '100%' } });

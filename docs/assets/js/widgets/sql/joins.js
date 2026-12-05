@@ -64,8 +64,8 @@ IA.widget('joins', (root, ctx) => {
         : `${c.name} has no match.` + ((type === 'LEFT' || type === 'FULL') ? ' Kept and padded with NULLs.' : type === 'ANTI' ? ' No match, so the anti-join keeps it.' : ' Dropped.');
       steps.push({ l: i, m, rows, why: type === 'SEMI' && m.length > 1 ? why + ' A semi-join emits it only once.' : why });
     });
-    if (type === 'RIGHT' || type === 'FULL') O.forEach((o, j) => { if (!matchedR.has(j)) steps.push({ r: j, rows: [[null, o]], why: `Order ${o.id} matched no customer${o.cid == null ? ' (NULL never equals anything)' : ''}. Kept and padded with NULLs on the left.` }); });
-    if (filt === 'where' && type !== 'SEMI' && type !== 'ANTI') steps.push({ where: true, why: "WHERE status = 'paid' runs last. Padded rows have status NULL, so the predicate is unknown and the row is dropped." + ((type === 'LEFT' || type === 'FULL') ? ' Your outer join is now effectively an inner join.' : '') });
+    if (type === 'RIGHT' || type === 'FULL') O.forEach((o, j) => { if (!matchedR.has(j)) steps.push({ r: j, rows: [[null, o]], why: `Order ${o.id} matched no customer${o.cid == null ? ' (NULL never equals anything, not even NULL)' : ''}. Kept and padded with NULLs on the left.` }); });
+    if (filt === 'where' && type !== 'SEMI' && type !== 'ANTI') steps.push({ where: true, why: "WHERE status = 'paid' runs last. Padded rows have status NULL, so the comparison is unknown and WHERE drops the row." + ((type === 'LEFT' || type === 'FULL') ? ' The outer join now returns the same rows as an inner join.' : '') });
     return steps;
   }
   let steps = []; let k = 0; let result = [];

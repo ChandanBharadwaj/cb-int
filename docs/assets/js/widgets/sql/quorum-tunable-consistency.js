@@ -73,7 +73,7 @@ IA.widget('quorum-tunable-consistency', (root, ctx) => {
       el('div', { class: 'w-qtc-c', html: `Tolerates <b>${N - W}</b> down for writes, <b>${N - R}</b> for reads` }));
     const q = Math.floor(N / 2) + 1;
     cap.firstChild.innerHTML = (strong
-      ? `Every read set overlaps every write set, so the newest acknowledged value is always among the answers (picked by timestamp, others read-repaired).`
+      ? `Every read set overlaps every write set, so the newest acknowledged value is always among the answers. The coordinator picks it by timestamp and repairs the stale replicas (read repair).`
       : `Read and write sets can be disjoint: the read may miss the latest write until hinted handoff, read repair or anti-entropy catch up.`)
       + ` Quorum for N=${N} is <b>${q}</b>. Click a replica to take it down.`;
   }

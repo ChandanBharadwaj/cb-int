@@ -25,7 +25,7 @@ IA.widget('redis-internals-intro', (root, ctx) => {
       chips[i].classList.add('run');
       const slow = list[i] === 'KEYS *';
       if (slow) { chips.slice(i + 1).forEach((c) => c.classList.add('wait')); cap.firstChild.textContent = 'KEYS * scans every key (O(N)). Everyone behind it waits, even a 1 µs GET.'; }
-      else cap.firstChild.textContent = `${list[i]}: microseconds, atomic, nothing else runs meanwhile.`;
+      else cap.firstChild.textContent = `${list[i]}: takes microseconds. Nothing else runs meanwhile, so it is atomic.`;
       await sleep(reduced ? 150 : slow ? 2600 : 550); if (g !== gen) return;
       chips[i].classList.remove('run'); chips[i].classList.add('done'); if (slow) chips.forEach((c) => c.classList.remove('wait'));
     }

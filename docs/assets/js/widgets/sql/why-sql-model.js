@@ -19,12 +19,12 @@ IA.widget('why-sql-model', (root, ctx) => {
     lab(20, 242, '▲ column = an attribute with a type (domain)'),
     lab(20, 262, 'id = primary key: unique, not null', 'var(--accent)'),
     lab(400, 222, 'cust_id = foreign key → customers.id', 'var(--warn)'),
-    lab(400, 242, 'rows have no order; duplicates are'),
-    lab(400, 258, 'prevented by keys')
+    lab(400, 242, 'rows have no order. Keys prevent'),
+    lab(400, 258, 'duplicate rows')
   );
   s.append(svg('path', { d: 'M 478 100 C 420 30, 120 20, 60 58', fill: 'none', stroke: 'var(--warn)', 'stroke-width': 2, 'stroke-dasharray': '5 4', 'marker-end': 'url(#wsqm-a)' }));
   s.prepend(svg('defs', null, svg('marker', { id: 'wsqm-a', viewBox: '0 0 10 10', refX: 8, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto' }, svg('path', { d: 'M0 0 L10 5 L0 10 z', fill: 'var(--warn)' }))));
-  s.append(lab(20, 292, 'Every query = operations on relations that return a relation (filter, project, join, group).', 'var(--text-3)'));
+  s.append(lab(20, 292, 'Every query applies operations (filter, project, join, group) to relations and returns a relation.', 'var(--text-3)'));
   const fam = [
     ['DDL', 'Data Definition', 'CREATE, ALTER, DROP, TRUNCATE', 'shape: tables, indexes, constraints'],
     ['DML', 'Data Manipulation', 'SELECT, INSERT, UPDATE, DELETE, MERGE', 'the rows themselves'],
@@ -33,5 +33,5 @@ IA.widget('why-sql-model', (root, ctx) => {
   ];
   const grid = el('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: '8px', marginTop: '12px' } },
     fam.map(([k, n, c, d]) => el('div', { class: 'card', style: { padding: '8px 10px' } }, el('div', { class: 'kicker', text: k + ' · ' + n }), el('div', { style: { fontFamily: 'var(--mono)', fontSize: '12px', margin: '4px 0' }, text: c }), el('div', { class: 'tiny', text: d }))));
-  root.append(el('div', { class: 'w-stage' }, s), grid, el('div', { class: 'tiny', html: 'In Postgres, DDL is transactional too: <code>BEGIN; ALTER TABLE …; ROLLBACK;</code> undoes the change.', style: { marginTop: '6px' } }));
+  root.append(el('div', { class: 'w-stage' }, s), grid, el('div', { class: 'tiny', html: 'In Postgres, schema changes (DDL) are transactional too. <code>BEGIN; ALTER TABLE …; ROLLBACK;</code> undoes the change.', style: { marginTop: '6px' } }));
 });

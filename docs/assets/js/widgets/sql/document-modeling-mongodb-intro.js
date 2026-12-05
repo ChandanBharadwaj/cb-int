@@ -9,7 +9,7 @@ IA.widget('document-modeling-mongodb-intro', (root, ctx) => {
 .w-dmmi-v.e { color: var(--ok); } .w-dmmi-v.r { color: var(--accent); }
 ` }));
   const REL = [['Order → line items', 1, 1, 0], ['Order → customer', 1, 1, 1], ['Post → comments', 0, 0, 0], ['User → addresses', 1, 1, 0], ['Product → reviews', 0, 0, 0]];
-  const cap = el('div', { class: 'caption' }, el('div', { class: 't', text: 'Click yes/no to change answers. Embed only when read together, bounded and not shared.' }));
+  const cap = el('div', { class: 'caption' }, el('div', { class: 't', text: 'Click yes/no to change an answer. The verdict is “embed” only when the data is read together, bounded and not shared.' }));
   const rows = [el('div', { class: 'w-dmmi-row h' }, el('span', { text: 'relationship' }), el('span', { text: 'read together?' }), el('span', { text: 'bounded?' }), el('span', { text: 'shared?' }), el('span', { text: 'verdict' }))];
   REL.forEach((r) => {
     const v = el('span', { class: 'w-dmmi-v' });

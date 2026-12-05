@@ -60,36 +60,36 @@ IA.widget('logical-query-order', (root, ctx) => {
     const s = [];
     const joinRows = O.map(([id, cid, amt, st]) => [id, cid, amt, st, cid ? C[cid][0] : null, cid ? C[cid][1] : null]);
     const JC = ['o.id', 'o.customer_id', 'o.amount', 'o.status', 'c.name', 'c.city'];
-    s.push({ st: 'FROM', show: () => grid(JC.slice(0, 4), O), cap: '<b>FROM</b> runs first: it names the input. Here: all 9 rows of <code>orders</code>. No column alias from SELECT exists yet.' });
+    s.push({ st: 'FROM', show: () => grid(JC.slice(0, 4), O), cap: '<b>FROM</b> runs first and names the input: here, all 9 rows of <code>orders</code>. No column alias from SELECT exists yet.' });
     const jm = joinRows.map((r) => r[1] == null);
-    s.push({ st: 'JOIN', show: () => grid(JC, joinRows, jm, ['c.name', 'c.city']), cap: '<b>JOIN</b> pairs each order with its customer. Order 104 has <code>customer_id NULL</code>, which matches nothing, so the inner join drops it. Columns from <code>c</code> appear.' });
+    s.push({ st: 'JOIN', show: () => grid(JC, joinRows, jm, ['c.name', 'c.city']), cap: '<b>JOIN</b> pairs each order with its customer. Order 104 has <code>customer_id NULL</code>, which matches nothing, so the inner join drops it. The columns of <code>c</code> (customers) appear.' });
     const r1 = joinRows.filter((_, i) => !jm[i]);
     if (filt === 'where') {
-      s.push({ st: 'WHERE', bad: true, show: () => grid(JC, r1), cap: '<b>ERROR: column "total" does not exist.</b> WHERE runs before SELECT, so the alias <code>total</code> hasn’t been defined. Also, an aggregate like SUM can’t be in WHERE at all: groups don’t exist yet. Use HAVING.' });
+      s.push({ st: 'WHERE', bad: true, show: () => grid(JC, r1), cap: '<b>ERROR: column "total" does not exist.</b> WHERE runs before SELECT, so the alias <code>total</code> isn’t defined yet. An aggregate like SUM can’t appear in WHERE at all, because groups don’t exist yet. Use HAVING.' });
       return s;
     }
     const wm = r1.map((r) => r[3] !== 'paid');
-    s.push({ st: 'WHERE', show: () => grid(JC, r1, wm), cap: '<b>WHERE</b> filters individual rows: the two refunded orders (102, 108) go. It sees only FROM/JOIN columns, row by row, before any grouping.' });
+    s.push({ st: 'WHERE', show: () => grid(JC, r1, wm), cap: '<b>WHERE</b> filters individual rows, so the two refunded orders (102, 108) go. It sees only FROM/JOIN columns, one row at a time, before any grouping.' });
     const r2 = r1.filter((_, i) => !wm[i]);
     const groups = {}; r2.forEach((r) => { (groups[r[5]] = groups[r[5]] || []).push(r); });
     const G = Object.entries(groups).map(([city, rs]) => [city, rs.map((r) => r[0]).join(', '), rs.length, rs.reduce((a, r) => a + r[2], 0)]);
     const GC = ['c.city', 'orders in group', 'count(*)', 'SUM(o.amount)'];
-    s.push({ st: 'GROUP BY', show: () => grid(GC, G, null, ['SUM(o.amount)']), cap: `<b>GROUP BY c.city</b> collapses ${r2.length} rows into ${G.length} groups. From here on, only grouped columns and aggregates are allowed: <code>o.id</code> no longer means a single value.` });
+    s.push({ st: 'GROUP BY', show: () => grid(GC, G, null, ['SUM(o.amount)']), cap: `<b>GROUP BY c.city</b> collapses ${r2.length} rows into ${G.length} groups. From here on, only grouped columns and aggregates are allowed. <code>o.id</code> no longer means a single value.` });
     if (filt === 'halias') {
-      s.push({ st: 'HAVING', bad: true, show: () => grid(GC, G), cap: '<b>ERROR: column "total" does not exist.</b> HAVING also runs before SELECT. Postgres doesn’t let HAVING see output aliases. Repeat the expression: <code>HAVING SUM(o.amount) &gt; 50</code>.' });
+      s.push({ st: 'HAVING', bad: true, show: () => grid(GC, G), cap: '<b>ERROR: column "total" does not exist.</b> HAVING also runs before SELECT, and Postgres doesn’t let HAVING see output aliases. Repeat the expression: <code>HAVING SUM(o.amount) &gt; 50</code>.' });
       return s;
     }
     const hm = G.map((g) => !(g[3] > 50));
-    s.push({ st: 'HAVING', show: () => grid(GC, G, hm), cap: '<b>HAVING</b> filters groups, after aggregation: Oslo’s total is 30, so its group is dropped. (Window functions would be computed right after this step.)' });
+    s.push({ st: 'HAVING', show: () => grid(GC, G, hm), cap: '<b>HAVING</b> filters groups after aggregation. Oslo’s total is 30, so its group is dropped. Window functions, if any, would run right after this step.' });
     const G2 = G.filter((_, i) => !hm[i]);
     const S1 = G2.map((g) => [g[0], g[3]]);
     s.push({ st: 'SELECT', show: () => grid(['city', 'total'], S1, null, ['total']), cap: '<b>SELECT</b> evaluates the output list. Only now is <code>SUM(o.amount)</code> named <code>total</code>. Every clause after this point can use the alias.' });
-    s.push({ st: 'DISTINCT', show: () => grid(['city', 'total'], S1), cap: '<b>DISTINCT</b> removes duplicate output rows. Each city is already one group, so nothing changes here. DISTINCT compares the projected values, not the input rows.' });
+    s.push({ st: 'DISTINCT', show: () => grid(['city', 'total'], S1), cap: '<b>DISTINCT</b> removes duplicate output rows. Each city is already one group, so nothing changes here. DISTINCT compares the output values, not the input rows.' });
     const S2 = S1.slice().sort((a, b) => b[1] - a[1]);
-    s.push({ st: 'ORDER BY', show: () => grid(['city', 'total'], S2), cap: '<b>ORDER BY total DESC</b> works because SELECT has already run. The alias must stand alone: <code>ORDER BY total + 1</code> fails, since the alias isn’t visible inside an expression.' });
+    s.push({ st: 'ORDER BY', show: () => grid(['city', 'total'], S2), cap: '<b>ORDER BY total DESC</b> works because SELECT has already run. The alias must stand alone. <code>ORDER BY total + 1</code> fails, because the alias isn’t visible inside an expression.' });
     if (lim === 'yes') {
-      s.push({ st: 'LIMIT', show: () => grid(['city', 'total'], S2, S2.map((_, i) => i >= 2)), cap: '<b>LIMIT 2</b> keeps the first two rows of the sorted result. Without ORDER BY, “first two” would be arbitrary. The planner can use this to stop early (top-N sort).' });
-    } else s.push({ st: 'LIMIT', show: () => grid(['city', 'total'], S2), cap: 'No LIMIT: all rows are returned. Logical order is a <i>meaning</i>, not an execution plan: the planner may push filters down or stop early, as long as the result is the same.' });
+      s.push({ st: 'LIMIT', show: () => grid(['city', 'total'], S2, S2.map((_, i) => i >= 2)), cap: '<b>LIMIT 2</b> keeps the first two rows of the sorted result. Without ORDER BY, the “first two” would be any two rows. The planner can use the limit to keep only the top rows while sorting (a top-N sort).' });
+    } else s.push({ st: 'LIMIT', show: () => grid(['city', 'total'], S2), cap: 'No LIMIT, so all rows are returned. Logical order defines the <i>meaning</i>, not the execution plan. The planner may push filters down or stop early, as long as the result is the same.' });
     return s;
   }
   function reset() {

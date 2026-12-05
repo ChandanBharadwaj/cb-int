@@ -29,7 +29,7 @@ IA.widget('lsm-vs-btree-intro', (root, ctx) => {
       const i = k <= 3 ? 0 : k <= 6 ? 1 : 2; P[i].push(k); P[i].sort((a, b) => a - b); rnd++;
       pages.forEach((p, j) => { p.classList.toggle('hot', j === i); p.textContent = P[j].join(' '); });
       mem.push(k); mem.sort((a, b) => a - b); tray.textContent = 'memtable: ' + mem.join(' ');
-      cap.firstChild.textContent = `Write k${k}: the B-tree finds page ${i + 1} and rewrites it; the LSM just adds it to memory.`;
+      cap.firstChild.textContent = `Write k${k}: the B-tree finds page ${i + 1} and rewrites it; the LSM only adds it to the in-memory memtable.`;
       if (mem.length === 4) { files.push(mem); seqw++; ss.append(el('div', { class: 'ss', text: 'SSTable: ' + mem.join(' ') })); mem = []; tray.textContent = 'memtable: (flushed)'; cap.firstChild.textContent = 'Memtable full: written out once, sequentially, as a sorted immutable file.'; }
       c1.textContent = `random page writes: ${rnd}`; c2.textContent = `sequential file writes: ${seqw}`;
       if (d) await sleep(d); if (g !== gen) return;

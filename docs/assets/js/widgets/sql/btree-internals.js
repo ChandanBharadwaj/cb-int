@@ -36,7 +36,7 @@ IA.widget('btree-internals', (root, ctx) => {
     let s = { tr, hot: null, seen: [], eg: [], lk: [], marks: {}, pages: 0, ex: 0, hit: 0 };
     const push = (say) => S.push({ say, tr, hot: s.hot, seen: s.seen.slice(), eg: s.eg.slice(), lk: s.lk.slice(), marks: Object.assign({}, s.marks), pages: s.pages, ex: s.ex, hit: s.hit });
     const visit = (node) => { s.hot = node; if (!s.seen.includes(node)) { s.seen.push(node); s.pages++; } };
-    push(`${tr.label}: 1 root page, 3 internal pages, 9 leaf pages. Real pages hold hundreds of keys; 3 per page keeps it readable. Press Play.`);
+    push(`${tr.label}: 1 root page, 3 internal pages, 9 leaf pages. Real pages hold hundreds of keys. Here each holds 3 so you can read them. Press Play.`);
     let li;
     const target = m === 'point' ? (e) => e.k === 60 : m === 'range' ? (e) => e.k >= 40 && e.k <= 70 : (e) => e.t === 2 && e.d >= 15;
     const startKey = m === 'point' ? 60 : m === 'range' ? 40 : null;
@@ -49,11 +49,11 @@ IA.widget('btree-internals', (root, ctx) => {
       s.eg.push('i' + ii + '-' + li); visit('l' + li);
     } else {
       if (m === 'comp') {
-        visit('r'); push('Root: we need tenant = 2 and day ≥ 15, i.e. the first key ≥ <b>(2,15)</b>. That is between (2,2) and (3,2) → middle downlink.');
+        visit('r'); push('Root: we need tenant = 2 and day ≥ 15, so we look for the first key ≥ <b>(2,15)</b>. It falls between (2,2) and (3,2) → middle downlink (child pointer).');
         s.eg.push('r-1'); visit('i1'); push('Internal: (2,15) is ≥ (2,12) and &lt; (2,21) → child 2.');
         li = 4; s.eg.push('i1-4'); visit('l4');
       } else {
-        visit('r'); push('Root: the index is sorted by <b>day first</b>. The only usable start is day ≥ 15 → first key ≥ (15, 2)… everything right of it is a candidate, for every tenant.');
+        visit('r'); push('Root: the index is sorted by <b>day first</b>. Only day ≥ 15 can set the start point, so the scan starts at the first (15, ·) key. Every entry to the right is a candidate, for every tenant.');
         s.eg.push('r-1'); visit('i1'); push('Internal: (15,·) → child 2.');
         li = 4; s.eg.push('i1-4'); visit('l4');
       }
@@ -76,13 +76,13 @@ IA.widget('btree-internals', (root, ctx) => {
         if (m === 'point' && ok) done = true;
       });
       const lf = tr.leaves[li];
-      if (!done && m === 'comp' && li < 8 && tr.leaves[li + 1][0].t > 2) { done = true; push(`Leaf ${li + 1}: all matches. Its <b>high key</b> (${tr.leaves[li + 1][0].s}) is already past tenant 2, so the scan ends without reading the next page. Every entry read was a match.`); break; }
-      push(done ? (m === 'point' ? 'Found 60. One more read follows the TID to the heap row (skipped if index-only and all-visible).' : m === 'range' ? 'Entry 72 &gt; 70: past the upper bound, stop. Leaf links let the scan cross from one subtree to the next without climbing back up.' : 'Next entry is tenant 3: past the range, stop. Every entry read was a match.')
-        : (m === 'wrong' ? `Leaf ${li + 1}: ${lf.filter((e) => e.t === 2).length} of ${lf.length} entries are tenant 2. The others are read and <b>filtered</b>. Tenant can’t narrow the range because day comes first.` : `Leaf ${li + 1} scanned. More may match → follow the <b>right-sibling link</b>.`));
+      if (!done && m === 'comp' && li < 8 && tr.leaves[li + 1][0].t > 2) { done = true; push(`Leaf ${li + 1}: all matches. Its <b>high key</b> (the page’s upper bound, ${tr.leaves[li + 1][0].s}) is already past tenant 2. So the scan ends without reading the next page. Every entry read was a match.`); break; }
+      push(done ? (m === 'point' ? 'Found 60. One more read follows the row pointer (TID) to the table row. An index-only scan skips that read if the page is all-visible.' : m === 'range' ? 'Entry 72 &gt; 70 is past the upper bound, so the scan stops. Leaf links let it cross from one subtree to the next without climbing back up.' : 'The next entry is tenant 3, past the range, so the scan stops. Every entry read was a match.')
+        : (m === 'wrong' ? `Leaf ${li + 1}: ${lf.filter((e) => e.t === 2).length} of ${lf.length} entries are tenant 2. The others are read and <b>filtered</b> out. Tenant can’t narrow the range, because day comes first.` : `Leaf ${li + 1} scanned. More may match → follow the <b>right-sibling link</b>.`));
       if (!done && li < 8) { s.lk.push(li); li++; visit('l' + li); push(`Follow the link to leaf ${li + 1} (one page read, no trip back to the root).`); } else if (!done) { done = true; push('End of the index: rightmost leaf.'); }
     }
     s.hot = null;
-    push(`<b>Pages read: ${s.pages}</b>, entries examined: ${s.ex}, matches: ${s.hit}. ` + (m === 'wrong' ? 'Same matches as (tenant, day), but it read every tenant’s entries from day 15 onward. In production that’s 1,000 tenants, not 3.' : m === 'comp' ? 'Equality on the leading column, then a range on the next: one contiguous slice of the index.' : m === 'range' ? 'Range cost = descent + number of matching leaf pages.' : 'A point lookup costs the tree height: 3–4 pages even at 100M rows.'));
+    push(`<b>Pages read: ${s.pages}</b>, entries examined: ${s.ex}, matches: ${s.hit}. ` + (m === 'wrong' ? 'Same matches as (tenant, day), but it read every tenant’s entries from day 15 onward. In production that could be 1,000 tenants, not 3.' : m === 'comp' ? 'Equality on the leading column, then a range on the next: one contiguous slice of the index.' : m === 'range' ? 'Range cost = descent + number of matching leaf pages.' : 'A point lookup costs one page per tree level: 3–4 pages even at 100M rows.'));
     return S;
   }
   const T = (x, y, text, a) => svg('text', Object.assign({ x, y, text }, a || {}));

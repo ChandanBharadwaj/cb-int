@@ -42,14 +42,14 @@ IA.widget('recursive-ctes', (root, ctx) => {
       narr.firstChild.textContent = 'Anchor: the non-recursive part runs once. Its rows (Ada) go into the result AND become the working table.'; return true; }
     it++; const seen = new Set(result.map(key)); const next = []; const notes = [];
     working.forEach((w) => kids(w.id).forEach((c) => { const r = { id: c, depth: w.depth + 1, path: w.path.concat(c) };
-      if (guard === 'path' && w.path.includes(c)) { notes.push(`${nm(c)} is already in the path {${w.path.join(',')}}: cycle detected, not followed`); return; }
-      if (guard.startsWith('union')) { const kk = key(r); if (seen.has(kk)) { notes.push(`${nm(c)} duplicates a row already in the result: UNION discards it`); return; } seen.add(kk); }
+      if (guard === 'path' && w.path.includes(c)) { notes.push(`${nm(c)} is already in the path {${w.path.join(',')}}. Cycle detected, so it is not followed`); return; }
+      if (guard.startsWith('union')) { const kk = key(r); if (seen.has(kk)) { notes.push(`${nm(c)} duplicates a row already in the result, so UNION discards it`); return; } seen.add(kk); }
       next.push(r); }));
     working = next; result = result.concat(next); next.forEach((r) => { visits[r.id] = (visits[r.id] || 0) + 1; }); paint();
-    let why = next.length ? `Iteration ${it}: join employees to the working table (e.mgr = w.id). New rows: ${next.map((r) => nm(r.id)).join(', ')}. They replace the working table and are appended to the result.` : `Iteration ${it}: the join produced no rows. Working table is empty, so the recursion stops. Result: ${result.length} rows.`;
-    if (notes.length) why += ' ' + notes.join('; ') + '.';
+    let why = next.length ? `Iteration ${it}: join employees to the working table (e.mgr = w.id). New rows: ${next.map((r) => nm(r.id)).join(', ')}. They replace the working table and are appended to the result.` : `Iteration ${it}: the join produced no rows. The working table is empty, so the recursion stops. Result: ${result.length} rows.`;
+    if (notes.length) why += ' ' + notes.join('. ') + '.';
     if (!next.length) { done = true; bStep.disabled = true; }
-    else if (it >= CAP) { done = true; bStep.disabled = true; why += ` …and it never ends: the cycle feeds Ada back in every 4 iterations${guard === 'union_depth' ? ' (UNION can’t help: depth makes every row unique)' : ''}. In production this runs until statement_timeout, or fills temp disk.`; }
+    else if (it >= CAP) { done = true; bStep.disabled = true; why += ` …and it never ends. The cycle feeds Ada back in every 4 iterations${guard === 'union_depth' ? ' (UNION can’t help, because depth makes every row unique)' : ''}. In production this runs until statement_timeout fires or temp files fill the disk.`; }
     narr.firstChild.textContent = why; return true;
   }
   function reset() {

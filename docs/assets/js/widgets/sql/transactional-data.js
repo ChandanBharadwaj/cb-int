@@ -19,7 +19,7 @@ IA.widget('transactional-data', (root, ctx) => {
   const seg = (opts, cur, on) => { const s = el('div', { class: 'seg' }); opts.forEach(([v, l]) => { const b = el('button', { text: l, class: v === cur ? 'on' : '' }); b.addEventListener('click', () => { [...s.children].forEach((x) => x.classList.toggle('on', x === b)); on(v); }); s.append(b); }); return s; };
   const segO = seg([['ok', 'payment succeeds'], ['fail', 'payment fails mid-way']], outcome, (v) => { outcome = v; reset(); });
   const lane = (t, d) => { const rows = el('div', { class: 'w-txd-rows' }); const n = el('div', { class: 'w-txd-lane' }, el('h5', { text: t }), el('span', { class: 'tiny', text: d }), rows); return { n, rows }; };
-  const L = { tx: lane('① Transactional (OLTP)', 'current state · small writes · ACID'), ev: lane('② Event log', 'append-only · immutable · ordered'), an: lane('③ Analytical (OLAP)', 'history · big scans · aggregates') };
+  const L = { tx: lane('① Transactional (OLTP)', 'current state · small writes · ACID transactions'), ev: lane('② Event log', 'append-only · never changed · ordered'), an: lane('③ Analytical (OLAP)', 'history · big scans · aggregates') };
   const bars = el('div', { class: 'w-txd-bars' });
   L.an.n.append(bars);
   const bPlay = el('button', { class: 'btn primary', text: '▶ Play' });
@@ -38,21 +38,21 @@ IA.widget('transactional-data', (root, ctx) => {
   function plan() {
     const ok = outcome === 'ok';
     const s = [
-      { lane: 'tx', run: () => row('tx', 'b', 'BEGIN;', 'new'), cap: 'The user clicks <b>Pay</b>. The service opens a <b>transaction</b>: everything until COMMIT happens all-or-nothing.' },
-      { lane: 'tx', run: () => row('tx', 'o', "INSERT orders (77, 'Asha', 24.00, 'NEW')", 'new'), cap: 'A small write: one new order row. OLTP work touches a handful of rows by primary key, thousands of times a second.' },
-      { lane: 'tx', run: () => { R.st.textContent = 'stock TEAPOT: 5 → 4'; R.st.classList.add('new'); }, cap: 'Decrement stock. This is <b>current state</b>: the row is updated in place; the old value 5 is gone from this table.' },
-      { lane: 'tx', run: () => row('tx', 'ob', 'INSERT outbox (OrderPlaced #77)', 'new'), cap: 'Write the event into an <b>outbox</b> table in the <i>same</i> transaction, so the event exists only if the order does.' }
+      { lane: 'tx', run: () => row('tx', 'b', 'BEGIN;', 'new'), cap: 'The user clicks <b>Pay</b>. The service opens a <b>transaction</b>. Every write until COMMIT happens together, or none of them does.' },
+      { lane: 'tx', run: () => row('tx', 'o', "INSERT orders (77, 'Asha', 24.00, 'NEW')", 'new'), cap: 'A small write: one new order row. Transactional (OLTP) work touches a handful of rows by primary key, thousands of times a second.' },
+      { lane: 'tx', run: () => { R.st.textContent = 'stock TEAPOT: 5 → 4'; R.st.classList.add('new'); }, cap: 'Decrement stock. This is <b>current state</b>. Postgres updates the row in place, and the old value 5 is gone from this table.' },
+      { lane: 'tx', run: () => row('tx', 'ob', 'INSERT outbox (OrderPlaced #77)', 'new'), cap: 'Write the event into an <b>outbox</b> table in the <i>same</i> transaction. Now the event exists only if the order does.' }
     ];
     if (ok) {
-      s.push({ lane: 'tx', run: () => { row('tx', 'c', 'COMMIT ✓', 'ok'); Object.values(R).forEach((r) => r.classList.remove('new')); }, cap: '<b>COMMIT</b>. Atomic, consistent, isolated from other checkouts, durable once the WAL is flushed: that is ACID.' });
-      s.push({ lane: 'ev', run: () => row('ev', 'e', 'offset 1042  OrderPlaced {id:77, total:24.00}', 'new'), cap: 'A relay publishes the outbox row to an <b>event log</b> (e.g. Kafka). Events are appended, never updated: “order 77 was placed at 09:30”.' });
+      s.push({ lane: 'tx', run: () => { row('tx', 'c', 'COMMIT ✓', 'ok'); Object.values(R).forEach((r) => r.classList.remove('new')); }, cap: '<b>COMMIT</b>. The writes are atomic, consistent and isolated from other checkouts. They are durable once the Write-Ahead Log (WAL) is flushed. That is ACID.' });
+      s.push({ lane: 'ev', run: () => row('ev', 'e', 'offset 1042  OrderPlaced {id:77, total:24.00}', 'new'), cap: 'A relay publishes the outbox row to an <b>event log</b> (e.g. Kafka). Events are appended and never updated: “order 77 was placed at 09:30”.' });
       s.push({ lane: 'ev', run: () => row('ev', 'e2', 'offset 1043  StockReserved {sku:TEAPOT, qty:1}', 'new'), cap: 'Each fact is a new entry with a growing offset. Consumers can replay the log from any offset to rebuild state.' });
-      s.push({ lane: 'an', run: () => row('an', 'f', 'fact_sales += (2026-03-05, TEAPOT, 24.00)', 'new'), cap: 'The warehouse loads events into a <b>fact table</b>. It keeps <b>history</b>: every sale ever, not just current stock.' });
-      s.push({ lane: 'an', run: () => drawBars(14), cap: 'Analysts run <b>big scans with aggregates</b>: <code>SUM(amount) GROUP BY day</code> over millions of rows. Different workload, often a different engine (columnar).' });
+      s.push({ lane: 'an', run: () => row('an', 'f', 'fact_sales += (2026-03-05, TEAPOT, 24.00)', 'new'), cap: 'The warehouse loads events into a <b>fact table</b>, one row per sale. It keeps <b>history</b>: every sale ever, not only current stock.' });
+      s.push({ lane: 'an', run: () => drawBars(14), cap: 'Analysts run <b>big scans with aggregates</b>, such as <code>SUM(amount) GROUP BY day</code> over millions of rows. This analytical (OLAP) workload often runs on a different, columnar engine.' });
     } else {
-      s.push({ lane: 'tx', run: () => { row('tx', 'r', 'ROLLBACK ✗ (card declined)', 'gone'); ['o', 'ob'].forEach((x) => R[x].classList.add('gone')); R.st.textContent = 'stock TEAPOT: 5'; R.st.classList.remove('new'); }, cap: 'Payment fails, so <b>ROLLBACK</b>. The order insert, the stock change and the outbox row all vanish together. Atomicity.' });
-      s.push({ lane: 'ev', run: () => row('ev', 'none', '(nothing published)', ''), cap: 'No committed outbox row means no event. Had the service published to Kafka <i>before</i> commit, consumers would see an order that never existed.' });
-      s.push({ lane: 'an', run: () => row('an', 'none2', '(no new fact)', ''), cap: 'The warehouse only ever sees committed facts. Revenue stays correct. If you want failed payments analysed, emit a separate PaymentFailed event.' });
+      s.push({ lane: 'tx', run: () => { row('tx', 'r', 'ROLLBACK ✗ (card declined)', 'gone'); ['o', 'ob'].forEach((x) => R[x].classList.add('gone')); R.st.textContent = 'stock TEAPOT: 5'; R.st.classList.remove('new'); }, cap: 'Payment fails, so the service issues <b>ROLLBACK</b>. The order insert, the stock change and the outbox row all vanish together. That is atomicity.' });
+      s.push({ lane: 'ev', run: () => row('ev', 'none', '(nothing published)', ''), cap: 'No committed outbox row means no event. If the service had published to Kafka <i>before</i> commit, consumers would see an order that never existed.' });
+      s.push({ lane: 'an', run: () => row('an', 'none2', '(no new fact)', ''), cap: 'The warehouse only ever sees committed facts, so revenue stays correct. To analyze failed payments, emit a separate PaymentFailed event.' });
     }
     return s;
   }

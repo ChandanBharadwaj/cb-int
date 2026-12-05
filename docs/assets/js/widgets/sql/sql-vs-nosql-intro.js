@@ -33,6 +33,6 @@ IA.widget('sql-vs-nosql-intro', (root, ctx) => {
       await sleep(reduced ? 400 : 2200); if (g !== gen) return;
     }
     fams.forEach((f) => f.classList.remove('on')); q.textContent = 'Postgres can answer all seven, at small to medium scale.';
-    cap.firstChild.textContent = 'JSONB, a primary key, recursive CTEs, tsvector/pg_trgm, partitioning/Timescale, pgvector and SQL. Specialists win when one question dominates at large scale.';
+    cap.firstChild.textContent = 'JSONB, a primary key, recursive queries (CTEs), tsvector or pg_trgm, partitioning or TimescaleDB, pgvector and plain SQL. Specialist stores win when one question dominates at large scale.';
   });
 });

@@ -19,7 +19,7 @@ IA.widget('data-types-that-bite-float', (root, ctx) => {
       el('tbody', null,
         el('tr', null, el('td', { html: '<code>numeric</code>' }), el('td', { text: exact, style: { fontFamily: 'var(--mono)' } }), el('td', { text: 'true', style: { color: 'var(--ok)' } })),
         el('tr', null, el('td', { html: '<code>float8 / double</code>' }), el('td', { text: String(f), style: { fontFamily: 'var(--mono)', color: eq ? 'var(--text)' : 'var(--err)' } }), el('td', { text: String(eq), style: { color: eq ? 'var(--ok)' : 'var(--err)' } }))))),
-      el('div', { class: 'tiny', html: `Error: <b>${Math.abs(f - +exact).toExponential(2)}</b>. 0.1 has no exact binary representation, so each addition rounds. Postgres prints float8 with the shortest round-trip form (PG12+), which is why you see the noise.`, style: { marginTop: '6px' } }));
+      el('div', { class: 'tiny', html: `Error: <b>${Math.abs(f - +exact).toExponential(2)}</b>. Decimal fractions like 0.1 have no exact binary form, so each addition rounds. Postgres 12+ prints float8 with the fewest digits that read back as the same value, so the error stays visible.`, style: { marginTop: '6px' } }));
   }
   paint();
 });

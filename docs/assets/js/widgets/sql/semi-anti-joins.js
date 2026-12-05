@@ -62,8 +62,8 @@ IA.widget('semi-anti-joins', (root, ctx) => {
           let v; let tail;
           if (mode === 'EXISTS' || mode === 'IN') { v = eq ? 'k' : (mode === 'IN' && sawU ? 'u' : 'd'); tail = eq ? `First match, so ${name} is kept${j < os.length - 1 ? ' and the remaining orders are never read (early exit)' : ''}.` : v === 'u' ? `No match, but a NULL was seen: IN is UNKNOWN. WHERE drops it, same as false, so the positive form is safe.` : `No match: ${name} is dropped.`; }
           else if (mode === 'NOT EXISTS') { v = eq ? 'd' : 'k'; tail = eq ? `A match exists, so ${name} is dropped${j < os.length - 1 ? '. Early exit: the rest is skipped' : ''}.` : `No order matched ${name}, so the anti join keeps the row. The NULL row simply never matches.`; }
-          else if (mode === 'NOT IN') { v = eq ? 'd' : sawU ? 'u' : 'k'; tail = eq ? `Found ${id} in the list: NOT IN is false, ${name} is dropped (early exit).` : sawU ? `true AND … AND UNKNOWN = UNKNOWN. ${name} has no orders, yet WHERE drops her.` : `All comparisons true: ${name} is kept.`; }
-          else { v = hit ? 'd' : 'k'; tail = hit ? `The join emitted ${hit} row${hit > 1 ? 's' : ''} for ${name} (no early exit: it needs every match), then WHERE o.id IS NULL throws ${hit > 1 ? 'them' : 'it'} away.` : `No match: one NULL-padded row, o.id IS NULL is true, ${name} is kept.`; }
+          else if (mode === 'NOT IN') { v = eq ? 'd' : sawU ? 'u' : 'k'; tail = eq ? `Found ${id} in the list: NOT IN is false, ${name} is dropped (early exit).` : sawU ? `true AND … AND UNKNOWN = UNKNOWN. ${name} has no orders, yet WHERE drops the row.` : `All comparisons true: ${name} is kept.`; }
+          else { v = hit ? 'd' : 'k'; tail = hit ? `The join emitted ${hit} row${hit > 1 ? 's' : ''} for ${name} (no early exit: it needs every match), then WHERE o.id IS NULL throws ${hit > 1 ? 'them' : 'it'} away.` : `No match, so the join adds one NULL-padded row. o.id IS NULL is true, so ${name} is kept.`; }
           s.done = v; s.why = why + ' ' + tail; s.skipFrom = j + 1;
           out.push(s); break;
         }
@@ -95,12 +95,12 @@ IA.widget('semi-anti-joins', (root, ctx) => {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; steps = build(); render(0); bStep.disabled = false;
     sqlBox.innerHTML = ''; sqlBox.append(el('pre', { html: IA.highlight('SELECT c.* FROM customers c\n' + MODES[mode].sql + ';', 'sql') }));
     plan.innerHTML = '-- EXPLAIN shape (PG17/18)\n' + MODES[mode].plan;
-    say(0, mode === 'NOT IN' && guest ? 'NOT IN means “<> every element, ANDed”. Watch what the NULL does. Press Play.' : 'Press Play or Step: one comparison per step, outer loop over customers.');
+    say(0, mode === 'NOT IN' && guest ? 'NOT IN means “not equal to every element”, with the tests joined by AND. Watch what the NULL does. Press Play.' : 'Press Play or Step: one comparison per step, outer loop over customers.');
   }
   function step() {
     if (k >= steps.length) return false; const s = steps[k++]; render(k); say(k, s.why);
     if (k >= steps.length) { bStep.disabled = true; const kept = new Set(steps.filter((x) => x.done === 'k').map((x) => x.ci));
-      const extra = mode === 'NOT IN' && guest ? ' Chen and Dina have no orders but are lost: switch to NOT EXISTS, or remove the NULL.' : mode === 'LEFT JOIN' ? ' Correct, but every match was materialized first.' : '';
+      const extra = mode === 'NOT IN' && guest ? ' Chen and Dina have no orders, but the query lost them. Switch to NOT EXISTS, or remove the NULL.' : mode === 'LEFT JOIN' ? ' Correct, but the join built every match before WHERE discarded them.' : '';
       say(k, s.why + ` Done: ${kept.size} row${kept.size === 1 ? '' : 's'}, ${k} comparisons.` + extra); }
     return true;
   }

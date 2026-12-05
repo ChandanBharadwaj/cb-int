@@ -36,7 +36,7 @@ IA.widget('window-ranking', (root, ctx) => {
   }
   function build() {
     const out = []; const S = sorted(); const nums = new Map();
-    out.push({ order: E, why: 'Input rows, in heap order. Nothing has been grouped or sorted yet.' });
+    out.push({ order: E, why: 'Input rows, in heap order (the order they are stored in the table). Nothing has been grouped or sorted yet.' });
     const parts = [...new Set(S.map(pk))];
     out.push({ order: E.slice().sort((a, b) => parts.indexOf(pk(a)) - parts.indexOf(pk(b))), grouped: true, why: part ? `PARTITION BY dept splits the rows into ${parts.length} partitions. Unlike GROUP BY, nothing is merged: all 8 rows are still here.` : 'No PARTITION BY: the whole table is one partition. Numbering will run across all departments.' });
     out.push({ order: S, grouped: true, why: `Sort inside each partition by salary DESC${tie ? ', then id' : ''}. This is the order the numbers follow; it does not decide the final output order.` });
@@ -48,7 +48,7 @@ IA.widget('window-ranking', (root, ctx) => {
       nums.set(r[0], { rn, rank, dense, nt, tied, nd: tied && !tie });
       let why = `${r[1]} (${r[3]}) is row ${rn} of partition ${p}: ROW_NUMBER ${rn}, RANK ${rank}, DENSE_RANK ${dense}, NTILE(2) ${nt}.`;
       if (tied && rank !== rn) why += ` Tie with ${peers.filter((x) => x[3] === r[3] && x !== r).map((x) => x[1]).join(', ')}: RANK repeats ${rank} and will leave a gap; DENSE_RANK repeats ${dense} without a gap.`;
-      if (tied && !tie) why += ' No tiebreaker: which tied row gets which ROW_NUMBER is up to the sort. Another run may swap them.';
+      if (tied && !tie) why += ' No tiebreaker, so the sort decides which tied row gets which ROW_NUMBER. Another run may swap them.';
       if (!tied && rank > rn - 0 && rank !== rn) why += '';
       if (!tied && idx > 0 && rank !== dense) why += ` RANK jumps to ${rank} (the tie above used up ${rank - dense} number${rank - dense > 1 ? 's' : ''}); DENSE_RANK continues at ${dense}.`;
       out.push({ order: S, grouped: true, cur: r[0], nums: new Map(nums), why });
@@ -78,7 +78,7 @@ IA.widget('window-ranking', (root, ctx) => {
   }
   function step() {
     if (k >= steps.length) return false; const s = steps[k++]; render(k); say(k, s.why);
-    if (k >= steps.length) { bStep.disabled = true; say(k, s.why + (tie ? ' Done: 8 rows in, 8 out. To keep only rank 1, wrap this in a subquery: WHERE runs too early.' : ' Done. The red “?” cells are the non-determinism: add a unique tiebreaker (id).')); }
+    if (k >= steps.length) { bStep.disabled = true; say(k, s.why + (tie ? ' Done: 8 rows in, 8 out. To keep only rank 1, wrap this in a subquery, because WHERE runs before the window.' : ' Done. The red “?” cells can change from run to run. Add a unique tiebreaker (id) to fix them.')); }
     return true;
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });

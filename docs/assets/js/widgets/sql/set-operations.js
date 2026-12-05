@@ -43,7 +43,7 @@ IA.widget('set-operations', (root, ctx) => {
     const feed = (side, arr) => arr.forEach((v, i) => {
       const kk = key(v); const c = H.get(kk) || { l: 0, r: 0, st: '' }; const isNew = !H.has(kk); if (side === 'A') c.l++; else c.r++; c.st = 'cur'; H.forEach((x) => { if (x !== c) x.st = ''; }); H.set(kk, c);
       let why = `${side} row ${kk}: hash it. ${isNew ? 'New group.' : `Group exists: ${side === 'A' ? 'l' : 'r'} becomes ${side === 'A' ? c.l : c.r}.`}`;
-      if (v == null && isNew) why += ' NULL gets its own group, and later NULLs land in it: for set ops, NULL is not distinct from NULL.';
+      if (v == null && isNew) why += ' NULL gets its own group, and later NULLs land in it. In set operations, NULL is not distinct from NULL.';
       else if (v == null) why += ' Two NULLs are duplicates here, unlike in a join.';
       if (op === 'UNION') { if (isNew) { res.push(kk); why += ' First time seen, so emit it.'; } else { c.st = 'dup'; why += ' Already emitted: dropped.'; } }
       snap({ side, i, why });
@@ -80,11 +80,11 @@ IA.widget('set-operations', (root, ctx) => {
   function reset() {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; steps = build(); render(0); bStep.disabled = false;
     sqlBox.innerHTML = ''; sqlBox.append(el('pre', { html: IA.highlight(`SELECT x FROM a   -- {1,1,1,2,2,3,NULL}\n${op}\nSELECT x FROM b;  -- {1,1,2,NULL,4}`, 'sql') }));
-    say(0, op === 'UNION ALL' ? 'UNION ALL just concatenates. Press Play.' : op === 'UNION' ? 'UNION hashes every row and emits only the first copy. Press Play.' : `${op}: first count every row per side, then emit by the rule “${RTXT[op]}”. Press Play.`);
+    say(0, op === 'UNION ALL' ? 'UNION ALL concatenates the two inputs. Press Play.' : op === 'UNION' ? 'UNION hashes every row and emits only the first copy. Press Play.' : `${op}: first count every row per side, then emit copies by the rule “${RTXT[op]}”. Press Play.`);
   }
   function step() {
     if (k >= steps.length) return false; const s = steps[k++]; render(k); say(k, s.why);
-    if (k >= steps.length) { bStep.disabled = true; say(k, s.why + ` Done: ${s.res.length} rows out of ${A.length + B.length}.${op !== 'UNION ALL' ? ' Output order follows the hash table, not the input: add ORDER BY if you care.' : ''}`); }
+    if (k >= steps.length) { bStep.disabled = true; say(k, s.why + ` Done: ${s.res.length} rows out of ${A.length + B.length}.${op !== 'UNION ALL' ? ' Output order follows the hash table, not the input. Add ORDER BY if order matters.' : ''}`); }
     return true;
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });

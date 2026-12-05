@@ -46,7 +46,7 @@ IA.widget('data-in-applications', (root, ctx) => {
     "VALUES (42,'TEA',2), (42,'MUG',1);"
   ];
   const SQLJ = [
-    'INSERT INTO orders (id, doc)',
+    'INSERT INTO order_docs (id, doc)',
     "VALUES (42, '{\"customer\":\"Asha\",",
     "  \"total\":19.99, \"status\":\"PAID\",",
     "  \"createdAt\":\"2026-03-01T09:30:00Z\",",
@@ -63,7 +63,7 @@ IA.widget('data-in-applications', (root, ctx) => {
     ' 42       │ MUG │ 1'
   ];
   const DBJ = [
-    'orders',
+    'order_docs',
     ' id │ doc (jsonb)',
     ' 42 │ {"items": [...], "total": 19.99,',
     '    │  "status": "PAID", "customer": "Asha",',
@@ -90,14 +90,14 @@ IA.widget('data-in-applications', (root, ctx) => {
   function plan() {
     const C = mode === 'cols';
     const s = [
-      { on: ['java'], show: { java: [0, 1, 2, 3, 4, 5, 6, 7, 8] }, hl: { java: [2, 3, 4, 5, 6, 7] }, cap: 'Your code holds an <b>Order object</b>: typed fields in JVM memory. <code>BigDecimal</code> for money, <code>Instant</code> for a moment in time, a <code>List</code> of items.' },
-      { on: ['java', 'json'], wire: true, show: { json: [0, 1, 2, 3, 4, 5, 6, 7] }, hl: { json: [1, 2, 3, 4, 5, 6] }, cap: 'To send it over HTTP, <b>Jackson</b> serializes it to <b>JSON text</b>. Types are lost: <code>19.99</code> is just a number, and the time is just a string.' },
-      { on: ['json'], hl: { json: [3, 5] }, cap: 'The receiving service parses the JSON back into an object. If it reads <code>total</code> as a <code>double</code>, money can get rounding errors. Use <code>BigDecimal</code> end to end.' },
-      { on: ['java', 'sql'], show: { sql: (C ? SQLC : SQLJ).map((_, i) => i) }, hl: { sql: C ? [0, 1, 2, 3] : [0, 1, 2, 3, 4] }, cap: C ? 'On <code>save()</code>, <b>Hibernate</b> (the ORM) maps each field to a column: <code>createdAt</code> → <code>created_at</code>, <code>Instant</code> → <code>timestamptz</code>, enum → text.' : 'In JSONB mode the ORM writes the whole object into <b>one column</b> (e.g. via <code>@JdbcTypeCode(SqlTypes.JSON)</code> in Hibernate 6). One INSERT, no child table.' },
-      C ? { on: ['sql'], hl: { sql: [4, 5] }, cap: 'The <code>List&lt;Item&gt;</code> can’t fit in one cell, so it becomes a <b>second table</b>. Each item row points back with <code>order_id</code>, a foreign key.' }
-        : { on: ['sql'], hl: { sql: [4] }, cap: 'The items array stays nested inside the document. Easy to write, but Postgres can’t enforce a foreign key on a value inside JSON.' },
-      { on: ['db'], show: { db: (C ? DBC : DBJ).map((_, i) => i) }, hl: { db: C ? [2, 6, 7] : [2, 3, 4] }, cap: C ? 'Stored as <b>rows</b> in two tables: 1 order + 2 items. Each column has a type, so Postgres rejects <code>total = \'abc\'</code> and can index <code>status</code>.' : 'Stored as <b>one row</b> with a binary JSON value. JSONB reorders keys and drops duplicate keys. Querying needs operators like <code>doc-&gt;&gt;\'status\'</code>.' },
-      { on: ['java', 'json', 'sql', 'db'], hl: C ? { java: [4], json: [3], sql: [2], db: [2] } : { java: [4], json: [3], sql: [2], db: [2] }, cap: 'Same value, four forms: <code>BigDecimal 19.99</code> → JSON <code>19.99</code> → SQL literal → <code>numeric</code> on disk. Every hop is a place where types can be lost.' }
+      { on: ['java'], show: { java: [0, 1, 2, 3, 4, 5, 6, 7, 8] }, hl: { java: [2, 3, 4, 5, 6, 7] }, cap: 'Your code holds an <b>Order object</b>: typed fields in the memory of the Java Virtual Machine (JVM). It uses <code>BigDecimal</code> for money, <code>Instant</code> for a moment in time and a <code>List</code> for items.' },
+      { on: ['java', 'json'], wire: true, show: { json: [0, 1, 2, 3, 4, 5, 6, 7] }, hl: { json: [1, 2, 3, 4, 5, 6] }, cap: 'To send it over HTTP, the <b>Jackson</b> library serializes it to <b>JSON text</b>. The Java types are lost. <code>19.99</code> becomes a plain number, and the time becomes a string.' },
+      { on: ['json'], hl: { json: [3, 5] }, cap: 'The receiving service parses the JSON back into an object. If it reads <code>total</code> as a <code>double</code>, 19.99 can turn into 19.989999. Use <code>BigDecimal</code> end to end.' },
+      { on: ['java', 'sql'], show: { sql: (C ? SQLC : SQLJ).map((_, i) => i) }, hl: { sql: C ? [0, 1, 2, 3] : [0, 1, 2, 3, 4] }, cap: C ? 'On <code>save()</code>, <b>Hibernate</b> (the Object-Relational Mapper, or ORM) maps each field to a column. <code>createdAt</code> becomes <code>created_at</code>. An <code>Instant</code> becomes <code>timestamptz</code>, and an enum becomes text.' : 'In JSONB mode, the ORM writes the whole object into <b>one column</b>. Hibernate 6+ does this with <code>@JdbcTypeCode(SqlTypes.JSON)</code>. One INSERT, no child table.' },
+      C ? { on: ['sql'], hl: { sql: [4, 5] }, cap: 'The <code>List&lt;Item&gt;</code> can’t fit in one cell, so it becomes a <b>second table</b>. Each item row points back to its order through <code>order_id</code> (a foreign key).' }
+        : { on: ['sql'], hl: { sql: [4] }, cap: 'The items array stays nested inside the document. This is easy to write. But Postgres can’t enforce a foreign key on a value inside JSON.' },
+      { on: ['db'], show: { db: (C ? DBC : DBJ).map((_, i) => i) }, hl: { db: C ? [2, 6, 7] : [2, 3, 4] }, cap: C ? 'Stored as <b>rows</b> in two tables: 1 order + 2 items. Each column has a type. So Postgres rejects <code>total = \'abc\'</code> and can index <code>status</code>.' : 'Stored as <b>one row</b> with a binary JSON value. JSONB reorders keys and keeps only the last duplicate key. Queries need operators such as <code>doc-&gt;&gt;\'status\'</code>.' },
+      { on: ['java', 'json', 'sql', 'db'], hl: C ? { java: [4], json: [3], sql: [2], db: [2] } : { java: [4], json: [3], sql: [2], db: [2] }, cap: 'Same value, four forms: <code>BigDecimal 19.99</code>, then JSON <code>19.99</code>, then a SQL literal, then <code>numeric</code> on disk. Each hop can lose type or precision.' }
     ];
     return s;
   }

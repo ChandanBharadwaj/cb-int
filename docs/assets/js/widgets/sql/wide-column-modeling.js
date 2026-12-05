@@ -74,9 +74,9 @@ IA.widget('wide-column-modeling', (root, ctx) => {
           el('pre', { text: ddl }), el('div', { class: 'w-wcm-for', text: 'serves: ' + uses.map((u) => u.l).join(' · ') }));
         uses.forEach((u) => u.c.note && card.append(warn('ok', esc(u.c.note))));
         if (q.hot && !shard) { issues++; card.append(warn('bad', `<b>Hot partition:</b> every write for “${esc(q.c.pk[0])}” goes to one partition (few distinct values). Turn on write sharding.`)); }
-        if (q.hot && shard) card.append(warn('ok', 'Sharded: writes spread over N partitions; reads query all N shards and merge.'));
+        if (q.hot && shard) card.append(warn('ok', 'Sharded: writes spread over N partitions. Reads query all N shards and merge the results.'));
         if (q.grows && !bucket) { issues++; card.append(warn('bad', '<b>Unbounded partition:</b> grows for years, past the ~100 MB guidance. Turn on time buckets.')); }
-        if (q.grows && bucket) card.append(warn('ok', 'Bucketed by month: each partition stays bounded; read newest buckets first.'));
+        if (q.grows && bucket) card.append(warn('ok', 'Bucketed by month: each partition stays bounded. Read the newest buckets first.'));
         out.append(card);
       });
     } else {
@@ -105,9 +105,9 @@ IA.widget('wide-column-modeling', (root, ctx) => {
         const card = el('div', { class: 'w-wcm-t' }, el('h5', { text: q.d.where + ' (global secondary index)' }),
           el('div', { class: 'w-wcm-k' }, el('b', { class: 'pk', text: pk }), el('b', { class: 'ck', text: q.d.sk })),
           el('div', { class: 'w-wcm-for', text: 'serves: ' + q.l }));
-        if (q.d.sparse) card.append(warn('ok', 'Sparse: only items with the GSI attribute are indexed; remove it when the order closes.'));
+        if (q.d.sparse) card.append(warn('ok', 'Sparse: only items that carry the GSI attribute are indexed. Remove the attribute when the order closes.'));
         card.append(warn('ok', 'Eventually consistent only: ConsistentRead is not allowed on a GSI.'));
-        if (!shard) { issues++; card.append(warn('bad', `<b>Hot key:</b> all writes share “${esc(q.d.pk)}”. A partition serves ≤ 1,000 WCU; a throttled GSI also throttles base-table writes. Turn on write sharding.`)); }
+        if (!shard) { issues++; card.append(warn('bad', `<b>Hot key:</b> all writes share “${esc(q.d.pk)}”. One partition serves at most 1,000 write capacity units (WCU) per second. A throttled GSI also throttles base-table writes. Turn on write sharding.`)); }
         out.append(card);
       });
     }
@@ -115,7 +115,7 @@ IA.widget('wide-column-modeling', (root, ctx) => {
       issues++;
       out.append(el('div', { class: 'w-wcm-t' }, el('h5', { text: 'not modelable here' }),
         warn('bad', mode === 'cass' ? '“total &gt; $500 from any customer” has no partition key: <code>ALLOW FILTERING</code> = full-cluster scan.' : '“total &gt; $500 from any customer” has no key: a <code>Scan</code> with FilterExpression pays for every item.'),
-        warn('ok', 'Stream changes (CDC / DynamoDB Streams) into a warehouse or search index for ad-hoc filters.')));
+        warn('ok', 'Stream changes (change data capture, or DynamoDB Streams) into a warehouse or search index for ad-hoc filters.')));
     }
     if (!picked.length) out.append(el('div', { class: 'tiny', text: 'Pick at least one access pattern.' }));
     cap.firstChild.innerHTML = picked.length ? `<b>${picked.length}</b> access pattern(s) → <b>${tables}</b> ${mode === 'cass' ? 'table(s)' : 'table/index key layout(s)'} · ` + (issues ? `<span style="color:var(--err)">${issues} design issue(s)</span>` : '<span style="color:var(--ok)">every read is a single-partition slice</span>') : 'Query-first: the design is derived from the questions.';

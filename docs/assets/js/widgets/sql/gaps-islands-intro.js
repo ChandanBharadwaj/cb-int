@@ -14,6 +14,6 @@ IA.widget('gaps-islands-intro', (root, ctx) => {
     for (const [ds, colr] of isl) { ds.forEach((d) => { cells[d - 1].style.background = colr; cells[d - 1].style.color = '#fff'; });
       cap.firstChild.textContent = `Island: March ${ds[0]}${ds.length > 1 ? '–' + ds[ds.length - 1] : ''}, ${ds.length} day${ds.length > 1 ? 's' : ''} in a row.`;
       await sleep(reduced ? 500 : 2200); if (g !== gen) return; }
-    cap.firstChild.textContent = 'Islands are runs of consecutive values; gaps are what’s missing between them (4, 7, 8, 10). Easy by eye; in SQL you need a trick, because rows don’t know about their neighbours.';
+    cap.firstChild.textContent = 'Islands are runs of consecutive values. Gaps are what’s missing between them (4, 7, 8, 10). That’s easy to see by eye. SQL needs a trick, because rows don’t know about their neighbors.';
   });
 });

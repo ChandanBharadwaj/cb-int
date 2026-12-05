@@ -16,11 +16,11 @@ IA.widget('join-fan-out-intro', (root, ctx) => {
     for (let i = 0; i < items.length; i++) {
       itemTrs.forEach((t, j) => t.classList.toggle('hl', i === j));
       resBody.append(el('tr', { class: 'hl' }, el('td', { class: 'key', text: '100' }), el('td', { text: items[i] })));
-      cap.firstChild.textContent = `Item “${items[i]}” matches order 1, so we write a row, and the order total 100 is copied onto it.`;
+      cap.firstChild.textContent = `Item “${items[i]}” matches order 1, so the join writes a row. The order total 100 is copied onto it.`;
       await sleep(reduced ? 500 : 2000); if (g !== gen) return;
     }
     itemTrs.forEach((t) => t.classList.remove('hl'));
     sum.innerHTML = 'SUM(o.total) = <b style="color:var(--err)">300</b> (real: 100)';
-    cap.firstChild.textContent = 'Each row is fine on its own. But summing the copied total counts the same $100 three times. That is fan-out.';
+    cap.firstChild.textContent = 'Each row is correct on its own. But summing the copied total counts the same $100 three times. That is fan-out.';
   });
 });

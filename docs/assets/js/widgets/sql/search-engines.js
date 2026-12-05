@@ -73,8 +73,8 @@ IA.widget('search-engines', (root, ctx) => {
     if (!hits.length) rank.append(el('span', { class: 'tiny', style: { gridColumn: '1 / -1' }, text: 'No document contains ' + (op === 'and' ? 'all' : 'any') + ' of the query terms.' }));
     hits.forEach((h) => rank.append(el('b', { text: 'doc ' + (h.i + 1) }), el('div', {}, el('div', { class: 'w-se-bar', style: { width: Math.max(4, 100 * h.s / max) + '%' } })), el('span', { class: 'tiny', text: h.s.toFixed(2) + ' · ' + h.matched + '/' + qt.length + ' terms' })));
     cap.firstChild.innerHTML = 'Query terms after analysis: <b>' + (qt.map(esc).join(', ') || '(none)') + '</b>. ' +
-      (stemOn ? 'Stemming maps “running”, “runners” and “shoes” onto shared roots, so more documents match.' : 'Without stemming “running” ≠ “run” and “shoes” ≠ “shoe”: recall drops.') +
-      ' Rare terms (low document frequency) weigh more; repeated terms saturate.';
+      (stemOn ? 'Stemming maps “running”, “runners” and “shoes” onto shared roots, so more documents match.' : 'Without stemming, “running” and “run” are different terms, as are “shoes” and “shoe”. Fewer documents match (lower recall).') +
+      ' Rare terms (found in few documents) weigh more. Each repeat of a term adds less than the one before (saturation).';
   }
   render();
 });

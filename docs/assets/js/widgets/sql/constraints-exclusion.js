@@ -32,7 +32,7 @@ IA.widget('constraints-exclusion', (root, ctx) => {
     const adj = BOOK.find((b) => b.room === t.room && (b.e === t.s || b.s === t.e));
     out.firstChild.innerHTML = clash
       ? `<b style="color:var(--err)">ERROR: conflicting key value violates exclusion constraint.</b> Same room (<code>room =</code>) and the ranges overlap (<code>during &amp;&amp;</code>) with “${clash.who}” ${hh(clash.s)}–${hh(clash.e)}.`
-      : `<b style="color:var(--ok)">INSERT 0 1.</b> ${adj ? `It touches “${adj.who}” at ${hh(t.s === adj.e ? t.s : t.e)}, but ranges are half-open <code>[start, end)</code>, so touching isn’t overlapping.` : 'No booking in the same room overlaps.'} Two concurrent inserts can’t both win: the GiST index check serializes them.`;
+      : `<b style="color:var(--ok)">INSERT 0 1.</b> ${adj ? `It touches “${adj.who}” at ${hh(t.s === adj.e ? t.s : t.e)}, but ranges are half-open <code>[start, end)</code>, so touching isn’t overlapping.` : 'No booking in the same room overlaps.'} If two overlapping inserts run at once, the GiST (Generalized Search Tree) index makes the second wait for the first, then fail.`;
     code.innerHTML = ''; code.append(el('pre', { html: IA.highlight(`CREATE EXTENSION btree_gist;   -- lets GiST handle "room WITH ="\nALTER TABLE bookings ADD EXCLUDE USING gist (room WITH =, during WITH &&);\n\nINSERT INTO bookings (room, during)\nVALUES ('${t.room}', '[2026-03-02 ${hh(t.s)}, 2026-03-02 ${hh(t.e)})');`, 'sql') }));
   }
   paint();

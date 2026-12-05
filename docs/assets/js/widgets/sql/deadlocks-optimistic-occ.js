@@ -24,23 +24,23 @@ IA.widget('deadlocks-optimistic-occ', (root, ctx) => {
     const s = [];
     if (mode === 'pess') {
       s.push({ run: () => { P.lock = 'Alice'; L.push(['BEGIN; SELECT stock FROM product WHERE id = 7 FOR UPDATE; → 10', '']); }, t: 'Alice reads the product with <code>FOR UPDATE</code> (JPA <code>@Lock(PESSIMISTIC_WRITE)</code>). The row is now locked.' });
-      s.push({ run: () => { L.push(['', 'BEGIN; SELECT … FOR UPDATE; <span style="color:var(--warn)">⏳ waits</span>']); }, t: 'Bob does the same and <b>waits</b>. Correct, but his request thread and DB connection are stuck for as long as Alice’s transaction lasts.' });
+      s.push({ run: () => { L.push(['', 'BEGIN; SELECT … FOR UPDATE; <span style="color:var(--warn)">⏳ waits</span>']); }, t: 'Bob does the same and <b>waits</b>. That is correct, but his request thread and database connection stay stuck for as long as Alice’s transaction lasts.' });
       s.push({ run: () => { P.stock = 7; P.lock = null; L.push(['UPDATE product SET stock = 7 …; COMMIT;', '']); }, t: 'Alice writes 10 − 3 = 7 and commits. The lock is released.' });
-      s.push({ run: () => { P.lock = 'Bob'; L.push(['', '… → 7 (fresh value)']); }, t: 'Bob’s SELECT returns the <b>committed</b> value 7 (in READ COMMITTED the locked row is re-read after the wait).' });
-      s.push({ run: () => { P.stock = 5; P.lock = null; L.push(['', 'UPDATE product SET stock = 5 …; COMMIT;']); }, t: 'Stock 5 = correct. Pessimistic fits short transactions with <b>high contention</b> (hot rows, counters, money). Never hold it across user think time.' });
+      s.push({ run: () => { P.lock = 'Bob'; L.push(['', '… → 7 (fresh value)']); }, t: 'Bob’s SELECT returns the <b>committed</b> value 7. In READ COMMITTED, Postgres re-reads the locked row after the wait.' });
+      s.push({ run: () => { P.stock = 5; P.lock = null; L.push(['', 'UPDATE product SET stock = 5 …; COMMIT;']); }, t: 'Stock is 5, which is correct. Pessimistic locking fits short transactions with <b>high contention</b>: hot rows, counters, money. Never hold the lock while a user thinks.' });
       return s;
     }
     s.push({ run: () => { L.push([`SELECT stock${mode === 'opt' ? ', version' : ''} … → 10${mode === 'opt' ? ', v7' : ''}`, '']); }, t: 'Alice loads product 7: stock 10' + (mode === 'opt' ? ', version 7. No lock is taken.' : '.') });
     s.push({ run: () => { L.push(['', `SELECT stock${mode === 'opt' ? ', version' : ''} … → 10${mode === 'opt' ? ', v7' : ''}`]); }, t: 'Bob loads it too and sees the same values. Neither waits.' });
     s.push({ run: () => { P.stock = 7; if (mode === 'opt') P.v = 8; L.push([mode === 'opt' ? 'UPDATE product SET stock = 7, version = 8<br>WHERE id = 7 AND version = 7; → UPDATE 1' : 'UPDATE product SET stock = 7 WHERE id = 7;', '']); }, t: mode === 'opt' ? 'Alice saves. Hibernate adds <code>AND version = 7</code> and bumps the version. 1 row updated: success.' : 'Alice saves 10 − 3 = 7, computed in Java.' });
     if (mode === 'none') {
-      s.push({ run: () => { P.stock = 8; L.push(['', 'UPDATE product SET stock = 8 WHERE id = 7;']); }, t: 'Bob saves 10 − 2 = 8, computed from his <b>stale</b> read. Alice’s sale is overwritten: the classic <b>lost update</b>. Stock says 8, but the truth is 5. No error anywhere.' });
-      s.push({ run: () => {}, t: 'Fixes: do the math in SQL (<code>SET stock = stock - 2</code>, atomic for a single row), or use optimistic or pessimistic locking. See the other two modes.' });
+      s.push({ run: () => { P.stock = 8; L.push(['', 'UPDATE product SET stock = 8 WHERE id = 7;']); }, t: 'Bob saves 10 − 2 = 8, computed from his <b>stale</b> read. Alice’s sale is overwritten: the classic <b>lost update</b>. Stock says 8, but the true value is 5. No error appears anywhere.' });
+      s.push({ run: () => {}, t: 'Fixes: do the arithmetic in SQL (<code>SET stock = stock - 2</code> is atomic for a single row). Or use optimistic or pessimistic locking, shown in the other two modes.' });
       return s;
     }
     s.push({ run: () => { L.push(['', 'UPDATE … SET stock = 8, version = 8<br>WHERE id = 7 AND version = 7; → <span style="color:var(--err)">UPDATE 0</span>']); }, t: 'Bob saves with <code>AND version = 7</code>, but the version is now 8, so <b>0 rows</b> are updated. Hibernate turns that into <code>OptimisticLockException</code> (Spring: <code>ObjectOptimisticLockingFailureException</code>).' });
-    s.push({ run: () => { L.push(['', 'retry: reload → 7, v8']); }, t: 'Bob’s service catches it and <b>retries the whole unit of work</b>: reload, re-apply the change, save. (For a human edit, show “someone changed this, please review” instead.)' });
-    s.push({ run: () => { P.stock = 5; P.v = 9; L.push(['', 'UPDATE … SET stock = 5, version = 9 WHERE … AND version = 8; → UPDATE 1']); }, t: 'Stock 5 = correct, and no transaction ever waited on a lock. Optimistic fits <b>low contention</b> and long think times (forms, REST PUT with an ETag).' });
+    s.push({ run: () => { L.push(['', 'retry: reload → 7, v8']); }, t: 'Bob’s service catches it and <b>retries the whole unit of work</b>: reload, re-apply the change, save. For a human edit, show “someone changed this, please review” instead.' });
+    s.push({ run: () => { P.stock = 5; P.v = 9; L.push(['', 'UPDATE … SET stock = 5, version = 9 WHERE … AND version = 8; → UPDATE 1']); }, t: 'Stock is 5, which is correct, and no transaction waited on a lock. Optimistic locking fits <b>low contention</b> and long think times: forms, or a REST PUT with an ETag.' });
     return s;
   }
   function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; P = { stock: 10, v: 7, lock: null, expect: 5 }; L = []; steps = plan(); bStep.disabled = false; draw(); say('Alice sells 3, Bob sells 2, at the same time. Stock starts at 10, so it should end at 5.'); }

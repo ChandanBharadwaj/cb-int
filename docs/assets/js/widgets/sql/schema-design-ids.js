@@ -3,10 +3,10 @@ IA.widget('schema-design-ids', (root, ctx) => {
   const { el, svg, sleep, reduced } = ctx;
   let kind = 'v4'; let gen = 0; let running = false; let speed = 2400; let k = 0;
   const INFO = {
-    serial: { l: 'bigserial / identity', size: 8, seq: true, note: '8 bytes, strictly increasing per sequence. Guessable, and generated only by the DB (one round trip, harder to merge across databases).' },
-    v4: { l: 'UUIDv4 (gen_random_uuid())', size: 16, seq: false, note: '16 bytes, fully random. Every insert lands on a random leaf page: poor cache locality, page splits everywhere, more WAL (full-page writes after each checkpoint).' },
-    v7: { l: 'UUIDv7 (uuidv7(), PG18+)', size: 16, seq: true, note: '16 bytes with a 48-bit millisecond timestamp first, so new keys land on the rightmost leaf like a sequence. Built-in <code>uuidv7()</code> since PG18; on PG16/17 generate it in the app (e.g. a Java library) or an extension.' },
-    snow: { l: 'Snowflake-style bigint', size: 8, seq: true, note: '8 bytes: timestamp + machine id + counter, generated in the app. Roughly time-ordered, no coordination. You must manage the machine ids and clock skew yourself.' }
+    serial: { l: 'bigserial / identity', size: 8, seq: true, note: '8 bytes, strictly increasing per sequence. Guessable. Only the database can generate it, which costs a round trip and makes merging data across databases harder.' },
+    v4: { l: 'UUIDv4 (gen_random_uuid())', size: 16, seq: false, note: '16 bytes, fully random. Every insert lands on a random leaf page. Few of those pages stay cached, splits happen everywhere, and more full-page images go to the write-ahead log (WAL) after each checkpoint.' },
+    v7: { l: 'UUIDv7 (uuidv7(), PG18+)', size: 16, seq: true, note: '16 bytes, starting with a 48-bit millisecond timestamp. New keys land on the rightmost leaf, like a sequence. <code>uuidv7()</code> is built in since PG18. On PG16/17, generate it in the app (e.g. a Java library) or with an extension.' },
+    snow: { l: 'Snowflake-style bigint', size: 8, seq: true, note: '8 bytes: timestamp + machine id + counter, generated in the app. Roughly time-ordered, with no coordination between servers. You must assign machine ids and handle clock skew yourself.' }
   };
   const seg = (opts, get, set, label) => { const s = el('div', { class: 'seg', role: 'radiogroup', 'aria-label': label });
     opts.forEach(([v, l]) => { const b = el('button', { text: l, class: v === get() ? 'on' : '' }); b.addEventListener('click', () => { set(v); [...s.children].forEach((x) => x.classList.toggle('on', x === b)); }); s.append(b); }); return s; };
@@ -37,8 +37,8 @@ IA.widget('schema-design-ids', (root, ctx) => {
     let i; if (INFO[kind].seq) { i = P - 1; } else { i = (rand() >> 16) % P; }
     fill[i]++; if (fill[i] > CAP) { splits++; fill[i] = INFO[kind].seq ? 1 : CAP / 2 + 1; }
     touched.add(i); last = i; draw();
-    say(INFO[kind].seq ? `Insert #${n}: the new key is larger than every existing key, so it goes to the <b>rightmost leaf</b>. ` + (fill[i] === 1 ? 'That page was full, so Postgres starts a new one (a cheap “rightmost split” that leaves full pages behind).' : 'One hot page, always in cache.')
-      : `Insert #${n}: random key → leaf ${i + 1}. ` + (touched.size > 5 ? 'Nearly every page is being dirtied. On a real table the leaf pages don’t fit in shared_buffers, so many inserts need a disk read, and splits leave pages half-empty.' : 'Each random insert dirties a different page.'));
+    say(INFO[kind].seq ? `Insert #${n}: the new key is larger than every existing key, so it goes to the <b>rightmost leaf</b>. ` + (fill[i] === 1 ? 'That page was full, so Postgres starts a new one. This cheap “rightmost split” leaves full pages behind.' : 'One hot page, always in cache.')
+      : `Insert #${n}: random key → leaf ${i + 1}. ` + (touched.size > 5 ? 'Nearly every page is being dirtied. On a real table, the leaf pages don’t fit in shared_buffers (Postgres’s page cache). Many inserts need a disk read, and splits leave pages half-empty.' : 'Each random insert dirties a different page.'));
     if (n >= 12) bStep.disabled = true; return true;
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });

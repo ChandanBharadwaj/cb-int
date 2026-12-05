@@ -35,8 +35,8 @@ IA.widget('locking', (root, ctx) => {
   const narr = el('div', { class: 'caption', 'aria-live': 'polite' }); const stats = el('div', { class: 'w-stats' });
   root.append(el('div', { class: 'w-controls' }, segD), el('div', { class: 'w-controls' }, segT),
     el('div', { class: 'w-lock-board' },
-      el('div', { class: 'w-lock-box' }, el('h5', { text: 'lock on table orders: granted' }), granted, el('h5', { text: 'Hikari pool (20 connections)', style: { marginTop: '10px' } }), pool, clock),
-      el('div', { class: 'w-lock-box' }, el('h5', { text: 'wait queue (FIFO)' }), queue)),
+      el('div', { class: 'w-lock-box' }, el('h5', { text: 'lock on table orders: granted' }), granted, el('h5', { text: 'HikariCP pool (20 connections)', style: { marginTop: '10px' } }), pool, clock),
+      el('div', { class: 'w-lock-box' }, el('h5', { text: 'wait queue (first in, first out)' }), queue)),
     el('div', { class: 'w-controls', style: { marginTop: '10px' } }, bPlay, bStep, bReset, el('span', { class: 'tiny', text: 'speed' }), segS), narr, stats);
   const say = (h) => { narr.innerHTML = ''; narr.append(el('div', { class: 't', html: h })); };
   let G; let Q; let busy; let t; let errs; let gone;
@@ -62,32 +62,32 @@ IA.widget('locking', (root, ctx) => {
     const mig = { who: 'S2', sql: isAlter ? 'ALTER TABLE orders ADD COLUMN note text' : 'CREATE INDEX CONCURRENTLY … ON orders(created_at)', mode: isAlter ? 'AE' : 'SUE' };
     const st = [];
     st.push({ run: () => { t = '09:00:00'; arrive({ who: 'S1', sql: 'SELECT … FROM orders JOIN … (report, 10 min)', mode: 'AS' }); },
-      t: 'S1 starts a 10-minute analytics query. Any SELECT takes <b>ACCESS SHARE</b> on the table, which conflicts only with ACCESS EXCLUSIVE. Nobody notices.' });
+      t: 'S1 starts a 10-minute analytics query. Every SELECT takes <b>ACCESS SHARE</b> on the table. That mode conflicts only with ACCESS EXCLUSIVE. Nobody notices.' });
     st.push({ run: () => { t = '09:01:00'; mig.ok = arrive(mig); },
-      t: () => mig.ok ? `The deploy runs the migration. <code>CREATE INDEX CONCURRENTLY</code> takes <b>SHARE UPDATE EXCLUSIVE</b>, which doesn’t conflict with ACCESS SHARE or ROW EXCLUSIVE. It is granted (it will still wait for S1 to finish before it completes, but it blocks nobody).`
-        : `The deploy runs <code>ALTER TABLE … ADD COLUMN</code>. The change itself would take milliseconds, but it needs <b>ACCESS EXCLUSIVE</b>, which conflicts with S1’s ACCESS SHARE. S2 <b>waits</b>.` + (lt === 'none' ? ' With lock_timeout = 0 it waits forever.' : '') });
+      t: () => mig.ok ? `The deploy runs the migration. <code>CREATE INDEX CONCURRENTLY</code> takes <b>SHARE UPDATE EXCLUSIVE</b>. That mode doesn’t conflict with ACCESS SHARE or ROW EXCLUSIVE, so Postgres grants it. The build still waits for S1 to finish before it completes. Meanwhile it blocks nobody.`
+        : `The deploy runs <code>ALTER TABLE … ADD COLUMN</code>. The change itself takes milliseconds. But it needs <b>ACCESS EXCLUSIVE</b>, which conflicts with S1’s ACCESS SHARE. S2 <b>waits</b>.` + (lt === 'none' ? ' With lock_timeout = 0 it waits forever.' : '') });
     ['S3', 'S4', 'S5'].forEach((who, i) => {
       const r = i === 1 ? { who, sql: "INSERT INTO orders … (checkout)", mode: 'RE' } : { who, sql: 'SELECT * FROM orders WHERE id = $1', mode: 'AS' };
       st.push({ run: () => { t = `09:01:0${i + 1}`; r.ok = arrive(r); if (!r.ok && !isAlter) { /* never happens */ } },
         t: () => r.ok ? `${who} (${MODES[r.mode]}) is compatible with everything granted and queued, so it runs right away.`
-          : i === 0 ? `S3 is a 1 ms primary-key lookup. ACCESS SHARE is compatible with S1, <b>but not with S2 waiting ahead of it</b>. Postgres grants locks fairly, in queue order, so S3 queues behind the ALTER. This is the surprise.`
+          : i === 0 ? `S3 is a 1 ms primary-key lookup. Its ACCESS SHARE is compatible with S1, <b>but not with S2 waiting ahead of it</b>. Postgres grants locks in queue order, so S3 queues behind the ALTER. This is the surprise.`
           : `${who} queues too. Every request on <code>orders</code> now lines up behind a statement that hasn’t even started.` });
     });
     if (!isAlter) {
-      st.push({ run: () => { t = '09:11:00'; G = G.filter((g) => g.who !== 'S1'); busy--; }, t: 'S1 finishes. CIC moves on through its phases (it waits for older transactions at each one). The application never stalled. Use CONCURRENTLY for indexes on busy tables.' });
+      st.push({ run: () => { t = '09:11:00'; G = G.filter((g) => g.who !== 'S1'); busy--; }, t: 'S1 finishes. CREATE INDEX CONCURRENTLY moves on through its phases, waiting for older transactions at each one. The application never stalled. Use CONCURRENTLY for indexes on busy tables.' });
       return st;
     }
     if (lt === '2s') {
       st.push({ run: () => { t = '09:01:02'; Q = Q.filter((q) => q !== mig); gone = [mig]; busy--; drain(); },
-        t: '2 s later S2 hits <code>lock_timeout</code>: <code>ERROR: canceling statement due to lock timeout</code>. It leaves the queue, and S3, S4 and S5 are granted at once. The outage lasted 2 seconds, and the migration tool can simply retry later.' });
-      st.push({ run: () => { t = '09:01:03'; G = G.filter((g) => g.who === 'S1'); busy = 1; }, t: 'S3–S5 finish in milliseconds. Pattern: <code>SET lock_timeout = \'2s\'</code> + retry with back-off for every DDL on a busy table.' });
+        t: '2 s later, S2 hits <code>lock_timeout</code>: <code>ERROR: canceling statement due to lock timeout</code>. S2 leaves the queue. Postgres grants S3, S4 and S5 at once. The stall lasted 2 seconds. The migration tool retries later.' });
+      st.push({ run: () => { t = '09:01:03'; G = G.filter((g) => g.who === 'S1'); busy = 1; }, t: 'S3–S5 finish in milliseconds. The pattern for every schema change (DDL) on a busy table: <code>SET lock_timeout = \'2s\'</code>, plus retry with back-off.' });
       return st;
     }
     st.push({ run: () => { t = '09:01:30'; for (let i = 0; i < 15; i++) Q.push({ who: 'S' + (6 + i), sql: i % 3 ? 'SELECT … FROM orders' : 'UPDATE orders SET …', mode: i % 3 ? 'AS' : 'RE' }); busy = 20; },
-      t: 'Within 30 s every request thread is stuck waiting on <code>orders</code>. Hikari’s 20 connections are all busy, so even requests that never touch <code>orders</code> can’t get a connection.' });
-    st.push({ run: () => { t = '09:02:00'; errs = 312; }, t: '<code>Connection is not available, request timed out after 30000ms</code>. Health checks fail, pods restart, and the incident channel lights up, all for an ADD COLUMN that needs a millisecond. In <code>pg_stat_activity</code> every session shows <code>wait_event_type = Lock</code>; <code>pg_blocking_pids()</code> leads you to S1.' });
+      t: 'Within 30 s, every request thread is stuck waiting on <code>orders</code>. All 20 HikariCP connections are busy. So even requests that never touch <code>orders</code> can’t get a connection.' });
+    st.push({ run: () => { t = '09:02:00'; errs = 312; }, t: '<code>Connection is not available, request timed out after 30000ms</code>. Health checks fail and pods restart. All this for an ADD COLUMN that needs a millisecond. In <code>pg_stat_activity</code>, every session shows <code>wait_event_type = Lock</code>. <code>pg_blocking_pids()</code> leads you to S1.' });
     st.push({ run: () => { t = '09:11:00'; G = []; busy--; drain(); }, t: 'S1 finally finishes (or someone runs <code>pg_cancel_backend</code> on it). S2 gets ACCESS EXCLUSIVE, adds the column in a millisecond…' });
-    st.push({ run: () => { t = '09:11:00'; G = G.filter((g) => g !== mig); busy--; drain(); }, t: '…and commits. The whole queue is granted at once: S3 and S5 share ACCESS SHARE with the ROW EXCLUSIVE writers. Fix for next time: lock_timeout + retries, and kill long queries before DDL.' });
+    st.push({ run: () => { t = '09:11:00'; G = G.filter((g) => g !== mig); busy--; drain(); }, t: '…and commits. Postgres grants the whole queue at once: S3 and S5 hold ACCESS SHARE alongside the ROW EXCLUSIVE writers. Fix for next time: lock_timeout plus retries. Cancel long queries before DDL.' });
     st.push({ run: () => { G = []; Q = []; busy = 0; }, t: 'Queue empty. Total outage: 10 minutes, caused by a 1 ms statement waiting behind a 10-minute one.' });
     return st;
   }

@@ -41,17 +41,17 @@ IA.widget('grouping', (root, ctx) => {
     const out = []; const B = new Map(KEYS.map((x) => [x, []])); const rej = new Set(); const st = { phase: 'route', aggs: false, gone: new Set(), total: false };
     const snap = (o) => out.push({ ...o, B: new Map([...B].map(([kk, v]) => [kk, v.slice()])), rej: new Set(rej), aggs: st.aggs, gone: new Set(st.gone), total: st.total });
     S.forEach((r, i) => {
-      if (where && r[4] !== 'paid') { rej.add(i); snap({ i, why: `Row ${r[0]} (${kname(r[1])}, ${r[3]}, ${r[4]}): WHERE status = 'paid' is false. Rejected before grouping; no bucket ever sees it.` }); return; }
+      if (where && r[4] !== 'paid') { rej.add(i); snap({ i, why: `Row ${r[0]} (${kname(r[1])}, ${r[3]}, ${r[4]}): WHERE status = 'paid' is false. WHERE rejects it before grouping, so no bucket ever sees it.` }); return; }
       B.get(r[1]).push(r); snap({ i, hot: r[1], why: `Row ${r[0]}: region ${kname(r[1])} → bucket ${kname(r[1])}.${r[1] == null ? ' NULL is a bucket key like any other: all NULL regions land together.' : ''}` });
     });
     st.aggs = true;
     const sum = (kk) => B.get(kk).reduce((a, r) => a + r[3], 0);
     snap({ why: 'Aggregates run once per bucket: count(*) and sum(amount). Each bucket now collapses to one row.' });
-    if (rollup) { st.total = true; snap({ hot: 'TOTAL', why: `ROLLUP adds the grand total: all ${[...B.values()].flat().length} surviving rows, region shown as NULL with GROUPING(region) = 1. The other NULL row is a real data value, with GROUPING = 0.` }); }
+    if (rollup) { st.total = true; snap({ hot: 'TOTAL', why: `ROLLUP adds a grand-total row over all ${[...B.values()].flat().length} surviving rows. Its region shows as NULL, with GROUPING(region) = 1. The other NULL row is real data, with GROUPING = 0.` }); }
     if (having) {
       KEYS.forEach((kk) => { if (sum(kk) <= 100) st.gone.add(kk); });
       if (rollup && [...B.values()].flat().reduce((a, r) => a + r[3], 0) <= 100) st.gone.add('TOTAL');
-      snap({ why: `HAVING sum(amount) > 100 runs after aggregation, on whole groups: ${st.gone.size ? [...st.gone].map(kname).join(', ') + ' removed' : 'none removed'}.${rollup ? ' It also applies to the ROLLUP total row.' : ''}` });
+      snap({ why: `HAVING sum(amount) > 100 runs after aggregation and removes whole groups: ${st.gone.size ? [...st.gone].map(kname).join(', ') + ' removed' : 'none removed'}.${rollup ? ' It also applies to the ROLLUP total row.' : ''}` });
     }
     return out;
   }

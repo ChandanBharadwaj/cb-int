@@ -43,22 +43,22 @@ IA.widget('jsonb-full-text-search', (root, ctx) => {
   }
   const STEPS = {
     ops: [
-      [{ entries: true }, 'The default operator class, <b>jsonb_ops</b>, breaks every document into separate items: one per <b>key</b> and one per <b>value</b>. Each item points to the rows that contain it (a posting list). Row 4 is the odd one: its brand is "red" and its colour is "Acme".'],
-      [{ query: true, need: true }, 'A containment query <code>@&gt;</code> is decomposed the same way: the row must have key brand, key color, value "Acme" and value "red". Four posting lists are looked up.'],
+      [{ entries: true }, 'The default operator class, <b>jsonb_ops</b>, breaks every document into separate items: one per <b>key</b> and one per <b>value</b>. Each item points to the rows that contain it (a posting list). Row 4 is the odd one: its brand is "red" and its color is "Acme".'],
+      [{ query: true, need: true }, 'Postgres breaks the containment query (<code>@&gt;</code>) up the same way. The row must have key brand, key color, value "Acme" and value "red". GIN looks up four posting lists.'],
       [{ cand: true }, 'GIN intersects the lists: rows <b>1 and 4</b> appear in all four. The index knows the pieces exist in the row, but not <i>which value belongs to which key</i>.'],
-      [{ result: true }, 'So the executor <b>rechecks</b> each candidate against the heap row. Row 4 fails and is dropped (“Rows Removed by Index Recheck” in EXPLAIN). The benefit of this layout: it also answers key-exists queries (<code>?</code>, <code>?|</code>, <code>?&amp;</code>).']
+      [{ result: true }, 'So the executor <b>rechecks</b> each candidate against the table row. Row 4 fails and is dropped (“Rows Removed by Index Recheck” in EXPLAIN). The upside of this layout: it also answers key-exists queries (<code>?</code>, <code>?|</code>, <code>?&amp;</code>).']
     ],
     path: [
-      [{ entries: true }, '<b>jsonb_path_ops</b> indexes one item per <b>value</b>: a hash of the value together with the path of keys leading to it. Fewer items, a smaller index, and each one is more specific.'],
+      [{ entries: true }, '<b>jsonb_path_ops</b> indexes one item per <b>value</b>: a hash of the value plus the path of keys that leads to it. That means fewer items and a smaller index, and each item is more specific.'],
       [{ query: true, need: true }, 'The query needs two hashes: (brand → "Acme") and (color → "red"). Two lookups instead of four.'],
       [{ cand: true }, 'Intersection: only row <b>1</b>. Row 4 never becomes a candidate, because its hashes are (brand → "red") and (color → "Acme").'],
-      [{ result: true }, 'The recheck still runs (hashes can collide) but has almost nothing to throw away. The cost: no key-exists operators. <code>jsonb_path_ops</code> supports <code>@&gt;</code> and the jsonpath operators <code>@?</code> and <code>@@</code> only, and it has no entry for an empty object or array.']
+      [{ result: true }, 'The recheck still runs, because two values can share a hash. But it has almost nothing to throw away. The cost: no key-exists operators. <code>jsonb_path_ops</code> supports only <code>@&gt;</code> and the jsonpath operators <code>@?</code> and <code>@@</code>. It also stores no entry for an empty object or array.']
     ],
     fts: [
-      [{ entries: true }, '<code>to_tsvector(\'english\', title)</code> lower-cases, drops stop words (“for”, “the”, “to”) and stems: “Running” → <b>run</b>, “trails” → <b>trail</b>, “guide” → <b>guid</b>. GIN stores one entry per lexeme. Note “runner’s” became <b>runner</b>, not run.'],
-      [{ query: true, need: true }, 'The query text goes through the <b>same</b> configuration: <code>running &amp; trails</code> becomes <code>\'run\' &amp; \'trail\'</code>. Two posting lists.'],
-      [{ cand: true }, 'AND means intersect: rows <b>1 and 2</b>. Row 4 has trail but not run. A stemmer is not a synonym engine: “runner” does not match “running”.'],
-      [{ result: true }, 'For a plain match the index answer is final. Ranking is a separate step: <code>ts_rank</code> needs each matching row’s tsvector (positions and weights), so a query that matches a million rows reads a million rows before it can sort them.']
+      [{ entries: true }, '<code>to_tsvector(\'english\', title)</code> lower-cases and drops stop words (“for”, “the”, “to”). Then it reduces each word to a stem: “Running” → <b>run</b>, “trails” → <b>trail</b>, “guide” → <b>guid</b>. GIN stores one entry per normalized word (lexeme). Note that “runner’s” became <b>runner</b>, not run.'],
+      [{ query: true, need: true }, 'The query text goes through the <b>same</b> configuration. <code>running &amp; trails</code> becomes <code>\'run\' &amp; \'trail\'</code>: two posting lists.'],
+      [{ cand: true }, 'AND means intersect: rows <b>1 and 2</b>. Row 4 has trail but not run. A stemmer does not know synonyms, so “runner” does not match “running”.'],
+      [{ result: true }, 'Here the index answer is final. Ranking is a separate step. <code>ts_rank</code> needs each matching row’s tsvector (positions and weights). So a query that matches a million rows reads a million rows before it can sort them.']
     ]
   };
   function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; V = {}; bStep.disabled = false; draw();

@@ -4,11 +4,11 @@ IA.widget('distributed-sql-matrix', (root, ctx) => {
   const H = ['Product', 'What is distributed', 'Replication', 'Multi-region writes', 'SQL dialect', 'Pick it when', 'Watch out for'];
   const R = [
     ['Postgres + replicas + partitioning', 'Reads (replicas); table size (partitions)', 'Physical streaming, async or sync', 'No (one primary)', 'Postgres', 'Almost always first: one writer is enough', 'Failover is to a replica; async replicas can lose recent writes'],
-    ['Amazon Aurora', 'Storage (6 copies, 3 AZs)', 'Quorum writes 4/6 in storage; Global Database for other regions', 'No (one writer)', 'Postgres or MySQL compatible', 'Managed Postgres with fast failover, low-lag readers', 'Writes don’t scale out; I/O-based pricing'],
+    ['Amazon Aurora', 'Storage (6 copies, 3 AZs)', 'Quorum writes 4/6 in storage; Global Database for other regions', 'No (one writer)', 'Postgres or MySQL compatible', 'Managed Postgres with fast failover, low-lag readers', 'Writes don’t scale out; per-I/O charges unless you choose I/O-Optimized'],
     ['Citus', 'Tables sharded by a distribution column over worker nodes', 'Per-node Postgres replication (HA standbys)', 'No', 'Postgres (extension)', 'Multi-tenant SaaS, real-time analytics keyed by tenant/device', 'Cross-shard transactions and joins; picking the key'],
-    ['CockroachDB', 'Ranges, each a Raft group; leaders spread over nodes', 'Raft (majority)', 'Yes, with locality (REGIONAL BY ROW, GLOBAL)', 'Postgres wire protocol, own engine', 'Strongly consistent multi-region OLTP', 'Retries (SERIALIZABLE), latency from placement, licence terms'],
-    ['Google Spanner', 'Splits, each a Paxos group', 'Paxos + TrueTime', 'Yes', 'GoogleSQL or PostgreSQL dialect', 'Global OLTP on Google Cloud with external consistency', 'GCP only; commit wait; schema design for splits'],
-    ['YugabyteDB', 'Tablets, each a Raft group', 'Raft (majority); async xCluster option', 'Yes', 'Reuses the Postgres query layer (YSQL); also Cassandra-like YCQL', 'Postgres-compatible distributed OLTP, self-hosted or managed', 'Feature/extension gaps vs Postgres; tablet hotspots']
+    ['CockroachDB', 'Ranges, each a Raft group; leaders spread over nodes', 'Raft (majority)', 'Yes, with locality (REGIONAL BY ROW, GLOBAL)', 'Postgres wire protocol, own engine', 'Strongly consistent transactional workloads (OLTP) across regions', 'Retries under SERIALIZABLE; latency depends on placement; license: no free open-source edition since late 2024'],
+    ['Google Spanner', 'Splits, each a Paxos group', 'Paxos + TrueTime', 'Yes', 'GoogleSQL or PostgreSQL dialect', 'Global OLTP on Google Cloud with external consistency', 'Google Cloud only; commit wait; schema design for splits'],
+    ['YugabyteDB', 'Tablets, each a Raft group', 'Raft (majority); async xCluster option', 'Yes', 'Reuses the Postgres query layer (YSQL); also Cassandra-like YCQL', 'Postgres-compatible distributed transactions, self-hosted or managed', 'Missing Postgres features and extensions; overloaded (hot) tablets']
   ];
   let q = '', sortC = 0, dir = 1, mw = 'all';
   const seg = el('div', { class: 'seg', 'aria-label': 'Multi-region writes' });

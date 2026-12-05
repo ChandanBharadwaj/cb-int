@@ -20,11 +20,11 @@ IA.widget('time-series-columnar-intro', (root, ctx) => {
   root.append(msg, row, el('div', { class: 'w-controls', style: { justifyContent: 'center' } }, b1, b2, b3, b4));
   const clr = () => chunks.forEach((c) => c.classList.remove('hit', 'skip'));
   b1.addEventListener('click', async () => { clr(); const live = chunks.filter((c) => !c.classList.contains('gone'));
-    live.forEach((c, i) => c.classList.add(i >= live.length - 2 ? 'hit' : 'skip')); msg.textContent = 'Only the 2 newest chunks are read; the rest are skipped without looking inside.'; });
-  b2.addEventListener('click', () => { clr(); const c = el('div', { class: 'w-tsci-c new' }, 'Mon', el('small', { text: 'new chunk' })); chunks.push(c); row.append(c); msg.textContent = 'New rows go into a new chunk; old chunks are never touched.'; });
+    live.forEach((c, i) => c.classList.add(i >= live.length - 2 ? 'hit' : 'skip')); msg.textContent = 'Only the 2 newest chunks are read. The planner skips the rest without opening them.'; });
+  b2.addEventListener('click', () => { clr(); const c = el('div', { class: 'w-tsci-c new' }, 'Mon', el('small', { text: 'new chunk' })); chunks.push(c); row.append(c); msg.textContent = 'New rows go into a new chunk. Old chunks stay untouched.'; });
   b3.addEventListener('click', async () => { clr(); const live = chunks.filter((c) => !c.classList.contains('gone'));
     for (const c of live.slice(0, Math.max(0, live.length - 7))) { c.classList.add('gone'); if (!reduced) await sleep(300); }
-    msg.textContent = live.length > 7 ? 'The oldest chunk is dropped as a whole: instant, no row-by-row DELETE.' : 'Only 7 days so far: nothing to drop. Insert a new day first.'; });
+    msg.textContent = live.length > 7 ? 'The oldest chunk is dropped as a whole table. It is near-instant, with no row-by-row DELETE.' : 'Only 7 days so far: nothing to drop. Insert a new day first.'; });
   b4.addEventListener('click', reset);
   reset();
 });

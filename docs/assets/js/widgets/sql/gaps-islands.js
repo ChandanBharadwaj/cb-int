@@ -62,20 +62,20 @@ IA.widget('gaps-islands', (root, ctx) => {
     if (k > rows.length) return false;
     if (k === rows.length) { k++; summary(); bStep.disabled = true;
       const broken = dup && fn === 'row_number';
-      narr.firstChild.textContent = broken ? 'Broken twice: the duplicate Mar 2 consumed a number, so the real streak Mar 1–3 split into two keys, and the first half now shares its key with Mar 5–6, merging unrelated days. Still 3 islands, so a count-only test passes. Switch to dense_rank(), or DISTINCT the days first.'
-        : `Done: ${keys.length} islands. Consecutive days share a key because both the day and n go up by exactly 1. A gap moves the day ahead faster than n, so the key changes.`;
+      narr.firstChild.textContent = broken ? 'Broken twice. The duplicate Mar 2 used up a row number, so the real streak Mar 1–3 split into two keys. The first half now shares its key with Mar 5–6, which merges unrelated days. There are still 3 islands, so a test that checks only the count passes. Switch to dense_rank(), or DISTINCT the days first.'
+        : `Done: ${keys.length} islands. Consecutive days share a key, because both the day and n go up by exactly 1. At a gap, the day jumps ahead faster than n, so the key changes.`;
       return true; }
     const r = rows[k++]; render(k);
     const prev = rows[k - 2];
     let why = `Mar ${r.d}: ${fn} = ${r.n}, so the key is Mar ${r.d} − ${r.n} = ${anchor(r.g)}.`;
-    if (prev) why += prev.g === r.g ? ' Same key as the previous row: same island.' : r.d === prev.d ? ' Same day as the previous row, but row_number still advanced, so the key slipped back a day.' : ` The day jumped by ${r.d - prev.d} but n by ${r.n - prev.n}: new key, new island.`;
+    if (prev) why += prev.g === r.g ? ' Same key as the previous row: same island.' : r.d === prev.d ? ' Same day as the previous row, but row_number still went up, so the key moved back a day.' : ` The day jumped by ${r.d - prev.d}, but n only by ${r.n - prev.n}. New key, so a new island.`;
     narr.firstChild.textContent = why; return true;
   }
   function reset() {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; bStep.disabled = false; build(); sum.innerHTML = '';
     table.tHead.rows[0].cells[1].textContent = fn + '()';
     sqlBox.innerHTML = ''; sqlBox.append(el('pre', { html: IA.highlight(`SELECT min(day), max(day), count(*)\nFROM (SELECT day,\n        day - ${fn}() OVER (ORDER BY day)::int AS grp\n      FROM logins WHERE user_id = 1) s\nGROUP BY grp ORDER BY 1;`, 'sql') }));
-    render(0); narr.firstChild.textContent = 'Press Play. Each row gets a number n; subtract it from the date. Consecutive dates collapse onto the same “anchor” date.';
+    render(0); narr.firstChild.textContent = 'Press Play. Each row gets a number n, which is subtracted from the date. Consecutive dates all land on the same “anchor” date.';
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });
   bReset.addEventListener('click', reset);

@@ -3,12 +3,12 @@ IA.widget('window-frames-matrix', (root, ctx) => {
   const { el } = ctx;
   const F = [
     ['sum / avg / count', true, 'Running: ROWS UNBOUNDED PRECEDING with a unique ORDER BY. Moving: RANGE \'6 days\' PRECEDING on a date.'],
-    ['first_value', true, 'Works with the default frame (the frame always starts at the partition start).'],
-    ['last_value', true, 'Needs ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING, or the result is just the current row / its last peer.'],
+    ['first_value', true, 'Works with the default frame, because that frame starts at the first row of the partition.'],
+    ['last_value', true, 'Needs ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING. Otherwise it returns the current row or its last peer.'],
     ['nth_value(x, n)', true, 'Same as last_value: with the default frame, early rows return NULL because row n is not in the frame yet.'],
-    ['LAG / LEAD', false, 'Ignore the frame. Offset counts rows in the partition. Third argument is the out-of-partition default.'],
+    ['LAG / LEAD', false, 'Ignore the frame. The offset counts rows in the partition. The third argument is the default for an offset outside the partition.'],
     ['row_number / rank / dense_rank', false, 'Ignore the frame. rank and dense_rank depend on peers; row_number splits ties arbitrarily.'],
-    ['ntile / percent_rank / cume_dist', false, 'Ignore the frame; use the whole partition.']
+    ['ntile / percent_rank / cume_dist', false, 'Ignore the frame and use the whole partition.']
   ];
   const info = el('div', { class: 'caption', 'aria-live': 'polite' }, el('div', { class: 't', text: 'Click a row.' }));
   const tb = el('tbody');

@@ -29,51 +29,51 @@ IA.widget('upsert-merge', (root, ctx) => {
     const m = st.mode, ex = st.exists === 'yes';
     const S = []; let l1 = [], l2 = [], rows = ex ? [{ id: 1, hits: 5, c: '' }] : [], seq = ex ? 1 : 0, s1 = '', s2 = '', r1 = '–', r2 = '–';
     const push = (say, cur) => S.push({ say, l1: l1.slice(), l2: l2.slice(), rows: rows.map((r) => Object.assign({}, r)), seq, s1, s2, r1, r2, cur });
-    push(ex ? 'Key <b>promo</b> already exists (hits = 5). Two requests upsert it at the same instant. Press Play.' : 'Key <b>promo</b> does not exist yet. Two requests insert it at the same instant. The unique index on <code>key</code> is the referee.');
+    push(ex ? 'Key <b>promo</b> already exists (hits = 5). Two requests upsert it at the same instant. Press Play.' : 'Key <b>promo</b> does not exist yet. Two requests insert it at the same instant. The unique index on <code>key</code> decides who wins.');
     const isMerge = m === 'merge';
     // T1 starts
     seq++; l1.push(['nextval() → id ' + seq, '']); s1 = 'run';
     if (isMerge) l1.push([ex ? 'join: row found → MATCHED' : 'join: no row → NOT MATCHED', 'cur']);
     else l1.push([ex ? 'probe index: key exists' : 'probe index: no conflict', 'cur']);
-    push(isMerge ? 'T1’s MERGE joins the source to the target <b>using its snapshot</b> and picks a WHEN branch.' : 'T1 evaluates the defaults first (<code>nextval()</code>), then probes the unique index for <code>promo</code>.', 1);
+    push(isMerge ? 'T1’s MERGE joins the source to the target <b>using its snapshot</b> (the rows visible when it started). It picks a WHEN branch.' : 'T1 evaluates the column defaults first (<code>nextval()</code>). Then it probes the unique index for <code>promo</code>.', 1);
     if (!ex) {
       // race on a new key
       rows.push({ id: seq, hits: 1, c: 'flight', by: 'T1' });
       l1.push([isMerge ? 'INSERT heap + index entry' : 'speculative insert', 'cur']);
-      push(isMerge ? 'T1 inserts the row. It is not committed, so nobody else can see it yet.' : 'T1 does a <b>speculative insertion</b>: heap tuple plus index entry, tagged with a token so it can be backed out if a conflict appears.', 1);
+      push(isMerge ? 'T1 inserts the row. It is not committed, so no other session can see it yet.' : 'T1 does a <b>speculative insertion</b>: it writes the row and its index entry, tagged with a token. Postgres can back both out if a conflict appears.', 1);
       seq++; s2 = 'run';
       l2.push(['nextval() → id ' + seq, '']);
       if (isMerge) { l2.push(['join: no row (snapshot)', '']); l2.push(['→ NOT MATCHED → INSERT', 'cur']); }
       else l2.push(['probe index: in-flight dup!', 'cur']);
-      push(isMerge ? 'T2’s snapshot can’t see T1’s uncommitted row, so it also picks <b>NOT MATCHED</b> and tries to INSERT.' : 'T2 burns id ' + seq + ', probes the index, and finds T1’s <b>in-progress</b> entry for the same key.', 2);
+      push(isMerge ? 'T2’s snapshot can’t see T1’s uncommitted row. So T2 also picks <b>NOT MATCHED</b> and tries to INSERT.' : 'T2 uses up id ' + seq + ' and probes the index. It finds T1’s <b>in-progress</b> entry for the same key.', 2);
       s2 = 'wait'; l2.push(['wait for T1 to finish…', 'cur']);
-      push('T2 can’t decide yet: if T1 rolls back there is no conflict. It <b>waits on T1’s transaction lock</b> (wait event <code>Lock: transactionid</code>).', 2);
+      push('T2 can’t decide yet, because if T1 rolls back there is no conflict. It <b>waits on T1’s transaction lock</b> (wait event <code>Lock: transactionid</code>).', 2);
       rows[rows.length - 1].c = 'fresh'; s1 = 'ok'; s2 = 'run'; r1 = 'id ' + rows[0].id + ', hits 1'; l1.push(['COMMIT ✓', 'good']);
       if (m === 'plain' || m === 'nothing' || m === 'update' || isMerge) r1 = m === 'plain' || isMerge ? 'INSERT 0 1' : 'id ' + rows[0].id + ', hits 1';
-      push('T1 commits. Its row is now visible. T2 wakes up.', 1);
+      push('T1 commits, so its row is now visible. T2 wakes up.', 1);
       if (m === 'update') { rows[0].hits = 2; rows[0].c = 'fresh'; s2 = 'ok'; r2 = 'id ' + rows[0].id + ', hits 2'; l2.push(['conflict → lock row', '']); l2.push(['DO UPDATE: hits 1 + 1 = 2 ✓', 'good']);
-        push('T2 sees a committed conflict, <b>locks the row</b> and runs DO UPDATE on the latest version. Both increments are counted. RETURNING gives T2 the <i>existing</i> id ' + rows[0].id + '.', 2); }
+        push('T2 sees a committed conflict. It <b>locks the row</b> and runs DO UPDATE on the latest version, so both increments count. RETURNING gives T2 the <i>existing</i> id ' + rows[0].id + '.', 2); }
       else if (m === 'nothing') { s2 = 'ok'; r2 = '0 rows'; l2.push(['conflict → DO NOTHING', 'good']);
-        push('T2 sees the committed conflict and skips. No error, but <b>RETURNING returns 0 rows</b>. Code that expects an id back gets null.', 2); }
+        push('T2 sees the committed conflict and skips. There is no error, but <b>RETURNING returns 0 rows</b>. Code that expects an id back gets null.', 2); }
       else { s2 = 'err'; r2 = 'ERROR 23505'; l2.push(['ERROR 23505 duplicate key', 'bad']);
-        push(isMerge ? 'T2’s INSERT hits the unique index: <b>duplicate key error</b>. MERGE does not go back and re-evaluate as MATCHED (PG15–18). This is why MERGE is not a race-free upsert.' : 'Plain INSERT: T2 fails with <b>duplicate key value violates unique constraint</b>. The app must catch 23505 and retry as an UPDATE.', 2); }
+        push(isMerge ? 'T2’s INSERT hits the unique index and fails with <b>unique_violation (23505)</b>. MERGE does not go back and re-evaluate the row as MATCHED (PG15–18). So MERGE is not a race-free upsert.' : 'Plain INSERT: T2 fails with <b>unique_violation (23505)</b>, “duplicate key value violates unique constraint”. The app must catch 23505 and retry as an UPDATE.', 2); }
     } else {
-      if (m === 'plain') { s1 = 'err'; r1 = 'ERROR 23505'; l1.push(['ERROR 23505 duplicate key', 'bad']); push('A plain INSERT of an existing key fails at once.', 1);
-        seq++; s2 = 'err'; r2 = 'ERROR 23505'; l2.push(['nextval() → id ' + seq, '']); l2.push(['ERROR 23505 duplicate key', 'bad']); push('So does T2. Each failed attempt still burned a sequence value.', 2); }
-      else if (m === 'nothing') { s1 = 'ok'; r1 = '0 rows'; l1.push(['DO NOTHING → 0 rows', 'good']); push('Conflict → skip. DO NOTHING takes <b>no row lock</b>, so it never blocks on a committed row.', 1);
-        seq++; s2 = 'ok'; r2 = '0 rows'; l2.push(['nextval() → id ' + seq, '']); l2.push(['DO NOTHING → 0 rows', 'good']); push('T2 also skips. Two ids were burned and nothing was inserted: that is where sequence gaps come from.', 2); }
+      if (m === 'plain') { s1 = 'err'; r1 = 'ERROR 23505'; l1.push(['ERROR 23505 duplicate key', 'bad']); push('A plain INSERT of an existing key fails at once with unique_violation (23505).', 1);
+        seq++; s2 = 'err'; r2 = 'ERROR 23505'; l2.push(['nextval() → id ' + seq, '']); l2.push(['ERROR 23505 duplicate key', 'bad']); push('So does T2. Each failed attempt still used up a sequence value.', 2); }
+      else if (m === 'nothing') { s1 = 'ok'; r1 = '0 rows'; l1.push(['DO NOTHING → 0 rows', 'good']); push('Conflict, so skip. DO NOTHING takes <b>no row lock</b>, so it never blocks on a committed row.', 1);
+        seq++; s2 = 'ok'; r2 = '0 rows'; l2.push(['nextval() → id ' + seq, '']); l2.push(['DO NOTHING → 0 rows', 'good']); push('T2 also skips. Two ids were used up and nothing was inserted. That is where sequence gaps come from.', 2); }
       else {
         rows[0].hits = 6; rows[0].c = 'flight'; l1.push([isMerge ? 'UPDATE hits 5 → 6 (locked)' : 'lock row, DO UPDATE → 6', 'cur']);
         push('T1 locks the row and writes a new version with hits = 6 (uncommitted).', 1);
         seq++; s2 = 'run'; l2.push(['nextval() → id ' + seq, '']); l2.push([isMerge ? 'join: MATCHED' : 'probe: conflict', '']); s2 = 'wait'; l2.push(['row locked by T1, wait…', 'cur']);
-        push('T2 also finds the row, but T1 holds the row lock. T2 <b>waits</b>.', 2);
+        push('T2 also finds the row, but T1 holds the row lock. So T2 <b>waits</b>.', 2);
         s1 = 'ok'; r1 = isMerge ? 'MERGE 1' : 'id 1, hits 6'; rows[0].c = 'fresh'; l1.push(['COMMIT ✓', 'good']); push('T1 commits hits = 6.', 1);
         rows[0].hits = 7; s2 = 'ok'; r2 = isMerge ? 'MERGE 1' : 'id 1, hits 7'; l2.push([isMerge ? 'recheck ON on new version' : 'lock latest version', '']); l2.push(['UPDATE hits 6 → 7 ✓', 'good']);
-        push(isMerge ? 'T2 re-checks its join condition on the <b>new row version</b> (EvalPlanQual), still MATCHED, and applies +1 → 7. For existing rows MERGE behaves well; only the NOT MATCHED → INSERT path races.' : 'T2 gets the lock on the <b>latest committed version</b> (6) and applies +1 → 7. No lost update, even in READ COMMITTED.', 2);
+        push(isMerge ? 'T2 re-checks its join condition on the <b>new row version</b> (EvalPlanQual). It is still MATCHED, so T2 applies +1 → 7. MERGE handles existing rows correctly. Only the NOT MATCHED → INSERT path races.' : 'T2 gets the lock on the <b>latest committed version</b> (6) and applies +1 → 7. No update is lost, even in Read Committed.', 2);
       }
     }
     const ins = rows.length - (ex ? 1 : 0); const burned = seq - (ex ? 1 : 0) - ins;
-    push(S[S.length - 1].say + ` <br><b>Result:</b> T1 → ${r1}; T2 → ${r2}. Sequence values used: ${seq - (ex ? 1 : 0)}, rows inserted: ${ins}, ids burned: ${burned}.`);
+    push(S[S.length - 1].say + ` <br><b>Result:</b> T1 → ${r1}. T2 → ${r2}. Sequence values used: ${seq - (ex ? 1 : 0)}, rows inserted: ${ins}, ids wasted: ${burned}.`);
     return S;
   }
   // ---- drawing ----

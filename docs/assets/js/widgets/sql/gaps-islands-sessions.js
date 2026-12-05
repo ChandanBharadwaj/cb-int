@@ -23,11 +23,11 @@ IA.widget('gaps-islands-sessions', (root, ctx) => {
     if (k >= T.length) return false; k++; const n = render();
     const i = k - 1; const gap = i ? T[i] - T[i - 1] : null;
     narr.firstChild.textContent = gap == null ? 'First event: LAG is NULL, so treat it as a new session (CASE … WHEN lag IS NULL THEN 1).'
-      : gap > thr ? `${gap} min since the previous event > ${thr}: is_new = 1. The running SUM bumps to ${n}.` : `${gap} min ≤ ${thr}: is_new = 0, the running SUM stays ${n}: same session.`;
+      : gap > thr ? `${gap} min since the previous event > ${thr}, so is_new = 1. The running SUM goes up to ${n}.` : `${gap} min ≤ ${thr}, so is_new = 0. The running SUM stays ${n}: same session.`;
     if (k === T.length) narr.firstChild.textContent += ` Done: ${n} sessions. GROUP BY that running sum to get start, end and event count.`;
     return true;
   }
-  function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; render(); narr.firstChild.textContent = `Threshold ${thr} min. Press Play: three window steps (LAG, CASE, running SUM) turn a stream into session ids.`; }
+  function reset() { gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; render(); narr.firstChild.textContent = `Threshold ${thr} min. Press Play. Three steps (LAG, CASE, running SUM) turn a stream of events into session ids.`; }
   bReset.addEventListener('click', reset);
   bPlay.addEventListener('click', async () => {
     if (running) { running = false; bPlay.textContent = '▶ Play'; return; }

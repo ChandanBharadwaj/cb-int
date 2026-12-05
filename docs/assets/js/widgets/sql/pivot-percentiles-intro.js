@@ -21,6 +21,6 @@ IA.widget('pivot-percentiles-intro', (root, ctx) => {
       await sleep(reduced ? 500 : 2200); if (g !== gen) return;
     }
     long.forEach((t) => t.classList.remove('hl'));
-    cap.firstChild.textContent = 'Done. GROUP BY region makes the rows; one SUM(amt) FILTER (WHERE quarter = …) per quarter makes the columns.';
+    cap.firstChild.textContent = 'Done. GROUP BY region makes the rows. One SUM(amt) FILTER (WHERE quarter = …) per quarter makes the columns.';
   });
 });

@@ -72,30 +72,30 @@ IA.widget('db-decision-navigator', (root, ctx) => {
     const n = (title, v, t, c) => nodes.push({ title, v, t, cap: c });
     // workload
     if (a.work === 'olap') { R.primary = 'Columnar warehouse (ClickHouse, BigQuery, Snowflake, Redshift; DuckDB if local)'; R.primaryWhy = 'The main job is scanning and aggregating many rows. Columnar storage reads only the needed columns, compressed, with vectorized execution.';
-      n('Workload', 'OLAP: forces a columnar engine', 'force', 'OLAP is the one workload where Postgres is not the default. Row storage reads whole rows to aggregate one column; a columnar engine reads only that column.');
+      n('Workload', 'OLAP: forces a columnar engine', 'force', 'OLAP is the one workload where Postgres is not the default. Row storage reads whole rows to aggregate one column. A columnar engine reads only that column.');
       R.trade.push('Columnar stores are poor at single-row updates and high-rate point writes. The OLTP source of truth (often Postgres) stays separate.');
-      R.mind.push('If data stays under a few hundred GB and queries are simple, Postgres with partitioning, BRIN indexes and materialized views may be enough.');
-    } else if (a.work === 'mixed') { n('Workload', 'Mixed: keep Postgres, isolate analytics', 'add', 'Mixed workloads: keep OLTP on Postgres. Run reports on a read replica first; move heavy aggregates to a columnar store via CDC when they hurt.');
+      R.mind.push('If data stays under a few hundred GB and queries are simple, Postgres may be enough, with partitioning, materialized views and BRIN indexes (tiny indexes that store min/max per block range).');
+    } else if (a.work === 'mixed') { n('Workload', 'Mixed: keep Postgres, isolate analytics', 'add', 'Mixed workload: keep OLTP on Postgres. Run reports on a read replica first. When heavy aggregates start to hurt, move them to a columnar store via change data capture (CDC).');
       R.sec.push(['Read replica, later CDC → columnar warehouse', 'keeps reporting scans off the primary']);
     } else n('Workload', 'OLTP: Postgres default holds', 'ok', 'OLTP: short transactions on a few rows. This is exactly what Postgres is built for.');
     // consistency
-    if (a.cons === 'strict') n('Consistency', 'Strict: needs ACID transactions', 'ok', 'Strict invariants (balances, inventory) need multi-row ACID transactions and constraints. This rules OUT eventually consistent stores as the primary.');
+    if (a.cons === 'strict') n('Consistency', 'Strict: needs ACID transactions', 'ok', 'Strict invariants (balances, inventory) need multi-row ACID transactions and constraints. This rules out eventually consistent stores as the primary.');
     else if (a.cons === 'eventual') n('Consistency', 'Eventual OK: widens the options', 'ok', 'Eventual consistency is acceptable, so partitioned stores like Cassandra or DynamoDB become possible, but only if another requirement needs them.');
-    else n('Consistency', 'Per-entity: single-row atomicity is enough', 'ok', 'Per-entity atomicity is enough. Most stores give that; it does not force a choice on its own.');
+    else n('Consistency', 'Per-entity: single-row atomicity is enough', 'ok', 'Per-entity atomicity is enough. Most stores give that, so it does not force a choice on its own.');
     // shape
     if (a.shape === 'doc') { n('Data shape', 'Documents: JSONB covers it', 'ok', 'Variable documents: Postgres JSONB with GIN indexes stores and queries them, and you keep relational columns for what needs constraints.'); R.mind.push('Choose a document store (MongoDB) if documents are self-contained, rarely joined, and the team already runs it well.'); }
-    else if (a.shape === 'graph' && has('graph')) n('Data shape', 'Connected + traversals: see access step', 'add', 'Highly connected data. Whether it needs a graph DB depends on the traversal depth: checked in the access-pattern step.');
+    else if (a.shape === 'graph' && has('graph')) n('Data shape', 'Connected + traversals: see access step', 'add', 'Highly connected data. Whether it needs a graph database depends on how deep the traversals go. The access-pattern step checks that.');
     else n('Data shape', a.shape === 'graph' ? 'Connected, but few traversals: tables are fine' : 'Relational: Postgres default holds', 'ok', 'Relational shape: tables, foreign keys and joins.');
     // scale: writes
     const distSql = a.geo === 'writes' && a.cons !== 'eventual';
     if (a.wps === 'high' && a.work !== 'olap') {
       if (a.cons === 'eventual' && !has('adhoc') && !distSql) { R.primary = 'Wide-column / key-value (Cassandra, ScyllaDB or DynamoDB)'; R.primaryWhy = 'Very high sustained writes, key-based access, and eventual consistency are acceptable: the case these partitioned, LSM-based stores were built for.';
-        n('Write rate', '> 50k/s + eventual + key access: forces a partitioned store', 'force', 'More than 50k writes/s sustained, key-based reads, and eventual consistency is fine. A partitioned LSM store scales writes horizontally. You must design tables per query.');
-        R.trade.push('No joins or ad-hoc queries; every new query may need a new table. Partition key design decides whether you get hot partitions.');
+        n('Write rate', '> 50k/s + eventual + key access: forces a partitioned store', 'force', 'More than 50k writes/s sustained, key-based reads, and eventual consistency is fine. A partitioned store built on log-structured merge trees (LSM) spreads writes across machines. You must design one table per query.');
+        R.trade.push('No joins or ad-hoc queries. Every new query may need a new table. The partition key decides whether a few partitions get overloaded (hot partitions).');
         R.mind.push('If writes are mostly time-stamped metrics, TimescaleDB with batching often handles much more than people expect on one node.');
       } else if (!distSql) { R.primary = 'Sharded Postgres (Citus) or distributed SQL'; R.primaryWhy = 'Write rate beyond what one tuned node sustains, but you still need SQL and transactions. Shard by a key (tenant, device) so most transactions stay on one shard.';
-        n('Write rate', '> 50k/s with SQL needs: shard Postgres', 'force', 'More than 50k writes/s that still need SQL or transactions. First try batching and vertical scale, then shard by a key (Citus) or use distributed SQL.');
-        R.trade.push('Cross-shard transactions and joins cost more; choose the distribution key carefully.');
+        n('Write rate', '> 50k/s with SQL needs: shard Postgres', 'force', 'More than 50k writes/s that still need SQL or transactions. First try batching and a bigger machine. Then shard by a key (Citus) or use distributed SQL.');
+        R.trade.push('Transactions and joins across shards cost more. Choose the distribution key carefully.');
         R.mind.push('Re-measure after batching writes (multi-row INSERT / COPY) and tuning WAL: one node may be enough.');
       } else n('Write rate', 'High; handled by the geography decision', 'add', 'High write rate. The geography step will pick a distributed SQL store, which also scales writes.');
     } else if (a.wps === 'mid') n('Write rate', '5k–50k/s: one tuned node usually copes', 'ok', '5k–50k writes/s: a well-tuned single Postgres node (fast NVMe, batching, sensible indexes) usually copes. Load-test it before assuming otherwise.');
@@ -109,15 +109,15 @@ IA.widget('db-decision-navigator', (root, ctx) => {
       if (a.cons === 'eventual') { if (!/Cassandra/.test(R.primary)) { R.primary = 'Multi-region key-value (DynamoDB global tables or Cassandra)'; R.primaryWhy = 'Writes are accepted in every region and replicated asynchronously. Conflicts are resolved by last-writer-wins, which is only OK because eventual consistency is acceptable.'; }
         n('Geography', 'Multi-region writes + eventual: multi-leader store', 'force', 'Multi-region writes with eventual consistency: a multi-leader store accepts writes locally and replicates asynchronously. Concurrent updates resolve as last-writer-wins.');
         R.trade.push('Concurrent writes to the same item in two regions: one is silently lost (last-writer-wins). Design items so that is acceptable.');
-      } else { R.primary = 'Distributed SQL (CockroachDB, Spanner or YugabyteDB)'; R.primaryWhy = 'Writes must be accepted in several regions with strong consistency. Only consensus-replicated (Raft/Paxos) SQL databases do that, and they pay cross-region latency on commit.';
+      } else { R.primary = 'Distributed SQL (CockroachDB, Spanner or YugabyteDB)'; R.primaryWhy = 'Writes must be accepted in several regions with strong consistency. Only SQL databases that replicate by consensus (Raft or Paxos) do that. They pay cross-region latency on every commit.';
         n('Geography', 'Multi-region writes + strong: forces distributed SQL', 'force', 'Multi-region writes with strong consistency: a single-primary Postgres cannot keep writing on both sides of a partition. Distributed SQL uses consensus, so each commit waits for a majority of replicas, often cross-region.');
         R.trade.push('Every commit waits for a quorum: expect tens to hundreds of ms when replicas are in different regions. Pin data to regions (locality) to cut this.');
         R.mind.push('If the business accepts writes routed to one home region with minutes of failover, Postgres + cross-region replicas is far simpler.'); }
     } else if (a.geo === 'reads') { n('Geography', 'Global reads: replicas / CDN', 'add', 'Global reads only: add read replicas in other regions (or a cache/CDN). Writes still go to one primary.'); R.sec.push(['Cross-region read replicas', 'low-latency reads; accept replica lag']); }
-    else n('Geography', 'One region: no change', 'ok', 'One region: standard primary plus a synchronous or asynchronous standby for HA.');
+    else n('Geography', 'One region: no change', 'ok', 'One region: a standard primary plus a synchronous or asynchronous standby for high availability.');
     // access patterns
     const notes = [];
-    if (has('fts')) { R.sec.push(['tsvector + GIN, pg_trgm (in Postgres)', 'start here for search']); notes.push('full-text → tsvector/pg_trgm'); R.mind.push('Add Elasticsearch/OpenSearch (fed by CDC) when you need relevance tuning, facets and fuzzy search over a large corpus at high QPS.'); }
+    if (has('fts')) { R.sec.push(['tsvector + GIN, pg_trgm (in Postgres)', 'start here for search']); notes.push('full-text → tsvector/pg_trgm'); R.mind.push('Add Elasticsearch/OpenSearch (fed by CDC) when you need relevance tuning, facets and fuzzy search over a large corpus at high query rates.'); }
     if (has('vec')) { R.sec.push(['pgvector (HNSW index)', 'similarity search next to your filters']); notes.push('similarity → pgvector'); R.mind.push('Consider a dedicated vector DB when vectors or QPS outgrow one Postgres node, or you need features you measured pgvector lacks.'); }
     if (has('graph')) { if (a.shape === 'graph') { R.sec.push(['Neo4j (graph DB), fed by CDC', 'deep, variable-length traversals']); notes.push('deep traversal → graph DB'); R.trade.push('A graph DB is another store to sync and operate; keep the truth in one place.'); }
       else { R.sec.push(['Recursive CTEs (in Postgres)', 'shallow, bounded hierarchies']); notes.push('shallow graph → recursive CTE'); } }

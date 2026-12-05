@@ -27,5 +27,5 @@ IA.widget('isolation-levels-matrix', (root, ctx) => {
   });
   root.classList.add('w-iso-m');
   root.append(el('div', { class: 'tscroll' }, el('table', { class: 't rg' }, el('thead', null, el('tr', null, el('th', { text: 'anomaly' }), ...LV.map(([, n]) => el('th', { text: n })))), tb)),
-    el('div', { class: 'tiny', style: { marginTop: '8px' }, html: '“40001 → retry”: the anomaly is prevented by aborting one transaction with <code>could not serialize access</code>. Your code must retry it. Lost update at READ COMMITTED is prevented if you write <code>SET x = x - 1</code> or lock with <code>FOR UPDATE</code>.' }));
+    el('div', { class: 'tiny', style: { marginTop: '8px' }, html: '“40001 → retry”: Postgres prevents the anomaly by aborting one transaction with <code>could not serialize access</code>. Your code must retry it. At READ COMMITTED, you prevent lost updates by writing <code>SET x = x - 1</code> or by locking with <code>FOR UPDATE</code>.' }));
 });

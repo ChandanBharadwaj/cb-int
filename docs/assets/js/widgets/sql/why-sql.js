@@ -35,24 +35,24 @@ IA.widget('why-sql', (root, ctx) => {
   function candidates() {
     // illustrative relative costs, shaped like Postgres' choices
     const big = rows === 'big'; const few = sel === 'few';
-    const c = [{ n: 'Seq Scan', d: 'read every row, test city', cost: big ? 100 : 3 }];
+    const c = [{ n: 'Seq Scan', d: 'read every row, test its city', cost: big ? 100 : 3 }];
     if (idx === 'yes') {
       c.push({ n: 'Index Scan', d: 'walk the index, fetch each match', cost: big ? (few ? 4 : 260) : 4 });
-      c.push({ n: 'Bitmap Heap Scan', d: 'collect matches, read pages in order', cost: big ? (few ? 6 : 115) : 5 });
+      c.push({ n: 'Bitmap Heap Scan', d: 'collect matches from the index, then read their pages in disk order', cost: big ? (few ? 6 : 115) : 5 });
     }
     return c;
   }
   function plan() {
     P = candidates(); const best = P.reduce((a, b) => (b.cost < a.cost ? b : a));
     const why = best.n === 'Seq Scan'
-      ? (rows === 'small' ? 'The table fits in a page or two. Reading it all is cheaper than touching an index first.' : idx === 'no' ? 'No index exists, so a full scan is the only access path.' : '60% of rows match. Jumping around via the index would read most pages anyway, randomly. A sequential read wins.')
-      : best.n === 'Index Scan' ? 'Only ~0.1% of 10M rows match. The index finds them directly.' : 'Matches spread over many pages; a bitmap reads each page once in physical order.';
+      ? (rows === 'small' ? 'The table fits in a page or two. Reading all of it costs less than reading an index first.' : idx === 'no' ? 'No index exists, so a full scan is the only access path.' : '60% of rows match. Following the index would read most pages anyway, in random order. Reading the table front to back is cheaper.')
+      : best.n === 'Index Scan' ? 'Only ~0.1% of 10M rows match. The index finds them directly.' : 'The matches are spread over many pages. A bitmap scan reads each page once, in physical order.';
     return [
-      { cap: 'You state <b>what</b> you want: rows from customers in a city, sorted by name. Nothing about loops, files or indexes.', run: () => {} },
-      { cap: 'The parser checks the text; the rewriter expands views. Then the <b>planner</b> lists the ways it could fetch the rows.', run: () => planRows.forEach((r) => r.node.classList.add('show')) },
-      { cap: 'It estimates each plan’s cost from table statistics (<code>pg_class.reltuples</code>, <code>pg_stats</code> histograms of <code>city</code>).', run: () => planRows.forEach((r) => { r.bar.style.width = Math.min(100, r.c.cost / 2.6) + '%'; }) },
-      { cap: `Cheapest wins: <b>${best.n}</b>. ${why}`, run: () => planRows.forEach((r) => r.node.classList.add(r.c === best ? 'win' : 'no')) },
-      { cap: 'The Java loop would do the same thing every time. SQL’s plan changes when data or indexes change, <b>without touching the query</b>. Flip the toggles and play again.', run: () => {} }
+      { cap: 'You state <b>what</b> you want: rows from customers in a city, sorted by name. You say nothing about loops, files or indexes.', run: () => {} },
+      { cap: 'The parser checks the text, and the rewriter expands views. Then the <b>planner</b> lists the ways it could fetch the rows.', run: () => planRows.forEach((r) => r.node.classList.add('show')) },
+      { cap: 'It estimates each plan’s cost from table statistics: the row count in <code>pg_class.reltuples</code>, and the value histograms for <code>city</code> in <code>pg_stats</code>.', run: () => planRows.forEach((r) => { r.bar.style.width = Math.min(100, r.c.cost / 2.6) + '%'; }) },
+      { cap: `The cheapest plan wins: <b>${best.n}</b>. ${why}`, run: () => planRows.forEach((r) => r.node.classList.add(r.c === best ? 'win' : 'no')) },
+      { cap: 'The Java loop does the same work every time. The SQL plan changes when data or indexes change, <b>without touching the query</b>. Flip the toggles and play again.', run: () => {} }
     ];
   }
   let planRows = [];
@@ -61,7 +61,7 @@ IA.widget('why-sql', (root, ctx) => {
     sqlBox.lastChild.innerHTML = IA.highlight(`SELECT name, email\nFROM customers\nWHERE city = '${sel === 'few' ? 'Pune' : 'Delhi'}'\nORDER BY name;`, 'sql');
     while (planHost.children.length > 1) planHost.lastChild.remove();
     planRows = P.map((c) => { const bar = el('div', { class: 'w-wsq-bar' }); const node = el('div', { class: 'w-wsq-plan' }, el('b', { text: c.n }), el('div', null, el('div', { class: 'tiny', text: c.d }), bar), el('span', { class: 'tiny', text: 'cost ≈ ' + c.cost })); planHost.append(node); return { node, bar, c }; });
-    planHost.append(el('div', { class: 'tiny', text: 'Costs are illustrative; run EXPLAIN for real numbers.', style: { marginTop: '4px' } }));
+    planHost.append(el('div', { class: 'tiny', text: 'Costs are illustrative. Run EXPLAIN for real numbers.', style: { marginTop: '4px' } }));
     num.textContent = '0/' + steps.length; bStep.disabled = false;
     say('Set the table size, index and filter, then press Play to see which plan the planner picks.');
   }

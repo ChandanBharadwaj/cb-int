@@ -4,11 +4,11 @@ IA.widget('types-of-data-matrix', (root, ctx) => {
   const H = ['', 'Structured', 'Semi-structured', 'Unstructured'];
   const R = [
     ['Examples', 'orders, payments, users, CSV exports', 'JSON API payloads, event logs, config, XML', 'PDFs, images, emails, chat text, audio'],
-    ['Schema', '<b>on write</b>: declared up front, enforced on INSERT', '<b>on read</b>: keys travel with the data; you interpret when querying', 'none: meaning is extracted later (search, OCR, ML)'],
-    ['Typical store', 'relational DB (Postgres, MySQL), warehouse', 'document DB, Postgres <code>jsonb</code>, data lake (Parquet/JSON)', 'object storage (S3/GCS), search engine'],
+    ['Schema', '<b>on write</b>: declared up front, enforced on INSERT', '<b>on read</b>: keys travel with the data; you interpret when querying', 'none: meaning is extracted later (search, optical character recognition, machine learning)'],
+    ['Typical store', 'relational database (Postgres, MySQL), data warehouse', 'document database, Postgres <code>jsonb</code>, data lake (Parquet/JSON)', 'object storage (Amazon S3, Google Cloud Storage), search engine'],
     ['Query style', 'SQL: joins, filters, aggregates', 'JSON paths: <code>doc-&gt;&gt;\'k\'</code>, <code>@&gt;</code>, <code>jsonb_path_query</code>', 'full-text search, vector similarity, metadata lookup'],
-    ['In Postgres', 'columns + constraints + B-tree indexes', '<code>jsonb</code> + GIN index, or expression indexes', '<code>text</code> + <code>tsvector</code>; <code>bytea</code> for small files; otherwise a row with an S3 key'],
-    ['Trade-off', 'safe and fast, but schema changes need migrations', 'flexible, but typos and type drift slip in', 'cheap to store, hard to query']
+    ['In Postgres', 'columns + constraints + B-tree indexes', '<code>jsonb</code> + a Generalized Inverted Index (GIN), or expression indexes', '<code>text</code> + <code>tsvector</code>. <code>bytea</code> for small files. Otherwise a row with an S3 key'],
+    ['Trade-off', 'safe and fast, but schema changes need migrations', 'flexible, but misspelled keys and wrong value types go in unchecked', 'cheap to store, hard to query']
   ];
   let col = 0;
   const cells = [];

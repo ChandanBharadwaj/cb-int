@@ -20,35 +20,35 @@ IA.widget('pagination', (root, ctx) => {
     const off = st.mode === 'offset';
     if (st.sc === 'deep') {
       const P = 7, skip = (P - 1) * PS;
-      push(off ? `Fetch <b>page ${P}</b> with <code>LIMIT ${PS} OFFSET ${skip}</code>. The index already gives the order, so no sort is needed.` : `Fetch <b>page ${P}</b> with a cursor: the client sent back the last row of page ${P - 1} (id ${40 - skip + 1}).`);
+      push(off ? `Fetch <b>page ${P}</b> with <code>LIMIT ${PS} OFFSET ${skip}</code>. The index already provides the order, so Postgres needs no sort.` : `Fetch <b>page ${P}</b> with a cursor. The client sent back the last row of page ${P - 1} (id ${40 - skip + 1}).`);
       if (off) {
         for (let p = 0; p < P - 1; p++) {
           for (let j = 0; j < PS; j++) { cells[p * PS + j].c = 'skip'; read++; }
-          push(`Read rows ${p * PS + 1}–${(p + 1) * PS}: each is fetched, checked for visibility, handed to Limit, and <b>thrown away</b>. ${read} discarded so far.`);
+          push(`Read rows ${p * PS + 1}–${(p + 1) * PS}. Postgres fetches each one, checks it is visible to this transaction, hands it to Limit, and <b>throws it away</b>. ${read} discarded so far.`);
         }
       } else {
         seek = skip; read = 0;
-        push(`One B-tree descent (root → leaf, ~3 page reads) lands on the first entry <code>&lt; (ts, ${40 - skip + 1})</code>. Nothing before it is touched.`);
+        push(`One B-tree descent (root to leaf, ~3 page reads) lands on the first entry <code>&lt; (ts, ${40 - skip + 1})</code>. Postgres never touches the entries before it.`);
       }
       for (let j = 0; j < PS; j++) { cells[skip + j].c = 'ret'; read++; ret++; }
       push(`Return ${PS} rows. Rows read: <b>${read}</b>, returned: <b>${ret}</b>. ` + (off ? 'Page 7,000 would read 28,000 rows for the same 4.' : 'Page 7,000 costs the same as page 7.'));
     } else {
-      push('Page 1, then a new post arrives, then page 2. Watch what each method shows on page 2.');
+      push('The user loads page 1. A new post arrives. Then the user loads page 2. Watch what each method shows on page 2.');
       for (let j = 0; j < PS; j++) { cells[j].c = 'ret'; read++; ret++; }
       page1 = cells.slice(0, PS).map((c) => c.id);
-      push(`Page 1 returns ids ${page1.join(', ')}. The client shows them.`);
+      push(`Page 1 returns ids ${page1.join(', ')}, and the client shows them.`);
       cells.forEach((c) => { if (c.c === 'ret') c.c = 'p1'; });
       cells.unshift({ id: 41, c: 'new' }); cells.pop();
-      push('Meanwhile a new post (id 41) is inserted. It sorts <b>first</b>, so every existing row moves one place down.');
+      push('Meanwhile a new post (id 41) is inserted. It sorts <b>first</b>, so every existing row moves down one place.');
       if (off) {
         for (let j = PS; j < PS * 2; j++) { cells[j].c = page1.includes(cells[j].id) ? 'dup' : 'ret'; }
         cells.slice(0, PS).forEach((c) => { if (c.c !== 'new') c.c = 'skip'; });
         read = PS * 2; ret = PS;
-        push(`Page 2 = <code>OFFSET ${PS}</code>: skip the first ${PS} <i>current</i> rows. Id <b>${cells[PS].id}</b> was already on page 1: a <b>duplicate</b>. (Had a row been deleted, one would be skipped instead.)`);
+        push(`Page 2 = <code>OFFSET ${PS}</code>: skip the first ${PS} <i>current</i> rows. Id <b>${cells[PS].id}</b> was already on page 1, so it shows up twice (a <b>duplicate</b>). A deleted row would instead make one row get skipped.`);
       } else {
         const at = cells.findIndex((c) => c.id < page1[PS - 1]);
         seek = at; for (let j = at; j < at + PS; j++) cells[j].c = 'ret'; read = PS; ret = PS;
-        push(`Page 2 = <code>WHERE (ts, id) &lt; (…, ${page1[PS - 1]})</code>. The cursor is a <b>value</b>, so the shift doesn’t matter: ids ${cells.slice(at, at + PS).map((c) => c.id).join(', ')}. No duplicates, no gaps. The new post appears when the user refreshes page 1.`);
+        push(`Page 2 = <code>WHERE (ts, id) &lt; (…, ${page1[PS - 1]})</code>. The cursor is a <b>value</b>, not a count, so the shift doesn’t matter. Page 2 is ids ${cells.slice(at, at + PS).map((c) => c.id).join(', ')}, with no duplicates and no gaps. The new post appears when the user refreshes page 1.`);
       }
     }
     return S;

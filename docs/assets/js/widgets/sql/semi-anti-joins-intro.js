@@ -39,6 +39,6 @@ IA.widget('semi-anti-joins-intro', (root, ctx) => {
       else { verdict.textContent = hit ? '✓ in (once)' : '✗ out'; say('Asha is let in once, even though she is on the list twice. That’s a semi join.'); }
       await T(3200); if (g !== gen) return;
     }
-    clear(); who.textContent = 'Done'; verdict.textContent = 'Use NOT EXISTS'; say('EXISTS stops at the first hit. NOT EXISTS is NULL-safe. NOT IN breaks on a single NULL.');
+    clear(); who.textContent = 'Done'; verdict.textContent = 'Use NOT EXISTS'; say('EXISTS stops at the first hit. NOT EXISTS handles NULLs correctly. NOT IN returns nothing if the list holds a single NULL.');
   });
 });

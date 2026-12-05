@@ -24,7 +24,7 @@ IA.widget('joins-intro', (root, ctx) => {
       const m = O.map((o, j) => [o, j]).filter(([o]) => o[1] === C[i][0]);
       cap.firstChild.textContent = `Take ${C[i][1]} (id ${C[i][0]}). Look for orders whose customer_id = ${C[i][0]}…`;
       await sleep(reduced ? 500 : 2200); if (g !== gen) return;
-      if (!m.length) { cap.firstChild.textContent = `${C[i][1]} has no orders. An INNER JOIN leaves her out; a LEFT JOIN would keep her with amount = NULL.`; await sleep(reduced ? 500 : 3200); continue; }
+      if (!m.length) { cap.firstChild.textContent = `${C[i][1]} has no orders. An INNER JOIN leaves her out. A LEFT JOIN would keep her, with amount = NULL.`; await sleep(reduced ? 500 : 3200); continue; }
       for (const [o, j] of m) {
         b.trs[j].classList.add('hl');
         resBody.append(el('tr', { class: 'hl' }, el('td', { text: C[i][1] }), el('td', { text: String(o[2]) })));
@@ -33,6 +33,6 @@ IA.widget('joins-intro', (root, ctx) => {
       }
     }
     clear(); [...resBody.children].forEach((t) => t.classList.remove('hl'));
-    cap.firstChild.textContent = 'Done: 3 result rows. Asha appears twice because she has two orders. One-to-many joins repeat the “one” side.';
+    cap.firstChild.textContent = 'Done: 3 result rows. Asha appears twice because she has two orders. A one-to-many join repeats the “one” side once per match.';
   });
 });

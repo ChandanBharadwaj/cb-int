@@ -5,10 +5,10 @@ IA.widget('db-decision-navigator-forcing', (root, ctx) => {
   const ROWS = [
     ['Relational OLTP, transactions', 'Core engine', 'Write rate a tuned node sustains; often tens of thousands of simple writes/s', 'Citus sharding or distributed SQL', 'oltp'],
     ['Read scaling', 'Streaming read replicas', 'Replica lag tolerance; writes still on one primary', 'More replicas, cache, then sharding', 'oltp'],
-    ['Flexible documents', 'JSONB + GIN', 'Very large documents updated often (whole row rewritten)', 'Document store (MongoDB)', 'doc'],
+    ['Flexible documents', 'JSONB + GIN', 'Very large documents updated often (each update rewrites the whole row)', 'Document store (MongoDB)', 'doc'],
     ['Full-text search', 'tsvector + GIN, pg_trgm', 'Relevance tuning, facets, fuzzy search at high QPS over large corpora', 'Elasticsearch / OpenSearch via CDC', 'search'],
     ['Similarity search', 'pgvector (HNSW / IVFFlat)', 'Vector count or QPS beyond one node’s memory / CPU', 'Dedicated vector DB', 'vector'],
-    ['Time series', 'Range partitioning, BRIN, TimescaleDB', 'Very high ingest with long retention on one node', 'Timescale multi-node style setups, ClickHouse', 'ts'],
+    ['Time series', 'Range partitioning, BRIN, TimescaleDB', 'Very high ingest with long retention on one node', 'ClickHouse or another columnar store (TimescaleDB multi-node was discontinued)', 'ts'],
     ['Graph traversal', 'Recursive CTEs', 'Deep, variable-length traversals on large graphs', 'Neo4j (graph DB)', 'graph'],
     ['Analytics / BI', 'Replicas, materialized views, partitions', 'Scans of billions of rows; many concurrent heavy queries', 'Columnar: ClickHouse, BigQuery, Snowflake, Redshift', 'olap'],
     ['Hot key reads', 'Shared buffers + indexes', 'Sub-ms latency at very high QPS on few keys', 'Redis cache-aside', 'kv'],

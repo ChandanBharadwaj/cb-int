@@ -34,7 +34,7 @@ IA.widget('join-fan-out', (root, ctx) => {
   const narr = el('div', { class: 'caption', 'aria-live': 'polite' }, el('span', { class: 'n', text: '0' }), el('div', { class: 't' }));
   const stats = el('div', { class: 'w-stats' });
   root.classList.add('w-fan');
-  root.append(el('div', { class: 'w-controls' }, seg('Query', [['items', '⨝ items'], ['both', '⨝ items ⨝ payments'], ['distinct', 'DISTINCT band-aid'], ['pre', 'pre-aggregate fix']], mode, (v) => { mode = v; reset(); })),
+  root.append(el('div', { class: 'w-controls' }, seg('Query', [['items', '⨝ items'], ['both', '⨝ items ⨝ payments'], ['distinct', 'DISTINCT cover-up'], ['pre', 'pre-aggregate fix']], mode, (v) => { mode = v; reset(); })),
     sqlBox, el('div', { class: 'w-stage' }, src, mult, resHost),
     el('div', { class: 'w-controls', style: { marginTop: '8px' } }, bPlay, bStep, bReset, el('span', { class: 'tiny', text: 'speed' }), seg('Speed', [[3600, 'Slow'], [2400, 'Normal'], [1100, 'Fast']], speed, (v) => { speed = v; })), narr, stats);
 
@@ -57,7 +57,7 @@ IA.widget('join-fan-out', (root, ctx) => {
         const tmp = its.map((it) => ({ g: oid, oid, tot, sku: it[2], iid: it[0] }));
         snap({ cur: oid, m: `order ${oid}: 1 → ${its.length}`, why: `Join items: order ${oid} becomes ${its.length} row${its.length > 1 ? 's' : ''}.`, pending: tmp });
         its.forEach((it) => ps.forEach((p) => rows.push({ g: oid, oid, tot, sku: it[2], iid: it[0], amt: p[2] })));
-        snap({ cur: oid, m: `order ${oid}: 1 → ${its.length} → ${its.length * ps.length}`, why: `Now join payments: each of those ${its.length} row${its.length > 1 ? 's' : ''} pairs with each of ${ps.length} payment${ps.length > 1 ? 's' : ''}: ${its.length} × ${ps.length} = ${its.length * ps.length}. Items and payments are unrelated, so you get every combination.` });
+        snap({ cur: oid, m: `order ${oid}: 1 → ${its.length} → ${its.length * ps.length}`, why: `Now join payments: each of those ${its.length} row${its.length > 1 ? 's' : ''} pairs with each of ${ps.length} payment${ps.length > 1 ? 's' : ''}, giving ${its.length} × ${ps.length} = ${its.length * ps.length}. Items and payments are unrelated, so the join produces every combination.` });
       }
     });
     return out;
@@ -90,14 +90,14 @@ IA.widget('join-fan-out', (root, ctx) => {
   function reset() {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; steps = build(); render(0); bStep.disabled = false;
     sqlBox.innerHTML = ''; sqlBox.append(el('pre', { html: IA.highlight(SQL[mode], 'sql') }));
-    say(0, 'Press Play. Red totals in the result are copies of the same order’s value.');
+    say(0, 'Press Play. A red total in the result is a copy of a value already counted for that order.');
   }
   function step() {
     if (k >= steps.length) return false; const s = steps[k++]; render(k); say(k, s.why);
     if (k >= steps.length) { bStep.disabled = true;
-      const end = { items: 'Done: sum(o.total) = 450, not 200. The row count (6 items) is right, but the order-level measure is counted once per item.',
-        both: 'Done: 9 rows from 3 orders. Revenue 750, payments 450, item count 9: every measure is wrong, and nothing raised an error.',
-        distinct: 'Done: COUNT(DISTINCT i.id) = 6 is right, but SUM(DISTINCT p.amount) = 150: the two real 50 payments collapsed into one. A band-aid that hides the bug.',
+      const end = { items: 'Done: sum(o.total) = 450, not 200. The row count (6 items) is right, but each order total is counted once per item.',
+        both: 'Done: 9 rows from 3 orders. Revenue 750, payments 450, item count 9. Every measure is wrong, and Postgres raised no error.',
+        distinct: 'Done: COUNT(DISTINCT i.id) = 6 is right, but SUM(DISTINCT p.amount) = 150: the two real 50 payments merged into one. DISTINCT hides the bug instead of fixing it.',
         pre: 'Done: 3 rows, every measure equals the truth. Aggregate to the parent grain first, then join 1:1.' };
       say(k, end[mode]); }
     return true;

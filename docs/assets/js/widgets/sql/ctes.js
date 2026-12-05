@@ -2,12 +2,12 @@
 IA.widget('ctes', (root, ctx) => {
   const { el, svg, sleep, reduced } = ctx;
   const MODES = {
-    once: { l: 'PG16 default, used once', inline: true, sql: 'WITH o AS (SELECT * FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'Non-recursive, no side effects, no volatile functions, referenced once → PG12+ inlines it like a subquery.' },
-    twice: { l: 'default, used twice', inline: false, sql: 'WITH o AS (SELECT * FROM orders)\nSELECT * FROM o a JOIN o b USING (customer_id)\nWHERE a.customer_id = 42;', why: 'Referenced twice → the default is to compute it once and materialize it, so the predicate can’t reach the scan.' },
-    mat: { l: 'AS MATERIALIZED', inline: false, sql: 'WITH o AS MATERIALIZED (SELECT * FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'MATERIALIZED forces an optimization fence: the CTE runs as written, into a tuplestore.' },
-    notmat: { l: 'AS NOT MATERIALIZED (used twice)', inline: true, sql: 'WITH o AS NOT MATERIALIZED (SELECT * FROM orders)\nSELECT * FROM o a JOIN o b USING (customer_id)\nWHERE a.customer_id = 42;', why: 'NOT MATERIALIZED inlines it into each reference. The predicate is pushed into both scans (and the scan runs twice).' },
-    pg11: { l: 'PG11 and older', inline: false, sql: 'WITH o AS (SELECT * FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'Before PG12 every CTE was an optimization fence, which people relied on as a hint.' },
-    dml: { l: 'data-modifying / volatile', inline: false, sql: 'WITH o AS (SELECT *, random() r FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'Volatile functions (random(), nextval) or INSERT/UPDATE/DELETE in the CTE → never inlined: it must run exactly once.' }
+    once: { l: 'PG12+ default, used once', inline: true, sql: 'WITH o AS (SELECT * FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'Non-recursive, no side effects, no volatile functions, referenced once. PG12+ inlines it like a subquery.' },
+    twice: { l: 'default, used twice', inline: false, sql: 'WITH o AS (SELECT * FROM orders)\nSELECT * FROM o a JOIN o b USING (customer_id)\nWHERE a.customer_id = 42;', why: 'Referenced twice. By default Postgres computes it once and stores the rows (materializes it), so the predicate can’t reach the scan.' },
+    mat: { l: 'AS MATERIALIZED', inline: false, sql: 'WITH o AS MATERIALIZED (SELECT * FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'MATERIALIZED forces an optimization fence. The CTE runs as written, and its rows go into a tuplestore (a temporary row buffer).' },
+    notmat: { l: 'AS NOT MATERIALIZED (used twice)', inline: true, sql: 'WITH o AS NOT MATERIALIZED (SELECT * FROM orders)\nSELECT * FROM o a JOIN o b USING (customer_id)\nWHERE a.customer_id = 42;', why: 'NOT MATERIALIZED inlines it into each reference. The planner pushes the predicate into both scans, so the table is scanned twice.' },
+    pg11: { l: 'PG11 and older', inline: false, sql: 'WITH o AS (SELECT * FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'Before PG12, every CTE was an optimization fence. Some people relied on that as a planner hint.' },
+    dml: { l: 'data-modifying / volatile', inline: false, sql: 'WITH o AS (SELECT *, random() r FROM orders)\nSELECT * FROM o WHERE customer_id = 42;', why: 'The CTE contains a volatile function (random(), nextval) or an INSERT, UPDATE or DELETE. Postgres never inlines it, because it must run exactly once.' }
   };
   let mode = 'once'; let speed = 2400; let gen = 0; let running = false; let k = 0;
   const segM = el('div', { class: 'seg', 'aria-label': 'CTE variant' });
@@ -38,14 +38,14 @@ IA.widget('ctes', (root, ctx) => {
     () => { const M = MODES[mode]; nodes.mid.s.textContent = M.inline ? 'inlined: becomes a plain subquery' : 'fence: computed on its own'; nodes.mid.r.setAttribute('stroke', M.inline ? 'var(--ok)' : 'var(--err)');
       if (M.inline) nodes.mid.r.setAttribute('stroke-dasharray', '2 8'); return 'Planner decides: ' + M.why; },
     () => { const M = MODES[mode]; chip.style.transform = M.inline ? 'translate(0px, 114px)' : 'translate(0px, 96px)';
-      return M.inline ? 'The predicate slides through the dissolved boundary…' : 'The predicate slides down… and hits the fence. It has to wait above the CTE Scan.'; },
+      return M.inline ? 'The predicate passes through the boundary, which inlining removed…' : 'The predicate moves down… and stops at the fence. It has to wait above the CTE Scan.'; },
     () => { const M = MODES[mode];
       if (M.inline) { chip.style.transform = 'translate(0px, 228px)'; chip.style.opacity = '0'; nodes.bot.t.textContent = 'Index Scan on orders (customer_idx)'; nodes.bot.s.textContent = 'Index Cond: customer_id = 42 → 12 rows'; nodes.bot.r.setAttribute('stroke', 'var(--ok)');
         return 'Pushed down into the scan: Postgres uses the index and reads ~12 rows.' + (mode === 'notmat' ? ' This happens for each reference (two scans), but each is tiny.' : ''); }
       nodes.bot.t.textContent = 'Seq Scan on orders'; nodes.bot.s.textContent = 'all 1,000,000 rows → tuplestore (work_mem, then disk)'; nodes.bot.r.setAttribute('stroke', 'var(--err)');
-      nodes.mid.t.textContent = 'CTE Scan on o'; return 'Without the predicate, the CTE body runs as written: read every row and materialize them.'; },
+      nodes.mid.t.textContent = 'CTE Scan on o'; return 'Without the predicate, the CTE body runs as written. It reads every row and materializes them.'; },
     () => { const M = MODES[mode];
-      if (M.inline) { nodes.top.s.textContent = 'returns 12 rows'; return 'Done. Same result either way; the difference is only how much work it took.'; }
+      if (M.inline) { nodes.top.s.textContent = 'returns 12 rows'; return 'Done. The result is the same either way. Only the amount of work differs.'; }
       nodes.top.s.textContent = 'Filter: customer_id = 42 (removed 999,988 rows)'; return 'Finally the filter runs on the CTE Scan output: 999,988 rows read and thrown away. Same 12 rows, ~1000× the work.'; }
   ];
   function step() {

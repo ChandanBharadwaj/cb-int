@@ -52,16 +52,16 @@ IA.widget('subqueries', (root, ctx) => {
       if (M === 'uncorr') { cache = O.reduce((a, r) => a + r[2], 0) / O.length; innerBox.className = 'w-sq-box cached'; innerVal.textContent = `avg = ${cache} (cached for the whole query)`; render(null, O.map((r, j) => j));
         narr.firstChild.textContent = 'The subquery doesn’t mention the outer row, so Postgres runs it ONCE up front as an InitPlan and keeps the value.'; }
       else { innerBox.className = 'w-sq-box cached'; innerVal.textContent = 'hash table built: {102, 104}'; render(null, [0, 1]);
-        narr.firstChild.textContent = 'EXISTS is decorrelated: the planner turns it into a semi join. It scans refunds once and builds a hash table on order_id.'; }
+        narr.firstChild.textContent = 'The planner rewrites EXISTS as a semi join (decorrelation). It scans refunds once and builds a hash table on order_id.'; }
       return true; }
     const i = Math.floor(k); if (i >= O.length) return false; k = i + 1;
     const r = O[i];
-    if (M === 'uncorr') { res[i] = r[2] > cache; render(i, []); narr.firstChild.textContent = `Order ${r[0]}: ${r[2]} > ${cache}? ${res[i] ? 'yes' : 'no'}. No re-execution; the cached value is reused.`; }
+    if (M === 'uncorr') { res[i] = r[2] > cache; render(i, []); narr.firstChild.textContent = `Order ${r[0]}: ${r[2]} > ${cache}? ${res[i] ? 'yes' : 'no'}. No re-execution: Postgres reuses the cached value.`; }
     else if (M === 'exists') { res[i] = REF.includes(r[0]); render(i, res[i] ? [REF.indexOf(r[0])] : []); narr.firstChild.textContent = `Order ${r[0]}: one hash probe → ${res[i] ? 'found, keep it (once, even if several refunds match)' : 'not found, drop it'}.`; }
     else { execs++; innerBox.className = 'w-sq-box run'; const sc = O.map((x, j) => j).filter((j) => O[j][1] === r[1]); const sub = sc.map((j) => O[j][2]);
       if (M === 'corr') { const a = sub.reduce((p, q) => p + q, 0) / sub.length; res[i] = r[2] > a; innerVal.textContent = `customer ${r[1]}: avg = ${a}`;
         narr.firstChild.textContent = `Order ${r[0]}: re-run the subquery with o.customer_id = ${r[1]} → avg ${a}. ${r[2]} > ${a}? ${res[i] ? 'yes' : 'no'}.${i > 0 && O[i - 1][1] === r[1] ? ' Same customer as the previous row, computed again anyway.' : ''}`; }
-      else { res[i] = sub.length; innerVal.textContent = `customer ${r[1]}: count = ${sub.length}`; narr.firstChild.textContent = `Row ${r[0]}: the scalar subquery runs again for this row (count = ${sub.length}). One extra query per output row: an N+1 hiding inside one SQL statement.`; }
+      else { res[i] = sub.length; innerVal.textContent = `customer ${r[1]}: count = ${sub.length}`; narr.firstChild.textContent = `Row ${r[0]}: the scalar subquery runs again for this row (count = ${sub.length}). That is one extra query per output row: an N+1 hidden inside one SQL statement.`; }
       render(i, sc); }
     if (k >= O.length) { bStep.disabled = true; narr.firstChild.textContent += M === 'corr' || M === 'select' ? ` Done: ${scale === 5 ? 5 : '1,000,000'} executions of the inner query. Rewrite as a join to a GROUP BY or a window function to make it one pass.` : ' Done: the inner side was read once.'; }
     return true;

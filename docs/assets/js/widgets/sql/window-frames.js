@@ -98,10 +98,10 @@ IA.widget('window-frames', (root, ctx) => {
     render(i);
     const m = effMode(); const peers = R.filter((r, j) => grp[j] === grp[i]).length;
     let why = `Row ${i + 1} (day ${R[i].d}, amt ${R[i].a}): frame = ${f.inF.length ? 'rows ' + f.inF.map((j) => j + 1).join(',') : 'empty'} → sum ${results[i].sum == null ? 'NULL' : results[i].sum}, last_value ${results[i].last == null ? 'NULL' : results[i].last}.`;
-    if (fr === 'def') why += ' Default with ORDER BY is RANGE … CURRENT ROW, so the frame ends at the LAST PEER, not this row.';
+    if (fr === 'def') why += ' With ORDER BY, the default is RANGE … CURRENT ROW, so the frame ends at the LAST PEER, not at this row.';
     if (m === 'RANGE' && FR[fr].s[0] === 'P') why += ` RANGE 1 PRECEDING means day ≥ ${R[i].d - 1} (a value distance, not a row count).`;
     if (m === 'GROUPS' && FR[fr].s[0] === 'P') why += ' GROUPS counts peer groups: one group back, whatever its size.';
-    if (m !== 'ROWS' && peers > 1 && FR[fr].e[0] === 'CR') why += ` Day ${R[i].d} has ${peers} peers; all of them are inside.`;
+    if (m !== 'ROWS' && peers > 1 && FR[fr].e[0] === 'CR') why += ` Day ${R[i].d} has ${peers} peers, and all of them are inside the frame.`;
     if (m === 'ROWS' && peers > 1) why += ' ROWS ignores peers: ties are split by an arbitrary order unless you add a tiebreaker.';
     if (f.ex.length) why += ` EXCLUDE removed row${f.ex.length > 1 ? 's' : ''} ${f.ex.map((j) => j + 1).join(',')}.`;
     narr.firstChild.textContent = why;
@@ -113,7 +113,7 @@ IA.widget('window-frames', (root, ctx) => {
     gen++; running = false; bPlay.textContent = '▶ Play'; k = 0; results.length = 0; bStep.disabled = false;
     sqlBox.innerHTML = ''; sqlBox.append(el('pre', { html: IA.highlight(sqlText(), 'sql') }));
     render(null); stats.innerHTML = '';
-    narr.firstChild.textContent = fr === 'def' ? 'Default frame: ORDER BY with no frame clause means RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW (mode buttons are ignored). Watch last_value.' : 'Press Play or Step. Shaded rows are the frame; the outlined row is the current row; orange days are its peers.';
+    narr.firstChild.textContent = fr === 'def' ? 'Default frame: ORDER BY with no frame clause means RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW. The mode buttons have no effect here. Watch last_value.' : 'Press Play or Step. Shaded rows are the frame. The outlined row is the current row. Orange days are its peers.';
   }
   bStep.addEventListener('click', () => { running = false; bPlay.textContent = '▶ Play'; step(); });
   bReset.addEventListener('click', reset);

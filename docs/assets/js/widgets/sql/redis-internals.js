@@ -74,10 +74,10 @@ IA.widget('redis-internals', (root, ctx) => {
   async function fail() {
     const g = ++gen; failBtn.disabled = true;
     const say = async (t, ms) => { log.textContent = t; if (!reduced) await sleep(ms); return g === gen; };
-    st.down = 1; draw(); if (!await say('Master B stops answering. Writes to slots 5461–10922 fail; un-replicated writes on B are lost.', 1600)) return;
-    if (!await say('Nodes gossip PFAIL → a majority of masters agree: FAIL (after cluster-node-timeout).', 1600)) return;
+    st.down = 1; draw(); if (!await say('Master B stops answering. Writes to slots 5461–10922 fail. Writes that B acknowledged but had not yet sent to its replica are lost.', 1600)) return;
+    if (!await say('After cluster-node-timeout, nodes mark B as PFAIL (possibly failing) and gossip it. Once a majority of masters agree, B is marked FAIL.', 1600)) return;
     st.names[1] = 'B′'; st.ports[1] = '7004'; st.rep[1] = ''; st.down = -1; draw();
-    if (!await say('Replica B′ wins the election (votes from A and C) and takes over the slots with a higher configEpoch.', 1600)) return;
+    if (!await say('Replica B′ wins the election (votes from A and C) and takes over B’s slots. Its higher configEpoch (a version number for slot ownership) makes its claim win.', 1600)) return;
     input.value = 'foo'; const i = calc();
     log.textContent = `Client sends GET foo (slot ${crc16('foo') % 16384}) to its cached address :7001 → connection refused / MOVED ${crc16('foo') % 16384} 10.0.0.4:7004\nClient refreshes its slot map and retries on B′. Old B rejoins later as a replica of B′.` + (i !== 1 ? '' : '');
     failBtn.disabled = false;

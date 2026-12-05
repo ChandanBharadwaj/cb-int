@@ -51,20 +51,20 @@ IA.widget('constraints', (root, ctx) => {
   const mark = (k2, id, cls) => { const o = R[k2][id]; o.r.setAttribute('class', 'rb ' + cls); o.t.setAttribute('class', cls === 'del' ? 'del' : ''); };
   function plan() {
     const s = []; const os = OR.filter((o) => o.c === 1); const its = IT.filter((i) => os.some((o) => o.id === i.o));
-    const fail = (what, act) => `<b>ERROR: update or delete on table "${what}" violates foreign key constraint.</b> ${act === 'RESTRICT' ? 'RESTRICT checks immediately, at the row.' : 'NO ACTION checks at the end of the statement (or at COMMIT if the constraint is deferred), and the rows still exist, so it fails too.'} The whole statement is rolled back: <b>nothing</b> was deleted, including the cascades that already ran.`;
-    s.push({ cap: '<code>DELETE FROM customers WHERE id = 1;</code> Postgres deletes Asha’s row, then each foreign key’s internal trigger looks for rows that point at it.', run: () => mark('c', 1, 'hot') });
-    s.push({ cap: `Two orders reference customer 1: <b>${os.map((o) => o.id).join(', ')}</b>. Their FK says <code>ON DELETE ${oAct}</code>. (An index on <code>orders.customer_id</code> makes this lookup fast; Postgres doesn’t create one for you.)`, run: () => os.forEach((o) => { mark('o', o.id, 'hot'); L.o[o.id].setAttribute('class', 'lk hot'); }) });
+    const fail = (what, act) => `<b>ERROR: update or delete on table "${what}" violates foreign key constraint.</b> ${act === 'RESTRICT' ? 'RESTRICT checks immediately, as each row is deleted.' : 'NO ACTION checks at the end of the statement (or at COMMIT if the constraint is deferred). The child rows still exist then, so it fails too.'} Postgres rolls back the whole statement. <b>Nothing</b> is deleted, including the cascades that already ran.`;
+    s.push({ cap: '<code>DELETE FROM customers WHERE id = 1;</code> Postgres deletes Asha’s row. Then each foreign key’s internal trigger looks for rows that point at it.', run: () => mark('c', 1, 'hot') });
+    s.push({ cap: `Two orders reference customer 1: <b>${os.map((o) => o.id).join(', ')}</b>. Their FK says <code>ON DELETE ${oAct}</code>. An index on <code>orders.customer_id</code> makes this lookup fast. Postgres doesn’t create one for you.`, run: () => os.forEach((o) => { mark('o', o.id, 'hot'); L.o[o.id].setAttribute('class', 'lk hot'); }) });
     if (oAct === 'RESTRICT' || oAct === 'NO ACTION') {
       s.push({ cap: fail('customers', oAct), run: () => { mark('c', 1, 'err'); os.forEach((o) => mark('o', o.id, 'err')); }, tally: 'rolled back: 0 rows deleted' });
       return s;
     }
     if (oAct === 'SET NULL') {
-      s.push({ cap: '<b>SET NULL</b>: the orders survive as orphans with <code>customer_id = NULL</code> (the column must be nullable). Their items are untouched, because the orders still exist.', run: () => { mark('c', 1, 'del'); os.forEach((o) => { mark('o', o.id, 'nul'); R.o[o.id].t.textContent = `id ${o.id} · customer_id NULL`; L.o[o.id].setAttribute('class', 'lk gone'); }); }, tally: 'deleted 1 customer · 2 orders set to NULL' });
+      s.push({ cap: '<b>SET NULL</b>: the orders survive as orphans with <code>customer_id = NULL</code>. The column must allow NULL. Their items stay, because the orders still exist.', run: () => { mark('c', 1, 'del'); os.forEach((o) => { mark('o', o.id, 'nul'); R.o[o.id].t.textContent = `id ${o.id} · customer_id NULL`; L.o[o.id].setAttribute('class', 'lk gone'); }); }, tally: 'deleted 1 customer · 2 orders set to NULL' });
       return s;
     }
-    s.push({ cap: '<b>CASCADE</b>: the referencing orders are deleted too. Each deletion fires the next foreign key down the chain.', run: () => { mark('c', 1, 'del'); os.forEach((o) => { mark('o', o.id, 'del'); L.o[o.id].setAttribute('class', 'lk gone'); }); } });
+    s.push({ cap: '<b>CASCADE</b>: Postgres deletes the referencing orders too. Each deletion fires the next foreign key down the chain.', run: () => { mark('c', 1, 'del'); os.forEach((o) => { mark('o', o.id, 'del'); L.o[o.id].setAttribute('class', 'lk gone'); }); } });
     s.push({ cap: `Orders ${os.map((o) => o.id).join(', ')} are referenced by ${its.length} items: <code>order_items.order_id ON DELETE ${iAct}</code>.`, run: () => its.forEach((i) => { mark('i', i.id, 'hot'); L.i[i.id].setAttribute('class', 'lk hot'); }) });
-    if (iAct === 'CASCADE') s.push({ cap: `Cascade continues: ${its.length} items deleted. One innocent-looking DELETE removed <b>${1 + os.length + its.length} rows</b> across three tables, all in one atomic statement.`, run: () => its.forEach((i) => { mark('i', i.id, 'del'); L.i[i.id].setAttribute('class', 'lk gone'); }), tally: `deleted 1 customer · ${os.length} orders · ${its.length} items` });
+    if (iAct === 'CASCADE') s.push({ cap: `The cascade continues and deletes ${its.length} items. One short DELETE removed <b>${1 + os.length + its.length} rows</b> across three tables, in one atomic statement.`, run: () => its.forEach((i) => { mark('i', i.id, 'del'); L.i[i.id].setAttribute('class', 'lk gone'); }), tally: `deleted 1 customer · ${os.length} orders · ${its.length} items` });
     else s.push({ cap: fail('orders', iAct), run: () => { mark('c', 1, 'err'); os.forEach((o) => mark('o', o.id, 'err')); its.forEach((i) => mark('i', i.id, 'err')); }, tally: 'rolled back: 0 rows deleted' });
     return s;
   }
