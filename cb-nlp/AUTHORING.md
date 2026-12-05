@@ -75,6 +75,24 @@ Target length: 350 to 600 lines of HTML per lesson page.
 
 ## Style
 
-- Plain, direct sentences. Define a term the first time it appears. No filler, no hype, no em dashes.
-- British spelling in prose (normalise, summarise); identifiers keep their real spelling (`tokenizer`, `normalizers`).
+Write for a software engineer who meets the topic for the first time. These rules apply to all prose:
+intro, paragraphs, callouts, flow-stage notes, table cells, captions, SVG labels, interview answers and code comments.
+
+1. One idea per sentence, about 20 words at most. Split sentences that chain two "and"s, semicolons, dashes or arrows.
+   Use active voice (say who does what). No filler, no hype, no em dashes.
+2. Plain words first, then the term in brackets: "the model only lets tokens that fit the schema through (constrained decoding)".
+   Spell out every abbreviation on first use per page: "Named Entity Recognition (NER)", "Key-Value (KV) cache".
+   Define each technical term in a few plain words the first time it appears on the page.
+3. Explain each concept in order: what it is (one plain sentence), why it exists, a tiny example (code or numbers), the catch.
+4. Say exactly what goes wrong. Never vague ("bites you", "at your peril", "gets ugly").
+5. Banned words: just, simply, obviously, trivially, clearly, superpower(s), huge deal, big deal, magic,
+   "that's the whole trick", "at your peril", "the secret sauce". Replace them with the concrete benefit or failure.
+6. US spelling in prose (normalize, summarize, labeling, modeling, behavior, neighbor, color, center, analyze).
+   Identifiers and code keep their real spelling (`normalise_unicode`, `cleaning-and-normalisation.html`).
+   Use these terms: "LLM-as-a-judge", "re-ranker"/"re-rank", "fine-tuning", "tool call", "embedding model".
+7. Use a list for 3 or more parallel items. At most 2 `<code>` spans per sentence. Numbers beat adjectives
+   ("~10x slower", not "much slower"); mark example numbers as illustrative.
+
+Layout:
+
 - Tables use `<table class="libs">` so cells wrap on phones. Nothing may cause horizontal page scroll at 390px wide; long code lines scroll inside the `<pre>`, which is fine.
