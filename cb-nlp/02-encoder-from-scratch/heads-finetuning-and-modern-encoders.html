@@ -14,13 +14,20 @@
 
   <p>
     The pretrained <code>Encoder</code> from <a href="../02-encoder-from-scratch/mlm-pretraining-loop.html">M2.3</a>
-    outputs one vector per token and solves no task yet. This page writes <code>finetune.py</code>:
-    it adds task heads (sequence classification, token classification, sentence embeddings),
-    fine-tunes on SST-2 sentiment with a full loop, layer-wise learning-rate decay and freezing,
-    compares the result with random initialisation and with public checkpoints, and wraps the model
-    so it loads with <code>AutoModel</code> and exports to ONNX. The second half lists what modern
-    encoders such as ModernBERT change relative to what you just built, and the short list of what
-    would change for a decoder.
+    outputs one vector per token. On its own it solves no task. A task needs a head: a small layer on
+    top of the encoder that turns its vectors into task outputs. This page writes
+    <code>finetune.py</code>, which does five things:
+  </p>
+  <ul>
+    <li>adds task heads for sequence classification, token classification and sentence embeddings;</li>
+    <li>fine-tunes on SST-2 (Stanford Sentiment Treebank, binary) with a full loop, layer-wise learning-rate decay and freezing;</li>
+    <li>compares the result with random initialization and with public checkpoints;</li>
+    <li>wraps the model so it loads with <code>AutoModel</code>;</li>
+    <li>exports it to ONNX (Open Neural Network Exchange), a portable model format.</li>
+  </ul>
+  <p>
+    The second half covers what modern encoders such as ModernBERT change compared with what you
+    built. It ends with the short list of what would change for a decoder.
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -59,10 +66,10 @@
   </div>
 
   <p>
-    Why a new head on a borrowed body works, and the catalogue of head types, is taught on
-    <a href="../../cb-ml-transformers/08-fine-tuning/transfer-learning-and-heads.html">Transfer Learning &amp; Heads</a>;
-    a classifier trained end to end from scratch is on
-    <a href="../../cb-ml-transformers/03-neural-nets/build-a-tiny-classifier.html">Build a Tiny Classifier</a>.
+    <a href="../../cb-ml-transformers/08-fine-tuning/transfer-learning-and-heads.html">Transfer Learning &amp; Heads</a>
+    explains why a new head on a borrowed body works, and catalogs the head types.
+    <a href="../../cb-ml-transformers/03-neural-nets/build-a-tiny-classifier.html">Build a Tiny Classifier</a>
+    trains a classifier end to end from scratch.
   </p>
 
   <h2>Add head</h2>
@@ -70,13 +77,15 @@
   <h3>Sequence classification: [CLS] vs mean pooling</h3>
 
   <p>
-    A sequence classifier needs one vector per text. Two common choices: take the output at the
-    <code>[CLS]</code> position, or average the token vectors over real (non-pad) tokens. Original BERT
-    used <code>[CLS]</code> and trained it during pretraining through NSP. Our encoder had no NSP and
-    never predicts special tokens, so its <code>[CLS]</code> output gets no direct pretraining signal
-    and only becomes meaningful during fine-tuning. Mean pooling uses representations the MLM objective
-    did shape, which makes it the safer default for an MLM-only model; with enough labelled data both
-    converge, so try both.
+    A sequence classifier needs one vector per text. There are two common choices. You can take the
+    output at the <code>[CLS]</code> position. Or you can average the token vectors over real
+    (non-pad) tokens, which is called mean pooling. Original BERT (Bidirectional Encoder
+    Representations from Transformers) used [CLS]. Its Next Sentence Prediction (NSP) pretraining
+    task trained that vector. Our encoder had no NSP and never predicts special tokens. So its [CLS]
+    output gets no direct pretraining signal, and it only becomes meaningful during fine-tuning. Mean
+    pooling uses representations that the masked language modeling (MLM) objective did shape. That
+    makes it the safer default for an MLM-only model. With enough labeled data both converge, so try
+    both.
   </p>
 
 <pre><code># finetune.py: Heads
@@ -116,14 +125,19 @@ class EncoderForSequenceClassification(nn.Module):
   <h3>Token classification and sentence embeddings</h3>
 
   <p>
-    A token classifier (NER, PII, part of speech) applies the same linear layer to every token,
-    producing <code>(B, L, C)</code>. Labels exist per word, not per subword, so only the first
-    subword of each word carries the label and the rest get <code>-100</code>, the same ignore
-    convention as MLM; the full NER workflow is in
-    <a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>. A sentence-embedding head is mean
-    pooling plus L2 normalisation, trained with an in-batch contrastive loss so that paraphrases end up
-    close together; this is what <code>sentence-transformers</code>'
-    <code>MultipleNegativesRankingLoss</code> computes (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>).
+    A token classifier applies the same linear layer to every token and outputs
+    <code>(B, L, C)</code>. Typical tasks are Named Entity Recognition (NER), detection of personally
+    identifiable information (PII) and part-of-speech tagging. Labels exist per word, not per subword.
+    So only the first subword of each word carries the label, and the rest get <code>-100</code>.
+    This is the same ignore convention as MLM.
+    <a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a> covers the full NER workflow.
+  </p>
+  <p>
+    A sentence-embedding head is mean pooling plus L2 normalization, which scales each vector to
+    length 1. It is trained with an in-batch contrastive loss. That loss pulls each text toward its
+    paraphrase and pushes it away from the other texts in the batch. It is what
+    <code>MultipleNegativesRankingLoss</code> in sentence-transformers computes
+    (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>).
   </p>
 
 <pre><code># finetune.py: Token classification and sentence-embedding heads
@@ -166,16 +180,16 @@ class EncoderForSentenceEmbedding(nn.Module):
 
 
 def in_batch_contrastive_loss(q: torch.Tensor, p: torch.Tensor, scale: float = 20.0):
-    # q, p: (B, d) normalised; p[i] is the positive for q[i], every other p[j] is a negative
+    # q, p: (B, d) normalized; p[i] is the positive for q[i], every other p[j] is a negative
     scores = q @ p.T * scale                                                # (B, B) cosine x scale
     return F.cross_entropy(scores, torch.arange(q.size(0), device=q.device))</code></pre>
 
   <h2>Load encoder</h2>
 
   <p>
-    The pretraining checkpoint stores <code>EncoderForMLM</code> weights under <code>encoder.*</code> and
-    <code>head.*</code>. Keep the first, drop the second, and load strictly so a renamed layer fails
-    loudly instead of silently staying random.
+    The pretraining checkpoint stores <code>EncoderForMLM</code> weights under two prefixes:
+    <code>encoder.*</code> and head.*. Keep the encoder weights and drop the head weights. Load
+    strictly, so a renamed layer raises an error instead of silently staying random.
   </p>
 
 <pre><code># finetune.py: Load the pretrained body into any head model
@@ -197,10 +211,11 @@ def build_classifier(num_labels: int, pretrained: bool, pooling: str = "mean"):
   <h3>Data: SST-2</h3>
 
   <p>
-    SST-2 is binary sentiment on single movie-review sentences: 67,349 training and 872 validation
-    examples (test labels are hidden, so the validation split is the usual report). It is small enough
-    to fine-tune in minutes and well known enough that numbers are easy to sanity-check. AG News
-    (<code>fancyzhx/ag_news</code>, four topics, 120k training examples) is a drop-in alternative.
+    SST-2 is binary sentiment classification on single sentences from movie reviews. It has 67,349
+    training and 872 validation examples. The test labels are hidden, so people usually report the
+    validation split. SST-2 is small enough to fine-tune in minutes. It is also well known, so you
+    can sanity-check your numbers easily. AG News (<code>fancyzhx/ag_news</code>, four topics, 120k
+    training examples) is a drop-in alternative.
   </p>
 
 <pre><code># finetune.py: SST-2 data
@@ -226,13 +241,17 @@ def sst2_loaders(tokenizer, batch_size: int = 32, max_length: int = 128):
   <h3>Layer-wise learning-rate decay and freezing</h3>
 
   <p>
-    Lower layers hold general features (morphology, syntax) that every task needs; top layers are more
-    task-specific. <em>Layer-wise learning-rate decay</em> (LLRD) gives the top layer and head the
-    full learning rate and multiplies it by a factor (0.8 to 0.95) for each layer further down, so
-    fine-tuning adapts the top more than the bottom. <em>Freezing</em> is the extreme version: no
-    updates at all to the embeddings or the first k layers. It saves memory and protects small
-    datasets from overfitting; a fully frozen body with a trained head is a <em>linear probe</em>, a
-    quick test of how much the pretrained features already know.
+    Lower layers hold general features, such as word structure and syntax, that every task needs.
+    Top layers are more task-specific. <em>Layer-wise learning-rate decay</em> (LLRD) gives the top
+    layer and the head the full learning rate. It multiplies the rate by a factor between 0.8 and
+    0.95 for each layer further down. So fine-tuning adapts the top more than the bottom. For example,
+    with a base rate of 1e-4 and a factor of 0.85, the embeddings get 1e-4 × 0.85⁷ ≈ 3.2e-5.
+  </p>
+  <p>
+    <em>Freezing</em> is the extreme version: the embeddings or the first k layers get no updates at
+    all. It saves memory and protects small datasets from overfitting. A fully frozen body with a
+    trained head is a <em>linear probe</em>. It is a quick test of how much the pretrained features
+    already know.
   </p>
 
 <pre><code># finetune.py: LLRD parameter groups and freezing
@@ -268,11 +287,17 @@ def freeze(model, n_layers: int = 0, embeddings: bool = False, whole_body: bool 
 
   <h3>The fine-tuning loop</h3>
 
+  <p>The loop has the same shape as the pretraining loop, with smaller numbers:</p>
+  <ul>
+    <li>a few epochs;</li>
+    <li>a peak learning rate of 3e-5 to 1e-4 (small models prefer the higher end);</li>
+    <li>6% warmup, then linear decay;</li>
+    <li>bf16 mixed precision and gradient clipping;</li>
+    <li>evaluation after every epoch, keeping the best checkpoint.</li>
+  </ul>
   <p>
-    The same shape as the pretraining loop with smaller numbers: a few epochs, a peak learning rate
-    of 3e-5 to 1e-4 (small models like the higher end), 6% warmup, linear decay, bf16, clipping, and
-    evaluation after every epoch with the best checkpoint kept. Run three seeds: on small datasets the
-    spread between seeds is often larger than the difference you are trying to measure
+    Run three seeds. On small datasets, the spread between seeds is often larger than the
+    difference you are trying to measure
     (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).
   </p>
 
@@ -333,11 +358,11 @@ if __name__ == "__main__":
   <h2>Evaluate &amp; compare</h2>
 
   <p>
-    The experiment that shows why pretraining scale matters: identical head, data, loop and budget,
-    different starting weights. The two public checkpoints are loaded through
-    <code>AutoModelForSequenceClassification</code> with their own tokenizers; BERT-Mini is one of the
-    official small BERTs from Google (4 layers, hidden 256, about 11M parameters, smaller than ours)
-    pretrained on BooksCorpus and Wikipedia for far more steps than our run.
+    This experiment shows why pretraining scale matters. The head, data, loop and budget are
+    identical. Only the starting weights differ. The two public checkpoints load through
+    <code>AutoModelForSequenceClassification</code> with their own tokenizers. BERT-Mini is one of
+    Google's official small BERTs: 4 layers, hidden size 256 and about 11M parameters, so smaller than
+    ours. It was pretrained on BooksCorpus and Wikipedia for far more steps than our run.
   </p>
 
 <pre><code># compare.py: same loop, four starting points
@@ -376,34 +401,41 @@ for k, v in results.items():
 
   <table class="libs">
     <tr><th>Starting point</th><th>Pretraining text</th><th>What to expect on SST-2</th></tr>
-    <tr><td>Random init, same architecture</td><td>None</td><td>Learns surface cues from 67k sentences; clearly the weakest, often no better than the TF-IDF baseline of <a href="../04-classification/tfidf-linear-baseline.html">M4.2</a></td></tr>
-    <tr><td>Our encoder (17M)</td><td>~130M unique tokens seen ~10 times</td><td>A clear gain over random init; the gap is the value of pretraining</td></tr>
-    <tr><td>BERT-Mini (~11M)</td><td>BooksCorpus + Wikipedia, ~3.3B words, many epochs</td><td>Usually above ours despite fewer parameters: more and more varied text</td></tr>
-    <tr><td>ModernBERT-base (149M)</td><td>2T tokens</td><td>The strongest; for reference, the BERT paper reports 93.5 for BERT-base on the SST-2 test set</td></tr>
+    <tr><td>Random init, same architecture</td><td>None</td><td>Learns surface cues from 67k sentences. The weakest of the four, often no better than the TF-IDF (term frequency-inverse document frequency) baseline of <a href="../04-classification/tfidf-linear-baseline.html">M4.2</a>.</td></tr>
+    <tr><td>Our encoder (17M)</td><td>~130M unique tokens seen ~10 times</td><td>A gain over random init. The gap is the value of pretraining.</td></tr>
+    <tr><td>BERT-Mini (~11M)</td><td>BooksCorpus + Wikipedia, ~3.3B words, many epochs</td><td>Usually above ours despite fewer parameters, because it saw more, and more varied, text</td></tr>
+    <tr><td>ModernBERT-base (149M)</td><td>2T tokens</td><td>The strongest. For reference, the BERT paper reports 93.5 for BERT-base on the SST-2 test set.</td></tr>
   </table>
 
   <div class="realnum callout">
     <div class="co-head">Run it, do not quote it</div>
     <p>
-      The ordering in the table follows from the pretraining budgets, but exact accuracies depend on
-      seeds, learning rate and your pretraining run, so the page gives no numbers for your models.
-      Fill the table with the mean of three seeds. The lesson to take away: architecture is not
-      where the quality comes from at this scale; tokens of pretraining are. That is why, outside this
-      exercise, you start from a public checkpoint (<a href="../03-model-families/encoder-only-models.html">M3.1</a>)
-      and spend your compute on fine-tuning or continued pretraining.
+      The ordering in the table follows from the pretraining budgets. Exact accuracies depend on
+      seeds, learning rate and your pretraining run, so this page gives no numbers for your models.
+      Fill the table with the mean of three seeds. The lesson: at this scale, quality comes from
+      tokens of pretraining, not from architecture. That is why, outside this exercise, you start
+      from a public checkpoint (<a href="../03-model-families/encoder-only-models.html">M3.1</a>).
+      You then spend your compute on fine-tuning or continued pretraining.
     </p>
   </div>
 
   <h2>Wrap for Hugging Face</h2>
 
   <p>
-    To use <code>pipeline</code>, <code>Trainer</code>, the Hub or Text Embeddings Inference-style
-    tooling, the model must speak the <code>transformers</code> interface: a config class with a
-    unique <code>model_type</code>, a <code>PreTrainedModel</code> subclass whose
-    <code>config_class</code> points at it, and registration with the Auto classes. The base model's
-    attribute name must equal <code>base_model_prefix</code> in head models so that a base checkpoint
-    loads into a head model and vice versa. Transformers 5 renamed the config base class to
-    <code>PreTrainedConfig</code>; the import below works on 4.x and 5.x.
+    Some tools expect the <code>transformers</code> interface: <code>pipeline</code>, Trainer, the
+    Hugging Face Hub and tooling in the style of Text Embeddings Inference. To use them, your model
+    needs three things:
+  </p>
+  <ul>
+    <li>a config class with a unique <code>model_type</code>;</li>
+    <li>a <code>PreTrainedModel</code> subclass whose <code>config_class</code> points at that config;</li>
+    <li>registration with the Auto classes.</li>
+  </ul>
+  <p>
+    In head models, the attribute that holds the base model must be named after
+    <code>base_model_prefix</code>. Then a base checkpoint loads into a head model, and the other way
+    round. Transformers 5 renamed the config base class to <code>PreTrainedConfig</code>. The import
+    below works on both 4.x and 5.x.
   </p>
 
 <pre><code># hf_wrap.py: config and model classes for the Auto API
@@ -482,7 +514,7 @@ AutoConfig.register("scratchbert", ScratchBertConfig)
 AutoModel.register(ScratchBertConfig, ScratchBertModel)
 AutoModelForSequenceClassification.register(ScratchBertConfig, ScratchBertForSequenceClassification)</code></pre>
 
-  <p>Convert the fine-tuned weights, save in the standard layout, and load back through the Auto classes:</p>
+  <p>Convert the fine-tuned weights, save them in the standard layout, and load them back through the Auto classes:</p>
 
 <pre><code># hf_wrap.py: convert, save, reload with AutoModel*
 import torch
@@ -516,10 +548,13 @@ if __name__ == "__main__":
   <h2>Export</h2>
 
   <p>
-    <code>save_pretrained</code> already wrote <code>model.safetensors</code>, a safe, memory-mappable
-    weights format. For serving outside Python, or on CPU with ONNX Runtime's graph optimisations,
-    export to ONNX with dynamic batch and sequence axes and check the outputs against PyTorch.
-    Quantisation and serving are covered in <a href="../10-production/serving-encoders.html">M10.1</a>.
+    <code>save_pretrained</code> already wrote <code>model.safetensors</code>. Safetensors is a
+    weights format that can be memory-mapped, and unlike pickle it cannot run code when loaded. You
+    may want to serve outside Python, or on a CPU (central processing unit) with ONNX Runtime's graph
+    optimizations. In that
+    case, export to ONNX with dynamic batch and sequence axes. Then check the outputs against
+    PyTorch. <a href="../10-production/serving-encoders.html">M10.1</a> covers quantization and
+    serving.
   </p>
 
 <pre><code># export.py: ONNX export (torch.export-based exporter) and a parity check
@@ -561,9 +596,10 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
 
   <p>
     What you built is essentially BERT (2018) with pre-norm and no NSP. ModernBERT (Answer.AI and
-    LightOn, December 2024) collected the architecture and training improvements that decoder LLMs
-    had adopted in the meantime and applied them to an encoder; most encoders released since follow
-    the same recipe. Each change below is a diff against the code on M2.2 and M2.3.
+    LightOn, December 2024) took the architecture and training improvements that decoder large
+    language models (LLMs) had adopted since then. It applied them to an encoder. Most encoders
+    released since follow the same recipe. Each change below is a diff against the code in M2.2 and
+    M2.3.
   </p>
 
   <div class="flow-title">Our block → a ModernBERT-style block</div>
@@ -571,7 +607,7 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
     <div class="stage in" role="listitem">
       <span class="st-name">Positions</span>
       <span class="st-lib">learned table → RoPE</span>
-      <span class="st-note">rotate q and k; no 512 limit</span>
+      <span class="st-note">rotate q and k, no 512 limit</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Norm &amp; bias</span>
@@ -602,14 +638,14 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
 
   <table class="libs">
     <tr><th>Change</th><th>What we built</th><th>Modern encoders</th><th>Why</th></tr>
-    <tr><td>Rotary position embeddings (RoPE)</td><td>Learned table of 512 positions added to inputs</td><td>Rotate q and k by a position-dependent angle in every layer (ModernBERT uses a larger RoPE base for global layers)</td><td>Encodes relative position, extends to long context, no position table to outgrow</td></tr>
-    <tr><td>Pre-norm</td><td>Yes (flag)</td><td>Pre-norm; ModernBERT adds an embedding LayerNorm and drops the redundant first one in block 1</td><td>Stability at high learning rates</td></tr>
-    <tr><td>GeGLU</td><td>GELU FFN</td><td>Gated FFN: <code>(GELU(xW) ⊙ xV)W₂</code>; NeoBERT uses SwiGLU</td><td>Better quality per parameter, as in LLaMA-family decoders</td></tr>
-    <tr><td>Bias removal</td><td>Biases everywhere</td><td>ModernBERT: no bias in linear layers except the final decoder, none in LayerNorms</td><td>Spends the parameter budget on weights; simpler kernels</td></tr>
-    <tr><td>Alternating local/global attention</td><td>Global everywhere</td><td>ModernBERT: global attention every third layer, 128-token sliding window elsewhere</td><td>Long inputs at a fraction of full attention cost</td></tr>
-    <tr><td>Flash Attention</td><td>SDPA (may pick Flash)</td><td>Flash Attention kernels, including variable-length and windowed variants</td><td>Memory linear in length, much faster</td></tr>
-    <tr><td>Unpadding and sequence packing</td><td>Packing in pretraining; padding at fine-tune</td><td>Remove all padding, concatenate the batch, attend per document using cumulative lengths</td><td>No FLOPs on <code>[PAD]</code>; no cross-document attention</td></tr>
-    <tr><td>Context length</td><td>128 (table allows 512)</td><td>8,192 (ModernBERT, EuroBERT, mmBERT); 4,096 (NeoBERT)</td><td>Whole documents for retrieval and classification</td></tr>
+    <tr><td>Rotary position embeddings (RoPE)</td><td>Learned table of 512 positions, added to the inputs</td><td>Rotate q and k by a position-dependent angle in every layer. ModernBERT uses a larger RoPE base for global layers.</td><td>Encodes relative position and extends to long context. There is no position table to outgrow.</td></tr>
+    <tr><td>Pre-norm</td><td>Yes (flag)</td><td>Pre-norm. ModernBERT adds a LayerNorm after the embeddings and drops the now redundant first one in block 1.</td><td>Stability at high learning rates</td></tr>
+    <tr><td>GeGLU</td><td>GELU feed-forward network (FFN)</td><td>GELU-gated linear unit: <code>(GELU(xW) ⊙ xV)W₂</code>. NeoBERT uses SwiGLU, the same idea with a Swish gate.</td><td>Better quality per parameter, as in Llama-family decoders</td></tr>
+    <tr><td>Bias removal</td><td>Biases everywhere</td><td>ModernBERT: no bias in linear layers except the final decoder, and none in LayerNorms</td><td>Spends the parameter budget on weights. Simpler kernels.</td></tr>
+    <tr><td>Alternating local/global attention</td><td>Global everywhere</td><td>ModernBERT: global attention every third layer, a 128-token sliding window elsewhere</td><td>Long inputs at a fraction of full attention cost</td></tr>
+    <tr><td>Flash Attention</td><td>Scaled dot-product attention (SDPA), which may pick Flash</td><td>Flash Attention kernels, including variable-length and windowed variants</td><td>Memory linear in length, and faster on long inputs</td></tr>
+    <tr><td>Unpadding and sequence packing</td><td>Packing in pretraining, padding at fine-tune</td><td>Remove all padding, concatenate the batch, and attend per document using cumulative lengths</td><td>No floating-point operations (FLOPs) on <code>[PAD]</code>, and no cross-document attention</td></tr>
+    <tr><td>Context length</td><td>128 (table allows 512)</td><td>8,192 (ModernBERT, EuroBERT, mmBERT). 4,096 (NeoBERT).</td><td>Whole documents for retrieval and classification</td></tr>
     <tr><td>Mask rate</td><td>15%</td><td>30% (ModernBERT), 20% (NeoBERT), scheduled 30→15→5% (mmBERT)</td><td>More signal per sequence (M2.1)</td></tr>
   </table>
 
@@ -673,10 +709,10 @@ class ModernBlock(nn.Module):
         return x + self.mlp(self.ln2(x))</code></pre>
 
   <p>
-    This version shows the logic, not the speed: a dense <code>(L, L)</code> window mask still costs
-    quadratic memory. Real implementations pass the window to the kernel
-    (<code>flash_attn_func(..., window_size=(64, 64))</code> or PyTorch FlexAttention) and run on
-    unpadded input, where the batch becomes one flat stream of real tokens plus cumulative lengths:
+    This version shows the logic, not the speed. A dense <code>(L, L)</code> window mask still costs
+    quadratic memory. Real implementations pass the window size to the kernel, for example
+    <code>flash_attn_func(..., window_size=(64, 64))</code> or PyTorch FlexAttention. They also run on
+    unpadded input. The batch then becomes one flat stream of real tokens plus cumulative lengths:
   </p>
 
 <pre><code># modern.py: unpadding: one flat stream of real tokens plus document boundaries
@@ -693,19 +729,19 @@ def unpad(input_ids: torch.Tensor, attention_mask: torch.Tensor):
   <h3>The modern encoder landscape (late 2026)</h3>
 
   <p>
-    Only models and facts confirmed from their papers, model cards or official blogs are listed; for
-    choosing between them see <a href="../03-model-families/encoder-only-models.html">M3.1</a>.
+    This table lists only models and facts confirmed from their papers, model cards or official
+    blogs. For choosing between them, see <a href="../03-model-families/encoder-only-models.html">M3.1</a>.
   </p>
 
   <table class="libs">
     <tr><th>Model</th><th>Released</th><th>What is distinctive</th></tr>
-    <tr><td>ModernBERT (base 149M / 22 layers, large 395M / 28 layers)</td><td>Dec 2024</td><td>The recipe above; 2T tokens of English and code; 8,192 context; Apache 2.0; in <code>transformers</code> as <code>ModernBertModel</code></td></tr>
-    <tr><td>NeoBERT (250M, 28 × 768)</td><td>Feb 2025</td><td>SwiGLU, RoPE, pre-RMSNorm; 20% mask rate; 4,096 context; about 2.1T tokens of RefinedWeb; ICLR 2026</td></tr>
-    <tr><td>EuroBERT (210M, 610M, 2.1B)</td><td>Mar 2025</td><td>Multilingual: 15 European and major world languages plus code and maths; 5T tokens; 8,192 context</td></tr>
-    <tr><td>Ettin (17M to 1B, paired)</td><td>Jul 2025</td><td>Encoder and decoder suites trained with the same open-data ModernBERT-style recipe, a clean encoder-vs-decoder comparison; ICLR 2026</td></tr>
-    <tr><td>mmBERT</td><td>Sep 2025</td><td>ModernBERT architecture for 1,800+ languages; ~3T tokens; Gemma 2 tokenizer; languages added in phases ("annealed language learning") and mask rate lowered from 30% to 5%; ICML 2026</td></tr>
-    <tr><td>Language-specific ModernBERTs</td><td>2025 to 2026</td><td>Many national models reuse the recipe (for example Turkish, Finnish, Polish, Portuguese, Icelandic) and MrBERT (35 languages plus code)</td></tr>
-    <tr><td>LFM2.5-Encoder (230M, 350M)</td><td>Jul 2026</td><td>Liquid AI: encoders initialised from small decoders with the causal mask replaced by a bidirectional one; 8,192 context; 15 languages; CPU-focused; custom code (<code>trust_remote_code=True</code>)</td></tr>
+    <tr><td>ModernBERT (base 149M / 22 layers, large 395M / 28 layers)</td><td>Dec 2024</td><td>The recipe above. 2T tokens of English and code. 8,192 context. Apache 2.0 license. In <code>transformers</code> as <code>ModernBertModel</code>.</td></tr>
+    <tr><td>NeoBERT (250M, 28 × 768)</td><td>Feb 2025</td><td>SwiGLU, RoPE and pre-RMSNorm (root-mean-square normalization). 20% mask rate. 4,096 context. About 2.1T tokens of RefinedWeb. Published at ICLR (International Conference on Learning Representations) 2026.</td></tr>
+    <tr><td>EuroBERT (210M, 610M, 2.1B)</td><td>Mar 2025</td><td>Multilingual: 15 European and major world languages, plus code and math. 5T tokens. 8,192 context.</td></tr>
+    <tr><td>Ettin (17M to 1B, paired)</td><td>Jul 2025</td><td>Encoder and decoder suites trained with the same open-data, ModernBERT-style recipe. This gives a clean encoder-vs-decoder comparison. Published at ICLR 2026.</td></tr>
+    <tr><td>mmBERT</td><td>Sep 2025</td><td>ModernBERT architecture for 1,800+ languages. ~3T tokens. Gemma 2 tokenizer. Languages are added in phases ("annealed language learning"), and the mask rate drops from 30% to 5%. Published at ICML (International Conference on Machine Learning) 2026.</td></tr>
+    <tr><td>Language-specific ModernBERTs</td><td>2025 to 2026</td><td>Many national models reuse the recipe, for example Turkish, Finnish, Polish, Portuguese and Icelandic. MrBERT covers 35 languages plus code.</td></tr>
+    <tr><td>LFM2.5-Encoder (230M, 350M)</td><td>Jul 2026</td><td>Liquid AI: encoders initialized from small decoders, with the causal mask replaced by a bidirectional one. 8,192 context. 15 languages. Built for CPUs. Needs custom code (<code>trust_remote_code=True</code>).</td></tr>
   </table>
 
 <pre><code># Using a modern encoder needs no new code: same Auto API, same heads
@@ -718,13 +754,14 @@ print(fill("The capital of France is [MASK].")[0]["token_str"])
   <div class="connect callout">
     <div class="co-head">If you were building a decoder instead</div>
     <p>
-      Almost everything on these four pages carries over to a GPT-style decoder; three things change.
-      <strong>Mask:</strong> attention is causal, each position sees only itself and earlier positions
-      (<code>is_causal=True</code> in SDPA), so there is no <code>[MASK]</code> token and no masking
-      collator. <strong>Loss:</strong> next-token prediction at every position, with labels equal to
-      the inputs shifted left by one, so every token gives signal instead of 15 to 30%.
-      <strong>Use:</strong> outputs are produced by a generation loop, one token at a time, with a KV
-      cache to avoid recomputing the prefix. Details:
+      Almost everything on these four pages carries over to a GPT-style (Generative Pre-trained
+      Transformer) decoder. Three things change. <strong>Mask:</strong> attention is causal. Each
+      position sees only itself and earlier positions (<code>is_causal=True</code> in SDPA). So there
+      is no <code>[MASK]</code> token and no masking collator. <strong>Loss:</strong> the model
+      predicts the next token at every position. The labels are the inputs shifted left by one. Every
+      token gives signal, instead of 15 to 30% of them. <strong>Use:</strong> a generation loop
+      produces outputs one token at a time. A key-value (KV) cache stores past attention keys and
+      values, so the loop does not recompute the prefix. Details:
       <a href="../../cb-ml-transformers/05-transformer/decoder-masking-and-generation.html">Decoder Masking &amp; Generation</a>.
     </p>
   </div>
@@ -751,11 +788,11 @@ def greedy_generate(model_body, lm_head, ids, max_new_tokens: int = 20):
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
-    <tr><td>torch</td><td>Heads, fine-tuning loop, LLRD groups, ONNX export</td><td><code>transformers</code> <code>Trainer</code> (<a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>)</td></tr>
-    <tr><td>datasets</td><td>Loads and tokenises SST-2 (<code>nyu-mll/glue</code>)</td><td>pandas + a custom <code>Dataset</code></td></tr>
-    <tr><td>transformers</td><td><code>PreTrainedModel</code>, config, Auto registration, <code>pipeline</code>, <code>DataCollatorWithPadding</code>, hub checkpoints</td><td>Plain PyTorch modules and your own loader code</td></tr>
-    <tr><td>scikit-learn</td><td>Accuracy and macro-F1</td><td><code>evaluate</code>, <code>torchmetrics</code></td></tr>
-    <tr><td>onnxruntime</td><td>Runs the exported graph on CPU, parity check</td><td><code>optimum</code> (for registered architectures), TorchScript, <code>torch.export</code> + ExecuTorch</td></tr>
+    <tr><td>torch</td><td>Heads, the fine-tuning loop, LLRD groups and ONNX export</td><td>The transformers <code>Trainer</code> (<a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>)</td></tr>
+    <tr><td>datasets</td><td>Loads and tokenizes SST-2 (<code>nyu-mll/glue</code>)</td><td>pandas plus a custom <code>Dataset</code></td></tr>
+    <tr><td>transformers</td><td>The <code>PreTrainedModel</code> wrapper, config and Auto registration. Also <code>pipeline</code>, DataCollatorWithPadding and Hub checkpoints.</td><td>Plain PyTorch modules and your own loader code</td></tr>
+    <tr><td>scikit-learn</td><td>Accuracy and macro-F1 (the unweighted mean of the per-class F1 scores)</td><td><code>evaluate</code>, <code>torchmetrics</code></td></tr>
+    <tr><td>onnxruntime</td><td>Runs the exported graph on CPU for the parity check</td><td><code>optimum</code> (for registered architectures). TorchScript. <code>torch.export</code> plus ExecuTorch.</td></tr>
     <tr><td>sentence-transformers</td><td>Production version of the embedding head and contrastive loss</td><td>Our <code>EncoderForSentenceEmbedding</code></td></tr>
     <tr><td>flash-attn</td><td>Variable-length and sliding-window attention kernels used by modern encoders</td><td>PyTorch SDPA, FlexAttention</td></tr>
   </table>
@@ -763,20 +800,20 @@ def greedy_generate(model_body, lm_head, ids, max_new_tokens: int = 20):
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Start from a checkpoint.</strong> For real work, fine-tune ModernBERT, a multilingual model such as mmBERT or EuroBERT, or a domain model; this module's value is understanding, debugging skill and the ability to do continued pretraining.</li>
-    <li><strong>Fine-tuning is cheap.</strong> SST-2 with a 17M model takes minutes on one GPU; even a 150M encoder fine-tunes in well under an hour. Budget the time for data and evaluation instead.</li>
-    <li><strong>Export once, test always.</strong> Keep an ONNX parity test (max absolute difference) and a fixed gold set in CI so a library upgrade that changes outputs fails a build (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
-    <li><strong>Long context costs latency.</strong> An 8,192-token encoder still pays for every token. Truncate or chunk inputs to what the task needs, and use unpadding-aware serving so short texts do not pay for long ones.</li>
-    <li><strong>Custom code is a supply-chain decision.</strong> <code>trust_remote_code=True</code> executes Python from the model repository; pin a revision hash or vendor the code.</li>
+    <li><strong>Start from a checkpoint.</strong> For real work, fine-tune ModernBERT, a multilingual model such as mmBERT or EuroBERT, or a domain model. This module's value is understanding, debugging skill and the ability to run continued pretraining.</li>
+    <li><strong>Fine-tuning is cheap.</strong> SST-2 with a 17M model takes minutes on one GPU (graphics processing unit). Even a 150M encoder fine-tunes in well under an hour. Spend your time budget on data and evaluation instead.</li>
+    <li><strong>Export once, test always.</strong> Keep an ONNX parity test (maximum absolute difference) and a fixed gold set in continuous integration (CI). A library upgrade that changes outputs then fails the build (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
+    <li><strong>Long context costs latency.</strong> An 8,192-token encoder still pays for every token. Truncate or chunk inputs to what the task needs. Use unpadding-aware serving, so short texts do not pay for long ones.</li>
+    <li><strong>Custom code is a supply-chain decision.</strong> <code>trust_remote_code=True</code> runs Python code from the model repository on your machine. Pin a revision hash, or copy the code into your own repository (vendoring).</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Silently random weights.</strong> Loading with <code>strict=False</code> or through a mismatched <code>base_model_prefix</code> leaves the body randomly initialised, and results look like the random-init baseline. Load strictly and check the warning list.</p>
-    <p><strong>Pooling over padding.</strong> A plain <code>h.mean(dim=1)</code> averages pad positions into the sentence vector, so predictions change with batch composition. Use the masked mean.</p>
-    <p><strong>One learning rate for head and body on tiny data.</strong> A high rate wrecks the pretrained features (catastrophic forgetting); a low one leaves the new head undertrained. LLRD, a short warmup or a few frozen epochs for the head fixes it.</p>
-    <p><strong>Reporting one seed.</strong> On SST-2's 872 validation sentences one example is 0.11 points; seed variance easily exceeds the effect of a tweak.</p>
-    <p><strong>Mismatched tokenizer.</strong> Loading a checkpoint with a different tokenizer (even a different lowercasing setting) produces fluent-looking nonsense. Save and load them together.</p>
+    <p><strong>Silently random weights.</strong> Loading with <code>strict=False</code>, or through a mismatched <code>base_model_prefix</code>, leaves the body randomly initialized. Results then look like the random-init baseline. Load strictly and check the warning list.</p>
+    <p><strong>Pooling over padding.</strong> A plain <code>h.mean(dim=1)</code> averages pad positions into the sentence vector. Predictions then change with batch composition. Use the masked mean.</p>
+    <p><strong>One learning rate for head and body on tiny data.</strong> A high rate wrecks the pretrained features, which is called catastrophic forgetting. A low rate leaves the new head undertrained. Fix it with LLRD, a short warmup, or a few epochs that train only the head while the body is frozen.</p>
+    <p><strong>Reporting one seed.</strong> On SST-2's 872 validation sentences, one example is worth 0.11 accuracy points. Seed variance easily exceeds the effect of a tweak.</p>
+    <p><strong>Mismatched tokenizer.</strong> A checkpoint loaded with a different tokenizer produces fluent-looking nonsense. Even a different lowercasing setting causes this. Save and load the model and tokenizer together.</p>
   </div>
 
   <div class="xref callout">
@@ -787,17 +824,18 @@ def greedy_generate(model_body, lm_head, ids, max_new_tokens: int = 20):
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/contrastive-training-mnr.html">Contrastive training (MNR)</a>: the in-batch loss behind the embedding head.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/decoder-masking-and-generation.html">Decoder Masking &amp; Generation</a>: what changes for a decoder.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/05-transformer/embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding</a>: RoPE explained.</li>
-      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p3-fine-tuning.html">Fine-tuning</a>: the overview of fine-tuning options.</li>
+      <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p3-fine-tuning.html">Fine-tuning</a>: an overview of fine-tuning options.</li>
     </ul>
   </div>
 
   <h2>If you remember one thing</h2>
 
   <p>
-    A task is a small head on a pretrained body: pool correctly, give the body a gentler learning rate
-    than the head, and load weights strictly. The architecture you built is close to what modern
-    encoders use; what separates a teaching model from ModernBERT is mostly tokens of pretraining,
-    plus efficiency changes (RoPE, local attention, unpadding, Flash kernels) that make long inputs affordable.
+    A task is a small head on a pretrained body. Pool correctly, give the body a gentler learning
+    rate than the head, and load weights strictly. The architecture you built is close to what modern
+    encoders use. What separates a teaching model from ModernBERT is mostly tokens of pretraining.
+    Efficiency changes (RoPE, local attention, unpadding, Flash kernels) then make long inputs
+    affordable.
   </p>
 
   <div class="interview">
@@ -806,42 +844,42 @@ def greedy_generate(model_body, lm_head, ids, max_new_tokens: int = 20):
     <details>
       <summary>[CLS] pooling or mean pooling for a classifier on top of an encoder?</summary>
       <div>
-        <p>[CLS] pooling takes the first position's output; it worked for original BERT because NSP trained that vector to summarise the pair. Encoders pretrained with MLM only never get a loss on the [CLS] position, so its output is only shaped during fine-tuning, and mean pooling over non-pad tokens is often more robust, especially with little labelled data or for embeddings. With plenty of data both usually reach similar accuracy. Whatever you choose, mask out padding, and use the same pooling at training and inference time.</p>
+        <p>[CLS] pooling takes the output at the first position. It worked for original BERT because NSP trained that vector to summarize the sentence pair. Encoders pretrained with MLM only never get a loss on the [CLS] position. So its output is only shaped during fine-tuning. Mean pooling over non-pad tokens is often more robust, especially with little labeled data or for embeddings. With plenty of data, both usually reach similar accuracy. Whichever you choose, mask out padding and use the same pooling at training and inference time.</p>
       </div>
     </details>
 
     <details>
       <summary>What is layer-wise learning-rate decay and why does it help fine-tuning?</summary>
       <div>
-        <p>LLRD assigns the head and top layer the base learning rate and multiplies it by a factor such as 0.85 for each layer further down, down to the embeddings. Lower layers encode general features that transfer across tasks, so large updates there mostly destroy useful knowledge, while top layers need to adapt to the task. It reduces catastrophic forgetting and seed variance on small datasets and is standard in strong fine-tuning recipes for BERT-style models. It is implemented simply as optimizer parameter groups with different learning rates.</p>
+        <p>LLRD gives the head and top layer the base learning rate. It multiplies the rate by a factor such as 0.85 for each layer further down, all the way to the embeddings. Lower layers encode general features that transfer across tasks. Large updates there mostly destroy useful knowledge, while top layers need to adapt to the task. LLRD reduces catastrophic forgetting and seed variance on small datasets. It is standard in strong fine-tuning recipes for BERT-style models. You implement it as optimizer parameter groups with different learning rates.</p>
       </div>
     </details>
 
     <details>
       <summary>You pretrained a small encoder yourself and it underperforms a public checkpoint of similar size. Why?</summary>
       <div>
-        <p>Quality at fixed architecture is driven mostly by pretraining data and compute: the public model saw far more tokens, from a more diverse corpus, for many more steps, often with a tuned recipe. A 17M model on ten passes over WikiText has seen about a hundred million unique tokens of one register, while BERT's small models were trained on BooksCorpus plus Wikipedia for much longer and ModernBERT on 2 trillion tokens. Tokenizer quality, mask rate and fine-tuning hyperparameters matter at the margin. The practical conclusion is to start from a checkpoint and spend your own compute on continued pretraining with in-domain text.</p>
+        <p>At a fixed architecture, quality comes mostly from pretraining data and compute. The public model saw far more tokens, from a more diverse corpus, for many more steps, often with a tuned recipe. A 17M model trained for ten passes over WikiText has seen about a hundred million unique tokens of one register. BERT's small models trained on BooksCorpus plus Wikipedia for much longer, and ModernBERT trained on 2 trillion tokens. Tokenizer quality, mask rate and fine-tuning hyperparameters matter at the margin. The practical conclusion: start from a checkpoint, and spend your own compute on continued pretraining with in-domain text.</p>
       </div>
     </details>
 
     <details>
       <summary>What did ModernBERT change compared with BERT, and why does each change matter?</summary>
       <div>
-        <p>Architecture: rotary position embeddings instead of a learned table, pre-norm, GeGLU feed-forward layers, no bias terms in linear and norm layers, and alternating attention with a global layer every third layer and a 128-token sliding window elsewhere. Efficiency: unpadding so no compute is spent on padding, Flash Attention kernels, and hardware-aware layer sizes. Training: 2 trillion tokens including code, a 30% mask rate, no NSP, a native 8,192-token context, a warmup-stable-decay schedule and StableAdamW. Together they give better accuracy, long-context support and faster inference, which is why most encoders released since reuse the recipe.</p>
+        <p>On the architecture side, ModernBERT uses rotary position embeddings instead of a learned table. It also uses pre-norm, GeGLU feed-forward layers and no bias terms in linear and norm layers. Attention alternates: a global layer every third layer and a 128-token sliding window elsewhere. On efficiency, unpadding means no compute goes to padding. It also uses Flash Attention kernels and layer sizes chosen to fit GPU hardware. On training, it saw 2 trillion tokens including code, with a 30% mask rate and no NSP. It has a native 8,192-token context, a warmup-stable-decay schedule and the StableAdamW optimizer. Together these give better accuracy, long-context support and faster inference. That is why most encoders released since reuse the recipe.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you make a custom PyTorch model loadable with AutoModel?</summary>
       <div>
-        <p>Subclass the config base class (<code>PreTrainedConfig</code> in transformers 5, <code>PretrainedConfig</code> in 4.x) with a unique <code>model_type</code>, and subclass <code>PreTrainedModel</code> with <code>config_class</code>, <code>base_model_prefix</code> and <code>_init_weights</code>, calling <code>post_init()</code> in the constructor. Head models hold the base model under the attribute named by <code>base_model_prefix</code> and return the standard output dataclasses. Register with <code>AutoConfig.register</code>, <code>AutoModel.register</code> and the task-specific Auto classes; then <code>save_pretrained</code> and <code>from_pretrained</code>, <code>pipeline</code> and <code>Trainer</code> work. To share on the Hub, call <code>register_for_auto_class</code> and users load with <code>trust_remote_code=True</code>.</p>
+        <p>Subclass the config base class with a unique <code>model_type</code>. That base class is <code>PreTrainedConfig</code> in transformers 5 and PretrainedConfig in 4.x. Then subclass <code>PreTrainedModel</code> and set <code>config_class</code>, base_model_prefix and _init_weights. Call <code>post_init()</code> in the constructor. Head models hold the base model under the attribute named by base_model_prefix, and they return the standard output dataclasses. Register the classes with AutoConfig, AutoModel and the task-specific Auto classes, using their <code>register</code> methods. Then save_pretrained, <code>from_pretrained</code>, pipeline and Trainer all work. To share on the Hub, call <code>register_for_auto_class</code>. Users then load with <code>trust_remote_code=True</code>.</p>
       </div>
     </details>
 
     <details>
       <summary>What would change if you built a decoder instead of an encoder?</summary>
       <div>
-        <p>The block is the same, but attention uses a causal mask so each position sees only earlier positions, which makes the model a left-to-right language model. The objective becomes next-token prediction at every position, with labels equal to the input shifted by one, so there is no [MASK] token, no masking collator and every token contributes to the loss. Inference becomes autoregressive generation with a KV cache and sampling settings, so latency scales with output length. Encoders remain better per parameter for classification, extraction and retrieval because every token sees full bidirectional context, as the Ettin paired comparison showed.</p>
+        <p>The block stays the same, but attention uses a causal mask. Each position sees only earlier positions, which makes the model a left-to-right language model. The objective becomes next-token prediction at every position, with labels equal to the input shifted by one. So there is no [MASK] token and no masking collator, and every token contributes to the loss. Inference becomes autoregressive generation with a KV cache and sampling settings. Latency then grows with output length. Encoders remain better per parameter for classification, extraction and retrieval, because every token sees full bidirectional context. The Ettin paired comparison showed this.</p>
       </div>
     </details>
   </div>
