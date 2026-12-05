@@ -2,43 +2,43 @@ IA.register({
   track: 'python',
   slug: 'serving-agents',
   title: 'Serving agents in production',
-  tagline: 'An agent run is a <b>long, expensive, failure-prone request</b>: seconds to minutes, many model and tool calls, rate limits on every hop. Serve short runs by <b>streaming</b> over SSE from FastAPI; turn long runs into <b>background jobs</b> (queue + worker + resumable state); make tools <b>idempotent</b> so retries are safe; put <b>timeouts</b> on everything; back off on <code>429</code>/<code>529</code>; use <b>prompt caching</b>; and enforce <b>cost and latency budgets</b> per run and per tenant.',
+  tagline: 'An agent run is a <b>long, expensive request that often fails</b>. It lasts seconds to minutes, makes many model and tool calls, and hits rate limits on every hop. <ul><li>Serve short runs by <b>streaming</b> them over Server-Sent Events (SSE) from FastAPI.</li><li>Turn long runs into <b>background jobs</b>: a queue, a worker and resumable state.</li><li>Make tools <b>idempotent</b>, so retries are safe.</li><li>Put <b>timeouts</b> on everything, and back off on <code>429</code> and <code>529</code>.</li><li>Use <b>prompt caching</b>, and enforce <b>cost and latency budgets</b> per run and per tenant.</li></ul>',
   tldr: {
-    problem: 'The demo endpoint <code>POST /chat</code> that awaits a 90-second agent run works on a laptop, then in production hits the load balancer’s 60 s idle timeout, users click retry and get charged twice, one tenant’s batch job exhausts the org rate limit for everyone, and the monthly bill surprises finance.',
-    model: 'Classify runs by duration. <b>Interactive</b> (&lt;~30–60 s): stream events (tokens, tool status) over SSE while the loop runs in the request, with a deadline. <b>Long</b>: return <code>202</code> + a job id, run the loop in a worker that checkpoints after each step, and let clients stream or poll progress. Around both: per-call timeouts, retries with exponential backoff + jitter for retryable errors only, idempotency keys on side-effecting tools, and budgets (turns, tokens, dollars, seconds) checked inside the loop.',
-    hook: '“The user refreshed the page mid-run: what happens?” With streaming-in-request, the run may be cancelled or orphaned. With a job, it keeps going; the client reconnects with the job id (and <code>Last-Event-ID</code>) and resumes the stream.',
+    problem: 'The demo endpoint <code>POST /chat</code> awaits a 90-second agent run. It works on a laptop. In production, it hits the load balancer’s 60 s idle timeout. Users click retry and get charged twice. One tenant’s batch job uses up the organization’s rate limit for everyone. The monthly bill surprises finance.',
+    model: 'Classify runs by duration.<ul><li><b>Interactive</b> (under ~30–60 s): the loop runs inside the request, with a deadline. Stream events (tokens, tool status) over SSE as it runs.</li><li><b>Long</b>: return <code>202</code> and a job id. A worker runs the loop and saves a checkpoint after each step. Clients stream or poll the progress.</li></ul>Around both, add:<ul><li>Timeouts on each call.</li><li>Retries with exponential backoff and jitter, for retryable errors only.</li><li>Idempotency keys on tools with side effects.</li><li>Budgets (turns, tokens, dollars, seconds) checked inside the loop.</li></ul>',
+    hook: '“The user refreshed the page mid-run: what happens?” If the run streams inside the request, it may be cancelled or left running with nobody listening. If it is a job, it keeps going. The client reconnects with the job id (and <code>Last-Event-ID</code>) and resumes the stream.',
     facts: [
-      { v: '429 / 529', l: '<code>429</code> = rate limited (respect <code>retry-after</code>), <code>529</code> = API overloaded. Both retryable with backoff; the SDK retries some automatically (<code>max_retries</code>, default 2)' },
-      { v: '~10%', l: 'the price of cached input tokens relative to normal input with Anthropic prompt caching (cache writes cost more). Cache the stable prefix: tools + system prompt' },
-      { v: 'text/event-stream', l: 'SSE: one long HTTP response of <code>data: …\\n\\n</code> frames. Works through most proxies; disable buffering (<code>X-Accel-Buffering: no</code>)' }
+      { v: '429 / 529', l: '<code>429</code> means rate limited (respect <code>retry-after</code>). <code>529</code> means the API is overloaded. Both are retryable with backoff. The SDK retries them automatically (<code>max_retries</code>, default 2)' },
+      { v: '≤10%', l: 'the price of cache reads relative to normal input tokens with Anthropic prompt caching: 10% on older models, 5% or less on current ones such as Sonnet 5.5. Cache writes cost more. Cache the stable prefix: tools and system prompt' },
+      { v: 'text/event-stream', l: 'the SSE content type: one long HTTP response of <code>data: …\\n\\n</code> frames. It works through most proxies if you turn off buffering (<code>X-Accel-Buffering: no</code>)' }
     ]
   },
   intro: {
-    what: 'Putting an agent behind an API means dealing with time. Each model call takes seconds, tools call other services, and a run may take minutes. Users need feedback while they wait (<b>streaming</b>), runs must survive restarts and disconnects (<b>background jobs</b>), and every external call can fail or be throttled (<b>timeouts, retries, backoff</b>). Since every token costs money, you also need <b>budgets</b> and <b>per-tenant limits</b>.',
-    analogy: { icon: '🍕', title: 'Pizza delivery tracking', text: 'A quick coffee you wait for at the counter (a streamed request). A pizza order gets an order number (job id) and you can close the app and reopen it later to see “in the oven → out for delivery” (resumable progress). If the oven is full, the shop tells you to come back later (429 + retry-after) instead of everyone shouting at the cook. And the order number makes sure clicking “order” twice doesn’t bake two pizzas (idempotency key).' },
+    what: 'Putting an agent behind an API means dealing with time. Each model call takes seconds, tools call other services, and a run may take minutes. Users need feedback while they wait (<b>streaming</b>). Runs must survive restarts and disconnects (<b>background jobs</b>). Every external call can fail or be throttled (<b>timeouts, retries, backoff</b>). Every token costs money, so you also need <b>budgets</b> and <b>per-tenant limits</b>.',
+    analogy: { icon: '🍕', title: 'Pizza delivery tracking', text: 'You wait at the counter for a quick coffee (a streamed request). A pizza order gets an order number (job id). You can close the app and reopen it later to see “in the oven”, then “out for delivery” (resumable progress). If the oven is full, the shop tells you to come back later (429 + retry-after), so customers don’t all shout at the cook. And the order number means clicking “order” twice doesn’t bake two pizzas (idempotency key).' },
     widget: 'serving-agents-intro',
     steps: [
-      { t: 'Stream with SSE', d: 'A FastAPI <code>StreamingResponse</code> yielding <code>data:</code> frames as the loop produces events.', code: `@app.post("/chat")
+      { t: 'Stream with SSE', d: 'A FastAPI <code>StreamingResponse</code> yields <code>data:</code> frames as the loop produces events.', code: `@app.post("/chat")
 async def chat(req: ChatIn):
     return StreamingResponse(events(req), media_type="text/event-stream")` },
-      { t: 'Background job for long runs', d: '<code>202 Accepted</code> + job id; a worker runs the loop and stores progress.' },
-      { t: 'Timeouts everywhere', d: 'Per model call, per tool call, and an overall deadline for the run.', code: `async with asyncio.timeout(120):
+      { t: 'Background job for long runs', d: 'Return <code>202 Accepted</code> and a job id. A worker runs the loop and stores progress.' },
+      { t: 'Timeouts everywhere', d: 'Set one per model call, one per tool call, and an overall deadline for the run.', code: `async with asyncio.timeout(120):
     answer = await run_agent(question)` },
-      { t: 'Retry with backoff', d: 'On 429/529/5xx and timeouts: exponential backoff with jitter, capped, honouring <code>retry-after</code>.' },
-      { t: 'Budgets & caching', d: 'Cap turns, tokens and cost per run and per tenant; cache the stable prompt prefix.' }
+      { t: 'Retry with backoff', d: 'On 429, 529, 5xx and timeouts, retry with capped exponential backoff and jitter. Honor <code>retry-after</code>.' },
+      { t: 'Budgets & caching', d: 'Cap turns, tokens and cost per run and per tenant. Cache the stable prompt prefix.' }
     ],
     terms: [
       ['SSE', 'Server-Sent Events: a one-way stream of text events over a normal HTTP response.'],
-      ['background job', 'Work handed to a queue and executed by a worker process, outside the request.'],
-      ['idempotency key', 'A unique id for an operation so that repeating it has no extra effect.'],
-      ['exponential backoff', 'Wait 1, 2, 4, 8… seconds between retries (with random jitter) to let an overloaded service recover.'],
-      ['prompt caching', 'Reusing the processed prefix of a prompt across requests; cheaper and faster input.'],
+      ['background job', 'Work handed to a queue and run by a worker process, outside the request.'],
+      ['idempotency key', 'A unique id for an operation. Repeating the operation with the same key has no extra effect.'],
+      ['exponential backoff', 'Wait 1, 2, 4, 8… seconds between retries, plus random jitter. This gives an overloaded service time to recover.'],
+      ['prompt caching', 'The API reuses the processed prefix of a prompt across requests. Cached input is cheaper and faster.'],
       ['budget', 'A hard limit on a run’s turns, tokens, cost or time, enforced in the loop.']
     ]
   },
   visual: {
     title: 'One request, on a timeline',
-    caption: 'Pick a case and press <b>Play</b>. Lanes show the client, your FastAPI worker, the model API and a tool. Watch tokens stream over SSE, a tool call, a <code>429</code> answered with backoff, a slow tool hitting its timeout, and a long run moving to a background job that the client re-attaches to.'
+    caption: 'Pick a case and press <b>Play</b>. The lanes show the client, your FastAPI worker, the model API and a tool. Watch tokens stream over SSE and a tool call run. A <code>429</code> is answered with backoff, and a slow tool hits its timeout. A long run moves to a background job, and the client re-attaches to it.'
   },
   playground: {
     kind: 'python',
@@ -63,7 +63,7 @@ async def sse(question):
     yield "event: done\\ndata: {}\\n\\n"
 
 async for frame in sse("where is A17?"):
-    print(frame, end="")`, note: 'In FastAPI: <code>return StreamingResponse(sse(q), media_type="text/event-stream")</code>. The <code>id:</code> lets a reconnecting browser send <code>Last-Event-ID</code>.' },
+    print(frame, end="")`, note: 'In FastAPI: <code>return StreamingResponse(sse(q), media_type="text/event-stream")</code>. The <code>id:</code> field lets a reconnecting browser send <code>Last-Event-ID</code>.' },
       { label: 'Retry with backoff on 429/529', code: `import asyncio, random
 
 random.seed(3)
@@ -92,7 +92,7 @@ async def with_backoff(fn, attempts=5, base=0.1, cap=2.0):
             print(f"attempt {i + 1}: HTTP {e.status} -> sleep {delay:.2f}s")
             await asyncio.sleep(delay)
 
-print(await with_backoff(fake_create), "after", calls, "calls")`, note: 'The <code>anthropic</code> SDK already retries connection errors, 408/409/429 and 5xx (<code>max_retries=2</code> by default). Add your own policy on top only where you need more control.' },
+print(await with_backoff(fake_create), "after", calls, "calls")`, note: 'The <code>anthropic</code> SDK already retries connection errors, 408, 409, 429 and 5xx (<code>max_retries=2</code> by default). Add your own policy on top only where you need more control.' },
       { label: 'Idempotent tool with a key', code: `import hashlib, json
 
 PAYMENTS = []                 # the side effect
@@ -111,7 +111,7 @@ def key_for(run_id, tool_use_id):
 k = key_for("run-7", "toolu_01")
 print(refund("A17", 42.5, k))
 print(refund("A17", 42.5, k))      # worker crashed and the step was retried
-print("payments made:", len(PAYMENTS))`, note: 'Derive the key from something stable across retries: the run id plus the model’s <code>tool_use_id</code> (persisted with the step).' },
+print("payments made:", len(PAYMENTS))`, note: 'Build the key from values that stay the same across retries: the run id plus the model’s <code>tool_use_id</code>, saved with the step.' },
       { label: 'Deadlines & budgets in the loop', code: `import asyncio
 
 PRICE_IN, PRICE_OUT = 3 / 1e6, 15 / 1e6          # example $/token; check current pricing
@@ -140,29 +140,29 @@ async def run(max_cost=0.15, tool_timeout=0.2):
             print(f"turn {turn}: tool timed out -> is_error result sent to model")
 
 async with asyncio.timeout(5):                  # overall run deadline
-    print(await run())`, note: 'Input cost rises every turn because the whole conversation is re-sent; that is why budgets bite late in a run.' }
+    print(await run())`, note: 'Input cost rises every turn, because the whole conversation is re-sent. That is why budgets usually trip late in a run.' }
     ]
   },
   gotchas: [
     { trap: 'Awaiting a whole agent run inside one plain HTTP request', code: `@app.post("/research")
 async def research(q: Q):
-    return {"answer": await run_agent(q.text)}   # 30 s… 4 min`, why: 'Load balancers and proxies cut idle connections (often 60 s), clients time out and retry, deploys kill in-flight runs, and the user sees a spinner with no progress.', fix: 'Stream progress over SSE for interactive runs, with a server-side deadline. For long runs, enqueue a job, return <code>202</code> with a job id, and stream/poll the job’s events.' },
+    return {"answer": await run_agent(q.text)}   # 30 s… 4 min`, why: '<ul><li>Load balancers and proxies cut idle connections, often after 60 s.</li><li>Clients time out and retry.</li><li>Deploys kill in-flight runs.</li><li>The user sees a spinner with no progress.</li></ul>', fix: 'For interactive runs, stream progress over SSE, with a server-side deadline. For long runs, enqueue a job and return <code>202</code> with a job id. The client then streams or polls the job’s events.' },
     { trap: 'Retrying everything, immediately', code: `for _ in range(10):
     try: return await client.messages.create(...)
-    except Exception: pass                      # tight loop, 400s retried too`, why: 'Immediate retries amplify overload (a retry storm) and retrying a <code>400</code> (bad request) can never succeed. Retrying non-idempotent tool calls duplicates side effects.', fix: 'Retry only retryable failures (timeouts, connection errors, 408/409/429/5xx/529) with capped exponential backoff and jitter, honour <code>retry-after</code>, and set a total retry budget.' },
-    { trap: 'Side-effecting tools without idempotency', why: 'A worker crash after the payment API succeeded but before the step was checkpointed means the step re-runs on resume: two refunds.', fix: 'Pass an idempotency key derived from <code>run_id + tool_use_id</code> to the downstream API (or dedupe in your DB with a unique index), and checkpoint the tool result immediately.' },
-    { trap: 'No per-tenant limits', why: 'Your org’s API rate limit and budget are shared. One tenant’s batch of 5,000 runs starves everyone else and drives up cost.', fix: 'Per-tenant concurrency caps (semaphores / queue partitions), token-bucket rate limits, daily spend caps, and priority lanes for interactive traffic vs batch.' },
-    { trap: 'Breaking the prompt cache', code: `system = f"Today is {datetime.now()}. You are a helpful agent..."   # changes every call`, why: 'Caching matches an exact prefix. A timestamp, request id or reordered tool list at the start invalidates the cache, so you pay full price for the same 8k tokens every turn.', fix: 'Put stable content first (tools, system prompt, long documents) with <code>cache_control</code> breakpoints; put volatile bits (date, user message) after. Check <code>usage.cache_read_input_tokens</code>.' },
-    { trap: 'SSE buffered by a proxy', why: 'Nginx and some gateways buffer responses, so “streamed” tokens arrive all at once at the end. Compression middleware can do the same.', fix: 'Send <code>Cache-Control: no-cache</code> and <code>X-Accel-Buffering: no</code>, exclude <code>text/event-stream</code> from GZip, send periodic comment heartbeats (<code>: ping</code>) to keep idle connections open.' }
+    except Exception: pass                      # tight loop, 400s retried too`, why: 'Immediate retries add load to an overloaded service (a retry storm). Retrying a <code>400</code> (bad request) can never succeed. Retrying tool calls that are not idempotent repeats their side effects.', fix: '<ul><li>Retry only retryable failures: timeouts, connection errors, 408, 409, 429, 5xx and 529.</li><li>Use capped exponential backoff with jitter.</li><li>Honor <code>retry-after</code>.</li><li>Set a total retry budget.</li></ul>' },
+    { trap: 'Tools with side effects but no idempotency', why: 'Say the payment API call succeeds, and then the worker crashes before saving the step. On resume, the step runs again, and the customer gets two refunds.', fix: 'Pass an idempotency key built from <code>run_id + tool_use_id</code> to the downstream API. (Or dedupe in your DB with a unique index.) Save the tool result right after the tool call.' },
+    { trap: 'No per-tenant limits', why: 'All tenants share your organization’s API rate limit and budget. One tenant’s batch of 5,000 runs starves everyone else and drives up cost.', fix: '<ul><li>Per-tenant concurrency caps (semaphores or queue partitions).</li><li>Token-bucket rate limits.</li><li>Daily spend caps.</li><li>Separate priority lanes for interactive and batch traffic.</li></ul>' },
+    { trap: 'Breaking the prompt cache', code: `system = f"Today is {datetime.now()}. You are a helpful agent..."   # changes every call`, why: 'The cache matches an exact prefix. A timestamp, request id or reordered tool list at the start makes every request miss the cache. You then pay full price for the same 8k tokens every turn.', fix: 'Put stable content first (tools, system prompt, long documents), with <code>cache_control</code> breakpoints. Put changing parts (date, user message) after them. Check <code>usage.cache_read_input_tokens</code> to confirm hits.' },
+    { trap: 'SSE buffered by a proxy', why: 'Nginx and some gateways buffer responses. The “streamed” tokens then arrive all at once at the end. Compression middleware can do the same.', fix: '<ul><li>Send <code>Cache-Control: no-cache</code> and <code>X-Accel-Buffering: no</code>.</li><li>Exclude <code>text/event-stream</code> from GZip.</li><li>Send periodic comment heartbeats (<code>: ping</code>) to keep idle connections open.</li></ul>' }
   ],
   scenarios: [
     { title: 'Users charged twice after “network error, please retry”',
-      symptom: 'Refund agent occasionally issues duplicate refunds. Both match one user request.',
+      symptom: 'The refund agent sometimes issues duplicate refunds. Both match one user request.',
       diagnose: `run 81f2 step 4 tool refund(A17, 42.50) -> payments 200 OK
 worker OOM-killed before checkpoint
 run 81f2 resumed from step 3 -> step 4 tool refund(A17, 42.50) -> payments 200 OK`,
-      cause: 'The refund succeeded, the worker died before saving the step, and the resumed run re-executed the tool. No idempotency key reached the payments API.',
-      fix: 'Send <code>Idempotency-Key: sha256(run_id:tool_use_id)</code> to the payments API, store tool results right after execution, and make the resume path re-use stored results.',
+      cause: 'The refund succeeded, but the worker was killed for running out of memory (OOM) before it saved the step. The resumed run called the tool again. No idempotency key reached the payments API.',
+      fix: '<ul><li>Send <code>Idempotency-Key: sha256(run_id:tool_use_id)</code> to the payments API.</li><li>Store each tool result right after the tool call.</li><li>Make the resume path reuse stored results.</li></ul>',
       fixCode: `async def exec_tool(run, block):
     if (saved := await store.get_result(run.id, block.id)):
         return saved                                    # replay, don't re-execute
@@ -171,13 +171,13 @@ run 81f2 resumed from step 3 -> step 4 tool refund(A17, 42.50) -> payments 200 O
     await store.save_result(run.id, block.id, out)
     return out` },
     { title: 'Everything slows down at 9:00 every Monday',
-      symptom: 'Interactive chat latency spikes and 429s appear exactly when a tenant’s weekly report batch starts.',
-      cause: 'Batch and interactive runs share one worker pool and the org-wide rate limit; the batch fans out hundreds of concurrent runs.',
-      fix: 'Separate queues: interactive (high priority, small concurrency per tenant) and batch (low priority, capped). Token-bucket per tenant; use the Message Batches API for bulk offline work; back off on 429 with jitter.' },
+      symptom: 'Interactive chat latency spikes, and 429s appear, exactly when one tenant’s weekly report batch starts.',
+      cause: 'Batch and interactive runs share one worker pool and the organization-wide rate limit. The batch fans out hundreds of concurrent runs.',
+      fix: '<ul><li>Separate queues: interactive (high priority, small concurrency per tenant) and batch (low priority, capped).</li><li>A token bucket per tenant.</li><li>The Message Batches API for bulk offline work.</li><li>Backoff with jitter on 429.</li></ul>' },
     { title: 'Streaming works locally, not in production',
-      symptom: 'Locally tokens appear live; behind the ingress the answer appears all at once after 20 s, and some long runs end with a 504.',
-      cause: 'Ingress response buffering plus GZip middleware compressing the stream; idle timeout of 60 s killed quiet periods during long tool calls.',
-      fix: 'Disable buffering for the route, exclude <code>text/event-stream</code> from compression, emit <code>: ping</code> heartbeats every 15 s, and move runs longer than a minute to background jobs.',
+      symptom: 'Locally, tokens appear live. Behind the ingress, the answer appears all at once after 20 s. Some long runs end with a 504.',
+      cause: 'The ingress buffered responses, and GZip middleware compressed the stream. A 60 s idle timeout also cut connections during quiet periods in long tool calls.',
+      fix: '<ul><li>Turn off buffering for the route.</li><li>Exclude <code>text/event-stream</code> from compression.</li><li>Emit <code>: ping</code> heartbeats every 15 s.</li><li>Move runs longer than a minute to background jobs.</li></ul>',
       fixCode: `return StreamingResponse(gen(), media_type="text/event-stream",
     headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})` }
   ],
@@ -185,8 +185,8 @@ run 81f2 resumed from step 3 -> step 4 tool refund(A17, 42.50) -> payments 200 O
     { kind: 'predict', q: 'Exponential backoff with a cap (no jitter). What does this print?', code: `base, cap = 0.5, 4.0
 delays = [min(cap, base * 2 ** attempt) for attempt in range(6)]
 print(delays)
-print(sum(delays))`, options: ['[0.5, 1.0, 2.0, 4.0, 4.0, 4.0]<br>15.5', '[0.5, 1.0, 2.0, 4.0, 8.0, 16.0]<br>31.5', '[1.0, 2.0, 4.0, 4.0, 4.0, 4.0]<br>19.0', '[0.5, 1.0, 1.5, 2.0, 2.5, 3.0]<br>10.5'], answer: 0, run: true, expect: '[0.5, 1.0, 2.0, 4.0, 4.0, 4.0]\n15.5', explain: 'Delays double from 0.5 and stop at the cap. In practice multiply by random jitter so many clients don’t retry in lockstep, and stop after a total retry budget.' },
-    { kind: 'predict', q: 'A worker retries a step; the tool uses an idempotency key. What does this print?', code: `done = {}
+print(sum(delays))`, options: ['[0.5, 1.0, 2.0, 4.0, 4.0, 4.0]<br>15.5', '[0.5, 1.0, 2.0, 4.0, 8.0, 16.0]<br>31.5', '[1.0, 2.0, 4.0, 4.0, 4.0, 4.0]<br>19.0', '[0.5, 1.0, 1.5, 2.0, 2.5, 3.0]<br>10.5'], answer: 0, run: true, expect: '[0.5, 1.0, 2.0, 4.0, 4.0, 4.0]\n15.5', explain: 'Delays double from 0.5 and stop at the cap. In practice, multiply each delay by random jitter so many clients don’t retry at the same moment. Stop after a total retry budget.' },
+    { kind: 'predict', q: 'A worker retries a step, and the tool uses an idempotency key. What does this print?', code: `done = {}
 charges = []
 
 def charge(key, amount):
@@ -198,8 +198,8 @@ def charge(key, amount):
 
 results = [charge("run1:toolu_a", 10), charge("run1:toolu_a", 10), charge("run1:toolu_b", 5)]
 print(results)
-print(sum(charges))`, options: ['[\'ch_1\', \'ch_2\', \'ch_3\']<br>25', '[\'ch_1\', \'ch_1\', \'ch_2\']<br>15', '[\'ch_1\', \'ch_1\', \'ch_3\']<br>15', '[\'ch_1\', None, \'ch_2\']<br>15'], answer: 1, run: true, expect: "['ch_1', 'ch_1', 'ch_2']\n15", explain: 'The repeated key returns the stored result without charging again. A different <code>tool_use_id</code> is a different operation and is executed.' },
-    { kind: 'predict', q: 'Per-call timeout inside an overall loop. What does this print?', code: `import asyncio
+print(sum(charges))`, options: ['[\'ch_1\', \'ch_2\', \'ch_3\']<br>25', '[\'ch_1\', \'ch_1\', \'ch_2\']<br>15', '[\'ch_1\', \'ch_1\', \'ch_3\']<br>15', '[\'ch_1\', None, \'ch_2\']<br>15'], answer: 1, run: true, expect: "['ch_1', 'ch_1', 'ch_2']\n15", explain: 'The repeated key returns the stored result without charging again. A different <code>tool_use_id</code> is a different operation, so it runs.' },
+    { kind: 'predict', q: 'A per-call timeout inside a loop. What does this print?', code: `import asyncio
 
 async def tool(seconds):
     await asyncio.sleep(seconds)
@@ -215,28 +215,28 @@ async def main():
             out.append("timeout")
     print(out)
 
-asyncio.run(main())`, options: ['[\'ok\', \'timeout\', \'ok\']', '[\'ok\']', '[\'ok\', \'timeout\']', 'TimeoutError'], answer: 0, run: true, expect: "['ok', 'timeout', 'ok']", explain: 'Each call gets its own 0.1 s deadline; the slow one is cancelled and recorded, and the loop continues. In an agent, the timeout becomes an <code>is_error</code> tool_result so the model can adapt.' },
+asyncio.run(main())`, options: ['[\'ok\', \'timeout\', \'ok\']', '[\'ok\']', '[\'ok\', \'timeout\']', 'TimeoutError'], answer: 0, run: true, expect: "['ok', 'timeout', 'ok']", explain: 'Each call gets its own 0.1 s deadline. <code>asyncio.timeout</code> cancels the slow call and raises <code>TimeoutError</code>. The code records it, and the loop continues. In an agent, the timeout becomes an <code>is_error</code> tool result, so the model can adapt.' },
     { kind: 'predict', q: 'SSE framing. How many events does a browser’s <code>EventSource</code> receive from this body?', code: `body = "data: a\\n\\ndata: b\\ndata: c\\n\\n: ping\\n\\ndata: d\\n\\n"
 events = []
 for block in body.split("\\n\\n"):
     lines = [l[6:] for l in block.split("\\n") if l.startswith("data: ")]
     if lines:
         events.append("\\n".join(lines))
-print(len(events), events)`, options: ['3 [\'a\', \'b\\nc\', \'d\']', '4 [\'a\', \'b\', \'c\', \'d\']', '5 [\'a\', \'b\', \'c\', \'ping\', \'d\']', '2 [\'a\', \'d\']'], answer: 0, run: true, expect: "3 ['a', 'b\\nc', 'd']", explain: 'A blank line ends an event; several <code>data:</code> lines in one event are joined with newlines; lines starting with <code>:</code> are comments (heartbeats) and produce no event.' },
-    { kind: 'concept', q: 'A research run takes 3–8 minutes. Best serving design?', options: ['One POST that awaits the result', 'POST enqueues a job and returns 202 + job id; a worker runs and checkpoints; the client streams/polls progress and can reconnect', 'Increase the load balancer timeout to 10 minutes', 'Run it in a FastAPI BackgroundTask in the web process'], answer: 1, explain: 'Long runs need durability and reconnection. <code>BackgroundTasks</code> run in the web process and die with it; a queue + worker with persisted state survives deploys and crashes.' },
-    { kind: 'concept', q: 'Which change most improves prompt-cache hit rate?', options: ['Put the current timestamp at the start of the system prompt', 'Keep tools and the system prompt byte-identical and first, with a <code>cache_control</code> breakpoint, and put per-request data after it', 'Shuffle tool order for fairness', 'Use a new model id each day'], answer: 1, explain: 'The cache matches an exact prefix. Anything volatile before the breakpoint invalidates it.' }
+print(len(events), events)`, options: ['3 [\'a\', \'b\\nc\', \'d\']', '4 [\'a\', \'b\', \'c\', \'d\']', '5 [\'a\', \'b\', \'c\', \'ping\', \'d\']', '2 [\'a\', \'d\']'], answer: 0, run: true, expect: "3 ['a', 'b\\nc', 'd']", explain: 'A blank line ends an event. Several <code>data:</code> lines in one event are joined with newlines. Lines that start with <code>:</code> are comments (heartbeats) and produce no event.' },
+    { kind: 'concept', q: 'A research run takes 3–8 minutes. What is the best serving design?', options: ['One POST that awaits the result', 'The POST enqueues a job and returns 202 and a job id. A worker runs the job and saves checkpoints. The client streams or polls progress and can reconnect', 'Raise the load balancer timeout to 10 minutes', 'Run it in a FastAPI BackgroundTask in the web process'], answer: 1, explain: 'Long runs need durability and reconnection. <code>BackgroundTasks</code> run in the web process and die with it. A queue and worker with saved state survive deploys and crashes.' },
+    { kind: 'concept', q: 'Which change most improves the prompt-cache hit rate?', options: ['Put the current timestamp at the start of the system prompt', 'Keep tools and the system prompt byte-identical and first, with a <code>cache_control</code> breakpoint, and put per-request data after it', 'Shuffle the tool order for fairness', 'Use a new model id each day'], answer: 1, explain: 'The cache matches an exact prefix. Anything that changes before the breakpoint causes a cache miss.' }
   ],
   interview: [
-    { lvl: 'core', q: 'How would you expose an agent over HTTP with FastAPI?', a: '<p>Interactive: <code>POST /chat</code> returns a <code>StreamingResponse</code> with <code>text/event-stream</code>; an async generator runs the loop and yields events (token deltas, tool start/finish, final). Use the async SDK (<code>AsyncAnthropic</code>) so the event loop isn’t blocked, a run deadline (<code>asyncio.timeout</code>), and handle client disconnects (<code>await request.is_disconnected()</code>) to stop spending. See <a href="fastapi.html">FastAPI</a> and <a href="asyncio.html">asyncio</a>.</p>' },
-    { lvl: 'core', q: 'When do you move a run to a background job?', a: '<p>When it may exceed proxy/client timeouts (~a minute), must survive deploys, needs human approval mid-run, or is batch. Design: <code>POST</code> → validate, create a job row, enqueue (Redis/SQS/Postgres queue), return <code>202</code> + id. Worker runs the loop, checkpoints after each step, appends events to a table/stream. <code>GET /jobs/{id}/events</code> streams with <code>Last-Event-ID</code> resume.</p>' },
-    { lvl: 'core', q: 'How do you handle rate limits from the model API?', a: '<ul><li>Retry 429/529/5xx with capped exponential backoff + jitter; honour <code>retry-after</code>.</li><li>Bound concurrency client-side (semaphore per tenant and global).</li><li>Watch rate-limit response headers to slow down proactively.</li><li>Separate interactive and batch traffic; use the Batches API for offline bulk work.</li><li>Fallback model for degraded mode (e.g. <code>claude-haiku-5-5</code>) if acceptable.</li></ul>' },
-    { lvl: 'core', q: 'What makes a tool safe to retry?', a: '<p>Idempotency: reads are naturally idempotent; writes take an idempotency key (from <code>run_id + tool_use_id</code>) that the downstream system dedupes on, or use upserts / conditional writes. Persist the result right after execution so a resumed run replays it instead of re-executing.</p>' },
-    { lvl: 'deep', q: 'How does prompt caching work and how do you structure prompts for it?', a: '<p>Mark cache breakpoints with <code>cache_control: {"type": "ephemeral"}</code> on content blocks; the prefix up to there (tools → system → messages, in that order) is cached for a short TTL (default 5 minutes, refreshed on each hit; a longer TTL option exists). Reads are much cheaper than base input; writes cost a bit more. Keep stable content first and byte-identical; in an agent loop, a breakpoint near the end of the conversation lets each turn reuse the previous turn’s prefix. Monitor <code>cache_creation_input_tokens</code> and <code>cache_read_input_tokens</code>.</p>' },
-    { lvl: 'deep', q: 'How do you enforce cost and latency budgets?', a: '<p>Inside the loop: count <code>usage</code> tokens per call and convert to cost; stop at max turns, max tokens or max dollars; deadline per run and per call. Outside: per-tenant daily spend caps and concurrency limits, model routing (small model for easy steps), caching, trimming tool output, and dashboards for cost per run with alerts on outliers.</p>' },
-    { lvl: 'deep', q: 'What happens when the client disconnects mid-stream?', a: '<p>With SSE in-request, Starlette cancels the generator task when it notices the disconnect, which cancels the in-flight model call: good for cost, but the run is lost. If runs must complete, run them as jobs and let the stream be just a view; the client reconnects with the job id and <code>Last-Event-ID</code>. Either way, make sure cancellation propagates (don’t swallow <code>CancelledError</code>).</p>' },
-    { lvl: 'core', q: 'Which timeouts would you set?', a: '<ul><li>HTTP client connect/read timeouts for the model API (the SDK default is long, 10 min; set your own per use case).</li><li>Per tool call.</li><li>Per run (overall deadline).</li><li>Queue visibility timeout longer than a step, with heartbeats.</li><li>Proxy idle timeout vs SSE heartbeats.</li></ul>' },
-    { lvl: 'deep', q: 'How do you scale workers for agent jobs?', a: '<p>Agent workers are I/O-bound: one async process can run many concurrent runs, bounded by semaphores. Scale horizontally on queue depth and age, cap concurrency by the provider rate limit (more workers don’t help past it), use graceful shutdown that finishes or checkpoints the current step, and leases/visibility timeouts so a crashed worker’s job is picked up and resumed.</p>' },
-    { lvl: 'core', q: 'What do you log and measure for a served agent?', a: '<p>Per run: tenant, model, turns, tokens (incl. cache read/write), cost, latency (time to first token, total), tool calls and errors, retries and 429s, outcome. Traces link the HTTP request, job and every model/tool span. SLOs on TTFT and success rate; alerts on cost per run and error spikes.</p>' }
+    { lvl: 'core', q: 'How would you expose an agent over HTTP with FastAPI?', a: '<p>For interactive use, <code>POST /chat</code> returns a <code>StreamingResponse</code> with <code>text/event-stream</code>. An async generator runs the loop and yields events: token deltas, tool start and finish, and the final answer. Also:</p><ul><li>Use the async SDK (<code>AsyncAnthropic</code>), so the event loop isn’t blocked.</li><li>Set a run deadline (<code>asyncio.timeout</code>).</li><li>Check for client disconnects (<code>await request.is_disconnected()</code>) and stop spending.</li></ul><p>See <a href="fastapi.html">FastAPI</a> and <a href="asyncio.html">asyncio</a>.</p>' },
+    { lvl: 'core', q: 'When do you move a run to a background job?', a: '<p>When the run may exceed proxy or client timeouts (~a minute), must survive deploys, needs human approval mid-run, or is batch work. The design:</p><ol><li><code>POST</code> validates the input, creates a job row, enqueues the job (Redis, Amazon SQS or a Postgres queue), and returns <code>202</code> with the id.</li><li>A worker runs the loop, saves a checkpoint after each step, and appends events to a table or stream.</li><li><code>GET /jobs/{id}/events</code> streams the events and resumes from <code>Last-Event-ID</code>.</li></ol>' },
+    { lvl: 'core', q: 'How do you handle rate limits from the model API?', a: '<ul><li>Retry 429, 529 and 5xx with capped exponential backoff and jitter. Honor <code>retry-after</code>.</li><li>Limit concurrency on your side: a semaphore per tenant, plus a global one.</li><li>Watch the rate-limit response headers, and slow down before you hit the limit.</li><li>Separate interactive and batch traffic. Use the Batches API for offline bulk work.</li><li>If acceptable, fall back to a smaller model in degraded mode (e.g. <code>claude-haiku-5-5</code>).</li></ul>' },
+    { lvl: 'core', q: 'What makes a tool safe to retry?', a: '<p>Idempotency. Reads are idempotent by nature. Writes take an idempotency key (from <code>run_id + tool_use_id</code>) that the downstream system dedupes on. Upserts and conditional writes also work. Save the result right after the tool call, so a resumed run replays it instead of calling the tool again.</p>' },
+    { lvl: 'deep', q: 'How does prompt caching work and how do you structure prompts for it?', a: '<ul><li>Mark cache breakpoints with <code>cache_control: {"type": "ephemeral"}</code> on content blocks.</li><li>The API caches the prefix up to the breakpoint, in the order tools, system, messages.</li><li>The cache has a short time to live (TTL): 5 minutes by default, refreshed on each hit. A 1-hour TTL option exists.</li><li>Cache reads cost much less than normal input; cache writes cost a bit more.</li><li>Keep stable content first and byte-identical. In an agent loop, put a breakpoint near the end of the conversation. Each turn then reuses the previous turn’s prefix.</li><li>Monitor <code>cache_creation_input_tokens</code> and <code>cache_read_input_tokens</code>.</li></ul>' },
+    { lvl: 'deep', q: 'How do you enforce cost and latency budgets?', a: '<p><b>Inside the loop</b>: count <code>usage</code> tokens per call and convert them to cost. Stop at max turns, max tokens or max dollars. Set a deadline per run and per call.</p><p><b>Outside the loop</b>:</p><ul><li>Per-tenant daily spend caps and concurrency limits.</li><li>Model routing: a small model for easy steps.</li><li>Prompt caching and trimmed tool output.</li><li>Dashboards for cost per run, with alerts on outliers.</li></ul>' },
+    { lvl: 'deep', q: 'What happens when the client disconnects mid-stream?', a: '<p>With SSE inside the request, Starlette cancels the generator task when it notices the disconnect. That cancels the in-flight model call. This saves cost, but the run is lost. If runs must complete, run them as jobs and make the stream only a view of the job. The client reconnects with the job id and <code>Last-Event-ID</code>. Either way, let cancellation propagate: don’t swallow <code>asyncio.CancelledError</code>.</p>' },
+    { lvl: 'core', q: 'Which timeouts would you set?', a: '<ul><li>HTTP client connect and read timeouts for the model API. The SDK default is long (10 min), so set your own per use case.</li><li>One per tool call.</li><li>One per run (the overall deadline).</li><li>A queue visibility timeout longer than one step, with heartbeats.</li><li>A proxy idle timeout longer than your SSE heartbeat interval.</li></ul>' },
+    { lvl: 'deep', q: 'How do you scale workers for agent jobs?', a: '<ul><li>Agent workers mostly wait on I/O, so one async process can run many concurrent runs, bounded by semaphores.</li><li>Scale horizontally on queue depth and job age.</li><li>Cap concurrency at the provider rate limit; more workers don’t help past it.</li><li>On shutdown, finish or checkpoint the current step.</li><li>Use leases or visibility timeouts, so another worker picks up and resumes a crashed worker’s job.</li></ul>' },
+    { lvl: 'core', q: 'What do you log and measure for a served agent?', a: '<p>Per run, log:</p><ul><li>Tenant, model and turns.</li><li>Tokens (including cache reads and writes) and cost.</li><li>Latency: time to first token (TTFT) and total.</li><li>Tool calls and errors, retries and 429s.</li><li>The outcome.</li></ul><p>Traces link the HTTP request, the job, and every model and tool span. Set service-level objectives (SLOs) on TTFT and success rate. Alert on cost per run and error spikes.</p>' }
   ],
   code: [
     { title: 'FastAPI: SSE streaming agent with deadline and disconnect handling', lang: 'python', code: `import asyncio, json
@@ -262,7 +262,7 @@ async def agent_events(req: Request, body: ChatIn):
     messages = await sessions.load(body.session_id) + [{"role": "user", "content": body.message}]
     async with asyncio.timeout(55):                           # under the proxy's 60 s
         for turn in range(8):
-            async with client.messages.stream(model="claude-sonnet-5-5", max_tokens=1024,
+            async with client.messages.stream(model="claude-sonnet-5-5", max_tokens=1024,   # model IDs change over time
                                               system=SYSTEM, tools=TOOLS, messages=messages) as stream:
                 async for text in stream.text_stream:
                     yield sse("token", {"text": text})
@@ -285,7 +285,7 @@ async def agent_events(req: Request, body: ChatIn):
 async def chat(req: Request, body: ChatIn):
     await limiter.check(tenant_of(req))                        # per-tenant rate limit -> 429
     return StreamingResponse(agent_events(req, body), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})`, note: 'Interactive path only. Anything that can exceed the deadline belongs in a job.' },
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})`, note: 'This covers the interactive path only. Anything that can exceed the deadline belongs in a job.' },
     { title: 'Long runs as resumable jobs', lang: 'python', code: `@app.post("/research", status_code=202)
 async def start(body: ResearchIn, idem: str = Header(alias="Idempotency-Key")):
     job = await jobs.get_or_create(idem, tenant=body.tenant, payload=body.model_dump())
@@ -309,6 +309,6 @@ async def research_worker(job_id: str):
             await checkpoints.save(job_id, state)
             await jobs.emit(job_id, state.last_event)
             if state.cost_usd > state.budget_usd:
-                await jobs.fail(job_id, "budget exceeded"); return`, note: 'The idempotency key on POST stops double submissions; checkpoints after each step make the worker resumable.' }
+                await jobs.fail(job_id, "budget exceeded"); return`, note: 'The idempotency key on the POST stops double submissions. Checkpoints after each step make the worker resumable.' }
   ]
 });
