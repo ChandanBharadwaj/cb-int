@@ -33,14 +33,14 @@ IA.widget('iterators-generators', (root, ctx) => {
   const EAGER_CODE = ['nums = range(1, 10)', 'squares = [n * n for n in nums]', 'evens = [s for s in squares if s % 2 == 0]', 'first2 = evens[:2]', 'print(first2)'];
   function lazySteps() {
     const st = []; const res = []; let computed = 0;
-    st.push({ line: 3, act: [], vals: ['', '', '', ''], held: [[], [], [], []], res: [], computed, pull: false, states: ['ready', 'created', 'created', 'created'], cap: 'Lines 1–4 ran, and <b>nothing was computed</b>. Each generator expression just built a paused generator object. Memory used: four tiny objects, however long the input.' });
+    st.push({ line: 3, act: [], vals: ['', '', '', ''], held: [[], [], [], []], res: [], computed, pull: false, states: ['ready', 'created', 'created', 'created'], cap: 'Lines 1–4 ran, and <b>nothing was computed</b>. Each generator expression only built a paused generator object. Memory used: four tiny objects, however long the input.' });
     st.push({ line: 4, act: [4], vals: ['', '', '', ''], held: [[], [], [], []], res: [], computed, pull: true, states: ['ready', 'created', 'created', 'created'], cap: '<code>list()</code> calls <code>next()</code> on <code>islice</code>, which calls <code>next()</code> on <code>evens</code>, which calls <code>next()</code> on <code>squares</code>, which pulls from <code>range</code>. Demand flows <b>right to left</b>; values flow back left to right.' });
     for (let n = 1; res.length < 2; n++) {
       const sq = n * n; computed++; const ok = sq % 2 === 0; if (ok) res.push(sq);
       st.push({ line: 4, act: ok ? [0, 1, 2, 3, 4] : [0, 1, 2], vals: [String(n), String(sq), ok ? String(sq) : '✗ odd', ok ? String(sq) : ''], held: [[n], [sq], ok ? [sq] : [], ok ? [sq] : []], res: res.slice(), computed, pull: false, states: ['ready', 'suspended', 'suspended', 'suspended'],
         cap: ok ? `n = ${n} → ${sq} is even, so it passes all the way through. Result so far: [${res.join(', ')}].` : `n = ${n} → ${sq} is odd. The filter drops it and immediately pulls the next value. Only one value is in flight at a time.` });
     }
-    st.push({ line: 4, act: [], vals: ['', '', '', ''], held: [[], [], [], []], res: res.slice(), computed, pull: false, states: ['ready', 'suspended', 'suspended', 'done'], cap: `<code>islice</code> has its 2 items and stops asking. <b>Only ${computed} squares were computed</b>; 5…9 were never touched. The upstream generators stay suspended until garbage-collected.`, out: '[4, 16]' });
+    st.push({ line: 4, act: [], vals: ['', '', '', ''], held: [[], [], [], []], res: res.slice(), computed, pull: false, states: ['ready', 'suspended', 'suspended', 'done'], cap: `<code>islice</code> has its 2 items and stops asking. <b>Only ${computed} squares were computed</b>; 5…9 were never touched. The upstream generators stay suspended until they are garbage-collected.`, out: '[4, 16]' });
     return st;
   }
   function eagerSteps() {
@@ -50,7 +50,7 @@ IA.widget('iterators-generators', (root, ctx) => {
       { line: 1, act: [0, 1], vals: ['1…9', '', '', ''], held: [[], sq, [], []], res: [], computed: 9, states: ['ready', 'list', '', ''], cap: 'The list comprehension runs to completion <b>now</b>: 9 squares computed and stored.' },
       { line: 2, act: [1, 2], vals: ['', 'all 9', '', ''], held: [[], sq, ev, []], res: [], computed: 9, states: ['ready', 'list', 'list', ''], cap: 'A second full list: the 4 even squares. Both lists are in memory at once.' },
       { line: 3, act: [2, 3], vals: ['', '', 'all 4', ''], held: [[], sq, ev, ev.slice(0, 2)], res: [], computed: 9, states: ['ready', 'list', 'list', 'list'], cap: 'Slicing copies again into a third list.' },
-      { line: 4, act: [3, 4], vals: ['', '', '', '2'], held: [[], sq, ev, ev.slice(0, 2)], res: [4, 16], computed: 9, states: ['ready', 'list', 'list', 'list'], cap: 'Same answer, but <b>9 squares computed instead of 4</b>, and memory grew with the input. With a 10 GB log file instead of <code>range(1, 10)</code>, this version runs out of RAM.', out: '[4, 16]' }
+      { line: 4, act: [3, 4], vals: ['', '', '', '2'], held: [[], sq, ev, ev.slice(0, 2)], res: [4, 16], computed: 9, states: ['ready', 'list', 'list', 'list'], cap: 'Same answer, but <b>9 squares computed instead of 4</b>, and memory grew with the input. With a 10 GB log file instead of <code>range(1, 10)</code>, this version runs out of memory.', out: '[4, 16]' }
     ];
   }
   /* ---------- frame steps ---------- */
