@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'subqueries',
-  title: 'Subqueries',
+  title: 'Subqueries & correlation',
   tagline: 'A subquery is a query used as a value, a list or a table inside another query. In production, one question matters: <b>how many times does it run?</b> It may run once, once per outer row, or not at all, because the planner rewrote it into a join.',
   tldr: {
     problem: 'A harmless-looking <code>(SELECT … WHERE x.id = o.id)</code> in the SELECT list runs once per row, so a million rows means a million runs. A scalar subquery that “always returns one row” returns two after a data fix. The query then fails with an error, and the endpoint goes down.',

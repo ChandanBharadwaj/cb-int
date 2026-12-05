@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'mvcc-vacuum',
-  title: 'MVCC & VACUUM',
+  title: 'MVCC, VACUUM, bloat & wraparound',
   tagline: 'Postgres never updates a row in place. Every UPDATE writes a <b>new version</b>. Each reader’s snapshot picks the version it is allowed to see. VACUUM is the garbage collector for old versions. Anything that keeps an old snapshot alive stops it.',
   tldr: {
     problem: 'Tables and indexes grow 10× while the row count stays flat. Queries slow down. In the worst case, the database stops accepting writes to avoid <b>transaction ID wraparound</b>: the 32-bit ID counter running out.',

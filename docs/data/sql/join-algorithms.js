@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'join-algorithms',
-  title: 'Join algorithms',
+  title: 'Join algorithms: nested loop, hash & merge',
   tagline: 'Postgres can run a join in three ways: <b>nested loop</b>, <b>hash join</b> and <b>merge join</b>. The SQL is the same, but the cost can differ by orders of magnitude. The planner picks one from its row estimates, so a wrong estimate gives you the wrong algorithm.',
   tldr: {
     problem: 'A join that took 30 ms takes 30 minutes after the data grew, and the query text never changed. The planner switched algorithm, or kept one that no longer fits the data.',

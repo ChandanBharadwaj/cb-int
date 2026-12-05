@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'logical-query-order',
-  title: 'Logical query order',
+  title: 'Logical query processing order',
   tagline: 'You write <code>SELECT</code> first, but Postgres evaluates it <b>sixth</b>: FROM → JOIN → WHERE → GROUP BY → HAVING → SELECT → DISTINCT → ORDER BY → LIMIT. This order explains alias errors and aggregate errors. It also explains why LIMIT without ORDER BY returns arbitrary rows.',
   tldr: {
     problem: 'Errors like “column total does not exist”, “aggregate functions are not allowed in WHERE” and “must appear in the GROUP BY clause” have one cause. So does paging that skips rows. The writer read the SQL top to bottom.',

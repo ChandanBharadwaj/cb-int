@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'latest-per-key',
-  title: 'Latest row per key, and dedup',
+  title: 'Latest row per key & dedup',
   tagline: '“Latest reading per device”, “current price per product” and “remove duplicate sign-ups” are one problem with four idioms: <code>DISTINCT ON</code>, <code>ROW_NUMBER()</code>, <code>LATERAL … LIMIT 1</code> and an anti-join. Each has a different cost and handles ties differently.',
   tldr: {
     problem: '<code>GROUP BY device_id</code> with <code>max(ts)</code> gives the latest timestamp, not the latest <i>row</i>. Joining back to fetch that row is slow, and it returns duplicates when timestamps tie.',

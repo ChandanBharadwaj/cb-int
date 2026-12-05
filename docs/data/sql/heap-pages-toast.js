@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'heap-pages-toast',
-  title: 'Heap pages, tuples and TOAST',
+  title: 'Heap pages, tuples & TOAST',
   tagline: 'Every Postgres table is a file of <b>8 KB pages</b>. Each page holds a header, an array of line pointers (slot entries) growing down, and row versions (tuples) growing up. An UPDATE writes a <b>new tuple</b>, so the row’s <code>ctid</code> (physical address) changes. A Heap-Only Tuple (<b>HOT</b>) update keeps the new tuple on the same page and adds no index entries.',
   tldr: {
     problem: 'The page layout explains bloat and write amplification (one small change causing many writes). It explains “why did this tiny UPDATE touch 6 indexes?”. It also explains why a 10 KB JSON column doesn’t make the row 10 KB.',

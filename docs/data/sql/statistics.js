@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'statistics',
-  title: 'Planner statistics',
+  title: 'Planner statistics & bad estimates',
   tagline: 'The planner never looks at your data while it plans. It reads a <b>summary</b> made by ANALYZE: the most common values, an equi-depth histogram (buckets with equal row counts), the number of distinct values and the physical correlation. Every row estimate in EXPLAIN is arithmetic on that summary.',
   tldr: {
     problem: 'Bad plans almost always start with a bad row estimate. A bad estimate almost always comes from statistics that are stale, too coarse, or blind to correlated columns.',

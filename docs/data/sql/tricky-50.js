@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'tricky-50',
-  title: '★ The Tricky 50',
+  title: 'The Tricky 50 (timed)',
   tagline: 'Fifty hard questions from every SQL topic, against the clock: “what does this return?”, “which plan?”, “who waits?”. Each one is a trap that has caused a real bug. Every answer was checked against real Postgres.',
   tldr: {
     problem: 'Senior SQL interviews rarely ask you to write a query from scratch. They show you one and ask what it returns, why it is slow, or what happens when two sessions run it at once.',

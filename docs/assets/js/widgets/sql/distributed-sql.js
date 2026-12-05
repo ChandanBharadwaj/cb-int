@@ -65,7 +65,7 @@ IA.widget('distributed-sql', (root, ctx) => {
     const lr = L.region; const cl = rtt(client, lr); const fr = F.map((f) => ({ f, ms: topo === 'multi' ? rtt(lr, f.region) : 1 })).sort((a, b) => a.ms - b.ms);
     const fast = fr[0], slow = fr[1]; const cp = CPOS[client];
     const out = [];
-    out.push([`The client in ${NAME[client]} sends <code>UPDATE … WHERE id = 42</code>. The range holding id 42 has its leader in ${L.label}. ${client === lr ? 'Same region: about 0.5 ms one way.' : `Different region: half of a ${cl} ms round trip just to get there.`}`,
+    out.push([`The client in ${NAME[client]} sends <code>UPDATE … WHERE id = 42</code>. The range holding id 42 has its leader in ${L.label}. ${client === lr ? 'Same region: about 0.5 ms one way.' : `Different region: half of a ${cl} ms round trip only to get there.`}`,
       () => { fly(cp, L.pos, 'var(--accent)', gen, 'write'); elapsed += cl / 2; paintStats(0); }]);
     out.push(['The leader appends the write to its Raft log. It is <b>not committed yet</b>: one copy could be lost with this server. That is 1 vote of the 2 needed.',
       () => { logs[L.id].textContent = 'log: w42 …'; nodes[L.id].setAttribute('fill', 'var(--accent-soft)'); paintStats(1); }]);

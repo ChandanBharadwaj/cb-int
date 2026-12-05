@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'index-not-used',
-  title: 'Why is my index ignored?',
+  title: 'Why isn’t my index used?',
   tagline: 'The planner uses an index only if two checks pass. It <b>can</b>: the condition matches the indexed expression, its operator class (the set of operators an index can answer) and its collation (text sort order). And it <b>wants to</b>: its row estimate says the index beats reading the whole table (a seq scan). Every “ignored index” fails one of the two.',
   tldr: {
     problem: 'An index exists, but EXPLAIN says Seq Scan and the query takes seconds. Or it was fast yesterday, and nothing in the code changed.',

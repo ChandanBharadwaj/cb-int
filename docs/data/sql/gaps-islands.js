@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'gaps-islands',
-  title: 'Gaps & islands',
+  title: 'Gaps & islands, sessionization',
   tagline: 'Streaks, sessions, missing ids and merged time ranges are all one pattern. First, <b>find where a sequence breaks</b>. Then turn each unbroken run into a group key that GROUP BY can use.',
   tldr: {
     problem: 'A row doesn’t know about its neighbors. Questions like “longest login streak”, “split clicks into sessions” or “which invoice numbers are missing” all need to compare a row with the one before it.',

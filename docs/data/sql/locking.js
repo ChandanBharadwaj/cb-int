@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'locking',
-  title: 'Locking in Postgres',
+  title: 'Locks, SKIP LOCKED & lock queues',
   tagline: 'In Postgres, readers and writers don’t block each other, thanks to Multi-Version Concurrency Control (MVCC). Locks handle the rest: <b>8 table lock modes</b> and <b>4 row lock modes</b>. Waiters line up first-in, first-out (FIFO). That queue can turn a 1 ms migration into a 10-minute outage.',
   tldr: {
     problem: 'A harmless-looking <code>ALTER TABLE</code> freezes the whole app. A job queue with 20 workers processes one job at a time. Nobody can say which session blocks which.',

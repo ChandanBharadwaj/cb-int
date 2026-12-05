@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'constraints',
-  title: 'Constraints',
+  title: 'Constraints, deferrable & exclusion',
   tagline: 'Constraints are rules the database enforces for <b>every</b> writer, every time, even when requests run concurrently. Postgres has six: PRIMARY KEY, UNIQUE, FOREIGN KEY, CHECK, NOT NULL and EXCLUDE. Your Java validation is a hint. Constraints are the law.',
   tldr: {
     problem: 'Duplicate users from a double-click. Orphaned order items. Negative stock. Double-booked rooms. Each is a race condition or a bypass that checks in application code can’t stop.',

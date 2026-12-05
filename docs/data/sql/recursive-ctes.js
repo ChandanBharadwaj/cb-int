@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'recursive-ctes',
-  title: 'Recursive CTEs',
+  title: 'Recursive CTEs & graphs',
   tagline: '<code>WITH RECURSIVE</code> isn’t really recursion. It’s a <b>loop</b>. Postgres runs the starting query once. Then it feeds the <i>last iteration’s</i> new rows back into the recursive query, until that query returns nothing.',
   tldr: {
     problem: 'Trees (org charts, categories, comment threads) and graphs (dependencies, routes) have unknown depth. A fixed number of self-joins can’t walk them. If bad data contains a cycle (A → B → A), the query loops forever.',

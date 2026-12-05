@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'isolation-levels',
-  title: 'Isolation levels',
+  title: 'Isolation levels & anomalies',
   tagline: 'Two transactions run at the same time. What may each one see of the other? Postgres answers with <b>snapshots</b>: frozen views of which changes are visible (Multi-Version Concurrency Control, MVCC). READ COMMITTED (RC) takes a new snapshot for every statement. REPEATABLE READ (RR) keeps one snapshot for the whole transaction. SERIALIZABLE also tracks conflicts and <b>aborts</b> one transaction rather than let an anomaly through.',
   tldr: {
     problem: 'Two requests run the same “check, then write” code at the same moment. Both checks pass. Both writes succeed. The rule the check protected is now broken: stock goes negative, nobody is on call, or money is counted twice.',

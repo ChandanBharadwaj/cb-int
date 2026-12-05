@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'distributed-sql',
-  title: 'Distributed SQL: when one primary isn’t enough',
+  title: 'Distributed SQL & NewSQL',
   tagline: 'CockroachDB, Spanner and YugabyteDB copy every slice of data to several servers and make them vote (<b>consensus</b>). Writes survive the loss of a region. The price: every commit waits for a <b>round trip to a majority</b>. Aurora and Citus solve different problems. Most teams need read replicas and partitioning first.',
   tldr: {
     problem: '“We need to scale” leads teams to distributed SQL. They get 50–200 ms commits, new failure modes and a bigger bill. Often their write rate fits on one Postgres server.',

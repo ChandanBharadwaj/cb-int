@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'upsert-merge',
-  title: 'Upsert: ON CONFLICT and MERGE',
+  title: 'Upsert: ON CONFLICT, MERGE & RETURNING',
   tagline: '<code>INSERT … ON CONFLICT</code> inserts a row or updates the existing one in <b>one atomic step</b>, guarded by a unique index. <code>MERGE</code> looks similar, but it decides from its snapshot (the rows visible at statement start). Under concurrency it can still fail with unique_violation (23505).',
   tldr: {
     problem: 'App code that does “check if it exists, then insert or update” has a race. Two requests both see “not there” and both insert. With a unique constraint, one fails with unique_violation (23505). Without one, you get duplicate rows.',

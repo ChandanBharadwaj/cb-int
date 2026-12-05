@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'ctes',
-  title: 'CTEs: WITH queries',
+  title: 'CTEs: materialized vs inlined',
   tagline: 'A Common Table Expression (CTE) is a <b>named subquery</b>. Since Postgres 12 (PG12), the planner usually treats it exactly like one. The bugs come from the exceptions: materialization, data-modifying CTEs, and one shared snapshot.',
   tldr: {
     problem: 'Teams wrote CTEs for readability and got queries ~1000× slower, because before PG12 every CTE was materialized. Others relied on that as a planner hint, and their plans changed after upgrading. Data-modifying CTEs add a third trap: all sub-statements run against one snapshot, so a later step can’t see rows an earlier step changed.',

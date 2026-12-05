@@ -21,11 +21,11 @@ IA.widget('polyglot-persistence-cache', (root, ctx) => {
     const g = ++gen; db = 100; cache = null; log.innerHTML = ''; paint(); const w = () => sleep(reduced ? 300 : 1800);
     const S = [
       () => add('Reader A: GET price:42 → miss.', 'warn'),
-      () => add('Reader A: SELECT price → <b>100</b>… (then A is paused: GC, slow network)'),
+      () => add('Reader A: SELECT price → <b>100</b>… Then A pauses (a garbage-collection pause, a slow network).'),
       () => { db = 110; add('Writer B: UPDATE price = 110, COMMIT.'); },
       () => { cache = null; add('Writer B: DEL price:42 (nothing there yet).'); },
       () => { cache = 100; add('Reader A resumes: SET price:42 = <b>100</b>. The cache now holds an old value.', 'err'); },
-      () => add('Every reader gets 100 until the TTL expires. Mitigations: short TTLs, delete again after a delay (“delayed double delete”), versioned values (set only if newer), or invalidate from CDC events in commit order.', 'warn')
+      () => add('Every reader gets 100 until the time-to-live (TTL) expires. Fixes: a short TTL; delete the key again after a delay (“delayed double delete”); store a version and set only if newer; or invalidate from CDC events in commit order.', 'warn')
     ];
     for (const f of S) { if (g !== gen) return; f(); paint(); await w(); }
   });

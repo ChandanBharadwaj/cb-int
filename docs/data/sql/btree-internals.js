@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'btree-internals',
-  title: 'B-tree indexes from the inside',
+  title: 'B-tree internals & covering indexes',
   tagline: 'A B-tree is a <b>sorted list of keys split into 8 KB pages</b>, with a few levels of signpost pages on top. A lookup walks down from root to internal page to leaf. A range scan then walks <b>sideways along links between leaves</b>. In a multi-column index, column order decides which conditions can shorten that walk.',
   tldr: {
     problem: 'Teams add indexes by guesswork: <code>(created_at, tenant_id)</code> when queries filter <code>tenant_id = ?</code> first. Or a DESC sort the index can’t serve. Or an “index-only” scan that still reads the table for every row.',

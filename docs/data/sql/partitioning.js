@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'partitioning',
-  title: 'Table partitioning',
+  title: 'Table partitioning & pruning',
   tagline: 'A partitioned table is a <b>router</b> in front of ordinary tables. Each row goes to the one partition whose bounds match its key. Queries that filter on the key skip the other partitions. Old data leaves with a <code>DROP TABLE</code> instead of a giant <code>DELETE</code>.',
   tldr: {
     problem: 'A 4 TB events table. Deleting last year’s rows takes days and leaves the table full of dead rows. Vacuum never finishes. Every index is too big to stay in memory.',

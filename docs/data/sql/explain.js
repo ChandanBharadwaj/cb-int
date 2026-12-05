@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'explain',
-  title: 'Reading EXPLAIN',
+  title: 'Reading EXPLAIN ANALYZE',
   tagline: 'A plan is a <b>tree of iterators</b>: nodes that hand rows to their parent one at a time. Rows flow from the leaves up to the root. Read the tree bottom-up and multiply by <code>loops</code>. Then find the node where the <b>estimated and actual row counts disagree</b>. That is usually where the slow query starts.',
   tldr: {
     problem: 'A query that ran in 20 ms yesterday takes 40 s today. The SQL did not change, but the <i>plan</i> did. EXPLAIN is the only way to see the plan.',

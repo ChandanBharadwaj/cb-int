@@ -1,7 +1,7 @@
 IA.register({
   track: 'sql',
   slug: 'schema-design',
-  title: 'Schema design for Postgres',
+  title: 'Schema design, tenancy & IDs',
   tagline: 'Normalize so every fact lives in <b>one place</b>. Then copy data (denormalize) only where a measured, hot read needs it. Add soft deletes that keep uniqueness working, a multi-customer (tenancy) model that scales, and primary keys that keep indexes compact.',
   tldr: {
     problem: 'The schema is the hardest thing to change later. Duplicated facts drift apart. Soft-deleted users can’t sign up again. Random UUID keys bloat indexes. A tenancy model chosen for 10 customers breaks down at 10,000.',
