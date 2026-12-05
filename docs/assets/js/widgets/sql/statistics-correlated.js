@@ -23,8 +23,8 @@ IA.widget('statistics-correlated', (root, ctx) => {
     rows.forEach(([l, v, c]) => { const bad = c !== 'act' && (Math.max(v, 1) / Math.max(act, 1) >= 10 || Math.max(act, 1) / Math.max(v, 1) >= 10);
       bars.append(el('div', { class: `w-stats-c-row ${c}${bad ? ' bad' : ''}` }, el('span', { text: l }), el('div', null, el('div', { class: 'w-stats-c-bar', style: { width: (100 * v / max) + '%' } })), el('span', { text: 'rows=' + v }))); });
     const msg = {
-      none: `Independence: P(city07) × P(${z}) = 0.05 × 0.01 = 0.0005 → 20,000 × 0.0005 = <b>10</b>. ${q === 'match' ? 'Real: 200. 20× too low, so the planner may pick a nested loop.' : 'Real: 0. Close by luck.'}`,
-      dep: `Functional dependency zip ⇒ city with degree 1.0: P = P(zip) × (d + (1 − d) × P(city)) = 0.01 → <b>200</b>. ${q === 'match' ? 'Exact.' : 'But dependencies assume the values are <i>compatible</i>. z123 belongs to city12, so the real count is 0. Dependencies cannot see that.'}`,
+      none: `Independence: P(city07) × P(${z}) = 0.05 × 0.01 = 0.0005 → 20,000 × 0.0005 = <b>10</b>. ${q === 'match' ? 'Real: 200. The estimate is 20× too low, so the planner may pick a nested loop.' : 'Real: 0. The estimate is close only by luck.'}`,
+      dep: `Functional dependency zip ⇒ city with degree 1.0: P = P(zip) × (d + (1 − d) × P(city)) = 0.01 → <b>200</b>. ${q === 'match' ? 'Exact.' : "But dependencies assume the two values belong together. z123 belongs to city12, so the real count is 0. Dependency statistics can’t detect that."}`,
       mcv: `The multi-column MCV list stores actual (city, zip) combinations and their frequencies. ${q === 'match' ? '(city07, z073) is in the list with frequency 0.01 → <b>200</b>.' : '(city07, z123) never occurs, so the estimate drops to <b>1</b> (the minimum). Only mcv catches impossible combinations.'}`
     };
     cap.firstChild.innerHTML = msg[mode];

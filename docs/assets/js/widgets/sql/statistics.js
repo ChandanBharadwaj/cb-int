@@ -78,14 +78,14 @@ IA.widget('statistics', (root, ctx) => {
     slOut.textContent = `income < ${C}`;
     if (step >= 5) { const e = estimate(C); const rows = (x) => Math.round(x * 60000).toLocaleString('en-US');
       stats.append(el('span', { class: 'w-stat', html: `estimate <b>${rows(e.sel)}</b> rows` }), el('span', { class: 'w-stat', html: `actual <b>${rows(e.actual)}</b> rows` }), el('span', { class: 'w-stat', html: `error <b>${e.actual ? (e.sel / e.actual).toFixed(2) + '×' : '-'}</b>` }));
-      if (step === 5) narr.firstChild.innerHTML = `<code>income &lt; ${C}</code> on a 60,000-row table: MCVs below ${C} give <b>${e.mcvBelow.toFixed(3)}</b>. Histogram: ${e.detail || (e.h >= 1 ? 'all buckets' : 'no buckets')} = ${e.h.toFixed(3)} × (1 − ${e.mcvFrac.toFixed(3)} MCV share) = ${(e.h * (1 - e.mcvFrac)).toFixed(3)}. Selectivity ${e.sel.toFixed(3)}. Drag the slider; try fewer buckets.`; }
+      if (step === 5) narr.firstChild.innerHTML = `<code>income &lt; ${C}</code> on a 60,000-row table: MCVs below ${C} give <b>${e.mcvBelow.toFixed(3)}</b>. Histogram: ${e.detail || (e.h >= 1 ? 'all buckets' : 'no buckets')} = ${e.h.toFixed(3)} × (1 − ${e.mcvFrac.toFixed(3)} MCV share) = ${(e.h * (1 - e.mcvFrac)).toFixed(3)}. Selectivity ${e.sel.toFixed(3)}. Drag the slider, and try fewer buckets.`; }
   }
   const WHY = [
-    () => 'ANALYZE reads a random sample of rows (300 × statistics target = 30,000 by default). Here: 60 sampled values of <code>income</code>.',
-    () => `Values that are clearly more common than the rest go into the <b>MCV list</b> with their frequencies: 150 appears 7 times (${(7 / 60).toFixed(3)}), 600 appears 5 times.`,
-    () => 'MCVs are taken out. The histogram only describes the <b>remaining</b> values, so a frequent value cannot distort a bucket.',
+    () => 'ANALYZE reads a random sample of rows: 300 × statistics target, or 30,000 by default. Here it samples 60 values of <code>income</code>.',
+    () => `Values that are much more common than the rest go into the <b>most-common-values (MCV) list</b> with their frequencies. 150 appears 7 times (${(7 / 60).toFixed(3)}), and 600 appears 5 times.`,
+    () => 'The MCVs are taken out. The histogram describes only the <b>remaining</b> values, so a frequent value can’t distort a bucket.',
     () => `The remaining ${48} values are sorted and cut into ${B} buckets with the <b>same number of values</b> each (equi-depth). The cut points are <code>histogram_bounds</code>.${dist === 'skew' ? ' Dense low values give narrow buckets.' : ''}`,
-    () => 'Each bucket holds the same share of rows. The planner assumes values are spread evenly <i>inside</i> a bucket, so narrow buckets mean high density.',
+    () => 'Each bucket holds the same share of rows. The planner assumes values are spread evenly <i>inside</i> a bucket. So a narrow bucket means many rows per value range.',
     () => ''
   ];
   async function step() { if (k >= STEPS) return false; const s = k++; render(s); if (s < 5) narr.firstChild.innerHTML = WHY[s](); if (k >= STEPS) { bStep.disabled = true; narr.firstChild.innerHTML += ' For <code>= 150</code> the planner uses the MCV frequency (0.117). For a non-MCV value like <code>= 333</code>: (1 − 0.2) / (n_distinct − 2).'; } return true; }
