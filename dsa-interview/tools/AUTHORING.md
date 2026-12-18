@@ -94,7 +94,7 @@ The old site pushed every algorithm through one grey-box stepper. Do the opposit
 - Show the state the algorithm keeps (`k.vars`), and when code matters show it next to the picture and move the marker (`k.code`). Code panel lines: 46 characters or fewer.
 - Colour means the same thing everywhere. States: `active` (the thing being worked on), `compare` (being looked at), `done` (final), `frontier` (waiting / seen), `path` (the answer), `bad` (violation, rejected), `dim` (ruled out). Add a `k.legend` when you use three or more.
 - Custom SVG is encouraged. Draw with `k.s(...)`, reuse classes `g-node`, `g-edge`, `g-wt`, `g-badge` plus `s-<state>` so both themes work. Never hard-code a colour: use `var(--v-*)`, `var(--accent)`, `var(--text)`, `var(--text-soft)`, `var(--border)`.
-- **Phone first.** Everything must read at 390 px wide. SVG text shrinks with the drawing, so keep a `viewBox` with text at 440 units wide or less and font size 12 or more. Tapes: 12 cells or fewer. Grids: 8 columns or fewer. Tool rows wrap; test it.
+- **Phone first.** Everything must read at 390 px wide. SVG text shrinks with the drawing, so keep a `viewBox` with text at 440 units wide or less and font size 12 or more. On wide screens an SVG inside `.viz-stage` or `figure.fig` is capped at 640 px and centred, so a 440-unit drawing never balloons (add class `wide` to the `<svg>` to opt out). Tapes: 12 cells or fewer. Grids: 8 columns or fewer. Tool rows wrap; test it.
 - Motion explains, never decorates. No autoplay loops that distract. Honour `k.reduced`.
 - Widget ids are `pNN-name` (for example `p06-merge`), unique across the site.
 - A widget must not throw for any input the reader can type. Validate with `k.ints` and mark bad input with `field.bad(true)`.
