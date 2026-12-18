@@ -135,6 +135,8 @@
         wrap.appendChild(b);
       });
       wrap.value = value;
+      /* set(v): select a button from code, without firing `on` */
+      wrap.set = function (v) { [].forEach.call(wrap.children, function (c, i) { var ov = Array.isArray(options[i]) ? options[i][0] : options[i]; c.classList.toggle('on', ov === v); }); wrap.value = v; };
       return wrap;
     };
 
@@ -252,7 +254,7 @@
     k.graph = function (o) {
       var r = o.r || 20, mid = 'ar' + (++uid);
       var svg = s('svg', { viewBox: '0 0 ' + o.w + ' ' + o.h, role: 'img', 'aria-label': o.label || 'diagram' },
-        s('defs', s('marker', { id: mid, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse' },
+        s('defs', s('marker', { id: mid, viewBox: '0 0 10 10', refX: 9, refY: 5, markerWidth: 10, markerHeight: 10, markerUnits: 'userSpaceOnUse', orient: 'auto-start-reverse' },
           s('path', { d: 'M0,0 L10,5 L0,10 z', class: 'g-arrow' }))));
       var gE = s('g'), gN = s('g'), gB = s('g');
       svg.appendChild(gE); svg.appendChild(gN); svg.appendChild(gB);

@@ -91,11 +91,12 @@ The old site pushed every algorithm through one grey-box stepper. Do the opposit
 - Put a widget **where the idea is introduced**, not in a gallery at the end.
 - Build frames by **running the real algorithm** inside the widget and recording a snapshot per step. Never hand-type a frame list. Then the reader's own input works, so offer it (`k.input`, `k.slider`, `k.seg`, click a node, Shuffle).
 - Every frame's `note` says what happened **and why**, in a full sentence, with the actual values. Not "i = 3".
-- Show the state the algorithm keeps (`k.vars`), and when code matters show it next to the picture and move the marker (`k.code`). Code panel lines: 46 characters or fewer.
+- Show the state the algorithm keeps (`k.vars`), and when code matters show it next to the picture and move the marker (`k.code`). Code panel lines: 42 characters or fewer (`k.split` gives the panel a bit under half the width; use `k.row` for an even split).
 - Colour means the same thing everywhere. States: `active` (the thing being worked on), `compare` (being looked at), `done` (final), `frontier` (waiting / seen), `path` (the answer), `bad` (violation, rejected), `dim` (ruled out). Add a `k.legend` when you use three or more.
 - Custom SVG is encouraged. Draw with `k.s(...)`, reuse classes `g-node`, `g-edge`, `g-wt`, `g-badge` plus `s-<state>` so both themes work. Never hard-code a colour: use `var(--v-*)`, `var(--accent)`, `var(--text)`, `var(--text-soft)`, `var(--border)`.
 - **Phone first.** Everything must read at 390 px wide. SVG text shrinks with the drawing, so keep a `viewBox` with text at 440 units wide or less and font size 12 or more. On wide screens an SVG inside `.viz-stage` or `figure.fig` is capped at 640 px and centred, so a 440-unit drawing never balloons (add class `wide` to the `<svg>` to opt out). Tapes: 12 cells or fewer. Grids: 8 columns or fewer. Tool rows wrap; test it.
 - Motion explains, never decorates. No autoplay loops that distract. Honour `k.reduced`.
+- Small helpers for custom drawings: class `viz-glide` (adds transform/opacity/fill transitions to any element you move), `<div class="viz-meter" style="--pct:40%"><i></i></div>` (a progress bar; `--mc` sets its colour). If you need more CSS, inject one `<style id="pNN-style">` from your viz file and prefix every class with `pNN-`.
 - Widget ids are `pNN-name` (for example `p06-merge`), unique across the site.
 - A widget must not throw for any input the reader can type. Validate with `k.ints` and mark bad input with `field.bad(true)`.
 
@@ -155,7 +156,7 @@ Every page should, somewhere and in whatever order suits it: say what you need t
 - At least 4 widgets, at least one hands-on and one that shows the trade-off moving (a slider that changes error, memory, latency or load).
 - Runnable Java for the core of each main algorithm, small enough to read (40 to 120 lines each), shown on the page and mirrored in `code/NN-slug/`.
 - A section on where it runs, with specifics you are sure of, and one on how it fails in production.
-- "Asked in interviews" as `details.sol` blocks with id `qNN-…` and a summary like `<span class="badge medium">medium</span> Design a … — system design` (no LeetCode number needed), each with a full written answer.
+- "Asked in interviews" as `details.sol` blocks with id `qNN-…` and a summary like `<span class="badge medium">medium</span> Design a … · system design` (no LeetCode number, no em dash), each with a full written answer.
 - Target 45 to 75 KB of HTML.
 - Badges: `<span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside …</span>`.
 
@@ -197,7 +198,7 @@ Parts and pager order (previous → next):
 41-memory-management           bump, free-list, buddy and slab allocators; reference counting; mark-sweep, copying, generational and concurrent (tri-colour) collectors
 ```
 
-Link across pages freely (`28-probabilistic-structures.html#bloom`), but only to ids that exist: the checker verifies them. For Part 2 pages still being written, link to the page without an anchor.
+Link across pages freely (`28-probabilistic-structures.html#bloom`), but only to ids that exist: the checker verifies them. For Part 2 pages still being written, link to the page without an anchor. The checker skips links to Part 2 pages that do not exist yet.
 
 ## 7. Done means
 

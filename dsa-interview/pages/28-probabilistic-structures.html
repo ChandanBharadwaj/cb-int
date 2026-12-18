@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>28 · Probabilistic structures — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/28-probabilistic-structures.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Probabilistic structures</h1>
+<p class="subtitle">Small structures that answer "have I seen this?", "how often?" and "how many different?" for billions of items, by accepting a small, known error.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Cassandra, RocksDB, Redis, Trino, BigQuery, Caffeine</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Hash every item, keep a few bits or counters instead of the item, and you can answer set and counting questions in fixed memory, with an error you choose in advance.</p>
+  <div class="facts">
+    <div class="fact"><b>~10 bits</b><span>per item for a Bloom filter with 1% false positives, whatever the item size.</span></div>
+    <div class="fact"><b>12 KB</b><span>for Redis to count billions of distinct items within about 0.81%.</span></div>
+    <div class="fact"><b>one-sided</b><span>Bloom never misses an added item. Count-Min never under-counts.</span></div>
+    <div class="fact"><b>mergeable</b><span>Sketches built on 50 servers combine into one, as if one server saw everything.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>This page opens Part 2 of the runbook. Part 1 (pages 00 to 27) covers the algorithms interviews ask you to write on a whiteboard. Part 2 covers the algorithms that databases, caches and search engines run in production, which most interview guides skip.</p>
+<p>You need two ideas from earlier pages. Each gets a one-line reminder here.</p>
+<ul>
+  <li><strong>Hashing</strong> (<a href="01-arrays-hashing.html">01 · Arrays and hashing</a>). A <dfn>hash function</dfn> turns any value (a string, a number) into a fixed-size number that looks random. The same input always gives the same number. Two different inputs giving the same number is called a <dfn>collision</dfn>.</li>
+  <li><strong>Bits</strong> (<a href="22-bit-manipulation.html">22 · Bit manipulation</a>). A <code>long</code> is 64 separate on/off switches. <code>x |= 1L &lt;&lt; i</code> turns switch <code>i</code> on, and <code>(x &amp; (1L &lt;&lt; i)) != 0</code> reads it.</li>
+</ul>
+<p>One structure also uses a heap. A <dfn>min-heap</dfn> keeps the smallest of its items on top and takes O(log k) per insert (<a href="12-heaps.html">12 · Heaps</a>).</p>
+
+<h2 id="why">Why exact answers stop being affordable</h2>
+<p>A <code>HashSet</code> answers "have I seen this?" exactly. A <code>HashMap&lt;String, Long&gt;</code> answers "how often?" exactly. Both work by <strong>storing every distinct item</strong>, so their memory grows with the number of distinct items.</p>
+<p>That is fine for a million items. Now take four jobs that real services have:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>The job</th><th>The exact way</th><th>What it costs</th></tr>
+  <tr><td>Is this username one of our 1 billion?</td><td>A set of all names.</td><td>The names alone are about 10 GB. A Java <code>HashSet&lt;String&gt;</code> needs several times that, because every entry is several objects.</td></tr>
+  <tr><td>How many different visitors came today?</td><td>A set of visitor ids per day.</td><td>100 million ids at 8 bytes each is 800 MB. Per day, per page, per country.</td></tr>
+  <tr><td>Which 10 search queries are most common right now?</td><td>A map from query to count.</td><td>Most queries are typed once. The map fills with millions of entries that never matter.</td></tr>
+  <tr><td>Which stored documents are nearly the same as this one?</td><td>Compare word sets pair by pair.</td><td>100 million documents make 5 × 10¹⁵ pairs.</td></tr>
+</table>
+</div>
+<p>In each case the service does not need a perfect answer. "About 41.3 million visitors, give or take 1%" is as useful as the exact number. A <dfn>probabilistic data structure</dfn> (also called a <dfn>sketch</dfn>: a small summary of a large data set) uses that freedom. It throws the items away and keeps only a few bits or counters per hash.</p>
+<p>Every structure on this page follows the same three steps:</p>
+<ol class="steps">
+  <li><b>Hash the item.</b> The hash looks random, so items spread evenly over the structure, whatever the real data looks like.</li>
+  <li><b>Update a tiny fixed-size array.</b> Set a bit, add 1 to a counter, or keep a maximum. Never store the item.</li>
+  <li><b>Answer from the array, with a stated error.</b> The error has a formula. You pick the error you can live with, and the formula tells you the memory.</li>
+</ol>
+<p>A <dfn>stream</dfn> is data that arrives one item at a time and is too large to keep: clicks, log lines, queries. Sketches are built for streams: each item is processed once, in O(1) time, and then forgotten.</p>
+<div class="decide">
+  <div><span>"Have I seen this item before?"</span><span>→</span><span><a href="#bloom">Bloom filter</a> or <a href="#deletable">cuckoo filter</a></span></div>
+  <div><span>"About how many times have I seen it?"</span><span>→</span><span><a href="#cms">Count-Min Sketch</a></span></div>
+  <div><span>"How many different items were there?"</span><span>→</span><span><a href="#hll">HyperLogLog</a></span></div>
+  <div><span>"How similar are these two sets?"</span><span>→</span><span><a href="#minhash">MinHash</a></span></div>
+  <div><span>"Give me a fair random sample of the stream."</span><span>→</span><span><a href="#reservoir">Reservoir sampling</a></span></div>
+  <div><span>"What is the 99th-percentile latency?"</span><span>→</span><span><a href="#quantiles">A quantile sketch</a></span></div>
+</div>
+
+<h2 id="bloom">Bloom filter: "definitely not" or "probably yes"</h2>
+<p><strong>The problem.</strong> A sign-up form must say whether <code>chandan42</code> is taken. You have 1 billion usernames in a database, and each lookup there costs a network round trip and maybe a disk read. Most names that people type are free, so most of those lookups return "not found". You want to skip them.</p>
+<p><strong>The obvious way.</strong> Keep all the names in memory in a <code>HashSet</code>. That is tens of gigabytes on every web server.</p>
+<p><strong>The idea.</strong> Keep an array of bits, all 0 at the start. To add a name, hash it several ways and set those bits to 1. To check a name, hash it the same ways and look at those bits. If any of them is 0, the name was never added. A <dfn>Bloom filter</dfn> is that bit array plus the hash functions. It was described by Burton Bloom in 1970.</p>
+
+<figure class="viz" data-viz="p28-bloom" data-title="A Bloom filter you can fill up" data-tag="try it" data-hint="Check a word, add a word, then shrink the array or add more words and watch the false-positive rate climb."></figure>
+
+<p>Two symbols are used from here on: <code>m</code> is the number of bits, and <code>k</code> is the number of hash functions.</p>
+<ol class="steps">
+  <li><b>Add.</b> Compute k hash values of the item. Take each one modulo m to get a position. Set those k bits to 1.</li>
+  <li><b>Check.</b> Compute the same k positions. If every bit is 1, answer "probably present". If any bit is 0, answer "definitely absent".</li>
+</ol>
+
+<h3>Why it never misses, and why it sometimes lies</h3>
+<p>Bits only ever change from 0 to 1. So once an item is added, its k bits stay 1 for ever, and a check for that item always finds them. A Bloom filter therefore has <strong>no false negatives</strong>. A <dfn>false negative</dfn> would be the answer "absent" for an item that was added.</p>
+<p>The other mistake can happen. Several other items may, between them, have set all k bits of an item that was never added. The filter then answers "probably present". This is a <dfn>false positive</dfn>. In the widget, add a few random words and then check words you never added: sooner or later one passes.</p>
+<div class="why"><strong>Why a one-sided error is useful.</strong> The filter sits in front of something slow. "Definitely absent" is always right, so you skip the slow lookup. "Probably present" means you do the slow lookup, which gives the exact answer. A false positive costs one wasted lookup. It never produces a wrong result.</div>
+
+<figure class="fig">
+<svg viewBox="0 0 340 236" style="max-width:520px;margin:0 auto" role="img" aria-label="A Bloom filter in front of a disk lookup">
+  <defs><marker id="p28a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box" x="110" y="6" width="120" height="42" rx="10"/><text class="f-t" x="170" y="24" text-anchor="middle">get(key)</text><text class="f-s" x="170" y="39" text-anchor="middle">a read arrives</text>
+  <path class="f-line" d="M170,48 V74" marker-end="url(#p28a)"/>
+  <rect class="f-box a" x="90" y="76" width="160" height="50" rx="10"/><text class="f-t" x="170" y="97" text-anchor="middle">Bloom filter</text><text class="f-s" x="170" y="114" text-anchor="middle">in memory, ~10 bits per key</text>
+  <path class="f-line" d="M130,126 C120,146 96,150 86,170" marker-end="url(#p28a)"/>
+  <path class="f-line" d="M210,126 C220,146 244,150 254,170" marker-end="url(#p28a)"/>
+  <text class="f-s" x="62" y="150" text-anchor="middle">a bit is 0</text>
+  <text class="f-s" x="282" y="150" text-anchor="middle">all bits are 1</text>
+  <rect class="f-box g" x="6" y="172" width="156" height="56" rx="10"/><text class="f-t" x="84" y="195" text-anchor="middle">"definitely not"</text><text class="f-s" x="84" y="213" text-anchor="middle">skip the disk read</text>
+  <rect class="f-box y" x="178" y="172" width="156" height="56" rx="10"/><text class="f-t" x="256" y="191" text-anchor="middle">"maybe"</text><text class="f-s" x="256" y="207" text-anchor="middle">read the file and get</text><text class="f-s" x="256" y="221" text-anchor="middle">the real answer</text>
+</svg>
+<figcaption>Where a Bloom filter sits: in memory, in front of a slow exact lookup. It can only save work, never change the answer.</figcaption>
+</figure>
+
+<h3>Why you cannot delete</h3>
+<p>Suppose <code>kafka</code> and <code>redis</code> both set bit 9. To delete <code>kafka</code> you would have to clear its bits. Clearing bit 9 also removes one of the bits of <code>redis</code>, so a later check for <code>redis</code> finds a 0 and answers "definitely absent". That is a false negative, the one mistake the filter promised never to make. A bit does not remember how many items set it, so it is never safe to clear. The <a href="#deletable">next section</a> shows two structures that fix this.</p>
+
+<h2 id="bloom-size">Sizing a Bloom filter</h2>
+<p>You control two numbers: how many bits to give each item, and how many hash functions to use. Call the number of items you expect <code>n</code>.</p>
+<p>After n items are added with k hashes each, the chance that one particular bit is still 0 is about <code>e^(−kn/m)</code>. (Each of the kn bit-settings misses that bit with probability 1 − 1/m, and <code>(1 − 1/m)^(kn)</code> is close to <code>e^(−kn/m)</code>.) A stranger is accepted only if all k of its bits are 1, so:</p>
+<pre class="code"><code>false-positive rate  p  ≈  (1 − e^(−k·n/m))^k</code></pre>
+<p>In words: take the fraction of bits that are 1, and raise it to the power k, because a stranger needs k lucky hits in a row.</p>
+<p>The number of hash functions pulls in two directions. More hashes mean a stranger needs more lucky hits, which lowers the error. More hashes also fill the array faster, which raises it. The best balance is when <strong>half the bits are 1</strong>, and that happens at:</p>
+<pre class="code"><code>best k  =  (m / n) · ln 2  ≈  0.69 × bits per item
+
+bits per item  m / n  =  −ln p / (ln 2)²  ≈  1.44 × log₂(1 / p)</code></pre>
+<p>In words: the memory per item depends only on the error you want, not on how big the items are. A 5-character username and a 2 KB URL cost the same. Each time you want the error ten times smaller, you pay about 4.8 more bits per item.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Target false-positive rate</th><th>Bits per item</th><th>Best k</th><th>1 billion items</th></tr>
+  <tr><td>10%</td><td>4.8</td><td>3</td><td>0.6 GB</td></tr>
+  <tr><td>1%</td><td>9.6</td><td>7</td><td>1.2 GB</td></tr>
+  <tr><td>0.1%</td><td>14.4</td><td>10</td><td>1.8 GB</td></tr>
+  <tr><td>0.01%</td><td>19.2</td><td>13</td><td>2.4 GB</td></tr>
+</table>
+</div>
+<p>So the username check fits in about 1.2 GB at 1% error, instead of tens of gigabytes. Move the sliders to see the trade-off. The solid line is the error for your k. The dashed line is the best any k can do at that size.</p>
+
+<figure class="viz" data-viz="p28-bloom-size" data-title="Memory against error: sizing a Bloom filter" data-tag="trade-off" data-hint="Drag bits per item to buy accuracy with memory. Then drag k away from the best value and watch the error rise on both sides."></figure>
+
+<h3>Getting k hash functions from two</h3>
+<p>Computing 7 or 10 separate hashes for every item is slow. Kirsch and Mitzenmacher showed in 2006 that you only need two. Compute two hash values <code>h1</code> and <code>h2</code>, then use <code>h1 + i·h2</code> for i = 0, 1, …, k − 1. The false-positive rate stays practically the same as with k independent hashes. This is called <dfn>double hashing</dfn>, and production Bloom filters (Guava's, for example) do this. A common shortcut is to compute one 64-bit hash and use its two halves as <code>h1</code> and <code>h2</code>.</p>
+
+<p class="code-title">BloomFilter.java · the core (full file with tests: code/28-probabilistic-structures)</p>
+<pre class="code"><code>public class BloomFilter {
+    private final long[] bits;   // the bit array, 64 bits per long
+    private final int m;         // number of bits
+    private final int k;         // bits set per key
+
+    /** Size the filter for n expected keys and a target false-positive rate p. */
+    public BloomFilter(int n, double p) {
+        double ln2 = Math.log(2);
+        this.m = (int) Math.ceil(-n * Math.log(p) / (ln2 * ln2));     // m = -n ln p / (ln 2)^2
+        this.k = Math.max(1, (int) Math.round((double) m / n * ln2)); // k = (m / n) ln 2
+        this.bits = new long[(m + 63) / 64];
+    }
+
+    public void add(String key) {
+        long h = hash64(key);
+        int h1 = (int) h, h2 = (int) (h &gt;&gt;&gt; 32) | 1;   // two hashes from one 64-bit hash
+        for (int i = 0; i &lt; k; i++) {
+            int pos = Math.floorMod(h1 + i * h2, m);   // double hashing: h1 + i * h2
+            bits[pos &gt;&gt;&gt; 6] |= 1L &lt;&lt; (pos &amp; 63);       // long number pos / 64, bit pos % 64
+        }
+    }
+
+    /** false = certainly never added. true = added, or an unlucky collision. */
+    public boolean mightContain(String key) {
+        long h = hash64(key);
+        int h1 = (int) h, h2 = (int) (h &gt;&gt;&gt; 32) | 1;
+        for (int i = 0; i &lt; k; i++) {
+            int pos = Math.floorMod(h1 + i * h2, m);
+            if ((bits[pos &gt;&gt;&gt; 6] &amp; (1L &lt;&lt; (pos &amp; 63))) == 0) return false;   // one 0 bit is proof
+        }
+        return true;
+    }
+}</code></pre>
+<p>The test in the file adds 10,000 keys at a 1% target. It asserts that every added key is found, that <code>k</code> came out as 7, and that 100,000 keys never added are accepted between 0.5% and 2% of the time. The measured rate is 1.01%.</p>
+<div class="cx">
+  <div class="good"><b>O(k)</b><span>add and check: k bit operations, no matter how many items are stored</span></div>
+  <div class="good"><b>~1.44·log₂(1/p)</b><span>bits per item, independent of item size</span></div>
+  <div class="mid"><b>fixed size</b><span>you must guess n up front; overfilling raises the error</span></div>
+  <div class="bad"><b>no delete, no list</b><span>you cannot remove an item or read the items back</span></div>
+</div>
+<div class="warn"><strong>The hash must be a good one.</strong> The formulas assume hash values look uniformly random. Java's <code>String.hashCode()</code> is 32 bits and has visible patterns, so do not use it alone. Use a mixing hash such as MurmurHash3 or xxHash. The code on this page uses FNV-1a followed by the MurmurHash3 finishing step, which is enough for a demonstration.</div>
+
+<h2 id="deletable">Filters that can delete: counting Bloom and cuckoo</h2>
+<p><strong>The problem.</strong> A cache holds 50 million keys, and keys expire all day. A filter in front of it must forget a key when the cache drops it. A plain Bloom filter cannot.</p>
+
+<h3>Counting Bloom filter</h3>
+<p>Replace each bit with a small counter. Adding an item adds 1 to its k counters. Deleting subtracts 1. Checking asks whether all k counters are above 0. Now two items that share a position leave a 2 there, and removing one leaves a 1 for the other.</p>
+<p>The cost is memory. Counters are usually 4 bits wide, so a counting Bloom filter is <strong>4 times larger</strong> than the plain one for the same error. Two more risks come with it. A 4-bit counter that reaches 15 must stop counting and can then never be decremented safely. And deleting an item that was never added subtracts from other items' counters, which creates false negatives.</p>
+
+<h3>Cuckoo filter</h3>
+<p>A cuckoo filter takes a different route. It stores a <dfn>fingerprint</dfn> of each item: a short hash, say 12 bits, that stands in for the item. The table is an array of buckets, each with 4 slots. Every item has exactly <strong>two</strong> buckets it may live in.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 250" style="max-width:520px;margin:0 auto" role="img" aria-label="Cuckoo filter: a fingerprint has two candidate buckets">
+  <defs><marker id="p28b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box a" x="95" y="6" width="150" height="44" rx="10"/><text class="f-m" x="170" y="24" text-anchor="middle">"chandan42"</text><text class="f-s" x="170" y="40" text-anchor="middle">fingerprint = a7</text>
+  <path class="f-line a" d="M140,50 C128,80 106,84 103,112" marker-end="url(#p28b)"/>
+  <path class="f-line" d="M200,50 C212,80 232,84 235,112" marker-end="url(#p28b)"/>
+  <text class="f-s" x="58" y="78" text-anchor="middle">first bucket:</text><text class="f-s" x="58" y="92" text-anchor="middle">hash(key) = 1</text>
+  <text class="f-s" x="284" y="78" text-anchor="middle">second bucket:</text><text class="f-s" x="284" y="92" text-anchor="middle">1 XOR hash(a7) = 3</text>
+  <rect class="f-box" x="6" y="116" width="62" height="30" rx="6"/><rect class="f-box g" x="72" y="116" width="62" height="30" rx="6"/><rect class="f-box" x="138" y="116" width="62" height="30" rx="6"/><rect class="f-box" x="204" y="116" width="62" height="30" rx="6"/><rect class="f-box" x="270" y="116" width="62" height="30" rx="6"/>
+  <text class="f-m" x="37" y="135" text-anchor="middle">3c 91</text><text class="f-m" x="103" y="135" text-anchor="middle">a7 0e</text><text class="f-m" x="169" y="135" text-anchor="middle">5d</text><text class="f-m" x="235" y="135" text-anchor="middle">77 b2</text><text class="f-m" x="301" y="135" text-anchor="middle">e4</text>
+  <text class="f-s" x="37" y="161" text-anchor="middle">bucket 0</text><text class="f-s" x="103" y="161" text-anchor="middle">bucket 1</text><text class="f-s" x="169" y="161" text-anchor="middle">bucket 2</text><text class="f-s" x="235" y="161" text-anchor="middle">bucket 3</text><text class="f-s" x="301" y="161" text-anchor="middle">bucket 4</text>
+  <text class="f-s" x="170" y="188" text-anchor="middle">Check: look for a7 in buckets 1 and 3.</text>
+  <text class="f-s" x="170" y="205" text-anchor="middle">Delete: remove one a7 from either bucket.</text>
+  <text class="f-s" x="170" y="226" text-anchor="middle">Insert when both are full: evict a fingerprint</text>
+  <text class="f-s" x="170" y="242" text-anchor="middle">to its other bucket and take its slot.</text>
+</svg>
+<figcaption>Each bucket holds up to 4 fingerprints (two shown). The second bucket is computed from the first bucket and the fingerprint alone.</figcaption>
+</figure>
+<ol class="steps">
+  <li><b>Add.</b> Compute the fingerprint and the two buckets. Put the fingerprint in whichever has a free slot.</li>
+  <li><b>Both full.</b> Pick a fingerprint already sitting there, evict it, and take its slot. The evicted one moves to <em>its</em> other bucket, which may evict another. This is the cuckoo step, named after the bird that pushes other eggs out of a nest. Stop after a fixed number of moves (500 is common) and report the filter as full.</li>
+  <li><b>Check.</b> Look for the fingerprint in the two buckets: at most 8 slots.</li>
+  <li><b>Delete.</b> Find the fingerprint in one of the two buckets and clear that slot.</li>
+</ol>
+<p>The detail that makes eviction work: the filter no longer has the original key when it moves a fingerprint, so it cannot re-hash the key. Instead the second bucket is defined as <code>bucket1 XOR hash(fingerprint)</code>. XOR undoes itself, so from either bucket and the fingerprint you can always compute the other bucket.</p>
+<p>A false positive needs a stranger's fingerprint to equal one of the 8 it is compared with, so the rate is about <code>8 / 2^f</code> for f-bit fingerprints. For 12 bits that is 8 in 4,096, or 0.2%.</p>
+<div class="versus">
+  <div><h4>Bloom filter</h4><ul><li>No deletes.</li><li>About 1.44 × log₂(1/p) bits per item.</li><li>Adding never fails. Overfilling only raises the error.</li><li>k memory probes per check.</li></ul><div class="pick">Pick for write-once data such as an immutable file on disk.</div></div>
+  <div><h4>Counting Bloom filter</h4><ul><li>Deletes work.</li><li>About 4 times the memory of Bloom.</li><li>Counters can saturate.</li><li>k memory probes per check.</li></ul><div class="pick">Pick when you already run Bloom filters and need deletes with little new code.</div></div>
+  <div><h4>Cuckoo filter</h4><ul><li>Deletes work.</li><li>About (log₂(1/p) + 3) / 0.95 bits per item. That is smaller than Bloom once p is under about 0.4%, or under about 3% with the bucket-compression step from the original paper.</li><li>Adding can fail when the table is about 95% full.</li><li>2 memory probes per check.</li></ul><div class="pick">Pick for sets that change, at low error rates.</div></div>
+</div>
+<div class="warn"><strong>Two rules for deleting from a cuckoo filter.</strong> Only delete items you know were added: deleting a stranger can remove another item's identical fingerprint and cause a false negative. And the same item can be added at most 8 times (2 buckets × 4 slots) before its buckets are full.</div>
+
+<p class="code-title">CuckooFilter.java · add with eviction, check, delete</p>
+<pre class="code"><code>public boolean add(String key) {
+    long h = hash64(key);
+    short fp = fingerprint(h);                          // 16 bits, never 0 (0 means "empty slot")
+    int i1 = (int) (h &gt;&gt;&gt; 32) &amp; mask, i2 = altIndex(i1, fp);
+    if (put(i1, fp) || put(i2, fp)) { size++; return true; }
+    int i = (nextRandom() &amp; 1) == 0 ? i1 : i2;
+    for (int kick = 0; kick &lt; MAX_KICKS; kick++) {      // both full: evict someone and re-home them
+        int slot = nextRandom() &amp; (SLOTS - 1);
+        short evicted = buckets[i][slot];
+        buckets[i][slot] = fp;
+        fp = evicted;
+        i = altIndex(i, fp);                            // the evicted fingerprint's other bucket
+        if (put(i, fp)) { size++; return true; }
+    }
+    return false;   // too full: a real filter would resize
+}
+
+public boolean mightContain(String key) {
+    long h = hash64(key);
+    short fp = fingerprint(h);
+    int i1 = (int) (h &gt;&gt;&gt; 32) &amp; mask;
+    return has(i1, fp) || has(altIndex(i1, fp), fp);
+}
+
+public boolean remove(String key) {                     // only for keys you really added
+    long h = hash64(key);
+    short fp = fingerprint(h);
+    int i1 = (int) (h &gt;&gt;&gt; 32) &amp; mask;
+    if (take(i1, fp) || take(altIndex(i1, fp), fp)) { size--; return true; }
+    return false;
+}
+
+/** Depends only on (bucket, fingerprint), so it works without the key. XOR makes it its own inverse. */
+private int altIndex(int i, short fp) { return (i ^ (int) mix(fp &amp; 0xffff)) &amp; mask; }</code></pre>
+<p>The test fills 4,096 buckets to 85%, asserts no false negatives, removes half the keys and asserts the other half are all still found, then removes the rest and asserts every slot is empty again.</p>
+
+<h2 id="cms">Count-Min Sketch: how often have I seen this?</h2>
+<p><strong>The problem.</strong> A search service handles 500 million queries a day. You want the count for any query, mainly to find the popular ones. A <code>HashMap&lt;String, Long&gt;</code> needs an entry for every distinct query, and most queries appear once.</p>
+<p><strong>A first try.</strong> Use one array of counters and no keys. To count a query, hash it to a position and add 1. To read a count, hash and read. Memory is fixed, but two queries that hash to the same counter are added together, and you cannot tell.</p>
+<p><strong>The idea.</strong> Use several rows, each with its own hash function. A query collides with different neighbours in each row. Every one of its counters is too high or exactly right, never too low, so the <strong>smallest</strong> one is the closest to the truth. That is where the name comes from: count, then take the minimum.</p>
+
+<figure class="viz" data-viz="p28-cms" data-title="Count-Min Sketch: 4 rows of counters" data-tag="try it" data-hint="Tap a word in the list to see the four counters it reads. Tap a counter to see which words share it. Then shrink w."></figure>
+
+<p>The table has <code>d</code> rows (the depth) and <code>w</code> counters per row (the width).</p>
+<ol class="steps">
+  <li><b>Add an item.</b> For each row, hash the item with that row's hash function to pick one counter, and add 1 to it. That is d additions.</li>
+  <li><b>Estimate an item.</b> Read the same d counters and return the smallest.</li>
+</ol>
+
+<h3>Why it only over-estimates</h3>
+<p>Counters only go up. Each of an item's d counters received +1 every time that item was added, so each holds at least the true count. Anything extra came from other items that share the counter. The minimum over the rows picks the row where the item had the lightest neighbours. If in even one row the item was alone, the estimate is exact.</p>
+
+<h3>How large the error can be</h3>
+<p>Call the total number of additions <code>N</code>. In one row, those N additions are spread over w counters, so the average counter holds N / w. That is also the average amount of other traffic sitting on top of your item in that row.</p>
+<p>The standard guarantee turns this into two knobs:</p>
+<pre class="code"><code>w = ⌈e / ε⌉        d = ⌈ln(1 / δ)⌉
+
+estimate  ≤  true count + ε · N     with probability at least 1 − δ</code></pre>
+<p>In words: <code>ε</code> (epsilon) is the error you accept as a fraction of the whole stream, and it sets the width. <code>δ</code> (delta) is how often you accept being worse than that, and it sets the depth. The reasoning is short. In one row, the chance that the extra is more than e times the average is below 1/e. All d rows must be that unlucky for the minimum to be that bad, and that has probability (1/e)<sup>d</sup>.</p>
+<p>An example with real numbers: ε = 0.1% and δ = 1% give w = 2,719 and d = 5. That is 13,595 counters, about 109 KB with 8-byte counters, whether the stream has a million items or a trillion.</p>
+<div class="warn"><strong>The error is a share of the whole stream, not of the item.</strong> With N = 1 billion and ε = 0.1%, any estimate may be 1 million too high. For a query seen 40 million times that is a 2.5% error. For a query seen 12 times it is useless. A Count-Min Sketch is a tool for finding the frequent items in skewed data, not for counting rare ones.</div>
+
+<h3>Heavy hitters: the top k items of a stream</h3>
+<p>The sketch answers "how many?" for an item you name, but it cannot list items, because it stores none. To report the top 10 you add a second, small structure that stores candidates: a min-heap of 10 (item, estimate) pairs, with a hash map so you can find an item's entry.</p>
+<ol class="steps">
+  <li><b>Count.</b> Add the arriving item to the sketch and read its new estimate.</li>
+  <li><b>Already a candidate.</b> Update its estimate in the heap.</li>
+  <li><b>Not a candidate.</b> If the heap has fewer than 10 entries, insert it. Otherwise compare with the heap's smallest entry. If the new estimate is larger, remove the smallest and insert the new item.</li>
+</ol>
+<p>Memory is the sketch plus 10 entries. An item that is truly frequent keeps arriving, so its estimate keeps rising until it passes the weakest candidate.</p>
+<p>Two refinements are common. <dfn>Conservative update</dfn> adds 1 only to the counters that currently equal the item's minimum, which lowers the over-count and keeps the "never too low" property. And for counts that should fade over time, such as "popular in the last hour", systems halve every counter at intervals. Caffeine's cache does exactly this (see <a href="#real">where these run</a>).</p>
+
+<h3>Misra-Gries: the deterministic relative</h3>
+<p>The <dfn>Misra-Gries algorithm</dfn> finds frequent items with no hashing. Keep at most k − 1 counters, each labelled with an item. When an item arrives: if it has a counter, add 1. If not and a counter is free, give it one. If none is free, subtract 1 from every counter and drop those that reach 0. Every item that appears more than N / k times is guaranteed to hold a counter at the end. Its counts are too <em>low</em>, by at most N / k. The closely related <dfn>Space-Saving</dfn> algorithm is what many top-k implementations use. Choose these when you only need the top items. Choose a Count-Min Sketch when you also need a count for any item on demand, or when sketches from many machines must be merged by adding their tables.</p>
+
+<p class="code-title">CountMinSketch.java · the sketch and a top-k tracker</p>
+<pre class="code"><code>public class CountMinSketch {
+    private final long[][] table;   // d rows, w counters each
+    private final int d, w;
+    private long total;             // N: everything added so far
+
+    /** Error at most epsilon * N, except with probability delta. */
+    public CountMinSketch(double epsilon, double delta) {
+        this.w = (int) Math.ceil(Math.E / epsilon);        // wider rows = smaller error
+        this.d = (int) Math.ceil(Math.log(1 / delta));     // more rows  = fewer unlucky answers
+        this.table = new long[d][w];
+    }
+
+    public void add(String item, long count) {
+        long h = hash64(item);
+        int h1 = (int) h, h2 = (int) (h &gt;&gt;&gt; 32) | 1;
+        for (int row = 0; row &lt; d; row++)
+            table[row][Math.floorMod(h1 + row * h2, w)] += count;   // one counter per row
+        total += count;
+    }
+
+    /** The smallest of the item's d counters: the one polluted least by other items. */
+    public long estimate(String item) {
+        long h = hash64(item);
+        int h1 = (int) h, h2 = (int) (h &gt;&gt;&gt; 32) | 1;
+        long min = Long.MAX_VALUE;
+        for (int row = 0; row &lt; d; row++)
+            min = Math.min(min, table[row][Math.floorMod(h1 + row * h2, w)]);
+        return min;
+    }
+
+    /** Heavy hitters: the sketch scores every item, a small min-heap remembers the k best. */
+    public static final class TopK {
+        private final CountMinSketch sketch;
+        private final int k;
+        private final Map&lt;String, Long&gt; best = new HashMap&lt;&gt;();     // candidate -&gt; estimate
+        private final PriorityQueue&lt;String&gt; heap =                  // weakest candidate on top
+                new PriorityQueue&lt;&gt;((a, b) -&gt; Long.compare(est(a), est(b)));
+        private long est(String s) { return best.get(s); }
+
+        public void offer(String item) {
+            sketch.add(item, 1);
+            long e = sketch.estimate(item);
+            if (best.containsKey(item)) {               // already a candidate: refresh its score
+                heap.remove(item); best.put(item, e); heap.add(item);
+            } else if (best.size() &lt; k) {
+                best.put(item, e); heap.add(item);
+            } else if (e &gt; est(heap.peek())) {          // beats the weakest candidate: swap them
+                best.remove(heap.poll());
+                best.put(item, e); heap.add(item);
+            }
+        }
+    }
+}</code></pre>
+<p>The test streams 200,000 queries drawn from 20,000 distinct ones, where query number r is about 1/r as common as the first. It asserts that no estimate is below the true count, that at most 1% of items exceed the ε·N bound of 200 (in this run none do), and that the tracker ends holding the true top 5. The <code>heap.remove(item)</code> call scans the heap, which is fine for k = 10. For a large k, use an indexed heap or a <code>TreeSet</code>.</p>
+
+<h2 id="hll">HyperLogLog: how many different items?</h2>
+<p><strong>The problem.</strong> Count the <dfn>distinct</dfn> visitors to a site today, where distinct means each visitor counts once however many pages they load. This number is also called the <dfn>cardinality</dfn> of the set. The exact way keeps a set of every visitor id: 100 million ids at 8 bytes is 800 MB, for one counter on one day.</p>
+
+<h3>A coin-flip story</h3>
+<p>Imagine a room where everyone flips a coin until it lands heads, and tells you only how many tails they got first. Getting 0 tails happens half the time. Getting at least 3 tails in a row happens 1 time in 8. Getting at least 10 happens 1 time in 1,024.</p>
+<p>Now you are told only the <strong>record</strong>: the longest run of tails anyone in the room got. If the record is 2, the room is probably small. If the record is 10, there were probably about a thousand people, because that is how many attempts it takes to see a 1-in-1,024 event. So <code>2^record</code> is a rough guess of the crowd size, and remembering the record takes one small number.</p>
+<p>A hash value is a ready-made series of coin flips. Each bit of a good hash is 0 or 1 with equal chance. So "tails before the first heads" becomes "zero bits before the first 1 bit".</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Hash starts with</th><th>Chance for one item</th><th>You expect to see it once you have about</th></tr>
+  <tr><td><code>1…</code> (no zeros)</td><td>1 in 2</td><td>2 distinct items.</td></tr>
+  <tr><td><code>001…</code> (2 zeros)</td><td>1 in 8</td><td>8 distinct items.</td></tr>
+  <tr><td><code>00000 00001…</code> (9 zeros)</td><td>1 in 1,024</td><td>1,000 distinct items.</td></tr>
+  <tr><td>19 zeros, then a 1</td><td>1 in about a million</td><td>1 million distinct items.</td></tr>
+</table>
+</div>
+<p>This also explains why repeats do not matter. The same visitor always hashes to the same bits, so a returning visitor repeats an old result and cannot set a new record.</p>
+
+<h3>One record is too noisy, so keep many</h3>
+<p>A single record has two faults. Its guess is always a power of two. And one lucky item with 15 leading zeros among 100 items makes the guess 32,768. Select <strong>1</strong> register in the widget below to see how badly it does.</p>
+<p>The fix is to run many small experiments and combine them. HyperLogLog (Flajolet and others, 2007) does this with a single hash:</p>
+<ol class="steps">
+  <li><b>Split the hash.</b> The first p bits choose one of m = 2<sup>p</sup> slots, called <dfn>registers</dfn>. With p = 4 there are 16 registers.</li>
+  <li><b>Measure the rest.</b> In the remaining bits, count the zeros before the first 1 and add 1. Call this the <dfn>rank</dfn>. The bits <code>0001…</code> have rank 4.</li>
+  <li><b>Keep the record.</b> If the rank is higher than what the register holds, store it. Otherwise do nothing.</li>
+  <li><b>Combine.</b> Each register saw about 1/m of the items and suggests "about 2<sup>rank</sup>". Average those guesses across registers and scale by m.</li>
+</ol>
+
+<figure class="viz" data-viz="p28-hll" data-title="HyperLogLog: from hash bits to an estimate" data-tag="live" data-hint="Add one visitor at a time to follow the bits, or press Stream. The table runs the same stream through six sketch sizes."></figure>
+
+<h3>Why the average is a harmonic mean</h3>
+<p>An ordinary average would be ruined by one lucky register. If 15 registers suggest 32 and one suggests 32,768, the ordinary average is about 2,078.</p>
+<p>The <dfn>harmonic mean</dfn> is built to resist large outliers. You average the <em>reciprocals</em> (1 divided by each value) and then flip the result. A huge value has a tiny reciprocal, so it barely moves the average. For the same 16 values the harmonic mean is about 34.</p>
+<pre class="code"><code>estimate  =  α · m² / ( 2^(−R₁) + 2^(−R₂) + … + 2^(−R_m) )</code></pre>
+<p>In words: add up 1 / 2<sup>R</sup> over all registers, where R is the rank each one holds. Divide m by that sum to get the harmonic mean of the per-register guesses. Multiply by m again, because each register saw only one m-th of the items. Finally multiply by α (alpha), a constant close to 0.72 that removes a known upward bias.</p>
+<p>One special case matters in practice. When few items have arrived, many registers are still 0 and the formula over-estimates. Implementations then switch to <dfn>linear counting</dfn>: estimate from the number of empty registers V as <code>m · ln(m / V)</code>. The Java code below does this when the raw estimate is under 2.5 m.</p>
+
+<h3>Error and memory</h3>
+<p>The typical error (the <dfn>standard error</dfn>: about two thirds of estimates fall within it) is <code>1.04 / √m</code>. In words: to halve the error you need four times as many registers. The error does not depend on how many items you count.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Registers m</th><th>Standard error</th><th>Memory at 6 bits each</th></tr>
+  <tr><td>1,024</td><td>3.25%</td><td>768 bytes</td></tr>
+  <tr><td>4,096</td><td>1.63%</td><td>3 KB</td></tr>
+  <tr><td>16,384</td><td>0.81%</td><td>12 KB</td></tr>
+  <tr><td>65,536</td><td>0.41%</td><td>48 KB</td></tr>
+</table>
+</div>
+<p>A register only stores a rank, which is at most about 50 for a 64-bit hash, so 6 bits are enough. Redis uses exactly the third row: 16,384 registers of 6 bits, which is 12 KB per counter with a standard error of 0.81%. The "log log" in the name describes this: to count up to n you store numbers of size log n, which take log log n bits.</p>
+
+<h3>Merging: the property that makes it useful in a cluster</h3>
+<p>Two HyperLogLogs with the same m combine by taking, for each register, the <strong>larger</strong> of the two values. The result is identical, bit for bit, to the sketch you would get by feeding both streams into one. A visitor seen by both servers set the same register to the same rank on both, so they are counted once.</p>
+<p>This solves a problem exact counters cannot. You cannot add Monday's distinct count to Tuesday's to get the two-day distinct count, because some visitors came on both days. You <em>can</em> merge Monday's sketch with Tuesday's. Store one 12 KB sketch per day and you can answer "distinct visitors in any date range" by merging.</p>
+
+<p class="code-title">HyperLogLog.java · add, estimate, merge</p>
+<pre class="code"><code>public class HyperLogLog {
+    private final int p;             // precision: the first p bits of a hash choose the register
+    private final int m;             // number of registers = 2^p
+    private final byte[] registers;  // each holds the highest rank its items produced
+
+    public HyperLogLog(int p) {
+        this.p = p;
+        this.m = 1 &lt;&lt; p;
+        this.registers = new byte[m];
+    }
+
+    public void add(String item) {
+        long h = hash64(item);
+        int bucket = (int) (h &gt;&gt;&gt; (64 - p));               // top p bits: which register
+        long rest = h &lt;&lt; p;                                // the other 64 - p bits
+        int rank = Math.min(Long.numberOfLeadingZeros(rest), 64 - p) + 1;   // zeros before the first 1, plus 1
+        if (rank &gt; registers[bucket]) registers[bucket] = (byte) rank;      // keep the record
+    }
+
+    public long estimate() {
+        double sum = 0;
+        int empty = 0;
+        for (byte r : registers) {
+            sum += 1.0 / (1L &lt;&lt; r);          // 2^-r. Summing these builds the harmonic mean.
+            if (r == 0) empty++;
+        }
+        double alpha = 0.7213 / (1 + 1.079 / m);            // bias correction (valid for m &gt;= 128)
+        double raw = alpha * m * m / sum;
+        if (raw &lt;= 2.5 * m &amp;&amp; empty &gt; 0)                    // few items: count empty registers instead
+            return Math.round(m * Math.log((double) m / empty));
+        return Math.round(raw);
+    }
+
+    /** Union of two streams: keep the larger record in every register. Nothing is lost. */
+    public void merge(HyperLogLog other) {
+        for (int i = 0; i &lt; m; i++)
+            if (other.registers[i] &gt; registers[i]) registers[i] = other.registers[i];
+    }
+}</code></pre>
+<p>The test adds 1 million distinct strings to 4,096 registers and asserts the estimate is within three standard errors (4.9%). The run gives 1,021,624, an error of 2.16%. It then re-adds a third of the items and asserts the estimate is unchanged, and asserts that merging two overlapping sketches gives exactly the registers of one sketch fed everything. For readability this class uses one byte per register. Packing registers into 6 bits, as Redis does, saves a quarter of the memory.</p>
+<div class="note"><strong>HyperLogLog++.</strong> Google's 2013 refinement is what most engines ship today. It uses a 64-bit hash so very large counts stay accurate, stores small sets in a compact sparse form, and corrects the bias in the range between linear counting and the main formula.</div>
+
+<h2 id="minhash">MinHash: how similar are two sets?</h2>
+<p><strong>The problem.</strong> A news aggregator receives the same agency article from 40 sites, each with a different header and footer. You want to group near-copies. First you need a number for "how similar".</p>
+<p>Treat each document as a set of pieces. A common choice is <dfn>shingles</dfn>: every run of a few consecutive words. The <dfn>Jaccard similarity</dfn> of two sets is the size of their overlap divided by the size of their union:</p>
+<pre class="code"><code>J(A, B)  =  |A ∩ B| / |A ∪ B|        0 = nothing shared,  1 = identical sets</code></pre>
+<p>Computing this exactly needs both full sets, and comparing every pair of 100 million documents is far too many comparisons.</p>
+<p><strong>The idea.</strong> Hash every element of a set and keep only the <strong>smallest</strong> hash value. Do the same for the other set with the same hash function. The chance that the two minimums are equal is exactly the Jaccard similarity. Repeat with k different hash functions, and the fraction of minimums that agree estimates J. The k minimums of a set are its <dfn>signature</dfn>.</p>
+
+<figure class="viz" data-viz="p28-minhash" data-title="MinHash: comparing signatures instead of sets" data-tag="try it" data-hint="Edit the two sets. Tap a card to see how that hash function ranks the words. Raise k to steady the estimate."></figure>
+
+<h3>Why the chance of a match equals the Jaccard similarity</h3>
+<p>A hash function puts all the elements of A ∪ B into a random order. Look at whichever element comes first in that order. Every element is equally likely to be first.</p>
+<ul>
+  <li>If the first element is in <strong>both</strong> sets, it is the minimum of A and also the minimum of B. The two signatures agree at this position.</li>
+  <li>If it is in only one set, that set's minimum is this element, and the other set's minimum is something else. They disagree.</li>
+</ul>
+<p>So they agree exactly when the first element is a shared one. There are |A ∩ B| shared elements out of |A ∪ B|, which is the definition of J. The widget shows this: the ranked list is the order for one hash function, and the first chip decides match or no match.</p>
+<p>With k hash functions the typical error is <code>√(J·(1 − J) / k)</code>. In words: like any poll, the error shrinks with the square root of the sample size. At k = 128 the estimate is usually within 0.04 of the truth. A signature of 128 numbers replaces a set of any size, and comparing two signatures costs 128 comparisons.</p>
+
+<h3>From signatures to search: locality-sensitive hashing</h3>
+<p>Signatures make one comparison cheap, but there are still too many pairs. <dfn>Locality-sensitive hashing</dfn> (LSH) avoids comparing most of them. Cut each signature into b bands of r numbers each. Hash each band into a bucket. Two documents become a <dfn>candidate pair</dfn> if they land in the same bucket for at least one band. Only candidate pairs are compared in full.</p>
+<p>If two documents have similarity s, one band matches with probability s<sup>r</sup>, so they become candidates with probability <code>1 − (1 − s^r)^b</code>. With 20 bands of 5, a pair with s = 0.8 is caught 99.96% of the time, and a pair with s = 0.3 only 4.7% of the time. The same idea, applied to vectors instead of sets, is one of the methods on <a href="34-vector-search.html">34 · Vector search</a>.</p>
+
+<p class="code-title">MinHash.java · signature and similarity</p>
+<pre class="code"><code>public class MinHash {
+    private final long[] seeds;   // one seed per hash function
+
+    public MinHash(int k, long seed) {
+        Random rnd = new Random(seed);           // fixed seed: every machine builds the same functions
+        seeds = new long[k];
+        for (int i = 0; i &lt; k; i++) seeds[i] = rnd.nextLong();
+    }
+
+    /** signature[i] = the smallest value hash function i gives to any element of the set. */
+    public long[] signature(Set&lt;String&gt; set) {
+        long[] sig = new long[seeds.length];
+        Arrays.fill(sig, Long.MAX_VALUE);
+        for (String element : set) {
+            long base = hash64(element);
+            for (int i = 0; i &lt; seeds.length; i++) {
+                long h = mix(base ^ seeds[i]);   // hash function i = the base hash re-mixed with seed i
+                if (h &lt; sig[i]) sig[i] = h;
+            }
+        }
+        return sig;
+    }
+
+    /** Fraction of positions where the two signatures hold the same minimum. */
+    public static double similarity(long[] a, long[] b) {
+        int same = 0;
+        for (int i = 0; i &lt; a.length; i++) if (a[i] == b[i]) same++;
+        return (double) same / a.length;
+    }
+
+    /** Break text into overlapping word pairs ("shingles") so that word order matters. */
+    public static Set&lt;String&gt; shingles(String text) {
+        String[] w = text.toLowerCase().split("\\W+");
+        Set&lt;String&gt; out = new HashSet&lt;&gt;();
+        for (int i = 0; i + 1 &lt; w.length; i++) out.add(w[i] + " " + w[i + 1]);
+        return out;
+    }
+}</code></pre>
+<p>The test builds two sets of 1,000 items that share 500 (true J = 0.333) and asserts the 256-hash estimate is within 0.09, which is three standard errors. It asserts that equal sets give 1.0 and disjoint sets give under 0.02. It also compares two sentences that differ in one word. Building a signature costs O(k) per element. Both sides must use the same seeds, or the signatures are not comparable.</p>
+
+<h2 id="reservoir">Reservoir sampling: a fair sample of a stream</h2>
+<p><strong>The problem.</strong> Keep 1,000 log lines chosen uniformly at random from today's logs, to inspect by hand. <dfn>Uniformly</dfn> means every line has the same chance of being chosen. The logs arrive as a stream, you cannot store them all, and you do not know how many lines there will be.</p>
+<p><strong>The obvious way.</strong> Pick 1,000 random line numbers between 1 and n, then collect those lines. That needs n before you start, or a second pass over data you no longer have.</p>
+<p><strong>The idea.</strong> Keep a <dfn>reservoir</dfn> of k slots. Fill it with the first k items. For item number i after that, let it in with probability k / i, and if it gets in, it replaces a slot chosen at random. Later items get in less often, and that exactly balances the fact that earlier items have had more chances to be thrown out.</p>
+
+<figure class="viz" data-viz="p28-reservoir" data-title="Reservoir sampling, one item at a time" data-hint="Press Play. Watch the chance k / i shrink as the stream goes on, then check the fairness bars at the bottom."></figure>
+
+<p>In code, one random number does both jobs. Draw j uniformly from 1 to i. If j is at most k, put the item in slot j. That happens with probability k / i, and each slot is equally likely.</p>
+
+<h3>Why every item ends with the same chance</h3>
+<p>Take k = 3 and a stream that turns out to have n = 12 items. Follow item number 5.</p>
+<ul>
+  <li>It gets in with probability 3/5.</li>
+  <li>When item 6 arrives, item 5 is thrown out only if item 6 gets in (chance 3/6) <em>and</em> picks item 5's slot (chance 1/3). That is 1/6, so item 5 survives with probability 5/6.</li>
+  <li>In the same way it survives item 7 with probability 6/7, item 8 with 7/8, and so on up to 11/12.</li>
+</ul>
+<p>Multiply: 3/5 × 5/6 × 6/7 × … × 11/12. Every numerator cancels the denominator before it, leaving 3/12. The same cancellation happens for any item, so every item ends with probability k / n, even though the algorithm never knew n.</p>
+
+<p class="code-title">ReservoirSampler.java · Algorithm R</p>
+<pre class="code"><code>public class ReservoirSampler&lt;T&gt; {
+    private final int k;
+    private final List&lt;T&gt; reservoir;
+    private final Random random;
+    private long seen;   // i: how many items have gone past so far
+
+    public ReservoirSampler(int k, long seed) {
+        this.k = k;
+        this.reservoir = new ArrayList&lt;&gt;(k);
+        this.random = new Random(seed);
+    }
+
+    public void offer(T item) {
+        seen++;
+        if (reservoir.size() &lt; k) {          // the first k items always get in
+            reservoir.add(item);
+            return;
+        }
+        long j = random.nextLong(seen);      // uniform in [0, seen)
+        if (j &lt; k) reservoir.set((int) j, item);   // happens with probability k / seen
+    }
+
+    public List&lt;T&gt; sample() { return List.copyOf(reservoir); }
+}</code></pre>
+<p>The test asserts that a stream shorter than k is kept whole and that the sample never exceeds k. It then runs 60,000 streams of 10 items with k = 3 and asserts that every position, first to last, is kept within 3% of the expected 18,000 times. Each item costs O(1), and memory is O(k).</p>
+<h3>Variants you will meet</h3>
+<ul>
+  <li><strong>Algorithm L.</strong> Algorithm R draws a random number for every item. Algorithm L instead computes how many items to <em>skip</em> before the next replacement, so it draws only about k · log(n / k) random numbers in total. Use it when the stream is fast and k is small.</li>
+  <li><strong>Weighted sampling.</strong> If items have weights and heavier items should be chosen more often, give each item the key <code>u^(1/weight)</code>, where u is a fresh random number between 0 and 1. Keep the k largest keys in a min-heap. This is the A-Res algorithm of Efraimidis and Spirakis.</li>
+  <li><strong>Many machines.</strong> Give every item a random number and keep the k smallest on each machine. To merge, pool the kept items and again keep the k smallest. The result is a uniform sample of everything.</li>
+</ul>
+
+<h2 id="quantiles">Quantile sketches: p99 latency</h2>
+<p>A <dfn>quantile</dfn> answers "what value are q percent of the measurements below?". The p99 latency is the response time that 99% of requests beat. Service dashboards track it because the average hides the slow requests that users notice.</p>
+<p>The exact way sorts all measurements and reads position 0.99 · n. Across 200 servers and millions of requests per minute, that means shipping and sorting every number. And you cannot combine per-server results: <strong>the average of 200 servers' p99 values is not the fleet's p99</strong>. One overloaded server holding all the slow requests is diluted to nothing by 199 healthy ones.</p>
+<p>A quantile sketch is a small, mergeable summary of a distribution. Two are common:</p>
+<div class="versus">
+  <div><h4>t-digest</h4><ul><li>Groups nearby values into <dfn>centroids</dfn>: a mean and a count.</li><li>Keeps centroids small near the two ends and large in the middle, so p99 and p99.9 are sharp and the median is coarser.</li><li>Accuracy is very good in practice but comes without a strict worst-case bound.</li></ul><div class="pick">Used by Elasticsearch for its percentiles aggregation by default.</div></div>
+  <div><h4>DDSketch</h4><ul><li>A histogram whose bucket boundaries grow by a fixed ratio, for example 1% wider each time.</li><li>Guarantees a <dfn>relative error</dfn>: the reported p99 is within, say, 1% of the true p99 value.</li><li>Merging adds matching buckets, so it is exact with respect to the sketch.</li></ul><div class="pick">Developed at Datadog for latency metrics.</div></div>
+</div>
+<p>This page stops at the idea. Both are a few hundred lines in real libraries, and the details (how t-digest sizes its centroids, how DDSketch collapses buckets) are worth reading in the original papers when you need them. The point to carry into an interview: for percentiles across machines, ship sketches and merge them. Never average percentiles.</p>
+
+<h2 id="choose">Which one do I need?</h2>
+<div class="decide">
+  <div><span>Skip a slow lookup for keys that are not there. The set is written once.</span><span>→</span><span>Bloom filter</span></div>
+  <div><span>Same, but keys are also removed.</span><span>→</span><span>Cuckoo filter (or counting Bloom)</span></div>
+  <div><span>Count per item, mainly to find the frequent ones.</span><span>→</span><span>Count-Min Sketch + a heap</span></div>
+  <div><span>Only the top k, on one machine.</span><span>→</span><span>Misra-Gries or Space-Saving</span></div>
+  <div><span>Number of different users, IPs, queries.</span><span>→</span><span>HyperLogLog</span></div>
+  <div><span>Near-duplicate documents, overlap between two audiences.</span><span>→</span><span>MinHash, with LSH to find pairs</span></div>
+  <div><span>A few example items to inspect or to train on.</span><span>→</span><span>Reservoir sampling</span></div>
+  <div><span>p50, p95, p99 of a measurement.</span><span>→</span><span>t-digest or DDSketch</span></div>
+  <div><span>The data fits in memory and you need exact answers.</span><span>→</span><span>HashSet or HashMap. Do not add error you do not need.</span></div>
+</div>
+<div class="tablewrap">
+<table>
+  <tr><th>Structure</th><th>Question it answers</th><th>Kind of error</th><th>Memory</th><th>Mergeable</th><th>Deletable</th></tr>
+  <tr><td>Bloom filter</td><td>Is x in the set?</td><td>False positives only.</td><td>About 10 bits per item at 1%.</td><td>Yes: OR the bits (same m and hashes).</td><td>No.</td></tr>
+  <tr><td>Counting Bloom</td><td>Is x in the set?</td><td>False positives only, if deletes are honest.</td><td>About 4 times Bloom.</td><td>Yes: add the counters.</td><td>Yes.</td></tr>
+  <tr><td>Cuckoo filter</td><td>Is x in the set?</td><td>False positives only, if deletes are honest.</td><td>About 13 bits per item at 0.2%.</td><td>Not directly.</td><td>Yes.</td></tr>
+  <tr><td>Count-Min Sketch</td><td>How many times was x seen?</td><td>Over-estimates by up to ε·N.</td><td>d × w counters, fixed.</td><td>Yes: add the tables.</td><td>Subtracting works if you only remove what you added.</td></tr>
+  <tr><td>HyperLogLog</td><td>How many distinct items?</td><td>Either way, about 1.04 / √m.</td><td>12 KB for 0.81%.</td><td>Yes: larger value per register.</td><td>No.</td></tr>
+  <tr><td>MinHash</td><td>How similar are A and B?</td><td>Either way, about √(J(1 − J) / k).</td><td>k numbers per set.</td><td>Yes: smaller value per position gives the union.</td><td>No.</td></tr>
+  <tr><td>Reservoir sample</td><td>What does a typical item look like?</td><td>Sampling error only.</td><td>k items.</td><td>Yes, with random tags.</td><td>No.</td></tr>
+  <tr><td>t-digest, DDSketch</td><td>What is the value at percentile q?</td><td>Either way. Small at the tails.</td><td>A few KB.</td><td>Yes.</td><td>No.</td></tr>
+</table>
+</div>
+
+<h2 id="real">Where these run</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Cassandra</span><span>RocksDB</span><span>HBase</span><span>PostgreSQL</span><span>Redis</span><span>Trino / Presto</span><span>BigQuery</span><span>Druid</span><span>Spark</span><span>Caffeine</span><span>Elasticsearch</span></div>
+<ul>
+  <li><strong>Bloom filters in storage engines.</strong> Cassandra, HBase and RocksDB store data in many immutable sorted files (the LSM-tree design covered on <a href="30-storage-engines.html">30 · Storage engines</a>). A read for one key might have to look in several files. Each file carries a Bloom filter of its keys, so the engine skips files that definitely do not hold the key. The files never change after they are written, which is why "no deletes" costs nothing here. RocksDB lets you set the bits per key, and 10 is a common setting.</li>
+  <li><strong>PostgreSQL.</strong> The <code>bloom</code> extension adds an index type that keeps a small Bloom signature per row over several columns. It answers equality tests on any combination of those columns, and Postgres rechecks the matching rows to remove false positives.</li>
+  <li><strong>Browsers.</strong> Early versions of Chrome's Safe Browsing kept a Bloom filter of known malicious URLs on the device. Most URLs got "definitely not" locally, and only a "maybe" needed a call to the server. Chrome later replaced it with a more compact structure, but the pattern is the same.</li>
+  <li><strong>Redis.</strong> <code>PFADD</code>, <code>PFCOUNT</code> and <code>PFMERGE</code> are a HyperLogLog with 16,384 registers: at most 12 KB per key and a standard error of 0.81%. Small sets use a sparse encoding that takes far less. The Bloom module adds <code>BF.*</code> (Bloom filter), <code>CF.*</code> (cuckoo filter), <code>CMS.*</code> (Count-Min Sketch), <code>TOPK.*</code> and <code>TDIGEST.*</code> commands.</li>
+  <li><strong>SQL engines.</strong> <code>approx_distinct</code> in Trino and Presto, <code>APPROX_COUNT_DISTINCT</code> in BigQuery and <code>approx_count_distinct</code> in Spark are HyperLogLog variants. Druid stores HyperLogLog sketches as a column type so that distinct counts can be rolled up at ingestion and merged at query time. PostgreSQL gets the same through the <code>postgresql-hll</code> extension.</li>
+  <li><strong>Caches.</strong> Caffeine, the Java cache behind Spring's <code>@Cacheable</code> in many services, decides which entries deserve to stay by estimating how often each key was requested. It keeps those frequencies in a Count-Min Sketch with 4-bit counters and halves them periodically so old popularity fades. This policy is called TinyLFU and is explained on <a href="31-caching-eviction.html">31 · Caching and eviction</a>.</li>
+  <li><strong>Search and crawling.</strong> MinHash was created by Andrei Broder at AltaVista in 1997 to remove near-duplicate web pages from search results. The same method is used today to deduplicate documents before training language models and to cluster similar items.</li>
+  <li><strong>Your own agents and pipelines.</strong> A Python agent that crawls pages can keep a Bloom filter of URLs it has visited, and MinHash signatures to avoid re-reading near-copies. Reservoir sampling picks a fair evaluation set from a log of conversations without loading the whole log.</li>
+</ul>
+
+<h2 id="failures">How they fail in production</h2>
+<ul>
+  <li><strong>The Bloom filter was sized for last year's data.</strong> A filter built for 100 million keys that now holds 400 million has four times fewer bits per key. At 2.4 bits per key the false-positive rate is above 30%, and the filter saves almost nothing. A Bloom filter cannot grow in place, because the original keys are gone and cannot be re-hashed. Either rebuild from the source data, or use a <dfn>scalable Bloom filter</dfn>: a chain of filters where a new, larger one is started when the current one fills. Monitor the fraction of bits set. Above one half means it is over capacity.</li>
+  <li><strong>The filter is lost on restart.</strong> An in-memory filter that is empty after a deploy answers "definitely absent" for keys that exist. For a filter that guards a database lookup, that is a wrong answer, not a slow one. Persist the filter, or rebuild it before the service takes traffic.</li>
+  <li><strong>Someone treats "probably present" as "present".</strong> A sign-up service that rejects a username because the filter said "maybe" turns away about 1% of valid names. Always confirm a "maybe" against the source of truth.</li>
+  <li><strong>Weak or predictable hashing.</strong> If attackers know the hash function, they can craft keys that set all the bits, and every lookup becomes a "maybe". Use a keyed hash (one mixed with a secret seed) when keys come from outside. This is the same attack as hash flooding, covered on <a href="29-hashing-at-scale.html">29 · Hashing at scale</a>.</li>
+  <li><strong>Sketches built with different settings are merged.</strong> Two HyperLogLogs with different register counts, or two MinHash signatures built with different seeds, cannot be combined. The result looks like a number and means nothing. Fix m, k, the hash function and the seeds once, and store them with the sketch.</li>
+  <li><strong>Count-Min Sketch used for rare items.</strong> The error is a share of the total stream. A dashboard that shows sketch counts for a rarely used API key shows mostly other keys' traffic. Use the sketch to find heavy hitters, and count those few exactly.</li>
+  <li><strong>Counters never decay.</strong> A top-k tracker that only adds will report last month's viral query for ever. Reset or halve the counters on a schedule, or keep one sketch per time window and merge the windows you need.</li>
+  <li><strong>HyperLogLog used for intersections.</strong> You can merge two sketches to count A ∪ B, and then compute |A| + |B| − |A ∪ B| for the overlap. The errors of three large estimates land on one small difference. When the overlap is small compared with the sets, the answer can be off by more than its own size.</li>
+  <li><strong>Deleting from a cuckoo filter something that was never added.</strong> It may remove another key's fingerprint, and that key then gets "definitely absent". Delete only keys you know are in.</li>
+  <li><strong>Averaging percentiles.</strong> Per-host p99 values averaged into a "fleet p99" hide the one bad host. Merge quantile sketches instead.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>These come up in system-design rounds. A good answer names the structure, gives the sizing with numbers, and says what happens on the error path.</p>
+
+<details class="sol" id="q28-username">
+  <summary><span class="badge medium">medium</span> Design a username-availability check for 1 billion users · system design</summary>
+  <div class="sol-body">
+    <p><strong>What is being asked.</strong> As a user types, the sign-up form must say "taken" or "available" within a few milliseconds. The names live in a sharded database.</p>
+    <p><strong>Answer.</strong> Put a Bloom filter of all usernames in the memory of each API server. For 1 billion names at a 1% false-positive rate you need 9.6 bits per name, which is 1.2 GB, with 7 hash positions per lookup. Normalise the name first (lower case, trimmed) so the filter and the database agree.</p>
+    <ul>
+      <li>Filter says "definitely absent": answer "available" at once, with no database call. This is the common case, and it is always correct at the moment the filter was last updated.</li>
+      <li>Filter says "maybe": query the database. About 1% of free names take this slower path.</li>
+    </ul>
+    <p><strong>Keeping it current.</strong> When someone registers, the write goes to the database first, then the name is added to the filter and published on a message stream so every server adds it. Between the write and that update another server may still answer "available". That is acceptable for the hint under the text box. The final "create account" step must rely on a unique constraint in the database, never on the filter.</p>
+    <p><strong>Follow-ups.</strong> Deleted accounts: the filter cannot remove names, so freed names show as "maybe" and fall through to the database, which is safe. Rebuild the filter from the database on a schedule to clear them out, or use a cuckoo filter. Growth: size for the user count you expect in two years, and rebuild when the fraction of set bits passes one half. Restarts: load a snapshot of the filter before taking traffic. An empty filter would call every taken name available.</p>
+  </div>
+</details>
+
+<details class="sol" id="q28-uniques">
+  <summary><span class="badge medium">medium</span> Count unique visitors per day across 50 servers · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why the naive ways fail.</strong> Each server could keep a set of visitor ids, but the sets are large and must be shipped and unioned. Each server could report only its own distinct count, but those cannot be added: a visitor who hit three servers would be counted three times.</p>
+    <p><strong>Answer.</strong> Each server keeps one HyperLogLog per day (and per page or country if the product needs those splits). With 16,384 registers a sketch is 12 KB and has a standard error of 0.81%. Every minute each server sends its sketch to an aggregator, which merges by taking the larger value in each register. The merged sketch is identical to one built from all the traffic, so a visitor seen on several servers counts once.</p>
+    <p><strong>With Redis.</strong> Every server runs <code>PFADD visitors:2026-12-18 &lt;visitorId&gt;</code> against the same key and the dashboard runs <code>PFCOUNT</code>. For a week, <code>PFMERGE</code> the seven daily keys, or pass all seven to <code>PFCOUNT</code>.</p>
+    <p><strong>Points that earn credit.</strong> Say the error out loud: 41.3 million ± about 0.3 million. Keep the daily sketches, because distinct counts for any date range come from merging them, and that is impossible with stored totals. All servers must use the same hash function and register count. If billing depends on the number, use an exact count for that path and the sketch for dashboards.</p>
+  </div>
+</details>
+
+<details class="sol" id="q28-topk">
+  <summary><span class="badge medium">medium</span> Find the top 10 search queries in a stream · system design</summary>
+  <div class="sol-body">
+    <p><strong>Start with the exact version.</strong> A hash map from query to count, then a min-heap of size 10 over the counts, gives the answer in O(n log 10) time. The trouble is memory: the map needs an entry for every distinct query, and query streams have a very long tail of queries typed once.</p>
+    <p><strong>Answer.</strong> Replace the map with a Count-Min Sketch and keep the heap. For each query: add it to the sketch, read its estimate, and update the heap of the 10 best candidates as described under <a href="#cms">heavy hitters</a>. Size the sketch from the error you accept. With ε = 0.01% the width is 27,183, and 5 rows give a 1% chance of a worse answer: about 1 MB of counters. An estimate is then at most 0.01% of the stream too high.</p>
+    <p><strong>Why it is safe for this job.</strong> The sketch only over-counts, by a bounded amount. The real top queries are far above that noise, so they get into the heap. A rare query would need a very unlucky collision in every row to displace one.</p>
+    <p><strong>Follow-ups.</strong> "Top 10 in the last hour": keep one sketch per minute and sum the last 60 tables, or decay counters by halving them at intervals. Many servers: sketches with the same dimensions and hash functions merge by adding the tables. Each server also sends its local candidates, and the aggregator re-scores the pooled candidates against the merged sketch. On one machine, Space-Saving with a few hundred counters is a simpler choice that needs no hashing.</p>
+  </div>
+</details>
+
+<details class="sol" id="q28-delete">
+  <summary><span class="badge easy">easy</span> Why can't a Bloom filter delete, and what do you use instead? · concept</summary>
+  <div class="sol-body">
+    <p><strong>Why not.</strong> A bit that is 1 may have been set by several items, and the bit does not record how many. Clearing it to delete one item would also remove evidence of the others. A later check for one of those finds a 0 and answers "definitely absent". That is a false negative, which breaks the one guarantee the filter gives.</p>
+    <p><strong>Options, cheapest first.</strong></p>
+    <ul>
+      <li><strong>Do not delete: rebuild.</strong> If the data lives in immutable files or can be rescanned, build a fresh filter now and then. Storage engines do this whenever they merge files.</li>
+      <li><strong>Counting Bloom filter.</strong> Replace bits with 4-bit counters, add on insert, subtract on delete. Four times the memory. Counters that reach 15 must stay there.</li>
+      <li><strong>Cuckoo filter.</strong> Store a fingerprint per item in one of two buckets and remove the fingerprint to delete. It needs about the same memory as a Bloom filter, less at very low error rates, and a check reads only two buckets. An insert can fail when the table is nearly full.</li>
+    </ul>
+    <p><strong>The caveat to mention.</strong> Both deletable filters are only correct if you delete items that were really added. Deleting a stranger can remove another item's counter or fingerprint.</p>
+  </div>
+</details>
+
+<details class="sol" id="q28-neardup">
+  <summary><span class="badge hard">hard</span> Detect near-duplicate articles among 100 million documents · system design</summary>
+  <div class="sol-body">
+    <p><strong>Split the problem in two.</strong> Exact duplicates are cheap: hash the normalised text and look the hash up in a set. Near-duplicates (same article, different header) need a similarity measure and a way to avoid comparing all pairs.</p>
+    <ol>
+      <li><strong>Shingle.</strong> Strip markup, lower-case, and turn each document into the set of its 5-word runs.</li>
+      <li><strong>Sign.</strong> Compute a MinHash signature of 128 values per document. At 8 bytes each that is about 1 KB per document, or 100 GB for the corpus. Storing only the low 16 bits of each value cuts it to 256 bytes with little loss.</li>
+      <li><strong>Band.</strong> Cut the signature into 32 bands of 4 values. Hash each band to a bucket key and store document ids in a key-value store under (band number, bucket key).</li>
+      <li><strong>Query.</strong> For a new document, compute its 32 bucket keys and collect the ids found there. These are the candidates. Compare signatures with each candidate and keep those above the threshold, for example 0.8.</li>
+    </ol>
+    <p><strong>Why the bands work.</strong> A pair with similarity s shares one band with probability s⁴, and at least one of 32 with probability 1 − (1 − s⁴)³². That is nearly 1 at s = 0.8 and about 5% at s = 0.2. More rows per band make the filter stricter. More bands make it more forgiving.</p>
+    <p><strong>What to say about errors.</strong> LSH can miss a true pair (a false negative) and can propose a false candidate. The second kind is removed by the signature comparison. The first is controlled by the band settings. Very common shingles, such as a shared cookie banner, inflate similarity, so remove boilerplate before shingling.</p>
+  </div>
+</details>
+
+<details class="sol" id="q28-sample">
+  <summary><span class="badge medium">medium</span> Pick 1,000 random log lines from a stream of unknown length · coding and design</summary>
+  <div class="sol-body">
+    <p><strong>Answer.</strong> Reservoir sampling with k = 1,000. Keep the first 1,000 lines. For line number i after that, draw j uniformly from 1 to i, and if j is at most 1,000, overwrite slot j. Memory is 1,000 lines. Each line costs O(1).</p>
+    <p><strong>Be ready to prove it.</strong> Line i enters with probability k / i. It survives each later line t with probability (t − 1) / t. The product from t = i + 1 to n collapses to i / n. Multiply by k / i and every line has probability k / n.</p>
+    <p><strong>The single-item version</strong> is a common coding question (LeetCode 382, Linked List Random Node, and 398, Random Pick Index): with k = 1, replace the kept item with the i-th item with probability 1 / i.</p>
+    <p><strong>Follow-ups.</strong> Many servers: tag every line with a random number, keep the 1,000 smallest tags per server in a max-heap, and merge by keeping the 1,000 smallest overall. Weighted lines (errors should be more likely than debug lines): use the key u^(1/weight) and keep the largest keys. A very fast stream: Algorithm L computes how many lines to skip, so it does not draw a random number per line. Sampling by time window instead of the whole stream needs a different method, because old items must expire.</p>
+  </div>
+</details>
+
+<details class="sol" id="q28-p99">
+  <summary><span class="badge medium">medium</span> Report p99 latency for a fleet of 200 servers · system design</summary>
+  <div class="sol-body">
+    <p><strong>The trap.</strong> Computing p99 on each server and averaging the 200 values. Percentiles do not average. If 199 servers have a p99 of 80 ms and one overloaded server has 4 seconds, the average is 100 ms, while the real fleet p99 may be far higher or lower depending on how traffic is split.</p>
+    <p><strong>Answer.</strong> Each server records latencies into a mergeable quantile sketch (t-digest or DDSketch) and ships it every 10 seconds. The aggregator merges the 200 sketches and reads p50, p95 and p99 from the merged one. Each sketch is a few kilobytes whatever the request rate.</p>
+    <p><strong>Choosing between them.</strong> DDSketch guarantees a relative error, such as "within 1% of the true value", at every quantile. t-digest is usually more compact and is very accurate at the tails but has no strict bound. Fixed-bucket histograms, as in Prometheus, also merge by adding buckets, but their accuracy depends on choosing the bucket boundaries well in advance.</p>
+    <p><strong>Also say.</strong> Keep sketches per time window so that "p99 over the last hour" is a merge of 360 small sketches. And measure latency at the caller as well as the server, because a server that is stalled does not record the time requests spend waiting to reach it.</p>
+  </div>
+</details>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A Bloom filter says "maybe" for a key. What do you know for certain?</summary><p>Nothing about that key. Either it was added, or other keys happened to set all of its bits. You must check the real data. Only the answer "no" is certain.</p></details>
+<details class="check"><summary>You have 8 bits per item. Is it better to use 2 hash functions or 12?</summary><p>Neither. The best k is 0.69 × 8, which rounds to 6 and gives about 2.2%. With k = 2 a stranger needs only two lucky bits (about 4.9%). With k = 12 each item sets so many bits that the array is about 78% full (about 5%). Try it in the sizing widget.</p></details>
+<details class="check"><summary>Why does a cuckoo filter compute the second bucket from the fingerprint and not from the key?</summary><p>During an insert it may have to move a fingerprint that is already stored. It no longer has that item's key, only its fingerprint and current bucket. Defining the partner as <code>bucket XOR hash(fingerprint)</code> lets it find the other bucket from those two alone.</p></details>
+<details class="check"><summary>A Count-Min Sketch returns 0 for an item. What is the true count?</summary><p>Exactly 0. The estimate is never below the true count, and a count cannot be negative. So a Count-Min Sketch with a zero estimate also acts as a "definitely never seen" test.</p></details>
+<details class="check"><summary>Yesterday had 2.0 million distinct visitors and today 2.2 million. How many distinct visitors over both days?</summary><p>You cannot tell from the two numbers: anywhere from 2.2 million (everyone from yesterday came back) to 4.2 million (nobody did). If you kept the two HyperLogLog sketches, merge them and read the estimate.</p></details>
+<details class="check"><summary>To cut HyperLogLog's error from 2% to 0.5%, how much more memory do you need?</summary><p>Sixteen times as much. The error is 1.04 / √m, so a 4 times smaller error needs 4² = 16 times as many registers.</p></details>
+<details class="check"><summary>Two sets have Jaccard similarity 0.5. With 100 hash functions, how many signature positions do you expect to match?</summary><p>About 50, give or take 5. Each position matches with probability 0.5, and the standard error of the fraction is √(0.5 × 0.5 / 100) = 0.05.</p></details>
+<details class="check"><summary>In reservoir sampling with k = 10, what is the chance that item number 1,000 enters the reservoir when it arrives? And that it is still there after 2,000 items?</summary><p>It enters with probability 10 / 1,000 = 1%. After 2,000 items every item, including that one, is in the sample with probability 10 / 2,000 = 0.5%.</p></details>
+
+<div class="pager">
+  <a class="prev" href="27-problem-map.html"><div class="dir">← Previous</div><div class="name">27 · Problem map</div></a>
+  <a class="next" href="29-hashing-at-scale.html"><div class="dir">Next →</div><div class="name">29 · Hashing at scale</div></a>
+</div>
+</div>
+</body>
+</html>
