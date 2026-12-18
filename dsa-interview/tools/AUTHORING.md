@@ -1,0 +1,207 @@
+# Authoring a DSA Runbook page
+
+One page = three things you own:
+
+| What | Where |
+|---|---|
+| The page | `pages/NN-slug.html` |
+| Its visuals | `assets/viz/NN-slug.js` (one file per page) |
+| Its runnable Java | `code/NN-slug/*.java` (one class per file, self-checking `main`) |
+
+Shared files are **read-only for page authors**: `assets/style.css`, `assets/app.js`, `assets/viz.js`, `index.html`, `README.md`, `tools/*`. If the kit lacks something, build it inside your own viz file and mention it in your report.
+
+Reference material, read before writing:
+- `pages/kit-gallery.html` + `assets/viz/kit-gallery.js`: seven working widgets and every static block. Open the page, read the source.
+- `assets/viz.js`: the kit. Each primitive has a comment block with its full API.
+- `assets/style.css`: sections "Infographic blocks" and "Viz kit".
+
+Check your work (must print `ok`):
+
+```bash
+node tools/check_page.cjs --shots /tmp/shots-NN pages/NN-slug.html   # then LOOK at the PNGs
+bash tools/verify_java.sh                                            # all Java, or see "Java" below for one folder
+```
+
+---
+
+## 1. Who reads this
+
+Someone meeting the topic **for the first time**. They can program (Java), but they have not seen this algorithm, do not know its vocabulary, and are reading on a phone or laptop without a teacher. If a sentence needs knowledge the page has not given yet, the sentence is wrong.
+
+They are also preparing for interviews and building real systems, so the page must end up deep. Plain first, deep second. Never shallow.
+
+## 2. Writing rules
+
+**Order of explanation, for every idea**
+1. The concrete problem, with small real numbers. ("You have 1 billion usernames and 1 GB of RAM. Is `chandan42` taken?")
+2. The obvious way, and exactly what goes wrong with it (too slow, too much memory: say how much).
+3. The idea that fixes it, in one or two plain sentences.
+4. A picture or widget of that idea working on the small example.
+5. Only now: the general rule, the code, the cost, the edge cases, the variants.
+
+**Sentences**
+- One idea per sentence. Aim for under 25 words. The checker flags pages with several sentences over 45 words.
+- Say "you". Use the active voice. Use the simple word: "use" not "utilize", "needs" not "necessitates".
+- **Define every term where it first appears**, in the same sentence, in plain words, and mark it: `<dfn>invariant</dfn> (a rule that stays true every time the loop comes around)`. This includes terms you think are common: amortized, invariant, monotonic, in place, stable, frontier, predicate, idempotent, quorum.
+- If the page depends on an earlier page's idea, give a one-line reminder and a link. Do not just link.
+- Every cost claim carries its reason in the same sentence: "O(log n), because each step halves what is left."
+- When you write a formula, read it out once in words.
+- No em dashes (—). Use a full stop, a comma, a colon or brackets.
+- No filler and no hype. The checker has the banned list (`BANNED` in `tools/check_page.cjs`): leverage, robust, seamless, crucial, under the hood, magic, obviously, trivial, and so on.
+- No showy headings or idioms a non-native reader must decode ("the three-pointer dance", "price of admission", "secretly", "one class to rule them both"). A heading says what the section teaches: "Reversing a list with three references".
+- No rhetorical questions as section openers. No "Let's" tours. No "In this section we will".
+- Do not tell the reader something is easy, simple or obvious.
+- Symbols are fine after you explain them once: `log₂ n` is "how many times you can halve n before reaching 1".
+
+**Accuracy**
+- Keep every fact from the existing page unless it is wrong. Fix what is wrong.
+- Name real systems only for things you are sure of, and be specific ("Cassandra keeps one Bloom filter per SSTable"). If unsure of a product detail, describe the technique without naming the product.
+- State versions when behaviour depends on them ("Java 8+ turns a bucket into a red-black tree after 8 collisions"). The repo targets Java 21.
+- No invented benchmarks or statistics.
+
+**Before / after**
+
+> ❌ Merge sort's secret weapon is the merge step — a two-pointer walk that leverages sortedness, giving O(n log n) always.
+>
+> ✅ Merge sort rests on one small job: combining two lists that are **already sorted** into one sorted list. Look only at the front item of each list. Take the smaller one. Repeat. Each item is taken once, so merging n items costs n steps.
+
+## 3. Visual rules
+
+The old site pushed every algorithm through one grey-box stepper. Do the opposite. **Start from the picture a good teacher would draw on a whiteboard for this specific idea, then build that.**
+
+| Idea | A fitting picture |
+|---|---|
+| Sorting, partitioning, selection | bars with height that physically swap (`k.bars` with item ids) |
+| Windows, two pointers, prefix sums | a tape with gliding pointers and a bracket (`k.tape`) |
+| Binary search | a number line that shrinks; dimmed discarded half |
+| Hash tables | buckets with chains; keys dropping into slots; resize as a re-deal |
+| Linked lists | boxes with arrows that get re-pointed (custom SVG) |
+| Stacks, queues, call stack | things pushed and popped along one axis |
+| Trees, heaps, tries | `k.tree` / `k.graph`; pair a heap with its array |
+| Graph traversals | `k.graph` with a frontier colour and the queue or stack shown beside it |
+| Dynamic programming | `k.grid` that fills, with the cells each cell reads lit up |
+| Probability and estimates | let the reader add items and watch the error |
+| Systems (rate limiter, cache, LSM tree, hash ring, Raft) | a live simulation (`k.loop`) or a poke-at-it widget with buttons and sliders |
+| Growth, trade-offs | a small chart drawn in SVG; sliders that move it |
+| Structure, layers, pipelines, decision flow | a static `<figure class="fig">` SVG, or `.steps`, `.versus`, `.decide` |
+
+**Requirements**
+- No legacy stepper: no `class="anim"`, no `new Stepper(`.
+- Each topic page has **at least 3 widgets**, and they must not all be the same kind. Mix: a played trace, something the reader drives with their own input, a live simulation or parameter slider, static figures. Flagship ideas get the richest widget.
+- Put a widget **where the idea is introduced**, not in a gallery at the end.
+- Build frames by **running the real algorithm** inside the widget and recording a snapshot per step. Never hand-type a frame list. Then the reader's own input works, so offer it (`k.input`, `k.slider`, `k.seg`, click a node, Shuffle).
+- Every frame's `note` says what happened **and why**, in a full sentence, with the actual values. Not "i = 3".
+- Show the state the algorithm keeps (`k.vars`), and when code matters show it next to the picture and move the marker (`k.code`). Code panel lines: 46 characters or fewer.
+- Colour means the same thing everywhere. States: `active` (the thing being worked on), `compare` (being looked at), `done` (final), `frontier` (waiting / seen), `path` (the answer), `bad` (violation, rejected), `dim` (ruled out). Add a `k.legend` when you use three or more.
+- Custom SVG is encouraged. Draw with `k.s(...)`, reuse classes `g-node`, `g-edge`, `g-wt`, `g-badge` plus `s-<state>` so both themes work. Never hard-code a colour: use `var(--v-*)`, `var(--accent)`, `var(--text)`, `var(--text-soft)`, `var(--border)`.
+- **Phone first.** Everything must read at 390 px wide. SVG text shrinks with the drawing, so keep a `viewBox` with text at 440 units wide or less and font size 12 or more. Tapes: 12 cells or fewer. Grids: 8 columns or fewer. Tool rows wrap; test it.
+- Motion explains, never decorates. No autoplay loops that distract. Honour `k.reduced`.
+- Widget ids are `pNN-name` (for example `p06-merge`), unique across the site.
+- A widget must not throw for any input the reader can type. Validate with `k.ints` and mark bad input with `field.bad(true)`.
+
+**Static blocks** (see the gallery for markup): `.tldr` + `.facts` (the page in one breath, right under the badges), `.analogy`, `ol.steps`, `.cx` cost tiles, `.versus`, `.decide`, `.usedin`, `dl.gloss`, `details.check`, `figure.fig`, plus the callouts `.note` `.tip` `.warn` `.why`, tables in `.tablewrap`, and `.card` / `.grid2` / `.grid3`. Use them when they carry information better than a paragraph. Do not use them as decoration, and do not force every section into the same blocks.
+
+## 4. Page shape
+
+There is **no fixed section template**. Let the topic decide the order. A data-structure page, a pattern page and a systems page should not look alike. Required pieces only:
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NN · Title — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/NN-slug.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Title</h1>
+<p class="subtitle">One plain sentence: what this is and why you would want it.</p>
+<p><span class="badge phase">Phase N</span> <span class="badge freq">how often / where it matters</span></p>
+<div class="tldr">…</div>
+
+… the page: every <h2> has an id …
+
+<div class="pager"> <a class="prev" href="…"><div class="dir">← Previous</div><div class="name">…</div></a>
+                    <a class="next" href="…"><div class="dir">Next →</div><div class="name">…</div></a> </div>
+</div>
+</body>
+</html>
+```
+
+Every page should, somewhere and in whatever order suits it: say what you need to know first (with links), teach the ideas, give the costs with reasons, show where it runs in real software, warn about the mistakes people make, and let the reader test themselves (`details.check`, 4 to 8 questions).
+
+**Rewriting an existing page (00 to 26)**
+- Keep every `id` that exists today on `<h2>` and on `<details class="sol">`. Other pages and the problem map link to them.
+- Keep every worked problem (`<details class="sol" id="lc…">`): same id, same summary line format `<span class="badge easy">easy</span> Name — LeetCode 123` (the map generator parses the summary, so the em dash there stays), same Java code. Rewrite the prose around the code under these rules. Fix code only if it has a bug, and then fix the mirror in `code/` too.
+- Do not drop content. Reorder, merge and rename freely.
+- Add depth where the page is thin: how it works inside, why the cost is what it is, the variants used in practice, the failure cases, what real libraries do. Each page should name the more advanced, real-world relative of its topic and either teach it or link to the Part 2 page that does.
+
+**Writing a new Part 2 page (28 to 41): production algorithms**
+- Lead with the real problem at real scale, and why the textbook structure fails there.
+- At least 4 widgets, at least one hands-on and one that shows the trade-off moving (a slider that changes error, memory, latency or load).
+- Runnable Java for the core of each main algorithm, small enough to read (40 to 120 lines each), shown on the page and mirrored in `code/NN-slug/`.
+- A section on where it runs, with specifics you are sure of, and one on how it fails in production.
+- "Asked in interviews" as `details.sol` blocks with id `qNN-…` and a summary like `<span class="badge medium">medium</span> Design a … — system design` (no LeetCode number needed), each with a full written answer.
+- Target 45 to 75 KB of HTML.
+- Badges: `<span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside …</span>`.
+
+## 5. Java
+
+- Every code block on a page that is a complete solution has a mirror in `code/NN-slug/ClassName.java`: package-less, one public class, standalone (copy helper types in), with a `main` that asserts on several cases and **refuses to run without `-ea`** (copy the guard from any existing file).
+- Java 21, standard library only.
+- In HTML, escape `<` `>` `&` inside `<pre class="code"><code>`.
+- Check one folder quickly:
+
+```bash
+d=code/NN-slug; o=$(mktemp -d); javac -d $o $d/*.java && for f in $d/*.java; do java -ea -cp $o $(basename $f .java) || echo "FAIL $f"; done
+```
+
+## 6. Page map
+
+Parts and pager order (previous → next):
+
+```
+00 foundations → 01 arrays-hashing → 02 two-pointers → 03 sliding-window → 04 prefix-sum → 05 matrix
+→ 06 sorting → 07 binary-search → 08 linked-lists → 09 stacks-queues → 10 recursion-backtracking
+→ 11 trees → 12 heaps → 13 tries → 14 strings-advanced → 15 graphs-basics → 16 graphs-advanced
+→ 17 shortest-paths → 18 dp-1d → 19 dp-2d → 20 dp-advanced → 21 greedy-intervals → 22 bit-manipulation
+→ 23 math-geometry → 24 advanced-structures → 25 real-world-systems → 26 interview-playbook → 27 problem-map
+→ Part 2:
+28-probabilistic-structures    Bloom and cuckoo filters, Count-Min Sketch, HyperLogLog, MinHash, reservoir sampling, t-digest
+29-hashing-at-scale            HashMap internals, open addressing (linear, Robin Hood, Swiss tables), cuckoo hashing, hash functions and flooding, consistent / rendezvous / jump hashing
+30-storage-engines             B+ trees, LSM trees (memtable, WAL, SSTables, compaction), skip lists, read/write/space amplification
+31-caching-eviction            LRU, CLOCK, LFU, 2Q/ARC, W-TinyLFU (Caffeine), TTL expiry, stampedes
+32-rate-limiting-scheduling    token/leaky bucket, window counters, GCRA, timing wheels, delay queues, load balancing (power of two choices), backoff with jitter
+33-search-engines              inverted index, postings compression and skip pointers, TF-IDF and BM25, top-k, segments and merges, fuzzy and prefix search
+34-vector-search               distance metrics, exact kNN, why KD-trees fail in high dimensions, LSH, IVF, product quantization, HNSW, recall vs latency
+35-text-algorithms-production  Myers diff and patience diff, rsync rolling checksum, Aho-Corasick, regex engines (NFA vs backtracking, ReDoS), SimHash
+36-compression-encoding        entropy, Huffman, LZ77, DEFLATE, LZ4/Snappy/zstd, varint and zigzag, delta, RLE, dictionary, bit packing, Roaring bitmaps, Gorilla
+37-graphs-at-scale             strongly connected components, max flow / min cut, bipartite matching, PageRank, bidirectional search and contraction hierarchies, CSR storage
+38-geospatial-indexing         haversine, grids, geohash, quadtrees, R-trees, Hilbert curve, S2 and H3, "find nearby"
+39-distributed-algorithms      Lamport and vector clocks, gossip, quorums, Merkle trees, Raft, two-phase commit, CRDTs, Snowflake ids
+40-concurrent-structures       CAS, Treiber stack and ABA, Michael-Scott queue, ConcurrentHashMap, copy-on-write, ring buffer (Disruptor), concurrent skip list, work stealing, LongAdder
+41-memory-management           bump, free-list, buddy and slab allocators; reference counting; mark-sweep, copying, generational and concurrent (tri-colour) collectors
+```
+
+Link across pages freely (`28-probabilistic-structures.html#bloom`), but only to ids that exist: the checker verifies them. For Part 2 pages still being written, link to the page without an anchor.
+
+## 7. Done means
+
+- `node tools/check_page.cjs --shots <dir> pages/NN-slug.html` prints `ok`.
+- You opened the screenshots (both widths) and each widget is legible, nothing overlaps, nothing is cut off, and the picture actually teaches the idea.
+- Your Java compiles and its asserts pass.
+- You re-read the first screen of the page as a newcomer and understood every sentence.
