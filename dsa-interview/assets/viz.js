@@ -227,12 +227,13 @@
           } else win.classList.add('off');
 
           var want = st.ptrs || {}, at = {};
-          Object.keys(ptrs).forEach(function (name) { if (!(name in want)) ptrs[name].classList.add('off'); });
+          function hide(pe) { pe.classList.add('off'); pe.style.setProperty('--p', 0); } // park hidden pointers inside the tape
+          Object.keys(ptrs).forEach(function (name) { if (!(name in want)) hide(ptrs[name]); });
           Object.keys(want).forEach(function (name) {
             var spec = want[name], pos = (spec && typeof spec === 'object') ? spec.at : spec;
             var pe = ptrs[name];
             if (!pe) { pe = ptrs[name] = h('div', { class: 'tape-ptr', text: name }); ptrsEl.appendChild(pe); }
-            if (pos == null || pos < 0 || pos >= nNow) { pe.classList.add('off'); return; }
+            if (pos == null || pos < 0 || pos >= nNow) { hide(pe); return; }
             pe.classList.remove('off');
             pe.style.setProperty('--p', pos);
             pe.style.setProperty('--dy', ((at[pos] = (at[pos] || 0) + 1) - 1) * 22 + 'px');
