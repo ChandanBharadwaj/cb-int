@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>39 · Distributed algorithms — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/39-distributed-algorithms.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Distributed algorithms</h1>
+<p class="subtitle">How several machines that share no clock and talk over an unreliable network still agree on what happened: logical clocks, gossip, quorums, Merkle trees, Raft, distributed transactions, CRDTs and unique ids.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside etcd and Kubernetes, Kafka (KRaft), ZooKeeper, Cassandra, Postgres replication, Redis Cluster, Consul, CockroachDB</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Machines in a cluster cannot see each other's memory, cannot trust each other's clocks, and cannot tell a slow neighbour from a dead one. Every algorithm on this page answers one of four questions under those limits. In what order did things happen (clocks)? How does news spread (gossip)? How many copies must agree (quorums and Raft)? How do copies that drifted apart get back in line (Merkle trees and CRDTs)?</p>
+  <div class="facts">
+    <div class="fact"><b>R + W &gt; N</b><span>a read is sure to meet the latest write only when the read and write sets must overlap.</span></div>
+    <div class="fact"><b>3 of 5</b><span>a Raft or etcd cluster of five keeps working with two machines down, because three is still a majority.</span></div>
+    <div class="fact"><b>≈ log₂ n</b><span>gossip rounds to reach every node at first; the last few stragglers add about ln n more.</span></div>
+    <div class="fact"><b>41 + 10 + 12</b><span>bits of a Snowflake id: milliseconds, machine, counter. 4,096 ids per millisecond per machine.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>This page leans on a few earlier ideas. A one-line reminder for each:</p>
+<ul>
+  <li><strong>Hash functions</strong> (<a href="29-hashing-at-scale.html#hashfn">29 · Hashing at scale</a>). A hash function turns any data into a fixed-size number; equal data always gives equal hashes, and different data almost always gives different ones. Merkle trees rest on this.</li>
+  <li><strong>Consistent hashing</strong> (<a href="29-hashing-at-scale.html#ring">page 29, the hash ring</a>). Keys and servers sit on one ring; each key belongs to the next server clockwise, and its copies to the next few (<a href="29-hashing-at-scale.html#replicas">replicas on the ring</a>). This page assumes you know which N servers hold a key and asks how those N copies stay in agreement.</li>
+  <li><strong>The write-ahead log</strong> (<a href="30-storage-engines.html#wal">30 · Storage engines</a>). A database first appends every change to a log on disk, then applies it. Raft and Postgres replication both work by copying that kind of log to other machines in the same order.</li>
+  <li><strong>Binary trees stored in arrays</strong> (<a href="12-heaps.html">12 · Heaps</a>). Node i has children 2i and 2i + 1. The Merkle tree code uses the same layout.</li>
+  <li><strong>Retries with backoff</strong> (<a href="32-rate-limiting-scheduling.html#backoff">page 32</a>). When a call fails you wait a growing, partly random time before trying again. Raft's random election timeouts use the same trick to stop machines from colliding over and over.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Why distribution is hard</h2>
+<p><strong>The problem.</strong> You keep a shop's stock count on one server. Losing that server would stop all sales, so you run three copies on three machines, and any of them can take an order. A customer in Mumbai buys the last lamp through machine 1. At the same moment a customer in Pune buys "the last lamp" through machine 2. Which sale happened first, and who gets the lamp?</p>
+<p><strong>The obvious way.</strong> Each machine updates its own copy and tells the other two. Compare timestamps to decide who was first. This breaks in four separate ways, and every algorithm on this page exists because of one or more of them:</p>
+
+<figure class="fig">
+<svg viewBox="0 0 440 300" role="img" aria-label="Four panels: clocks that disagree, a message that is lost or late, a machine that crashed, and a network split into two groups">
+<rect class="f-box s" x="8" y="8" width="208" height="136" rx="10"/>
+<text class="f-t" x="20" y="30">1. No shared clock</text>
+<circle cx="60" cy="84" r="30" fill="none" stroke="var(--svg-stroke)" stroke-width="2"/><path class="f-line a" d="M60,84 L60,62 M60,84 L76,90"/>
+<circle cx="160" cy="84" r="30" fill="none" stroke="var(--svg-stroke)" stroke-width="2"/><path class="f-line a" d="M160,84 L160,62 M160,84 L144,96"/>
+<text class="f-m" x="60" y="132" text-anchor="middle">10:00:00.120</text><text class="f-m" x="160" y="132" text-anchor="middle">10:00:00.085</text>
+<rect class="f-box y" x="224" y="8" width="208" height="136" rx="10"/>
+<text class="f-t" x="236" y="30">2. Messages lost or late</text>
+<rect class="f-box" x="240" y="56" width="44" height="32" rx="6"/><text class="f-m" x="262" y="77" text-anchor="middle">A</text>
+<rect class="f-box" x="372" y="56" width="44" height="32" rx="6"/><text class="f-m" x="394" y="77" text-anchor="middle">B</text>
+<path class="f-line f-dash" d="M286,72 L330,72"/><text class="f-t" x="338" y="78" style="fill:var(--red)">✕</text>
+<path class="f-line" d="M286,108 Q330,140 370,108"/><text class="f-s" x="328" y="138" text-anchor="middle">arrives 2 s late</text>
+<rect class="f-box r" x="8" y="156" width="208" height="136" rx="10"/>
+<text class="f-t" x="20" y="178">3. Machines crash</text>
+<rect class="f-box" x="40" y="200" width="56" height="44" rx="6"/><text class="f-m" x="68" y="227" text-anchor="middle">A</text>
+<rect class="f-box r" x="128" y="200" width="56" height="44" rx="6"/><text class="f-m" x="156" y="227" text-anchor="middle">B</text>
+<path class="f-line" d="M134,206 L178,238 M178,206 L134,238" style="stroke:var(--red)"/>
+<text class="f-s" x="112" y="272" text-anchor="middle">dead, or only slow? A cannot tell</text>
+<rect class="f-box p" x="224" y="156" width="208" height="136" rx="10"/>
+<text class="f-t" x="236" y="178">4. Network partitions</text>
+<circle cx="262" cy="224" r="14" fill="var(--bg-inset)" stroke="var(--svg-stroke)" stroke-width="1.6"/><circle cx="292" cy="248" r="14" fill="var(--bg-inset)" stroke="var(--svg-stroke)" stroke-width="1.6"/>
+<circle cx="372" cy="210" r="14" fill="var(--bg-inset)" stroke="var(--svg-stroke)" stroke-width="1.6"/><circle cx="398" cy="240" r="14" fill="var(--bg-inset)" stroke="var(--svg-stroke)" stroke-width="1.6"/><circle cx="362" cy="262" r="14" fill="var(--bg-inset)" stroke="var(--svg-stroke)" stroke-width="1.6"/>
+<path d="M330,190 L320,284" stroke="var(--red)" stroke-width="2.4" stroke-dasharray="6 5"/>
+<text class="f-s" x="328" y="200" text-anchor="end">2</text><text class="f-s" x="338" y="200">3</text>
+</svg>
+<figcaption>The four troubles. Each machine is fine on its own; the trouble is in what they can know about each other.</figcaption>
+</figure>
+
+<ol class="steps">
+  <li><b>No shared clock.</b> Each machine's clock is a quartz crystal that drifts. <dfn>NTP</dfn> (Network Time Protocol, the service that sets server clocks over the network) usually keeps servers within a few milliseconds of each other, but a busy or misconfigured machine can be off by seconds, and NTP may step a clock <em>backwards</em>. Two orders 30 ms apart can carry timestamps in the wrong order. In Java, <code>System.currentTimeMillis()</code> follows the wall clock and can jump back; <code>System.nanoTime()</code> never goes back, but it only means something inside one JVM.</li>
+  <li><b>Messages are lost, delayed, duplicated or reordered.</b> A message from A to B can vanish, arrive after a later message, or arrive twice because A retried. If A hears nothing back, it cannot know whether B never got the message or B's reply was lost.</li>
+  <li><b>Machines crash and restart.</b> A crashed machine loses everything in memory. Worse, from outside a crashed machine looks exactly like a slow one, a machine paused for a long garbage collection, or one behind a broken cable. All A can say is "I have not heard from B for 2 seconds."</li>
+  <li><b>The network splits.</b> A <dfn>partition</dfn> is a network failure that splits the machines into groups that can each talk inside the group but not across. Both sides are alive and both may keep taking orders.</li>
+</ol>
+<p><strong>What theory says.</strong> Two results set the limits. The <dfn>Two Generals problem</dfn> shows that over a link that can lose messages, two parties can never be certain they agree, because the last message sent might always be the lost one. The <dfn>FLP result</dfn> (Fischer, Lynch and Paterson, 1985) shows that if messages can be delayed without limit, no fixed algorithm can guarantee that machines always reach agreement when even one may crash. Real systems live with this by using timeouts: they are always <em>safe</em> (never give a wrong answer), and they make <em>progress</em> whenever the network behaves reasonably for a while.</p>
+<p><strong>The idea.</strong> Stop pretending there is one global truth that everyone can see. Instead, decide exactly what you need, and pay only for that: an order of events that respects cause and effect (logical clocks), a majority that must agree before anything counts (quorums and consensus), or data types that cannot conflict at all (CRDTs).</p>
+
+<!-- ============================================================ -->
+<h2 id="clocks">Ordering events without a shared clock</h2>
+<p><strong>The problem.</strong> Three services, P1, P2 and P3, write log lines and send each other messages. A bug report says "the refund was issued before the payment arrived". To check it you need to know which event could have caused which. Wall-clock timestamps cannot tell you, because the three clocks disagree.</p>
+<p><strong>The insight</strong> (Leslie Lamport, 1978). You rarely need real time. You need <dfn>happened-before</dfn>, written a → b, which holds when a could have influenced b. That is true in three cases: a and b happened on the same machine and a came first; a is the sending of a message and b is its receipt; or there is a chain of such steps from a to b. If neither a → b nor b → a, the events are <dfn>concurrent</dfn>: neither could have known about the other, whatever the wall clocks say.</p>
+
+<h3 id="lamport">Lamport clocks: one counter per machine</h3>
+<p>Each machine keeps an integer counter, starting at 0. Three rules:</p>
+<ol>
+  <li>Before every event (a local step, or sending a message), add 1 to your counter. The event's timestamp is the new value.</li>
+  <li>Put your counter's value on every message you send.</li>
+  <li>When a message arrives, set your counter to max(yours, the message's) + 1. Read aloud: "jump past anything the sender had seen, then count the receipt itself".</li>
+</ol>
+<p>This guarantees one direction: <strong>if a → b, then L(a) &lt; L(b)</strong>, because every step along the chain adds at least 1. Sorting by (Lamport value, machine id) gives a <dfn>total order</dfn> (every pair of events is ordered) that never contradicts cause and effect. The other direction does not hold: L(a) &lt; L(b) does not prove that a happened before b. The two events may be concurrent.</p>
+
+<h3 id="vector">Vector clocks: one counter per machine, kept by everyone</h3>
+<p>To detect concurrency, each machine keeps a <dfn>vector clock</dfn>: an array with one slot per machine. Slot i says "how many events of machine i do I know about". The rules are the same shape:</p>
+<ol>
+  <li>Before every event, add 1 to <em>your own</em> slot.</li>
+  <li>Send the whole array with every message.</li>
+  <li>On receipt, take the larger value in each slot (the message's or yours), then add 1 to your own slot.</li>
+</ol>
+<p>Now compare two stamps slot by slot. If every slot of V(a) is ≤ the same slot of V(b), and they differ, then a → b. If some slot is bigger on each side, the events are concurrent. This test is exact in both directions.</p>
+
+<figure class="viz" data-viz="p39-clocks" data-title="Lamport and vector clocks on a space-time diagram" data-hint="Time runs down. Tap a lane to add an event. Switch to Send message and tap the sender's lane, then the receiver's. Tap any event to see what happened before it, after it, and what is concurrent with it."></figure>
+
+<p>Things to try in the widget: select <b>C1</b> in the example. It is concurrent with A2, B2 and B3, even though their Lamport numbers are all larger. Then add a message from P3 to P2 and watch how much of the diagram becomes "before".</p>
+
+<p class="code-title">VectorClock.java · tick, receive and compare</p>
+<pre class="code"><code>public int[] tick() {                         // a local event or a send
+    v[me]++;
+    return v.clone();                         // stamp this copy on the message
+}
+
+public int[] receive(int[] other) {
+    for (int i = 0; i &lt; v.length; i++) v[i] = Math.max(v[i], other[i]);
+    v[me]++;
+    return v.clone();
+}
+
+public static Order compare(int[] a, int[] b) {
+    boolean less = false, greater = false;
+    for (int i = 0; i &lt; a.length; i++) {
+        if (a[i] &lt; b[i]) less = true;
+        if (a[i] &gt; b[i]) greater = true;
+    }
+    if (less &amp;&amp; greater) return Order.CONCURRENT;
+    if (less) return Order.BEFORE;
+    if (greater) return Order.AFTER;
+    return Order.EQUAL;
+}</code></pre>
+<p class="small muted">The full file also has a nested Lamport clock. Its test replays the widget's example and checks every stamp, that C1 and A2 are concurrent, and that C1's Lamport value is smaller than B2's although neither happened first.</p>
+
+<div class="cx">
+  <div class="good"><b>O(1)</b><span>Lamport clock: one integer per message, one comparison per receipt</span></div>
+  <div class="bad"><b>O(n)</b><span>vector clock: n integers on every message, for n machines; grows with cluster size</span></div>
+  <div class="good"><b>exact</b><span>vector clocks detect concurrency; Lamport clocks cannot</span></div>
+</div>
+
+<h3 id="versions">Where these clocks are used</h3>
+<ul>
+  <li><strong>Version vectors for conflicting writes.</strong> In a store where any replica accepts writes, each stored value carries a vector with one slot per replica that wrote it (not per client). If one version's vector dominates the other's, the newer one replaces the older. If they are concurrent, the store keeps both as <dfn>siblings</dfn> and the application merges them. Amazon's 2007 Dynamo paper describes this for shopping carts, and Riak used it (later with "dotted" version vectors, which stay accurate when many clients write through one replica).</li>
+  <li><strong>Hybrid logical clocks.</strong> A <dfn>hybrid logical clock</dfn> (HLC) is a Lamport clock whose value stays close to the wall clock: physical milliseconds in the high bits, a logical counter in the low bits. It sorts like real time when clocks agree and still respects cause and effect when they do not. CockroachDB and YugabyteDB timestamp transactions with HLCs.</li>
+  <li><strong>Bounded real time.</strong> Google Spanner takes the opposite route. Its TrueTime API returns an interval [earliest, latest] that is guaranteed to contain the real time, using GPS and atomic clocks in each data centre. Before a transaction's commit becomes visible, Spanner waits until the interval has passed its timestamp (<dfn>commit wait</dfn>, a few milliseconds), so timestamp order matches real-time order.</li>
+  <li><strong>Raft terms and Kafka epochs</strong>, later on this page, are Lamport clocks with one job: telling an old leader from a new one.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="gossip">Gossip: spreading news without a coordinator</h2>
+<p><strong>The problem.</strong> A Cassandra cluster has 400 nodes. One node notices that another has gone quiet, or a node joins with new data ranges. Every node must learn this within seconds. No node should be special, because a special node is one more thing that can fail.</p>
+<p><strong>The obvious ways.</strong> The node that knows could send the news to all 399 others itself: 399 messages from one machine, and if it crashes halfway, half the cluster never hears. Or a central registry could hold the membership list: now everything depends on the registry being up.</p>
+<p><strong>The idea.</strong> Spread news the way rumours spread. Every round (say once a second), each node that knows the news picks a few random other nodes and tells them. This is a <dfn>gossip protocol</dfn>, also called an <dfn>epidemic protocol</dfn> (Demers and others at Xerox PARC, 1987). The number of random nodes contacted per round is the <dfn>fanout</dfn>.</p>
+
+<figure class="viz" data-viz="p39-gossip" data-title="Push gossip, round by round" data-tag="trade-off" data-hint="Press Play. Then change the cluster size, the fanout and the share of lost messages, and compare the number of rounds with log₂ n. New run draws new random choices."></figure>
+
+<p><strong>Why about log n rounds.</strong> While few nodes know, almost every message reaches someone new, so the number who know roughly doubles each round with fanout 1 (it multiplies by about 1 + fanout in general). Doubling from 1 to n takes log₂ n rounds. Near the end, most messages hit nodes that already know, and finding the last few is luck. For fanout 1 the expected total is about log₂ n + ln n rounds (Pittel, 1987): for 256 nodes, about 8 + 5.5 rounds. With 10% of messages lost the spread is only a little slower, because every informed node keeps trying.</p>
+<div class="cx">
+  <div class="good"><b>O(log n)</b><span>rounds until everyone knows, because the informed group multiplies each round</span></div>
+  <div class="good"><b>O(fanout)</b><span>messages per node per round, whatever the cluster size</span></div>
+  <div class="bad"><b>no deadline</b><span>it is probable, not certain, that a node hears within k rounds</span></div>
+</div>
+<p><strong>Push, pull and anti-entropy.</strong> In <dfn>push</dfn> gossip, nodes that know send. In <dfn>pull</dfn> gossip, every node asks a random peer "what's new?", which finds the last stragglers much faster. Most systems do <dfn>push-pull</dfn>: two nodes exchange summaries (for example, a version number per node) and each sends the other whatever it is missing. A full comparison of two replicas' data is called <dfn>anti-entropy</dfn>; when the data is large, Merkle trees (below) make that comparison cheap.</p>
+
+<h3 id="failure-detection">Failure detection built on gossip</h3>
+<p>Gossip also answers "who is alive?". Each node increases its own <dfn>heartbeat counter</dfn> every second and gossips the table of counters it knows. If a node's counter has not increased for a while, it is suspected dead. Two refinements are used in practice:</p>
+<ul>
+  <li><strong>Phi accrual detector</strong> (Hayashibara and others, 2004). Instead of a fixed timeout, each node records how far apart heartbeats from a peer usually arrive. It then outputs a suspicion level φ that grows the longer the silence lasts compared with that history. Cassandra uses it (setting <code>phi_convict_threshold</code>, default 8); Akka does too.</li>
+  <li><strong>SWIM</strong> (Das, Gupta and Motivala, 2002). Each node pings one random peer per period. If there is no answer, it asks k other nodes to ping that peer for it, which separates "the peer is down" from "my own link is bad". Suspicions and confirmed failures ride along on the pings as gossip. HashiCorp's <code>memberlist</code> library, used by Consul and Serf, is built on SWIM.</li>
+</ul>
+<p>Cassandra gossips about once a second with a few random peers, and spreads node state (up or down, token ranges, schema version) this way. Redis Cluster nodes gossip over a separate <dfn>cluster bus</dfn> port to share which nodes they think are failing.</p>
+
+<!-- ============================================================ -->
+<h2 id="quorum">Quorums: how many copies must answer</h2>
+<p><strong>The problem.</strong> A key is stored on N = 3 replicas. A write must survive one replica being down. A read must return the latest write. How many replicas must confirm a write, and how many must a read ask?</p>
+<p><strong>The obvious ways.</strong> "Write to all 3, read from any 1" gives fresh reads, but one dead replica blocks every write. "Write to any 1, read from any 1" is always available, but a read can easily ask a replica the write never reached.</p>
+<p><strong>The idea.</strong> A <dfn>quorum</dfn> is the minimum number of replicas that must take part for an operation to count. Let a write wait for W acknowledgements and a read ask R replicas and keep the newest value it sees. If <strong>R + W &gt; N</strong>, the two sets cannot avoid each other: there are only N replicas, and R + W of them would need to be distinct. So at least R + W − N replicas are in both, and the read always sees the latest acknowledged write. The usual setting is N = 3, W = 2, R = 2.</p>
+
+<figure class="viz" data-viz="p39-quorum" data-title="Read and write quorums on N replicas" data-tag="trade-off" data-hint="Set N, W and R. Press Write, then Read: 'unluckiest' chooses the read set that avoids the write if it can. Tap a replica to take it down. Switch to Sloppy to see hinted handoff."></figure>
+
+<div class="tablewrap">
+<table>
+  <tr><th>N, W, R</th><th>R + W &gt; N?</th><th>Writes survive</th><th>Reads survive</th><th>Used for</th></tr>
+  <tr><td>3, 2, 2</td><td>yes (overlap ≥ 1)</td><td>1 down</td><td>1 down</td><td>the common balanced choice</td></tr>
+  <tr><td>3, 3, 1</td><td>yes</td><td>none down</td><td>2 down</td><td>read-heavy data that rarely changes</td></tr>
+  <tr><td>3, 1, 3</td><td>yes</td><td>2 down</td><td>none down</td><td>write-heavy logging, rare reads</td></tr>
+  <tr><td>3, 1, 1</td><td>no</td><td>2 down</td><td>2 down</td><td>fast, but a read misses the write 2 times in 3</td></tr>
+  <tr><td>5, 3, 3</td><td>yes</td><td>2 down</td><td>2 down</td><td>across racks or zones</td></tr>
+</table>
+</div>
+<p>The chance that a <em>random</em> read set misses a random write set completely is C(N − W, R) / C(N, R): the number of read sets drawn only from replicas without the write, divided by all read sets. For N = 3, R = W = 1 that is 2/3. Many systems accept that risk for speed, because the replicas usually catch up within milliseconds.</p>
+<p class="code-title">QuorumMath.java · the rules, checked by brute force</p>
+<pre class="code"><code>static boolean readsSeeLatestWrite(int n, int r, int w) { return r + w &gt; n; }
+static int minOverlap(int n, int r, int w) { return Math.max(0, r + w - n); }
+static boolean writesOverlap(int n, int w) { return 2 * w &gt; n; }   // two writes meet
+
+/** Chance a random read set misses a random write set: C(N-W, R) / C(N, R). */
+static double missProbability(int n, int r, int w) {
+    return (double) choose(n - w, r) / choose(n, r);
+}</code></pre>
+<p class="small muted">The test tries every read set and write set for N up to 7 and confirms that the smallest overlap is always max(0, R + W − N).</p>
+
+<h3 id="quorum-limits">What a quorum does not promise</h3>
+<p>R + W &gt; N makes a read <em>see</em> the latest acknowledged write. It is not the same as <dfn>linearizability</dfn> (every operation appears to happen at one instant between its start and its end, as on a single machine). Gaps that remain:</p>
+<ul>
+  <li><strong>Concurrent writes</strong> to the same key land in different orders on different replicas. Something must pick a winner. Cassandra uses the write's timestamp (<dfn>last write wins</dfn>), so a client with a fast clock silently beats a later write from a client with a slow one.</li>
+  <li><strong>A failed write is not undone.</strong> If W = 2 and only one replica took the write before the coordinator gave up, that replica keeps it, and later reads may or may not return it.</li>
+  <li><strong>Two reads during a write</strong> can disagree: one meets the new value, the next does not, unless the reader repairs the stale replicas before answering. Cassandra's <dfn>read repair</dfn> does exactly that for the replicas it read.</li>
+</ul>
+
+<h3 id="sloppy">Sloppy quorums and hinted handoff</h3>
+<p>Dynamo added a twist for availability. If some of a key's home replicas are unreachable, the write goes to the next healthy nodes on the ring instead. Each such <dfn>fallback</dfn> node stores the value with a <dfn>hint</dfn>: "this belongs to S2; deliver it when S2 is back". This is a <dfn>sloppy quorum</dfn>, and the later delivery is <dfn>hinted handoff</dfn>. Writes keep succeeding even when most home replicas are down.</p>
+<p>The price is the guarantee. W acknowledgements may now come partly from nodes outside the home set, so a read from R home replicas can miss all of them even though R + W &gt; N. Try it in the widget: in Sloppy mode take two replicas down, write, bring them back, and read before delivering the hints. Riak offered sloppy quorums. Cassandra also stores hints when a replica is down (for up to <code>max_hint_window</code>, 3 hours by default), but a hint there does not count towards the consistency level, except for the special level <code>ANY</code>.</p>
+<div class="note"><strong>Cassandra's consistency levels</strong> are R and W chosen per query. With replication factor 3, <code>QUORUM</code> means 2, <code>ONE</code> means 1, and <code>ALL</code> means 3. <code>LOCAL_QUORUM</code> counts only replicas in the client's own data centre, so a query never waits for a cross-ocean round trip. Writing and reading at <code>QUORUM</code> (or <code>LOCAL_QUORUM</code> in one data centre) gives R + W &gt; N.</div>
+
+<!-- ============================================================ -->
+<h2 id="merkle">Merkle trees: finding what differs between two replicas</h2>
+<p><strong>The problem.</strong> Two replicas each hold 1 TB of a table. Hints were lost during a long outage, so they have drifted apart in a few unknown places. You must find and copy the differences. Sending 1 TB across the network to compare is far too slow.</p>
+<p><strong>The obvious way.</strong> Hash every row and compare the hashes. That still sends one hash per row: hundreds of millions of hashes for one comparison.</p>
+<p><strong>The idea</strong> (Ralph Merkle, 1979). Split the key space into ranges and hash the rows in each range: those are the leaves. Hash each pair of leaf hashes into a parent, each pair of parents into a grandparent, up to a single <dfn>root hash</dfn>. This is a <dfn>Merkle tree</dfn> (also called a hash tree). Any change in a range changes its leaf hash and every hash above it. To compare replicas, compare roots. If they match, the replicas are equal (barring a hash collision). If not, compare the two children, and descend only into the halves that differ.</p>
+
+<figure class="viz" data-viz="p39-merkle" data-title="Comparing two replicas with Merkle trees" data-hint="Press Play to watch the top-down comparison. Tap any leaf in either tree to change that replica's value for that range, then play again. Repair copies the newer values across."></figure>
+
+<p><strong>Cost.</strong> With L leaves the tree has log₂ L levels. One differing range costs 1 comparison at the root and 2 per level below it: about 2 log₂ L hashes exchanged. For a million ranges that is about 41 comparisons instead of a million. With d differences spread out, the cost grows to roughly 2d log₂ L, which is still small while d is small. When most ranges differ, you end up exchanging most of the tree, and copying everything may be cheaper.</p>
+<p class="code-title">MerkleTree.java · build and compare</p>
+<pre class="code"><code>public MerkleTree(List&lt;String&gt; leaves) {
+    int s = 1;
+    while (s &lt; leaves.size()) s &lt;&lt;= 1;                  // round up to a power of two
+    size = s;
+    node = new byte[2 * s][];                          // node[1] is the root
+    for (int i = 0; i &lt; s; i++) node[s + i] = hash((byte) 0, bytes(i &lt; leaves.size() ? leaves.get(i) : ""));
+    for (int i = s - 1; i &gt;= 1; i--) node[i] = hash((byte) 1, node[2 * i], node[2 * i + 1]);
+}
+
+public List&lt;Integer&gt; diff(MerkleTree other, int[] comparisons) {
+    List&lt;Integer&gt; out = new ArrayList&lt;&gt;();
+    Deque&lt;Integer&gt; todo = new ArrayDeque&lt;&gt;(List.of(1));
+    while (!todo.isEmpty()) {
+        int i = todo.poll();
+        comparisons[0]++;
+        if (Arrays.equals(node[i], other.node[i])) continue;   // equal hash: equal subtree
+        if (i &gt;= size) out.add(i - size);                       // a differing leaf
+        else { todo.add(2 * i); todo.add(2 * i + 1); }
+    }
+    return out;
+}</code></pre>
+<p>The prefix byte (0 for a leaf, 1 for an inner node) keeps anyone from passing off an inner node's two child hashes as leaf data, a known attack on trees that hash both kinds the same way. The test builds trees over 1,024 ranges, changes range 700, and checks that exactly 21 comparisons find it: 1 at the root plus 2 on each of 10 levels.</p>
+
+<h3 id="merkle-uses">Where Merkle trees run</h3>
+<ul>
+  <li><strong>Cassandra repair.</strong> <code>nodetool repair</code> makes each replica build a Merkle tree over a token range (a "validation compaction"), exchanges the trees, and streams only the ranges whose leaves differ. Dynamo described the same anti-entropy scheme, with one tree per key range a node holds.</li>
+  <li><strong>Git</strong> names every file, directory and commit by the hash of its content, and a directory's hash covers its children's hashes. Two repositories compare by walking down from commit hashes. <a href="25-real-world-systems.html#git">Page 25</a> walks through Git's object store.</li>
+  <li><strong>Blockchains</strong> put a Merkle root of a block's transactions in its header, so a light client can check that one transaction is in a block with only log₂ n hashes (a <dfn>Merkle proof</dfn>). Certificate Transparency logs use the same proofs to show that a TLS certificate was publicly logged.</li>
+  <li><strong>File sync and backup</strong> tools hash chunks into trees to find which chunks of a large file changed. <a href="35-text-algorithms-production.html">Page 35</a> covers rsync's rolling checksum, which solves the same problem when bytes shift position.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="raft">Consensus with Raft</h2>
+<p><strong>The problem.</strong> Kubernetes keeps the desired state of the whole cluster (every pod, service and secret) in one key-value store. If that store lives on one machine, its crash stops the whole cluster. If it lives on three machines that each accept writes, two administrators can change the same object on two machines at once, and the copies disagree for good. You need several machines that behave like one: every write in one agreed order, and no acknowledged write ever lost.</p>
+<p><strong>The idea.</strong> Turn the store into a <dfn>replicated state machine</dfn>: every machine starts in the same state and applies the same commands in the same order, so every machine ends in the same state. Then the only hard part is agreeing on the order of commands, a single growing log. That agreement is called <dfn>consensus</dfn>. <dfn>Raft</dfn> (Diego Ongaro and John Ousterhout, 2014) solves it by first electing one <dfn>leader</dfn>; the leader decides the order, and an entry counts only once a <dfn>majority</dfn> of machines (3 of 5) has stored it. Raft was designed to be easier to understand than <dfn>Paxos</dfn>, the older algorithm (Lamport) that solves the same problem.</p>
+<div class="analogy"><div class="ico">🗳️</div><div><div class="t">A committee with a chair</div><p>A committee of five keeps the minutes. Only the chair writes new lines, and a line becomes official once three members have copied it. If the chair stops answering, anyone may call a vote; whoever gets three votes chairs the next session, and sessions are numbered so everyone knows which chair is current.</p></div></div>
+
+<h3 id="election">Leader election: terms and random timeouts</h3>
+<p>Each server is a <dfn>follower</dfn>, a <dfn>candidate</dfn> or a <dfn>leader</dfn>. Time is divided into <dfn>terms</dfn>, numbered 1, 2, 3 and so on; each term has at most one leader. Every message carries the sender's term, and a server that sees a higher term than its own adopts it and becomes a follower at once. That is how an old leader learns it has been replaced.</p>
+<ol class="steps">
+  <li><b>Followers wait.</b> A leader sends a <dfn>heartbeat</dfn> (an empty AppendEntries message) every 100 ms or so. Each follower has an <dfn>election timeout</dfn>, chosen at random, for example between 150 and 300 ms. Each heartbeat restarts it.</li>
+  <li><b>A timeout starts an election.</b> A follower that hears nothing until its timeout ends becomes a candidate. It adds 1 to its term, votes for itself, and sends RequestVote to everyone.</li>
+  <li><b>Each server votes at most once per term,</b> for the first candidate that asks, but only if the candidate's log is at least as up to date as its own (explained below). It writes its vote to disk before answering, so a restart cannot make it vote twice.</li>
+  <li><b>A majority wins.</b> A candidate with votes from a majority becomes leader and starts sending heartbeats. Two majorities of the same five servers always share a server, and that server voted only once, so a term cannot have two leaders.</li>
+  <li><b>Split votes retry.</b> If two candidates split the votes, nobody wins; their timers run out again and a new term starts. Because timeouts are random, one server usually times out well before the others next time and wins alone.</li>
+</ol>
+
+<h3 id="replication">Log replication and commit</h3>
+<p>Clients send commands only to the leader. The leader appends the command to its own log as a new <dfn>entry</dfn> (the command plus the current term), then sends it to every follower in an AppendEntries message. That message also names the index and term of the entry just before the new ones. A follower accepts only if its own log has that same entry there; if not, it refuses, and the leader steps back one entry and tries again until the logs match. From that point the follower deletes whatever conflicts and copies the leader's entries. This <dfn>consistency check</dfn> keeps one property true at all times: if two logs have an entry with the same index and term, they are identical up to that entry.</p>
+<p>An entry is <dfn>committed</dfn> once the leader knows a majority stores it. The leader then applies it to its state machine, answers the client, and tells followers the new commit index in its next message, so they apply it too. Committed entries are never lost: any future leader needs votes from a majority, that majority includes a server holding the entry, and that server refuses to vote for a candidate whose log is behind its own. This is the <dfn>election restriction</dfn>: "up to date" means the last entry has a higher term, or the same term and an index at least as large.</p>
+
+<figure class="viz" data-viz="p39-raft" data-title="A five-server Raft cluster, running live" data-tag="simulation" data-hint="Watch S3 win the first election. Press Client write a few times. Tap the leader to stop it and watch a new election. Split the network, write on both sides, then heal it. Slow helps you follow the messages."></figure>
+
+<p>What to try and what to look for:</p>
+<ul>
+  <li><strong>Stop the leader.</strong> Heartbeats stop, a follower's ring (its election timer) runs out, and it starts term + 1. A new leader appears within a few hundred simulated milliseconds. Restart the old leader: the first message it receives carries a higher term, and it becomes a follower.</li>
+  <li><strong>Stop two followers and write.</strong> Three of five still form a majority, so entries commit. Stop a third: writes are appended but stay uncommitted (blue), because no majority can store them. The cluster refuses to pretend.</li>
+  <li><strong>Split the network.</strong> The leader ends up on the small side with one other server. It still thinks it is leader, and a write sent to it is appended but never commits. The three servers on the other side elect a new leader with a higher term, and their writes commit. Heal the network: the old leader sees the higher term, steps down, and the uncommitted entry it took is deleted and replaced. No committed entry is ever deleted.</li>
+</ul>
+<p>Two details in the simulation follow etcd's implementation rather than the bare paper. A new leader appends one empty entry at the start of its term; a leader may only count replicas for entries from its own term, and the empty entry lets earlier entries commit without waiting for a client write. And a restarted server keeps its commit index, which etcd stores on disk with the term and the vote.</p>
+
+<p class="code-title">RaftElection.java · the election, on a simulated clock</p>
+<pre class="code"><code>void startElection(Node n) {
+    n.role = Role.CANDIDATE;
+    n.term++;                       // a new term
+    n.votedFor = n.id;              // vote for yourself
+    n.votes = 1;
+    n.resetTimer();                 // a new random timeout, in case this election splits
+    for (Node p : nodes) if (p != n) send(n, p.id, "VOTE?", false);
+}
+
+void deliver(Msg m) {
+    Node n = nodes[m.to()];
+    if (!n.up || group[m.from()] != group[m.to()]) return;   // lost: stopped node or split network
+    if (m.term() &gt; n.term) { n.term = m.term(); n.role = Role.FOLLOWER; n.votedFor = null; }
+    switch (m.type()) {
+        case "VOTE?" -&gt; {
+            boolean upToDate = m.lastTerm() &gt; n.lastLogTerm
+                    || (m.lastTerm() == n.lastLogTerm &amp;&amp; m.lastIndex() &gt;= n.lastLogIndex);
+            boolean grant = m.term() == n.term &amp;&amp; (n.votedFor == null || n.votedFor == m.from()) &amp;&amp; upToDate;
+            if (grant) { n.votedFor = m.from(); n.resetTimer(); }
+            send(n, m.from(), "VOTE", grant);
+        }
+        case "VOTE" -&gt; {
+            if (n.role == Role.CANDIDATE &amp;&amp; m.term() == n.term &amp;&amp; m.granted() &amp;&amp; ++n.votes &gt; nodes.length / 2)
+                becomeLeader(n);
+        }
+        case "APPEND" -&gt; {
+            if (m.term() == n.term) { n.role = Role.FOLLOWER; n.resetTimer(); }   // a live leader
+        }
+        default -&gt; throw new IllegalStateException(m.type());
+    }
+}</code></pre>
+<p class="small muted">The full file runs on one thread with a virtual clock and a seeded <code>Random</code>, so every run is the same. For 30 seeds it checks five things. There is one leader after 2 seconds, and never two leaders in one term. A crashed leader is replaced by one with a higher term. A two-server minority never elects a leader while the three-server side does. After healing there is one leader again. A last test gives one server an out-of-date log and checks that it never wins, however often it times out first.</p>
+
+<div class="cx">
+  <div class="good"><b>2f + 1</b><span>servers survive f failures: 3 survive 1, 5 survive 2, because a majority must remain</span></div>
+  <div class="bad"><b>1 round trip</b><span>to a majority per commit, at least; the leader's disk write and the slowest server of the fastest majority set the latency</span></div>
+  <div class="bad"><b>1 leader</b><span>every write goes through it, so one Raft group's write throughput is one machine's</span></div>
+</div>
+
+<h3 id="raft-practice">Raft in practice</h3>
+<ul>
+  <li><strong>Odd sizes.</strong> Four servers survive only one failure (a majority of 4 is 3), the same as three, but need more votes per write. Clusters are 3 or 5 servers; 7 is rare because every write waits for 4.</li>
+  <li><strong>Reads.</strong> A leader that answers reads from memory might have been replaced a moment ago without knowing. etcd's default reads are linearizable: the leader confirms with a majority that it is still leader (the <dfn>ReadIndex</dfn> method) before answering. Some systems use a <dfn>lease</dfn> instead (followers promise not to elect anyone else for a while), which is faster but relies on clocks running at roughly the same speed.</li>
+  <li><strong>Log compaction.</strong> The log cannot grow forever. Each server periodically saves a <dfn>snapshot</dfn> of its state and deletes the log before it. A follower that falls too far behind receives the snapshot instead of the missing entries.</li>
+  <li><strong>Changing membership.</strong> Adding or removing servers is itself a log entry. etcd adds a new member as a non-voting <dfn>learner</dfn> first, so a slow-to-catch-up server cannot hurt availability.</li>
+  <li><strong>Many groups.</strong> One Raft group is limited by its leader. CockroachDB and TiKV split data into ranges of a few hundred megabytes, each its own Raft group, with leaders spread across machines.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="practice">Consensus and replication in real systems</h2>
+<p>Not every replicated system runs consensus. It helps to sort them by how a write becomes durable and who decides on failover.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>System</th><th>How copies agree</th><th>On leader failure</th></tr>
+  <tr><td><strong>etcd</strong> (Kubernetes)</td><td>Raft; 3 or 5 members; defaults: heartbeat 100 ms, election timeout 1,000 ms</td><td>automatic Raft election</td></tr>
+  <tr><td><strong>Kafka</strong> metadata (KRaft)</td><td>a Raft-based quorum of controllers stores cluster metadata in an internal log; KRaft replaced ZooKeeper, which Kafka 4.0 no longer supports</td><td>controllers elect a new active controller</td></tr>
+  <tr><td><strong>Kafka</strong> partitions</td><td>leader plus an <dfn>in-sync replica</dfn> set (ISR); with <code>acks=all</code> a write waits for every ISR member, and <code>min.insync.replicas</code> sets the smallest allowed ISR</td><td>the controller picks a new leader from the ISR</td></tr>
+  <tr><td><strong>ZooKeeper</strong></td><td>Zab (ZooKeeper Atomic Broadcast), a leader-based protocol close to Raft; ensembles of 3 or 5</td><td>automatic election</td></tr>
+  <tr><td><strong>Consul</strong></td><td>Raft among servers; SWIM gossip for membership</td><td>automatic Raft election</td></tr>
+  <tr><td><strong>Postgres</strong> streaming replication</td><td>the primary ships WAL to standbys; how long a commit waits is set by <code>synchronous_commit</code></td><td>not built in: an external tool (Patroni, which keeps its own state in etcd, Consul or ZooKeeper) promotes a standby</td></tr>
+  <tr><td><strong>Redis Cluster</strong></td><td>asynchronous replication from each primary to its replicas</td><td>primaries vote, by majority, to promote a replica; acknowledged writes can be lost</td></tr>
+  <tr><td><strong>Cassandra</strong></td><td>leaderless: tunable R and W per query, hinted handoff, read repair, Merkle-tree repair; Paxos only for lightweight transactions (<code>IF NOT EXISTS</code>)</td><td>no leader to replace</td></tr>
+</table>
+</div>
+
+<h3 id="postgres-sync">Postgres: choosing how long a commit waits</h3>
+<p>With a synchronous standby named in <code>synchronous_standby_names</code>, the <code>synchronous_commit</code> setting decides when <code>COMMIT</code> returns. Each level trades latency against what survives a crash:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Level</th><th>COMMIT returns after</th><th>Survives</th></tr>
+  <tr><td><code>off</code></td><td>nothing is flushed yet; the WAL writer flushes shortly after</td><td>a crash can lose the last few commits (the database stays consistent)</td></tr>
+  <tr><td><code>local</code></td><td>the primary flushed WAL to its own disk</td><td>a primary crash; not the loss of the primary's disk</td></tr>
+  <tr><td><code>remote_write</code></td><td>the standby received the WAL and handed it to its operating system</td><td>a primary loss, unless the standby's OS also crashes</td></tr>
+  <tr><td><code>on</code> (default)</td><td>the standby flushed the WAL to its disk</td><td>losing either machine</td></tr>
+  <tr><td><code>remote_apply</code></td><td>the standby replayed it, so queries there see it</td><td>the same, and reads from the standby are fresh</td></tr>
+</table>
+</div>
+<p>Since Postgres 10, <code>synchronous_standby_names = 'ANY 2 (s1, s2, s3)'</code> waits for any 2 of 3 standbys: a quorum commit. Without that, if the one synchronous standby goes down, commits on the primary hang until it returns or you change the setting. That is the availability trade-off of the <a href="#cap">CAP section</a> in one config line. You can also set <code>synchronous_commit</code> per transaction, for example <code>off</code> for click tracking and <code>on</code> for payments.</p>
+
+<h3 id="redis-cluster">Redis Cluster: fast, and allowed to lose writes</h3>
+<p>Redis Cluster splits keys into 16,384 <dfn>hash slots</dfn> (CRC16 of the key, modulo 16,384), each owned by one primary. Replication is asynchronous: the primary answers the client before the replica has the write. If the primary fails, the replica that is promoted may not have the last writes, and they are gone. Failover is decided by the other primaries: when a majority of them mark the primary as failed, a replica asks for their votes, and each configuration change carries an <dfn>epoch</dfn> number that works like a Raft term. The <code>WAIT</code> command blocks until a given number of replicas have a write, which narrows the window but, as Redis's documentation says, does not make Redis Cluster strongly consistent.</p>
+
+<!-- ============================================================ -->
+<h2 id="twopc">Transactions across machines: two-phase commit</h2>
+<p><strong>The problem.</strong> Moving ₹500 from an account in database A to an account in database B must either do both updates or neither. Each database can commit its own part, but nothing makes the two commits happen together. If A commits and B crashes before committing, the money disappears.</p>
+<p><strong>The idea.</strong> Split commit into two phases, run by a <dfn>coordinator</dfn> (often the application server or a transaction manager). Each database taking part is a <dfn>participant</dfn>.</p>
+<ol class="steps">
+  <li><b>Prepare.</b> The coordinator asks every participant: "can you commit?". A participant that says yes must first write all of its changes to disk and keep its locks, because from now on it has promised to commit if asked, even after a crash.</li>
+  <li><b>Decide.</b> If every participant voted yes, the coordinator writes "commit" to its own log, then tells everyone to commit. If any voted no or timed out, it tells everyone to roll back.</li>
+</ol>
+
+<figure class="fig">
+<svg viewBox="0 0 440 270" role="img" aria-label="Two-phase commit timeline: the coordinator sends prepare, both participants vote yes, the coordinator crashes before sending commit, and the participants wait with locks held">
+<text class="f-t" x="70" y="20" text-anchor="middle">coordinator</text><text class="f-t" x="230" y="20" text-anchor="middle">database A</text><text class="f-t" x="370" y="20" text-anchor="middle">database B</text>
+<path class="f-line" d="M70,30 V150 M230,30 V258 M370,30 V258"/>
+<path class="f-line a" d="M70,46 L226,66 M70,46 L366,74"/>
+<text class="f-s" x="150" y="44">prepare?</text>
+<path class="f-line" d="M230,90 L74,112 M370,96 L74,124" style="stroke:var(--green)"/>
+<text class="f-s" x="250" y="92">yes (locks held)</text><text class="f-s" x="290" y="118">yes (locks held)</text>
+<path d="M56,138 L84,162 M84,138 L56,162" stroke="var(--red)" stroke-width="3"/>
+<text class="f-s" x="70" y="182" text-anchor="middle" style="fill:var(--red)">crashes before</text><text class="f-s" x="70" y="198" text-anchor="middle" style="fill:var(--red)">sending commit</text>
+<rect x="214" y="132" width="32" height="122" rx="6" fill="var(--amber-soft)" stroke="var(--amber)" stroke-width="1.6"/>
+<rect x="354" y="132" width="32" height="122" rx="6" fill="var(--amber-soft)" stroke="var(--amber)" stroke-width="1.6"/>
+<text class="f-s" x="300" y="196" text-anchor="middle">in doubt:</text><text class="f-s" x="300" y="212" text-anchor="middle">cannot commit,</text><text class="f-s" x="300" y="228" text-anchor="middle">cannot roll back</text>
+</svg>
+<figcaption>The blocking problem. After voting yes, a participant may not decide alone: the coordinator might have logged "commit" just before crashing. It waits, holding its locks, until the coordinator recovers.</figcaption>
+</figure>
+
+<p><strong>The blocking problem.</strong> A participant that voted yes and then hears nothing is <dfn>in doubt</dfn>. It cannot roll back, because the coordinator may have decided to commit and told the other participant. It cannot commit, because the coordinator may have decided to roll back. So it waits, holding row locks, until the coordinator comes back. Every other transaction touching those rows waits too. Two-phase commit is <em>safe</em> (atomic), but not <em>available</em> while the coordinator is down. Three-phase commit tries to remove the blocking with an extra round, but it assumes bounded network delays, so it is rarely used. The modern fix is to make the coordinator itself fault-tolerant by storing its decisions in a Raft or Paxos group, which is what Spanner and CockroachDB do internally.</p>
+<p>In practice: <dfn>XA</dfn> is the standard interface for 2PC between a transaction manager and databases or message brokers (in Java, JTA). Postgres exposes the participant side as <code>PREPARE TRANSACTION 'id'</code> and <code>COMMIT PREPARED 'id'</code>; it is disabled by default (<code>max_prepared_transactions = 0</code>), and a forgotten prepared transaction holds its locks and blocks VACUUM until someone resolves it.</p>
+
+<h3 id="saga">Sagas: a chain of local transactions with undo steps</h3>
+<p>Microservices usually avoid 2PC: each service owns its database, locks across services would couple their availability, and many brokers and APIs cannot take part in XA at all. A <dfn>saga</dfn> (Garcia-Molina and Salem, 1987) replaces one big transaction with a sequence of local ones. Each step has a <dfn>compensating action</dfn> that semantically undoes it. If step 3 fails, run the compensations for steps 2 and 1.</p>
+<ol class="steps">
+  <li><b>Order service:</b> create the order as PENDING. Compensation: mark it CANCELLED.</li>
+  <li><b>Payment service:</b> charge the card. Compensation: refund.</li>
+  <li><b>Inventory service:</b> reserve the items. If none are left, this step fails, and the saga refunds the payment and cancels the order.</li>
+  <li><b>Order service:</b> mark the order CONFIRMED.</li>
+</ol>
+<p>A saga gives up <dfn>isolation</dfn>: other requests can see the PENDING order or the charge before the refund. Design for it: show "pending" states to users, make every step and compensation <dfn>idempotent</dfn> (safe to run twice with the same result, since retries will happen), and choose an order where the steps most likely to fail come first. A saga is run either by <dfn>orchestration</dfn> (one service tells each step what to do and records progress, as in Temporal or a state machine table) or by <dfn>choreography</dfn> (each service reacts to the previous service's event). Orchestration is easier to follow and debug once there are more than three or four steps.</p>
+
+<div class="versus">
+  <div><h4>Two-phase commit</h4><ul><li>Atomic: all or nothing, with isolation</li><li>Participants hold locks across a network round trip</li><li>Blocks while the coordinator is down</li><li>Needs every participant to support prepare</li></ul><div class="pick">Pick inside one database product (distributed SQL does this for you), or between a few XA-capable resources you control.</div></div>
+  <div><h4>Saga</h4><ul><li>Each step commits locally and is visible at once</li><li>Failure is handled by compensating steps</li><li>No locks across services; services stay independent</li><li>You must design compensations and pending states</li></ul><div class="pick">Pick for business processes across microservices and third-party APIs.</div></div>
+</div>
+
+<h3 id="outbox">The outbox pattern: update a row and publish an event, exactly once</h3>
+<p><strong>The problem.</strong> A Spring Boot order service saves an order to Postgres and publishes <code>OrderPlaced</code> to Kafka so the payment service starts its saga step. Written the obvious way, the two can disagree. If the database commit succeeds and the Kafka send fails, payment never happens. If you send first and the commit then fails, payment charges for an order that does not exist. <code>@Transactional</code> covers the database connection only; the Kafka send is outside it.</p>
+<p><strong>The idea.</strong> Write the event into an <dfn>outbox</dfn> table <em>in the same database transaction</em> as the order. Either both rows commit or neither does. A separate relay then reads new outbox rows and publishes them to Kafka, marking them sent.</p>
+<pre class="code"><code>@Service
+class OrderService {
+    private final OrderRepository orders;
+    private final OutboxRepository outbox;
+    OrderService(OrderRepository orders, OutboxRepository outbox) { this.orders = orders; this.outbox = outbox; }
+
+    @Transactional                                  // one local transaction, one database
+    public Order place(PlaceOrder cmd) {
+        Order o = orders.save(Order.pending(cmd));
+        outbox.save(new OutboxEvent(UUID.randomUUID(), "order", o.getId(), "OrderPlaced", toJson(o)));
+        return o;                                    // both rows commit together, or neither
+    }
+}</code></pre>
+<ul>
+  <li><strong>The relay.</strong> Either a scheduled job polls (<code>SELECT … FROM outbox WHERE sent_at IS NULL ORDER BY id LIMIT 100 FOR UPDATE SKIP LOCKED</code>, so several instances do not grab the same rows), or <dfn>change data capture</dfn> reads the outbox inserts from the database's WAL. Debezium does the second and has an outbox event router for exactly this table layout.</li>
+  <li><strong>At least once.</strong> The relay can crash after publishing and before marking the row sent, so the event goes out twice. Consumers must be idempotent: keep a <dfn>processed-events</dfn> table (an <dfn>inbox</dfn>) keyed by event id and skip ids already seen, inside the consumer's own transaction.</li>
+  <li><strong>Order.</strong> Publish with the aggregate id (the order id) as the Kafka key, so all events for one order go to one partition and stay in order.</li>
+</ul>
+<div class="warn"><strong>Not a fix:</strong> sending to Kafka in an <code>@TransactionalEventListener(phase = AFTER_COMMIT)</code> runs after the commit, so it no longer publishes for rolled-back orders, but the send can still fail or the process can die right after the commit. The event is then lost. Only a durable outbox row closes that gap.</div>
+
+<!-- ============================================================ -->
+<h2 id="crdt">CRDTs: replicas that merge without conflicts</h2>
+<p><strong>The problem.</strong> A "like" counter is written in three regions, each accepting writes locally so users never wait for another continent. Region A counts 3 new likes while region B counts 2. When they sync, the obvious merge, "keep the larger number", gives 3 instead of 5. "Add the numbers" double-counts every time two regions sync twice.</p>
+<p><strong>The idea.</strong> Design the data type so that merging is safe by construction. A <dfn>CRDT</dfn> (conflict-free replicated data type; Shapiro, Preguiça, Baquero and Zawirski, 2011) is a type whose merge function is <dfn>commutative</dfn> (merge(a, b) = merge(b, a)), <dfn>associative</dfn> (grouping does not matter) and <dfn>idempotent</dfn> (merging the same state twice changes nothing). Then replicas can exchange states in any order, any number of times, over any gossip path, and all end in the same state once they have seen the same updates. This guarantee is called <dfn>strong eventual consistency</dfn>.</p>
+<ul>
+  <li><strong>G-counter</strong> (grow-only). One slot per replica; a replica increments only its own slot; merge takes the larger value of each slot; the value is the sum. A's slot says 3, B's says 2, and no merge can lose either.</li>
+  <li><strong>PN-counter.</strong> Two G-counters: P for increments, N for decrements; the value is P − N. Each half only grows, so "keep the larger" stays correct.</li>
+  <li><strong>OR-set</strong> (observed-remove set). Each add creates a unique tag, such as "milk, A1". A remove deletes only the tags the removing replica has seen. An element is in the set if any of its tags is not removed. If one replica removes milk while another adds milk at the same time, the new tag was not seen by the remove, so milk stays: <dfn>add wins</dfn>.</li>
+</ul>
+
+<figure class="viz" data-viz="p39-crdt" data-title="Two replicas of a CRDT" data-hint="Pick a type. Act on each replica separately, as if the network were down, then sync. For the OR-set, add milk on A, sync both ways, then remove milk on A and add milk on B before syncing again."></figure>
+
+<p class="code-title">GCounter.java and OrSet.java · the merges</p>
+<pre class="code"><code>// G-counter: one slot per replica
+public void increment(long by) { slots.merge(me, by, Long::sum); }      // only my slot
+public void merge(GCounter other) { other.slots.forEach((id, v) -&gt; slots.merge(id, v, Math::max)); }
+public long value() { long s = 0; for (long v : slots.values()) s += v; return s; }
+
+// OR-set: tags on adds, removes delete only observed tags
+public void add(E e) { adds.computeIfAbsent(e, x -&gt; new HashSet&lt;&gt;()).add(replica + ":" + (++counter)); }
+public void remove(E e) { Set&lt;String&gt; tags = adds.get(e); if (tags != null) removed.addAll(tags); }
+public boolean contains(E e) {
+    Set&lt;String&gt; tags = adds.get(e);
+    if (tags == null) return false;
+    for (String t : tags) if (!removed.contains(t)) return true;
+    return false;
+}
+public void merge(OrSet&lt;E&gt; other) {
+    other.adds.forEach((e, tags) -&gt; adds.computeIfAbsent(e, x -&gt; new HashSet&lt;&gt;()).addAll(tags));
+    removed.addAll(other.removed);
+}</code></pre>
+<p class="small muted">The tests check merges in different orders and repeated merges give the same result, the add-wins case, and that a plain "keep the larger" integer loses concurrent increments that the G-counter keeps. <code>GCounter.java</code> also contains the PN-counter.</p>
+
+<p><strong>Costs and limits.</strong> State grows: a G-counter needs a slot for every replica that ever wrote, and an OR-set keeps the tags of removed items (<dfn>tombstones</dfn>) until every replica is known to have seen the remove. Production designs compress this, for example with "dots" (replica, counter) and version vectors instead of one tag per add. CRDTs also cannot express rules that need coordination: "the balance never goes below 0" cannot be checked by two replicas that are not talking. They fit counters, sets, flags, registers and collaborative text, not bank balances.</p>
+<p><strong>Where they run.</strong> Riak offers counters, sets, maps and flags as CRDT data types. Redis Enterprise's Active-Active databases replicate between regions with CRDT-based types. Collaborative editors use sequence CRDTs for shared text: Yjs and Automerge are open-source libraries for this. Phoenix (Elixir) tracks who is online with a CRDT-based presence module.</p>
+
+<!-- ============================================================ -->
+<h2 id="ids">Unique ids without coordination: Snowflake and UUIDv7</h2>
+<p><strong>The problem.</strong> Every order, message and tweet needs an id. Fifty servers create 100,000 ids a second in total. Ids must never repeat, should fit in a 64-bit <code>long</code>, and should roughly sort by creation time so a B-tree index appends at its right edge instead of writing all over the tree (<a href="30-storage-engines.html#q30-uuid">page 30 explains why random keys hurt a B-tree</a>).</p>
+<p><strong>The obvious ways.</strong> A database sequence is one machine that every insert must reach: a bottleneck and a single point of failure. A random UUIDv4 needs no coordination, but it is 128 bits and completely random, so inserts land on random index pages.</p>
+<p><strong>The idea</strong> (Twitter's Snowflake, 2010). Build the id from parts that are unique on their own: the time, which machine, and a counter for ids made in the same millisecond on that machine.</p>
+
+<figure class="viz" data-viz="p39-snowflake" data-title="A Snowflake id generator" data-hint="Make ids, several in one millisecond, and move the clock forward. Then make the clock jump back and compare the two ways to handle it. Change the machine id and see which bits change."></figure>
+
+<ul>
+  <li><strong>1 sign bit</strong>, always 0, so the id is positive in a signed <code>long</code>.</li>
+  <li><strong>41 bits of milliseconds</strong> since a custom <dfn>epoch</dfn> (a chosen starting moment; Twitter's is in November 2010). 2⁴¹ ms is about 69.7 years, which is why the epoch is recent rather than 1970.</li>
+  <li><strong>10 bits of machine id</strong>: 1,024 generators. Twitter split them as 5 bits of data centre and 5 of worker. Each generator must get a unique number, from configuration, a ZooKeeper or etcd lease, or the pod's ordinal in a Kubernetes StatefulSet.</li>
+  <li><strong>12 bits of sequence</strong>: 4,096 ids per millisecond per machine. When they run out, the generator waits for the next millisecond.</li>
+</ul>
+<p class="code-title">SnowflakeId.java · next()</p>
+<pre class="code"><code>public synchronized long next() {
+    long now = clock.getAsLong();
+    if (now &lt; lastMs) {                                    // the wall clock moved backwards
+        if (lastMs - now &gt; maxBackwardsWaitMs)
+            throw new IllegalStateException("clock moved backwards by " + (lastMs - now) + " ms");
+        while (now &lt; lastMs) now = clock.getAsLong();      // a small jump: wait until we pass it
+    }
+    if (now == lastMs) {
+        seq = (seq + 1) &amp; MAX_SEQ;
+        if (seq == 0) while (now &lt;= lastMs) now = clock.getAsLong();   // 4,096 used: next ms
+    } else {
+        seq = 0;
+    }
+    lastMs = now;
+    return (now - EPOCH) &lt;&lt; (MACHINE_BITS + SEQ_BITS) | machine &lt;&lt; SEQ_BITS | seq;
+}</code></pre>
+<p><strong>Clock skew is the weak point.</strong> If NTP steps the clock back 3 ms, a naive generator reuses timestamps it already issued, and with the sequence reset to 0 it can produce an id it produced before. The generator above remembers the last timestamp and either waits out a small jump or refuses a large one, which is what Twitter's original did. Ids from <em>different</em> machines are only roughly ordered: they sort by each machine's clock, which may be a few milliseconds off. Never use them to decide which of two events on different machines came first.</p>
+<p><strong>UUIDv7</strong> (RFC 9562, 2024) is the standard alternative. It puts 48 bits of Unix-epoch milliseconds first and fills most of the remaining bits with random data (4 bits are the version and 2 the variant). It needs no machine ids at all, sorts by time like Snowflake, and fits a standard <code>uuid</code> column, at the cost of 128 bits instead of 64. Java 21's <code>java.util.UUID</code> can store one but does not generate it; use a library or build it from the timestamp and <code>SecureRandom</code>. Discord and Instagram use Snowflake-style 64-bit ids; Instagram generates them inside Postgres with a PL/pgSQL function.</p>
+
+<!-- ============================================================ -->
+<h2 id="cap">CAP and PACELC in plain words</h2>
+<p><strong>CAP</strong> (Brewer's conjecture in 2000, proved by Gilbert and Lynch in 2002) is about one situation: the network is partitioned, and a client on one side sends a request. The system can either</p>
+<ul>
+  <li><strong>stay consistent</strong>: refuse or delay the request (an error or a timeout) because it cannot confirm with the other side; or</li>
+  <li><strong>stay available</strong>: answer from the data on this side, which may be stale or may conflict with writes on the other side.</li>
+</ul>
+<p>It cannot do both. Here "consistent" means linearizable (behaving like a single copy) and "available" means every working node answers every request. Partitions are not optional in a real network, so "CA" is not a choice you can make; the real question is what the system does <em>during</em> a partition. Raft and etcd choose consistency: the minority side refuses writes, as the widget showed. Cassandra at consistency level <code>ONE</code> and Dynamo-style sloppy quorums choose availability.</p>
+<p><strong>PACELC</strong> (Daniel Abadi, 2012) adds the case CAP ignores, which is most of the time. Its name reads: "if <b>P</b>artitioned, choose <b>A</b> or <b>C</b>; <b>E</b>lse, choose <b>L</b>atency or <b>C</b>onsistency." Even with a healthy network, waiting for a majority or for a synchronous standby costs a round trip on every write. A system that answers from the nearest replica is faster and may return stale data.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>System, as usually configured</th><th>During a partition</th><th>Normal operation</th></tr>
+  <tr><td>etcd, ZooKeeper, Consul (Raft / Zab)</td><td>C: the minority side refuses writes</td><td>C: every write waits for a majority</td></tr>
+  <tr><td>Postgres with a synchronous standby</td><td>C: commits wait if the standby is unreachable</td><td>C: every commit waits for the standby</td></tr>
+  <tr><td>Postgres with async replicas, Redis Cluster</td><td>A: the primary keeps answering; failover may lose writes</td><td>L: no waiting for replicas</td></tr>
+  <tr><td>Cassandra, Riak, Dynamo-style stores</td><td>A at low consistency levels</td><td>L, tunable per query to C</td></tr>
+</table>
+</div>
+<div class="tip"><strong>In an interview,</strong> do not say "we pick AP" for a whole product. Pick per operation: a payment or an inventory decrement needs C (a majority, a single leader, or a database transaction); a like count, a feed or a presence indicator can be A with CRDTs or last-write-wins.</div>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which tool for which job</h2>
+<div class="decide">
+  <div><span>Order events across services for debugging or causality</span><span>→</span><span>Lamport clocks (total order) or vector clocks (detect concurrency); trace ids in practice</span></div>
+  <div><span>Detect conflicting concurrent writes to one key</span><span>→</span><span>version vectors; keep siblings and merge</span></div>
+  <div><span>Spread membership or health to hundreds of nodes</span><span>→</span><span>gossip with a phi accrual or SWIM failure detector</span></div>
+  <div><span>Replicated key-value data that must stay writable during failures</span><span>→</span><span>quorums with R + W &gt; N, read repair, hinted handoff</span></div>
+  <div><span>Find which ranges two big replicas disagree on</span><span>→</span><span>Merkle trees (anti-entropy repair)</span></div>
+  <div><span>A small amount of critical data: config, locks, leader election, metadata</span><span>→</span><span>a consensus store: etcd, ZooKeeper, Consul (Raft / Zab)</span></div>
+  <div><span>Your own service needs a single active instance</span><span>→</span><span>a lease in etcd, ZooKeeper or the database, plus fencing tokens</span></div>
+  <div><span>A business process across microservices</span><span>→</span><span>a saga with compensations, published through an outbox</span></div>
+  <div><span>Atomic writes across shards of one database</span><span>→</span><span>the database's own distributed transactions (2PC over Raft groups)</span></div>
+  <div><span>Counters, sets or text edited in many regions at once</span><span>→</span><span>CRDTs</span></div>
+  <div><span>Unique, time-sortable ids from many machines</span><span>→</span><span>Snowflake (64 bits, needs machine ids) or UUIDv7 (128 bits, needs nothing)</span></div>
+  <div><span>Spread keys over servers</span><span>→</span><span><a href="29-hashing-at-scale.html#ring">consistent hashing</a> with <a href="29-hashing-at-scale.html#vnodes">virtual nodes</a></span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>etcd (Raft) under Kubernetes</span><span>Kafka KRaft controllers</span><span>ZooKeeper (Zab)</span><span>Consul (Raft + SWIM)</span><span>CockroachDB and TiKV (Raft per range, HLC)</span><span>Cassandra (gossip, quorums, hints, Merkle repair)</span><span>Postgres streaming replication</span><span>Redis Cluster (gossip bus, epochs)</span><span>Riak and Redis Active-Active (CRDTs)</span><span>Git (Merkle DAG)</span><span>Debezium (outbox via CDC)</span></div>
+<ul>
+  <li><strong>Kubernetes</strong> stores every object in etcd; only the API server talks to it. Controllers such as the scheduler run several copies, and the active one holds a <code>Lease</code> object it must keep renewing; the others take over when renewals stop.</li>
+  <li><strong>Kafka</strong> uses a Raft-based controller quorum (KRaft) for metadata, and leader plus ISR replication for the data in each partition. A partition leader's <dfn>leader epoch</dfn> lets followers cut off log entries written by a deposed leader.</li>
+  <li><strong>Cassandra</strong> combines almost every section of this page: consistent hashing with virtual nodes for placement, gossip and phi accrual for membership, tunable quorums, hinted handoff, read repair, Merkle-tree repair, last-write-wins timestamps, and Paxos for lightweight transactions.</li>
+  <li><strong>Spring applications</strong> meet these ideas as ShedLock or a database lease for "run this scheduled job on one instance", the transactional outbox for events, idempotent Kafka consumers, and Snowflake-style or UUIDv7 primary keys.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Trusting wall clocks.</strong> Last-write-wins with timestamps from machines whose clocks differ by 200 ms silently drops the later write. Monitor clock offset, alert on it, and prefer logical versions (a counter per key, compare-and-set) where losing a write matters.</li>
+  <li><strong>A leader that does not know it was replaced.</strong> A process pauses for a 10-second garbage collection while holding a lock or lease. The lease expires, another instance takes over, and then the first wakes up and writes. The fix is a <dfn>fencing token</dfn>: every new lease holder gets a higher number (a Raft term, a ZooKeeper zxid, an etcd revision), and the storage rejects writes carrying a lower number than one it has seen.</li>
+  <li><strong>Even-sized or two-site clusters.</strong> Four etcd members tolerate one failure, like three. Two data centres with half the members each cannot survive losing either: neither half is a majority. Put the tie-breaking member in a third site.</li>
+  <li><strong>Election storms.</strong> An election timeout shorter than the network's worst round trip, or a disk too slow to persist the log, makes followers start elections while the leader is healthy. etcd's documentation recommends an election timeout of at least ten times the round-trip time, and fast disks for its write-ahead log.</li>
+  <li><strong>Treating 2PC as free.</strong> Prepared transactions left behind by a crashed coordinator hold locks for hours. Monitor <code>pg_prepared_xacts</code> and have a runbook to resolve them.</li>
+  <li><strong>Non-idempotent consumers.</strong> Every broker and outbox delivers at least once. A consumer that charges a card on every delivery will charge twice. Deduplicate by event id in the same transaction as the effect.</li>
+  <li><strong>Hints that never arrive.</strong> A replica down longer than the hint window misses those writes for good, until a repair runs. Schedule Merkle-tree repairs more often than your tombstone expiry (Cassandra's <code>gc_grace_seconds</code>, 10 days by default), or deleted data can come back.</li>
+  <li><strong>Split brain from a bad failure detector.</strong> A failover tool that promotes a standby while the old primary still accepts writes gives you two primaries. Use a consensus store to decide who is primary, and make the old one stop (fence it) before the new one starts.</li>
+  <li><strong>Gossip and membership at very large scale.</strong> State exchanged per round grows with the cluster. Thousands of nodes need summaries (version numbers) rather than full tables, and a node that flaps up and down can keep the whole cluster busy.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>These are design questions, so the answers are written the way you would talk them through: the requirement first, then the pieces, then what breaks.</p>
+
+<details class="sol" id="q39-id-generator">
+  <summary><span class="badge medium">medium</span> Design a unique id service for 200,000 ids a second across three regions · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Ids must be unique forever, 64-bit if possible (they are primary keys and appear in URLs), roughly ordered by time so B-tree inserts stay at the right edge, and available even if one region is cut off. No single counter may be on the request path.</p>
+    <p><strong>Design.</strong> A Snowflake layout: 41 bits of milliseconds since a custom epoch, 10 bits of generator id, 12 bits of sequence. Generate ids inside each application process as a library, not as a network service: no extra hop, no extra outage. 4,096 ids per millisecond per generator is far more than one process needs.</p>
+    <p><strong>Assigning generator ids.</strong> This is the only coordination. Options: 2 bits of region plus 8 bits of instance, with the instance number taken from a lease in etcd or ZooKeeper at startup and renewed while the process runs; or the ordinal of a Kubernetes StatefulSet pod. A process that loses its lease must stop issuing ids before another process can take that number.</p>
+    <p><strong>Clocks.</strong> Remember the last timestamp. If the clock goes back a few milliseconds, wait; if it goes back more, refuse and alert. Do not use the ids to order events across machines; they are ordered only per generator.</p>
+    <p><strong>Alternatives.</strong> UUIDv7 needs no generator ids at all, at 128 bits. A database sequence with a cache of 1,000 values per app instance (Hibernate's pooled optimizer does this) is fine at lower rates and with one primary database. Mention that ids reveal creation time and volume; if that leaks business information, add an obfuscated public id.</p>
+  </div>
+</details>
+
+<details class="sol" id="q39-kv-store">
+  <summary><span class="badge hard">hard</span> Design a Dynamo-style key-value store that stays writable during failures · system design</summary>
+  <div class="sol-body">
+    <p><strong>Placement.</strong> Consistent hashing with virtual nodes (<a href="29-hashing-at-scale.html#vnodes">page 29</a>). Each key lives on the next N = 3 distinct physical nodes clockwise: its <dfn>preference list</dfn>. Any node can coordinate a request.</p>
+    <p><strong>Writes and reads.</strong> The coordinator sends the write to all N and answers after W acknowledgements; a read asks the replicas and answers after R replies, returning the newest version. With N = 3, W = 2, R = 2, one replica can be down and reads still see the latest acknowledged write. Let clients choose W and R per request.</p>
+    <p><strong>Versions and conflicts.</strong> Attach a version vector (one slot per coordinating replica) to each value. On read, drop versions dominated by another; if several are concurrent, return all of them and let the client merge, or use a CRDT type, or fall back to last-write-wins with a warning about clocks.</p>
+    <p><strong>Failures.</strong> Temporary: sloppy quorum and hinted handoff to the next node on the ring, delivered when the owner returns. Permanent drift: background anti-entropy that compares Merkle trees per key range between replicas and streams the differing ranges. Read repair fixes stale replicas that a read touches.</p>
+    <p><strong>Membership.</strong> Gossip the ring and node states; use a phi accrual detector so a slow network does not cause false "down" marks. Adding a node moves only the ranges next to its virtual nodes.</p>
+    <p><strong>What it does not give.</strong> No transactions across keys and no linearizable compare-and-set. For those, add a per-key consensus path (Cassandra uses Paxos for lightweight transactions) and say it costs extra round trips.</p>
+  </div>
+</details>
+
+<details class="sol" id="q39-single-runner">
+  <summary><span class="badge medium">medium</span> A Spring Boot service runs on 6 pods; a nightly job must run on exactly one · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why it is hard.</strong> "Exactly one" needs agreement between pods that can pause, crash or lose the network. A plain <code>@Scheduled</code> runs on all six.</p>
+    <p><strong>Lease.</strong> Take a lock with an expiry in a store that is itself consistent: a row in Postgres (<code>UPDATE job_lock SET owner = ?, until = now() + interval '10 minutes' WHERE name = ? AND until &lt; now()</code>, one row updated means you hold it), a key in etcd with a lease, or a ZooKeeper ephemeral node. ShedLock wraps the database or Redis version for Spring's <code>@Scheduled</code>. Kubernetes offers <code>Lease</code> objects with client-side leader election.</p>
+    <p><strong>The pause problem.</strong> The holder may pause past the expiry while another pod takes over. Give each acquisition a fencing token (an increasing number from the lock store) and have the job's writes carry it, so storage can reject stale holders. Or make the job idempotent: process each day's work under a unique key, so running it twice does no harm.</p>
+    <p><strong>Failure.</strong> If the holder crashes, the lease expires and another pod takes the next run. Record completion per run (job name plus date) so a retry knows whether the work is already done.</p>
+  </div>
+</details>
+
+<details class="sol" id="q39-order-saga">
+  <summary><span class="badge hard">hard</span> Place an order across order, payment and inventory services without losing money or stock · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why not 2PC.</strong> Each service owns its database, the payment provider is an external API that cannot prepare, and locks held across services would tie their availability together.</p>
+    <p><strong>Saga.</strong> Order service creates the order PENDING and, in the same transaction, writes <code>OrderPlaced</code> to its outbox. A relay (Debezium or a polling job) publishes it to Kafka keyed by order id. Payment charges the card with an idempotency key equal to the order id, then publishes <code>PaymentSucceeded</code> or <code>PaymentFailed</code> through its own outbox. Inventory reserves stock and publishes <code>StockReserved</code> or <code>OutOfStock</code>. The order service (as orchestrator) confirms the order, or runs compensations: refund, release stock, cancel.</p>
+    <p><strong>Correctness details.</strong> Every consumer deduplicates by event id inside its transaction. Each compensation is idempotent and retried until it succeeds. Put the step most likely to fail (stock) before the hardest to undo (charging), or reserve stock first and charge second. Store the saga's state per order so a restarted orchestrator resumes it, and time out sagas stuck in one step.</p>
+    <p><strong>What users see.</strong> "Order received, confirming" until the saga ends. Without isolation, a second customer may see stock reserved by an order that later fails; that is acceptable if reservations expire.</p>
+  </div>
+</details>
+
+<details class="sol" id="q39-config-store">
+  <summary><span class="badge hard">hard</span> Design a strongly consistent configuration and lock service (like etcd) · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Small data (megabytes), mostly reads, writes in a single total order, no acknowledged write ever lost, survives one or two machine failures, and clients can watch keys for changes.</p>
+    <p><strong>Core.</strong> Five servers running Raft. Every write (put, delete, compare-and-swap, lease grant) is a log entry; it commits when three servers store it; each server applies committed entries in order to an in-memory map backed by a disk store. Each applied entry gets a global <dfn>revision</dfn> number, which clients use for watches ("send me changes after revision 4,210") and as fencing tokens.</p>
+    <p><strong>Reads.</strong> Linearizable reads go through the leader, which confirms it still leads (ReadIndex) before answering. Offer cheaper "serializable" reads from any follower for clients that accept slightly stale data.</p>
+    <p><strong>Locks and leader election for clients.</strong> A lease with a TTL that the client keeps alive; keys attached to the lease vanish when it expires. A lock is "create this key only if it does not exist", attached to a lease.</p>
+    <p><strong>Operations.</strong> Snapshots and log compaction keep the log bounded. Members are added as learners first. Spread the five across three zones (2, 2, 1) so losing any zone leaves a majority. Keep it small: this is not a general database, because every write goes through one leader.</p>
+  </div>
+</details>
+
+<details class="sol" id="q39-replica-drift">
+  <summary><span class="badge medium">medium</span> Two replicas of a 2 TB table have drifted; find and fix the differences cheaply · system design</summary>
+  <div class="sol-body">
+    <p><strong>Plan.</strong> Split the key space into ranges, for example 2²⁰ ranges by hash of the primary key. Each replica scans its data once and builds a Merkle tree: a leaf hashes the rows of one range (in key order), each parent hashes its two children.</p>
+    <p><strong>Compare.</strong> Exchange root hashes. If they differ, exchange the two children, and descend only where hashes differ. With a handful of bad ranges this is a few hundred hashes over the network. Then stream only the rows of differing ranges and resolve each key by version or timestamp.</p>
+    <p><strong>Live data.</strong> Rows change while you scan. Either build both trees from consistent snapshots at the same point (same log position), or accept some false differences and re-check those ranges. Keep the trees up to date incrementally if repairs are frequent.</p>
+    <p><strong>Choosing leaf size.</strong> Too few leaves and each difference means streaming a big range; too many and the tree itself is large. Aim for leaves of a few thousand rows. This is what Cassandra's repair does per token range.</p>
+  </div>
+</details>
+
+<details class="sol" id="q39-global-counter">
+  <summary><span class="badge medium">medium</span> Count likes on posts with writes accepted in every region · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirement.</strong> A like must be accepted locally in under 50 ms, even if other regions are unreachable. The count may lag by a few seconds but must not lose or double-count likes.</p>
+    <p><strong>Design.</strong> A PN-counter per post (likes and unlikes) with one slot per region. Each region increments its own slot locally and ships its state, or the deltas, to the other regions asynchronously. Merge is "larger value per slot", so repeated or reordered syncs are harmless. Display the sum.</p>
+    <p><strong>Who liked it.</strong> "Has this user liked this post?" needs a set, not a counter. Store per-user like records keyed by (post, user) so a user's like is idempotent; an OR-set or a last-write-wins register per (post, user) handles like and unlike from two devices.</p>
+    <p><strong>Hot posts.</strong> A viral post gets thousands of likes a second in one region. Batch increments in memory for a second before writing, or shard the region's slot further (several sub-slots summed on read).</p>
+  </div>
+</details>
+
+<details class="sol" id="q39-failure-detector">
+  <summary><span class="badge medium">medium</span> Detect failed nodes in a 2,000-node cluster within a few seconds · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why not a central health checker.</strong> One checker pinging 2,000 nodes is a single point of failure, and from one vantage point a network problem near the checker looks like 2,000 dead nodes.</p>
+    <p><strong>SWIM-style design.</strong> Every second each node pings one random member. No reply within a short timeout: ask k = 3 other members to ping it indirectly. Still nothing: mark it <em>suspect</em> and gossip that. A suspect that does not refute the suspicion (by gossiping a higher incarnation number) within a few seconds is declared dead. Load per node is constant, and news spreads in O(log n) rounds by piggybacking on pings.</p>
+    <p><strong>Tuning.</strong> Faster detection means more false positives. A phi accrual detector adapts to each peer's normal delay. Never act on one node's opinion for something drastic like data movement; require the suspicion to persist, or confirm through a consensus store.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Partition</dt><dd>A network failure that splits machines into groups that cannot reach each other.</dd>
+  <dt>Happened-before (a → b)</dt><dd>a could have influenced b: same machine and earlier, a send and its receipt, or a chain of these.</dd>
+  <dt>Concurrent events</dt><dd>Neither happened before the other.</dd>
+  <dt>Lamport clock</dt><dd>One counter per machine; respects happened-before but cannot detect concurrency.</dd>
+  <dt>Vector clock / version vector</dt><dd>One counter per machine (or replica), carried on messages or values; detects concurrency exactly.</dd>
+  <dt>Hybrid logical clock</dt><dd>A Lamport clock kept close to physical time.</dd>
+  <dt>Gossip (epidemic) protocol</dt><dd>Each node periodically tells a few random nodes what it knows; reaches all n nodes in O(log n) rounds.</dd>
+  <dt>Fanout</dt><dd>How many peers each node contacts per gossip round.</dd>
+  <dt>Anti-entropy</dt><dd>Background comparison and repair of replicas' full data.</dd>
+  <dt>Quorum</dt><dd>The minimum number of replicas that must take part for an operation to count.</dd>
+  <dt>Sloppy quorum / hinted handoff</dt><dd>Writes accepted by fallback nodes when home replicas are down, and delivered home later.</dd>
+  <dt>Read repair</dt><dd>Fixing stale replicas found during a read.</dd>
+  <dt>Merkle tree</dt><dd>A tree of hashes in which each parent hashes its children; equal roots mean equal data.</dd>
+  <dt>Consensus</dt><dd>Machines agreeing on one value or one order of commands, despite failures.</dd>
+  <dt>Replicated state machine</dt><dd>Several machines applying the same commands in the same order, so they stay identical.</dd>
+  <dt>Term</dt><dd>Raft's numbered period with at most one leader; a higher term always wins.</dd>
+  <dt>Election timeout</dt><dd>How long a Raft follower waits without hearing from a leader before starting an election; randomized.</dd>
+  <dt>Committed entry</dt><dd>A Raft log entry stored on a majority; it will never be lost.</dd>
+  <dt>Linearizability</dt><dd>Every operation appears to take effect at one instant between its call and its return, as on one machine.</dd>
+  <dt>Two-phase commit</dt><dd>Prepare on every participant, then commit everywhere or abort everywhere; blocks if the coordinator dies.</dd>
+  <dt>Saga</dt><dd>A sequence of local transactions with compensating actions for failure.</dd>
+  <dt>Outbox</dt><dd>A table written in the same transaction as the business change, later published as events.</dd>
+  <dt>Idempotent</dt><dd>Safe to apply more than once with the same result.</dd>
+  <dt>CRDT</dt><dd>A data type whose merge is commutative, associative and idempotent, so replicas always converge.</dd>
+  <dt>Fencing token</dt><dd>An increasing number given with each lock or lease, used by storage to reject stale holders.</dd>
+  <dt>Snowflake id</dt><dd>A 64-bit id made of timestamp, machine id and sequence.</dd>
+  <dt>CAP / PACELC</dt><dd>During a partition choose consistency or availability; otherwise choose latency or consistency.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Event a has Lamport timestamp 3 and event b has 7. Did a happen before b?</summary><p>Not necessarily. Lamport clocks only promise that if a → b then L(a) &lt; L(b). The reverse is not true: a and b may be concurrent. Vector clocks are needed to tell.</p></details>
+<details class="check"><summary>Compare [2, 1, 0] and [1, 2, 0]. And [2, 1, 0] and [2, 2, 1]?</summary><p>The first pair is concurrent: slot 1 is larger in the first vector, slot 2 in the second. In the second pair every slot of [2, 1, 0] is ≤ the other and they differ, so the first happened before the second.</p></details>
+<details class="check"><summary>N = 5, W = 2. What is the smallest R that guarantees reads see the latest write, and how many replica failures can writes and reads then survive?</summary><p>R + W must exceed 5, so R = 4. Writes survive 3 failures (5 − 2), reads only 1 (5 − 4).</p></details>
+<details class="check"><summary>Why does a sloppy quorum break the R + W &gt; N guarantee?</summary><p>Some of the W acknowledgements come from fallback nodes outside the key's N home replicas. A read from R home replicas can then miss every node that took the write, until hinted handoff delivers it.</p></details>
+<details class="check"><summary>Two Merkle trees over 4,096 ranges differ in exactly one range. About how many hash comparisons find it?</summary><p>log₂ 4096 = 12 levels below the root, 2 comparisons per level plus 1 at the root: 25.</p></details>
+<details class="check"><summary>A Raft leader is cut off with one follower in a five-server cluster and receives a write. What happens to it?</summary><p>It appends the entry but can reach only 2 of 5 servers, so the entry never commits and the client gets no success. The other three elect a new leader in a higher term. When the network heals, the old leader steps down and the uncommitted entry is replaced.</p></details>
+<details class="check"><summary>Why do Raft servers use random election timeouts?</summary><p>If all followers timed out together, they would all become candidates, split the votes, and repeat forever. Random timeouts make one server usually start first and collect a majority before others start.</p></details>
+<details class="check"><summary>In two-phase commit, why can't a participant that voted yes just roll back when the coordinator goes silent?</summary><p>The coordinator may already have logged "commit" and told another participant, which then committed. Rolling back would break atomicity, so the participant must wait for the decision.</p></details>
+
+<div class="pager">
+  <a class="prev" href="38-geospatial-indexing.html"><div class="dir">← Previous</div><div class="name">38 · Geospatial indexing</div></a>
+  <a class="next" href="40-concurrent-structures.html"><div class="dir">Next →</div><div class="name">40 · Concurrent structures</div></a>
+</div>
+</div>
+</body>
+</html>
