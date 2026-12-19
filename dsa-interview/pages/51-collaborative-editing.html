@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>51 · Collaborative editing — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/51-collaborative-editing.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Collaborative editing: three-way merge, operational transformation and text CRDTs</h1>
+<p class="subtitle">How Git, Google Docs-style editors, Yjs, Automerge and Figma-style design tools let several people change the same document at the same time and still end up with one document that keeps everybody's work.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Git, shared document editors, Yjs and Automerge, design tools, note apps that sync across devices</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Two people edit copies of the same text; their edits are described by positions that the other person's edits move. You can merge afterwards with a common ancestor (three-way merge, Git). You can rewrite each incoming edit so its positions fit your copy (operational transformation, usually with a central server). Or you can stop using positions and give every character a permanent id (text CRDTs such as RGA and Yjs). All three aim for the same result: every copy converges to one text that keeps what each person meant.</p>
+  <div class="facts">
+    <div class="fact"><b>base + 2</b><span>a three-way merge reads three versions: the common ancestor and both changed copies.</span></div>
+    <div class="fact"><b>TP1</b><span>the rule OT needs: applying A then B′ gives the same text as B then A′.</span></div>
+    <div class="fact"><b>(site, counter)</b><span>the id a text CRDT gives each character, so edits never point at a moving index.</span></div>
+    <div class="fact"><b>tombstones</b><span>deleted characters a CRDT keeps as invisible markers, so later inserts can still find their place.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>Diff</strong> (<a href="35-text-algorithms-production.html#diff">35 · Diff: the shortest edit script</a>). Given two texts, a diff algorithm such as Myers finds a smallest list of line inserts and deletes that turns one into the other, by finding their longest common subsequence. Three-way merge runs two diffs.</li>
+  <li><strong>Lamport and vector clocks</strong> (<a href="39-distributed-algorithms.html#lamport">39 · Lamport clocks</a>, <a href="39-distributed-algorithms.html#vector">39 · Vector clocks</a>). A Lamport clock is one counter per machine that jumps past any counter it sees, so "happened before" implies "smaller number". A vector clock keeps one counter per machine and can tell "before" from "at the same time". Text CRDT ids are Lamport timestamps; Yjs's state vector is a vector clock.</li>
+  <li><strong>CRDTs</strong> (<a href="39-distributed-algorithms.html#crdt">39 · CRDTs</a>). A conflict-free replicated data type is a data structure whose copies can be changed independently and always merge to the same value, whatever order the changes arrive in. Page 39 builds counters, sets and last-writer-wins registers. This page builds the hard one: a list of characters.</li>
+  <li><strong>Common ancestors in Git</strong> (<a href="44-advanced-trees.html#realworld">44 · Where tree ancestors run</a>). <code>git merge-base</code> finds the best common ancestor of two commits. It is the "base" in a three-way merge.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Two people, one sentence, at the same time</h2>
+<p><strong>The concrete problem.</strong> Alice and Bob share the text <code>Lunch at noon</code>. Both are on a train with no signal. Alice types <code>Team </code> at the start and fixes the capital: <code>Team lunch at noon</code>. Bob replaces <code>noon</code> with <code>1pm</code>. When the train leaves the tunnel, each laptop has its own edits and receives the other's. What should both laptops show?</p>
+<p>You and I can see the answer: <code>Team lunch at 1pm</code>. A program only sees edits, and an edit in a text editor is recorded the simple way: "insert <code>T</code> at index 0", "delete the character at index 9".</p>
+<p><strong>The obvious way, and what goes wrong.</strong> Replay the other person's edits exactly as they were made. Bob's "delete at index 9" meant the <code>n</code> of <code>noon</code>. On Alice's laptop the text is now five characters longer, so index 9 is the <code>c</code> of <code>lunch</code>. Bob's deletes eat the middle of the sentence and his <code>1pm</code> lands in the wrong place. Alice's edits, replayed on Bob's shorter text, land somewhere else again. The two laptops now disagree, and neither shows what anyone typed.</p>
+<p><strong>The ideas that fix it.</strong> Either change the incoming edit so its index fits your copy (that is operational transformation), or describe edits without indexes, by naming the characters they touch (that is a text CRDT). If you can wait and look at whole versions instead of single keystrokes, a third option is the merge Git does. Try all three on your own edits:</p>
+
+<figure class="viz" data-viz="p51-sync" data-title="Two offline editors, merged three ways" data-tag="try it" data-hint="Each box is one person's copy while offline. Type in Alice's box and Bob's box (the widget records every keystroke as an insert or delete at an index), then read the three merges below. Try Same spot: both type at the end. Then type your own start text."></figure>
+
+<p>Three things to notice. Naive replay breaks both rules at once: the copies differ, and characters nobody deleted are gone. OT and the RGA CRDT both converge and keep every person's intent. When both people type at the same spot, OT and RGA may order the two words differently from each other; each is consistent on every machine, which is all that is required.</p>
+
+<h3 id="goals">What a correct merge must guarantee</h3>
+<p>Operational transformation began with Ellis and Gibbs in 1989; Sun and others named the three properties a merge should have in 1998:</p>
+<ol class="steps">
+  <li><b>Convergence.</b> When every copy has seen the same set of edits, every copy shows the same text. Without this, users silently work on different documents.</li>
+  <li><b>Causality preservation.</b> If edit B was made after its author saw edit A (B depends on A, for example it deletes a character A inserted), every copy applies A before B. Lamport and vector clocks (<a href="39-distributed-algorithms.html#clocks">page 39</a>) track this "happened before" order.</li>
+  <li><b>Intention preservation.</b> The effect of each edit is the effect its author saw on their own screen. Bob deleted <code>noon</code>, so <code>noon</code> goes, not some other four characters. This property is the hardest one to define precisely, and most of the algorithms below are ways to approximate it.</li>
+</ol>
+<p>A word you will see everywhere: two edits are <dfn>concurrent</dfn> when neither author had seen the other's edit when they made their own. Only concurrent edits need special care; edits in a causal chain apply in order.</p>
+
+<!-- ============================================================ -->
+<h2 id="strategies">Locking, last writer wins, or merging</h2>
+<p>Before any clever algorithm, decide what the product needs. There are three basic answers to "two people changed the same thing".</p>
+<div class="tablewrap"><table>
+<tr><th>Strategy</th><th>How it works</th><th>Good for</th><th>What it costs</th></tr>
+<tr><td><b>Lock</b></td><td>Only one person may edit a document (or a section, or a cell) at a time. Others wait or get a read-only view.</td><td>Records with strict rules: a bank transfer form, a configuration with an approval step. SharePoint-style "checked out by Alice".</td><td>No concurrency at all; a forgotten lock blocks everyone; offline editing is impossible.</td></tr>
+<tr><td><b>Last writer wins (LWW)</b></td><td>Each save carries a timestamp; the newest save replaces the whole value.</td><td>Small independent values: a user's display name, a toggle, one property of one shape.</td><td>The losing edit disappears without a trace. On a whole document this loses work every day.</td></tr>
+<tr><td><b>Merge</b></td><td>Keep both edits and combine them: three-way merge, OT or CRDT.</td><td>Text and structured documents that several people edit at once.</td><td>An algorithm and metadata; sometimes a conflict a human must resolve.</td></tr>
+</table></div>
+<p>Real products mix them. A design tool can merge at the level of objects and use LWW for each property of an object (see <a href="#structures">rich documents</a>). A wiki can merge text but lock while a page is being moved. Your JPA entities probably already use a fourth option, <dfn>optimistic locking</dfn> (a <code>@Version</code> column: a save fails if someone else saved since you read), which detects the conflict and hands it to the user instead of merging.</p>
+
+<h3 id="latency">Why live editors apply your edit before the server answers</h3>
+<p>A key press must appear on screen within about one frame (16 ms at 60 frames a second). A round trip to a server in another region takes 100 ms or more, and on a train it can take seconds. So every live editor uses an <dfn>optimistic UI</dfn> (the screen shows your edit at once, before anyone has confirmed it). The price: your copy is now ahead of the server, other people's edits arrive based on an older version, and those edits must be merged into yours. Optimistic UI is the reason the merge algorithms on this page exist even when everyone is online.</p>
+
+<!-- ============================================================ -->
+<h2 id="merge3">Three-way merge: what Git does</h2>
+<p><strong>The problem.</strong> You changed <code>application.properties</code> on your branch; a colleague changed it on theirs. Git must produce one file. If it compared only the two final files, a line present in yours but missing in theirs is ambiguous: did you add it, or did they delete it? Both stories produce the same two files.</p>
+<p><strong>The idea.</strong> Look at a third version: the <dfn>base</dfn> (or merge base: the last commit both branches share, found by <code>git merge-base</code>; see <a href="44-advanced-trees.html#realworld">page 44</a>). Now each difference has a known author. Compare base with ours, and base with theirs, using a line diff (<a href="35-text-algorithms-production.html#diff">page 35</a>). Then walk through the file region by region:</p>
+<ol class="steps">
+  <li><b>Stable region.</b> Lines that are the same in all three versions: copy them.</li>
+  <li><b>Changed on one side only.</b> The region in ours equals the base, but theirs differs: take theirs. And the other way round.</li>
+  <li><b>Changed the same way on both sides.</b> Take it once (Git calls this a clean merge too).</li>
+  <li><b>Changed differently on both sides.</b> A <dfn>conflict</dfn>: write both versions between markers and ask a human.</li>
+</ol>
+<p>This procedure is called <dfn>diff3</dfn>, after the Unix tool that first did it. Type in the three boxes below. Change a line on one side only, then the same line on both.</p>
+
+<figure class="viz" data-viz="p51-merge" data-title="Three-way merge of your own files" data-tag="try it" data-hint="Edit any of the three boxes. Lines changed on one side only are taken from that side; a line changed on both sides differently becomes a conflict hunk. Switch conflict style to see why the base section helps. Try deleting a line in ours and editing the same line in theirs."></figure>
+
+<p>The base section in the diff3 style matters in practice. With the default <code>merge</code> style, a conflict shows two versions and you must guess which side changed what. With <code>git config --global merge.conflictStyle diff3</code>, Git also prints the original text after <code>|||||||</code>, so you can see that one side changed the pool size from 10 to 20 and the other from 10 to 15. Git's documentation also describes <code>zdiff3</code>, which works like diff3 but moves lines that match on both sides out of the conflict region.</p>
+<p>The core of a line-based diff3, mirrored in <code>code/51-collaborative-editing/ThreeWayMerge.java</code> (the LCS helper is in the file):</p>
+<pre class="code"><code>static Result merge(List&lt;String&gt; base, List&lt;String&gt; ours, List&lt;String&gt; theirs) {
+    int[] mo = lcsMap(base, ours), mt = lcsMap(base, theirs);
+    List&lt;String&gt; out = new ArrayList&lt;&gt;();
+    int conflicts = 0, i = 0, j = 0, k = 0;
+    while (true) {
+        if (i &lt; base.size() &amp;&amp; mo[i] == j &amp;&amp; mt[i] == k) { out.add(base.get(i)); i++; j++; k++; continue; }
+        int n = i;                                   // next base line kept by both sides
+        while (n &lt; base.size() &amp;&amp; (mo[n] &lt; 0 || mt[n] &lt; 0)) n++;
+        int j2 = n &lt; base.size() ? mo[n] : ours.size(), k2 = n &lt; base.size() ? mt[n] : theirs.size();
+        List&lt;String&gt; o = base.subList(i, n), a = ours.subList(j, j2), b = theirs.subList(k, k2);
+        if (a.equals(o)) out.addAll(b);              // only theirs changed this region
+        else if (b.equals(o) || a.equals(b)) out.addAll(a);   // only ours, or both the same way
+        else {
+            conflicts++;
+            out.add("&lt;&lt;&lt;&lt;&lt;&lt;&lt; ours"); out.addAll(a);
+            out.add("||||||| base"); out.addAll(o);
+            out.add("======="); out.addAll(b);
+            out.add("&gt;&gt;&gt;&gt;&gt;&gt;&gt; theirs");
+        }
+        if (n &gt;= base.size()) break;
+        i = n; j = j2; k = k2;
+    }
+    return new Result(out, conflicts);
+}</code></pre>
+<p><strong>Cost.</strong> Two LCS computations. The textbook dynamic programme in the file takes O(n·m) time and memory, because it fills one cell per pair of lines. Git uses Myers' O((n + m)·D) algorithm (D is the number of differing lines) or the histogram variant, so a small change to a large file stays fast.</p>
+<div class="note"><p><strong>Where three-way merge fits and where it does not.</strong> It works on whole versions, after the fact, and it hands real conflicts to a human. That is right for source code, where a silent automatic choice can create a bug. It is wrong for a live editor: a person typing cannot stop every few seconds to resolve markers, and keystrokes in the same line are the normal case, not the exception. Live editors use OT or CRDTs, which never produce a conflict marker because they always pick a deterministic order. When the merge base is ambiguous (Git history is a graph, and two commits can have several best common ancestors), Git's <code>ort</code> strategy, the default since Git 2.34, first merges those ancestors into a virtual base.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="ot">Operational transformation: fix the index, then apply</h2>
+<p><strong>The problem, small.</strong> The text is <code>abcdef</code>. Alice inserts <code>X</code> at index 2. At the same time Bob deletes the character at index 4 (the <code>e</code>). Alice receives Bob's "delete at 4", but her text is now <code>abXcdef</code>, where index 4 is <code>d</code>.</p>
+<p><strong>The idea.</strong> Before applying a remote operation, <dfn>transform</dfn> it against each concurrent local operation: rewrite its index as if the local operation had happened first. Bob's delete is at index 4, Alice's insert was at 2, which is before 4, so the delete moves to 5. Alice applies "delete at 5" and removes the <code>e</code>, as Bob meant.</p>
+<p>For single-character inserts and deletes, the whole transform function <code>T(a, b)</code> ("rewrite a so that it applies after b") is four small cases:</p>
+<div class="tablewrap"><table>
+<tr><th>a</th><th>b (already applied)</th><th>Rule for a's new index</th></tr>
+<tr><td>insert at p</td><td>insert at q</td><td>if q &lt; p, or q = p and b's site id is lower: p + 1; else p</td></tr>
+<tr><td>insert at p</td><td>delete at q</td><td>if q &lt; p: p − 1; else p</td></tr>
+<tr><td>delete at p</td><td>insert at q</td><td>if q ≤ p: p + 1; else p</td></tr>
+<tr><td>delete at p</td><td>delete at q</td><td>if q &lt; p: p − 1; if q = p: nothing to do (the character is already gone); else p</td></tr>
+</table></div>
+<p>The second row in words: a delete before your insert point pulls your insert one place left. The tie in the first row is the subtle one. If both insert at the same index, both machines must agree which character goes first, and neither may simply prefer its own. So every client has a <dfn>site id</dfn> (a number unique to that client), and on a tie the lower site id goes first on every machine.</p>
+
+<figure class="viz" data-viz="p51-ot" data-title="The transform square" data-tag="try it" data-hint="Pick an insert or delete for Alice and for Bob and move their positions. The left path applies Alice's op then Bob's transformed op (B′); the right path applies Bob's op then A′. Make both insert at the same position, then swap the site ids. Switch to Apply as is to see the paths disagree. Then run the two tests."></figure>
+
+<p>Mirrored in <code>OtTransform.java</code>, with a test that runs the square above on 100,000 random pairs:</p>
+<pre class="code"><code>record Op(char type, int pos, char ch, int site) {
+    Op at(int p) { return new Op(type, p, ch, site); }
+}
+
+/** a rewritten to run after b, when a and b were both made on the same text. null = no-op. */
+static Op transform(Op a, Op b) {
+    if (a == null) return null;
+    if (b == null) return a;
+    if (a.type() == 'i' &amp;&amp; b.type() == 'i') {
+        boolean bFirst = b.pos() &lt; a.pos() || (b.pos() == a.pos() &amp;&amp; b.site() &lt; a.site());
+        return bFirst ? a.at(a.pos() + 1) : a;
+    }
+    if (a.type() == 'i') return b.pos() &lt; a.pos() ? a.at(a.pos() - 1) : a;  // b deletes
+    if (b.type() == 'i') return b.pos() &lt;= a.pos() ? a.at(a.pos() + 1) : a; // a deletes
+    if (b.pos() &lt; a.pos()) return a.at(a.pos() - 1);                          // both delete
+    return b.pos() == a.pos() ? null : a;
+}</code></pre>
+<p><strong>Sequences.</strong> Real clients send several operations at once. To transform Alice's list A against Bob's list B, transform each of Bob's operations through all of Alice's in turn, and update Alice's operations as you go (each one must now apply after that Bob operation). This is a double loop, O(|A|·|B|) transform calls, because every pair of concurrent operations meets once. The file's <code>transformSeq</code> does exactly this and the test checks 20,000 random sequence pairs.</p>
+
+<h3 id="tp">TP1, TP2, and why OT usually has a server</h3>
+<p>The square in the widget is the first correctness rule. <dfn>TP1</dfn> (transformation property 1): for concurrent a and b, applying a then T(b, a) gives the same text as applying b then T(a, b). With two people, TP1 is enough for convergence.</p>
+<p>With three people making concurrent edits a, b and c, a third copy may receive them in different orders, so c gets transformed past a and then b on one machine, and past b and then a on another. <dfn>TP2</dfn> says both routes must give the same operation. The simple functions above break it. Start with <code>a</code>; site 1 inserts <code>x</code> at 1, site 2 deletes index 0, site 3 inserts <code>z</code> at 0. One route ends with <code>zx</code>, the other with <code>xz</code>. (The widget's second button searches for such a case; <code>OtTransform.java</code> asserts this one.) The deleted character was the only thing that told the two inserts apart, and once it is gone the position-only rules have nothing left to compare.</p>
+<p>Making transform functions that satisfy TP2 turned out to be very hard: several published designs were later shown to break it. Practical systems avoid the question. They route every operation through one server that decides a single order, so any two operations are only ever transformed in one way. Then TP1 is all you need.</p>
+
+<!-- ============================================================ -->
+<h2 id="server">OT with a central server: revisions and the client state machine</h2>
+<p>The client-server design comes from the Jupiter system (Xerox PARC, 1995) and was used by Google Wave. Google's 2010 blog posts describe the rewritten Google Docs editor as built on operational transformation with a server; the details of today's implementation are not public. Open-source libraries such as ot.js and ShareDB follow the same pattern.</p>
+<ol class="steps">
+  <li><b>The server keeps a log.</b> Every accepted operation gets the next <dfn>revision</dfn> number (its position in the log: 1, 2, 3 and so on). The document at revision r is the result of the first r operations.</li>
+  <li><b>A client tags each operation with the revision it was made on.</b> Say the server is at revision 7 and receives an operation made at revision 5. It transforms the operation past log entries 6 and 7 (which the client had not seen), applies it and stores it as revision 8. Then it sends an acknowledgement (ack) to the author and the transformed operation to everyone else.</li>
+  <li><b>A client keeps at most one operation in flight.</b> While it waits for the ack, new local edits go into a <dfn>buffer</dfn>. When the ack arrives, the buffer is sent as the next operation. This keeps the server's job simple: it never has to transform against two unacknowledged operations from the same client.</li>
+  <li><b>An incoming remote operation is transformed past what the client has not yet had confirmed</b>: first the operation in flight, then the buffer. Both of those are transformed too, so they still apply after the remote one when the server sees them.</li>
+</ol>
+<figure class="fig">
+<svg viewBox="0 0 340 262" role="img" aria-label="Client state machine: synchronized, awaiting ack, awaiting ack with buffer">
+  <defs><marker id="p51f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box g" x="8" y="8" width="160" height="40" rx="8"/><text class="f-t" x="88" y="33" text-anchor="middle">Synchronized</text>
+  <rect class="f-box a" x="8" y="110" width="160" height="40" rx="8"/><text class="f-t" x="88" y="135" text-anchor="middle">Awaiting ack</text>
+  <rect class="f-box y" x="8" y="212" width="160" height="40" rx="8"/><text class="f-t" x="88" y="237" text-anchor="middle">Awaiting + buffer</text>
+  <path class="f-line" d="M58,48 V106" marker-end="url(#p51f1)"/>
+  <path class="f-line" d="M118,106 V52" marker-end="url(#p51f1)"/>
+  <path class="f-line" d="M58,150 V208" marker-end="url(#p51f1)"/>
+  <path class="f-line" d="M118,208 V154" marker-end="url(#p51f1)"/>
+  <text class="f-s" x="180" y="70">↓ local edit: send it</text>
+  <text class="f-s" x="180" y="90">↑ ack, nothing waiting</text>
+  <text class="f-s" x="180" y="172">↓ local edit: buffer it</text>
+  <text class="f-s" x="180" y="192">↑ ack: send the buffer</text>
+</svg>
+<figcaption>The three client states (named as in ot.js). More local edits while buffering are added to the buffer. A remote operation never changes the state: it is transformed past the operation in flight and the buffer, then applied.</figcaption>
+</figure>
+
+<p>Watch it run. Alice types at the start of the text and Bob at the end, at the same time, with messages that take a few ticks to arrive:</p>
+<figure class="viz" data-viz="p51-server" data-title="A central OT server with two clients" data-hint="Play it, or step with the arrows. Watch Alice's state change from synchronized to awaiting ack to awaiting ack plus buffer while her first character is still on its way. Raise the latency to 5: more characters wait in each buffer, so fewer, bigger messages carry the same edits. Change what each person types."></figure>
+
+<p><strong>Cost.</strong> The server does O(k) transform calls for an operation that arrives k revisions late, because it transforms it once past each log entry it missed; with 50 people typing and 200 ms of latency, k is a few dozen. The log grows by one entry per accepted operation, so servers snapshot the document and drop or archive old entries (see <a href="#persistence">persistence</a>). A client that was offline for an hour must be transformed past an hour of other people's operations, and a client that was offline for a week is often simply told to reload.</p>
+<div class="warn"><p><strong>Real OT is bigger than four rules.</strong> Production OT libraries work on operations that span ranges ("retain 5, insert 'abc', delete 3"), on rich text with formatting, and on JSON trees. Each new operation type multiplies the number of transform cases, and a single wrong case leads to diverging documents that are very hard to debug. If you need OT, use a proven library and its server rather than writing your own.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="crdt">Text CRDTs: give every character a name</h2>
+<p><strong>The problem with indexes.</strong> Everything that went wrong so far came from one fact: an index describes a place by counting characters, and other people's edits change the count. OT repairs the count after the fact.</p>
+<p><strong>The idea.</strong> Give every character a permanent, unique <dfn>id</dfn> when it is typed, and describe edits by ids. An insert says "put <code>r</code> right after the character with id S1". A delete says "remove the character with id B5". Ids do not move when other people type, so the edit means the same thing on every copy, in any order. No server has to choose an order, which is what makes this a CRDT.</p>
+<p><strong>The id.</strong> A pair (counter, site): the site is the client's unique id; the counter is a Lamport clock (<a href="39-distributed-algorithms.html#lamport">page 39</a>): one more than the biggest counter this client has seen. Two ids compare by counter first, then by site. The pair is unique because each site never reuses a counter.</p>
+
+<h3 id="rga">RGA: insert after an id, and break ties by id</h3>
+<p>The <dfn>Replicated Growable Array</dfn> (RGA, Roh and others, 2011) stores the characters as one list in document order, including deleted ones. To apply an insert of character n after reference character r:</p>
+<ol class="steps">
+  <li>Find r in the list (or the start of the list if n goes at the beginning).</li>
+  <li>Step right past every character whose id is <em>bigger</em> than n's id.</li>
+  <li>Put n there.</li>
+</ol>
+<p>Step 2 is the tie-break. If Alice and Bob both insert right after <code>c</code>, both new characters name <code>c</code> as their reference. Every copy puts the one with the bigger id first, whatever order they arrive in. The step also keeps typed words together: when Alice types <code>ar</code> after <code>c</code>, her <code>r</code> names her <code>a</code> as its reference, not <code>c</code>, so Bob's characters cannot land between them.</p>
+<p>Why is the scan in step 2 enough? The characters placed after r with an id bigger than n's, together with everything later typed after <em>them</em>, form one block directly after r. Everything in that block has a bigger id than n, because a Lamport counter is always bigger than the counter of the character it was typed after. So the scan skips exactly that block and stops at the first smaller id, which belongs to older text.</p>
+<p>A <dfn>tombstone</dfn> is a deleted character that stays in the list, marked deleted and not shown. It must stay: someone may concurrently insert after it, and that insert needs to find its reference.</p>
+
+<figure class="viz" data-viz="p51-rga" data-title="RGA: every character with its id" data-tag="try it" data-hint="The example already ran: Alice and Bob both typed after c; Bob's o (id 4, site B) beat Alice's r (id 4, site A) because B is bigger. Press Sync to deliver the next round (Alice adds !, Bob deletes o). Then type in either box, sync, and watch ids, tombstones and runs. Switch the replica shown: after a sync they match."></figure>
+
+<p>The integration step from <code>RgaList.java</code>. Its <code>main</code> runs 3,000 rounds of random concurrent edits on three replicas, delivers the operations in random orders (an operation whose reference has not arrived yet waits in a buffer), and asserts that all replicas end with the same text:</p>
+<pre class="code"><code>record Id(int counter, int site) implements Comparable&lt;Id&gt; {
+    public int compareTo(Id o) {
+        return counter != o.counter ? Integer.compare(counter, o.counter)
+                                    : Integer.compare(site, o.site);
+    }
+}
+
+void integrate(Op op) {
+    if (!op.insert()) { byId.get(op.target()).deleted = true; return; }
+    if (byId.containsKey(op.id())) return;                    // duplicate delivery: ignore
+    int i = op.ref() == null ? 0 : indexOf(op.ref()) + 1;
+    while (i &lt; nodes.size() &amp;&amp; nodes.get(i).id.compareTo(op.id()) &gt; 0) i++;  // skip bigger ids
+    Node n = new Node(op.id(), op.ch());
+    nodes.add(i, n);
+    byId.put(n.id, n);
+    clock = Math.max(clock, op.id().counter());
+}</code></pre>
+<p>Applying an operation twice does nothing the second time; operations can arrive in any order once their reference is there. These two properties are what let a CRDT run over any network, including peer-to-peer and "sync when I am back online".</p>
+
+<h3 id="crdt-cost">What RGA costs</h3>
+<div class="cx"><div class="bad"><b>O(n)</b><span>find a reference id or an index by walking the list (n = characters ever typed)</span></div><div class="good"><b>O(log n)</b><span>the same lookups with an id map and a counted tree of runs</span></div><div class="bad"><b>O(total typed)</b><span>memory: deleted characters stay as tombstones</span></div><div class="good"><b>any order</b><span>operations commute once their reference has arrived</span></div></div>
+<p>Two flavours of CRDT appear in practice. An <dfn>operation-based</dfn> CRDT sends each operation ("insert r after S1") and needs every operation delivered once its causes have arrived. A <dfn>state-based</dfn> CRDT sends (part of) its state and merges by a rule that ignores order and duplicates, like taking a union. The Yjs internals document says Yjs mixes the two: inserts are handled as a sequential operation-based CRDT, while deletions are a simpler state-based CRDT, a set of deleted id ranges that replicas merge by union. That is why Yjs does not record who deleted a character, or when.</p>
+
+<h3 id="tombstones">The cost of tombstones, and garbage collection</h3>
+<p>A text CRDT stores, for every character ever typed, an id and a reference, even after deletion. A page that has been rewritten five times holds the deleted text of four earlier drafts as tombstones. In a naive implementation each character is an object with an id (two numbers), a reference id, a flag and list pointers: tens of bytes per character on a JVM, against one or two bytes for the character itself.</p>
+<p>Removing a tombstone is only safe when no operation that might still arrive could reference it, which means every replica has seen the deletion and will not send an insert after it. In a closed system with a server that knows all clients, the server can track this and collect old tombstones. In an open peer-to-peer system, a replica that has been offline for a month could come back with exactly such an insert, so tombstones are usually kept. The Yjs documentation states the trade-off directly: it cannot remove tombstones while keeping a unique order, but it removes the <em>content</em> of deleted characters (keeping only their ids and length), and it can drop whole deleted subtrees once their parent is deleted.</p>
+
+<h3 id="positions">Other designs: fractional positions, YATA and interleaving</h3>
+<p><strong>Logoot and LSEQ: positions as fractions.</strong> Instead of "after id X", give each character a position that sorts between its neighbours, like a fraction: to insert between positions 0.4 and 0.5, pick 0.45. Real designs use lists of integers instead of decimals, with the site id appended to break ties. No tombstones are needed, because a position does not refer to any other character. The weakness is size: inserting again and again in the same gap makes positions longer and longer. LSEQ chooses positions cleverly to keep them short in common editing patterns.</p>
+<p><strong>YATA, the algorithm in Yjs.</strong> According to its documentation, Yjs implements a modified version of YATA (Nicolaescu and others, 2016). Each item stores both its left neighbour at insertion time (<code>origin</code>) and its right neighbour (<code>originRight</code>), and concurrent inserts between the same two neighbours are ordered with a rule that looks at both. Ids are (clientID, clock) pairs, where the clientID is a random 53-bit number (so it fits exactly in a JavaScript number), and the clock counts only inserts.</p>
+<p><strong>Interleaving.</strong> Suppose Alice types <code>Hello</code> and Bob types <code>World</code> concurrently at the same spot. An acceptable merge is <code>HelloWorld</code> or <code>WorldHello</code>. A bad one is <code>HWeolrllod</code>: both words were kept, but no human meant that. Fractional-position designs such as Logoot and LSEQ can produce such <dfn>interleaving</dfn>, because each character's position is chosen independently. RGA and YATA avoid it for text typed left to right, as the RGA widget shows, but researchers have shown rarer cases where they still interleave (for example text typed backwards, or mixed forward and backward edits). Fugue (Weidner and Kleppmann, 2023) is a list CRDT designed to minimise interleaving in all these cases. In everyday use the difference is small; it matters when two people often type in the same place.</p>
+
+<h3 id="perf">Making a text CRDT fast and small</h3>
+<ul>
+  <li><b>Runs instead of characters.</b> People type in bursts. A run of characters typed in order by one site, with consecutive counters, each one after the previous, can be stored as one item: <code>"hello"</code> with ids A5 to A9. An item is split only when someone inserts inside it or deletes part of it. The Yjs internals document describes exactly this; the RGA widget's tree shows the runs. Deletions compress the same way: Yjs keeps deleted ids as ranges (client, clock, length), and its documentation reports that a real editing trace with about 182,000 inserted and 77,000 deleted characters needed only about 4.5 KB for its delete set.</li>
+  <li><b>Finding index n quickly.</b> The editor speaks in indexes ("the user typed at position 1,000"), the CRDT in ids. Walking the list to the 1,000th visible character is O(n). Yjs keeps a cache of recently used positions (about 80 of them), because most edits happen near the previous one. Other implementations store the runs in a balanced tree (such as a B-tree) where each inner node knows how many visible characters lie below it. Then index lookup and insert both take O(log n), because each step goes down one level of a tree whose height grows with log n.</li>
+  <li><b>Finding an id quickly.</b> A hash map from id to item, or, as in Yjs, a per-client array of items sorted by clock with binary search.</li>
+  <li><b>Compact encoding.</b> Ids from one client are consecutive, so the wire and disk formats store runs and differences, not full ids (see <a href="36-compression-encoding.html">page 36</a> for varints and delta coding). Automerge's README reports that Automerge 3 cut memory use by about 10 times.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="compare">OT or CRDT?</h2>
+<div class="tablewrap"><table>
+<tr><th></th><th>OT with a central server</th><th>Text CRDT (RGA, YATA, Fugue)</th></tr>
+<tr><td>Needs a server to decide order</td><td>Yes, in practice (TP2 is too hard without one)</td><td>No; any copy can merge with any other</td></tr>
+<tr><td>Offline for days</td><td>Possible, but the client's edits must be transformed past everything it missed, and servers often give up</td><td>Normal: merge whenever the copies meet</td></tr>
+<tr><td>Peer-to-peer and end-to-end encryption</td><td>Hard: the server must read operations to transform them</td><td>Works: a relay can forward encrypted updates it cannot read</td></tr>
+<tr><td>Memory per document</td><td>The plain text, plus a log the server can trim</td><td>Ids and tombstones for every character ever typed; compressed with runs</td></tr>
+<tr><td>Message size</td><td>Small: index and text</td><td>Bigger: ids, though runs and encoding keep them small</td></tr>
+<tr><td>Correctness risk</td><td>Many transform cases; bugs cause silent divergence</td><td>Fewer cases; the merge rule is local and easy to test</td></tr>
+<tr><td>Undo</td><td>Inverse operation, transformed past later edits</td><td>Inverse operation by id (re-insert, or delete what you inserted)</td></tr>
+<tr><td>Typical home</td><td>Server-centred editors where the server is the source of truth</td><td>Local-first apps, offline-first sync, peer-to-peer, and many newer editors</td></tr>
+</table></div>
+<p>The Yjs README puts the difference this way: OT transforms index positions to reach convergence, while CRDTs use models that usually do not involve index transformations, like linked lists. Both are in production; the choice follows from whether you want a server to be the single source of truth.</p>
+
+<!-- ============================================================ -->
+<h2 id="structures">Rich documents: JSON, maps, trees and design tools</h2>
+<p>Text is a list. Most documents also contain maps (an object's properties), nested lists (paragraphs, table rows) and trees (a page of frames and shapes). Each needs its own merge rule.</p>
+<ul>
+  <li><b>Maps: a last-writer-wins register per key.</b> Two people set <code>title</code> to different values: keep the one with the bigger id (Lamport counter, then site). Automerge's Rust documentation says that for such a conflict it picks "a winning value in a random but deterministic way", and keeps the losing values available through <code>get_all()</code>, so an app can show both. Yjs maps keep the last inserted entry per key and mark the rest deleted. Concurrent edits to <em>different</em> keys never conflict, which is why per-property LWW works well for forms and shapes.</li>
+  <li><b>JSON documents.</b> Automerge's data model is a map from strings to values, where a value is a nested map, a list, a text object, or a scalar (string, number, boolean, timestamp, or a counter that merges by addition). Each nested object gets its own id, so concurrent edits inside different nested objects never touch each other. Every change has a hash, and the current state is identified by its "heads" (the hashes of the latest changes), much like Git commits.</li>
+  <li><b>Counters.</b> "Increment by 1" from two people must give +2, not +1. A counter type merges by adding the increments (a PN-counter, <a href="39-distributed-algorithms.html#crdt">page 39</a>).</li>
+  <li><b>Moving things in a tree.</b> Moving a shape into a frame is not "delete here, insert there": if two people move the same shape to two places, a delete plus two inserts duplicates it. And if Alice moves frame A into frame B while Bob moves B into A, a naive merge creates a cycle and both frames vanish from the tree. Kleppmann and others published a move operation for replicated trees (2021) that applies moves in timestamp order and skips a move that would create a cycle. Many products avoid the general problem by letting a server validate moves.</li>
+</ul>
+<h3 id="richtext">Formatting in rich text</h3>
+<p>Bold, links and comments are ranges over text, and ranges have the same problem as cursors. Store a formatting span as a start and an end <em>anchored to character ids</em>, not as indexes. The Yjs internals document describes its text type as a list of characters "punctuated by formatting markers": a marker item in the list turns bold on, another turns it off, and both move with the characters around them. Two questions need an explicit rule. When someone types right at the end of a bold word, is the new text bold? (Usually yes at the end of bold, no at the end of a link.) And when Alice bolds a sentence while Bob types inside it, Bob's new characters should come out bold too. Ink and Switch's Peritext research project (2022) studies these rules for rich-text CRDTs; editors built on ProseMirror with Yjs get their behaviour from the binding.</p>
+
+<h3 id="figma">Figma-style design tools</h3>
+<p>Figma's engineering blog (2019) describes its multiplayer design roughly as follows. The document is a tree of objects, and each object is a map of properties. The server is authoritative. Concurrent changes to the same property of the same object resolve by last writer wins at the server; changes to different properties merge. Order among an object's children uses fractional indexes (a position between its neighbours, as in Logoot). The post says the approach was inspired by CRDTs, but it does not use a full CRDT or OT for everything, because a design canvas rarely needs character-level merging; text inside a text layer is a different story. Treat these details as Figma's description at the time, not as a current specification.</p>
+<div class="tip"><p><strong>Choose the merge unit on purpose.</strong> Ask "if two people change this at the same time, what should happen?" for each field. A shape's colour: last writer wins is fine. A paragraph: merge characters. A list of tasks: merge the list and use LWW inside each task. A bank balance: neither; use a transaction.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="presence">Presence: live cursors and who is here</h2>
+<p><strong>The problem.</strong> You show Bob's cursor in Alice's editor as "index 16". Alice then types four characters before it. Bob has not moved, but index 16 now points four characters to the left of where he is. Every remote edit before a cursor breaks it.</p>
+<p><strong>The idea.</strong> Store a cursor the way a CRDT stores an insert: as a <dfn>relative position</dfn>, the id of the character right after the cursor (or "end of document"). To draw it, find that character and count the visible characters before it. Remote edits never move a character's id, so the cursor stays put. If the anchor character is deleted, its tombstone still marks the spot. The Yjs documentation describes relative positions this way and recommends them for cursors, selections and comment anchors. In an OT editor, the cursor is an index that you transform with the same rules as an insert.</p>
+
+<figure class="viz" data-viz="p51-cursor" data-title="Your cursor while Bob edits" data-tag="try it" data-hint="Tap a character to put your cursor before it. Then let Bob insert or delete at different indexes. The red bar is a cursor stored as a plain index; the green bar is a relative position tied to a character id. Delete the anchor character itself and see where the green bar goes."></figure>
+
+<p>From <code>RelativeCursor.java</code>:</p>
+<pre class="code"><code>/** A relative position: the id of the character right after the cursor, or null for the end. */
+String toRelative(int index) { int i = slot(index); return i == list.size() ? null : list.get(i).id; }
+
+/** Back to an index: count visible characters before the anchor; a deleted anchor still marks its spot. */
+int toIndex(String anchor) {
+    if (anchor == null) return (int) list.stream().filter(ch -&gt; !ch.deleted).count();
+    int n = 0;
+    for (Ch ch : list) { if (ch.id.equals(anchor)) return n; if (!ch.deleted) n++; }
+    throw new IllegalArgumentException("unknown id " + anchor);
+}</code></pre>
+
+<h3 id="awareness">Ephemeral state, heartbeats and transport</h3>
+<p>Cursor positions, selections, names and colours are <dfn>ephemeral state</dfn>: they matter only while the person is connected, and they must never be stored in the document's history. Keep them in a separate channel. The Yjs <code>y-protocols</code> package calls it <dfn>awareness</dfn>: each client owns one entry in a shared map from client id to state, and a client whose state has not been refreshed for 30 seconds is dropped locally. So each client re-sends its state regularly as a <dfn>heartbeat</dfn> (a small "I am still here" message), and a closed laptop disappears from everyone's screen without an explicit goodbye.</p>
+<ul>
+  <li><b>Transport.</b> Edits and presence need a connection the server can push on: WebSockets in almost all browser editors, sometimes WebRTC between peers. In Spring Boot, <code>spring-boot-starter-websocket</code> with STOMP gives you <code>@MessageMapping("/doc/{id}/ops")</code> methods for incoming operations and a <code>SimpMessagingTemplate</code> to broadcast with <code>convertAndSend("/topic/doc/" + id, op)</code>. Use one topic per document. With several server instances, forward messages through a broker relay or a pub/sub system, or route all users of a document to the same instance.</li>
+  <li><b>Throttling.</b> Send cursor updates at most every 50 to 100 ms; nobody can see faster movement, and 50 people moving cursors at 60 updates a second would be 3,000 messages a second for each viewer.</li>
+  <li><b>Order between channels.</b> A cursor message may arrive before the edit that created its anchor character. Keep such a cursor hidden until the anchor exists.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="undo">Undo when other people are editing too</h2>
+<p><strong>The problem.</strong> Alice types a word. Bob then types a sentence elsewhere. Alice presses Ctrl+Z. A single-user undo stack would remove Bob's sentence, the most recent edit in the document. Nobody wants that.</p>
+<p><strong>The rule.</strong> In a shared document, undo reverts <em>your own</em> most recent change, and leaves other people's changes alone. That is called <dfn>selective undo</dfn> (or local undo).</p>
+<ul>
+  <li><b>Undo is a new operation, not a rewind.</b> Undoing an insert is a delete of the same characters; undoing a delete is an insert of the deleted text. The new operation is sent to everyone like any other edit. History never goes backwards.</li>
+  <li><b>In OT</b> the inverse operation was computed against an older text, so it must be transformed past every operation applied since, exactly like a late remote operation.</li>
+  <li><b>In a CRDT</b> undoing an insert is easy: delete those ids. Undoing a delete can re-insert new characters at the tombstone's position, or, in some designs, clear the deleted flag. Yjs ships a <code>Y.UndoManager</code> that tracks changes by their transaction origin, so it can undo only the changes made through the local editor; its documentation says that by default it does not overwrite remote changes to map keys and attributes.</li>
+  <li><b>Group keystrokes.</b> Nobody wants to undo one letter at a time. Group edits made within a short pause (Yjs's UndoManager has a capture timeout for this) or at word boundaries.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="persistence">Storing history: op logs, snapshots and syncing after offline</h2>
+<p><strong>The problem.</strong> A document that is edited all day produces hundreds of thousands of operations. Loading it by replaying all of them gets slower every day, but you also want "restore last Tuesday's version" and you must be able to sync a laptop that was offline since Tuesday.</p>
+<ol class="steps">
+  <li><b>Append every operation to a log.</b> It is the source of truth and the audit trail: who changed what, when. In a server-based editor this is a table keyed by (document id, revision), written before the ack is sent.</li>
+  <li><b>Take snapshots.</b> Every N operations or M minutes, store the full document state with the revision it reflects. Loading = latest snapshot + the operations after it. Restoring a version = the snapshot before it + replay up to the chosen revision.</li>
+  <li><b>Compact.</b> Merge old operations into snapshots and delete or archive the fine-grained log, keeping, say, hourly versions for a month and daily ones after. In a CRDT, compaction can also merge runs and drop deleted content; it cannot drop ids that a replica that has been offline might still reference.</li>
+</ol>
+<p><strong>Sync after offline with state vectors.</strong> Because every Yjs item has an id (clientID, clock), and each client's clocks are consecutive, a replica's knowledge fits in a <dfn>state vector</dfn>: for each client, the next clock it expects. It is a vector clock (<a href="39-distributed-algorithms.html#vector">page 39</a>). Yjs's sync protocol has two steps: a replica sends its state vector (sync step 1), and the other replica answers with exactly the items whose clocks are past those numbers, plus its delete set (sync step 2). One round trip, and the answer contains only what is missing. Applying the same update twice is harmless, and updates can be applied in any order.</p>
+<div class="usedin"><span class="k">Persistence in practice</span><span>y-indexeddb (Yjs updates in the browser)</span><span>y-websocket, Hocuspocus, y-sweet (Yjs servers)</span><span>Automerge sync protocol and binary format</span><span>ShareDB (operations and snapshots in a database)</span><span>Git (every commit is a snapshot)</span></div>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which approach for which job</h2>
+<div class="decide">
+  <div><span>Source code, configuration, anything reviewed by people</span><span>→</span><span>three-way merge with conflicts shown to a human (Git)</span></div>
+  <div><span>Live text editor, always online, your server is the source of truth</span><span>→</span><span>OT with a central server (a proven library), or a CRDT behind your server</span></div>
+  <div><span>Offline for days, several devices, or peer-to-peer</span><span>→</span><span>a text CRDT (Yjs, Automerge) with state-vector sync</span></div>
+  <div><span>Objects with properties (shapes, cards, form fields)</span><span>→</span><span>per-property last writer wins, server-authoritative, fractional indexes for order</span></div>
+  <div><span>Counts, likes, votes</span><span>→</span><span>a counter CRDT or a server-side increment, never LWW on the total</span></div>
+  <div><span>Values that must never be merged (money, stock)</span><span>→</span><span>locking or a database transaction, not a CRDT</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Git (<code>ort</code> merge, diff3 conflict style)</span><span>Google Docs (described by Google as OT with a server)</span><span>ShareDB and ot.js (OT)</span><span>Yjs editor bindings (ProseMirror, Quill, CodeMirror, Monaco)</span><span>Automerge (Rust core, JavaScript and C)</span><span>Figma-style multiplayer</span></div>
+<ul>
+  <li><b>Git</b> merges with diff3 over lines and shows conflicts; it never merges automatically inside a line that both sides changed.</li>
+  <li><b>Yjs</b> lists editor bindings for ProseMirror, Quill, CodeMirror, Monaco and others in its README, with providers for WebSockets (<code>y-websocket</code>), WebRTC (<code>y-webrtc</code>) and browser storage (<code>y-indexeddb</code>). Its README calls it network agnostic and lists offline editing, version snapshots, undo/redo and shared cursors.</li>
+  <li><b>Automerge</b> describes itself as a library of CRDTs with a compact format and a sync protocol, aimed at local-first applications ("PostgreSQL for your local-first app", in its own words).</li>
+  <li><b>ShareDB</b> describes itself as a realtime database backend based on operational transformation of JSON documents.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><b>Silent divergence.</b> A transform bug or a missed operation leaves two users looking at different documents, and both keep editing. Defence: send a checksum (or the revision and length) with acks and compare on the client; on mismatch, reload from the server's snapshot and log the operations that led there.</li>
+  <li><b>Lost edits on reconnect.</b> A client reconnects and re-sends an operation the server already applied, so it is applied twice; or it drops its buffer. Defence: give each client operation a (client id, sequence number) and make the server ignore duplicates.</li>
+  <li><b>Indexes in the wrong unit.</b> JavaScript editors count UTF-16 code units, Java <code>String</code> indexes are UTF-16 too, but a Rust or Go server may count bytes or code points. An emoji is two UTF-16 units and four UTF-8 bytes, so one wrong conversion shifts every later index. Automerge's Rust documentation notes that text uses UTF-8 by default but UTF-16 when built for WebAssembly, for this reason.</li>
+  <li><b>Unbounded growth.</b> Tombstones, op logs and per-client metadata grow forever. A bot that rewrites a large field every minute can grow a CRDT document by megabytes a day. Defence: monitor document size, snapshot and compact, and keep machine-generated data out of collaborative documents.</li>
+  <li><b>Too many clients per document.</b> Every operation fans out to every other client. 500 viewers of one live document mean 500 messages per keystroke. Defence: batch, throttle presence, and give read-only viewers a delayed stream.</li>
+  <li><b>Clock trust in LWW.</b> Last writer wins with wall-clock timestamps lets a client with a wrong clock win every conflict. Use Lamport counters or the server's order.</li>
+  <li><b>Permissions after the fact.</b> In a peer-to-peer CRDT anyone with the document can write anything. Validate operations on a server before relaying them, or accept that a malicious peer can damage the shared state.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h3 id="testing">Testing merge code</h3>
+<p>Example tests ("Alice types X, Bob types Y") miss the bugs that matter, because those bugs appear only in rare interleavings. Test the properties instead, with random inputs, as the Java files on this page do:</p>
+<ol class="steps">
+  <li><b>Convergence.</b> Generate random concurrent edits on 3 replicas, deliver them in random orders (with duplicates and delays), and assert that all replicas end equal. <code>RgaList.java</code> runs 3,000 such rounds.</li>
+  <li><b>TP1 for every pair of operation types.</b> <code>OtTransform.java</code> checks 100,000 random pairs and 20,000 random sequences.</li>
+  <li><b>Intent on known cases.</b> A handful of fixed tests for the cases people notice: typing at the same spot, deleting a range while someone types inside it, undo after a remote edit.</li>
+  <li><b>Replay real traces.</b> Record anonymised operation logs from production (with consent) and replay them in tests and benchmarks; editing traces from real documents are also how CRDT libraries compare speed and memory.</li>
+</ol>
+<p>In Java, jqwik or a plain seeded <code>java.util.Random</code> loop is enough. Print the seed on failure so the failing interleaving can be replayed.</p>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>System design questions where the core is a merge algorithm. Each answer names the algorithm, the data model, the numbers and the failure cases.</p>
+
+<details class="sol" id="q51-google-docs">
+  <summary><span class="badge hard">hard</span> Design Google Docs-style collaborative editing for 50 concurrent editors · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Documents up to about 1 MB of text; up to 50 people typing at once in one document, plus viewers; each keystroke visible to others within a few hundred milliseconds; no lost edits; version history; works across regions.</p>
+    <p><strong>Algorithm.</strong> Either OT with a central server (the server orders all operations, so TP1 is enough) or a text CRDT whose updates the server relays and stores. With a server that is always the source of truth, both work; pick a proven library. Clients apply edits locally at once (optimistic UI), keep one operation in flight and a buffer, and transform or integrate remote operations as they arrive.</p>
+    <p><strong>Architecture.</strong> A document service holds each active document in memory on exactly one instance (route by document id with consistent hashing, <a href="29-hashing-at-scale.html">page 29</a>), so one process orders that document's operations without distributed locking. Clients connect by WebSocket. The owning instance assigns revisions, appends each operation to a durable log (a table keyed by document id and revision, or a Kafka topic partitioned by document id) before acknowledging, and broadcasts. Snapshots every few hundred operations make loading fast.</p>
+    <p><strong>Numbers.</strong> 50 typists at 5 characters a second = 250 operations a second for one document; with batching each client sends maybe 5 messages a second, so 250 incoming and 250 × 49 ≈ 12,000 outgoing messages a second for the hottest document. One instance handles that; the cost is in fan-out, so batch broadcasts every 50 ms.</p>
+    <p><strong>Failure cases.</strong> The owning instance dies: a new owner loads the snapshot plus the log and clients reconnect, re-sending unacknowledged operations with (client id, sequence number) so duplicates are ignored. A client far behind: transform past the missed log, or force a reload if it is days old. Divergence: checksum on ack.</p>
+  </div>
+</details>
+
+<details class="sol" id="q51-offline-notes">
+  <summary><span class="badge hard">hard</span> Design an offline-first notes app that syncs across a user's devices · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Phone, laptop and tablet; each edits notes for days without a connection; when they reconnect, everything merges without conflict dialogs; notes may contain text, checklists and attachments.</p>
+    <p><strong>Data model.</strong> Each note is a CRDT document (Yjs or Automerge). It is a map with a title (LWW register), a body (text CRDT), a checklist (list of maps, each with text and a done flag), and attachment references. An attachment reference is a content hash; the file itself goes to blob storage, uploaded once by hash. A per-user index document lists note ids and folder placement as a map.</p>
+    <p><strong>Sync.</strong> Each device stores its documents locally (IndexedDB in a browser, SQLite on mobile) and saves every update before showing it. On reconnect it exchanges state vectors with the server per document (Yjs sync steps 1 and 2) or runs Automerge's sync protocol, so it sends and receives only what is missing. The server is a relay and a backup that stores updates and periodically compacts them into a snapshot; it never needs to understand the note.</p>
+    <p><strong>Hard cases.</strong> A note deleted on one device and edited on another: model deletion as a flag in the index, and show "edited after delete: restore?" or keep the edit. Device clocks are wrong: use CRDT ids, never wall clock, for ordering. A device offline for a year: its updates still merge, which is the reason to keep tombstones. End-to-end encryption: encrypt each update; the server stores opaque blobs and sync by state vector still works if the vector is kept in clear or tracked per update.</p>
+  </div>
+</details>
+
+<details class="sol" id="q51-whiteboard">
+  <summary><span class="badge hard">hard</span> Design a collaborative whiteboard (Figma-like) with objects and properties · system design</summary>
+  <div class="sol-body">
+    <p><strong>Data model.</strong> A tree of objects (pages, frames, shapes, text layers). Each object has an id (client id plus counter, so clients can create objects offline without asking the server) and a map of properties: x, y, width, colour, parent, and a fractional index for its order among its siblings.</p>
+    <p><strong>Merge rules.</strong> Property-level last writer wins, ordered by the server: two people dragging the same shape end with one position, two people changing different properties both win. Text layers use a text CRDT or OT inside. Creating an object is an insert into the map; deleting sets a deleted flag (a tombstone, so a concurrent property change on the deleted object is ignored rather than resurrecting it). Reordering changes only the moved object's fractional index, so two people reordering different objects never conflict.</p>
+    <p><strong>Server.</strong> Authoritative per document, one instance per active document, WebSocket fan-out. It validates every change: a reparent that would create a cycle is rejected and the client rolls back its optimistic change. Clients keep a queue of unacknowledged changes and, until each is acknowledged, ignore server updates to the same property, so a slow ack does not make a dragged shape jump back.</p>
+    <p><strong>Numbers and scale.</strong> Dragging produces 60 updates a second per user; send only the latest value every 30 to 50 ms. Large files (100,000 objects): load the document from a snapshot, stream changes, and render visible objects only.</p>
+  </div>
+</details>
+
+<details class="sol" id="q51-live-cursors">
+  <summary><span class="badge medium">medium</span> Show live cursors and selections of other users in a shared editor · system design</summary>
+  <div class="sol-body">
+    <p><strong>Representation.</strong> A cursor is a relative position: the id of the character after it (CRDT) or an index transformed with each operation (OT). A selection is two such positions. Store name, colour and an "active" timestamp with it.</p>
+    <p><strong>Channel.</strong> Ephemeral and separate from the document: never stored in the op log or history. Over the same WebSocket, a separate message type; on the server, kept only in memory per document. Each client sends its state when it changes, throttled to every 50 to 100 ms, and a heartbeat every 10 to 15 seconds; others drop a client after about 30 seconds without one (the y-protocols awareness default).</p>
+    <p><strong>Rendering.</strong> Resolve each remote relative position to an index on every local change; if the anchor is not known yet (the cursor message overtook the edit), hide that cursor until the edit arrives. Remote cursors at the same spot stack labels.</p>
+    <p><strong>Scale.</strong> With 50 users, each update fans out to 49; throttle and batch. For hundreds of viewers, show only the active editors' cursors and a count of viewers.</p>
+  </div>
+</details>
+
+<details class="sol" id="q51-version-history">
+  <summary><span class="badge medium">medium</span> Store edit history and support "restore this version" · system design</summary>
+  <div class="sol-body">
+    <p><strong>Storage.</strong> An append-only operation log per document: (document id, revision, author, timestamp, operation), plus snapshots every N operations or M minutes: (document id, revision, state). Load = newest snapshot + later operations. Named versions are just labelled revisions.</p>
+    <p><strong>Viewing a version.</strong> Find the snapshot at or before revision r and replay the log up to r; cache recent results. Show "who changed what" by attributing each operation's characters to its author (a CRDT already carries the author in each id).</p>
+    <p><strong>Restoring.</strong> Never rewind the log. Compute the difference between the current document and version r (a diff, <a href="35-text-algorithms-production.html#diff">page 35</a>) and apply it as a new operation by the restoring user. Other people's open editors receive it like any other edit, and the restore itself can be undone.</p>
+    <p><strong>Compaction and cost.</strong> Keep every operation for a short window (days), then collapse into hourly and daily snapshots. A 1 MB document edited all day can produce hundreds of thousands of tiny operations; store them batched and compressed. In a CRDT, a snapshot of the full state (with ids) plus Yjs-style content ids or Automerge heads can identify a version without replay.</p>
+  </div>
+</details>
+
+<details class="sol" id="q51-comment-anchors">
+  <summary><span class="badge medium">medium</span> Keep comment anchors attached to the right text while people edit · system design</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> A comment refers to "characters 120 to 145". Ten minutes of other people's edits later, those indexes point at different words.</p>
+    <p><strong>Anchors.</strong> Store the start and end as relative positions: the ids of the first and last commented characters (CRDT), or indexes that the server transforms with every operation and persists (OT). Store the quoted text too, for display and as a fallback.</p>
+    <p><strong>Edge cases.</strong> Text inserted inside the range: it becomes part of the range, which is what people expect. The whole range deleted: both anchors are tombstones; mark the comment "orphaned" and show it with its quote in the sidebar instead of dropping it. Text typed exactly at the range's edge: decide whether the edges stick to the inside or the outside and apply it consistently. Copy and paste into another document creates new ids, so comments do not follow; that is usually correct.</p>
+    <p><strong>Storage.</strong> Comments are a separate collection (id, document id, anchors, author, thread), not part of the text, so they have their own permissions and do not bloat the text CRDT. Resolve anchors on the client when rendering.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Concurrent edits</dt><dd>Edits whose authors had not seen each other's edit when they made them.</dd>
+  <dt>Convergence</dt><dd>Every copy that has seen the same edits shows the same document.</dd>
+  <dt>Intention preservation</dt><dd>Each edit has the effect its author saw on their own screen.</dd>
+  <dt>Optimistic UI</dt><dd>Showing a local edit at once, before a server confirms it.</dd>
+  <dt>Three-way merge (diff3)</dt><dd>Merging two versions by comparing each with their common ancestor; regions changed differently on both sides are conflicts.</dd>
+  <dt>Merge base</dt><dd>The common ancestor commit used as the base of a three-way merge.</dd>
+  <dt>Operational transformation (OT)</dt><dd>Rewriting a remote operation's positions so that it applies correctly after concurrent local operations.</dd>
+  <dt>TP1 / TP2</dt><dd>OT's correctness rules: two transform paths for two operations agree (TP1); transforming past two operations in either order agrees (TP2).</dd>
+  <dt>Revision</dt><dd>The number of operations in a server's log; a client tags each operation with the revision it was made on.</dd>
+  <dt>Site id</dt><dd>A unique number per client, used to break ties.</dd>
+  <dt>CRDT</dt><dd>A replicated data type whose copies always merge to the same value, in any order.</dd>
+  <dt>RGA</dt><dd>Replicated Growable Array: a list CRDT where each insert names the id of the element it goes after; ties go to the bigger id.</dd>
+  <dt>Operation-based / state-based CRDT</dt><dd>One that sends each operation (delivered once, after its causes) versus one that sends state and merges by an order-insensitive rule such as union.</dd>
+  <dt>Tombstone</dt><dd>A deleted element kept, invisible, so concurrent operations can still refer to it.</dd>
+  <dt>Interleaving</dt><dd>Two words typed concurrently at one spot getting mixed character by character.</dd>
+  <dt>Relative position</dt><dd>A position stored as the id of a neighbouring character, so remote edits do not move it.</dd>
+  <dt>Awareness</dt><dd>Yjs's name for ephemeral per-client state such as cursors and names.</dd>
+  <dt>State vector</dt><dd>For each client, how many of its operations a replica has seen; a vector clock used to compute what to send.</dd>
+  <dt>Selective undo</dt><dd>Undo that reverts only your own changes, as a new operation.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>The text is <code>abcdef</code>. Alice deletes index 1; Bob, concurrently, inserts <code>Z</code> at index 4. What does each side apply when it receives the other's operation?</summary><p>Alice receives "insert Z at 4"; Alice's delete at 1 is before 4, so it becomes "insert Z at 3": <code>acdZef</code>. Bob receives "delete at 1"; his insert at 4 is after 1, so the delete stays at 1: <code>acdZef</code>. Both agree.</p></details>
+<details class="check"><summary>Why do OT editors with a central server only need TP1?</summary><p>The server puts all operations in one order, and every client transforms remote operations against its own unconfirmed ones in that same order. So no operation is ever transformed past the same two operations in two different orders, which is the case TP2 covers.</p></details>
+<details class="check"><summary>In RGA, Alice inserts <code>r</code> with id (4, A) and Bob inserts <code>o</code> with id (4, B), both right after <code>c</code> in <code>cat</code>. Site B sorts after A. What do both replicas show?</summary><p><code>corat</code>. Both characters name <code>c</code> as their reference; the bigger id, (4, B), goes first, then (4, A), then the old <code>at</code>. The order of arrival does not matter.</p></details>
+<details class="check"><summary>Why can a text CRDT not simply remove a deleted character from its list?</summary><p>Another replica may have inserted a character right after it concurrently, and that insert names the deleted character's id as its reference. Without the tombstone the insert cannot find its place. Removal is only safe once no such operation can still arrive.</p></details>
+<details class="check"><summary>Git reports a conflict when both branches change line 3, but not when one branch changes line 3 and the other line 30. Why does it need the base version to decide that?</summary><p>Without the base, Git sees two different files and cannot tell who changed what. With the base, line 3 equals the base on one side, so that side made no change and the other side's version wins. Only when both sides differ from the base, differently, is it a conflict.</p></details>
+<details class="check"><summary>Your editor stores remote cursors as indexes. Users report that cursors jump when someone types above them. What is the fix in a CRDT editor, and what happens if the anchor character is deleted?</summary><p>Store each cursor as a relative position: the id of the character after it, resolved to an index on each render. If that character is deleted, its tombstone keeps its place, so the cursor resolves to where the character was.</p></details>
+<details class="check"><summary>Alice presses undo after Bob typed a sentence. What should be undone, and how is the undo sent to others?</summary><p>Only Alice's most recent change. It is sent as a new operation (the inverse: delete what she inserted, or re-insert what she deleted), transformed or anchored by id so it still applies correctly after Bob's edits.</p></details>
+<details class="check"><summary>A laptop was offline for a week with a Yjs document. How does it find out what to send and receive, in one round trip?</summary><p>It sends its state vector (for each client id, the next clock it expects). The server replies with every item whose clock is beyond those numbers, plus its delete set, and sends its own state vector so the laptop can reply with what the server lacks.</p></details>
+
+<details class="check"><summary>Why does Yjs not need to record when a character was deleted, or by whom?</summary><p>Its deletions form a state-based CRDT: a set of deleted ids that replicas merge by union. A union gives the same result in any order and ignores duplicates, so the time and author are not needed for convergence. (Who deleted what is then a question for the history, not for the merge.)</p></details>
+
+<div class="pager">
+  <a class="prev" href="50-security-algorithms.html"><div class="dir">← Previous</div><div class="name">50 · Security algorithms</div></a>
+  <a class="next" href="../index.html"><div class="dir">Next →</div><div class="name">Back to the index</div></a>
+</div>
+</div>
+</body>
+</html>
