@@ -1,0 +1,1255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>45 · Advanced Range Queries — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/45-advanced-range-queries.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Advanced Range Queries</h1>
+<p class="subtitle">Answer many questions of the form "what is true about positions l to r" when a prefix sum or a
+plain segment tree is not enough: the operation cannot be undone, the values are huge, or you need old versions.</p>
+<p>
+  <span class="badge phase">Part 1 · Advanced interview topics</span>
+  <span class="badge freq">hard counting and range problems; inside analytics engines, database indexes and immutable data structures</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>First sort the question into its kind (does the array change, do you know all questions up front, which
+  operation), then pick the tool: blocks of √n, a reordered sweep of the queries, compressed values, or a
+  segment tree that keeps every old version.</p>
+  <div class="facts">
+    <div class="fact"><b>O(√n)</b><span>per query or update with blocks of size √n: about 950 steps instead of 100,000 for n = 10<sup>5</sup>.</span></div>
+    <div class="fact"><b>O((n + q)√n)</b><span>total window moves for Mo's algorithm, for questions like "how many distinct values in [l, r]".</span></div>
+    <div class="fact"><b>O(log n)</b><span>k-th smallest in any range with a persistent segment tree, after O(n log n) building.</span></div>
+    <div class="fact"><b>O(n log n)</b><span>to compress values up to 10<sup>9</sup> into ranks 0 to n − 1, so they can index an array.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+<p>This page sits on top of four earlier tools. Each gets a one-line reminder here.</p>
+<ul>
+  <li><strong>Prefix sums</strong> (<a href="04-prefix-sum.html#concepts">04 · Prefix sums</a>). Store running
+  totals <code>P[i] = a[0] + … + a[i−1]</code>. Then the sum of a[l..r] is <code>P[r+1] − P[l]</code>, one
+  subtraction. Page 04 also does it in two dimensions (<a href="04-prefix-sum.html#grid2d">rectangle sums</a>).</li>
+  <li><strong>The segment tree</strong> (<a href="24-advanced-structures.html#concepts">24 · Advanced
+  structures</a>). A tree where each node stores the answer (sum, min, max) for one stretch of the array. A query
+  or a point update touches O(log n) nodes. With <a href="24-advanced-structures.html#lazy">lazy tags</a> it also
+  changes a whole range in O(log n).</li>
+  <li><strong>The Fenwick tree</strong> (<a href="24-advanced-structures.html#fenwick">24, Fenwick</a>). A shorter
+  structure for prefix sums that change: add to one position, or read the sum of a[0..i], each in O(log n).
+  Much of this page uses it as a counter: "how many of the values I have seen so far are at most x".</li>
+  <li><strong>The sparse table</strong> (<a href="24-advanced-structures.html#sparse">24, sparse table</a>). For
+  an array that never changes, it answers range minimum or maximum in O(1) after O(n log n) preparation.</li>
+</ul>
+<p>You also need sorting and binary search (<a href="06-sorting.html">06</a>, <a href="07-binary-search.html">07</a>).
+A <dfn>query</dfn> on this page is one question about a range [l, r], with both ends included.</p>
+
+<!-- ============================================================ -->
+<h2 id="map">A map of range-query problems</h2>
+<p>
+  Say you have 100,000 sensor readings and 100,000 questions about stretches of them. Answering each question by
+  looping over its range costs up to 100,000 steps, so 10<sup>10</sup> steps in total. That is minutes of work, and
+  an interview limit is about a second. Every tool below cuts the cost per question. Which tool works depends on
+  three facts about the problem.
+</p>
+<ol class="steps">
+  <li><b>Does the array change between questions?</b> A <dfn>static</dfn> array never changes after you read it.
+  With <dfn>updates</dfn>, single positions (point updates) or whole ranges (range updates) change between
+  questions.</li>
+  <li><b>Do you know all the questions before answering the first?</b> <dfn>Offline</dfn> means yes: you may read
+  every query, answer them in any order you like, and print the answers in the original order at the end.
+  <dfn>Online</dfn> means each answer must be given before the next question arrives, for example because the
+  next question depends on it, or because a user is waiting.</li>
+  <li><b>What is being asked?</b> This decides how pieces combine. Four kinds matter:
+    <ul>
+      <li><dfn>Invertible</dfn> operations can be undone: sum, count, XOR. The answer for [l, r] is "prefix up to r"
+      minus "prefix before l".</li>
+      <li><dfn>Idempotent</dfn> operations give the same result when an element is counted twice: min, max, gcd,
+      AND, OR. Two overlapping pieces are fine.</li>
+      <li><dfn>Mergeable</dfn> ones can be combined from two halves but not undone or overlapped. Examples: the
+      sum of the largest subarray, or a majority-vote candidate. A segment tree handles them.</li>
+      <li>The rest do not merge cheaply: the number of distinct values, the most frequent value (the
+      <dfn>mode</dfn>), the k-th smallest value. These need the tools that are new on this page.</li>
+    </ul>
+  </li>
+</ol>
+
+<div class="tablewrap"><table>
+<thead><tr><th>Question</th><th>Static, any order</th><th>With updates</th></tr></thead>
+<tbody>
+<tr><td>sum, count, XOR</td><td>prefix sums: O(1) per query</td><td>Fenwick tree: O(log n)</td></tr>
+<tr><td>min, max, gcd</td><td>sparse table: O(1)</td><td>segment tree: O(log n)</td></tr>
+<tr><td>add to a range, then sum or min</td><td>difference array (page 04)</td><td>lazy segment tree, or √n blocks with tags</td></tr>
+<tr><td>distinct values in [l, r]</td><td>offline: sweep + Fenwick, or Mo's algorithm. Online: persistent segment tree</td><td>Mo's algorithm with updates</td></tr>
+<tr><td>most frequent value (mode)</td><td>Mo's algorithm, or √n blocks with precomputed block-pair answers</td><td>hard in general; √n designs</td></tr>
+<tr><td>k-th smallest in [l, r]</td><td>persistent segment tree, or a wavelet tree: O(log n)</td><td>√n blocks with sorted copies, or heavier trees</td></tr>
+<tr><td>count of values ≤ x in [l, r]</td><td>offline: sort by x and sweep. Online: merge-sort tree or persistent tree</td><td>√n blocks with sorted copies</td></tr>
+<tr><td>values up to 10<sup>9</sup> used as indexes</td><td colspan="2">coordinate compression first, then any of the above</td></tr>
+</tbody></table></div>
+<p>
+  Read the table from left to right: find the operation, then the column for your update pattern. When two tools
+  fit, prefer the one you can write correctly in 20 minutes. √n blocks are rarely the fastest choice, but they are
+  the easiest to change when the problem adds a twist.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="sparse-recap">Static minimum and maximum: the sparse table, briefly</h2>
+<p>
+  For min, max and gcd on an array that never changes, use the sparse table from <a
+  href="24-advanced-structures.html#sparse">page 24</a>, which builds it step by step with a widget. A reminder of
+  why it is O(1): it stores the minimum of every block whose length is a power of two. Any range [l, r] is covered
+  by two such blocks, one starting at l and one ending at r. They overlap in the middle, and min does not mind
+  counting an element twice. That is what idempotent buys you.
+</p>
+<p>
+  Sum does mind, so the two-block trick double-counts. For sums on a static array, prefix sums are already O(1).
+  For other operations that merge but are not idempotent (products modulo a prime, matrix products), a
+  <dfn>disjoint sparse table</dfn> splits every range at one precomputed midpoint instead, so the two pieces do not
+  overlap. It still answers in O(1) after O(n log n) work, though you will rarely need it in an interview.
+</p>
+<div class="note">If the array changes even occasionally, the sparse table must be rebuilt, at O(n log n) a time.
+Then a segment tree (O(log n) per query and update) wins.</div>
+
+<!-- ============================================================ -->
+<h2 id="sqrt">Square-root decomposition: blocks of √n</h2>
+<p>
+  The problem: an array of n = 100,000 numbers, with a mix of "add v to every position from l to r" and "what is
+  the sum of positions l to r". A prefix sum array goes stale on the first update. Fixing it means rewriting up to
+  n totals. A plain loop answers each sum in up to n steps.
+</p>
+<p>
+  The idea: cut the array into <dfn>blocks</dfn> of B cells each, and keep one total per block. A range then
+  splits into three parts. Two <em>partial</em> blocks sit at the ends; you visit those cells one at a time. The
+  <em>full</em> blocks in the middle you take whole, one stored total each. With B = 316, a query visits at most
+  2 × 315 edge cells and 317 block totals, about 950 steps instead of 100,000.
+</p>
+<p>
+  Adding to a range works the same way. Partial blocks change cell by cell. A full block gets a
+  <dfn>tag</dfn> instead: a note that says "add v to each of my cells", stored once for the block. The cells
+  themselves are not touched. A cell's true value is its stored number plus its block's tag. This is the same
+  idea as the lazy tags of a segment tree, with one level instead of log n.
+</p>
+
+<figure class="viz" data-viz="p45-sqrt" data-title="Square-root decomposition: edges cell by cell, middle by blocks"
+        data-hint="Press Play to sum cells 2 to 10. Switch to range add, press Run, then sum again to see the tags at work. Move the block size."></figure>
+
+<h3>Why the cost is O(√n)</h3>
+<p>
+  A query reads at most B − 1 cells in each partial block, so up to 2(B − 1) cells, plus at most n / B full
+  blocks. Making B larger shortens the middle but lengthens the edges. The total 2B + n / B is smallest when the
+  two parts are about equal, near B = √n. Then both parts are about √n, so a query costs O(√n). A range add costs
+  the same, for the same reason. A point update costs O(1): change one cell and its block's total.
+</p>
+<p class="code-title">Blocks with tags: range add and range sum, each O(√n)</p>
+<pre class="code"><code>static class Blocks {
+    final int n, B;
+    final long[] a;     // the cells (without the tag of their block)
+    final long[] sum;   // sum[b]: true total of block b, tag included
+    final long[] tag;   // tag[b]: added to every cell of block b, not yet in a[]
+
+    Blocks(long[] init) {
+        n = init.length;
+        B = Math.max(1, (int) Math.sqrt(n));
+        int blocks = (n + B - 1) / B;
+        a = init.clone(); sum = new long[blocks]; tag = new long[blocks];
+        for (int i = 0; i &lt; n; i++) sum[i / B] += a[i];
+    }
+
+    void add(int l, int r, long v) {              // a[l..r] += v
+        int bl = l / B, br = r / B;
+        if (bl == br) {                           // inside one block: cell by cell
+            for (int i = l; i &lt;= r; i++) a[i] += v;
+            sum[bl] += v * (r - l + 1);
+            return;
+        }
+        for (int i = l; i &lt; (bl + 1) * B; i++) a[i] += v;   // left part
+        sum[bl] += v * ((bl + 1) * B - l);
+        for (int b = bl + 1; b &lt; br; b++) {       // full blocks: O(1) each
+            tag[b] += v;
+            sum[b] += v * B;
+        }
+        for (int i = br * B; i &lt;= r; i++) a[i] += v;        // right part
+        sum[br] += v * (r - br * B + 1);
+    }
+
+    long query(int l, int r) {                    // a[l] + ... + a[r]
+        long s = 0;
+        int bl = l / B, br = r / B;
+        if (bl == br) {
+            for (int i = l; i &lt;= r; i++) s += a[i] + tag[bl];
+            return s;
+        }
+        for (int i = l; i &lt; (bl + 1) * B; i++) s += a[i] + tag[bl];
+        for (int b = bl + 1; b &lt; br; b++) s += sum[b];
+        for (int i = br * B; i &lt;= r; i++) s += a[i] + tag[br];
+        return s;
+    }
+
+    long get(int i) { return a[i] + tag[i / B]; }
+
+    void set(int i, long x) { add(i, i, x - get(i)); }
+}</code></pre>
+<div class="cx">
+  <div class="good"><b>O(√n)</b><span>per range query or range add: two short edges plus at most √n block totals.</span></div>
+  <div class="good"><b>O(1)</b><span>per point update: one cell and one block total.</span></div>
+  <div class="good"><b>O(n)</b><span>to build, and only √n extra numbers of memory.</span></div>
+  <div class="bad"><b>O(√n) vs O(log n)</b><span>for n = 10<sup>6</sup>: about 3,000 steps against about 20 for a segment tree.</span></div>
+</div>
+
+<h3 id="blocksize">Choosing the block size</h3>
+<p>
+  √n is the right size only when a full block costs one step and an edge cell costs one step. Change what a block
+  stores and the balance moves. A common variant keeps a <strong>sorted copy</strong> of each block, to answer "how
+  many values in [l, r] are at most x". A full block then costs a binary search, log₂ B steps, and an update must
+  re-sort its block, up to B steps. The slider below draws both costs for any n.
+</p>
+<figure class="viz" data-viz="p45-cost" data-title="Block size against cost (both axes on a log scale)" data-tag="slider"
+        data-hint="Slide B from tiny to huge and watch the query cost fall, then rise. Switch to sorted copies and watch the best block size move."></figure>
+<p>
+  Rules of thumb that follow from the picture:
+</p>
+<ul>
+  <li>Balance the two costs, do not guess. Write the cost of one query and one update as a formula in B, and pick
+  B where the terms match. For the sorted-copy design that lands above √n, roughly at √(n log n) give or take a small factor.</li>
+  <li>If there are far more queries than updates, make queries cheaper at the cost of updates, and the other way
+  round.</li>
+  <li>The constant matters more than for O(log n) structures. Blocks are contiguous memory, so in practice a √n
+  design is often faster than its step count suggests: the loop over a block is a tight scan that the CPU
+  prefetches.</li>
+</ul>
+<p>
+  Two more uses of the same idea. <strong>Blocks of queries</strong>: process updates in batches of √q, rebuild a
+  static structure after each batch, and fix each query by looking at the few updates in the current batch. And
+  <strong>heavy and light values</strong>: treat the √n values that occur most often separately from the rest,
+  because fewer than √n values can occur more than √n times each.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mo">Mo's algorithm: answer offline queries in a clever order</h2>
+<p>
+  The problem: an array of 100,000 numbers and 100,000 questions "how many distinct values are in a[l..r]". The
+  array never changes. Distinct counts do not merge: the halves [1, 2] and [2, 3] each have 2 distinct values, but
+  together they have 3, not 4. So segment trees and blocks of totals do not help directly.
+</p>
+<p>
+  What does work cheaply is moving a window one step. Keep <code>cnt[v]</code>, how many times v is inside the
+  window, and the number of values with a nonzero count. Adding one element at either end, or removing one, changes
+  one count and maybe the distinct number: O(1). If query 2 is [3, 9] and query 1 was [2, 10], you get from one
+  window to the other in 2 moves. The total cost is the total distance the two ends travel.
+</p>
+<p>
+  In the order given, that distance can be n per query, so O(nq) again. Because the queries are offline, you may
+  answer them in any order. <dfn>Mo's algorithm</dfn> picks an order that keeps both ends from travelling far:
+</p>
+<ol class="steps">
+  <li><b>Cut positions into blocks</b> of size B ≈ √n.</li>
+  <li><b>Sort the queries</b> by the block that contains l, and within one block by r.</li>
+  <li><b>Walk the window</b> through the queries in that order, adding and removing one element at a time, and
+  record each answer under its query's original number.</li>
+</ol>
+
+<figure class="viz" data-viz="p45-mo" data-title="Mo's algorithm: one window, three query orders"
+        data-hint="Press Play. Then switch the order and compare the moves. The lower picture plots each query as a point: l across, r up."></figure>
+
+<h3>Why the ends travel only O((n + q)√n)</h3>
+<ul>
+  <li><b>The right end.</b> Inside one block of l values, queries are sorted by r, so r only moves forward: at most
+  n steps per block. There are n / B blocks, so r travels at most n × n / B = n√n in total. (Between blocks it may
+  jump back once; that is another n per block, the same order.)</li>
+  <li><b>The left end.</b> Between two queries in the same block, l moves at most B. Between blocks it moves at
+  most 2B. Over q queries that is O(qB) = q√n.</li>
+</ul>
+<p>
+  Together: O((n + q)√n) moves. For n = q = 10<sup>5</sup> that is about 6 × 10<sup>7</sup> O(1) steps instead of
+  up to 10<sup>10</sup>. The sort adds O(q log q).
+</p>
+<p class="code-title">The heart of Mo's algorithm (full solution in <a href="#p-dquery">the DQUERY problem</a>)</p>
+<pre class="code"><code>int B = Math.max(1, (int) Math.sqrt(n));
+Arrays.sort(order, (x, y) -&gt; {
+    int bx = q[x][0] / B, by = q[y][0] / B;
+    if (bx != by) return bx - by;               // block of L first
+    return (bx % 2 == 0) ? q[x][1] - q[y][1]    // then R: up in even blocks,
+                         : q[y][1] - q[x][1];   // down in odd ones
+});
+int curL = 0, curR = -1;                        // the empty window
+for (int id : order) {
+    int l = q[id][0], r = q[id][1];
+    while (curR &lt; r) add(++curR);               // grow first ...
+    while (curL &gt; l) add(--curL);
+    while (curR &gt; r) remove(curR--);            // ... then shrink
+    while (curL &lt; l) remove(curL++);
+    ans[id] = current();                        // stored by id
+}</code></pre>
+
+<h3>Details that matter</h3>
+<ul>
+  <li><b>The odd-even trick.</b> With plain sorting, r climbs to the end of the array in one block, then falls back
+  to the start for the next block: a wasted pass of n per block. Sorting r upwards in even blocks and downwards in
+  odd ones makes r sweep up, then down, then up, like a snake. It does not change the O bound, but it usually
+  removes a good share of the moves. The widget shows the counts.</li>
+  <li><b>Grow before you shrink.</b> The four loops extend the window first, then cut it. If you shrink first, the
+  left end can pass the right end, and you remove elements that were never added. Counts go negative and the
+  answer is wrong.</li>
+  <li><b>A better block size.</b> With B = n / √q, the right end travels n√q and the left end n√q as well, so
+  O(n√q) total. That helps when q is much smaller than n.</li>
+  <li><b>What Mo's needs.</b> The queries must be offline, add and remove must be cheap, and the array must not
+  change. When remove is hard but add is easy (for example, a maximum), a variant called <dfn>Mo's with
+  rollback</dfn> only adds, and restores a saved state instead of removing.</li>
+  <li><b>Mo's with updates.</b> If point updates are mixed in, give every query a third coordinate: the time, meaning how many
+  updates came before it. Sort by (block of l, block of r, time) with B ≈ n<sup>2/3</sup>, and move the window in
+  time too, by applying or undoing updates. The total is O(n<sup>5/3</sup>) for n queries and updates, so around
+  2 × 10<sup>8</sup> for n = 10<sup>5</sup>. Slow, but it handles questions nothing simpler can.</li>
+  <li><b>Mo's on trees.</b> Path questions on a tree become range questions on an Euler tour (<a
+  href="44-advanced-trees.html#euler">page 44</a>), and then Mo's applies.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="offline">Offline tricks: sort the queries, sweep once</h2>
+<p>
+  Mo's reorders queries to make a window cheap to move. A second family of offline tricks reorders queries so that
+  one pass over the array, a <dfn>sweep</dfn>, can answer each query at the moment the pass reaches it. The usual
+  helper is a Fenwick tree.
+</p>
+<h3>Distinct values again, in O((n + q) log n)</h3>
+<p>
+  Sort the queries by their right end r. Sweep r from left to right. Keep a row of marks with this rule: after step
+  r, there is a 1 only at the <em>newest</em> position (so far) of each value, and 0 everywhere else. When a[r] has
+  been seen before, its old 1 moves to r.
+</p>
+<p>
+  Why that answers [l, r]: a value occurs in a[l..r] exactly when its newest copy up to r is at position l or
+  later. Each such value has exactly one 1 in [l, r], and a value that is not in the range has none. So the answer
+  is the sum of marks[l..r], which a Fenwick tree gives in O(log n).
+</p>
+<figure class="viz" data-viz="p45-offline" data-title="Offline sweep: count distinct values with last-occurrence marks"
+        data-hint="Press Play. Watch a 1 jump to the newest copy of each value, and each query read its sum when the sweep reaches its right end."></figure>
+<p class="code-title">Distinct values per range, offline · O((n + q) log n)</p>
+<pre class="code"><code>static int[] distinctInRanges(int[] a, int[][] queries) {   // queries[i] = {l, r}, inclusive
+    int n = a.length, q = queries.length;
+    Integer[] order = new Integer[q];
+    for (int i = 0; i &lt; q; i++) order[i] = i;
+    Arrays.sort(order, Comparator.comparingInt(i -&gt; queries[i][1]));   // by right end
+    Fenwick marks = new Fenwick(n);                 // 1 at the last occurrence of each value
+    Map&lt;Integer, Integer&gt; last = new HashMap&lt;&gt;();
+    int[] ans = new int[q];
+    int j = 0;
+    for (int r = 0; r &lt; n &amp;&amp; j &lt; q; r++) {
+        Integer prev = last.put(a[r], r);
+        if (prev != null) marks.add(prev, -1);      // the older copy stops counting
+        marks.add(r, +1);
+        while (j &lt; q &amp;&amp; queries[order[j]][1] == r) {
+            int id = order[j++];
+            ans[id] = marks.sum(r) - marks.sum(queries[id][0] - 1);
+        }
+    }
+    return ans;                                     // filled by query id: original order
+}
+
+static class Fenwick {
+    final int[] t;
+    Fenwick(int n) { t = new int[n + 1]; }
+    void add(int i, int d) { for (i++; i &lt; t.length; i += i &amp; -i) t[i] += d; }
+    int sum(int i) { int s = 0; for (i++; i &gt; 0; i -= i &amp; -i) s += t[i]; return s; }   // a[0..i]
+}</code></pre>
+<p>
+  Compared with Mo's algorithm, this is faster (log n instead of √n per step) and the code is shorter. Mo's is
+  more general: it works for any question you can update by adding or removing one element, such as "how many
+  values occur exactly twice" or "sum of count² over values". The sweep needs a special trick per question.
+</p>
+
+<h3>Answering in a different order, and putting the answers back</h3>
+<p>
+  Every offline method has the same frame: give each query its index, sort the indexes (never the answers), answer
+  in sorted order, and write each answer to <code>ans[index]</code>. The output is then in the original order for
+  free. Forgetting this is the most common offline bug: the answers come out in sorted order.
+</p>
+<p>Other sweeps you will meet:</p>
+<ul>
+  <li><b>Count values ≤ x in [l, r].</b> Sort the queries by x and the array positions by value. Sweep x upwards,
+  switching on (Fenwick +1) every position whose value is ≤ x. The answer is the Fenwick sum over [l, r].</li>
+  <li><b>Points and rectangles</b> (<a href="#lc2250">LeetCode 2250</a>). Sort both by one coordinate and sweep;
+  a Fenwick tree over the other coordinate counts what has been switched on.</li>
+  <li><b>Pairs i &lt; j with a condition on a[i] and a[j]</b> (<a href="#lc315">315</a>, <a
+  href="#lc493">493</a>, <a href="#lc327">327</a>). Sweep j; a Fenwick tree over values counts the earlier i that
+  match. This is where values need compressing, the next section.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="compress">Coordinate compression</h2>
+<p>
+  A Fenwick tree that counts values needs one slot per possible value. If values go up to 10<sup>9</sup>, that is
+  10<sup>9</sup> ints, 4 GB. But an array of 10<sup>5</sup> numbers holds at most 10<sup>5</sup> different values.
+  Most questions only care about the <em>order</em> of values (smaller, larger, equal), not their size.
+</p>
+<p>
+  <dfn>Coordinate compression</dfn> replaces each value by its <dfn>rank</dfn>: its position in the sorted list of
+  distinct values. The smallest value becomes 0, the next distinct one 1, and so on. Order and equality are kept,
+  and the new values fit an array of size n: 400 KB instead of 4 GB.
+</p>
+<figure class="viz" data-viz="p45-compress" data-title="Coordinate compression: values to ranks"
+        data-hint="Type your own values, with repeats and large numbers. Switch to sort only to see the duplicate bug, and look up a value that is not in the list."></figure>
+<p class="code-title">Coordinate compression with a lower bound that also works for missing values</p>
+<pre class="code"><code>/** Sorted distinct values of a. Rank of x = its index here. */
+static int[] distinctSorted(int[] a) {
+    int[] s = a.clone();
+    Arrays.sort(s);
+    int m = 0;
+    for (int i = 0; i &lt; s.length; i++)
+        if (i == 0 || s[i] != s[i - 1]) s[m++] = s[i];   // keep the first of each run
+    return Arrays.copyOf(s, m);
+}
+
+/** Index of the first value &gt;= x (= how many values are &lt; x). Works for x not in vals. */
+static int lowerBound(int[] vals, long x) {
+    int lo = 0, hi = vals.length;
+    while (lo &lt; hi) {
+        int mid = (lo + hi) &gt;&gt;&gt; 1;
+        if (vals[mid] &lt; x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
+
+/** Ranks: equal values get equal ranks, order is kept, ranks are 0..m-1 with no gaps. */
+static int[] ranks(int[] a) {
+    int[] vals = distinctSorted(a);
+    int[] r = new int[a.length];
+    for (int i = 0; i &lt; a.length; i++) r[i] = lowerBound(vals, a[i]);
+    return r;
+}</code></pre>
+<p>Cost: O(n log n) for the sort, then O(log n) per lookup. A <code>HashMap</code> from value to rank makes
+lookups O(1) on average, but it cannot answer "where would 8 go", which many problems need.</p>
+<div class="warn">
+  <p><strong>Where compression goes wrong.</strong></p>
+  <ul>
+    <li><b>Duplicates not removed.</b> If you number the sorted list without dropping repeats, two equal values get
+    two different ranks. "Count values smaller than x" then counts a copy of x. The widget shows it in red.</li>
+    <li><b>Looking up a value that is not in the list.</b> <code>Arrays.binarySearch</code> returns a negative
+    number for a missing key. Problems like <a href="#lc493">493</a> look up 2 × nums[j], which usually is not in
+    the list. Use a lower or upper bound, or add those values to the list before sorting.</li>
+    <li><b>Forgetting the query values.</b> If queries mention values that are not in the array, either compress
+    them too (offline) or use bounds as above.</li>
+    <li><b>Losing the gaps.</b> Ranks keep order but not distance. If "is there room between 3 and 7" matters (for
+    example, intervals that may or may not touch), also insert x + 1 or x − 1 for each endpoint, so that the gap
+    keeps a rank of its own.</li>
+    <li><b>Overflow.</b> 2 × nums[j] or a prefix sum can exceed an <code>int</code>. Compress <code>long</code>
+    values.</li>
+  </ul>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="persistent">Persistent segment tree: every version, almost for free</h2>
+<p>
+  The problem: an array of 100,000 numbers, and up to 100,000 online questions "what is the k-th smallest value in
+  a[l..r]". Copying and sorting each range costs O(n log n) per question. Mo's algorithm needs the questions
+  offline. The sweep idea almost works, though, and that is the way in.
+</p>
+<p>
+  Picture a counting tree: a segment tree over the <em>value ranks</em> (after compression), where each node counts
+  how many inserted elements have a rank in its range. Insert a[0], a[1], … one by one, and keep a copy of the
+  tree after each insert. Call the copy after inserting a[0..i−1] <dfn>version</dfn> i. Then subtract two
+  versions node by node: version r + 1 minus version l counts exactly the elements a[l..r]. To find the k-th
+  smallest, walk down from the root. If the left child holds at least k of them, go left; otherwise subtract its
+  count from k and go right. That is O(log n) per query.
+</p>
+<p>
+  The catch is memory: n full copies of a tree with 2n nodes is O(n²). The fix is to notice that one insert changes
+  only the nodes on one root-to-leaf path, about log₂ n of them. <dfn>Path copying</dfn> creates new copies of just
+  those nodes. Each new node points to the new child on the path and to the <em>old</em> child on the other side.
+  The old version is untouched, because nothing in it was modified. A structure where old versions stay usable
+  after changes is called <dfn>persistent</dfn>.
+</p>
+<figure class="viz" data-viz="p45-pst" data-title="A persistent segment tree: path copying, then k-th smallest from two versions"
+        data-hint="Play through the versions: only one path is new each time (badges show which version made each node). Then switch to k-th smallest, or type a query l r k."></figure>
+<p class="code-title">Path copying: an insert makes one new node per level</p>
+<pre class="code"><code>int insert(int prev, int lo, int hi, int pos) {
+    int cur = used++;                           // new node, copied from prev
+    left[cur] = left[prev]; right[cur] = right[prev]; cnt[cur] = cnt[prev] + 1;
+    if (lo &lt; hi) {
+        int mid = (lo + hi) &gt;&gt;&gt; 1;
+        if (pos &lt;= mid) left[cur] = insert(left[prev], lo, mid, pos);
+        else right[cur] = insert(right[prev], mid + 1, hi, pos);
+    }                                           // the other child is shared
+    return cur;
+}</code></pre>
+<p>The full class, with the query walk, is in <a href="#p-kth-range">the k-th smallest problem</a> below.</p>
+<div class="cx">
+  <div class="good"><b>O(log n)</b><span>per new version and per query: one node per level.</span></div>
+  <div class="good"><b>O(n log n)</b><span>memory for n versions: for n = 10<sup>5</sup>, about 1.8 million nodes of 3 ints, 22 MB.</span></div>
+  <div class="bad"><b>Allocation</b><span>use preallocated int arrays as a node pool; 1.8 million small Java objects cost several times more memory.</span></div>
+</div>
+<h3>Where else persistence helps</h3>
+<ul>
+  <li><b>Point updates with history.</b> Each update makes a new version with one new path. "What was the sum of
+  [l, r] after update 37" is a normal query on version 37. Undo is just going back to an older root.</li>
+  <li><b>Distinct values online.</b> The offline sweep above becomes online if you keep a version for every r: a
+  query reads version r over [l, r].</li>
+  <li><b>Lazy tags</b> can be made persistent too, by copying a node before pushing a tag into its children. Memory
+  grows faster, so prefer leaving tags in place ("tag stays on the node, queries add it on the way down").</li>
+</ul>
+
+<h3 id="more">Merge-sort trees and wavelet trees</h3>
+<p>
+  A <dfn>merge-sort tree</dfn> is a segment tree where each node keeps the sorted list of its range, the lists
+  from each level of a merge sort. "How many values ≤ x in [l, r]" visits O(log n) nodes and binary searches each:
+  O(log² n), with O(n log n) memory. It is simpler to get right than a persistent tree, and binary searching on x
+  adds a third log for the k-th smallest.
+</p>
+<p>
+  A <dfn>wavelet tree</dfn> splits the value range in half at each level and stores, for each position, one bit:
+  did this value go to the lower half or the upper half. With prefix counts of those bits it answers k-th smallest,
+  count ≤ x and similar questions in O(log σ), where σ is the number of distinct values, using about n log σ bits
+  plus counts. It is popular in compressed text indexes. In interviews it is a name to know rather than code to
+  write.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="two-d">Two dimensions: rectangle sums</h2>
+<p>
+  For a grid that never changes, the 2D prefix sum from <a href="04-prefix-sum.html#grid2d">page 04</a> answers
+  any rectangle sum with four lookups. When cells change, nest one Fenwick tree inside another: the outer loop
+  walks the rows the way a 1D Fenwick tree walks positions, and the inner loop walks the columns. An update and a
+  prefix query each cost O(log R × log C). The rectangle formula is the same four-corner subtraction as for 2D
+  prefix sums.
+</p>
+<p class="code-title">2D Fenwick tree · O(log R · log C) per update and per rectangle</p>
+<pre class="code"><code>static class Grid {
+    final long[][] t;                               // 1-based in both directions
+    final int rows, cols;
+
+    Grid(int rows, int cols) {
+        this.rows = rows; this.cols = cols;
+        t = new long[rows + 1][cols + 1];
+    }
+
+    void add(int r, int c, long d) {
+        for (int i = r + 1; i &lt;= rows; i += i &amp; -i)
+            for (int j = c + 1; j &lt;= cols; j += j &amp; -j) t[i][j] += d;
+    }
+
+    long prefix(int r, int c) {                     // sum of rows 0..r, columns 0..c
+        long s = 0;
+        for (int i = r + 1; i &gt; 0; i -= i &amp; -i)
+            for (int j = c + 1; j &gt; 0; j -= j &amp; -j) s += t[i][j];
+        return s;
+    }
+
+    long rect(int r1, int c1, int r2, int c2) {     // inclusive corners, as on page 04
+        return prefix(r2, c2) - prefix(r1 - 1, c2)
+             - prefix(r2, c1 - 1) + prefix(r1 - 1, c1 - 1);
+    }
+}</code></pre>
+<p>
+  The memory is R × C. For points scattered over a huge plane (coordinates up to 10<sup>9</sup>), do not build a
+  grid. Instead, compress one coordinate and sweep the other, as in <a href="#lc2250">LeetCode 2250</a>, or build a
+  merge-sort tree over one axis. A 2D segment tree also exists but is rarely worth its code in an interview.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="realworld">Where these ideas run in real software</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>PostgreSQL BRIN indexes</span><span>Parquet min/max statistics</span><span>ClickHouse minmax skip indexes</span><span>time-series rollups</span><span>Clojure and Scala persistent vectors</span><span>Git trees</span><span>MVCC snapshots</span></div>
+<ul>
+  <li><b>Block summaries in databases.</b> PostgreSQL's BRIN index (block range index) stores one summary per
+  range of table pages, by default 128 pages per range. For the common minmax kind, the summary is the smallest
+  and largest value in that range. A query for <code>ts BETWEEN a AND b</code> skips every range whose min and max
+  rule it out, then reads the rest. That is square-root decomposition applied to disk pages: a tiny index of block
+  summaries instead of one entry per row. It works well when values are correlated with storage order, such as
+  append-only timestamps.</li>
+  <li><b>Zone maps in column files.</b> Parquet files store min and max statistics for each column chunk, so a
+  reader can skip whole chunks that cannot match a filter. ClickHouse's <code>minmax</code> data-skipping index
+  keeps the same summary per group of granules. Same idea: per-block summaries let a scan jump over blocks.</li>
+  <li><b>Time-series rollups.</b> Monitoring and analytics systems commonly keep pre-aggregated totals per minute,
+  per hour and per day. A 30-day query reads about 30 daily totals plus the partial hours and minutes at its edges:
+  full blocks in the middle, fine detail only at the ends, as in the first widget.</li>
+  <li><b>Persistent vectors.</b> Clojure's vectors are trees with 32 children per node. Changing one element copies
+  only the nodes on the path from the root to that element (a handful of nodes, because the tree is so wide), and
+  the old vector stays valid. Scala's immutable <code>Vector</code> is built on the same idea. This is path copying,
+  as in the persistent segment tree.</li>
+  <li><b>Git.</b> A commit points to a tree of directories. A new commit that changes one file creates new tree
+  objects only for the directories on that file's path; every unchanged subdirectory is shared with the previous
+  commit. Old commits stay intact.</li>
+  <li><b>Snapshots and versions in databases.</b> Multi-version concurrency control (<dfn>MVCC</dfn>), used by
+  PostgreSQL among others, keeps old versions of rows so that a transaction reads a consistent snapshot while
+  others write. Some databases built around immutable history (Datomic is one example) let you query the whole
+  database "as of" an earlier time. The storage details differ from a segment tree, but the contract is the same as
+  a persistent structure: a new write never disturbs what an old version sees.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="choose">Choosing a technique from the question</h2>
+<div class="decide">
+  <div><span>sums, array fixed</span><span>→</span><span>prefix sums (page 04)</span></div>
+  <div><span>min / max / gcd, array fixed</span><span>→</span><span>sparse table (page 24)</span></div>
+  <div><span>sums or min with updates</span><span>→</span><span>Fenwick or segment tree (page 24); √n blocks if the twist is odd</span></div>
+  <div><span>"for each i, count j &gt; i (or j &lt; i) with …"</span><span>→</span><span>sweep + Fenwick over compressed values</span></div>
+  <div><span>distinct / mode / "exactly k times", all queries known</span><span>→</span><span>Mo's algorithm (or the last-occurrence sweep for distinct)</span></div>
+  <div><span>k-th smallest or count ≤ x in [l, r], online</span><span>→</span><span>persistent segment tree</span></div>
+  <div><span>"what was the answer after update t"</span><span>→</span><span>persistent segment tree, one version per update</span></div>
+  <div><span>values or coordinates up to 10<sup>9</sup></span><span>→</span><span>coordinate compression first</span></div>
+  <div><span>rectangle sums with updates</span><span>→</span><span>2D Fenwick tree</span></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="problems">Problems, fully worked (easy to hard)</h2>
+<p class="muted small">Each one names the cue, the idea and the cost. Try it yourself before you open the
+walkthrough. Mirrors with self-checking <code>main</code> methods (run with <code>java -ea</code>) are in
+<code>code/45-advanced-range-queries/</code>; each compares the fast answer with a brute force on random input.
+For the static range sum (LeetCode 303) see <a href="04-prefix-sum.html#lc303">page 04</a>, and for 307 with a
+Fenwick tree see <a href="24-advanced-structures.html#lc307">page 24</a>.</p>
+
+<details class="sol" id="lc307">
+  <summary><span class="badge medium">medium</span> Range Sum Query - Mutable — LeetCode 307</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Support <code>update(index, val)</code> and <code>sumRange(left, right)</code>
+    on an array of up to 3 × 10<sup>4</sup> numbers, with up to 3 × 10<sup>4</sup> calls.</p>
+    <p><strong>The cue.</strong> Point updates mixed with range sums. Page 24 solves it with a Fenwick tree; here
+    it is a warm-up for √n blocks.</p>
+    <p><strong>The idea.</strong> Blocks of B = ⌈√n⌉ with one total each. An update changes one cell and adds the
+    difference to its block. A sum walks single cells up to a block boundary, then whole blocks, then the tail.</p>
+<pre class="code"><code>static class NumArray {
+    private final int[] nums, block;
+    private final int B;
+
+    public NumArray(int[] nums) {
+        this.nums = nums.clone();
+        B = Math.max(1, (int) Math.ceil(Math.sqrt(nums.length)));
+        block = new int[(nums.length + B - 1) / B];
+        for (int i = 0; i &lt; nums.length; i++) block[i / B] += nums[i];
+    }
+
+    public void update(int index, int val) {      // O(1)
+        block[index / B] += val - nums[index];
+        nums[index] = val;
+    }
+
+    public int sumRange(int left, int right) {    // O(sqrt n)
+        int s = 0;
+        while (left &lt;= right &amp;&amp; left % B != 0) s += nums[left++];   // up to a block start
+        while (left + B - 1 &lt;= right) {                             // whole blocks
+            s += block[left / B];
+            left += B;
+        }
+        while (left &lt;= right) s += nums[left++];                    // the tail
+        return s;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(1) per update, O(√n) per sum (about 175 steps for n = 3 × 10<sup>4</sup>), O(n) to
+    build.</p>
+    <p><strong>What to take away.</strong> The three-loop shape (head, whole blocks, tail) is the template for every
+    block query. The Fenwick version is faster per call; this one is easier to bend to a new operation.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc2250">
+  <summary><span class="badge medium">medium</span> Count Number of Rectangles Containing Each Point — LeetCode 2250</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Each rectangle has its bottom-left corner at (0, 0) and its top-right corner at
+    (l, h). For each point (x, y), count the rectangles that contain it, edges included. Up to 5 × 10<sup>4</sup>
+    of each; l and x go up to 10<sup>9</sup>, h and y only up to 100.</p>
+    <p><strong>The cue.</strong> Two conditions, l ≥ x and h ≥ y, and all points are known up front: an offline
+    sweep on one coordinate, a counter on the other.</p>
+    <p><strong>The idea.</strong> Sort rectangles by l and points by x, both from largest to smallest. Sweep the
+    points; before answering a point, switch on every rectangle with l ≥ x (a Fenwick tree over heights). Every
+    switched-on rectangle is wide enough, so the answer is how many of them have h ≥ y. Store it under the point's
+    index.</p>
+<pre class="code"><code>static class Solution {
+    public int[] countRectangles(int[][] rectangles, int[][] points) {
+        final int H = 100;                          // heights are 1..100 in this problem
+        int[][] rects = rectangles.clone();
+        Arrays.sort(rects, (a, b) -&gt; b[0] - a[0]);  // widest first
+        Integer[] order = new Integer[points.length];
+        for (int i = 0; i &lt; order.length; i++) order[i] = i;
+        Arrays.sort(order, (a, b) -&gt; points[b][0] - points[a][0]);   // largest x first
+        int[] bit = new int[H + 1], ans = new int[points.length];
+        int added = 0;
+        for (int id : order) {
+            int x = points[id][0], y = points[id][1];
+            while (added &lt; rects.length &amp;&amp; rects[added][0] &gt;= x) {      // wide enough for x
+                for (int i = rects[added][1]; i &lt;= H; i += i &amp; -i) bit[i]++;
+                added++;
+            }
+            int lower = 0;                          // added rectangles shorter than y
+            for (int i = y - 1; i &gt; 0; i -= i &amp; -i) lower += bit[i];
+            ans[id] = added - lower;                // stored by id: original order
+        }
+        return ans;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O((r + p) log(r + p)) for the sorts, plus O(log 100) per Fenwick step. The x values
+    are only compared, never used as indexes, so they need no compression.</p>
+    <p><strong>What to take away.</strong> Sort indexes, not answers, and write <code>ans[id]</code>. With heights
+    up to 10<sup>9</sup> you would compress them first and keep everything else the same.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc315">
+  <summary><span class="badge hard">hard</span> Count of Smaller Numbers After Self — LeetCode 315</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> For each i, count the j &gt; i with nums[j] &lt; nums[i]. Up to
+    10<sup>5</sup> numbers. (<a href="06-sorting.html#lc315">Page 06</a> solves it with merge sort.)</p>
+    <p><strong>The cue.</strong> "For each element, count later elements with a value condition": sweep from the
+    right with a counter over values.</p>
+    <p><strong>The idea.</strong> Walk i from right to left. Everything already in the Fenwick tree is to the right
+    of i. The answer for i is the number stored with a smaller rank; then add nums[i]. Ranks come from a sorted
+    copy and a lower bound, which handles duplicates: equal values get the same rank, so they never count as
+    smaller.</p>
+<pre class="code"><code>static class Solution {
+    public List&lt;Integer&gt; countSmaller(int[] nums) {
+        int n = nums.length;
+        int[] vals = nums.clone();
+        Arrays.sort(vals);                          // repeats are fine: see lowerBound
+        int[] bit = new int[n + 1];                 // counts by rank, 1-based
+        Integer[] out = new Integer[n];
+        for (int i = n - 1; i &gt;= 0; i--) {
+            int r = lowerBound(vals, nums[i]);      // values strictly smaller than nums[i]
+            int s = 0;
+            for (int j = r; j &gt; 0; j -= j &amp; -j) s += bit[j];      // how many seen have rank &lt; r
+            out[i] = s;
+            for (int j = r + 1; j &lt;= n; j += j &amp; -j) bit[j]++;    // record nums[i] at rank r
+        }
+        return Arrays.asList(out);
+    }
+
+    private int lowerBound(int[] a, int x) {
+        int lo = 0, hi = a.length;
+        while (lo &lt; hi) { int m = (lo + hi) &gt;&gt;&gt; 1; if (a[m] &lt; x) lo = m + 1; else hi = m; }
+        return lo;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n log n) time, O(n) memory.</p>
+    <p><strong>What to take away.</strong> Here values only go from −10<sup>4</sup> to 10<sup>4</sup>, so adding
+    10<sup>4</sup> would also work as a "compression". The lower-bound version is the one that survives when the
+    range grows to 10<sup>9</sup>.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc493">
+  <summary><span class="badge hard">hard</span> Reverse Pairs — LeetCode 493</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Count pairs i &lt; j with nums[i] &gt; 2 × nums[j]. Up to 5 × 10<sup>4</sup>
+    numbers, any <code>int</code>.</p>
+    <p><strong>The cue.</strong> Pairs with a condition between an earlier and a later value: sweep j, count
+    earlier i with a Fenwick tree over compressed values.</p>
+    <p><strong>The idea.</strong> Before inserting nums[j], ask how many earlier values are ≤ 2 × nums[j]; the rest
+    of the j earlier values are the pairs. 2 × nums[j] is usually not one of the stored values, so use an upper
+    bound, not <code>binarySearch</code>, and compute it in <code>long</code>.</p>
+<pre class="code"><code>static class Solution {
+    public int reversePairs(int[] nums) {
+        int n = nums.length;
+        long[] vals = new long[n];
+        for (int i = 0; i &lt; n; i++) vals[i] = nums[i];
+        Arrays.sort(vals);
+        int[] bit = new int[n + 1];
+        int pairs = 0;
+        for (int j = 0; j &lt; n; j++) {
+            long limit = 2L * nums[j];              // long: 2 * nums[j] can overflow int
+            int atMost = upperBound(vals, limit);   // ranks 0..atMost-1 hold values &lt;= limit
+            int small = 0;
+            for (int i = atMost; i &gt; 0; i -= i &amp; -i) small += bit[i];
+            pairs += j - small;                     // earlier values that are &gt; limit
+            int r = upperBound(vals, nums[j]);      // 1-based slot: after all copies of nums[j]
+            for (int i = r; i &lt;= n; i += i &amp; -i) bit[i]++;
+        }
+        return pairs;
+    }
+
+    private int upperBound(long[] a, long x) {      // first index with a[idx] &gt; x
+        int lo = 0, hi = a.length;
+        while (lo &lt; hi) { int m = (lo + hi) &gt;&gt;&gt; 1; if (a[m] &lt;= x) lo = m + 1; else hi = m; }
+        return lo;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n log n) time, O(n) memory.</p>
+    <p><strong>What to take away.</strong> Two classic traps in one problem: a lookup key that is not in the
+    compressed list, and <code>2 * nums[j]</code> overflowing an <code>int</code> (try 2<sup>31</sup> − 1).</p>
+  </div>
+</details>
+
+<details class="sol" id="lc2179">
+  <summary><span class="badge hard">hard</span> Count Good Triplets in an Array — LeetCode 2179</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> nums1 and nums2 are both permutations of 0..n−1 (n up to 10<sup>5</sup>).
+    Count triples of values (x, y, z) that appear in the order x, y, z in both arrays.</p>
+    <p><strong>The cue.</strong> Triplets in order: fix the middle one, count partners on the left and on the
+    right.</p>
+    <p><strong>The idea.</strong> Rename each value by its position in nums2, then walk nums1. For the middle value
+    at index j with nums2-position p, the Fenwick tree (over nums2 positions) gives "before" = earlier in both
+    arrays. Of the n − 1 − p values after p in nums2, j − before were already seen in nums1, so the rest come later
+    in both. Multiply.</p>
+<pre class="code"><code>static class Solution {
+    public long goodTriplets(int[] nums1, int[] nums2) {
+        int n = nums1.length;
+        int[] pos2 = new int[n];
+        for (int i = 0; i &lt; n; i++) pos2[nums2[i]] = i;
+        int[] bit = new int[n + 1];
+        long total = 0;
+        for (int j = 0; j &lt; n; j++) {
+            int p = pos2[nums1[j]];                 // where nums1[j] sits in nums2
+            int before = 0;                         // earlier in nums1 AND earlier in nums2
+            for (int i = p; i &gt; 0; i -= i &amp; -i) before += bit[i];
+            int laterInBoth = (n - 1 - p) - (j - before);   // after p in nums2, not yet seen
+            total += (long) before * laterInBoth;
+            for (int i = p + 1; i &lt;= n; i += i &amp; -i) bit[i]++;
+        }
+        return total;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n log n). The product needs <code>long</code>: the answer can be about
+    n³ / 6.</p>
+    <p><strong>What to take away.</strong> Renaming by position in the other array turns "in order in both" into
+    "increasing in one array", a pattern that also solves the longest common subsequence of two permutations.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc327">
+  <summary><span class="badge hard">hard</span> Count of Range Sum — LeetCode 327</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Count the ranges [i, j] whose sum lies in [lower, upper]. Up to
+    10<sup>5</sup> numbers.</p>
+    <p><strong>The cue.</strong> A range sum is a difference of two prefix sums, so this is a pair-counting
+    question on the prefix array.</p>
+    <p><strong>The idea.</strong> With prefix sums P, a range (i, j] qualifies when P[j] − upper ≤ P[i] ≤
+    P[j] − lower. Sweep j over P[0..n]; a Fenwick tree over compressed prefix values counts earlier P[i] in that
+    window. Prefix sums need <code>long</code>, and the window ends are not in the list, so use bounds.</p>
+<pre class="code"><code>static class Solution {
+    public int countRangeSum(int[] nums, int lower, int upper) {
+        int n = nums.length;
+        long[] p = new long[n + 1];                 // p[j] = nums[0] + ... + nums[j-1]
+        for (int i = 0; i &lt; n; i++) p[i + 1] = p[i] + nums[i];
+        long[] vals = p.clone();
+        Arrays.sort(vals);
+        int[] bit = new int[n + 2];
+        int count = 0;
+        for (int j = 0; j &lt;= n; j++) {
+            // earlier prefixes x with p[j] - upper &lt;= x &lt;= p[j] - lower
+            int hi = upperBound(vals, p[j] - lower);   // how many values &lt;= p[j] - lower
+            int lo = lowerBound(vals, p[j] - upper);   // how many values &lt;  p[j] - upper
+            count += prefix(bit, hi) - prefix(bit, lo);
+            for (int i = lowerBound(vals, p[j]) + 1; i &lt; bit.length; i += i &amp; -i) bit[i]++;
+        }
+        return count;
+    }
+
+    private int prefix(int[] bit, int k) {          // items stored at slots 1..k
+        int s = 0;
+        for (; k &gt; 0; k -= k &amp; -k) s += bit[k];
+        return s;
+    }
+
+    private int lowerBound(long[] a, long x) {
+        int lo = 0, hi = a.length;
+        while (lo &lt; hi) { int m = (lo + hi) &gt;&gt;&gt; 1; if (a[m] &lt; x) lo = m + 1; else hi = m; }
+        return lo;
+    }
+
+    private int upperBound(long[] a, long x) {
+        int lo = 0, hi = a.length;
+        while (lo &lt; hi) { int m = (lo + hi) &gt;&gt;&gt; 1; if (a[m] &lt;= x) lo = m + 1; else hi = m; }
+        return lo;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n log n) time, O(n) memory.</p>
+    <p><strong>What to take away.</strong> "Count subarrays with a sum condition" becomes "count pairs of prefix
+    sums", which page 04 did with a HashMap for one exact target. A range of targets needs an ordered counter.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc1157">
+  <summary><span class="badge hard">hard</span> Online Majority Element In Subarray — LeetCode 1157</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Given arr (up to 2 × 10<sup>4</sup> numbers), answer up to 10<sup>4</sup>
+    calls <code>query(left, right, threshold)</code>: return a value occurring at least threshold times in
+    arr[left..right], or −1. It is guaranteed that 2 × threshold &gt; right − left + 1.</p>
+    <p><strong>The cue.</strong> The guarantee means the answer, if any, is a strict majority. Majority votes are
+    mergeable, so a segment tree can find the only possible candidate; counting it is a separate, exact step.</p>
+    <p><strong>The idea.</strong> Each node stores a Boyer-Moore pair (candidate, surplus votes). Merging two
+    halves: equal candidates add their votes; different ones cancel, and the larger side survives. A true majority
+    always survives this cancelling. Then count the candidate exactly with two binary searches in its sorted list of
+    positions.</p>
+<pre class="code"><code>static class Checker {
+    private final int n;
+    private final int[] cand, votes;                // segment tree of (candidate, surplus votes)
+    private final Map&lt;Integer, List&lt;Integer&gt;&gt; where = new HashMap&lt;&gt;();
+
+    public Checker(int[] arr) {
+        n = arr.length;
+        cand = new int[4 * n]; votes = new int[4 * n];
+        build(1, 0, n - 1, arr);
+        for (int i = 0; i &lt; n; i++) where.computeIfAbsent(arr[i], x -&gt; new ArrayList&lt;&gt;()).add(i);
+    }
+
+    private void build(int node, int lo, int hi, int[] arr) {
+        if (lo == hi) { cand[node] = arr[lo]; votes[node] = 1; return; }
+        int mid = (lo + hi) &gt;&gt;&gt; 1;
+        build(2 * node, lo, mid, arr);
+        build(2 * node + 1, mid + 1, hi, arr);
+        long m = merge(cand[2 * node], votes[2 * node], cand[2 * node + 1], votes[2 * node + 1]);
+        cand[node] = (int) (m &gt;&gt; 32); votes[node] = (int) m;
+    }
+
+    /** Boyer-Moore on two halves: equal candidates add, different ones cancel. */
+    private static long merge(int c1, int v1, int c2, int v2) {
+        if (c1 == c2) return ((long) c1 &lt;&lt; 32) | (v1 + v2);
+        if (v1 &gt;= v2) return ((long) c1 &lt;&lt; 32) | (v1 - v2);
+        return ((long) c2 &lt;&lt; 32) | (v2 - v1);
+    }
+
+    private long query(int node, int lo, int hi, int l, int r) {
+        if (l &lt;= lo &amp;&amp; hi &lt;= r) return ((long) cand[node] &lt;&lt; 32) | votes[node];
+        int mid = (lo + hi) &gt;&gt;&gt; 1;
+        if (r &lt;= mid) return query(2 * node, lo, mid, l, r);
+        if (l &gt; mid) return query(2 * node + 1, mid + 1, hi, l, r);
+        long a = query(2 * node, lo, mid, l, r), b = query(2 * node + 1, mid + 1, hi, l, r);
+        return merge((int) (a &gt;&gt; 32), (int) a, (int) (b &gt;&gt; 32), (int) b);
+    }
+
+    public int query(int left, int right, int threshold) {
+        int c = (int) (query(1, 0, n - 1, left, right) &gt;&gt; 32);   // the only possible majority
+        List&lt;Integer&gt; pos = where.get(c);
+        int count = lowerBound(pos, right + 1) - lowerBound(pos, left);
+        return count &gt;= threshold ? c : -1;
+    }
+
+    private static int lowerBound(List&lt;Integer&gt; a, int x) {
+        int lo = 0, hi = a.size();
+        while (lo &lt; hi) { int m = (lo + hi) &gt;&gt;&gt; 1; if (a.get(m) &lt; x) lo = m + 1; else hi = m; }
+        return lo;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n) to build, O(log n) per query (tree walk plus two binary searches).</p>
+    <p><strong>What to take away.</strong> When the full answer does not merge, look for a weaker summary that does
+    (a candidate) and verify it separately. A randomized alternative picks about 20 random positions and checks
+    each; see <a href="43-randomized-algorithms.html">page 43</a> for why that works with high probability.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc2407">
+  <summary><span class="badge hard">hard</span> Longest Increasing Subsequence II — LeetCode 2407</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Find the longest strictly increasing subsequence in which neighbours differ by
+    at most k. Up to 10<sup>5</sup> numbers, values up to 10<sup>5</sup>.</p>
+    <p><strong>The cue.</strong> A DP where each step needs "the best answer over a range of values": a max
+    segment tree indexed by value.</p>
+    <p><strong>The idea.</strong> best[v] is the longest valid subsequence that ends with value v so far. For the
+    next value v, the new length is 1 + max(best[v − k .. v − 1]), a range maximum. Then raise best[v]. The values
+    are small, so they index the tree directly; with values up to 10<sup>9</sup> you would compress them first.</p>
+<pre class="code"><code>static class Solution {
+    public int lengthOfLIS(int[] nums, int k) {
+        int size = 1;
+        for (int v : nums) size = Math.max(size, v + 1);
+        int[] tree = new int[2 * size];             // iterative max tree: leaves at size..2*size-1
+        int best = 0;
+        for (int v : nums) {
+            int len = 1 + max(tree, size, Math.max(0, v - k), v - 1);   // best end in [v-k, v-1]
+            best = Math.max(best, len);
+            for (int i = v + size; i &gt; 0; i &gt;&gt;= 1) tree[i] = Math.max(tree[i], len);
+        }
+        return best;
+    }
+
+    private int max(int[] tree, int size, int l, int r) {   // max over values l..r
+        int m = 0;
+        for (l += size, r += size + 1; l &lt; r; l &gt;&gt;= 1, r &gt;&gt;= 1) {
+            if ((l &amp; 1) == 1) m = Math.max(m, tree[l++]);
+            if ((r &amp; 1) == 1) m = Math.max(m, tree[--r]);
+        }
+        return m;
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n log V) time and O(V) memory, where V is the largest value.</p>
+    <p><strong>What to take away.</strong> "DP over values with a range condition" turns into range queries on
+    a tree indexed by value. The classic O(n log n) LIS with binary search cannot handle the "at most k" limit.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc699">
+  <summary><span class="badge hard">hard</span> Falling Squares — LeetCode 699</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Squares fall one by one; square i has its left edge at positions[i][0] and
+    side positions[i][1] (left up to 10<sup>8</sup>, up to 1,000 squares). A square stops on the highest square
+    below it that it overlaps (touching sides does not count). After each drop, report the height of the tallest
+    stack.</p>
+    <p><strong>The cue.</strong> "Set a range to a value, then ask the max of a range" on huge coordinates:
+    compress, then a segment tree with assign tags.</p>
+    <p><strong>The idea.</strong> Square [left, left + side − 1] covers those integer columns. Compress all left
+    ends and right ends. For each square, query the max height over its columns, add its side, and assign that
+    height to all its columns. The root holds the overall maximum.</p>
+<pre class="code"><code>static class Solution {
+    private int[] mx, lazy;                         // lazy[node] &gt; 0: whole range was set to it
+
+    public List&lt;Integer&gt; fallingSquares(int[][] positions) {
+        TreeSet&lt;Integer&gt; edges = new TreeSet&lt;&gt;();
+        for (int[] p : positions) { edges.add(p[0]); edges.add(p[0] + p[1] - 1); }
+        Map&lt;Integer, Integer&gt; idx = new HashMap&lt;&gt;();   // coordinate -&gt; compressed column
+        for (int x : edges) idx.put(x, idx.size());
+        int m = idx.size();
+        mx = new int[4 * m]; lazy = new int[4 * m];
+        List&lt;Integer&gt; out = new ArrayList&lt;&gt;();
+        for (int[] p : positions) {
+            int l = idx.get(p[0]), r = idx.get(p[0] + p[1] - 1);
+            int h = query(1, 0, m - 1, l, r) + p[1];    // lands on the highest point below it
+            assign(1, 0, m - 1, l, r, h);
+            out.add(mx[1]);                             // the root holds the tallest stack
+        }
+        return out;
+    }
+
+    private void push(int node) {
+        if (lazy[node] == 0) return;
+        for (int c = 2 * node; c &lt;= 2 * node + 1; c++) { mx[c] = lazy[node]; lazy[c] = lazy[node]; }
+        lazy[node] = 0;
+    }
+
+    private void assign(int node, int lo, int hi, int l, int r, int h) {
+        if (r &lt; lo || hi &lt; l) return;
+        if (l &lt;= lo &amp;&amp; hi &lt;= r) { mx[node] = h; lazy[node] = h; return; }
+        push(node);
+        int mid = (lo + hi) &gt;&gt;&gt; 1;
+        assign(2 * node, lo, mid, l, r, h);
+        assign(2 * node + 1, mid + 1, hi, l, r, h);
+        mx[node] = Math.max(mx[2 * node], mx[2 * node + 1]);
+    }
+
+    private int query(int node, int lo, int hi, int l, int r) {
+        if (r &lt; lo || hi &lt; l) return 0;
+        if (l &lt;= lo &amp;&amp; hi &lt;= r) return mx[node];
+        push(node);
+        int mid = (lo + hi) &gt;&gt;&gt; 1;
+        return Math.max(query(2 * node, lo, mid, l, r), query(2 * node + 1, mid + 1, hi, l, r));
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n log n) for n squares. With only 1,000 squares an O(n²) scan also passes; the
+    tree version is the one that scales.</p>
+    <p><strong>What to take away.</strong> Using the right end left + side − 1 (not left + side) keeps squares
+    that only touch on a side apart: the gap rule from the <a href="#compress">compression pitfalls</a>.</p>
+  </div>
+</details>
+
+<details class="sol" id="p-dquery">
+  <summary><span class="badge hard">hard</span> Distinct values in a range (Mo's algorithm, SPOJ DQUERY)</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> An array (up to about 3 × 10<sup>4</sup> numbers in the original, values up to
+    10<sup>6</sup>) and many queries (up to about 2 × 10<sup>5</sup>): how many distinct values are in a[l..r]?
+    All queries are given before any answer is needed.</p>
+    <p><strong>The cue.</strong> Distinct counts do not merge, the array is static and the queries are offline:
+    Mo's algorithm.</p>
+    <p><strong>The idea.</strong> Compress values so counts fit an array. Sort queries by (block of l, r) with the
+    odd-even twist, move the window, and keep the number of values with a nonzero count.</p>
+<pre class="code"><code>static int[] distinctInRanges(int[] a, int[][] queries) {   // queries[i] = {l, r}, inclusive
+    int n = a.length, q = queries.length;
+    int[] val = compress(a);                       // values become 0..m-1
+    int B = Math.max(1, (int) Math.sqrt(n));
+    Integer[] order = new Integer[q];
+    for (int i = 0; i &lt; q; i++) order[i] = i;
+    Arrays.sort(order, (x, y) -&gt; {
+        int bx = queries[x][0] / B, by = queries[y][0] / B;
+        if (bx != by) return bx - by;               // by block of L
+        int rx = queries[x][1], ry = queries[y][1];
+        return (bx % 2 == 0) ? rx - ry : ry - rx;   // odd-even: R snakes back
+    });
+    int[] cnt = new int[n], ans = new int[q];
+    int curL = 0, curR = -1, distinct = 0;          // empty window
+    for (int id : order) {
+        int l = queries[id][0], r = queries[id][1];
+        while (curR &lt; r) if (cnt[val[++curR]]++ == 0) distinct++;   // grow first
+        while (curL &gt; l) if (cnt[val[--curL]]++ == 0) distinct++;
+        while (curR &gt; r) if (--cnt[val[curR--]] == 0) distinct--;   // then shrink
+        while (curL &lt; l) if (--cnt[val[curL++]] == 0) distinct--;
+        ans[id] = distinct;
+    }
+    return ans;
+}
+
+static int[] compress(int[] a) {
+    int[] s = a.clone();
+    Arrays.sort(s);
+    int m = 0;
+    for (int i = 0; i &lt; s.length; i++) if (i == 0 || s[i] != s[i - 1]) s[m++] = s[i];
+    int[] r = new int[a.length];
+    for (int i = 0; i &lt; a.length; i++) r[i] = Arrays.binarySearch(s, 0, m, a[i]);
+    return r;
+}</code></pre>
+    <p><strong>Cost.</strong> O((n + q)√n) window moves plus O(q log q) for the sort.</p>
+    <p><strong>What to take away.</strong> The <a href="#offline">offline sweep</a> solves this exact problem in
+    O((n + q) log n). Learn Mo's anyway: change one line of <code>add</code> and <code>remove</code> and it counts
+    "values that occur exactly twice", which the sweep cannot.</p>
+  </div>
+</details>
+
+<details class="sol" id="p-kth-range">
+  <summary><span class="badge hard">hard</span> k-th smallest value in a range (persistent segment tree)</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> An array of up to about 10<sup>5</sup> numbers and many queries (l, r, k):
+    the k-th smallest value of a[l..r]. The array never changes. (This is the classic "K-th Number" problem.)</p>
+    <p><strong>The cue.</strong> An order statistic on arbitrary ranges, answered online: versions of a counting
+    tree, one per prefix.</p>
+    <p><strong>The idea.</strong> Compress values to ranks. Version i counts ranks among a[0..i−1]; build it from
+    version i − 1 with one path copy. For a query, walk versions r + 1 and l down together and use the difference
+    of their left-child counts to choose a side.</p>
+<pre class="code"><code>static class PersistentKth {
+    final int[] left, right, cnt;   // node pool; node 0 is the empty tree (its children are 0)
+    final int[] root, vals;         // root[i]: the version after inserting a[0..i-1]
+    final int m;
+    int used = 1;
+
+    PersistentKth(int[] a) {
+        int[] s = a.clone();
+        Arrays.sort(s);
+        int k = 0;
+        for (int i = 0; i &lt; s.length; i++) if (i == 0 || s[i] != s[i - 1]) s[k++] = s[i];
+        vals = Arrays.copyOf(s, k);
+        m = k;
+        int depth = 1;
+        while ((1 &lt;&lt; (depth - 1)) &lt; m) depth++;     // nodes on one root-to-leaf path
+        int cap = 1 + a.length * depth;             // each insert copies one path
+        left = new int[cap]; right = new int[cap]; cnt = new int[cap];
+        root = new int[a.length + 1];
+        for (int i = 0; i &lt; a.length; i++)
+            root[i + 1] = insert(root[i], 0, m - 1, Arrays.binarySearch(vals, a[i]));
+    }
+
+    private int insert(int prev, int lo, int hi, int pos) {
+        int cur = used++;                           // a fresh copy of the old node
+        left[cur] = left[prev]; right[cur] = right[prev]; cnt[cur] = cnt[prev] + 1;
+        if (lo &lt; hi) {
+            int mid = (lo + hi) &gt;&gt;&gt; 1;
+            if (pos &lt;= mid) left[cur] = insert(left[prev], lo, mid, pos);
+            else right[cur] = insert(right[prev], mid + 1, hi, pos);
+        }                                           // the other child is shared
+        return cur;
+    }
+
+    /** k-th smallest (k = 1 is the minimum) of a[l..r], inclusive. */
+    int kth(int l, int r, int k) {
+        int u = root[r + 1], v = root[l], lo = 0, hi = m - 1;
+        while (lo &lt; hi) {
+            int mid = (lo + hi) &gt;&gt;&gt; 1;
+            int inLeft = cnt[left[u]] - cnt[left[v]];   // values of a[l..r] with rank &lt;= mid
+            if (k &lt;= inLeft) { u = left[u]; v = left[v]; hi = mid; }
+            else { k -= inLeft; u = right[u]; v = right[v]; lo = mid + 1; }
+        }
+        return vals[lo];
+    }
+}</code></pre>
+    <p><strong>Cost.</strong> O(n log n) time and memory to build, O(log n) per query. The pool size is
+    1 + n × (levels), computed from the number of distinct values.</p>
+    <p><strong>What to take away.</strong> "Prefix versions plus subtraction" is the persistent version of prefix
+    sums. It works for any counting question that splits by value: count ≤ x, k-th smallest, sum of the k
+    smallest.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="pitfalls">Mistakes people make</h2>
+<ul>
+  <li><b>Off-by-one at block edges.</b> Test ranges that start or end exactly on a block boundary, ranges inside
+  one block, and the last block, which may be shorter than B.</li>
+  <li><b>Forgetting the tag.</b> With block tags, a cell's value is <code>a[i] + tag[i / B]</code>. Reading
+  <code>a[i]</code> alone gives stale values; changing the block size without first pushing tags into cells loses
+  them.</li>
+  <li><b>Shrinking before growing in Mo's.</b> The window must never become "negative". Grow both ends first, then
+  shrink.</li>
+  <li><b>Using Mo's online, or with updates.</b> Plain Mo's needs every query up front and a fixed array.</li>
+  <li><b>Returning answers in sorted order.</b> Every offline method must store <code>ans[id]</code> by the
+  query's original index.</li>
+  <li><b>Compressing without removing duplicates,</b> or calling <code>binarySearch</code> for a value that is not
+  in the list.</li>
+  <li><b>Too small a node pool</b> for a persistent tree. Size it as 1 + (number of inserts) × (levels), where
+  levels = ⌈log₂ m⌉ + 1 for m distinct values.</li>
+  <li><b>Version off-by-one.</b> If version i holds a[0..i−1], the range a[l..r] is version r + 1 minus version l.
+  Mixing conventions gives answers for a range shifted by one.</li>
+  <li><b><code>int</code> overflow</b> in prefix sums, in 2 × nums[j], and in counts of pairs or triples.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why does the sparse table's two-overlapping-windows trick work for min but not for sum?</summary>
+<p>The two windows overlap, so the middle elements are counted twice. min(x, x) = x, so counting twice changes
+nothing (min is idempotent). x + x ≠ x, so a sum would be too large.</p></details>
+
+<details class="check"><summary>n = 10<sup>6</sup> and B = 1,000. About how many steps does the worst range-sum query take with blocks?</summary>
+<p>Up to 999 cells on each edge plus up to 1,000 block totals: about 3,000 steps. A segment tree needs about 40
+node visits, a plain loop up to 10<sup>6</sup>.</p></details>
+
+<details class="check"><summary>The blocks keep a sorted copy, so a full block costs log₂ B and an update costs B. Should B be bigger or smaller than √n?</summary>
+<p>Bigger. Each full block now costs log₂ B instead of 1, so you want fewer blocks. Balancing 2B against
+(n / B) log₂ B gives B around √(n log n). The cost slider shows the minimum moving right.</p></details>
+
+<details class="check"><summary>In Mo's algorithm, what goes wrong if the loops shrink before they grow?</summary>
+<p>Moving from [0, 2] to [5, 8], shrinking the left end first removes elements 0 to 4, but 3 and 4 were never
+added. Their counts go negative, the distinct count drops below zero, and the answers are wrong.</p></details>
+
+<details class="check"><summary>Why can Mo's algorithm not answer LeetCode 307 (updates mixed with sums)?</summary>
+<p>Mo's reorders queries, which is only allowed when the array is the same for all of them. With updates, each
+query must see the array as of its own time. Mo's with updates adds time as a third coordinate, at
+O(n<sup>5/3</sup>); for sums a Fenwick tree is far simpler.</p></details>
+
+<details class="check"><summary>In the offline distinct-count sweep, why must the queries be sorted by r and not by l?</summary>
+<p>The marks are correct "as of r": each value has a 1 at its newest position up to r. A query [l, r] reads them
+when the sweep is exactly at r. Later positions would move the 1s past r, and earlier ones would miss values in
+(current, r].</p></details>
+
+<details class="check"><summary>A persistent segment tree over 10<sup>5</sup> distinct values gets 10<sup>5</sup> inserts. How many nodes, and how many bytes with three int arrays?</summary>
+<p>Each insert copies one path of ⌈log₂ 10<sup>5</sup>⌉ + 1 = 18 nodes, so about 1 + 1.8 × 10<sup>6</sup> nodes.
+Three ints each: about 21.6 MB. Full copies would need 10<sup>5</sup> × 2 × 10<sup>5</sup> nodes, far too
+many.</p></details>
+
+<details class="check"><summary>You compress nums, then look up 2 × nums[j] with <code>Arrays.binarySearch</code>. What can go wrong?</summary>
+<p>2 × nums[j] is usually not in the array, so <code>binarySearch</code> returns a negative number (minus the
+insertion point, minus one). Used as an index, it throws or counts the wrong slots. Use a lower or upper bound,
+and compute 2 × nums[j] as a <code>long</code>.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Query</dt><dd>One question about a range [l, r], both ends included.</dd>
+  <dt>Static, updates</dt><dd>The array never changes, or positions change between queries.</dd>
+  <dt>Offline, online</dt><dd>All queries known up front and answerable in any order, or each answered before the next arrives.</dd>
+  <dt>Invertible</dt><dd>An operation you can undo, like sum or XOR, so a range is a difference of two prefixes.</dd>
+  <dt>Idempotent</dt><dd>Counting an element twice changes nothing: min, max, gcd, AND, OR.</dd>
+  <dt>Mergeable</dt><dd>The answer for a range can be built from the answers of its two halves.</dd>
+  <dt>Mode</dt><dd>The value that occurs most often.</dd>
+  <dt>Disjoint sparse table</dt><dd>A sparse table whose two pieces never overlap, for O(1) queries with non-idempotent operations.</dd>
+  <dt>Square-root decomposition</dt><dd>Cutting the array into blocks of about √n and keeping a summary per block.</dd>
+  <dt>Block, tag</dt><dd>A run of B cells; a pending change stored once for a whole block instead of in each cell.</dd>
+  <dt>Mo's algorithm</dt><dd>Answering offline queries in (block of l, r) order so one window moves O((n + q)√n) steps in total.</dd>
+  <dt>Odd-even trick</dt><dd>Sorting r upwards in even blocks and downwards in odd ones, so r sweeps back and forth.</dd>
+  <dt>Sweep</dt><dd>One pass over the positions (or values) in order, answering each query when the pass reaches it.</dd>
+  <dt>Coordinate compression</dt><dd>Replacing values by their ranks among the distinct values.</dd>
+  <dt>Rank</dt><dd>The position of a value in the sorted list of distinct values.</dd>
+  <dt>Lower bound, upper bound</dt><dd>The first index with a value ≥ x, and the first with a value &gt; x.</dd>
+  <dt>Persistent</dt><dd>A structure whose old versions stay usable after changes.</dd>
+  <dt>Version</dt><dd>The state of a persistent structure after a given number of changes, reached through its own root.</dd>
+  <dt>Path copying</dt><dd>Making a new version by copying only the nodes on the changed root-to-leaf path.</dd>
+  <dt>Merge-sort tree</dt><dd>A segment tree whose nodes keep the sorted values of their ranges.</dd>
+  <dt>Wavelet tree</dt><dd>A tree over the value range that stores one bit per position per level; answers k-th smallest in O(log σ).</dd>
+  <dt>BRIN, zone map</dt><dd>Database indexes that store one min/max summary per block of storage.</dd>
+  <dt>MVCC</dt><dd>Multi-version concurrency control: keeping old row versions so readers see a consistent snapshot.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="44-advanced-trees.html"><div class="dir">← Previous</div><div class="name">44 · Advanced trees</div></a>
+  <a class="next" href="27-problem-map.html"><div class="dir">Next →</div><div class="name">27 · Problem map</div></a>
+</div>
+
+</div>
+</body>
+</html>
