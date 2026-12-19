@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>33 · Search engines — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/33-search-engines.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Search engines</h1>
+<p class="subtitle">How a search box finds the ten best documents out of fifty million in a few milliseconds: the inverted index, and the algorithms that build, compress, query and rank it.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Lucene, Elasticsearch, OpenSearch, Solr, PostgreSQL, SQLite</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Do the reading once, when a document is saved: record, for every word, the sorted list of documents that contain it. A query then touches only the lists of its own words.</p>
+  <div class="facts">
+    <div class="fact"><b>word → doc ids</b><span>The inverted index. One sorted list of document ids per distinct word.</span></div>
+    <div class="fact"><b>AND = intersect</b><span>Two sorted lists are matched with two pointers, jumping ahead with skip pointers.</span></div>
+    <div class="fact"><b>BM25</b><span>The default score: rare words count more, repeats count less and less, long documents are discounted.</span></div>
+    <div class="fact"><b>immutable segments</b><span>New documents go to new small indexes. Background merges combine them.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>This page builds a search engine from the bottom up. It reuses four ideas from Part 1. Each gets a one-line reminder here and a link.</p>
+<ul>
+  <li><strong>Two pointers on sorted lists</strong> (<a href="02-two-pointers.html">02 · Two pointers</a>). To find what two sorted lists have in common, keep one position in each and always advance the one that points at the smaller value. Neither position ever moves back.</li>
+  <li><strong>Heaps</strong> (<a href="12-heaps.html">12 · Heaps</a>). A <dfn>min-heap</dfn> keeps its smallest item on top and takes O(log k) per insert. A min-heap of size k is the standard way to keep "the k best so far".</li>
+  <li><strong>Tries</strong> (<a href="13-tries.html">13 · Tries</a>). A trie stores words as paths of letters from a shared root, so all words with the same prefix share one path.</li>
+  <li><strong>Edit distance</strong> (<a href="19-dp-2d.html">19 · 2D dynamic programming</a>). The fewest single-letter inserts, deletes and substitutions that turn one word into another, computed by filling a table.</li>
+</ul>
+<p>Two later pages continue from here: <a href="36-compression-encoding.html">36 · Compression and encoding</a> for the integer codes, and <a href="34-vector-search.html">34 · Vector search</a> for search by meaning.</p>
+
+<h2 id="why">Why scanning every document fails</h2>
+<p><strong>The problem.</strong> A shop has 50 million products. Each has a title and a description, about 1 KB of text. A customer types <code>running shoes</code> and expects the ten best products before they finish blinking, say within 50 milliseconds.</p>
+<p><strong>The obvious way.</strong> Ask the database to look inside every row:</p>
+<pre class="code"><code>SELECT id, title FROM products
+WHERE description LIKE '%running%' AND description LIKE '%shoes%';</code></pre>
+<p>This reads all 50 GB of text for every query. At 1 GB per second that is 50 seconds, a thousand times too slow, and ten customers searching at once make it worse. A normal database index does not help. A <dfn>B-tree index</dfn> (the sorted tree that databases build on a column) orders values by their <em>first</em> characters. It can find rows that <em>start with</em> <code>running</code>. It cannot find rows that have <code>running</code> somewhere in the middle, because those rows are scattered all over the sorted order.</p>
+<p>Speed is only the first of four failures:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>What the customer expects</th><th>What <code>LIKE '%running%'</code> does</th></tr>
+  <tr><td>Fast, whatever the table size.</td><td>Reads every row: O(total text) per query.</td></tr>
+  <tr><td><code>Running</code>, <code>runs</code> and <code>run</code> are the same word.</td><td>Matches the exact characters only.</td></tr>
+  <tr><td>Whole words.</td><td>Also matches <code>overrunning</code> and <code>shoeshine</code>.</td></tr>
+  <tr><td>The best match first.</td><td>Returns rows in no useful order. It has no idea of "better".</td></tr>
+</table>
+</div>
+<p><strong>The idea.</strong> The back of a textbook has an index: each word, then the pages it appears on. Nobody finds "heap" by reading the whole book. A search engine builds the same thing for your documents, once, at write time. It is called an <dfn>inverted index</dfn> because it inverts the natural direction. A document maps to its words. The index maps each word back to its documents.</p>
+<div class="analogy"><div class="ico">📖</div><div><div class="t">The index at the back of a book</div><p>Building it takes one slow pass over every page. After that, a lookup costs one step in an alphabetical list plus the length of that word's page list. The size of the book stops mattering.</p></div></div>
+<p>The rest of this page follows a document and then a query through the engine:</p>
+<ol class="steps">
+  <li><b>Analyse.</b> Turn the text into a clean list of words.</li>
+  <li><b>Index.</b> File each word under itself, with the document's number.</li>
+  <li><b>Match.</b> Combine the lists of the query's words with AND, OR or a phrase.</li>
+  <li><b>Rank.</b> Give each matching document a score and keep the top ten.</li>
+  <li><b>Store and update.</b> Keep the lists small on disk and keep the index current while documents change.</li>
+</ol>
+
+<h2 id="analysis">Analysis: turning text into terms</h2>
+<p>An index can only find what was filed. If the document says <code>Shoes</code> and the query says <code>shoe</code>, a lookup by exact characters finds nothing. So both sides first pass through <dfn>analysis</dfn>: a fixed chain of small steps that turns raw text into <dfn>terms</dfn> (the cleaned-up words that the index stores and looks up).</p>
+<ol class="steps">
+  <li><b>Tokenise.</b> Cut the text into <dfn>tokens</dfn> (pieces, usually words) at spaces and punctuation.</li>
+  <li><b>Lower-case.</b> <code>SHOES</code>, <code>Shoes</code> and <code>shoes</code> become one term.</li>
+  <li><b>Drop stop words.</b> A <dfn>stop word</dfn> is a word so common that it tells documents apart poorly: <em>the</em>, <em>of</em>, <em>and</em>. Removing them shrinks the index. Many modern setups keep them, because ranking already gives them almost no weight.</li>
+  <li><b>Stem.</b> <dfn>Stemming</dfn> cuts a word down to a shared root by removing endings: <code>running</code> → <code>run</code>, <code>shoes</code> → <code>shoe</code>. The root need not be a real word. It only has to be the same for the forms you want to match.</li>
+</ol>
+<p>Type your own text and follow each token across the four steps.</p>
+
+<figure class="viz" data-viz="p33-analyze" data-title="Analysis: from text to index terms" data-tag="try it" data-hint="Each row is one token. Read it left to right. Coloured chips are the ones a step changed."></figure>
+
+<p>Three things to notice in the widget.</p>
+<ul>
+  <li><strong>Positions keep their gaps.</strong> The stop word at position 3 is gone, but the next term is still at position 4. Phrase queries rely on this, as you will see below.</li>
+  <li><strong>Stemming is a rule of thumb.</strong> This page uses a tiny stemmer that strips <code>'s</code>, <code>-ing</code>, <code>-ies</code> and plural <code>-s</code>. It maps <code>running</code> to <code>run</code> but leaves <code>runner</code> alone, so those two do not match. Real engines use the Porter or Snowball stemmers, which have many more rules and still make mistakes of both kinds.</li>
+  <li><strong>Analysis is a choice per field and per language.</strong> A product code such as <code>AB-1234</code> should not be split or stemmed. German needs compound words split. Chinese and Japanese have no spaces, so tokenising needs a dictionary or character pairs.</li>
+</ul>
+<div class="warn"><strong>The rule that causes the most bugs: analyse the query exactly as you analysed the documents.</strong> The index holds <code>run</code>. If the query side looks up <code>Running</code> without stemming, it finds nothing, and no error is raised. The next widget has a switch that shows this.</div>
+<p>Production analysers add more steps of the same kind: removing accents (<code>café</code> → <code>cafe</code>), expanding synonyms (<code>tv</code> → <code>television</code>), and splitting <code>wi-fi</code> into parts. Each is one more function in the chain.</p>
+
+<h2 id="index">The inverted index</h2>
+<p>After analysis, every document is a list of (term, position) pairs. Number the documents 1, 2, 3 and so on. This number is the <dfn>document id</dfn>. Now build two things:</p>
+<ul>
+  <li>The <dfn>term dictionary</dfn>: every distinct term, kept sorted so that one term can be found quickly.</li>
+  <li>For each term, its <dfn>postings list</dfn>: the ids of the documents that contain the term, <strong>in increasing order</strong>. Each entry is a <dfn>posting</dfn>. A posting usually also carries the <dfn>term frequency</dfn> (how many times the term occurs in that document, used for ranking) and the positions (used for phrases).</li>
+</ul>
+<p>Building is one pass. Take the next document, give it the next id, analyse it, and append its id to the list of each of its terms. Ids are handed out in increasing order, so every list stays sorted without any sorting step. That sorted order is what every later algorithm on this page depends on.</p>
+<p>Edit the four documents below and watch terms enter and leave the index. Then type a query.</p>
+
+<figure class="viz" data-viz="p33-index" data-title="Build an inverted index and query it" data-tag="try it" data-hint="Change a document, then a query. Try AND, OR and phrase on 'red shoes'. Then switch to 'query as typed' with 'Running Shoes'."></figure>
+
+<p>Things to try, and what they show:</p>
+<ul>
+  <li><code>running shoes</code> with AND returns documents 1 and 3. Only two short lists were read. Documents 2 and 4 were never opened.</li>
+  <li><code>red shoes</code> with AND returns document 1. As a phrase it returns nothing: both words are there, but not side by side.</li>
+  <li><code>shoes for men</code> as a phrase matches document 1. The stop word <code>for</code> is not in the index, but it left a gap, and the phrase check asks for <code>men</code> exactly two positions after <code>shoe</code>.</li>
+  <li>Switch to <strong>query as typed</strong> and search <code>Running Shoes</code>. Zero results, because the dictionary holds <code>run</code> and <code>shoe</code>.</li>
+</ul>
+
+<p class="code-title">InvertedIndex.java · the core (full file with the analyser and tests: code/33-search-engines)</p>
+<pre class="code"><code>public class InvertedIndex {
+    /** term -&gt; docId -&gt; positions. Both maps are sorted, so a postings list comes out in doc-id order. */
+    private final Map&lt;String, TreeMap&lt;Integer, List&lt;Integer&gt;&gt;&gt; postings = new TreeMap&lt;&gt;();
+    private int nextDocId = 1;
+
+    public int add(String text) {
+        int id = nextDocId++;
+        List&lt;String&gt; terms = analyze(text);              // a stop word comes back as null
+        for (int pos = 0; pos &lt; terms.size(); pos++) {
+            if (terms.get(pos) == null) continue;        // skipped, but pos still advances
+            postings.computeIfAbsent(terms.get(pos), t -&gt; new TreeMap&lt;&gt;())
+                    .computeIfAbsent(id, d -&gt; new ArrayList&lt;&gt;()).add(pos);
+        }
+        return id;
+    }
+
+    /** AND: documents that contain every query term. Intersect the shortest list first. */
+    public List&lt;Integer&gt; and(String query) {
+        List&lt;List&lt;Integer&gt;&gt; lists = new ArrayList&lt;&gt;();
+        for (String t : analyze(query)) if (t != null) lists.add(docs(t));
+        if (lists.isEmpty()) return List.of();
+        lists.sort((x, y) -&gt; x.size() - y.size());
+        List&lt;Integer&gt; result = lists.get(0);
+        for (int i = 1; i &lt; lists.size() &amp;&amp; !result.isEmpty(); i++) result = intersect(result, lists.get(i));
+        return result;
+    }
+
+    /** Phrase: the terms must appear at the same distances from each other as in the query. */
+    public List&lt;Integer&gt; phrase(String query) {
+        List&lt;String&gt; q = analyze(query);
+        List&lt;Integer&gt; out = new ArrayList&lt;&gt;();
+        int first = 0;
+        while (first &lt; q.size() &amp;&amp; q.get(first) == null) first++;
+        if (first == q.size()) return out;
+        for (int doc : and(query)) {                                  // only docs with all the terms
+            for (int start : postings.get(q.get(first)).get(doc)) {   // each place the first term occurs
+                boolean all = true;
+                for (int k = first + 1; k &lt; q.size() &amp;&amp; all; k++) {
+                    if (q.get(k) == null) continue;                   // a stop word: leave a gap
+                    all = postings.get(q.get(k)).get(doc).contains(start + k - first);
+                }
+                if (all) { out.add(doc); break; }
+            }
+        }
+        return out;
+    }
+}</code></pre>
+<p>The test indexes the four sample documents and asserts the results listed above, including the phrase with the stop-word gap. A <code>TreeMap</code> stands in for the postings list to keep the code short. Real engines store each list as a compressed array on disk, which is the subject of the <a href="#compress">compression section</a>.</p>
+<div class="cx">
+  <div class="good"><b>O(tokens)</b><span>to index a document: one append per token</span></div>
+  <div class="good"><b>O(list lengths)</b><span>to answer a query: only the query terms' lists are read, never the other documents</span></div>
+  <div class="mid"><b>index ≈ text size</b><span>before compression, with positions. Without positions, much less</span></div>
+  <div class="bad"><b>updates are awkward</b><span>changing one document touches the lists of all its terms. See <a href="#segments">segments</a></span></div>
+</div>
+
+<h2 id="boolean">Matching: AND, OR and phrases</h2>
+<h3>AND is the intersection of sorted lists</h3>
+<p><code>running AND shoes</code> means: document ids that are in both lists. Both lists are sorted, so use the two-pointer walk from <a href="02-two-pointers.html">02 · Two pointers</a>. Look at the current id of each list. If they are equal, you found a match. Otherwise advance the pointer at the <em>smaller</em> id, because that id is already below everything left in the other list and can never match.</p>
+<p>The cost is O(|A| + |B|): each step moves at least one pointer forward, and there are |A| + |B| positions in total. That is fine when the lists are similar in length. Real queries are often lopsided. In a 50-million-product catalogue, <code>shoes</code> may be in 2 million documents and <code>vibram</code> in 3,000. The plain walk still steps through most of the 2 million.</p>
+
+<h3>Skip pointers: jumping over ids that cannot match</h3>
+<p><strong>The idea.</strong> While building a long list, also record a few shortcuts. Every so often an entry stores a second number: the id that sits some fixed distance ahead. This is a <dfn>skip pointer</dfn>. When the long list is behind, peek at the shortcut. If the id it leads to is still not past the id you are looking for, everything in between is smaller still and cannot match. Jump there without reading those entries.</p>
+<p>Play the same pair of lists both ways and compare the counters. Then make A shorter or B longer.</p>
+
+<figure class="viz" data-viz="p33-intersect" data-title="Intersecting two postings lists: plain walk and skip pointers" data-hint="Press Play, then switch between the two methods. The chips show the total comparisons for both on the same lists."></figure>
+
+<p>What the widget shows when you move the sliders:</p>
+<ul>
+  <li><strong>Skips pay when one list is much shorter.</strong> Each id of A lets B leap over a whole stretch.</li>
+  <li><strong>Skips cost a little when the lists are similar.</strong> Every peek is an extra comparison, and with ids packed close together most peeks say "do not jump". Set A to 8 ids and B to 16 to see the skip version lose.</li>
+  <li><strong>The spacing is a trade-off.</strong> Short skips are taken often but save little each time. Long skips save a lot but are rarely safe. A classic rule is a spacing of √n for a list of n ids. Lucene stores skip data on several levels, like the lanes of a skip list (see <a href="30-storage-engines.html">30 · Storage engines</a>), so that a long jump is a few big steps followed by a few small ones.</li>
+</ul>
+<h3>Galloping: when the list is an array in memory</h3>
+<p>If the long list is a plain array, you can jump without stored pointers. To find id x, look 1 entry ahead, then 2, then 4, then 8, doubling until you pass x. Then binary-search inside the last stretch. This is <dfn>galloping</dfn> (also called exponential search). Finding a target that lies d entries ahead costs O(log d) comparisons, because doubling reaches distance d in log₂ d steps and the binary search over that stretch costs the same again.</p>
+
+<p class="code-title">PostingsIntersect.java · skip pointers and galloping (full file: code/33-search-engines)</p>
+<pre class="code"><code>static int[] withSkips(int[] a, int[] b) {
+    int sa = Math.max(2, (int) Math.sqrt(a.length)), sb = Math.max(2, (int) Math.sqrt(b.length));
+    int[] out = new int[Math.min(a.length, b.length)];
+    int i = 0, j = 0, n = 0;
+    while (i &lt; a.length &amp;&amp; j &lt; b.length) {
+        comparisons++;
+        if (a[i] == b[j]) { out[n++] = a[i]; i++; j++; }
+        else if (a[i] &lt; b[j]) i = advance(a, i, sa, b[j]);
+        else j = advance(b, j, sb, a[i]);
+    }
+    return Arrays.copyOf(out, n);
+}
+
+/** list[i] is smaller than target. Take skips while they do not overshoot, otherwise step by one. */
+private static int advance(int[] list, int i, int skip, int target) {
+    boolean jumped = false;
+    while (i % skip == 0 &amp;&amp; i + skip &lt; list.length) {      // i is an entry that carries a skip pointer
+        comparisons++;
+        if (list[i + skip] &gt; target) break;                // the jump would pass the target
+        i += skip; jumped = true;
+    }
+    return jumped ? i : i + 1;
+}
+
+static int[] galloping(int[] small, int[] large) {
+    int[] out = new int[small.length];
+    int lo = 0, n = 0;
+    for (int x : small) {
+        int step = 1, hi = lo;
+        while (hi &lt; large.length &amp;&amp; less(large[hi], x)) { lo = hi + 1; hi += step; step *= 2; }
+        hi = Math.min(hi, large.length);
+        while (lo &lt; hi) {                                  // first index in [lo, hi) with large[idx] &gt;= x
+            int mid = (lo + hi) &gt;&gt;&gt; 1;
+            if (less(large[mid], x)) lo = mid + 1; else hi = mid;
+        }
+        if (lo == large.length) break;
+        comparisons++;
+        if (large[lo] == x) out[n++] = x;
+    }
+    return Arrays.copyOf(out, n);
+}</code></pre>
+<p>The test intersects a list of 100 ids with a list of 100,000 and asserts that all three methods return the same documents. The counts it prints: 89,295 comparisons for the plain walk, 28,424 with one level of √n skips, and 2,076 with galloping. On two lists of 50,000 ids each, the plain walk needs 74,925 and the skip version 75,155: no gain, as the widget predicted.</p>
+<div class="tip"><strong>Order matters for a three-word AND.</strong> Intersect the two shortest lists first. The result can only be shorter than the shortest input, so every later step works with a small list. A query planner in a database does the same when it joins the most selective tables first.</div>
+
+<h3>OR is a merge, NOT is a filter</h3>
+<p><code>running OR shoes</code> is the union: walk both lists with two pointers and output every id you see, once. This is the merge step of merge sort (<a href="06-sorting.html">06 · Sorting</a>). It costs O(|A| + |B|) and cannot skip, because every id in either list is a match. That is why OR queries over common words are the expensive ones, and why <a href="#topk">early termination</a> exists. <code>running NOT shoes</code> walks the same way and outputs ids of the first list that are missing from the second.</p>
+
+<h3>Phrases use positions</h3>
+<p>The phrase <code>"running shoes"</code> first runs the AND. For each surviving document it then compares position lists: is there a position p of <code>run</code> such that <code>shoe</code> occurs at p + 1? Position lists are sorted too, so this is one more two-pointer walk inside each candidate document. Positions roughly double or triple the index size, which is why engines let you switch them off for fields that never need phrases. A <dfn>proximity query</dfn> ("these words within 5 positions of each other") is the same check with a looser distance.</p>
+
+<h2 id="compress">Compressing postings lists</h2>
+<p><strong>The problem.</strong> 50 million documents with about 100 distinct terms each make 5 billion postings. As 4-byte integers that is 20 GB for the document ids alone, before frequencies and positions. Most of query time is spent reading these lists, so smaller lists are also faster lists: more of them fit in memory, and less is read from disk.</p>
+<h3>Step 1: store gaps, not ids</h3>
+<p>A postings list is sorted, so store each id as the distance from the one before it. This is <dfn>delta encoding</dfn> (delta means difference). The list 1000001, 1000002, 1000004 becomes 1000001, +1, +2. The ids are large numbers. The gaps are small, and the more common the term, the smaller they are: a term in every tenth document has an average gap of 10.</p>
+<h3>Step 2: give small numbers fewer bytes</h3>
+<p>A gap of 2 does not need 32 bits. A <dfn>variable-byte integer</dfn> (also called varint or VByte) uses as many bytes as the number needs. Each byte carries 7 bits of the number. The eighth bit is a flag: 1 means "another byte of this number follows", 0 means "this was the last". Numbers up to 127 take one byte, up to 16,383 two bytes, up to 2,097,151 three.</p>
+
+<figure class="viz" data-viz="p33-vbyte" data-title="Delta plus variable-byte encoding" data-tag="try it" data-hint="Type a sorted list of doc ids, or press Common term. Then switch between storing gaps and storing full ids."></figure>
+
+<p>Press <strong>Common term</strong> and flip the switch. Stored as full ids, eight postings above one million need 3 bytes each. Stored as gaps, the first needs 3 bytes and each of the others needs 1. Press <strong>Rare term</strong>: the gaps are huge, so little is saved. That is acceptable, because a rare term has a short list anyway. The space goes where the postings are.</p>
+
+<p class="code-title">VByte.java · encode and decode (full file with tests: code/33-search-engines)</p>
+<pre class="code"><code>/** Sorted, distinct, non-negative doc ids -&gt; compressed bytes. */
+static byte[] encode(int[] sortedIds) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    int previous = 0;
+    for (int id : sortedIds) {
+        int gap = id - previous;               // small when the term is common
+        previous = id;
+        while (gap &gt;= 0x80) {                  // more than 7 bits left
+            out.write((gap &amp; 0x7F) | 0x80);    // low 7 bits, continuation flag on
+            gap &gt;&gt;&gt;= 7;
+        }
+        out.write(gap);                        // last byte: flag off
+    }
+    return out.toByteArray();
+}
+
+/** The inverse: read bytes until one has its top bit clear, then add the gap to the running id. */
+static int[] decode(byte[] bytes) {
+    int[] ids = new int[bytes.length];         // at most one id per byte
+    int n = 0, id = 0, gap = 0, shift = 0;
+    for (byte b : bytes) {
+        gap |= (b &amp; 0x7F) &lt;&lt; shift;
+        if ((b &amp; 0x80) != 0) { shift += 7; continue; }
+        id += gap;                             // undo the delta
+        ids[n++] = id;
+        gap = 0; shift = 0;
+    }
+    return Arrays.copyOf(ids, n);
+}</code></pre>
+<p>The test checks the exact bytes for the widget's default list (9 bytes instead of 24), then round-trips a list of one million postings with gaps from 1 to 100. It asserts that the packed form is exactly 1,000,000 bytes, against 4,000,000 as an <code>int[]</code>.</p>
+
+<h3>Step 3: blocks, so that skipping still works</h3>
+<p>Delta encoding has a price. To know the id at entry 5,000 you must add up the 4,999 gaps before it. That would undo skip pointers. The fix is to cut the list into fixed-size <dfn>blocks</dfn> and store, next to each block, the last document id in it. A skip compares against that number and jumps over the whole block without decoding it. Inside the block you decode from the block's first id.</p>
+<p>Blocks also allow a tighter code than variable bytes. Find the largest gap in the block and store every gap with exactly that many bits. This is <dfn>bit packing</dfn> (the search literature calls it frame of reference). A block whose largest gap is 13 uses 4 bits per posting instead of 8. Decoding has no per-number branching, so processors run it very fast. Lucene has packed full blocks this way for many versions and uses variable bytes for the leftover tail of a list. Very common terms can drop lists altogether and use bitmaps. All of these codes are taught on <a href="36-compression-encoding.html">36 · Compression and encoding</a>.</p>
+
+<h2 id="ranking">Ranking: which matches are best</h2>
+<p>Matching gives a set of documents. A shop that returns 40,000 matches in id order has not answered the question. Ranking gives each match a number, the <dfn>relevance score</dfn>, and sorts by it. The standard scores are built from three observations about words.</p>
+
+<h3>Term frequency: more mentions, more relevant</h3>
+<p>A page that says <code>shoes</code> five times is probably more about shoes than a page that says it once. The count of a term in a document is its <dfn>term frequency</dfn>, written tf.</p>
+
+<h3>Inverse document frequency: rare words say more</h3>
+<p>In the query <code>red running shoes</code> on a shoe shop, <code>shoes</code> is in almost every product. It tells products apart poorly. <code>red</code> is in few, so a product that has it stands out. The number of documents that contain a term is its <dfn>document frequency</dfn>, df. The weight of a term should fall as df rises. That weight is the <dfn>inverse document frequency</dfn>, idf. The form Lucene uses is:</p>
+<pre class="code"><code>idf(term) = ln( 1 + (N − df + 0.5) / (df + 0.5) )        N = number of documents</code></pre>
+<p>In words: compare the documents <em>without</em> the term to the documents <em>with</em> it, and take the logarithm so that the weight grows gently. The 0.5s only keep the fraction sane for tiny counts. Here is the calculation for six product titles (the same six that the widget below ranks):</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Term</th><th>In how many of 6 titles (df)</th><th>(N − df + 0.5) / (df + 0.5)</th><th>idf</th></tr>
+  <tr><td><code>shoes</code></td><td>5</td><td>1.5 / 5.5 = 0.27</td><td>ln 1.27 = <strong>0.24</strong></td></tr>
+  <tr><td><code>running</code></td><td>3</td><td>3.5 / 3.5 = 1.00</td><td>ln 2.00 = <strong>0.69</strong></td></tr>
+  <tr><td><code>red</code></td><td>2</td><td>4.5 / 2.5 = 1.80</td><td>ln 2.80 = <strong>1.03</strong></td></tr>
+</table>
+</div>
+<p>One match on <code>red</code> is worth more than four matches on <code>shoes</code>.</p>
+
+<h3>TF-IDF, and its two flaws</h3>
+<p>The classic score multiplies the two: for each query term, tf × idf, summed over the query terms. This is <dfn>TF-IDF</dfn>. It has two weaknesses.</p>
+<ul>
+  <li><strong>Repeats count for ever.</strong> A title that says <code>shoes</code> fifty times scores fifty times a title that says it once. The fiftieth mention tells you nothing the fifth did not. This is also an open door for keyword stuffing.</li>
+  <li><strong>Long documents win by size.</strong> A 5,000-word guide mentions many words many times because it is long, not because it is about them.</li>
+</ul>
+
+<h3>BM25, one piece at a time</h3>
+<p><dfn>BM25</dfn> ("best match 25", from the Okapi research system of the 1990s) keeps the idea of TF-IDF and repairs both flaws. For one query term in one document:</p>
+<pre class="code"><code>                          tf × (k1 + 1)
+score = idf  ×  ─────────────────────────────────────────
+                 tf + k1 × (1 − b + b × length / average length)</code></pre>
+<p>Read it in three steps.</p>
+<ol class="steps">
+  <li><b>Ignore the length part first</b> (pretend the bracket is 1). The fraction is tf × (k1 + 1) / (tf + k1). For tf = 1 it is exactly 1. As tf grows, the top and the bottom grow together, so the fraction creeps towards k1 + 1 and never reaches it. This is <dfn>saturation</dfn>: every extra mention adds less than the one before.</li>
+  <li><b>k1 sets how fast it saturates.</b> With k1 = 0 the fraction is always 1: the term is present or it is not. With a large k1 the curve stays near a straight line for longer. The usual value is 1.2, which puts the limit at 2.2.</li>
+  <li><b>The bracket adjusts for length.</b> <code>length / average length</code> is 1 for a typical document, 2 for one twice as long. A long document makes the bottom of the fraction bigger, so the same tf earns less. <code>b</code> says how much of this to apply: b = 0 ignores length, b = 1 applies it fully. The usual value is 0.75.</li>
+</ol>
+<p>The score of a document is the sum of this over the query terms. Drag the two sliders and watch both the curves and the ranking.</p>
+
+<figure class="viz" data-viz="p33-bm25" data-title="BM25: saturation, length and the final ranking" data-tag="trade-off" data-hint="Drag k1 to 0 and to 3. Drag b to 0 and to 1. Change the query to 'shoes' and find the title that repeats it five times."></figure>
+
+<p>A worked score, for the title <code>Red running shoes</code> with the default k1 = 1.2 and b = 0.75. The title has 3 terms and the average is 5.83, so the bracket is 1 − 0.75 + 0.75 × 3 / 5.83 = 0.636. Each term appears once, so the fraction is 2.2 / (1 + 1.2 × 0.636) = 1.248. The score is (1.03 + 0.69 + 0.24) × 1.248 = <strong>2.45</strong>.</p>
+<p>Three results in the default ranking deserve a second look:</p>
+<ul>
+  <li><strong>The title that says <code>shoes</code> five times scores 0.42</strong> for that term. <code>Black leather shoes</code>, with one mention, scores 0.30. Five times the mentions bought 1.4 times the score. Under plain TF-IDF it would be five times.</li>
+  <li><strong><code>Red wine glasses</code> is third</strong> for <code>red running shoes</code>. Ranking engines treat a plain query as OR and let the score sort it out. One match on the rare word <code>red</code> in a short title outscores two matches on common words in a long one. Shops fix this by requiring most query terms to match, or by filtering on category first.</li>
+  <li><strong>The long buying guide is fourth</strong> with b = 0.75. Set b to 0 and it climbs, because length no longer counts against it.</li>
+</ul>
+
+<p class="code-title">Bm25.java · scoring and top-k (full file with tests: code/33-search-engines)</p>
+<pre class="code"><code>/** Rare terms count for more: ln(1 + (N - df + 0.5) / (df + 0.5)), df = documents containing the term. */
+double idf(String term) {
+    int n = docLength.size(), df = tf.getOrDefault(term, Map.of()).size();
+    return Math.log(1 + (n - df + 0.5) / (df + 0.5));
+}
+
+/** One term's contribution to one document's score. */
+double termScore(String term, int doc) {
+    int f = tf.getOrDefault(term, Map.of()).getOrDefault(doc, 0);
+    if (f == 0) return 0;
+    double avgLength = (double) totalLength / docLength.size();
+    double lengthNorm = 1 - b + b * docLength.get(doc) / avgLength;     // 1 for a document of average length
+    return idf(term) * f * (k1 + 1) / (f + k1 * lengthNorm);            // grows with f, never past idf * (k1 + 1)
+}
+
+/** The k best documents for the query, best first. O(matches * log k). */
+List&lt;Hit&gt; topK(String query, int k) {
+    Map&lt;Integer, Double&gt; scores = new HashMap&lt;&gt;();                      // only documents that match a term
+    for (String t : terms(query))
+        for (int doc : tf.getOrDefault(t, Map.of()).keySet()) scores.merge(doc, termScore(t, doc), Double::sum);
+
+    // Min-heap of the k best so far: the root is the weakest of them, the one a newcomer must beat.
+    PriorityQueue&lt;Hit&gt; heap = new PriorityQueue&lt;&gt;((x, y) -&gt; x.score() != y.score()
+            ? Double.compare(x.score(), y.score()) : Integer.compare(y.doc(), x.doc()));
+    for (Map.Entry&lt;Integer, Double&gt; e : scores.entrySet()) {
+        heap.add(new Hit(e.getKey(), e.getValue()));
+        if (heap.size() &gt; k) heap.poll();                               // drop the weakest
+    }
+    List&lt;Hit&gt; out = new ArrayList&lt;&gt;();
+    while (!heap.isEmpty()) out.add(0, heap.poll());                    // the heap gives worst first
+    return out;
+}</code></pre>
+<p>The test indexes the six titles and asserts the three idf values from the table, the full ranking for <code>red running shoes</code>, the top score of 2.45, the saturation limit, and that b = 0 makes a short and a long title score the same for one mention.</p>
+<div class="note"><strong>What BM25 does not know.</strong> It scores word overlap only. It does not know that a product is out of stock, badly reviewed or brand new. Real ranking multiplies or adds business signals (popularity, freshness, price, a boost for matches in the title over the description), and large sites re-rank the top few hundred results with a learned model. BM25 is the first stage that makes the later stages affordable.</div>
+
+<h2 id="topk">Top-k: never sort what you will not show</h2>
+<p>A query may match 2 million documents. The page shows 10. Sorting 2 million scores costs O(n log n) and throws nearly all of the work away.</p>
+<p><strong>A heap of size k.</strong> Keep a min-heap of the k best documents seen so far (the reminder is at the top of this page, the details on <a href="12-heaps.html">12 · Heaps</a>). Its root is the weakest of the current top k. For each scored document, compare with the root. If the new score is not higher, drop the document: one comparison, no heap work. If it is higher, replace the root and repair the heap in O(log k). The total is O(n log k), and with k = 10 the log is about 3. The code above does this in <code>topK</code>.</p>
+
+<h3>Early termination: not even scoring most matches</h3>
+<p>The heap still looks at every match. The next step is to avoid scoring documents that <em>cannot</em> reach the top k. The key fact is the saturation limit: a term can never contribute more than idf × (k1 + 1), and that number is known per term before the query starts.</p>
+<p>Take <code>red running shoes</code> on the six titles. The limits are 1.03 × 2.2 = 2.27 for <code>red</code>, 1.52 for <code>running</code> and 0.53 for <code>shoes</code>. Suppose the heap is full and its weakest score is 2.1. A document without <code>red</code> can score at most 1.52 + 0.53 = 2.05. That is below 2.1, so it cannot enter the heap. From now on only documents in the short <code>red</code> list matter. The engine walks that list and uses skip pointers to hop the other two lists straight to those ids. The long <code>shoes</code> list is mostly never read.</p>
+<p>This is the idea behind <dfn>WAND</dfn> ("weak AND"). As the heap's threshold rises, more terms become unable to carry a document on their own, and the query behaves more and more like an AND, which can skip. <dfn>Block-max WAND</dfn> sharpens it. Each block of a postings list stores the best score any document <em>in that block</em> can get, which is usually far below the term's global limit. Whole blocks are skipped when even their best cannot beat the threshold. Lucene has used block-max WAND since version 8, which is why a top-10 query over common words is fast as long as you do not ask for the exact total number of matches.</p>
+
+<figure class="fig">
+<svg viewBox="0 0 340 318" style="max-width:520px;margin:0 auto" role="img" aria-label="The path of a query through a search engine">
+  <defs><marker id="p33a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box" x="85" y="4" width="170" height="34" rx="9"/><text class="f-m" x="170" y="25" text-anchor="middle">"Running Shoes"</text>
+  <path class="f-line" d="M170,38 V54" marker-end="url(#p33a)"/>
+  <rect class="f-box a" x="60" y="56" width="220" height="40" rx="9"/><text class="f-t" x="170" y="73" text-anchor="middle">1 · Analyse</text><text class="f-s" x="170" y="88" text-anchor="middle">same chain as at index time → run, shoe</text>
+  <path class="f-line" d="M170,96 V112" marker-end="url(#p33a)"/>
+  <rect class="f-box s" x="60" y="114" width="220" height="40" rx="9"/><text class="f-t" x="170" y="131" text-anchor="middle">2 · Term dictionary</text><text class="f-s" x="170" y="146" text-anchor="middle">find each term, get the address of its list</text>
+  <path class="f-line" d="M170,154 V170" marker-end="url(#p33a)"/>
+  <rect class="f-box y" x="60" y="172" width="220" height="40" rx="9"/><text class="f-t" x="170" y="189" text-anchor="middle">3 · Postings lists</text><text class="f-s" x="170" y="204" text-anchor="middle">walk them together, skipping blocks</text>
+  <path class="f-line" d="M170,212 V228" marker-end="url(#p33a)"/>
+  <rect class="f-box p" x="60" y="230" width="220" height="40" rx="9"/><text class="f-t" x="170" y="247" text-anchor="middle">4 · Score and keep the top k</text><text class="f-s" x="170" y="262" text-anchor="middle">BM25 per match, min-heap of size k</text>
+  <path class="f-line" d="M170,270 V286" marker-end="url(#p33a)"/>
+  <rect class="f-box g" x="60" y="288" width="220" height="26" rx="9"/><text class="f-t" x="170" y="305" text-anchor="middle">5 · Fetch the k stored documents</text>
+</svg>
+<figcaption>The path of one query. Steps 2 to 4 run once per segment (next section) and once per shard. Only the final k documents are ever loaded in full.</figcaption>
+</figure>
+
+<h2 id="segments">How a real index is stored and updated</h2>
+<p><strong>The problem.</strong> The postings lists above are sorted, compressed, block-packed arrays. Inserting document 31,337 into the middle of two hundred such lists, on disk, while queries are reading them, is not practical. Yet a shop changes prices and stock all day.</p>
+<p><strong>The idea.</strong> Never change an index once it is written. Write new documents into a new, small, separate index. A query asks all of the small indexes and combines the answers. In the background, combine small indexes into bigger ones.</p>
+<p>Each of these small complete indexes is a <dfn>segment</dfn>. It is <dfn>immutable</dfn> (never modified after it is written). This is the design of Apache Lucene, and it has the same shape as an LSM tree (<a href="30-storage-engines.html">30 · Storage engines</a>): buffer in memory, flush to sorted immutable files, merge the files later.</p>
+
+<figure class="viz" data-viz="p33-segments" data-title="Segments: buffer, refresh, delete markers and merges" data-tag="try it" data-hint="Index a few documents and check 'searchable docs'. Refresh. Delete some. Then merge and watch the delete markers disappear."></figure>
+
+<ol class="steps">
+  <li><b>Index.</b> A new document is analysed and added to a buffer in memory. It is also appended to a log on disk, so a crash does not lose it. It is <strong>not searchable yet</strong>.</li>
+  <li><b>Refresh.</b> Every so often the buffer is turned into a new segment and opened for searching. Elasticsearch does this once per second by default. That delay is why search is called <dfn>near-real-time</dfn>: a document you just saved may be missing from a search for up to a second.</li>
+  <li><b>Delete.</b> A segment cannot be edited, so a delete only sets a bit in a small side file: "document 17 of this segment is dead". Queries still walk its postings and discard it at the end. An <strong>update is a delete plus a new document</strong> in the buffer.</li>
+  <li><b>Merge.</b> A background task picks several segments of similar size and writes one new segment from them. Postings lists are already sorted, so merging them is the merge step of merge sort. Documents with a delete marker are left out. This is the only moment their space is freed.</li>
+  <li><b>Commit.</b> Now and then the engine forces the segment files to disk with <code>fsync</code> and records the list of live segments. After that, the log from step 1 can be cut short.</li>
+</ol>
+<p>Why this design wins, and what it costs:</p>
+<div class="versus">
+  <div><h4>What immutability buys</h4><ul><li>Readers need no locks: a file that never changes is safe to read from any thread.</li><li>Files can be cached by the operating system and compressed hard.</li><li>Writes are sequential appends, the cheapest kind of disk write.</li><li>A point-in-time view is a list of segment names.</li></ul><div class="pick">The reason search clusters can serve queries during heavy indexing.</div></div>
+  <div><h4>What it costs</h4><ul><li>Every query visits every segment, so many small segments mean slow queries.</li><li>Deleted documents keep costing space and time until a merge.</li><li>Merging rewrites data that was already written (write amplification).</li><li>New documents are invisible until the next refresh.</li></ul><div class="pick">The merge policy keeps the segment count low enough, usually a few dozen.</div></div>
+</div>
+<p><strong>Above one machine.</strong> One index is split into <dfn>shards</dfn> (independent pieces, each a full Lucene index with its own segments) so that it can span servers. A query goes to every shard. Each returns its own top k, and the node that received the query merges those short lists into the final top k. Each shard has copies on other machines, called replicas, which take over if a server fails and share the query load.</p>
+
+<h2 id="fuzzy">Typos, prefixes and the term dictionary</h2>
+<p>Everything so far needs the query term to be exactly a term in the dictionary. People type <code>runing shoes</code>. Autocomplete must answer after <code>runn</code>. Both are questions about the <em>dictionary</em>, not the documents: "which terms are close to this string?" Once you have those terms, their postings lists are combined with OR, as before.</p>
+
+<h3>Measuring a typo: edit distance</h3>
+<p>The <dfn>edit distance</dfn> (Levenshtein distance) between two words is the smallest number of single-letter inserts, deletes and substitutions that turns one into the other. <code>runing</code> → <code>running</code> is 1 (insert an n). The table method that computes it is on <a href="19-dp-2d.html">19 · 2D dynamic programming</a>, and costs O(length × length) per pair of words. Most typos are within distance 1 or 2, and engines do not go further: Lucene's fuzzy query allows at most 2 edits.</p>
+<p><strong>The obvious way</strong> is to compute the distance from the typed word to every term in the dictionary. A large index has millions of distinct terms, so that is millions of small tables per keystroke. Three methods avoid it.</p>
+
+<h3>Method 1: an n-gram index over the terms</h3>
+<p>An <dfn>n-gram</dfn> is a run of n neighbouring characters. With n = 3 they are <dfn>trigrams</dfn>. Pad the word with spaces so that its start and end count too: <code>shoe</code> gives <code>"  s"</code>, <code>" sh"</code>, <code>"sho"</code>, <code>"hoe"</code>, <code>"oe "</code>.</p>
+<p>Now build an inverted index one level down: trigram → the terms that contain it. A single typo damages at most three trigrams, and the rest still match. So look up the trigrams of the typed word, collect the terms that share enough of them, and run the edit-distance table only on those few candidates. It is the same pattern as the whole page: a cheap index lookup proposes, an exact check confirms.</p>
+<p>The same index answers <code>LIKE '%unnin%'</code>. Any string containing <code>unnin</code> must contain the trigrams <code>unn</code>, <code>nni</code> and <code>nin</code>. Intersect those three lists and verify the survivors. This is exactly what the PostgreSQL <code>pg_trgm</code> extension does.</p>
+
+<p class="code-title">FuzzyTerms.java · trigram candidates, edit distance to confirm (full file: code/33-search-engines)</p>
+<pre class="code"><code>/** "shoe" -&gt; "  s", " sh", "sho", "hoe", "oe ". Padding marks the start and the end of the word. */
+static Set&lt;String&gt; trigrams(String term) {
+    String padded = "  " + term + " ";
+    Set&lt;String&gt; out = new HashSet&lt;&gt;();
+    for (int i = 0; i + 3 &lt;= padded.length(); i++) out.add(padded.substring(i, i + 3));
+    return out;
+}
+
+/** Dictionary terms within maxEdits of the word, in alphabetical order. */
+List&lt;String&gt; lookup(String word, int maxEdits) {
+    Map&lt;String, Integer&gt; shared = new HashMap&lt;&gt;();                     // candidate -&gt; trigrams in common
+    Set&lt;String&gt; grams = trigrams(word);
+    for (String g : grams) for (String t : byTrigram.getOrDefault(g, List.of())) shared.merge(t, 1, Integer::sum);
+    // One edit changes at most 3 trigrams, so a real match keeps at least this many.
+    int need = Math.max(1, grams.size() - 3 * maxEdits);
+    TreeSet&lt;String&gt; out = new TreeSet&lt;&gt;();
+    for (Map.Entry&lt;String, Integer&gt; e : shared.entrySet()) {
+        if (e.getValue() &lt; need) continue;
+        verified++;
+        if (editDistance(word, e.getKey()) &lt;= maxEdits) out.add(e.getKey());
+    }
+    return new ArrayList&lt;&gt;(out);
+}</code></pre>
+<p>The test looks up <code>runing</code> in a 20-term dictionary and gets <code>ruining</code> and <code>running</code>, both one edit away. It asserts that at most 4 of the 20 terms were compared in full, and that five misspellings get the same answers as checking every term.</p>
+
+<h3>Method 2: tries and finite state transducers for prefixes</h3>
+<p>For "all terms that start with <code>runn</code>", keep the dictionary as a trie (reminder at the top, details on <a href="13-tries.html">13 · Tries</a>). Walk down r, u, n, n in four steps. Everything below that node is a completion. The cost is the length of the prefix plus the number of results, whatever the dictionary size.</p>
+<p>A trie shares prefixes: <code>run</code>, <code>runner</code> and <code>running</code> share the path r-u-n. Real dictionaries also have shared endings: <code>running</code>, <code>walking</code> and <code>jumping</code> all end in <code>ing</code>. A <dfn>finite state transducer</dfn> (FST) is a trie that also merges identical endings, and that attaches a number to each path, such as the address of the term's postings on disk. With both ends shared, tens of millions of terms fit in memory. Lucene uses an FST as the in-memory index into its on-disk term dictionary. It leads from a term's first letters to the block of the file that holds the term.</p>
+
+<h3>Method 3: the Levenshtein automaton</h3>
+<p>The third method walks the dictionary and the typo budget at the same time. From the typed word and a maximum distance, build a small state machine, an <dfn>automaton</dfn>, that accepts exactly the strings within that distance. This is the <dfn>Levenshtein automaton</dfn>. Its state remembers how much of the word has been matched and how many edits are spent.</p>
+<p>Now walk the trie or FST and feed each letter to the automaton as you go down. The moment the automaton says "no string below here can be within 2 edits", abandon that whole branch. For <code>runing</code>, the branch starting with <code>x</code> survives one step (one substitution used), and the branch <code>xy</code> survives a second (two used). The branch <code>xyz</code> is cut, with every term below it. Only a small part of the dictionary is ever visited. Lucene's fuzzy query has worked this way since version 4.</p>
+
+<h3>Autocomplete in practice</h3>
+<p>Two common builds, both using pieces from this page:</p>
+<ul>
+  <li><strong>Edge n-grams.</strong> At index time, also index every prefix of each term: <code>r</code>, <code>ru</code>, <code>run</code>, <code>runn</code>. A prefix query then becomes a plain term lookup of <code>runn</code>. It costs index size and buys the fastest possible query.</li>
+  <li><strong>A dedicated suggester.</strong> Keep popular queries or titles in an FST with a weight (popularity) on each. Walk to the prefix node and take the k heaviest completions below it. Storing the best weight under every node lets the walk go straight to them.</li>
+</ul>
+
+<h2 id="vector">Where keyword search stops and vector search starts</h2>
+<p>An inverted index matches <em>terms</em>. Stemming and synonyms stretch that a little, but the query <code>sneakers for jogging</code> shares no term with the title <code>Red running shoes</code>, so it scores zero. The words are different. The meaning is the same.</p>
+<p><dfn>Vector search</dfn> handles that case. A machine-learning model turns each text into a list of a few hundred numbers, called an <dfn>embedding</dfn>, such that texts with similar meaning get nearby lists. Search becomes "find the stored lists closest to the query's list". The data structures for that are different from everything on this page, and are the subject of <a href="34-vector-search.html">34 · Vector search</a>.</p>
+<div class="versus">
+  <div><h4>Keyword search (BM25)</h4><ul><li>Exact for names, codes, error messages: <code>NullPointerException</code>, <code>SKU-88213</code>.</li><li>Explains itself: you can list which terms matched and what each added.</li><li>No model to run. New words work the moment they are indexed.</li><li>Blind to meaning: <code>car</code> does not find <code>automobile</code>.</li></ul><div class="pick">Pick when users type the words that are in the documents.</div></div>
+  <div><h4>Vector search (embeddings)</h4><ul><li>Finds paraphrases and questions answered in other words.</li><li>Works across languages if the model does.</li><li>Weak on rare exact tokens: ids, version numbers, surnames.</li><li>Approximate, harder to explain, needs a model at write and query time.</li></ul><div class="pick">Pick when users describe what they want in their own words.</div></div>
+</div>
+<p><strong>Hybrid search</strong> runs both and combines the two result lists. The scores are on different scales, so a common method ignores them and uses ranks. In <dfn>reciprocal rank fusion</dfn>, a document's combined score is the sum over the lists of 1 / (60 + its rank in that list). A document near the top of both lists beats a document that is first in one and absent from the other. This is the usual retrieval step for an AI agent that answers from your documents: keyword search catches the exact identifiers, vector search catches the paraphrases.</p>
+
+<h2 id="choose">Which piece do I need?</h2>
+<div class="decide">
+  <div><span>"Find rows whose text contains these words", a few million rows, already in Postgres</span><span>→</span><span><code>tsvector</code> column with a GIN index</span></div>
+  <div><span>"<code>LIKE '%abc%'</code> is slow" or "tolerate typos in a name column"</span><span>→</span><span>trigram index (<code>pg_trgm</code>)</span></div>
+  <div><span>"Rank by relevance, facets, many fields, tens of millions of documents"</span><span>→</span><span>a Lucene-based engine (Elasticsearch, OpenSearch, Solr)</span></div>
+  <div><span>"Search inside a mobile or desktop app, one file, no server"</span><span>→</span><span>SQLite FTS5</span></div>
+  <div><span>"Suggest completions as the user types"</span><span>→</span><span>edge n-grams or an FST suggester</span></div>
+  <div><span>"Users ask in their own words" or "retrieval for an AI agent"</span><span>→</span><span>hybrid: BM25 plus <a href="34-vector-search.html">vector search</a></span></div>
+  <div><span>"Exact lookup by id or by the start of a string"</span><span>→</span><span>a hash or B-tree index. No search engine needed</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Apache Lucene</span><span>Elasticsearch</span><span>OpenSearch</span><span>Apache Solr</span><span>PostgreSQL</span><span>SQLite FTS5</span></div>
+<ul>
+  <li><strong>Apache Lucene</strong> is a Java library, and it is the engine inside Elasticsearch, OpenSearch and Solr. Those three add the distributed parts: shards, replicas, an HTTP API. Everything on this page is Lucene's design: per-field analysers, a term dictionary indexed by an FST, block-compressed postings with skip data, immutable segments with background merges, and BM25 as the default scoring since Lucene 6 (Elasticsearch 5). Before that the default was a TF-IDF formula. The usual defaults are k1 = 1.2 and b = 0.75.</li>
+  <li><strong>Elasticsearch and OpenSearch.</strong> A new document becomes searchable at the next refresh, by default once per second. A write is also appended to a per-shard log (the translog), so it survives a crash before the segment is committed. Fuzzy matching accepts at most 2 edits.</li>
+  <li><strong>PostgreSQL full-text search.</strong> <code>to_tsvector('english', text)</code> runs the analysis and returns a <code>tsvector</code>: the sorted terms with their positions. <code>to_tsquery</code> and <code>websearch_to_tsquery</code> analyse the query the same way, and the operator <code>@@</code> tests a match. A <dfn>GIN index</dfn> ("generalized inverted index") on the <code>tsvector</code> column is an inverted index: term → list of row locations. <code>ts_rank</code> orders by term frequency but does not use idf, so it is not BM25.</li>
+  <li><strong>PostgreSQL <code>pg_trgm</code>.</strong> A GIN index with <code>gin_trgm_ops</code> indexes the trigrams of a text column. It speeds up <code>LIKE '%term%'</code>, <code>ILIKE</code>, regular-expression matches, and similarity search with the <code>%</code> operator, which is how you get typo tolerance without leaving Postgres.</li>
+  <li><strong>SQLite FTS5.</strong> A virtual table that keeps an inverted index inside the database file. It writes new data into small segments and merges them step by step, and it has a built-in <code>bm25()</code> ranking function.</li>
+</ul>
+<p>For a Spring Boot service on Postgres, the first version of search is usually two statements:</p>
+<pre class="code"><code>ALTER TABLE products ADD COLUMN search tsvector GENERATED ALWAYS AS
+  (to_tsvector('english', coalesce(title, '') || ' ' || coalesce(description, ''))) STORED;
+CREATE INDEX products_search_idx ON products USING GIN (search);
+
+SELECT id, title
+FROM products, websearch_to_tsquery('english', 'running shoes') AS q
+WHERE search @@ q
+ORDER BY ts_rank(search, q) DESC
+LIMIT 10;</code></pre>
+<p>Generated columns need PostgreSQL 12 or later. Move to a dedicated engine when you need BM25-quality ranking, per-field boosts, facets, or more data than one database server should carry.</p>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Analysis mismatch.</strong> The index was built with stemming and the query is sent without it, or a field holding product codes was analysed as English text and <code>AB-1234</code> was split into <code>ab</code> and <code>1234</code>. The symptom is always the same: zero or strange results, and no error. Test with the engine's analyse API on both sides. Changing an analyser means re-indexing every document, because the stored terms are the old ones.</li>
+  <li><strong>Too many small segments.</strong> Refreshing after every write, or indexing with thousands of tiny bulk requests, creates segments faster than merges can combine them. Every query visits every segment, so latency climbs while the data size has not changed. Batch writes, lengthen the refresh interval during bulk loads, and watch the segment count.</li>
+  <li><strong>Deleted documents that are still there.</strong> An index that is updated heavily can be half delete markers. It is twice the size it should be, and every query walks postings of dead documents. Merges clean this up, but large segments are merged rarely.</li>
+  <li><strong>Deep pagination.</strong> "Page 5,000 of 10 results" asks every shard for its top 50,010, and the coordinating node merges all of them to throw away 50,000. Cost and memory grow with the page number. Elasticsearch refuses requests beyond 10,000 results by default for this reason. Use a cursor instead: send the sort values of the last result you showed and ask for what comes after them (<code>search_after</code>).</li>
+  <li><strong>Relevance drift.</strong> idf comes from the collection's statistics, so scores change as the collection changes. Each shard computes idf from its own documents, so on small or uneven shards the same document can score differently depending on where it lives. Deleted documents still count in those statistics until merged. Someone tunes boosts for one query and breaks ten others. Keep a fixed list of queries with the results you expect, and run it on every change.</li>
+  <li><strong>Mapping explosion.</strong> Indexing JSON whose keys are data (user ids, timestamps, arbitrary labels) creates a new field for every new key. Each field has its own dictionary and its own memory cost on every node. Elasticsearch caps an index at 1,000 fields by default to stop this. Put such data in a list of key and value pairs, not in ever-new field names.</li>
+  <li><strong>Leading wildcards and loose fuzziness.</strong> <code>*ing</code> cannot use the sorted dictionary and has to visit every term. A fuzzy query on a 3-letter word with 2 edits matches a large part of the dictionary and then ORs thousands of postings lists. Require a minimum prefix, and scale the allowed edits with the word length.</li>
+  <li><strong>Treating the search index as the database.</strong> A refresh delay, a lost write during a failover or a rejected bulk request leaves the index behind the truth. Keep the source of truth in a database, feed the index from it, and be able to rebuild the index from scratch.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>Search comes up in system-design rounds and as a short coding question on sorted lists. A good answer names the structure, gives sizes, and says what happens on writes.</p>
+
+<details class="sol" id="q33-catalogue">
+  <summary><span class="badge hard">hard</span> Design search for a product catalogue of 50 million items · system design</summary>
+  <div class="sol-body">
+    <p><strong>Clarify first.</strong> What is searched (title, description, brand, category)? What filters and sort orders exist (price, in stock, rating)? How fresh must results be? What is the query rate? Assume 50 million products of about 1 KB of text, 2,000 queries per second at peak, and price or stock changes visible within a few seconds.</p>
+    <p><strong>Storage of truth and the feed.</strong> Products live in the relational database. Every change is published as an event (an outbox table read by a change-data-capture tool, onto a message stream). An indexer consumes the events and writes to the search cluster in bulk requests. The index can always be rebuilt by replaying from the database.</p>
+    <p><strong>The index.</strong> One inverted index per text field, each with its own analyser: stemmed English for title and description, exact lower-cased tokens for brand and SKU. Numeric and category fields are stored in column form for filters, sorting and facet counts. About 50 GB of source text gives an index of the same order. Split it into shards of 10 to 50 GB each, so roughly 4 shards, each with at least one replica on another machine.</p>
+    <p><strong>The query path.</strong> Analyse the query. Apply filters first (category, in stock), because they are cheap and cut the candidate set. Match and score with BM25, with a higher weight on title than on description. Each shard keeps its top k with a heap and block-max WAND, and returns ids and scores. The coordinating node merges the per-shard lists and fetches the 10 winning documents. Re-rank the top 100 or so with business signals: popularity, margin, stock.</p>
+    <p><strong>Typos and autocomplete.</strong> Fuzzy matching with 1 edit for words of 3 to 5 letters and 2 for longer ones, only when the exact query returns few results. A separate small suggester index for completions.</p>
+    <p><strong>Trade-offs to say aloud.</strong> Refresh every second gives fresh results and more small segments. Thirty seconds gives fewer segments and stale prices. Pagination uses a cursor, not page numbers. Relevance is checked against a fixed query set before each change ships.</p>
+  </div>
+</details>
+
+<details class="sol" id="q33-like">
+  <summary><span class="badge easy">easy</span> Why is LIKE '%term%' slow, and what index fixes it? · concept</summary>
+  <div class="sol-body">
+    <p><strong>Why it is slow.</strong> A B-tree index keeps values sorted from their first character. For <code>LIKE 'term%'</code> the matching rows are neighbours in that order, so the database walks to the first one and reads along. For <code>LIKE '%term%'</code> the matches can start with any character, so they are scattered across the whole order. The database falls back to reading every row and testing each one: O(total text) per query.</p>
+    <p><strong>Fix 1: a trigram index.</strong> Index every 3-character run of the column. A string that contains <code>term</code> must contain the trigrams <code>ter</code> and <code>erm</code>. The index returns the rows that have both, and the database rechecks those rows against the real pattern. In Postgres: <code>CREATE INDEX ... USING GIN (name gin_trgm_ops)</code> from the <code>pg_trgm</code> extension. The query text does not change. Patterns shorter than 3 characters give no trigram to look up, so they still scan.</p>
+    <p><strong>Fix 2: full-text search.</strong> If you mean "contains the word", not "contains these characters", use an inverted index over words: a <code>tsvector</code> column with a GIN index, queried with <code>@@</code>. It is smaller, understands word forms, and can rank. It will not find <code>erm</code> inside <code>term</code>.</p>
+    <p><strong>What to add.</strong> Both indexes slow down writes, because one row adds many index entries. Postgres softens this by collecting new GIN entries in a pending list and merging them in batches.</p>
+  </div>
+</details>
+
+<details class="sol" id="q33-autocomplete">
+  <summary><span class="badge medium">medium</span> Design autocomplete (typeahead) for a search box · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> After each keystroke, return the 5 to 10 most likely completions in well under 100 ms from the user's point of view, so about 10 to 20 ms on the server. Suggestions should be popular, and should tolerate a typo.</p>
+    <p><strong>What to suggest.</strong> Completions come from past queries (weighted by how often they were searched and whether they led to a click) or from titles. Aggregate the query log offline, filter offensive and one-off queries, and keep the top few million with a weight each.</p>
+    <p><strong>The structure.</strong> A trie or FST over the suggestion strings, with the weight at each end. To answer a prefix, walk to its node and return the k heaviest entries below it. Scanning the whole subtree is too slow for a one-letter prefix, so store at each node either the best weight below it (and search best-first with a heap) or the top-k list itself. The second is faster to read and larger.</p>
+    <p><strong>Alternative.</strong> Edge n-grams in the ordinary search index: index <code>r</code>, <code>ru</code>, <code>run</code> for each term, and a prefix becomes a normal term query sorted by popularity. It reuses the cluster you already have and handles a match in the middle of a title.</p>
+    <p><strong>Around it.</strong> Wait about 100 ms after the last keystroke before sending a request, and cancel the request that is in flight. Cache answers for short prefixes at the edge: there are only 26 one-letter prefixes and they are asked constantly. Rebuild the suggestion structure periodically from fresh logs and swap it in whole, which is safe because it is immutable. For typos, walk the FST with a Levenshtein automaton of distance 1, and only after the first two or three characters.</p>
+  </div>
+</details>
+
+<details class="sol" id="q33-bm25">
+  <summary><span class="badge medium">medium</span> How does BM25 differ from TF-IDF? · concept</summary>
+  <div class="sol-body">
+    <p><strong>What they share.</strong> Both sum, over the query terms, a part that grows with how often the term is in the document (tf) times a part that grows with how rare the term is in the collection (idf).</p>
+    <p><strong>Difference 1: saturation.</strong> In TF-IDF the tf part grows without limit (linearly, or as a square root in older Lucene). In BM25 it is tf × (k1 + 1) / (tf + k1 × …), which rises quickly at first and levels off below k1 + 1. With k1 = 1.2, one mention scores 1.0, two score about 1.4, ten score about 2.0, and no number of mentions passes 2.2. Repeating a word stops paying.</p>
+    <p><strong>Difference 2: length normalisation with a control.</strong> BM25 divides by a factor based on the document's length relative to the average length, and <code>b</code> sets how strongly: 0 for not at all, 1 for fully, 0.75 by default. Short fields such as titles often want a smaller b.</p>
+    <p><strong>Difference 3: bounded contributions.</strong> Because each term's contribution has a known upper limit, the engine can prove that some documents cannot reach the top k and skip them (WAND). An unbounded tf gives no such limit.</p>
+    <p><strong>What neither does.</strong> Both look only at word overlap. Neither knows meaning, word order or quality. That is what phrase boosts, business signals, learned re-ranking and vector search add.</p>
+  </div>
+</details>
+
+<details class="sol" id="q33-intersect">
+  <summary><span class="badge medium">medium</span> Intersect two sorted lists when one is far longer than the other · coding</summary>
+  <div class="sol-body">
+    <p><strong>Start with the baseline.</strong> Two pointers, advance the smaller: O(m + n) time and O(1) extra space. This is LeetCode 349 and 350 with sorted input. State that it is optimal when m and n are close.</p>
+    <p><strong>The follow-up.</strong> "One list has 100 ids and the other 100 million." Now O(m + n) is dominated by the long list. For each id of the short list, binary-search the long one: O(m log n). Better, keep a moving lower bound, because the answers are increasing, and gallop from it: look 1, 2, 4, 8 ahead until you pass the target, then binary-search that stretch. The cost is O(m log(n / m)), which is never worse than either earlier method by more than a constant factor.</p>
+    <p><strong>If the list is on disk and compressed.</strong> You cannot binary-search delta-encoded data. Store the list in blocks with the last id of each block kept beside it (skip data). Search the skip data to find the one block that could hold the target, and decode only that block.</p>
+    <p><strong>More than two lists.</strong> Sort the lists by length and start with the shortest two. The running result only shrinks. Stop as soon as it is empty.</p>
+    <p>The code for the skip and galloping versions is in the <a href="#boolean">matching section</a>.</p>
+  </div>
+</details>
+
+<details class="sol" id="q33-segments">
+  <summary><span class="badge medium">medium</span> Why are search-index segments immutable, and how do updates and deletes work then? · concept</summary>
+  <div class="sol-body">
+    <p><strong>Why immutable.</strong> A postings list is a sorted, compressed, block-packed array. Inserting one id in the middle means rewriting the list, and one document touches hundreds of lists. Doing that in place, safely, while queries read the same bytes, would need heavy locking. A file that never changes needs none: any number of threads can read it, the operating system can cache it, and it can be compressed as hard as you like.</p>
+    <p><strong>Writes.</strong> New documents collect in a memory buffer, and are also appended to a log for crash safety. A refresh turns the buffer into a new small segment and makes it searchable. This is why search is near-real-time and not immediate.</p>
+    <p><strong>Deletes and updates.</strong> A delete sets a bit in a per-segment list of dead documents. Queries filter those out. An update is a delete of the old version plus an insert of the new one, even if only one field changed.</p>
+    <p><strong>Merges.</strong> A background policy merges segments of similar size into larger ones and drops dead documents while doing so. Without merging, the segment count and the query cost would grow without limit.</p>
+    <p><strong>The comparison to make.</strong> It is the LSM-tree idea applied to an inverted index: memory buffer, immutable sorted runs, compaction. The costs are the same too: write amplification from re-merging, space held by deleted data until compaction, and reads that must consult several files.</p>
+  </div>
+</details>
+
+<details class="sol" id="q33-hybrid">
+  <summary><span class="badge medium">medium</span> Design retrieval for a question-answering agent over 2 million internal documents · system design</summary>
+  <div class="sol-body">
+    <p><strong>What is being asked.</strong> An agent gets a question, must find the handful of passages that answer it, and passes them to a language model. Retrieval quality limits answer quality.</p>
+    <p><strong>Prepare.</strong> Split documents into passages of a few hundred words, keeping the title and section heading with each. Index every passage twice: in an inverted index for BM25, and as an embedding in a vector index.</p>
+    <p><strong>Retrieve.</strong> Run both searches for the top 50 each. Keyword search catches exact identifiers: an error code, a ticket number, a function name. Vector search catches questions worded differently from the text. Combine with reciprocal rank fusion: score = sum of 1 / (60 + rank) over the two lists. Then re-rank the top 20 to 50 with a slower, more accurate model and keep the best 5 to 8.</p>
+    <p><strong>Filters.</strong> Apply access-control and date filters inside both searches, not afterwards. Filtering afterwards can leave you with no results even though allowed matches exist further down.</p>
+    <p><strong>How to know it works.</strong> Keep a set of real questions with the passages that answer them. Measure how often a correct passage is in the top k for BM25 alone, vectors alone and the hybrid. Re-run it when the analyser, the embedding model or the chunk size changes.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Analysis</dt><dd>The chain of steps (tokenise, lower-case, remove stop words, stem) that turns text into terms. Applied to documents and to queries.</dd>
+  <dt>Term</dt><dd>A unit the index stores and looks up, usually a cleaned-up word.</dd>
+  <dt>Inverted index</dt><dd>A map from each term to the sorted list of documents that contain it.</dd>
+  <dt>Postings list</dt><dd>The list for one term: document ids in increasing order, often with term frequency and positions.</dd>
+  <dt>Term dictionary</dt><dd>The sorted set of all distinct terms, with the location of each one's postings.</dd>
+  <dt>Skip pointer</dt><dd>Extra data in a postings list that lets a reader jump ahead over ids or whole blocks.</dd>
+  <dt>Delta encoding</dt><dd>Storing each value as the difference from the previous one.</dd>
+  <dt>Variable-byte integer</dt><dd>A number stored in as few bytes as it needs, 7 bits per byte plus a "more follows" flag.</dd>
+  <dt>tf, df, idf</dt><dd>Term frequency: count of a term in one document. Document frequency: number of documents with the term. Inverse document frequency: a weight that falls as df rises.</dd>
+  <dt>BM25</dt><dd>The standard relevance score: idf times a saturating, length-adjusted function of tf.</dd>
+  <dt>Segment</dt><dd>A small, complete, immutable inverted index. An index is a set of segments.</dd>
+  <dt>Refresh</dt><dd>Turning the in-memory buffer into a searchable segment.</dd>
+  <dt>Merge</dt><dd>Rewriting several segments as one, dropping deleted documents.</dd>
+  <dt>Shard</dt><dd>One independent piece of an index that is spread over several machines.</dd>
+  <dt>n-gram</dt><dd>A run of n neighbouring characters. A trigram has three.</dd>
+  <dt>FST</dt><dd>Finite state transducer: a trie that also shares endings and carries a value per path.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A document contains "Shoes". A query for "shoes" finds nothing. Name the most likely cause.</summary><p>The two sides were analysed differently. One of them was lower-cased (or stemmed) and the other was not, so the index holds a term that the query never asks for. Run the same analysis chain on documents and queries.</p></details>
+<details class="check"><summary>Why must postings lists be sorted by document id?</summary><p>Three things depend on it. The two-pointer intersection needs sorted input to decide which pointer to advance. Skip pointers can only promise "everything in between is smaller" on a sorted list. And delta encoding needs increasing ids so that the gaps are small and positive.</p></details>
+<details class="check"><summary>List A has 50 ids and list B has 5 million. Roughly how many comparisons does each intersection method need?</summary><p>The plain walk needs up to about 5 million, because it steps through B. Galloping needs about 50 × 2 × log₂(5,000,000 / 50), which is around 50 × 2 × 17 = 1,700. Skip pointers land in between, depending on the spacing.</p></details>
+<details class="check"><summary>The postings list of a term is 5, 6, 8, 200, 201. How many bytes does it take as delta plus variable-byte?</summary><p>The gaps are 5, 1, 2, 192, 1. Four of them are below 128 and take one byte each. 192 needs two bytes. Total: 6 bytes, against 20 bytes as five 4-byte integers.</p></details>
+<details class="check"><summary>With k1 = 1.2 and a document of average length, how much more does a term score at tf = 4 than at tf = 2?</summary><p>At tf = 2 the fraction is 2 × 2.2 / (2 + 1.2) = 1.375. At tf = 4 it is 4 × 2.2 / (4 + 1.2) = 1.69. Doubling the mentions raised the score by about 23%, not 100%.</p></details>
+<details class="check"><summary>A term appears in every document of the collection. What is its idf, roughly, and what does that mean for the query?</summary><p>With df = N the formula gives ln(1 + 0.5 / (N + 0.5)), which is close to 0 for any large N. The term adds almost nothing to any score, so it cannot change the order of results. This is why dropping stop words changes ranking very little.</p></details>
+<details class="check"><summary>You saved a document and searched for it 200 ms later. It is missing. Is that a bug?</summary><p>No. It is still in the in-memory buffer. It becomes searchable at the next refresh, which Elasticsearch runs once per second by default. If the caller needs to read its own write, fetch the document by id, or ask the engine to wait for a refresh on that request.</p></details>
+<details class="check"><summary>An index receives only updates to existing documents, and it keeps growing. Why?</summary><p>Each update marks the old version as deleted and writes a new one. The old version's postings stay in their segment until a merge rewrites that segment. Large segments are merged rarely, so dead documents pile up between merges.</p></details>
+
+<div class="pager">
+  <a class="prev" href="32-rate-limiting-scheduling.html"><div class="dir">← Previous</div><div class="name">32 · Rate limiting and scheduling</div></a>
+  <a class="next" href="34-vector-search.html"><div class="dir">Next →</div><div class="name">34 · Vector search</div></a>
+</div>
+</div>
+</body>
+</html>
