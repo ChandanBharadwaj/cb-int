@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>50 · Security algorithms — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/50-security-algorithms.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Security algorithms: hashes, MACs, password hashing, encryption, signatures, TLS and JWTs</h1>
+<p class="subtitle">What each cryptographic building block guarantees, which one to pick for a job, and the mistakes that break real Spring Boot services, explained at the level of the algorithm.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside the JDK's crypto providers, Spring Security, every HTTPS connection, JWT libraries, Git and Certificate Transparency logs</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A hash fingerprints data, an HMAC proves that someone holding a shared key sent it, a slow salted hash stores passwords, AES-GCM keeps data secret and detects tampering, a signature lets anyone verify what only one key could sign, and TLS combines all of them. Learn how each works so you can choose well; then always call the library.</p>
+  <div class="facts">
+    <div class="fact"><b>≈ 128 of 256</b><span>SHA-256 output bits that change when you change one input character.</span></div>
+    <div class="fact"><b>{bcrypt}</b><span>the id Spring Security's default DelegatingPasswordEncoder writes in front of each new hash (strength 10).</span></div>
+    <div class="fact"><b>1 round trip</b><span>before a TLS 1.3 client can send its request (TLS 1.2 needed two).</span></div>
+    <div class="fact"><b>128 bits</b><span>of SecureRandom output for any token an attacker must not guess.</span></div>
+  </div>
+</div>
+
+<div class="warn"><b>Use the library.</b> This page explains algorithms so you can pick the right one and spot misuse. It does not teach you to build your own. For real systems call the Java Cryptography Architecture (<code>MessageDigest</code>, <code>Mac</code>, <code>Cipher</code>, <code>Signature</code>, <code>SecureRandom</code>) and Spring Security. Every Java file in <code>code/50-security-algorithms/</code> says "FOR LEARNING ONLY" where it builds something by hand, and checks itself against the JDK.</div>
+
+<h2 id="before">What you need first</h2>
+<ul>
+  <li><strong>Hash functions</strong> (<a href="29-hashing-at-scale.html#hashfn">29 · What makes a good hash function</a>). A function from any bytes to a short fixed-size number. Page 29 covers hashes for hash tables; this page covers the much stronger kind used for security. <a href="29-hashing-at-scale.html#flooding">Hash flooding</a> showed what happens when an attacker can predict a weak hash.</li>
+  <li><strong>Merkle trees</strong> (<a href="39-distributed-algorithms.html#merkle">39 · Merkle trees</a>). A tree in which each parent's hash covers its children's hashes, so one root hash stands for all the data below it.</li>
+  <li><strong>Content hashes for artifacts</strong> (<a href="49-builds-dependencies.html#supply">49 · Supply chain checks</a>). Build tools check downloaded jars against expected hashes and signatures.</li>
+  <li><strong>Randomness in Java</strong> (<a href="43-randomized-algorithms.html#java">43 · Random numbers in Java</a>). <code>java.util.Random</code> is predictable; <code>SecureRandom</code> is not. The <a href="43-randomized-algorithms.html#birthday">birthday bound</a> says random ids of b bits start to collide after about 2<sup>b/2</sup> of them.</li>
+  <li><strong>XOR</strong>. Bit by bit, 1 when the two bits differ. XOR with the same value twice gives back the original: (p ⊕ k) ⊕ k = p.</li>
+  <li><strong>mod</strong>. <code>a mod n</code> is the remainder after dividing a by n, so it is always between 0 and n − 1. "x = y (mod n)" means x and y leave the same remainder.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Three questions every secure system answers</h2>
+<p><strong>The concrete problem.</strong> You run a Spring Boot orders API. Browsers call it over HTTPS with a JWT from your login server. It stores 10 million users' passwords in PostgreSQL, keeps customers' IBANs in a column, and sends webhooks to partners when an order ships. Every one of those paths needs an answer to three questions:</p>
+<div class="grid3">
+  <div class="card"><h4>Who are you?</h4><p><dfn>Authentication</dfn>: proving the identity of a user, a server or the sender of a message. Passwords, certificates, signatures and MACs answer it.</p></div>
+  <div class="card"><h4>Has it changed?</h4><p><dfn>Integrity</dfn>: detecting any change to data, by accident or on purpose. Hashes (against a trusted value), MACs and signatures answer it.</p></div>
+  <div class="card"><h4>Can others read it?</h4><p><dfn>Confidentiality</dfn>: only the intended reader can see the content. Encryption answers it, and encryption alone does not answer the other two.</p></div>
+</div>
+<p><strong>The obvious way, and what goes wrong.</strong> "Encrypt everything with one key" sounds like it covers all three. It does not. Plain encryption in CTR mode lets an attacker flip chosen bits of the plaintext without knowing the key, so integrity is gone. A key shared by every service proves nothing about which service sent a message. And an encrypted password table can be decrypted by anyone who also steals the key.</p>
+<p><strong>The idea that fixes it.</strong> Use one primitive per guarantee, each with a precise promise, and combine them with care. A <dfn>primitive</dfn> is one small cryptographic building block, such as SHA-256 or AES. The rest of this page takes them one by one.</p>
+<div class="tablewrap"><table>
+  <thead><tr><th>You need</th><th>Primitive</th><th>In Java and Spring</th></tr></thead>
+  <tbody>
+    <tr><td>A fingerprint you compare with a trusted value</td><td>Hash: SHA-256, SHA-3</td><td><code>MessageDigest.getInstance("SHA-256")</code></td></tr>
+    <tr><td>"Someone with our shared key sent exactly this"</td><td>MAC: HMAC-SHA256</td><td><code>Mac.getInstance("HmacSHA256")</code></td></tr>
+    <tr><td>Store passwords</td><td>Slow salted hash: Argon2id, bcrypt, scrypt, PBKDF2</td><td><code>PasswordEncoderFactories.<wbr>createDelegatingPasswordEncoder()</code></td></tr>
+    <tr><td>Keep data secret and detect tampering</td><td>Authenticated encryption: AES-GCM, ChaCha20-Poly1305</td><td><code>Cipher.getInstance("AES/GCM/NoPadding")</code></td></tr>
+    <tr><td>Agree on a key over a public network</td><td>Key exchange: ECDH (X25519)</td><td><code>KeyAgreement.getInstance("X25519")</code>, inside TLS</td></tr>
+    <tr><td>Anyone can verify, only one party can sign</td><td>Signature: Ed25519, ECDSA, RSA-PSS</td><td><code>Signature.getInstance("Ed25519")</code></td></tr>
+    <tr><td>A value nobody can guess</td><td>Cryptographic random generator</td><td><code>new SecureRandom()</code></td></tr>
+  </tbody>
+</table></div>
+<h3 id="threats">Threat model: who is the attacker?</h3>
+<p>A <dfn>threat model</dfn> is a list of who might attack, what they can see or do, and what you must protect. Without one, "is this secure?" has no answer. The usual cast:</p>
+<ul>
+  <li><b>A passive network observer</b> (public Wi-Fi, a compromised router) reads every byte. Encryption stops them.</li>
+  <li><b>An active attacker on the path</b> also changes, drops, replays and injects messages, and can pretend to be either side. Integrity checks and authentication stop them; encryption alone does not.</li>
+  <li><b>A thief with a database dump</b> or a backup has your tables but, you hope, not your keys and not your running servers. Slow password hashing and keys kept outside the database limit the damage.</li>
+  <li><b>A malicious client</b> sends any bytes it likes: forged tokens, edited cookies, millions of login attempts, carefully timed requests.</li>
+  <li><b>An insider or a log reader</b> sees what you print. Secrets in logs, URLs and JWT payloads end up here.</li>
+</ul>
+<p>One rule applies to all of them, <dfn>Kerckhoffs's principle</dfn>: assume the attacker knows your algorithms and code. Only the keys are secret. That is why "we use our own format" adds no security, and why everything on this page can be public except the keys.</p>
+
+<!-- ============================================================ -->
+<h2 id="hash">Cryptographic hash functions</h2>
+<p><strong>The concrete problem.</strong> You download <code>payments-sdk-4.2.0.jar</code> from a mirror. The project's release page lists its SHA-256. If your file has the same SHA-256, can you trust that it is the same file?</p>
+<p><strong>The obvious way, and what goes wrong.</strong> Use a fast hash like Java's <code>String.hashCode</code>. It has only 32 bits, so 2<sup>32</sup> (about 4 billion) tries find a collision by brute force. It is also easy to collide on purpose: <code>"Aa".hashCode()</code> and <code>"BB".hashCode()</code> are both 2112, and any string built from those pairs collides with the others. That is exactly the weakness behind <a href="29-hashing-at-scale.html#flooding">hash flooding</a>. An attacker who can make a second file with the same hash can swap in their jar.</p>
+<p><strong>The idea that fixes it.</strong> A <dfn>cryptographic hash function</dfn> is a hash with a long output (256 bits for SHA-256) designed so that nobody can control or predict its output, even when they choose the input. It promises three things:</p>
+<ol class="steps">
+  <li><b>Preimage resistance.</b> Given a hash value h, you cannot find any input that hashes to h. For a 256-bit hash, the best generic attack tries about 2<sup>256</sup> inputs.</li>
+  <li><b>Second-preimage resistance.</b> Given one input, you cannot find a <em>different</em> input with the same hash. This is what protects the downloaded jar: the attacker must match a hash that already exists.</li>
+  <li><b>Collision resistance.</b> You cannot find <em>any</em> two inputs with the same hash. This is the weakest of the three, because of the birthday bound: random tries collide after about 2<sup>n/2</sup> of them, so a 256-bit hash gives about 2<sup>128</sup> work. It matters when the attacker can prepare both inputs, for example a harmless and a harmful document that you are asked to sign.</li>
+</ol>
+<p>All three follow from one behaviour, the <dfn>avalanche effect</dfn>: change any input bit and each output bit flips with probability one half, independently. The output then carries no usable trace of how close two inputs were. Change one character below and count the flipped bits.</p>
+<figure class="viz" data-viz="p50-avalanche" data-title="Change one character, watch half of SHA-256 change" data-tag="try it" data-hint="Edit message B by one character, or press Change one character of A. About 128 of the 256 bits flip each time. Then look at String.hashCode: for a one-character change, the difference between the two values is a fixed multiple of a power of 31."></figure>
+<p>SHA-256 in the widget runs in your browser, in this page's own code (about 60 lines, checked against the JDK). Real code calls <code>MessageDigest.<wbr>getInstance("SHA-256").<wbr>digest(bytes)</code>.</p>
+
+<h3 id="sha256">SHA-256 at the block level</h3>
+<p>SHA-256 does not look at the whole message at once. It keeps a <dfn>state</dfn> of 256 bits (eight 32-bit words, starting from fixed constants) and eats the message in 64-byte <dfn>blocks</dfn>. For each block it runs a <dfn>compression function</dfn>: 64 rounds of additions, bit rotations and XORs that mix the block into the state. The output is the state after the last block. This chain of compressions is the <dfn>Merkle-Damgård construction</dfn>.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 178" role="img" aria-label="Merkle-Damgard: the message is padded and split into blocks; each block is mixed into the state by the compression function f; the final state is the hash">
+  <defs><marker id="p50f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box y" x="6" y="22" width="84" height="38" rx="8"/><text class="f-m" x="48" y="46" text-anchor="middle">block 1</text>
+  <rect class="f-box y" x="124" y="22" width="84" height="38" rx="8"/><text class="f-m" x="166" y="46" text-anchor="middle">block 2</text>
+  <rect class="f-box y" x="242" y="22" width="84" height="38" rx="8"/><text class="f-m" x="284" y="46" text-anchor="middle">last+pad</text>
+  <rect class="f-box" x="6" y="104" width="40" height="38" rx="8"/><text class="f-m" x="26" y="128" text-anchor="middle">IV</text>
+  <rect class="f-box a" x="66" y="104" width="44" height="38" rx="8"/><text class="f-t" x="88" y="128" text-anchor="middle">f</text>
+  <rect class="f-box a" x="184" y="104" width="44" height="38" rx="8"/><text class="f-t" x="206" y="128" text-anchor="middle">f</text>
+  <rect class="f-box a" x="302" y="104" width="44" height="38" rx="8"/><text class="f-t" x="324" y="128" text-anchor="middle">f</text>
+  <rect class="f-box g" x="370" y="104" width="64" height="38" rx="8"/><text class="f-m" x="402" y="128" text-anchor="middle">hash</text>
+  <path class="f-line" d="M46,123 H62" marker-end="url(#p50f1)"/>
+  <path class="f-line" d="M110,123 H180" marker-end="url(#p50f1)"/>
+  <path class="f-line" d="M228,123 H298" marker-end="url(#p50f1)"/>
+  <path class="f-line" d="M346,123 H366" marker-end="url(#p50f1)"/>
+  <path class="f-line" d="M48,60 C48,84 88,80 88,100" marker-end="url(#p50f1)"/>
+  <path class="f-line" d="M166,60 C166,84 206,80 206,100" marker-end="url(#p50f1)"/>
+  <path class="f-line" d="M284,60 C284,84 324,80 324,100" marker-end="url(#p50f1)"/>
+  <text class="f-s" x="145" y="164" text-anchor="middle">state (256 bits)</text>
+  <text class="f-s" x="265" y="164" text-anchor="middle">state</text>
+</svg>
+<figcaption>Each f mixes one 64-byte block into the 256-bit state. The last block holds the padding: a 1 bit, zeros, and the message length in bits.</figcaption>
+</figure>
+<p>The <dfn>padding</dfn> makes the length a multiple of 64 bytes: append the byte 0x80, then zeros, then the message length in bits as an 8-byte number. Hashing costs O(n) for an n-byte message, because each block goes through f once, and a modern CPU with SHA instructions hashes on the order of a gigabyte per second.</p>
+<p><strong>The catch: length extension.</strong> Because the output <em>is</em> the final state, anyone who knows SHA-256(x) and the length of x can set the state to that value and keep hashing more blocks. They get SHA-256(x ‖ padding ‖ anything) without knowing x. That is harmless for checking a downloaded file, and fatal for a home-made MAC, as the next section shows.</p>
+<p><strong>Other hashes you will meet.</strong></p>
+<ul>
+  <li><b>SHA-3</b> (Keccak, <code>MessageDigest.getInstance("SHA3-256")</code> since Java 9) is a different design, a <dfn>sponge</dfn>: it absorbs the message into a 1,600-bit state and outputs only part of it. The hidden part means it has no length-extension problem.</li>
+  <li><b>SHA-512/256</b> and <b>BLAKE2/BLAKE3</b> also resist length extension. BLAKE3 is popular for very fast file hashing.</li>
+  <li><b>MD5 and SHA-1</b> are broken for collisions: practical collisions were published for MD5 in 2004 and for SHA-1 in 2017. Do not use them where an attacker chooses inputs. Git still names objects with SHA-1 by default, using a variant that detects the known collision attack, and supports SHA-256 repositories.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="mac">MACs: proving that a message came from someone with the key</h2>
+<p><strong>The concrete problem.</strong> Your service sends webhooks to partners: <code>POST https://partner.example/hooks</code> with body <code>order=1001&amp;status=shipped</code>. Anyone on the internet can POST to that URL. The partner needs to check that the request came from you and that nobody changed the body.</p>
+<p><strong>The obvious way, and what goes wrong.</strong> Share a secret with the partner and send <code>tag = SHA-256(secret ‖ body)</code> in a header. The partner recomputes it and compares. It looks right: without the secret you cannot compute the tag. But SHA-256 allows length extension. An attacker who sees one webhook knows the tag, which is SHA-256's final state after hashing <code>secret ‖ body</code>. If they also know or guess the secret's length, they can continue hashing from that state:</p>
+<figure class="fig">
+<svg viewBox="0 0 440 150" role="img" aria-label="Length extension: the attacker starts from the published tag as the state and hashes extra data, producing a valid tag for the longer message">
+  <defs><marker id="p50f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box p" x="4" y="14" width="82" height="34" rx="8"/><text class="f-m" x="45" y="36" text-anchor="middle">secret</text>
+  <rect class="f-box y" x="90" y="14" width="96" height="34" rx="8"/><text class="f-m" x="138" y="36" text-anchor="middle">body+pad</text>
+  <rect class="f-box r" x="244" y="14" width="96" height="34" rx="8"/><text class="f-m" x="292" y="36" text-anchor="middle">&amp;admin+pad</text>
+  <rect class="f-box a" x="112" y="84" width="52" height="34" rx="8"/><text class="f-t" x="138" y="106" text-anchor="middle">f…f</text>
+  <rect class="f-box g" x="186" y="84" width="54" height="34" rx="8"/><text class="f-m" x="213" y="106" text-anchor="middle">tag</text>
+  <rect class="f-box r" x="266" y="84" width="52" height="34" rx="8"/><text class="f-t" x="292" y="106" text-anchor="middle">f</text>
+  <rect class="f-box r" x="340" y="84" width="96" height="34" rx="8"/><text class="f-m" x="388" y="106" text-anchor="middle">new tag</text>
+  <path class="f-line" d="M138,48 V80" marker-end="url(#p50f2)"/>
+  <path class="f-line" d="M164,101 H182" marker-end="url(#p50f2)"/>
+  <path class="f-line" d="M240,101 H262" marker-end="url(#p50f2)"/>
+  <path class="f-line" d="M292,48 V80" marker-end="url(#p50f2)"/>
+  <path class="f-line" d="M318,101 H336" marker-end="url(#p50f2)"/>
+  <text class="f-s" x="110" y="142" text-anchor="middle">your server</text>
+  <text class="f-s" x="330" y="142" text-anchor="middle">the attacker, without the secret</text>
+</svg>
+<figcaption>The published tag is a full SHA-256 state. The attacker resumes from it and produces a correct tag for body ‖ padding ‖ "&amp;admin".</figcaption>
+</figure>
+<p>The forged body contains some padding bytes in the middle, but many parsers skip or tolerate them, and the server's own check says the tag is valid. <code>LengthExtension.java</code> does this against the JDK's real SHA-256: it forges a tag for <code>user=bob&amp;role=user‹padding›&amp;role=admin</code> knowing only the original tag and that the secret is 16 bytes long, and asserts that the server's recomputation matches. The core is 15 lines: load the tag into SHA-256's eight state words, then run the compression function over the extra bytes and the new padding.</p>
+
+<h3 id="hmac">HMAC: two nested hashes</h3>
+<p>A <dfn>message authentication code</dfn> (MAC) is a short tag computed from a message and a secret key, such that without the key you cannot produce a valid tag for any new message, even after seeing many valid pairs. <dfn>HMAC</dfn> builds a MAC from any hash function:</p>
+<p class="center"><code>HMAC(K, m) = H( (K ⊕ opad) ‖ H( (K ⊕ ipad) ‖ m ) )</code></p>
+<p>Read it from the inside: pad the key with zeros to the hash's block size (64 bytes for SHA-256), XOR it with the byte 0x36 repeated (<code>ipad</code>), and hash that followed by the message. Then XOR the key with 0x5c repeated (<code>opad</code>), and hash that followed by the inner result. The attacker sees only the outer hash. Its input ends with the inner hash, which the attacker cannot extend without the key, so length extension gets nowhere.</p>
+<pre class="code"><code>// FOR LEARNING ONLY: HmacFromScratch.java checks this against Mac.getInstance("HmacSHA256")
+static byte[] hmacSha256(byte[] key, byte[] msg) throws Exception {
+    if (key.length &gt; 64) key = sha256(key);       // long keys are hashed first
+    byte[] k = Arrays.copyOf(key, 64);             // then padded with zeros
+    byte[] inner = new byte[64], outer = new byte[64];
+    for (int i = 0; i &lt; 64; i++) {
+        inner[i] = (byte) (k[i] ^ 0x36);
+        outer[i] = (byte) (k[i] ^ 0x5c);
+    }
+    return sha256(outer, sha256(inner, msg));      // two nested hashes
+}
+
+// What you write in real code:
+Mac mac = Mac.getInstance("HmacSHA256");
+mac.init(new SecretKeySpec(key, "HmacSHA256"));
+byte[] tag = mac.doFinal(body);</code></pre>
+<p>The file also checks an RFC 4231 test vector. An HMAC costs two hash passes, O(n) in the message length, so it is as cheap as hashing.</p>
+<p><strong>What a MAC does not give you.</strong></p>
+<ul>
+  <li><b>Freshness.</b> An attacker can send the same message and tag again (a <dfn>replay</dfn>). Put a timestamp or a unique id inside the signed data and reject old or already-seen ones.</li>
+  <li><b>Who exactly.</b> Both sides hold the same key, so a valid tag proves "one of us made this", not which one. If a third party must be convinced, you need a signature (<a href="#signatures">below</a>).</li>
+  <li><b>Secrecy.</b> The message travels in the clear. A MAC is about integrity and authenticity only.</li>
+</ul>
+<p>Use a random key of at least 256 bits from <code>SecureRandom</code> for HMAC-SHA256, not a password: a short human-chosen key can be guessed offline from one captured message and tag.</p>
+
+<!-- ============================================================ -->
+<h2 id="timing">Comparing secrets in constant time</h2>
+<p><strong>The concrete problem.</strong> The partner's server checks the webhook with <code>Arrays.equals(expectedTag, receivedTag)</code> or <code>expected.equals(received)</code> on hex strings. Both return as soon as they find the first byte that differs.</p>
+<p><strong>What goes wrong.</strong> A guess whose first byte is right takes slightly longer to reject than one whose first byte is wrong: one more loop iteration, a few nanoseconds. A single measurement drowns in network noise, but the attacker can send each guess thousands of times and average. The noise shrinks as the square root of the number of samples, the signal does not. Once they find the first byte, they move to the second. A <dfn>timing attack</dfn> turns "guess a 32-byte tag" (2<sup>256</sup> tries) into "guess 32 bytes one at a time" (32 × 256 candidates, times the samples).</p>
+<figure class="viz" data-viz="p50-timing" data-title="Recover a secret token from response times" data-hint="Play with the early-exit compare: each step tests all 16 hex digits for one position and keeps the slowest. Raise the noise to 60 ns and the attacker starts to miss; raise the samples to 1,000 and it wins again. Switch to the constant-time compare: the bars show only noise and the attacker learns nothing."></figure>
+<p>The simulated server in the widget spends 10 ns for each matching byte before it stops, and adds Gaussian noise. Real numbers differ, but published research has measured differences well under a microsecond across a local network by repeating requests, so do not rely on the noise.</p>
+<p><strong>The fix.</strong> Compare in <dfn>constant time</dfn>: look at every byte, combine the differences with OR, and decide at the end. The loop does the same work whatever the inputs are.</p>
+<pre class="code"><code>static boolean constantTimeEquals(byte[] a, byte[] b) {
+    if (a.length != b.length) return false;        // the length of a tag is public
+    int diff = 0;
+    for (int i = 0; i &lt; a.length; i++) diff |= a[i] ^ b[i];
+    return diff == 0;
+}</code></pre>
+<p>In Java, call <code>MessageDigest.isEqual(a, b)</code>. The current OpenJDK source documents that it examines every byte of the first array, and that its time depends only on that array's length, not on the contents or on where they differ. Compare bytes, not strings: decode the received hex or Base64 tag first. <code>String.equals</code> and <code>Arrays.equals</code> are not designed for secrets.</p>
+<p><strong>Other timing leaks in a login.</strong> If your code hashes the password only when the user exists, a request for an unknown user returns faster, and an attacker learns which emails have accounts. Spring Security's <code>DaoAuthenticationProvider</code> guards against this: when the user is not found, it still checks the password against a pre-computed dummy hash. If you write your own login flow, do the same.</p>
+
+<!-- ============================================================ -->
+<h2 id="passwords">Storing passwords</h2>
+<p><strong>The concrete problem.</strong> Your <code>users</code> table holds 10 million rows. One day a backup of it appears on a forum. How many of your users' passwords does the attacker now know? (Many people reuse passwords, so the answer also decides how many of their other accounts fall.)</p>
+<p><strong>The obvious ways, and what goes wrong.</strong></p>
+<ol class="steps">
+  <li><b>Plain text.</b> All 10 million, immediately.</li>
+  <li><b>Encrypted.</b> The key sits on the same servers that the attacker came through, or in the same backup. With the key, all of them.</li>
+  <li><b>SHA-256 of the password.</b> A hash cannot be reversed, but it can be guessed. The attacker hashes the 10,000 most common passwords once and looks every row up: every user with "123456" falls in a second. A <dfn>rainbow table</dfn> (a large precomputed map from hashes back to common passwords) makes even that step free. And a single GPU computes on the order of ten billion SHA-256 hashes a second, so even unusual passwords fall quickly.</li>
+</ol>
+<p><strong>The ideas that fix it.</strong> Three of them, each against one part of the attack:</p>
+<ul>
+  <li><b>A salt per user.</b> A <dfn>salt</dfn> is a random value (16 bytes from <code>SecureRandom</code>) generated for each user and stored next to the hash: you store <code>salt, H(salt ‖ password)</code>. It is not secret. It means two users with the same password have different hashes, precomputed tables are useless, and the attacker must attack each user separately: 10 million times the work.</li>
+  <li><b>A slow hash with a work factor.</b> A <dfn>password hashing function</dfn> is deliberately expensive, and its <dfn>work factor</dfn> (iterations, cost or memory) sets how expensive. If one check costs your server 50 ms, it costs the attacker about the same per guess. You pay it once per login; they pay it for every guess for every user.</li>
+  <li><b>Memory-hardness.</b> GPUs and custom chips have thousands of cores but little memory per core. A <dfn>memory-hard</dfn> function (Argon2id, scrypt) needs, say, 19 MiB of RAM for each guess, so the attacker can run far fewer guesses in parallel.</li>
+</ul>
+<p>Move the sliders and see what each idea buys against real dictionary sizes.</p>
+<figure class="viz" data-viz="p50-crack" data-title="How long until a leaked password table falls" data-hint="Start with SHA-256 and no salt: everything common falls in seconds. Turn the salt on, then switch to bcrypt cost 10, then Argon2id 19 MiB. Notice that the 10,000 most common passwords still fall for a single user: block them at sign-up. Then raise the GPUs to 1,000."></figure>
+<p><strong>The model in the widget</strong>, stated so you can check it. One high-end GPU does about 2×10<sup>10</sup> SHA-256 hashes a second, and PBKDF2 costs two SHA-256 compressions per iteration. bcrypt runs about 1.8×10<sup>5</sup> guesses a second at cost 5, and half as many for each step up. Argon2id is limited by memory bandwidth (assumed 10<sup>12</sup> bytes a second) and touches about three times its memory per pass. These are order-of-magnitude assumptions from public GPU benchmarks, not measurements; real numbers move with every hardware generation. The ratios between the rows are what matter.</p>
+
+<h3 id="pw-algos">The four password hashes, and their parameters</h3>
+<ul>
+  <li><b>PBKDF2</b> repeats HMAC c times and XORs the results (<code>U1 = HMAC(pw, salt ‖ 1)</code>, <code>U2 = HMAC(pw, U1)</code>, …). Simple, available everywhere, and approved for FIPS-140 setups, but not memory-hard: a GPU runs it well.</li>
+  <li><b>bcrypt</b> (1999) is built on the Blowfish cipher's slow key setup, repeated 2<sup>cost</sup> times. Cost 10 means 1,024 rounds; each +1 doubles the time. It uses 4 KiB of memory, which hurts GPUs a little. It reads at most 72 bytes of the password; recent Spring Security versions refuse to hash a longer one.</li>
+  <li><b>scrypt</b> (2009) fills a large table with pseudo-random data and then reads it in a data-dependent order, so it needs the whole table in memory. Parameters N (memory and time), r (block size), p (parallelism).</li>
+  <li><b>Argon2id</b> won the Password Hashing Competition in 2015. Parameters: memory m, passes t, parallelism p. The "id" variant mixes the side-channel-resistant Argon2i with the GPU-resistant Argon2d, and is the one to use.</li>
+</ul>
+<div class="tablewrap"><table>
+  <thead><tr><th>Algorithm</th><th>OWASP minimum (Password Storage Cheat Sheet, 2026)</th><th>Spring Security's current factory defaults</th></tr></thead>
+  <tbody>
+    <tr><td>Argon2id</td><td>m = 19 MiB, t = 2, p = 1 (or equivalent trade-offs such as 46 MiB with t = 1)</td><td><code>defaultsForSpringSecurity_v5_8()</code>: 16 MiB, t = 2, p = 1</td></tr>
+    <tr><td>scrypt</td><td>N = 2<sup>17</sup> (128 MiB), r = 8, p = 1</td><td><code>defaultsForSpringSecurity_v5_8()</code></td></tr>
+    <tr><td>bcrypt</td><td>cost 10 or more, passwords up to 72 bytes; "legacy systems"</td><td><code>new BCryptPasswordEncoder()</code>: strength 10</td></tr>
+    <tr><td>PBKDF2</td><td>600,000 iterations with HMAC-SHA-256 (when FIPS-140 is required)</td><td><code>defaultsForSpringSecurity_v5_8()</code>: 310,000, HMAC-SHA-256</td></tr>
+  </tbody>
+</table></div>
+<p>Two of Spring's defaults sit below today's OWASP numbers, because each was fixed when it was introduced and changing it would change existing hashes. Choose parameters explicitly. OWASP's own advice is to tune the cost on your hardware so that one hash takes well under a second; <code>Pbkdf2Demo.java</code> prints the time for 600,000 iterations on your machine (about 0.17 s on the machine this page was written on).</p>
+<p><strong>A pepper</strong> is one more secret, shared by all users and kept outside the database (in a secrets vault or HSM). You either mix it in before hashing or HMAC the stored hash with it. A database dump alone is then useless. The cost: if the pepper leaks or must change, every user needs a new hash, which you can only compute when they next log in.</p>
+
+<h3 id="spring-pw">Spring Security's DelegatingPasswordEncoder</h3>
+<p><code>PasswordEncoderFactories.<wbr>createDelegatingPasswordEncoder()</code> returns an encoder that writes the algorithm's id in braces in front of every hash:</p>
+<pre class="code"><code>{bcrypt}$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy
+{argon2@SpringSecurity_v5_8}$argon2id$v=19$m=16384,t=2,p=1$...
+{pbkdf2@SpringSecurity_v5_8}...  (salt and hash, hex)</code></pre>
+<p>In the Spring Security source, the default id for new hashes is <code>bcrypt</code>, and the map also knows argon2, pbkdf2, scrypt, the legacy ids (MD5, SHA-1, noop, ldap) and the <code>@SpringSecurity_v5_8</code> variants. To check a login it reads the prefix, picks that encoder, and compares. The bcrypt string itself carries its version (<code>2a</code>), cost (<code>10</code>), 22 characters of salt and 31 of hash, so nothing else needs storing.</p>
+<p>This gives you <dfn>algorithm agility</dfn>: old and new hashes live side by side. <code>upgradeEncoding</code> returns true when a stored hash uses another id, or a lower bcrypt strength than configured. If you register a <code>UserDetailsPasswordService</code>, <code>DaoAuthenticationProvider</code> re-hashes the password on the next successful login (the only moment you have it in plain text) and saves the new value.</p>
+<pre class="code"><code>@Bean
+PasswordEncoder passwordEncoder() {
+    String idForEncode = "argon2id";
+    Map&lt;String, PasswordEncoder&gt; encoders = new HashMap&lt;&gt;();
+    encoders.put(idForEncode, new Argon2PasswordEncoder(16, 32, 1, 19 * 1024, 2)); // salt, hash, p, m KiB, t
+    encoders.put("bcrypt", new BCryptPasswordEncoder());          // keep reading old hashes
+    return new DelegatingPasswordEncoder(idForEncode, encoders);
+}</code></pre>
+<p><code>Argon2PasswordEncoder</code> and <code>SCryptPasswordEncoder</code> need the Bouncy Castle library on the classpath; bcrypt and PBKDF2 do not. A sketch of what PBKDF2 does inside, from <code>Pbkdf2Demo.java</code>, which asserts that it matches <code>SecretKeyFactory.<wbr>getInstance("PBKDF2WithHmacSHA256")</code>:</p>
+<pre class="code"><code>// FOR LEARNING ONLY: one 32-byte output block of PBKDF2-HMAC-SHA256
+static byte[] byHand(byte[] password, byte[] salt, int iterations) throws Exception {
+    Mac mac = Mac.getInstance("HmacSHA256");
+    mac.init(new SecretKeySpec(password, "HmacSHA256"));
+    mac.update(salt);
+    byte[] u = mac.doFinal(new byte[] {0, 0, 0, 1}); // U1 = HMAC(pw, salt || block 1)
+    byte[] out = u.clone();
+    for (int i = 1; i &lt; iterations; i++) {
+        u = mac.doFinal(u);                            // Ui = HMAC(pw, U(i-1))
+        for (int j = 0; j &lt; out.length; j++) out[j] ^= u[j];
+    }
+    return out;                                        // cost: c HMACs per guess
+}</code></pre>
+<p><strong>Beyond hashing.</strong> A slow hash protects a leaked table. It does nothing against an attacker guessing online through your login form. For that, rate-limit by account and by IP (<a href="32-rate-limiting-scheduling.html">page 32</a>), reject passwords found in known breaches at sign-up, and offer a second factor.</p>
+
+<!-- ============================================================ -->
+<h2 id="symmetric">Encrypting data: block ciphers, modes and AES-GCM</h2>
+<p><strong>The concrete problem.</strong> Your <code>customers</code> table has an <code>iban</code> column. Compliance says it must be encrypted at rest, so that a database dump or a curious analyst with read access sees nothing useful. Your service must still read it to pay refunds.</p>
+<p><strong>The building block.</strong> A <dfn>block cipher</dfn> is a keyed permutation of fixed-size blocks: with key K it maps every 128-bit input to a different 128-bit output, and with K you can map it back. Without K, the output looks random. <dfn>AES</dfn> is the block cipher everyone uses: 128-bit blocks, keys of 128 or 256 bits, and hardware instructions in every server CPU. A block cipher alone encrypts exactly 16 bytes. A <dfn>mode of operation</dfn> says how to encrypt a longer message with it.</p>
+<p><strong>The obvious mode, and what goes wrong.</strong> Cut the message into 16-byte blocks and encrypt each one separately. That is <dfn>ECB</dfn> (electronic codebook). Equal plaintext blocks give equal ciphertext blocks, so patterns survive encryption. The classic demonstration encrypts a picture: the colours turn to noise, but the outline stays. Draw something below.</p>
+<figure class="viz" data-viz="p50-ecb" data-title="Encrypt a picture in ECB and CTR mode" data-tag="try it" data-hint="Drag on your picture to draw (pick a colour first). In the ECB panel your shape stays visible, because every all-background block encrypts to the same thing. In the CTR panel it is gone. Press New key: ECB changes colours but keeps the shape."></figure>
+<p>The widget's cipher is a toy: a 4-round <dfn>Feistel network</dfn> (a structure that builds a reversible permutation from any mixing function) on 8-bit blocks of 2 × 2 pixels with 2 bits each, so that you can see the blocks. AES on 16-byte blocks leaks in exactly the same way. In a database, ECB tells the attacker which customers share an IBAN prefix or a salary. Java's <code>Cipher.getInstance("AES")</code> on its own picks a default mode and padding chosen by the provider, which for the JDK's provider is ECB; always spell out the full transformation.</p>
+
+<h3 id="ctr">CTR: turn the block cipher into a stream of random-looking bytes</h3>
+<p><dfn>Counter mode</dfn> (CTR) never encrypts the data with AES. It encrypts a counter: block i of keystream is AES<sub>K</sub>(nonce ‖ i). Then ciphertext = plaintext ⊕ keystream. A <dfn>nonce</dfn> ("number used once") is a value that must never repeat with the same key; it need not be secret and travels with the ciphertext. Every position gets a different mask, so equal plaintext blocks no longer look equal. Encryption and decryption are the same operation, blocks can be processed in parallel, and no padding is needed.</p>
+<p>CTR has two weak spots. First, if a nonce repeats, two messages share a keystream, and c<sub>1</sub> ⊕ c<sub>2</sub> = p<sub>1</sub> ⊕ p<sub>2</sub>: the key cancels out, and known or guessable parts of one message reveal the other. Second, CTR is <dfn>malleable</dfn>: flipping bit j of the ciphertext flips bit j of the plaintext. An attacker who knows a field is "amount=100" can change it to "amount=900" without the key. Encryption without integrity is not enough.</p>
+
+<h3 id="gcm">AES-GCM: authenticated encryption</h3>
+<p><dfn>Authenticated encryption with associated data</dfn> (AEAD) gives confidentiality and integrity in one call. <dfn>AES-GCM</dfn> is CTR mode plus a 128-bit <dfn>authentication tag</dfn> computed over the ciphertext with a fast polynomial MAC (GHASH). Decryption first checks the tag and returns nothing if anything changed. The <dfn>associated data</dfn> (AAD) is extra data that is authenticated but not encrypted: put the row id there, and a ciphertext copied into another customer's row fails to decrypt.</p>
+<pre class="code"><code>// AesGcmDemo.java: the library path. Layout: nonce (12) || ciphertext || tag (16)
+static byte[] encrypt(SecretKey key, byte[] plain, byte[] aad) throws Exception {
+    byte[] nonce = new byte[12];
+    RND.nextBytes(nonce);                          // fresh random 96-bit nonce per message
+    Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+    c.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(128, nonce));
+    c.updateAAD(aad);                              // e.g. "customer:42"
+    byte[] ct = c.doFinal(plain);                  // ciphertext with the tag appended
+    byte[] out = Arrays.copyOf(nonce, 12 + ct.length);
+    System.arraycopy(ct, 0, out, 12, ct.length);
+    return out;
+}
+// decrypt: same Cipher with DECRYPT_MODE; doFinal throws AEADBadTagException
+// if one bit of the nonce, ciphertext, tag or AAD changed</code></pre>
+<p>The tests flip a ciphertext bit and a tag bit, change the AAD and use a wrong key, and assert that each throws <code>AEADBadTagException</code>. Costs: the ciphertext is as long as the plaintext, plus 12 bytes of nonce and 16 of tag; speed is several gigabytes a second per core with AES hardware instructions.</p>
+<div class="warn"><b>Never reuse a nonce with the same GCM key.</b> Reuse leaks p<sub>1</sub> ⊕ p<sub>2</sub> as in CTR, and worse, two messages under one nonce let an attacker solve for the GHASH authentication key and forge tags for any message. With random 96-bit nonces, NIST's guidance caps one key at 2<sup>32</sup> encryptions; rotate keys long before that. The JDK refuses to encrypt twice with the same key and nonce on one <code>Cipher</code> object (it throws <code>IllegalStateException</code>), but a new object, a restarted service or a counter that resets cannot be checked.</div>
+<p><strong>ChaCha20-Poly1305</strong> is the other AEAD in common use (<code>Cipher.getInstance("ChaCha20-Poly1305")</code> since Java 11). It uses only additions, rotations and XORs, so it is fast in software on CPUs without AES instructions, such as many phones. Same rules: unique nonce, check the tag. TLS 1.3 offers both: <code>TLS_AES_128_GCM_SHA256</code> (which every implementation must support), <code>TLS_AES_256_GCM_SHA384</code> and <code>TLS_CHACHA20_POLY1305_SHA256</code>.</p>
+<p><strong>Where the key lives.</strong> The hard part of encrypting a column is not AES; it is the key. Put it in a key management service or vault, not in <code>application.yml</code>, and use <dfn>envelope encryption</dfn>: each row or table is encrypted with a data key, and the data key is stored encrypted under a master key that never leaves the KMS. The design question <a href="#q50-pii-encryption">at the end of the page</a> walks through rotation.</p>
+
+<!-- ============================================================ -->
+<h2 id="dh">Agreeing on a key in public: Diffie-Hellman</h2>
+<p><strong>The concrete problem.</strong> AES-GCM needs both sides to hold the same key. Your browser and a server have never met, and every byte between them can be read. How do they agree on a key that an eavesdropper does not learn?</p>
+<p><strong>The obvious way, and what goes wrong.</strong> The server picks a key and sends it. The eavesdropper reads it. Sending it "encrypted" needs a key you do not have yet.</p>
+<div class="analogy"><div class="ico">🎨</div><div><div class="t">Mixing paint</div><p>Alice and Bob agree in public on a base colour. Each adds a secret colour and sends the mix. Each then adds their own secret to the other's mix. Both end with base + secret A + secret B. Eve saw both mixes, but cannot separate a mix back into its parts.</p></div></div>
+<p><strong>The idea.</strong> <dfn>Diffie-Hellman</dfn> (DH) uses an operation that is fast forwards and slow backwards. Fix a public prime p and a base g. Alice picks a secret a and sends A = g<sup>a</sup> mod p. Bob picks b and sends B = g<sup>b</sup> mod p. Alice computes B<sup>a</sup> = g<sup>ba</sup>, Bob computes A<sup>b</sup> = g<sup>ab</sup>: the same number. Eve sees g, p, A and B. To get the key she must find a from A, which is called the <dfn>discrete logarithm</dfn> problem, and no known method solves it quickly for a large, well-chosen p.</p>
+<figure class="viz" data-viz="p50-dh" data-title="Diffie-Hellman with numbers small enough to check by hand" data-tag="try it" data-hint="Change Alice's and Bob's secrets: the shared key always matches. Eve's brute force needs at most p tries here. Try g = 2 with p = 23: it produces only 11 values, so the key space is half as big. Then press Bigger prime: Eve needs thousands of tries; with a 2048-bit p she would need about 2^2048."></figure>
+<p><strong>Costs.</strong> Computing g<sup>a</sup> mod p takes about log₂ a squarings and multiplications by <dfn>square-and-multiply</dfn> (go through a's bits; square at each bit, multiply by g when the bit is 1), so a 2048-bit exponent costs about 3,000 modular multiplications. The best known attacks on the discrete log in a 2048-bit group are far beyond any computer. Real systems use either such a group or, more often today, an elliptic curve (X25519), which gives the same security with 32-byte keys.</p>
+<p><strong>What DH does not do.</strong> It does not say who is on the other side. An active attacker in the middle runs one DH with Alice and another with Bob, and relays. Both "secure" channels end at the attacker. DH must be combined with authentication: in TLS, the server signs the handshake with its certificate's key (<a href="#tls">below</a>). And use fresh secrets for every connection (<dfn>ephemeral</dfn> DH, written DHE or ECDHE): once both sides delete a and b, nobody can recompute that session's key later, not even with the server's long-term private key. That property is called <dfn>forward secrecy</dfn>.</p>
+
+<!-- ============================================================ -->
+<h2 id="rsa">RSA: a public key that locks and a private key that unlocks</h2>
+<p><strong>The idea.</strong> <dfn>Public-key cryptography</dfn> gives each party two keys. The <dfn>public key</dfn> can be published. The <dfn>private key</dfn> is kept secret. What one does, only the other can undo. <dfn>RSA</dfn> (1977) builds this from multiplying primes: multiplying two 1,024-bit primes takes microseconds, while factoring their product back has never been done for numbers that size.</p>
+<ol class="steps">
+  <li><b>Key generation.</b> Pick two secret primes p and q. Publish n = p × q. Compute φ = (p − 1)(q − 1), which needs p and q. Pick a public exponent e (65537 in practice) and find the private exponent d with d × e = 1 (mod φ), using the extended Euclidean algorithm.</li>
+  <li><b>Encrypt</b> a number m &lt; n with the public key: c = m<sup>e</sup> mod n. <b>Decrypt</b> with the private key: m = c<sup>d</sup> mod n. It works because raising to e and then to d is raising to a power that is 1 more than a multiple of φ, which gives m back (Euler's theorem).</li>
+  <li><b>Sign</b> with the private key: s = m<sup>d</sup> mod n, where m is a hash of the document. <b>Verify</b> with the public key: s<sup>e</sup> mod n should equal m.</li>
+</ol>
+<figure class="viz" data-viz="p50-rsa" data-title="Toy RSA, step by step" data-hint="Play the classic example p = 61, q = 53, e = 17: the table finds d = 2753 with the extended Euclidean algorithm, then 65 encrypts to 2790 and decrypts back. The last step shows the textbook attack. Switch to sign, or try your own primes (101 and 113, with e = 3)."></figure>
+<p><strong>Why "textbook" RSA, exactly as above, is insecure.</strong></p>
+<ul>
+  <li><b>It is deterministic.</b> The same m always gives the same c. If the message is "yes" or "no", an attacker encrypts both with your public key and compares.</li>
+  <li><b>It is malleable.</b> (m<sub>1</sub>)<sup>e</sup> × (m<sub>2</sub>)<sup>e</sup> = (m<sub>1</sub>m<sub>2</sub>)<sup>e</sup>, so multiplying a ciphertext by 2<sup>e</sup> doubles the hidden message. The widget's last frame does it.</li>
+  <li><b>Small messages leak.</b> With e = 3 and m<sup>3</sup> &lt; n, no reduction mod n happens, and the cube root of c is m.</li>
+  <li><b>Signatures can be forged on junk.</b> Pick any s; m = s<sup>e</sup> mod n is a message it "signs".</li>
+</ul>
+<p><strong>The fix is padding with structure and randomness.</strong> <dfn>OAEP</dfn> (for encryption) mixes random bytes into the message before raising it to e, so equal messages give different ciphertexts and edited ciphertexts decrypt to garbage that is rejected. <dfn>PSS</dfn> (for signatures) does the same for the hash being signed. The older PKCS#1 v1.5 signature padding (used by JWT's RS256 and many certificates) is still considered fine for signatures; PKCS#1 v1.5 <em>encryption</em> has a long history of padding-oracle attacks, and TLS 1.3 removed RSA encryption altogether.</p>
+<pre class="code"><code>// ToyRsaDh.java: what you use instead of textbook RSA
+KeyPairGenerator kpg = KeyPairGenerator.getInstance("RSA");
+kpg.initialize(2048);                                       // 2048 bits minimum; 3072 for long-lived keys
+KeyPair kp = kpg.generateKeyPair();
+Cipher oaep = Cipher.getInstance("RSA/ECB/OAEPWithSHA-256AndMGF1Padding"); // "ECB" is a naming leftover
+Signature pss = Signature.getInstance("RSASSA-PSS");
+pss.setParameter(new PSSParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, 32, 1));</code></pre>
+<p><strong>Costs.</strong> Public-key operations are thousands of times slower than AES, and RSA can only encrypt a message shorter than n. So real systems never encrypt data with RSA: they encrypt or agree on a random AES key and encrypt the data with AES-GCM (<dfn>hybrid encryption</dfn>). A 2048-bit RSA signature is 256 bytes; signing (with d, a large exponent) is much slower than verifying (with e = 65537, 17 multiplications).</p>
+
+<!-- ============================================================ -->
+<h2 id="ecc">Elliptic curves, at the level of intuition</h2>
+<p>An <dfn>elliptic curve</dfn> for cryptography is the set of points (x, y) with y<sup>2</sup> = x<sup>3</sup> + ax + b, where x and y are numbers mod a large prime. There is a rule to "add" two points and get a third point on the curve (draw a line through them, take the third intersection, reflect it). Adding a base point G to itself k times gives k·G. As with g<sup>a</sup> mod p, computing k·G is fast: double-and-add, the same idea as square-and-multiply, takes about 256 steps for a 256-bit k. Recovering k from k·G is the <dfn>elliptic-curve discrete log</dfn> problem, which is much harder than the ordinary discrete log for the same key size.</p>
+<p>That is why curve keys are short: a 256-bit curve key gives about the security of a 3,072-bit RSA key (128-bit security in NIST's comparison tables). Three uses you will see:</p>
+<ul>
+  <li><b>X25519</b>: Diffie-Hellman on Curve25519. The key share in most TLS 1.3 handshakes. Java 11+: <code>KeyAgreement.getInstance("X25519")</code>.</li>
+  <li><b>ECDSA</b> on P-256: signatures; JWT's <code>ES256</code>, many TLS certificates. <code>Signature.getInstance("SHA256withECDSA")</code>.</li>
+  <li><b>Ed25519</b>: signatures on an Edwards form of Curve25519 (RFC 8032), designed to be hard to misuse. Java 15+: <code>Signature.getInstance("Ed25519")</code>. Also used for SSH keys and Git commit signing.</li>
+</ul>
+<h3 id="ecdsa-nonce">ECDSA nonce reuse gives away the private key</h3>
+<p>Every ECDSA signature uses a fresh secret number k, the signing nonce. With private key d, message hash z, and r taken from k·G, the signature is r and s = k<sup>−1</sup>(z + r·d) mod n. Two signatures made with the same k share the same r, and then:</p>
+<p class="center"><code>k = (z₁ − z₂) / (s₁ − s₂)   and then   d = (s₁·k − z₁) / r   (all mod n)</code></p>
+<p>Two equations, two unknowns: anyone holding both signatures computes the private key. This is not theory: in 2010 a team showed that a game console's signing key used the same k for every signature, and recovered the key that signed all its software. Even a slightly biased k (a few predictable bits) leaks the key over many signatures, through lattice attacks. Ed25519 avoids the problem by deriving k from a hash of the private key and the message (<dfn>deterministic nonces</dfn>), so no random generator is involved; RFC 6979 does the same for ECDSA. Use the library and this is handled for you.</p>
+
+<!-- ============================================================ -->
+<h2 id="signatures">Signatures, MACs and certificates</h2>
+<p>A <dfn>digital signature</dfn> is the public-key version of a MAC: the private key makes it, the public key checks it. The difference matters whenever more than two parties are involved.</p>
+<div class="versus">
+  <div><h4>MAC (HMAC-SHA256)</h4><ul><li>One shared secret key</li><li>Whoever can check can also create</li><li>Proves "someone with the key", not who</li><li>Microseconds; 32-byte tag</li><li>Key must reach each verifier secretly</li></ul><div class="pick">Pick for two parties that already share a secret: webhooks, session cookies, internal service calls.</div></div>
+  <div><h4>Signature (Ed25519, ECDSA, RSA-PSS)</h4><ul><li>Private key signs, public key verifies</li><li>Verifiers cannot create signatures</li><li>Proves which key signed (non-repudiation)</li><li>Slower; 64 to 256+ bytes</li><li>Public key can be published</li></ul><div class="pick">Pick when many parties verify, or when verifiers must not be able to sign: releases, JWTs across many services, certificates.</div></div>
+</div>
+<p>Signing a large file means signing its hash, so a signature is only as strong as the hash's collision resistance: that is why certificates signed with MD5 or SHA-1 were retired.</p>
+<h3 id="certificates">Certificates and chains of trust</h3>
+<p><strong>The problem.</strong> A signature proves that a message was signed by the private key for public key P. But is P really the key of <code>shop.example</code>, or the key of an attacker in the middle? You need someone you already trust to vouch for the binding between a name and a key.</p>
+<p><strong>The idea.</strong> An <dfn>X.509 certificate</dfn> is a signed statement: "the public key P belongs to the subject <code>shop.example</code>, valid from date A to date B", plus extensions saying what the key may be used for. The signer is a <dfn>certificate authority</dfn> (CA). Your operating system, browser or JDK ships a <dfn>trust store</dfn> (in Java, the <code>cacerts</code> file) with on the order of a hundred root CA certificates that you trust by decision, not by proof. Roots are kept offline, so they sign <dfn>intermediate</dfn> CA certificates, and intermediates sign the servers' certificates.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 212" role="img" aria-label="A chain of trust: the root CA in the trust store signs the intermediate CA, which signs the leaf certificate for shop.example; the server sends leaf and intermediate">
+  <defs><marker id="p50f3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box g" x="10" y="10" width="190" height="52" rx="8"/><text class="f-t" x="105" y="32" text-anchor="middle">Root CA</text><text class="f-s" x="105" y="50" text-anchor="middle">self-signed, in trust store</text>
+  <rect class="f-box a" x="10" y="80" width="190" height="52" rx="8"/><text class="f-t" x="105" y="102" text-anchor="middle">Intermediate CA</text><text class="f-s" x="105" y="120" text-anchor="middle">CA: true, signed by root</text>
+  <rect class="f-box y" x="10" y="150" width="190" height="52" rx="8"/><text class="f-t" x="105" y="172" text-anchor="middle">shop.example</text><text class="f-s" x="105" y="190" text-anchor="middle">signed by intermediate</text>
+  <path class="f-line" d="M105,62 V76" marker-end="url(#p50f3)"/>
+  <path class="f-line" d="M105,132 V146" marker-end="url(#p50f3)"/>
+  <rect class="f-box" x="240" y="80" width="194" height="122" rx="8"/>
+  <text class="f-t" x="337" y="102" text-anchor="middle">server sends</text>
+  <text class="f-s" x="337" y="126" text-anchor="middle">leaf + intermediate</text>
+  <text class="f-t" x="337" y="156" text-anchor="middle">client has</text>
+  <text class="f-s" x="337" y="180" text-anchor="middle">the root, in its store</text>
+  <path class="f-line f-dash" d="M200,36 C226,36 226,150 236,154" marker-end="url(#p50f3)"/>
+</svg>
+<figcaption>Each arrow is a signature: the certificate above signed the one below. The client trusts the chain only if it ends at a root it already has.</figcaption>
+</figure>
+<p><strong>How a browser (or Java's TLS client) validates the chain</strong>, at the level of intuition:</p>
+<ol class="steps">
+  <li><b>Build a path</b> from the server's leaf certificate, through the intermediates it sent, to a root in the trust store, by matching each certificate's issuer to the next one's subject.</li>
+  <li><b>Check every signature</b> on the path with the issuer's public key.</li>
+  <li><b>Check dates</b>: now is between "not before" and "not after" for every certificate.</li>
+  <li><b>Check the name</b>: the host you asked for must match a name in the leaf's Subject Alternative Name extension (<code>*.shop.example</code> covers one level of subdomain).</li>
+  <li><b>Check the roles</b>: every certificate that signed another must say it is a CA (basic constraints), and the leaf's key usage must allow TLS server authentication.</li>
+  <li><b>Check revocation and transparency</b>: whether the certificate was revoked (browsers use their own pushed revocation lists more than live OCSP queries), and, in major browsers, that the certificate was logged in public Certificate Transparency logs (<a href="#merkle">below</a>).</li>
+  <li><b>Then check the handshake signature</b>: the server must prove it holds the leaf's private key by signing this connection's handshake.</li>
+</ol>
+<p>Steps 1 to 6 only say that the certificate is genuine. A certificate is public, and anyone can send a copy. Step 7 is what ties it to the server you are talking to now.</p>
+
+<!-- ============================================================ -->
+<h2 id="tls">TLS 1.3: the pieces together</h2>
+<p>Every HTTPS request your Spring Boot service makes or serves starts with a TLS handshake. TLS 1.3 (RFC 8446, 2018; in Java since 11) uses each primitive from this page once. ECDHE agrees on a key, a signature authenticates the server, and HMAC protects the handshake. A hash-based key derivation (HKDF) turns the shared secret into keys, and AES-GCM or ChaCha20-Poly1305 protects the data. Step through it.</p>
+<figure class="viz" data-viz="p50-tls" data-title="The TLS 1.3 handshake, message by message" data-hint="Play the full handshake: two plaintext messages, then everything is encrypted. Watch what the client and server know after each one. Then switch to 0-RTT resumption, and to the replay scenario to see why 0-RTT requests must be safe to run twice."></figure>
+<p>The message flow follows RFC 8446's figure for a full handshake (the working-group revision of the RFC keeps the same flow). The important points:</p>
+<ul>
+  <li><b>Key exchange first.</b> ClientHello carries the client's ECDHE key share; ServerHello carries the server's. Everything after ServerHello is encrypted, including the certificate (in TLS 1.2 it travelled in the clear).</li>
+  <li><b>CertificateVerify</b> is a signature with the certificate's private key over a hash of the whole handshake so far, including both key shares. A man in the middle who substitutes its own key share would need the server's private key to sign the changed transcript.</li>
+  <li><b>Finished</b> is an HMAC over the whole handshake. It confirms that both sides saw the same messages and derived the same keys.</li>
+  <li><b>One round trip.</b> The client sends its first request right after its Finished, one round trip after ClientHello. TLS 1.2 needed two.</li>
+  <li><b>Forward secrecy, always.</b> TLS 1.3 removed static RSA key exchange; every full handshake uses ephemeral (EC)DHE. A recording of today's traffic stays safe even if the certificate's key leaks next year.</li>
+  <li><b>0-RTT has a cost.</b> A resuming client can send data in its first flight, encrypted with keys from a pre-shared key. RFC 8446 says plainly that this data is not forward secret and has no replay protection between connections. Allow it only for idempotent requests.</li>
+</ul>
+<p><strong>What TLS does not hide.</strong> IP addresses, the timing and sizes of records, and usually the server name: the client sends it in the clear in ClientHello (the SNI extension) so that the server can pick a certificate, unless both sides support Encrypted Client Hello.</p>
+
+<!-- ============================================================ -->
+<h2 id="jwt">JWTs: signed claims, and the classic mistakes</h2>
+<p><strong>The concrete problem.</strong> A login server authenticates users; 30 Spring Boot services must know who is calling them. Looking up a session in a shared database on every request couples all 30 services to that database.</p>
+<p><strong>The idea.</strong> The login server gives the client a signed statement, and each service checks the signature locally. A <dfn>JWT</dfn> (JSON Web Token) is such a statement in a compact form: three Base64url-encoded parts joined by dots, <code>header.payload.signature</code>.</p>
+<ul>
+  <li>The <b>header</b> names the algorithm and often a key id: <code>{"alg":"RS256","typ":"JWT","kid":"2027-01"}</code>.</li>
+  <li>The <b>payload</b> holds <dfn>claims</dfn>: <code>iss</code> (issuer: who made it), <code>sub</code> (subject: the user), <code>aud</code> (audience: which service it is for), <code>exp</code> (expiry time, in seconds since 1970), <code>nbf</code> (not before), <code>iat</code> (issued at), <code>jti</code> (a unique id), and anything else, such as roles.</li>
+  <li>The <b>signature</b> covers <code>header.payload</code> exactly as encoded.</li>
+</ul>
+<p><dfn>Base64url</dfn> is an encoding, not encryption: anyone holding the token can read every claim. The signature only stops them from changing it.</p>
+<p><strong>HS256 or RS256/ES256?</strong> <code>HS256</code> is HMAC-SHA256 with a shared secret. Every service that can verify a token can also mint one, for any user, so one leaked config file in any of 30 services forges admin tokens everywhere. <code>RS256</code> (RSA PKCS#1 v1.5 with SHA-256) and <code>ES256</code> (ECDSA on P-256) are signatures: the login server keeps the private key, and services fetch public keys from a <dfn>JWKS</dfn> endpoint (a JSON list of public keys with ids). Use a signature algorithm whenever more than one service verifies. If you do use HS256, the secret must be at least 256 random bits: a JWT is a known message plus its tag, so a weak secret can be brute-forced offline from a single token.</p>
+<figure class="viz" data-viz="p50-jwt" data-title="Decode and validate a JWT, as a strict and a naive server would" data-tag="try it" data-hint="Pick each demo token in turn. Valid ones pass every check. For alg: none and the RS256 to HS256 confusion, switch to the naive verifier: it accepts both. Move the clock past 16 minutes to expire a token. Edit a character of the payload to break the signature. Every computation happens in this page; nothing is sent."></figure>
+<p>The widget signs and checks HS256 with its own HMAC, and RS256 with a 1,024-bit demo RSA key made for this page (too small for real use, and its private half is in the page's source). The classic pitfalls, each one a preset:</p>
+<ol class="steps">
+  <li><b><code>alg: none</code>.</b> The JWT standards define an "unsecured" token with no signature. A library that reads the algorithm from the header and supports <code>none</code> accepts any token an attacker writes. Reject it.</li>
+  <li><b>Algorithm confusion (RS256 → HS256).</b> The server is configured with an RSA <em>public</em> key. The attacker sends a token with <code>alg: HS256</code>, tagged with HMAC using the public key's text as the secret. A verifier that picks the algorithm from the header runs HMAC with "its key", which is that same public text, and the tag matches. The public key is public, so anyone can forge. The fix for both: the server's configuration, never the token, fixes the algorithm and the key.</li>
+  <li><b>Not checking <code>exp</code>, <code>aud</code>, <code>iss</code>.</b> A valid signature proves who issued the token, not that it is for you or still valid. Without an audience check, a token issued for a low-value service works against the payments service.</li>
+  <li><b>Secrets in the payload.</b> Anything in the payload is readable by the browser, proxies and logs. Never put passwords, card numbers or internal data there.</li>
+  <li><b>No way to revoke.</b> A JWT stays valid until <code>exp</code>, even after the user logs out or is fired. Keep access tokens short (5 to 15 minutes), use refresh tokens that the login server can revoke, and, if you must cut off one token now, keep a short denylist of <code>jti</code> values until they expire.</li>
+</ol>
+<p>The core of a strict verifier, from <code>JwtHs256.java</code> (for learning; its <code>main</code> asserts every case above):</p>
+<pre class="code"><code>// FOR LEARNING ONLY. In Spring, the resource server does all of this.
+static String verify(String jwt, byte[] key, String issuer, String audience, long nowSec) throws Exception {
+    if (key.length &lt; 32) return "key shorter than 256 bits";
+    String[] p = jwt.split("\\.", -1);
+    if (p.length != 3) return "not three parts";
+    Map&lt;String, Object&gt; header = parse(new String(D64.decode(p[0]), UTF_8));
+    if (!"HS256".equals(header.get("alg"))) return "alg not allowed";   // pinned, not read
+    byte[] want = hmac(key, p[0] + "." + p[1]);
+    if (!MessageDigest.isEqual(want, D64.decode(p[2]))) return "bad signature";
+    Map&lt;String, Object&gt; c = parse(new String(D64.decode(p[1]), UTF_8)); // only now trust it
+    long skew = 60;
+    if (!(c.get("exp") instanceof Long exp)) return "no exp";
+    if (nowSec &gt; exp + skew) return "expired";
+    if (!issuer.equals(c.get("iss"))) return "wrong issuer";
+    Object aud = c.get("aud");
+    if (!(audience.equals(aud) || (aud instanceof List&lt;?&gt; l &amp;&amp; l.contains(audience))))
+        return "wrong audience";
+    return "ok";
+}</code></pre>
+<h3 id="spring-jwt">Spring Security as a resource server</h3>
+<p>With <code>spring-boot-starter-oauth2-resource-server</code>, you configure and Spring validates:</p>
+<pre class="code"><code>spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: https://auth.shop.example   # discovers the JWKS, checks iss
+          audiences: orders-api                   # checks aud
+
+@Bean
+SecurityFilterChain api(HttpSecurity http) throws Exception {
+    return http
+        .authorizeHttpRequests(a -&gt; a.anyRequest().authenticated())
+        .oauth2ResourceServer(o -&gt; o.jwt(Customizer.withDefaults()))
+        .build();
+}</code></pre>
+<p>What the Spring Security source does by default: <code>NimbusJwtDecoder</code> built from a JWK set URI accepts RS256 unless you list other algorithms, so <code>alg: none</code> and HS256 tokens are rejected. <code>JwtValidators.createDefault()</code> checks <code>exp</code> and <code>nbf</code> with 60 seconds of clock skew; the issuer is checked when you configure it; the audience is checked only when you configure <code>audiences</code> (a Spring Boot property) or add a validator yourself. Keys are matched by <code>kid</code> and fetched from the JWKS, which is how the login server rotates keys: publish the new key, start signing with it, remove the old one after the longest token lifetime.</p>
+<p><strong>Session cookie or JWT?</strong> For one Spring Boot app serving its own web pages, a server-side session (an opaque random id in an <code>HttpOnly</code>, <code>Secure</code>, <code>SameSite</code> cookie, with the data in Spring Session's store) is simpler and revocable at once. JWTs pay off when many services verify without calling back. The interview question <a href="#q50-session-vs-jwt">below</a> compares them in detail.</p>
+
+<!-- ============================================================ -->
+<h2 id="merkle">Merkle proofs and transparency logs</h2>
+<p><strong>The concrete problem.</strong> In 2011 a compromised CA issued certificates for major domains that it had no right to issue. Every one of them passed chain validation, because a trusted CA had signed it. Domain owners had no way to see that a certificate for their name existed.</p>
+<p><strong>The idea.</strong> Make every certificate public. <dfn>Certificate Transparency</dfn> (CT, RFC 6962) runs public, append-only logs. A CA submits each certificate to logs before or when it issues it, and gets back a <dfn>signed certificate timestamp</dfn> (SCT): the log's signed promise to include it. Chrome and Safari require valid SCTs for publicly trusted certificates, and domain owners run monitors that watch the logs for certificates with their names.</p>
+<p>A log might hold billions of entries. How can a browser check that one certificate is really in it, without downloading the log? The log is a <a href="39-distributed-algorithms.html#merkle">Merkle tree</a>, and the log signs only the root hash (with the tree size). An <dfn>inclusion proof</dfn> (RFC 6962 calls it an audit path) for one entry is the list of sibling hashes on the way from that leaf to the root. You hash your leaf, combine it with each sibling in turn, and compare the result with the signed root.</p>
+<figure class="viz" data-viz="p50-merkle" data-title="Check that a certificate is in the log" data-tag="try it" data-hint="Click any leaf: its proof is the amber nodes, and you recompute the nodes on its path to the root. Press Tamper: the leaf's hash changes, and the recomputed root no longer matches. Edit the list to 3, 5 or 8 entries to see the RFC 6962 tree shape for sizes that are not powers of two."></figure>
+<p><strong>Costs.</strong> A proof among n entries has about log₂ n hashes, because each level halves the tree: 20 hashes (640 bytes) for a million entries, about 30 for a billion. Checking it costs the same number of SHA-256 calls.</p>
+<p><strong>Two details from RFC 6962.</strong> First, leaves and inner nodes are hashed differently: a leaf is SHA-256(0x00 ‖ data), an inner node SHA-256(0x01 ‖ left ‖ right). Without the different prefixes, an attacker could present an inner node's two child hashes as if they were one leaf's data, and "prove" an entry that was never added (a second-preimage trick). Second, a tree of n leaves splits at the largest power of two smaller than n, so the left part is always a complete tree; the widget and <code>MerkleProof.java</code> follow that rule. Logs also give <dfn>consistency proofs</dfn>: that the tree of size n<sub>2</sub> extends the tree of size n<sub>1</sub> without changing any old entry, so a log cannot quietly rewrite history.</p>
+<pre class="code"><code>// MerkleProof.java: recompute the root from one leaf and its audit path
+static boolean verify(byte[] data, int m, int n, List&lt;byte[]&gt; path, byte[] root) {
+    byte[] h = leaf(data);                          // SHA-256(0x00 || data)
+    int fn = m, sn = n - 1;                         // my index, the last index
+    for (byte[] sib : path) {
+        if (sn == 0) return false;
+        if ((fn &amp; 1) == 1 || fn == sn) {           // I am a right child (or the lone last node)
+            h = node(sib, h);                       // SHA-256(0x01 || sib || h)
+            while ((fn &amp; 1) == 0 &amp;&amp; fn != 0) { fn &gt;&gt;= 1; sn &gt;&gt;= 1; }
+        } else h = node(h, sib);                    // I am a left child
+        fn &gt;&gt;= 1; sn &gt;&gt;= 1;
+    }
+    return sn == 0 &amp;&amp; MessageDigest.isEqual(h, root);
+}</code></pre>
+<p><strong>The same structure elsewhere.</strong> A Git commit's id is a hash over its root tree's hash and its parents' ids (<a href="49-builds-dependencies.html#cas">page 49</a>), so each commit id fixes the whole history before it. Signing one commit (<code>git commit -S</code>, with a GPG key, or with an SSH key since Git 2.34) therefore signs everything it builds on, as far as SHA-1's collision resistance holds. Signing release artifacts (<a href="49-builds-dependencies.html#supply">page 49</a>) uses the same idea one level up: sign a hash, publish the signature, and, with tools such as Sigstore, record it in a transparency log so that a signing key used in secret leaves a public trace.</p>
+
+<!-- ============================================================ -->
+<h2 id="random">Randomness: tokens, salts, nonces and keys</h2>
+<p>Every primitive on this page assumes that some value is unpredictable: keys, salts, nonces, session ids, password-reset tokens, API keys. If the attacker can predict it, the cryptography around it does not matter.</p>
+<p><strong>What goes wrong.</strong> <code>java.util.Random</code> is a 48-bit linear congruential generator: from two consecutive <code>nextInt()</code> outputs an attacker can recover its internal state and predict every later value (<a href="43-randomized-algorithms.html#java">page 43</a> explains it). A reset token built from it, or from the current time, can be computed by anyone who requests a reset for their own account at the same moment.</p>
+<p><strong>The fix.</strong> <code>SecureRandom</code>, which draws from the operating system's cryptographic generator. In Java 21, <code>new SecureRandom()</code> is the right default; you do not need to seed it, and you should not call <code>getInstanceStrong()</code> on a server, because on some systems it can block waiting for entropy.</p>
+<pre class="code"><code>private static final SecureRandom RNG = new SecureRandom();   // thread-safe, share one
+
+static String newToken() {                     // 128 bits: session ids, reset links
+    byte[] b = new byte[16];
+    RNG.nextBytes(b);
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(b);   // 22 characters
+}</code></pre>
+<p><strong>How many bits?</strong> 128 bits of randomness means an attacker making a billion guesses a second for a century has a chance of about 10<sup>−20</sup>. By the <a href="43-randomized-algorithms.html#birthday">birthday bound</a>, two of your own random 128-bit tokens collide only after about 2<sup>64</sup> of them. A version 4 UUID has 122 random bits (6 of its 128 bits are fixed version and variant markers), and Java's <code>UUID.randomUUID()</code> uses a cryptographically strong generator, so it is an acceptable unguessable id; for secrets, prefer 32 bytes from <code>SecureRandom</code>, which says what you mean. UUID version 7 (<a href="39-distributed-algorithms.html#ids">page 39</a>) starts with a timestamp and has fewer random bits: never use it as a secret.</p>
+<p><strong>Store tokens hashed.</strong> Keep only SHA-256(token) in the database, and look up by that hash. A leaked table of hashes is useless, because nobody can find a 128-bit random value from its hash. A fast hash is enough here: slow password hashing exists only because human passwords have little randomness.</p>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which primitive for which job</h2>
+<div class="decide">
+  <div><span>"Is this file the one the release page lists?"</span><span>→</span><span>SHA-256 of the file, compared with a hash you got over a trusted channel (or a signature)</span></div>
+  <div><span>"Did our partner, who shares a key with us, send exactly this?"</span><span>→</span><span>HMAC-SHA256 with a timestamp in the signed data, constant-time compare</span></div>
+  <div><span>"Store user passwords"</span><span>→</span><span>Argon2id or bcrypt through Spring's DelegatingPasswordEncoder</span></div>
+  <div><span>"Encrypt a column or a file"</span><span>→</span><span>AES-GCM with a random nonce, the key in a KMS, envelope encryption</span></div>
+  <div><span>"Many parties verify, only we may sign"</span><span>→</span><span>Ed25519 or ECDSA P-256 (RSA-PSS if you must)</span></div>
+  <div><span>"Tokens for many services"</span><span>→</span><span>short-lived JWT with RS256 or ES256, algorithm pinned, aud and iss checked</span></div>
+  <div><span>"Session id, reset link, API key"</span><span>→</span><span>128+ bits from SecureRandom, stored as SHA-256</span></div>
+  <div><span>"Talk to another server"</span><span>→</span><span>TLS 1.3 (or 1.2 with ECDHE and AEAD suites); verify the certificate and host name</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>JDK crypto providers</span><span>Spring Security</span><span>every HTTPS connection</span><span>Certificate Transparency logs (RFC 6962 Merkle trees)</span><span>Git (object hashes, signed commits)</span><span>Maven Central and Gradle (checksums and PGP signatures)</span><span>GitHub webhooks (HMAC-SHA256 in <code>X-Hub-Signature-256</code>)</span><span>SSH (Ed25519 keys)</span></div>
+<ul>
+  <li><b>The JDK</b> implements all the primitives in its SunJCE, SunEC and SunJSSE providers. TLS 1.3 has been in the JDK since Java 11, X25519 and ChaCha20-Poly1305 since 11, Ed25519 since 15, SHA-3 since 9.</li>
+  <li><b>Spring Security</b> wraps the JCA for passwords (bcrypt as the default id, with argon2, scrypt and pbkdf2 available) and uses the Nimbus JOSE library to verify JWTs.</li>
+  <li><b>GitHub</b> signs each webhook delivery with HMAC-SHA256 of the body under the secret you set, in the <code>X-Hub-Signature-256</code> header; your receiver recomputes it and compares in constant time.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><b>Hand-rolled MAC</b> as <code>SHA-256(secret + body)</code>: forgeable by length extension. Use HMAC.</li>
+  <li><b>Tag compared with <code>equals</code></b>: a timing side channel. Use <code>MessageDigest.isEqual</code> on bytes.</li>
+  <li><b>Passwords hashed with SHA-256 or MD5</b>, or with a slow hash at a cost chosen ten years ago and never raised. Use the encoder's upgrade path.</li>
+  <li><b><code>Cipher.getInstance("AES")</code></b>: the JDK gives you ECB. Always write <code>AES/GCM/NoPadding</code>.</li>
+  <li><b>A GCM nonce from a counter that resets</b> on restart, or a fixed nonce in a config file: nonce reuse, then forgery. Use 12 random bytes per message and rotate keys.</li>
+  <li><b>JWT libraries trusting the header's <code>alg</code></b>, missing <code>aud</code> checks, 24-hour access tokens with no revocation, and personal data in the payload.</li>
+  <li><b>Disabling certificate checks</b> ("trust all" <code>TrustManager</code>, <code>HostnameVerifier</code> that returns true) to fix a test environment, and shipping it. Add the test CA to a trust store instead.</li>
+  <li><b>Secrets in source control, logs and URLs.</b> Reset tokens in query strings end up in access logs and the <code>Referer</code> header.</li>
+  <li><b>Keys that never rotate</b>, because rotation was never designed: no key id in the stored data, so old and new keys cannot coexist.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>System design questions where the answer is mostly a choice of primitive, a key-management plan and a list of failure cases. Each answer names the algorithm, the numbers and what can go wrong.</p>
+
+<details class="sol" id="q50-password-storage">
+  <summary><span class="badge medium">medium</span> Store passwords for 10 million users · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> 10 million accounts, peaks of 500 logins a second, and the assumption that the table will leak one day. Goal: a leaked table should cost the attacker years per strong password and should not reveal which users share a password.</p>
+    <p><strong>Scheme.</strong> Argon2id (or bcrypt where Argon2 is not available) through Spring's <code>DelegatingPasswordEncoder</code>, so every row stores <code>{id}</code> plus the algorithm's own string with parameters and a 16-byte random salt. Parameters at least OWASP's minimum (Argon2id m = 19 MiB, t = 2, p = 1; bcrypt cost 10 or more), tuned so one hash takes tens of milliseconds on your hardware.</p>
+    <p><strong>Capacity.</strong> 500 logins a second × 50 ms = 25 CPU-seconds a second, so about 25 cores just for hashing at peak, and 500 × 19 MiB ≈ 9.5 GB of RAM if all run at once. Hash on a bounded thread pool, so a flood of logins queues instead of exhausting memory; that bound is also your protection against attackers using login requests to burn your CPU.</p>
+    <p><strong>Defence in depth.</strong> A pepper in a vault (HMAC the stored hash with it), rate limits per account and per IP with backoff, a check against known-breached passwords at sign-up and password change, a 72-byte limit for bcrypt, and multi-factor login for sensitive accounts.</p>
+    <p><strong>Migration.</strong> Old SHA-1 hashes: wrap them now (store argon2(sha1hash) with a marker id) so the weak hashes disappear from the table at once, then re-hash to plain Argon2id on each user's next login. Track the share of users still on old ids; after a deadline, force a reset for the rest.</p>
+    <p><strong>Failure cases.</strong> A logging filter that prints request bodies (the password in plain text in your logs); timing differences between "unknown user" and "wrong password" (Spring hashes a dummy password to hide it); a cost that was right in 2015.</p>
+  </div>
+</details>
+
+<details class="sol" id="q50-api-keys">
+  <summary><span class="badge medium">medium</span> Design API keys for a public API, including rotation · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Customers call your API from servers with a static key. Keys must be unguessable, revocable, attributable to a customer, and rotatable without downtime. A database leak must not expose working keys.</p>
+    <p><strong>Format.</strong> <code>sk_live_</code> + a short public key id + 32 random bytes from <code>SecureRandom</code>, Base64url-encoded. The prefix makes leaked keys easy to spot (secret scanners in Git hosts look for such prefixes) and tells you the environment. Show the full key to the customer once, at creation.</p>
+    <p><strong>Storage.</strong> Store the key id, SHA-256 of the secret part, the customer, scopes, creation and last-used times, and status. Lookup: parse the id, load the row, hash the presented secret and compare with <code>MessageDigest.isEqual</code>. A fast hash is right here because the secret has 256 bits of randomness; a slow hash would only add latency.</p>
+    <p><strong>Rotation.</strong> Allow two active keys per customer. The customer creates a new key, deploys it, watches "last used" on the old key fall to zero, then revokes the old one. For a forced rotation after a leak, revoke at once and notify.</p>
+    <p><strong>Around it.</strong> TLS only (keys in headers, never in URLs, so they stay out of logs), rate limits per key, scopes (read-only keys), alerts on use from new regions, and an audit log of key creation and use.</p>
+    <p><strong>When keys are not enough.</strong> For high-value calls, sign each request instead of sending a bearer key: HMAC over method, path, timestamp and body hash with the secret, as cloud providers' request signing does. A stolen request then cannot be replayed after the timestamp window, and the secret never travels.</p>
+  </div>
+</details>
+
+<details class="sol" id="q50-webhook-signing">
+  <summary><span class="badge medium">medium</span> Sign webhooks so receivers can verify them · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> You POST events to thousands of customer URLs. Receivers must be able to check that a request came from you, was not changed, and is not an old one replayed.</p>
+    <p><strong>Scheme.</strong> A per-endpoint secret (32 random bytes) shown to the customer once. For each delivery, compute <code>HMAC-SHA256(secret, timestamp + "." + rawBody)</code> and send headers with the timestamp and the hex tag, plus a delivery id. The receiver recomputes over the <em>raw</em> bytes it received (not re-serialized JSON, which may differ), rejects timestamps older than five minutes, compares in constant time, and records delivery ids to drop duplicates.</p>
+    <p><strong>Why HMAC and not SHA-256(secret ‖ body):</strong> length extension. Why not a signature: HMAC is simpler and faster, and each customer has their own secret anyway. Choose Ed25519 signatures if receivers should verify with one published public key, so that you never hand out secrets, or if a third party must be able to check the events later.</p>
+    <p><strong>Rotation.</strong> Support two secrets per endpoint during rotation and send one signature per active secret (for example <code>v1=tagA,v1=tagB</code>); the receiver accepts the request if any matches.</p>
+    <p><strong>Delivery.</strong> Retries with exponential backoff and jitter (<a href="32-rate-limiting-scheduling.html">page 32</a>), the same delivery id on every retry so receivers stay idempotent, and HTTPS only with certificate checks.</p>
+    <p>GitHub's webhooks follow this pattern: an HMAC-SHA256 of the body in the <code>X-Hub-Signature-256</code> header.</p>
+  </div>
+</details>
+
+<details class="sol" id="q50-session-vs-jwt">
+  <summary><span class="badge hard">hard</span> Session cookies or JWTs for a Spring Boot app that must support logout · system design</summary>
+  <div class="sol-body">
+    <p><strong>The question behind the question</strong> is revocation. Logout, "log out all devices", a password change and an admin disabling an account must take effect quickly.</p>
+    <p><strong>Server-side sessions.</strong> The cookie holds a random 128-bit id (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>); the data lives in Spring Session's store (Redis or JDBC). Logout deletes the row: instant. Cost: one store lookup per request (sub-millisecond in Redis), and the store must be highly available. CSRF protection is needed for cookie-based auth (Spring Security enables it by default for sessions).</p>
+    <p><strong>JWT access tokens.</strong> No lookup per request, and any service can verify with the public key. But a JWT is valid until <code>exp</code>. Logout then means short access tokens (5 to 15 minutes) and a refresh token stored server-side that logout deletes. For immediate cut-off, add a denylist of <code>jti</code> values (or a per-user "tokens issued before T are invalid" timestamp) checked on each request: a lookup again, but in a small, cacheable set.</p>
+    <p><strong>Where to keep the token in a browser.</strong> <code>localStorage</code> is readable by any script on the page, so one XSS bug steals it. An <code>HttpOnly</code> cookie cannot be read by scripts but brings back CSRF. Many teams use a backend-for-frontend: the browser holds a session cookie, and the server holds the tokens.</p>
+    <p><strong>Recommendation.</strong> One Spring Boot app with its own UI: sessions. Many services behind a gateway: the gateway keeps the user's session and forwards short-lived JWTs (RS256 or ES256, algorithm pinned, <code>aud</code> per service) to the services, which verify locally.</p>
+  </div>
+</details>
+
+<details class="sol" id="q50-artifact-integrity">
+  <summary><span class="badge medium">medium</span> Verify that downloaded artifacts were not tampered with · system design</summary>
+  <div class="sol-body">
+    <p><strong>Threats.</strong> A compromised mirror or proxy serves a modified jar; a man in the middle changes a download; an attacker publishes a new version under a stolen account; a build machine is compromised and produces a bad artifact that is then properly signed.</p>
+    <p><strong>Layer 1, a hash from a trusted place.</strong> Lock every dependency with its SHA-256 (Gradle's dependency verification file, npm's lockfile integrity, Maven checksum checks). A hash only helps if it came over a different, trusted channel than the file: a <code>.sha256</code> file next to the jar on the same compromised mirror proves nothing.</p>
+    <p><strong>Layer 2, signatures.</strong> Maven Central requires PGP signatures; verify them against the publisher's key that you pinned earlier. A signature survives mirrors and caches, because only the private key holder can make one.</p>
+    <p><strong>Layer 3, transparency and provenance.</strong> Record each signing event in a public transparency log (Sigstore's approach, with a Merkle tree like CT), so that a stolen key used in secret leaves a public trace. Attach provenance saying which source commit and build produced the artifact, and verify it at deploy time.</p>
+    <p><strong>Your own pipeline.</strong> Sign your images and jars in CI with a key held in a KMS, verify signatures at deployment (an admission controller in Kubernetes), and build reproducibly so that a second builder can confirm the same hash (<a href="49-builds-dependencies.html#q49-reproducible">page 49</a>).</p>
+  </div>
+</details>
+
+<details class="sol" id="q50-pii-encryption">
+  <summary><span class="badge hard">hard</span> Encrypt PII columns in PostgreSQL with key rotation · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> IBANs, national ids and dates of birth must be unreadable in dumps, backups and to database administrators; the application must read them; keys must rotate yearly and immediately after a suspected leak; some columns need exact-match search.</p>
+    <p><strong>Envelope encryption.</strong> A master key (KEK) lives in a KMS or HSM and never leaves it. The application asks the KMS to generate a data key (DEK), receives it both in plain form and encrypted under the KEK, uses the plain DEK in memory, and stores only the encrypted DEK in a <code>keys</code> table with a key id. Each value is stored as <code>key_id ‖ nonce ‖ AES-GCM ciphertext ‖ tag</code>, with the table, column and row id as associated data so ciphertexts cannot be moved between rows.</p>
+    <p><strong>Rotation.</strong> Rotating the KEK: the KMS re-encrypts the small DEKs; no row changes. Rotating a DEK: create a new key id, write all new values with it, and re-encrypt old rows in a background job in batches; reads work throughout because every value names its key id. Retire the old DEK when no row references it.</p>
+    <p><strong>Search.</strong> GCM with random nonces makes equal IBANs look different, so you cannot use <code>WHERE iban = ?</code>. Add a <dfn>blind index</dfn> column: HMAC-SHA256(index key, normalized IBAN), with a separate key. It supports exact match only, and it leaks which rows are equal, so use it only where needed. No range queries or LIKE on encrypted data.</p>
+    <p><strong>Failure cases.</strong> A nonce counter that resets: use random nonces and keep each DEK well under 2<sup>32</sup> encryptions. Plaintext copies in logs, caches, search indexes and analytics exports. DEKs cached in memory forever: give the cache a short TTL. No plan for "the KMS is down": cache DEKs briefly and fail closed for writes. Database-level transparent encryption only protects disks and backups, not against someone with SQL access, so it complements this design and does not replace it.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Authentication, integrity, confidentiality</dt><dd>Who sent it; whether it changed; who can read it. Each needs its own primitive.</dd>
+  <dt>Threat model</dt><dd>Who might attack, what they can see and do, and what you protect.</dd>
+  <dt>Cryptographic hash</dt><dd>A hash whose output nobody can steer: preimage, second-preimage and collision resistant. SHA-256, SHA-3.</dd>
+  <dt>Avalanche effect</dt><dd>Any input change flips each output bit with probability one half.</dd>
+  <dt>Merkle-Damgård</dt><dd>Hashing by chaining a compression function over fixed-size blocks; the output is the final state, which allows length extension.</dd>
+  <dt>Length extension</dt><dd>Computing H(x ‖ padding ‖ y) from H(x) and the length of x, without knowing x.</dd>
+  <dt>MAC, HMAC</dt><dd>A tag from a key and a message that only key holders can make; HMAC builds one from two nested hashes.</dd>
+  <dt>Timing attack, constant time</dt><dd>Learning secrets from how long an operation takes; code whose time does not depend on secret values.</dd>
+  <dt>Salt, pepper</dt><dd>A random per-user value stored with the hash; a secret shared value kept outside the database.</dd>
+  <dt>Work factor, memory-hard</dt><dd>The knob that makes a password hash slow; a design that also needs a lot of memory per guess.</dd>
+  <dt>Block cipher, mode</dt><dd>A keyed permutation of fixed-size blocks (AES); the rule for encrypting longer messages with it (ECB, CTR, GCM).</dd>
+  <dt>Nonce</dt><dd>A value that must never repeat with the same key. Not secret.</dd>
+  <dt>AEAD</dt><dd>Authenticated encryption with associated data: encrypts and detects tampering in one step (AES-GCM, ChaCha20-Poly1305).</dd>
+  <dt>Malleable</dt><dd>A ciphertext that can be changed into one for a related plaintext without the key.</dd>
+  <dt>Diffie-Hellman, discrete log</dt><dd>Agreeing on a key in public using g<sup>ab</sup>; the hard problem of finding a from g<sup>a</sup>.</dd>
+  <dt>Forward secrecy</dt><dd>Old sessions stay secret even if a long-term key leaks later, because their keys came from deleted ephemeral secrets.</dd>
+  <dt>RSA, OAEP, PSS</dt><dd>Public-key scheme based on factoring; the padding schemes that make its encryption and signatures safe.</dd>
+  <dt>ECDSA, Ed25519, X25519</dt><dd>Elliptic-curve signatures (two kinds) and elliptic-curve Diffie-Hellman.</dd>
+  <dt>Digital signature</dt><dd>Made with a private key, checked with the public key; verifiers cannot create one.</dd>
+  <dt>Certificate, CA, trust store</dt><dd>A signed binding of a name to a public key; the authority that signs it; the set of roots you trust.</dd>
+  <dt>Certificate Transparency, SCT</dt><dd>Public append-only Merkle-tree logs of certificates; a log's signed promise to include one.</dd>
+  <dt>Inclusion proof</dt><dd>The sibling hashes from a leaf to the root that show the leaf is in the tree.</dd>
+  <dt>0-RTT</dt><dd>TLS 1.3 early data sent with the first flight under a pre-shared key: faster, replayable, not forward secret.</dd>
+  <dt>JWT, claims, JWKS</dt><dd>A signed Base64url JSON token; the statements in it (iss, sub, aud, exp); the published set of verification keys.</dd>
+  <dt>Envelope encryption</dt><dd>Data encrypted with a data key, which is itself encrypted with a master key in a KMS.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A teammate computes webhook tags as <code>SHA-256(secret + body)</code>. What can an attacker do, and what is the one-line fix?</summary><p>With one captured body and tag, and a guess of the secret's length, the attacker continues SHA-256 from the tag and gets a valid tag for body ‖ padding ‖ anything they append (length extension). Use <code>Mac.getInstance("HmacSHA256")</code>. SHA-3 would also resist extension, but HMAC is the standard answer.</p></details>
+<details class="check"><summary>Why is a salt not secret, and what does it still achieve?</summary><p>It is stored next to the hash. It makes equal passwords hash differently, so precomputed tables are useless and one guess tests one user, not all 10 million at once. It does not slow down a guess against one user; the work factor does that.</p></details>
+<details class="check"><summary>Two AES-GCM messages were encrypted with the same key and nonce. What leaks?</summary><p>The XOR of the two plaintexts (the keystream cancels), so known parts of one reveal the other; and enough information to recover GCM's authentication key, after which the attacker can forge valid tags for messages of their choice under that key and nonce.</p></details>
+<details class="check"><summary>In Diffie-Hellman with p = 23, g = 5, Alice sends 8 and Bob sends 19. Eve multiplies them: 8 × 19 mod 23 = 14. Is that the key?</summary><p>No. The key is g<sup>ab</sup> = 5<sup>6·15</sup> mod 23 = 2. Multiplying the public values gives g<sup>a+b</sup>, not g<sup>ab</sup>. To get g<sup>ab</sup> Eve needs a or b: a discrete log.</p></details>
+<details class="check"><summary>A server is configured with an RSA public key and accepts a token with <code>alg: HS256</code>. How was it forged, and what configuration prevents it?</summary><p>The attacker computed HMAC-SHA256 over header.payload using the public key's bytes as the HMAC secret. A verifier that takes the algorithm from the header runs HMAC with the configured key, the same public bytes, and the tag matches. Pin the algorithm (RS256 only) in the server's configuration; Spring's <code>NimbusJwtDecoder</code> built from a JWK set URI does this by default.</p></details>
+<details class="check"><summary>Why does TLS 1.3 sign the handshake transcript in CertificateVerify, when the certificate is already signed by a CA?</summary><p>The certificate is public; anyone can replay it. CertificateVerify proves possession of the private key <em>now</em>, and because it covers both key shares, it stops a man in the middle from substituting its own Diffie-Hellman share.</p></details>
+<details class="check"><summary>Why is SHA-256 fine for storing API tokens but not for storing passwords?</summary><p>A token has 128 or more random bits, so guessing it from its hash is hopeless at any hash speed. A human password has perhaps 20 to 40 bits of real randomness, so a fast hash lets a GPU try the likely ones in seconds; only a slow, salted hash makes each guess expensive.</p></details>
+<details class="check"><summary>A Certificate Transparency log holds 2<sup>30</sup> entries. How many hashes are in an inclusion proof, and why do leaves and inner nodes use different prefixes?</summary><p>About 30, one sibling per level. The 0x00 and 0x01 prefixes keep leaf hashes and inner-node hashes apart, so nobody can present an inner node's children as a leaf and prove an entry that was never logged.</p></details>
+
+<div class="pager">
+  <a class="prev" href="49-builds-dependencies.html"><div class="dir">← Previous</div><div class="name">49 · Builds and dependencies</div></a>
+  <a class="next" href="51-collaborative-editing.html"><div class="dir">Next →</div><div class="name">51 · Collaborative editing</div></a>
+</div>
+</div>
+</body>
+</html>
