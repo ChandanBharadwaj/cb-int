@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>47 · Stream processing — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/47-stream-processing.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Stream processing: windows, time, state and exactly-once</h1>
+<p class="subtitle">How Kafka Streams and Flink turn a never-ending log of events into correct counts, joins and alerts, when events arrive late, out of order or twice, and machines crash in the middle.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Kafka Streams, Apache Flink, Spark Structured Streaming, ksqlDB, Google Dataflow / Apache Beam</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A stream processor reads a log that never ends, groups events into <b>windows</b> by the time they <em>happened</em>, decides when a window is complete with a <b>watermark</b>, keeps its counts in local <b>state</b> that is saved by <b>checkpoints</b>, and uses <b>transactions</b> so that a crash neither loses nor double-counts an event.</p>
+  <div class="facts">
+    <div class="fact"><b>4 windows</b><span>tumbling, hopping (Flink: sliding), session, global with a trigger.</span></div>
+    <div class="fact"><b>max − delay</b><span>a bounded-out-of-orderness watermark: the largest event time seen, minus the lateness you allow.</span></div>
+    <div class="fact"><b>acks=all</b><span>Kafka producer default since 3.0, with idempotence on (fully from 3.0.1 / 3.2).</span></div>
+    <div class="fact"><b>exactly_once_v2</b><span>the Kafka Streams setting for exactly-once; the default is <code>at_least_once</code>.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>Sliding windows over arrays</strong> (<a href="03-sliding-window.html#concepts">03 · Sliding window</a>). Keep a running answer for a range of items, add what enters, remove what leaves. Streaming windows are the same idea with time instead of array indexes.</li>
+  <li><strong>Kafka partitions and consumer groups</strong> (<a href="25-real-world-systems.html#infra">25 · Infrastructure</a>). A topic is split into append-only partitions; each record gets the next <dfn>offset</dfn> (its position number); each partition is read by one consumer of a group.</li>
+  <li><strong>Sketches</strong> (<a href="28-probabilistic-structures.html#cms">28 · Count-Min Sketch</a>, <a href="28-probabilistic-structures.html#hll">HyperLogLog</a>, <a href="28-probabilistic-structures.html#quantiles">quantiles</a>). Small fixed-size summaries that answer "how often", "how many distinct" and "p99" approximately. This page uses them; it does not re-teach them.</li>
+  <li><strong>Clocks and exactly-once ideas</strong> (<a href="39-distributed-algorithms.html#clocks">39 · Clocks</a>, <a href="39-distributed-algorithms.html#outbox">the outbox pattern</a>). Machines disagree about the time, and "exactly once" over a network really means "at least once, made harmless".</li>
+  <li><strong>Windowed counters and timing wheels</strong> (<a href="32-rate-limiting-scheduling.html#sliding-counter">32 · Sliding window counter</a>, <a href="32-rate-limiting-scheduling.html#wheel">timing wheels</a>). A rate limiter is a tiny stream processor that counts requests per window.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Why a consumer loop with a HashMap is not enough</h2>
+<p><strong>The concrete problem.</strong> Your shop publishes an <code>OrderPlaced</code> event to Kafka for every order: about 2,000 a second at peak. The business wants a dashboard of orders per product <em>per minute</em>, and an alert when a product sells 10 times more than usual.</p>
+<p><strong>The obvious way.</strong> Write a <code>@KafkaListener</code>, keep a <code>HashMap&lt;String, Long&gt;</code> keyed by product and minute, and flush it to a database every minute. It works on your laptop. In production five things go wrong:</p>
+<ol class="steps">
+  <li><b>Events arrive out of order.</b> A phone that lost signal sends its 12:00:58 order at 12:01:20. Your 12:00 minute was already flushed. The count is wrong, and nothing tells you.</li>
+  <li><b>The map grows.</b> Minutes are never removed, or you remove them too early and drop late events. You need a rule for when a minute is "done".</li>
+  <li><b>A restart loses the map.</b> The pod is redeployed. Everything counted since the last flush is gone, but the consumer already committed those offsets, so it will not read them again.</li>
+  <li><b>A crash duplicates work.</b> If you commit offsets <em>after</em> flushing instead, a crash between the flush and the commit makes the next instance count the same orders a second time.</li>
+  <li><b>A rebalance moves partitions.</b> When you scale from 3 to 4 pods, Kafka moves some partitions to the new pod. Its map is empty, so the counts for those products start again from zero.</li>
+</ol>
+<p><strong>What a stream processor adds.</strong> Libraries such as Kafka Streams and engines such as Flink solve exactly these five problems: <em>windows</em> with a clear end, <em>event time</em> with <em>watermarks</em> for order, <em>state stores</em> that survive restarts and move with partitions, and <em>checkpoints or transactions</em> for crashes. The rest of this page builds each piece on small examples you can change.</p>
+
+<!-- ============================================================ -->
+<h2 id="log">Bounded and unbounded data, and the log as the source of truth</h2>
+<p><dfn>Bounded</dfn> data has an end: yesterday's orders in a table. A batch job reads it all, then answers. <dfn>Unbounded</dfn> data never ends: orders keep arriving. Every answer about it is about a part of it (a window), and every answer may need an update when more data arrives.</p>
+<p>A stream processor reads from a <dfn>log</dfn>: an append-only, ordered sequence of records that is kept for days, not deleted when read. Kafka is the common choice. Three properties of the log make everything else on this page possible:</p>
+<figure class="fig">
+<svg viewBox="0 0 440 168" role="img" aria-label="A topic with three partitions read by a consumer group of two">
+  <defs><marker id="p47f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-s" x="6" y="14">topic "orders"</text>
+  <text class="f-m" x="6" y="42">P0</text><text class="f-m" x="6" y="82">P1</text><text class="f-m" x="6" y="122">P2</text>
+  <rect class="f-box g" x="34" y="28" width="26" height="24" rx="4"/><rect class="f-box g" x="62" y="28" width="26" height="24" rx="4"/><rect class="f-box g" x="90" y="28" width="26" height="24" rx="4"/><rect class="f-box" x="118" y="28" width="26" height="24" rx="4"/><rect class="f-box" x="146" y="28" width="26" height="24" rx="4"/>
+  <rect class="f-box g" x="34" y="68" width="26" height="24" rx="4"/><rect class="f-box" x="62" y="68" width="26" height="24" rx="4"/><rect class="f-box" x="90" y="68" width="26" height="24" rx="4"/>
+  <rect class="f-box g" x="34" y="108" width="26" height="24" rx="4"/><rect class="f-box g" x="62" y="108" width="26" height="24" rx="4"/><rect class="f-box g" x="90" y="108" width="26" height="24" rx="4"/><rect class="f-box g" x="118" y="108" width="26" height="24" rx="4"/><rect class="f-box" x="146" y="108" width="26" height="24" rx="4"/><rect class="f-box" x="174" y="108" width="26" height="24" rx="4"/>
+  <text class="f-s" x="34" y="150">green cells: committed by the group</text>
+  <rect class="f-box a" x="300" y="30" width="134" height="40" rx="8"/><text class="f-t" x="367" y="55" text-anchor="middle">consumer A</text>
+  <rect class="f-box a" x="300" y="94" width="134" height="40" rx="8"/><text class="f-t" x="367" y="119" text-anchor="middle">consumer B</text>
+  <path class="f-line" d="M206,40 H296" marker-end="url(#p47f1)"/>
+  <path class="f-line" d="M206,80 L296,56" marker-end="url(#p47f1)"/>
+  <path class="f-line" d="M206,120 H296" marker-end="url(#p47f1)"/>
+</svg>
+<figcaption>Each partition is ordered; a group reads each partition with one consumer and stores how far it got (the committed offset).</figcaption>
+</figure>
+<ul>
+  <li><strong>Order within a partition.</strong> Records with the same key go to the same partition, so all events for one product (or card, or user) are read in the order they were written. There is no order across partitions.</li>
+  <li><strong>Replay.</strong> Reading does not delete. A consumer can rewind to any retained offset and read again. Recovery from a crash is "go back to the last safe offset and redo the work".</li>
+  <li><strong>Positions are numbers.</strong> "How far did this group get?" is one offset per partition, stored in Kafka itself (the <code>__consumer_offsets</code> topic). A checkpoint can record it in a few bytes.</li>
+</ul>
+<div class="why"><p><strong>Why "source of truth".</strong> If every result (a count, a table, an index) can be rebuilt by replaying the log, then the log is the real data and everything else is a cache of it. This is why Kafka Streams keeps a copy of every state change in a Kafka topic, and why fixing a bug in a stream job often means "deploy the fix and replay the last seven days".</p></div>
+
+<!-- ============================================================ -->
+<h2 id="windows">Windows: tumbling, hopping, session and global</h2>
+<p><strong>The concrete problem.</strong> "Orders per product per minute" needs a rule for which minute an order belongs to. "Average basket value over the last 10 minutes, updated every minute" needs overlapping ranges. "How long did each user's visit last" has no fixed length at all. Each rule is a different <dfn>window assigner</dfn> (the function that maps one event's timestamp to the windows it belongs to).</p>
+<p>Type your own event times below (seconds, in the order they arrive) and switch between the four kinds:</p>
+<figure class="viz" data-viz="p47-windows" data-title="Window lab: where does each event go?" data-hint="Play the tumbling windows. Switch to Hopping and set size 20, advance 5: each event now lands in four windows. Switch to Session with gap 5: 8 merges with 3, and 26 with 22. Then type 10 30 20 with gap 10: the late 20 bridges two sessions."></figure>
+<div class="tablewrap"><table>
+  <tr><th>Window</th><th>Rule</th><th>Windows per event</th><th>Typical use</th></tr>
+  <tr><td><b>Tumbling</b></td><td>Fixed size, no overlap, aligned to time 0: <code>start = ⌊t / size⌋ × size</code>.</td><td>1</td><td>orders per minute, bills per hour</td></tr>
+  <tr><td><b>Hopping</b></td><td>Fixed size, a new window every <code>advance</code>. Flink calls these <em>sliding</em> windows.</td><td>about size / advance</td><td>"last 10 minutes, every minute" dashboards</td></tr>
+  <tr><td><b>Session</b></td><td>One window per burst of activity; a pause longer than the <dfn>gap</dfn> ends it.</td><td>1, but windows merge</td><td>user visits, a device's active period</td></tr>
+  <tr><td><b>Global</b></td><td>One window per key that never ends; a <dfn>trigger</dfn> (a rule for when to emit) decides when to output.</td><td>1</td><td>"every 100 events", custom logic</td></tr>
+</table></div>
+<p>The tumbling rule reads: divide the timestamp by the size, round down, multiply back. For <code>t = 17</code> and size 10 that is window [10, 20). The bracket means 10 is included and 20 is not, so an event at exactly 20 belongs to the next window. Both Kafka Streams and Flink align windows to the epoch (time 0) unless you give an offset, which is how Flink handles time zones for daily windows.</p>
+<div class="warn"><p><strong>Two meanings of "sliding".</strong> In Flink, <code>SlidingEventTimeWindows</code> are hopping windows. In Kafka Streams, <code>TimeWindows</code> with <code>advanceBy</code> gives hopping windows, while <code>SlidingWindows</code> is something else: a window of fixed length that starts or ends at each event, created only when the set of events inside changes. Say which one you mean in a design discussion.</p></div>
+
+<h3 id="hopping-cost">The cost of hopping windows</h3>
+<p>A hopping window of 10 minutes advancing every 10 seconds puts every event in 60 windows, so it does 60 state updates per event and keeps 60 open windows per key. Two cheaper ways get the same numbers:</p>
+<ul>
+  <li><strong>Panes.</strong> Count into tumbling windows of size <code>gcd(size, advance)</code> (10 seconds here), then answer each hopping window by adding up its 60 panes. One update per event; the addition happens once per output instead of once per event. This works for any aggregate you can merge: sum, count, min, max, a HyperLogLog sketch.</li>
+  <li><strong>Two stacks for min and max.</strong> Min cannot be "un-added" when a pane leaves, but the monotonic deque from <a href="03-sliding-window.html#deque">page 03</a> or a two-stack queue keeps a sliding minimum in O(1) amortized time per pane.</li>
+</ul>
+<p>Here is the assigner for tumbling and hopping windows. Full file with brute-force checks: <code>code/47-stream-processing/WindowAssigners.java</code>.</p>
+<pre class="code"><code>record Window(long start, long end) {}                    // [start, end)
+
+static Window tumbling(long ts, long size) {
+    long start = Math.floorDiv(ts, size) * size;       // floorDiv: correct for negative ts too
+    return new Window(start, start + size);
+}
+
+static List&lt;Window&gt; hopping(long ts, long size, long advance) {
+    List&lt;Window&gt; out = new ArrayList&lt;&gt;();
+    long last = Math.floorDiv(ts, advance) * advance;  // newest window start &lt;= ts
+    for (long s = last; s &gt; ts - size; s -= advance) out.add(new Window(s, s + size));
+    Collections.reverse(out);
+    return out;
+}</code></pre>
+
+<h3 id="sessions">Session windows merge</h3>
+<p>A session window cannot be computed from one timestamp. The trick both Kafka Streams and Flink use: give every event its own tiny window <code>[t, t + gap)</code>, then <dfn>merge</dfn> (replace by their union) any windows that overlap or touch. Because events can arrive out of order, a late event can fall in the space between two sessions and join them into one, as you saw in the widget. That is why session windows need a <dfn>merging</dfn> state store: the stored windows for a key are kept sorted, and a new window only has to be compared with its neighbours.</p>
+<pre class="code"><code>static final class Sessions {
+    private final long gap;
+    private final TreeMap&lt;Long, Window&gt; byStart = new TreeMap&lt;&gt;();   // disjoint, sorted
+    Sessions(long gap) { this.gap = gap; }
+
+    Window add(long ts) {
+        Window w = new Window(ts, ts + gap);
+        // windows starting at or before w.end, walked backwards while they still touch w
+        var it = byStart.headMap(w.end(), true).descendingMap().values().iterator();
+        while (it.hasNext()) {
+            Window old = it.next();
+            if (old.start() &gt; w.end() || old.end() &lt; w.start()) break;   // no longer touching
+            w = new Window(Math.min(w.start(), old.start()), Math.max(w.end(), old.end()));
+            it.remove();
+        }
+        byStart.put(w.start(), w);
+        return w;
+    }
+}</code></pre>
+<p>Each add costs O(log s + m), where s is the number of stored sessions for the key (the tree search) and m the number merged. The test inserts random timestamps in random order 2,000 times and compares with the batch answer: sort the times and cut wherever two neighbours are more than <code>gap</code> apart.</p>
+
+<!-- ============================================================ -->
+<h2 id="time">Event time, processing time and ingestion time</h2>
+<p>Every event has several times, and choosing the wrong one is the most common streaming bug.</p>
+<div class="grid3">
+  <div class="card"><h4>Event time</h4><p>When it happened, written into the event by the device or service that created it. The only one that gives the same answer if you replay the data next week.</p></div>
+  <div class="card"><h4>Ingestion time</h4><p>When it reached the log. In Kafka, the record timestamp is the producer's create time by default, or the broker's append time if the topic sets <code>message.timestamp.type=LogAppendTime</code>.</p></div>
+  <div class="card"><h4>Processing time</h4><p>The wall clock of the machine running your code when it handles the event. Simple and fast, but a backlog or a replay changes every answer.</p></div>
+</div>
+<p><strong>A small example.</strong> A card is used at 12:00:58. The phone is offline, the event reaches Kafka at 12:01:20, and your job is two minutes behind, so it processes the event at 12:03:05. By processing time this is a 12:03 transaction; by event time it is a 12:00 transaction. A fraud rule "more than 5 payments in one minute" gives different answers depending on which you pick. For anything a person or a bill depends on, pick event time.</p>
+<p><dfn>Out-of-order</dfn> means an event arrives after an event with a later timestamp. It happens all the time: mobile clients buffer, producers retry, different partitions are read at different speeds, and a stream that merges several sources interleaves them. Event time makes the answer correct; it also raises the question of when a window can be closed.</p>
+
+<!-- ============================================================ -->
+<h2 id="watermarks">Watermarks: deciding that a window is complete</h2>
+<p><strong>The problem.</strong> With event time, the window [12:00, 12:01) could in theory receive another event at any moment, hours later. If you wait for ever you never output anything. If you output at 12:01 by the wall clock, you miss everything that was delayed.</p>
+<p><strong>The idea.</strong> A <dfn>watermark</dfn> is a timestamp that flows through the stream with the events and makes a claim: "no more events with an event time earlier than <i>w</i> will arrive". When the watermark passes the end of a window, the window <dfn>fires</dfn> (emits its result). The watermark is a guess, and you choose how cautious it is.</p>
+<p><strong>How it is generated.</strong> The usual generator is <dfn>bounded out-of-orderness</dfn>: you promise that events are at most <i>d</i> seconds out of order. The generator remembers the largest event time it has seen, and the watermark is that maximum minus <i>d</i>. Read it as: "I have seen 12:00:45, and nothing is more than 3 seconds late, so everything before 12:00:42 is in." Play it on your own arrival order:</p>
+<figure class="viz" data-viz="p47-watermark" data-title="Event time vs arrival order, with a watermark" data-hint="Play with delay 3. The event at 9 arrives after the watermark passed 10: it goes to the side output. Raise the delay to 15: nothing is late, but windows fire much later. Set delay 5 and allowed lateness 10: [0,10) fires twice."></figure>
+<p>Moving the delay slider shows the trade-off every streaming system makes:</p>
+<div class="versus">
+  <div><h4>Short delay</h4><ul><li>Windows fire soon after they end</li><li>Less state held open</li><li>More events arrive too late</li></ul><div class="pick">Pick when speed matters more than the last 0.1%, such as live dashboards.</div></div>
+  <div><h4>Long delay</h4><ul><li>Almost every event is on time</li><li>Results wait longer</li><li>More windows open at once, more state</li></ul><div class="pick">Pick when results feed money or reports.</div></div>
+</div>
+<p>In Flink you declare this on the source; in Kafka Streams the equivalent is the window's <dfn>grace period</dfn>, measured against <dfn>stream time</dfn> (the largest record timestamp the task has seen so far):</p>
+<pre class="code"><code>// Flink: watermark = largest event time seen - 3 s, recomputed every 200 ms by default
+WatermarkStrategy&lt;Order&gt; wm = WatermarkStrategy
+    .&lt;Order&gt;forBoundedOutOfOrderness(Duration.ofSeconds(3))
+    .withTimestampAssigner((order, kafkaTs) -&gt; order.createdAtMillis())
+    .withIdleness(Duration.ofMinutes(1));
+
+// Kafka Streams: a window closes when stream time passes window end + grace
+TimeWindows perMinute = TimeWindows.ofSizeAndGrace(Duration.ofMinutes(1), Duration.ofSeconds(3));</code></pre>
+<div class="note"><p><strong>The off-by-one in Flink.</strong> Flink's <code>BoundedOutOfOrdernessWatermarks</code> emits <code>maxTimestamp − delay − 1</code> milliseconds, because a Flink watermark <i>t</i> means "no more events with timestamp ≤ <i>t</i>", and its windows fire when the watermark reaches the window's last millisecond. This page and its Java use "no more events before <i>w</i>", which shifts the same rule by one. Flink emits the watermark periodically: <code>pipeline.auto-watermark-interval</code> defaults to 200 ms.</p></div>
+
+<h3 id="late">Late data: allowed lateness and side outputs</h3>
+<p>An event whose window has already fired is <dfn>late</dfn>. You have three choices, and real jobs often use all three:</p>
+<ol class="steps">
+  <li><b>Drop it.</b> Flink's default allowed lateness is 0: an event behind the watermark is discarded. Kafka Streams drops records after the grace period and records them in a dropped-records metric.</li>
+  <li><b>Keep the window a bit longer.</b> With an <code>allowedLateness</code> of 5 minutes, Flink keeps a fired window's state for 5 more minutes of event time. A late event is added and the window <dfn>fires again</dfn> with the corrected result. Downstream must treat the second result as an update of the first (an upsert keyed by window), not as a new row.</li>
+  <li><b>Route it aside.</b> Flink's <code>sideOutputLateData</code> sends events that are too late even for the allowed lateness to a separate stream, typically written to a topic or table and merged by a correction batch job. Nothing is lost silently.</li>
+</ol>
+<p>The core of the widget, in Java. Full file, checked against batch counts on 500 random streams: <code>code/47-stream-processing/WatermarkWindows.java</code>.</p>
+<pre class="code"><code>static final class TumblingCount {
+    final long size, lateness;
+    final TreeMap&lt;Long, Integer&gt; open = new TreeMap&lt;&gt;();     // window start -&gt; count
+    final Set&lt;Long&gt; fired = new HashSet&lt;&gt;();
+    final Map&lt;Long, Integer&gt; emitted = new TreeMap&lt;&gt;();      // last result per window
+    final List&lt;Long&gt; sideOutput = new ArrayList&lt;&gt;();
+
+    void onEvent(long ts, long watermark) {
+        long start = Math.floorDiv(ts, size) * size, end = start + size;
+        if (end + lateness &lt;= watermark) { sideOutput.add(ts); return; }  // state already gone
+        open.merge(start, 1, Integer::sum);
+        if (fired.contains(start)) emitted.put(start, open.get(start));    // late firing: update
+    }
+    void onWatermark(long watermark) {
+        for (var e : open.entrySet())
+            if (e.getKey() + size &lt;= watermark &amp;&amp; fired.add(e.getKey())) emitted.put(e.getKey(), e.getValue());
+        open.headMap(watermark - lateness - size, true).clear();          // end + lateness &lt;= watermark
+    }
+}</code></pre>
+<p>The test checks two properties. With a delay at least as large as the real disorder, nothing is late and the result equals the batch count. With any delay, every event is either counted exactly once or appears in the side output: nothing disappears.</p>
+
+<h3 id="idle">Several partitions: the minimum, and idle partitions</h3>
+<p>A job reading 12 partitions gets 12 watermarks, one per partition, because each partition is ordered on its own. An operator downstream combines them by taking the <dfn>minimum</dfn>: it may only claim "everything before <i>w</i> is in" if every input agrees. Flink's docs state it directly: an operator's current event time is the minimum of its input streams' event times.</p>
+<p>The catch is a partition that receives no events. Its watermark never moves, so the minimum never moves, so no window ever fires, even though the other 11 partitions are full of data. Try it:</p>
+<figure class="viz" data-viz="p47-idle" data-title="Two partitions and one operator watermark" data-tag="try it" data-hint="Press Event on P0 six times: windows do not fire, because P1 is silent. Switch to Idle after 5 s and press Wait 3 s twice."></figure>
+<p>The fixes:</p>
+<ul>
+  <li><strong>Idleness.</strong> Flink's <code>withIdleness(Duration)</code> marks a source split idle after that much processing time with no events, and idle inputs are left out of the minimum. When events come back, the partition rejoins.</li>
+  <li><strong>Fewer partitions than you think.</strong> A topic with 48 partitions and traffic on 6 of them is a common cause. Match the partition count to the real traffic.</li>
+  <li><strong>Kafka Streams</strong> has no separate watermark: each task's stream time is the largest timestamp it has seen, and a task with no new records does not advance its windows. Closing windows on an idle topic needs a heartbeat event or a wall-clock punctuation (a timer the Processor API calls on a schedule).</li>
+</ul>
+<div class="warn"><p><strong>Idleness has a cost.</strong> When the idle partition wakes up, its first events may be behind a watermark that moved on without it, so they are late. Idleness trades correctness for progress; pick a timeout longer than normal quiet periods.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="state">State: keyed state, state stores and changelogs</h2>
+<p>A window count, a session, a deduplication set and a join buffer are all <dfn>state</dfn>: data the job remembers between events. A stream processor keeps it next to the code, not in a remote database, because a remote call per event at 2,000 events a second costs more than the computation.</p>
+<p><strong>Keyed state.</strong> State is split by the record key, just like the input. All events for product 42 go to one partition, one task and one slice of state. That is what lets state scale: each instance holds only the keys of its partitions, and a rebalance can move a key's state with its partition. If you need state by a different key (orders keyed by order id, counted by product), the job must first <dfn>repartition</dfn>: write the records to an internal topic keyed by product, and read them back. Kafka Streams does this automatically after <code>groupBy</code> or <code>selectKey</code>; in Flink it is <code>keyBy</code>, a network shuffle.</p>
+<div class="grid2">
+  <div class="card"><h4>Kafka Streams</h4><p>Each task has local <dfn>state stores</dfn>, by default RocksDB (an embedded LSM-tree key-value store, <a href="30-storage-engines.html#lsm">page 30</a>) on the instance's disk. Every write is also sent to a <dfn>changelog topic</dfn> in Kafka with log compaction on, so only the latest value per key is kept. After a crash or a move, the new owner replays the changelog to rebuild the store. <code>num.standby.replicas</code> keeps warm copies on other instances to cut that replay time.</p></div>
+  <div class="card"><h4>Flink</h4><p>State lives in a <dfn>state backend</dfn>: on the JVM heap (<code>HashMapStateBackend</code>, the default) or in embedded RocksDB for large state. It is not mirrored per write. Instead, periodic <dfn>checkpoints</dfn> copy all operator state, plus the source offsets, to durable storage such as S3 or HDFS. RocksDB supports incremental checkpoints: only files changed since the last one are uploaded.</p></div>
+</div>
+<p><strong>State must be bounded.</strong> A window store keeps each window until its end plus the grace period has passed, then deletes it. A dedup set or a join buffer needs an explicit <dfn>TTL</dfn> (time to live): a time after which an entry is removed. Unbounded keyed state is the most common way a stream job slowly fills its disk over months.</p>
+
+<!-- ============================================================ -->
+<h2 id="checkpoints">Checkpoints: snapshots of a moving system</h2>
+<p><strong>The problem.</strong> To restart after a crash, a job needs the state of every operator <em>and</em> the source offsets, all at one consistent moment: "the counts include exactly the records before offset 1,200 of P0 and offset 980 of P1". But data is always moving between operators. Stopping the whole job to take a photo would pause processing every few seconds.</p>
+<p><strong>The idea.</strong> Flink's method is based on the Chandy-Lamport algorithm for distributed snapshots. Instead of stopping the world, the sources insert a special marker, a <dfn>checkpoint barrier</dfn>, into each stream. A barrier never overtakes records; it splits the stream into "before checkpoint n" and "after". Each operator takes its snapshot at the moment barrier n has arrived on <em>all</em> its inputs, then forwards the barrier. When every sink has acknowledged, checkpoint n is complete.</p>
+<p><strong>Alignment.</strong> An operator with two inputs gets barrier n on one input first. Records behind that barrier belong to the next checkpoint, so the operator stops reading that input until the barrier arrives on the other one. Watch it, then turn alignment off:</p>
+<figure class="viz" data-viz="p47-barrier" data-title="Aligned checkpoint barriers, a crash and a restore" data-hint="Play with aligned barriers: channel 0 is held back until the barrier arrives on channel 1. After the crash, the restore gives the true counts. Switch to No alignment and play again: some records are counted twice."></figure>
+<ol class="steps">
+  <li><b>Inject.</b> The checkpoint coordinator (Flink's JobManager) tells every source to emit barrier n. Each source records its position, for Kafka the next offset of each partition.</li>
+  <li><b>Align and snapshot.</b> Each operator waits for barrier n on all inputs, snapshots its state (asynchronously, so processing continues), and forwards the barrier.</li>
+  <li><b>Complete.</b> When all sinks have received barrier n, the checkpoint is complete and durable.</li>
+  <li><b>Recover.</b> After a failure, Flink restarts every operator from the latest complete checkpoint and sets each source back to the recorded offsets. Records after the barrier are read and processed again, but the state does not contain them yet, so each record changes the state exactly once.</li>
+</ol>
+<p>The simulation in Java runs 1,000 random interleavings with a crash, and checks that the aligned restore always gives the true counts. With alignment skipped, 241 of them double-count. Full file: <code>code/47-stream-processing/BarrierSnapshot.java</code>.</p>
+<div class="note"><p><strong>Unaligned checkpoints.</strong> Alignment can stall for a long time when one input is backpressured, because the barrier waits behind a queue of records. Since Flink 1.11, an <dfn>unaligned checkpoint</dfn> lets the barrier overtake the queued records and stores those in-flight records as part of the snapshot. That is closer to the original Chandy-Lamport algorithm. It is not the "no alignment" mode in the widget: the overtaken records are saved, so nothing is counted twice, at the cost of a larger checkpoint.</p></div>
+<p><strong>Checkpoints are disabled by default</strong> in Flink: you call <code>env.enableCheckpointing(intervalMs)</code>. The interval is a trade-off: a short interval means less work to redo after a crash; a long one means less overhead. Kafka Streams has no barriers. It commits each task's offsets every <code>commit.interval.ms</code> (default 30,000 ms, or 100 ms with exactly-once) and relies on the changelog topics for state.</p>
+
+<!-- ============================================================ -->
+<h2 id="delivery">Delivery guarantees: at most, at least and exactly once</h2>
+<p><strong>The concrete problem.</strong> A billing job reads usage events and writes one charge per event. It has two steps per record: write the result, and commit the input offset ("I am done up to here"). A crash can happen between any two steps. Which order of steps you pick decides what a crash does:</p>
+<div class="grid3">
+  <div class="card"><h4>At most once</h4><p>Commit first, then write. A crash in between loses the record: it is committed but never written. No duplicates.</p></div>
+  <div class="card"><h4>At least once</h4><p>Write first, then commit. A crash in between writes the record again after the restart. Nothing is lost. This is the default almost everywhere.</p></div>
+  <div class="card"><h4>Exactly once</h4><p>Write the result and the offset in one atomic step: both happen or neither does. A crash then cannot separate them.</p></div>
+</div>
+<p>Pick a guarantee, a crash point and a record, and play it. The last row shows what a downstream consumer actually reads:</p>
+<figure class="viz" data-viz="p47-eos" data-title="Consume, produce, commit, crash" data-hint="Start with At least once and Crash between: record 2 appears twice downstream. Switch to At most once: record 2 is lost. Switch to Exactly once: the open transaction is aborted and the reader sees each record once. Then try Ack lost, retry with Not idempotent."></figure>
+
+<h3 id="idempotent">Idempotent producers</h3>
+<p>There is a second source of duplicates that has nothing to do with your crash: the network. The producer sends a batch, the broker stores it, the acknowledgement is lost, the producer retries, and the broker stores it again. An <dfn>idempotent</dfn> operation is one that has the same effect whether it runs once or several times. Kafka makes the producer idempotent by giving it a <dfn>producer id</dfn> and numbering each batch per partition with a <dfn>sequence number</dfn>. The broker remembers the last sequence numbers per producer and partition and silently drops a retry it has already written.</p>
+<p>Since Kafka 3.0 the producer defaults are <code>acks=all</code> (wait for all in-sync replicas) and <code>enable.idempotence=true</code>. The Kafka 3.0 upgrade notes add a detail: a bug kept the idempotence default from being applied in 3.0.0 and 3.1.0, fixed in 3.0.1, 3.1.1 and 3.2.0. Idempotence is also switched off quietly when you set a conflicting option (for example <code>acks=1</code>) without asking for it explicitly. Idempotence covers retries within one producer session only: a restarted producer gets a new id.</p>
+
+<h3 id="transactions">Kafka transactions and read_committed</h3>
+<p>For a job that reads from Kafka and writes to Kafka, the offsets are themselves written to a Kafka topic. So "write the result and commit the offset atomically" becomes "write to two topics atomically", which Kafka transactions do. The producer gets a stable <code>transactional.id</code>; the output records and the consumer offsets go into one transaction; a commit marker makes them visible together. If a new instance starts with the same <code>transactional.id</code>, the broker <dfn>fences</dfn> the old one (rejects its writes) and aborts its open transaction.</p>
+<pre class="code"><code>// Plain Kafka clients: consume-transform-produce, exactly once (Kafka-to-Kafka)
+producer.initTransactions();                              // needs transactional.id
+while (running) {
+    ConsumerRecords&lt;String, Usage&gt; recs = consumer.poll(Duration.ofMillis(200));
+    if (recs.isEmpty()) continue;
+    producer.beginTransaction();
+    try {
+        for (ConsumerRecord&lt;String, Usage&gt; r : recs)
+            producer.send(new ProducerRecord&lt;&gt;("charges", r.key(), charge(r.value())));
+        producer.sendOffsetsToTransaction(nextOffsets(recs), consumer.groupMetadata());
+        producer.commitTransaction();                     // output + offsets, together
+    } catch (ProducerFencedException e) {
+        break;                                            // a newer instance took over
+    } catch (KafkaException e) {
+        producer.abortTransaction();
+        rewindToCommitted(consumer);                      // read the batch again
+    }
+}</code></pre>
+<p>Two settings complete it. The consumer must have <code>enable.auto.commit=false</code>, because the transaction commits the offsets. And every <em>downstream</em> consumer must set <code>isolation.level=read_committed</code>. The default is <code>read_uncommitted</code>, which returns records of open and even aborted transactions, so a reader with the default sees the duplicates the transaction was meant to hide. A <code>read_committed</code> consumer only reads up to the <dfn>last stable offset</dfn>: the first offset that still belongs to an open transaction.</p>
+<p><strong>Kafka Streams does all of this with one setting:</strong> <code>processing.guarantee=exactly_once_v2</code> (brokers 2.5 or newer). The default is <code>at_least_once</code>. The older values <code>exactly_once</code> and <code>exactly_once_beta</code> were deprecated in 3.0; Kafka 4 accepts only the two. With exactly-once, state store updates (through their changelog topics), output records and input offsets commit in one transaction, and the commit interval drops from 30 seconds to 100 ms, because output is invisible until the commit. Flink's <code>KafkaSink</code> with <code>DeliveryGuarantee.EXACTLY_ONCE</code> writes each checkpoint's output in a Kafka transaction and commits it when the checkpoint completes, which is a two-phase commit tied to the barriers above.</p>
+
+<h3 id="effectively-once">Idempotent sinks: "effectively once" end to end</h3>
+<p>Kafka transactions stop at Kafka. When the output goes to PostgreSQL, Elasticsearch, an email gateway or a payment API, the transaction cannot include it. What you can get is <dfn>effectively once</dfn>: the input is delivered at least once, and the sink makes repeats harmless. Three standard ways:</p>
+<ul>
+  <li><strong>Upsert by a deterministic key.</strong> Write <code>INSERT … ON CONFLICT (window_start, product_id) DO UPDATE</code>. Writing the same result twice leaves the same row. Late firings overwrite older results, which is also what you want.</li>
+  <li><strong>Store the offset with the data.</strong> Commit the result and the input offset in the same database transaction, and on startup seek the consumer to the stored offset. The database becomes the source of the position.</li>
+  <li><strong>Deduplicate by event id.</strong> Remember the ids you have applied, for long enough to cover any redelivery, and skip repeats. For a payment API, pass the event id as the idempotency key, so the provider deduplicates for you.</li>
+</ul>
+<p>Deduplication needs bounded state. Keep ids for a TTL and forget them oldest first. Full file, checked against a brute-force scan: <code>code/47-stream-processing/DedupWithTtl.java</code>.</p>
+<pre class="code"><code>private final LinkedHashMap&lt;String, Long&gt; seen = new LinkedHashMap&lt;&gt;();  // id -&gt; accepted at, oldest first
+
+boolean accept(String id, long now) {
+    Iterator&lt;Map.Entry&lt;String, Long&gt;&gt; it = seen.entrySet().iterator();
+    while (it.hasNext()) {                               // expire from the old end only
+        if (now - it.next().getValue() &lt; ttl) break;     // everything after is younger
+        it.remove();
+    }
+    if (seen.containsKey(id)) return false;              // duplicate within ttl: skip it
+    seen.put(id, now);
+    return true;
+}</code></pre>
+<p>Each call is O(1) amortized, because every id is inserted once and removed once. Memory holds the ids of one TTL of traffic: at 2,000 events a second and a 1-hour TTL, 7.2 million ids, about 500 MB as Java strings in a map, which is why real jobs keep this in RocksDB state or a Redis set with expiry. A duplicate that arrives after the TTL gets through, so the TTL must exceed the longest possible redelivery delay (consumer lag after an outage, plus replays).</p>
+<div class="warn"><p><strong>Side effects are not covered.</strong> A Flink job or Kafka Streams app that calls an HTTP service, sends an email or writes to a database from inside a processing function will repeat that call when records are replayed after a failure. "Exactly once" in the docs means "each record affects the managed state and Kafka output once", not "your code runs once".</p></div>
+
+<!-- ============================================================ -->
+<h2 id="joins">Stream joins</h2>
+<p>Joining two unbounded streams cannot work like a database join, because neither side ever ends. Every streaming join limits what it must remember.</p>
+
+<h3 id="stream-stream">Stream-stream join within a time window</h3>
+<p><strong>Example.</strong> Join ad <code>impressions</code> with <code>clicks</code> on <code>adId</code>, counting a click only if it came within 10 minutes of the impression. Each side keeps a buffer of its recent events per key. A new click is matched against buffered impressions with <code>|t_click − t_impression| ≤ 10 min</code>, and is added to the click buffer for impressions that arrive later. Buffers are cleaned when the watermark (or stream time) passes their time plus the window plus the grace period. State is about rate × window length per side.</p>
+<pre class="code"><code>// Kafka Streams
+KStream&lt;String, Click&gt; matched = clicks.join(impressions,
+    (click, imp) -&gt; click.withCampaign(imp.campaign()),
+    JoinWindows.ofTimeDifferenceAndGrace(Duration.ofMinutes(10), Duration.ofMinutes(1)));
+
+// Flink: interval join, click between 0 and 10 minutes after the impression
+impressions.keyBy(Impression::adId)
+    .intervalJoin(clicks.keyBy(Click::adId))
+    .between(Duration.ZERO, Duration.ofMinutes(10))
+    .process(new MatchFunction());</code></pre>
+
+<h3 id="stream-table">Stream-table join and the table as a changelog</h3>
+<p><strong>Example.</strong> Enrich each order with the customer's current tier. Customers change rarely and have no natural window. Here the customer data is a <dfn>table</dfn>: the latest value per key. In Kafka Streams it is a <code>KTable</code>, read from a compacted topic, materialized in a local state store. An order (a <code>KStream</code> record) looks up its customer in the store and moves on. Table updates change the store but produce no join output.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 122" role="img" aria-label="A changelog stream of customer updates folded into a table">
+  <defs><marker id="p47f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-s" x="6" y="14">changelog stream (oldest first)</text>
+  <rect class="f-box" x="6" y="24" width="170" height="26" rx="5"/><text class="f-m" x="14" y="42">alice → SILVER</text>
+  <rect class="f-box" x="6" y="56" width="170" height="26" rx="5"/><text class="f-m" x="14" y="74">bob → BRONZE</text>
+  <rect class="f-box a" x="6" y="88" width="170" height="26" rx="5"/><text class="f-m" x="14" y="106">alice → GOLD</text>
+  <path class="f-line" d="M184,70 H244" marker-end="url(#p47f2)"/>
+  <text class="f-s" x="252" y="14">table (latest per key)</text>
+  <rect class="f-box g" x="252" y="40" width="182" height="26" rx="5"/><text class="f-m" x="260" y="58">alice  GOLD</text>
+  <rect class="f-box g" x="252" y="72" width="182" height="26" rx="5"/><text class="f-m" x="260" y="90">bob    BRONZE</text>
+</svg>
+<figcaption>The stream-table duality: a table is a stream folded by key, and a stream is the history of a table's changes.</figcaption>
+</figure>
+<p>This duality is why Kafka can keep a table in a topic: compaction drops older values per key and keeps the latest, so a replay of the topic is a snapshot of the table. It is also how a state store's changelog works.</p>
+<p><strong>The timing problem.</strong> A stream-table join looks up the table as it is when the stream record is <em>processed</em>, not as it was when the order <em>happened</em>. On a replay, every old order gets today's tier. A <dfn>temporal join</dfn> (point-in-time join) fixes this by keeping several versions per key and looking up the version valid at the order's event time. Kafka Streams added <dfn>versioned state stores</dfn> in 3.5 for this; with a versioned table, a stream-table join does a timestamp-based lookup. Flink SQL has <code>FOR SYSTEM_TIME AS OF</code> joins against versioned tables.</p>
+<p>A <code>GlobalKTable</code> is a variant for small reference data: every instance holds the whole table, so the stream does not need to be partitioned by the table's key, at the cost of memory and startup time on every instance.</p>
+
+<!-- ============================================================ -->
+<h2 id="algorithms">Streaming algorithms inside the windows</h2>
+<p>Within a window, the job still has to compute something. Some aggregates are easy to keep up to date one event at a time; some are impossible to do exactly in small memory.</p>
+<div class="tablewrap"><table>
+  <tr><th>Aggregate</th><th>State per window and key</th><th>Merge two partial results?</th><th>Note</th></tr>
+  <tr><td>count, sum</td><td>one number</td><td>add</td><td>can also subtract when an item leaves</td></tr>
+  <tr><td>average</td><td>sum and count</td><td>add both</td><td>store the pair, divide only at output</td></tr>
+  <tr><td>min, max</td><td>one number</td><td>min / max</td><td>no subtraction: sliding needs a deque or panes</td></tr>
+  <tr><td>distinct count</td><td>a set: grows with the data</td><td>union</td><td>use HyperLogLog: about 12 KB, about 1% error</td></tr>
+  <tr><td>median, p99</td><td>all values</td><td>no</td><td>use a quantile sketch (t-digest, KLL)</td></tr>
+  <tr><td>top k</td><td>a count per item</td><td>add counts</td><td>use a heap, or Space-Saving for many items</td></tr>
+</table></div>
+<p>"Merge" matters more than it looks. Panes for hopping windows, combining per-partition results, and pre-aggregating before a shuffle all need it. That is why streaming systems prefer HyperLogLog (<a href="28-probabilistic-structures.html#hll">page 28</a>: two sketches merge by taking the maximum of each register) over an exact set, and t-digest or KLL (<a href="28-probabilistic-structures.html#quantiles">page 28</a>) over sorting.</p>
+
+<h3 id="topk">Top k per window: a heap, then a sketch</h3>
+<p><strong>Small number of items.</strong> For "top 10 products per minute" with 50,000 products, keep a count per product for the window (a hash map, 50,000 entries), and when the window fires, run a size-10 min-heap over the counts: O(n log 10). The heap is the method from <a href="12-heaps.html#topk">page 12</a>.</p>
+<p><strong>Too many items.</strong> For "top 100 search queries per hour" with 200 million distinct queries, an exact map does not fit in one task. Heavy-hitter algorithms keep only <i>k</i> counters and still find every item that is frequent enough:</p>
+<ul>
+  <li><strong>Misra-Gries.</strong> Keep up to k counters. A tracked item increments its counter. A new item takes a free counter. If there is none, <em>every</em> counter goes down by one (and the new item is not stored). Each such step cancels k + 1 occurrences, so it can happen at most n / (k + 1) times: every estimate is low by at most n / (k + 1).</li>
+  <li><strong>Space-Saving.</strong> Keep k counters. If there is no free one, replace the item with the <em>smallest</em> counter m, and give the new item the count m + 1, remembering m as its possible error. Estimates are never low, and too high by at most m. The k counters always add up to n, so m ≤ n / k.</li>
+</ul>
+<p>Both guarantee that any item seen more than n / k times is still tracked at the end. Compare them on a skewed stream (a few products get most orders, like real traffic):</p>
+<figure class="viz" data-viz="p47-topk" data-title="Top products with k counters" data-tag="trade-off" data-hint="Press +1000 three times: with skew 1.2 and 5 counters the true top 3 are found. Drop the skew to 0 (every product equally likely): the counters churn and none of the top 3 is found. Raise k to 10: the error bound n/k halves. Switch to Misra-Gries to see underestimates."></figure>
+<pre class="code"><code>// Space-Saving: never underestimates; overcount &lt;= smallest counter &lt;= n / k
+void add(String item) {
+    long[] c = slots.get(item);                          // {count, error}
+    if (c != null) { c[0]++; return; }
+    if (slots.size() &lt; k) { slots.put(item, new long[]{1, 0}); return; }
+    String victim = null; long min = Long.MAX_VALUE;     // a min-heap makes this O(log k)
+    for (var e : slots.entrySet())
+        if (e.getValue()[0] &lt; min) { min = e.getValue()[0]; victim = e.getKey(); }
+    slots.remove(victim);
+    slots.put(item, new long[]{min + 1, min});           // inherit the count: it may have been us
+}
+
+// Misra-Gries: never overestimates; undercount &lt;= n / (k + 1)
+void add(String item) {
+    if (counters.containsKey(item) || counters.size() &lt; k) { counters.merge(item, 1L, Long::sum); return; }
+    counters.replaceAll((key, v) -&gt; v - 1);              // k + 1 occurrences cancel out
+    counters.values().removeIf(v -&gt; v == 0);
+}</code></pre>
+<p>The test file checks both error bounds on 300 random streams, and finds the true top 5 of 100,000 events over 10,000 products with 100 counters: <code>code/47-stream-processing/HeavyHitters.java</code>. With only 20 counters on that stream it missed one of the top 5, which is the practical rule: keep several times more counters than the k you report. Space-Saving is the usual choice in practice because its estimates come with a per-item error, so you can tell which top items are certain (count − error is larger than the next item's count).</p>
+<p><strong>Across partitions.</strong> Each task computes a local top list; a second stage merges them. Local top 10 lists can miss a product that is 11th everywhere but first overall, so each task should send its top few hundred, or its whole Space-Saving summary (summaries merge by adding counts).</p>
+
+<h3 id="distinct">Distinct counts and quantiles</h3>
+<p>"Unique visitors per hour" is a distinct count. An exact set per hour per page grows with the traffic; a HyperLogLog sketch per hour per page has fixed size and merges across regions and hours. "p99 latency per minute" is a quantile: keep a t-digest or KLL sketch per window and merge them for longer ranges. Both are on <a href="28-probabilistic-structures.html">page 28</a>, with widgets.</p>
+
+<!-- ============================================================ -->
+<h2 id="backpressure">Backpressure: when the consumer is slower than the producer</h2>
+<p><strong>The problem.</strong> A Flink job reads 100,000 events a second from Kafka, but its sink can write only 60,000. If each stage simply pushed into an unbounded queue in front of the next, the queue would grow by 40,000 records a second until the JVM ran out of memory.</p>
+<p><strong>The idea.</strong> Let the receiver say how much it can take. Flink's network stack has used <dfn>credit-based flow control</dfn> since version 1.5: each receiving channel announces its free buffers as <dfn>credits</dfn>, and the sender sends one buffer per credit. When a slow operator stops granting credits, its upstream stops sending, its own buffers fill, and the slowdown travels back to the source, which simply reads Kafka more slowly. Kafka is the buffer: the unread records wait safely in the log, visible as <dfn>consumer lag</dfn>.</p>
+<figure class="viz" data-viz="p47-flow" data-title="An unbounded buffer vs credits" data-tag="live" data-hint="Start with Unbounded buffer, producer 120/s, consumer 80/s, and watch the buffer and the wait grow. Switch to Credits: the producer drops to the consumer's rate and the buffer stays at 20 or less."></figure>
+<div class="analogy"><div class="ico">⇄</div><div><div class="t">Like Reactor's request(n)</div><p>In Project Reactor and Spring WebFlux, a <code>Subscriber</code> calls <code>subscription.request(n)</code> to ask for n more items, and a well-behaved <code>Publisher</code> never sends more than requested. That is the Reactive Streams protocol, and <code>limitRate(256)</code> sets the batch. Flink credits are the same contract at the level of network buffers between machines.</p></div></div>
+<p>Kafka consumers have backpressure built in, because they <em>pull</em>: <code>poll()</code> only fetches when your code asks. The danger in a Spring listener is the opposite: if one batch takes longer than <code>max.poll.interval.ms</code> (default 300,000 ms, five minutes) between polls, the group coordinator assumes the consumer is dead and rebalances its partitions to someone else.</p>
+
+<!-- ============================================================ -->
+<h2 id="spring">For the Spring developer: Spring Kafka, Kafka Streams, rebalances</h2>
+<h3 id="spring-kafka">@KafkaListener is a consumer loop, not a stream processor</h3>
+<p>Spring for Apache Kafka runs a poll loop for you and calls your <code>@KafkaListener</code> method. It gives you at-least-once by default: the container commits offsets after the listener returns (the default <code>AckMode</code> is <code>BATCH</code>: after all records from one poll have been processed). Everything on this page about windows, event time and state is then your job. That is fine for stateless work (validate, transform, forward) and for idempotent writes. Once you find yourself keeping a map of counts, switch to Kafka Streams or Flink.</p>
+<p>For exactly-once Kafka-to-Kafka in a listener, set <code>spring.kafka.producer.transaction-id-prefix</code>. Spring Boot then creates a <code>KafkaTransactionManager</code>, and the listener container runs each delivery inside a Kafka transaction that also sends the consumed offsets, so a <code>KafkaTemplate.send</code> inside the listener commits together with the offset. Downstream consumers still need <code>isolation.level: read_committed</code>. A database write in the same listener is <em>not</em> part of that transaction: make it idempotent.</p>
+<h3 id="kstreams-boot">Kafka Streams inside a Spring Boot app</h3>
+<pre class="code"><code>@Configuration
+@EnableKafkaStreams                    // Boot builds the StreamsBuilder from spring.kafka.streams.*
+class OrdersPerMinute {
+    @Bean
+    KStream&lt;String, Order&gt; topology(StreamsBuilder builder) {
+        KStream&lt;String, Order&gt; orders = builder.stream("orders");
+        orders.groupBy((orderId, o) -&gt; o.productId())               // repartition by product
+              .windowedBy(TimeWindows.ofSizeAndGrace(Duration.ofMinutes(1), Duration.ofSeconds(30)))
+              .count(Materialized.as("orders-per-minute"))          // RocksDB store + changelog
+              .toStream()
+              .map((w, n) -&gt; KeyValue.pair(w.key() + "@" + w.window().start(), n))
+              .to("orders-per-minute");
+        return orders;
+    }
+}
+// application.yml
+// spring.kafka.streams.application-id: orders-per-minute     (also the group id and topic prefix)
+// spring.kafka.streams.properties.processing.guarantee: exactly_once_v2</code></pre>
+<p>Serdes are left out for brevity. Each windowed count is emitted as an update when it changes (a KTable changelog), so the output topic receives several values per window. If you need exactly one final result per window, add <code>suppress(untilWindowCloses(…))</code> before <code>toStream()</code>, at the cost of waiting until the grace period ends. Spring Cloud Stream offers the same topology through its Kafka Streams binder, with functions instead of <code>@Bean KStream</code> methods.</p>
+<h3 id="rebalances">Rebalances and state</h3>
+<p>A <dfn>rebalance</dfn> reassigns partitions among the members of a group: on deploys, scale-out, crashes and slow polls. For a stateless listener it causes a pause and some redelivery. For a stateful app it also moves <em>state</em>: the instance that takes partition 7 must restore the RocksDB store for partition 7 from its changelog before it can process anything, which can take minutes for large state.</p>
+<ul>
+  <li><strong>Standby replicas</strong> (<code>num.standby.replicas=1</code>): another instance keeps a warm copy and takes over almost at once. Since 2.6, Kafka Streams assigns a stateful task only to an instance whose copy is caught up, if one exists, and warms up the others in the background.</li>
+  <li><strong>Incremental rebalancing.</strong> The consumer's default assignors are <code>[RangeAssignor, CooperativeStickyAssignor]</code>: with the cooperative protocol, only the partitions that actually move are paused, not all of them. Kafka 4.0 made the broker-driven consumer protocol of KIP-848 generally available (<code>group.protocol=consumer</code>); <code>classic</code> is still the client default.</li>
+  <li><strong>Static membership</strong> (<code>group.instance.id</code>): a pod that restarts with the same id within the session timeout gets its partitions back without a rebalance. Useful for rolling deploys on Kubernetes StatefulSets.</li>
+  <li><strong>Keep state on a persistent volume.</strong> If the RocksDB directory survives the restart, Kafka Streams only replays the part of the changelog written since, instead of all of it.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Kafka Streams</span><span>Apache Flink</span><span>ksqlDB</span><span>Spark Structured Streaming</span><span>Apache Beam / Google Dataflow</span><span>Kafka Connect sinks</span><span>Spring Cloud Stream</span></div>
+<ul>
+  <li><strong>Kafka Streams</strong> is a Java library, not a cluster: you run it inside your Spring Boot service, and scaling means starting more instances. Event-time windows with grace periods, RocksDB state stores with compacted changelog topics, standby replicas, and exactly-once through Kafka transactions.</li>
+  <li><strong>Apache Flink</strong> is a cluster (JobManager plus TaskManagers). Watermarks per source split with idleness, all four window kinds with triggers, allowed lateness and side outputs, heap or RocksDB state, barrier checkpoints (aligned or unaligned) and savepoints for upgrades, and a two-phase-commit Kafka sink.</li>
+  <li><strong>Spark Structured Streaming</strong> runs streams as a sequence of small batch jobs by default, with watermarks set by <code>withWatermark("eventTime", "10 minutes")</code>.</li>
+  <li><strong>Apache Beam / Google Dataflow</strong> come from the Dataflow model paper (2015), which introduced the vocabulary on this page: event time vs processing time, watermarks, triggers and allowed lateness.</li>
+  <li><strong>Rate limiters and metrics agents</strong> are small stream processors: windowed counters over request streams (<a href="32-rate-limiting-scheduling.html#sliding-counter">page 32</a>).</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>The stuck watermark.</strong> One partition or one source with no traffic holds every window open. Output stops, state grows. Look for a watermark metric that has not moved while records still flow.</li>
+  <li><strong>Silent drops.</strong> Late events are discarded by default. A mobile app release that buffers events for longer suddenly loses 3% of them. Monitor the dropped-records and late-records metrics and add a side output.</li>
+  <li><strong>Processing time by accident.</strong> A job uses wall-clock windows; after an outage it catches up on 2 hours of backlog in 10 minutes and puts all of it into the current window. The spike on the dashboard is not real.</li>
+  <li><strong>read_uncommitted downstream.</strong> The producer uses transactions, but a consumer in another team keeps the default isolation level and sees aborted records. Exactly-once holds only if every reader opts in.</li>
+  <li><strong>Unbounded state.</strong> A dedup set, a stream-stream join without a window, or a session window with a huge gap grows for ever. The RocksDB disk fills months later, and restoring the changelog after a rebalance takes an hour.</li>
+  <li><strong>Hot keys.</strong> All events for one celebrity or one big customer go to one partition and one task. Split the key (add a random suffix, aggregate twice) or pre-aggregate before the shuffle.</li>
+  <li><strong>Rebalance storms.</strong> A listener that sometimes takes longer than <code>max.poll.interval.ms</code> is kicked out, rejoins, triggers another rebalance, and the group stops making progress. Lower <code>max.poll.records</code> or move slow work out of the poll loop.</li>
+  <li><strong>Transaction timeouts.</strong> With Flink's exactly-once Kafka sink, a transaction stays open from one checkpoint to the next. If a failure and restart take longer than <code>transaction.timeout.ms</code>, the broker aborts it and that data is lost. The connector docs say to set the timeout well above the maximum checkpoint duration plus restart time.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>These come up in backend and data platform design rounds. A strong answer names the time semantics, the window, where the state lives, what happens on a crash, and how late or duplicate data is handled.</p>
+
+<details class="sol" id="q47-top-products">
+  <summary><span class="badge medium">medium</span> Design a real-time "top 10 products per minute" for a shop with 50,000 orders a second · system design</summary>
+  <div class="sol-body">
+    <p><strong>Clarify.</strong> Top by order count or revenue? Per region or global? How fresh (seconds) and how exact (is a near tie in 10th place acceptable)? Assume count, global, results within 10 seconds of the minute ending, exact top 10.</p>
+    <p><strong>Input.</strong> <code>OrderPlaced</code> events in Kafka, keyed by order id, with an event-time <code>createdAt</code>. 50,000 a second over, say, 64 partitions.</p>
+    <p><strong>Stage 1: count per product per minute.</strong> Repartition by product id (Kafka Streams <code>groupBy</code>, Flink <code>keyBy</code>). Tumbling event-time windows of 1 minute, watermark delay or grace of about 5 seconds, measured from the real disorder in the data. State: one counter per active product per open window, in RocksDB. Pre-aggregate before the shuffle (Flink SQL can do this with its local-global aggregation; in the DataStream API or Kafka Streams, count by product inside each task for a second or so first) so a hot product does not send 10,000 records a second across the network.</p>
+    <p><strong>Stage 2: top 10.</strong> When a window fires, each task emits its local top list (top 100 to be safe, see the merge pitfall) to a topic keyed by window. A single small task per window merges them with a size-10 heap. Alternatively, emit all per-product counts for the minute to a compacted topic and let the serving layer sort; 50,000 products per minute is small.</p>
+    <p><strong>Serving.</strong> Write each minute's top 10 to Redis (a sorted set per minute with a TTL) or a database row keyed by minute, by upsert. Late firings overwrite.</p>
+    <p><strong>Failure handling.</strong> Exactly-once inside the processor (<code>exactly_once_v2</code> or Flink checkpoints); idempotent upserts at the sink. Late orders beyond the grace period go to a side output and a correction job.</p>
+    <p><strong>If exactness can be relaxed</strong> and products number in the millions, replace the per-product map with a Space-Saving summary of a few thousand counters per task, which merges across tasks.</p>
+  </div>
+</details>
+
+<details class="sol" id="q47-fraud-alert">
+  <summary><span class="badge hard">hard</span> Raise a fraud alert within 2 seconds of a card swipe · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Rules such as "more than 5 swipes on one card in 60 seconds", "two countries within 1 hour", "amount 10 times the card's 30-day average". End-to-end latency under 2 seconds at the 99th percentile. A missed alert costs money; a duplicate alert annoys a customer.</p>
+    <p><strong>Keying and state.</strong> Key the swipe topic by card number so every swipe for a card is ordered and lands on one task. Per card, keep: the timestamps of the last 60 seconds (a small deque), the last country and time, and a running 30-day average (sum and count in daily buckets, so old days can be subtracted). This is keyed state in RocksDB with a TTL of 30 days for inactive cards.</p>
+    <p><strong>Time.</strong> The rules are about event time (when the card was used), but you cannot wait for a watermark: a 5-second delay already breaks the 2-second budget. Evaluate each swipe <em>immediately</em> on arrival against the state, using event times in the comparisons. A late swipe is still evaluated when it arrives; it is just added to the deque in timestamp order. Use processing-time timers only for cleanup.</p>
+    <p><strong>Latency budget.</strong> Producer <code>linger.ms</code> small (a few ms), Flink buffer timeout low, no windows that wait to fire, no remote calls per event. Look up slowly changing data (merchant risk scores) through a broadcast state or a local cache refreshed from a compacted topic, not a database call.</p>
+    <p><strong>Output.</strong> Alerts go to a topic with exactly-once (transactions or checkpoint-committed sink). The alerting service that sends an SMS deduplicates by alert id (card + rule + swipe id) with a TTL, because the SMS gateway is outside any transaction.</p>
+    <p><strong>Operations.</strong> Rules change often: load them as a broadcast stream so they can be updated without redeploying. Keep the job's checkpoint interval short (a few seconds) so recovery replays little.</p>
+  </div>
+</details>
+
+<details class="sol" id="q47-unique-visitors">
+  <summary><span class="badge medium">medium</span> Count unique visitors per hour per page, across three regions · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why not exact.</strong> An exact set of visitor ids per page per hour, for millions of pages, is gigabytes per hour and cannot be combined across regions without shipping every id. And "unique across the day" cannot be computed from 24 hourly exact counts.</p>
+    <p><strong>Sketch.</strong> Keep one HyperLogLog sketch per (page, hour) in each region: about 12 KB at 0.81% standard error (the Redis implementation), independent of traffic. Two sketches merge by taking the maximum of each register, which equals the sketch of the union. See <a href="28-probabilistic-structures.html#hll">page 28</a>.</p>
+    <p><strong>Pipeline.</strong> In each region, a stream job keys page views by page, uses 1-hour tumbling event-time windows with a grace period of a few minutes, and adds each visitor id to the window's HLL. When the window fires, it writes the serialized sketch (not the count) to a topic. A global job, or the serving store, merges the three regional sketches per (page, hour). Daily and weekly uniques come from merging hourly sketches; no reprocessing needed.</p>
+    <p><strong>Late events.</strong> Merging is idempotent and order-free, so a late firing can simply send an updated sketch, and the merger keeps the register-wise maximum. Duplicated delivery of the same view does not change an HLL either, which makes this pipeline naturally effectively-once.</p>
+    <p><strong>Storage.</strong> Redis has HLL built in (<code>PFADD</code>, <code>PFMERGE</code>, <code>PFCOUNT</code>); ClickHouse and Druid have HLL-style aggregate types for the same purpose.</p>
+  </div>
+</details>
+
+<details class="sol" id="q47-late-mobile">
+  <summary><span class="badge hard">hard</span> Mobile events arrive hours late. Keep dashboards fast and daily reports correct · system design</summary>
+  <div class="sol-body">
+    <p><strong>Measure first.</strong> Plot the delay distribution: arrival time minus event time. Typically 99% arrive within seconds, 0.9% within an hour (bad network), and a tail within days (app opened after a flight). One watermark cannot serve both "fast" and "complete".</p>
+    <p><strong>Fast path.</strong> Event-time windows with a short watermark delay (seconds) feed the live dashboard. Allowed lateness of, say, 1 hour makes late events update their window by late firings; the sink upserts by (metric, window), so the dashboard self-corrects. Events later than that go to a side output topic.</p>
+    <p><strong>Complete path.</strong> The raw events (including the side output) are also written to the data lake partitioned by <em>event date</em>. A daily batch job recomputes yesterday's numbers after, say, 48 hours, and overwrites the report. This is the usual combination of a streaming estimate and a batch truth.</p>
+    <p><strong>Trust the device clock carefully.</strong> Phone clocks are wrong. Record both the device time and the server receive time, and correct the device time by the offset measured at upload (server time at receipt minus device time at send). Reject or clamp timestamps in the future.</p>
+    <p><strong>State cost.</strong> Allowed lateness keeps window state alive: 1 hour of lateness on 1-minute windows means 60 extra windows per key. Use it only where the per-key state is small, and rely on the batch path for the long tail.</p>
+  </div>
+</details>
+
+<details class="sol" id="q47-billing">
+  <summary><span class="badge hard">hard</span> Exactly-once billing from a Kafka topic of usage events · system design</summary>
+  <div class="sol-body">
+    <p><strong>Goal.</strong> Every usage event is charged once: never zero times, never twice, even across crashes, rebalances, retries and redeploys. The invoice lives in PostgreSQL.</p>
+    <p><strong>Ids first.</strong> Each usage event carries a unique, deterministic id created at the source (not at the consumer), so a resend of the same event has the same id.</p>
+    <p><strong>Inside Kafka.</strong> If aggregation happens in a stream job (usage per customer per hour), run it with <code>exactly_once_v2</code> or Flink checkpoints and a transactional sink. Downstream readers use <code>read_committed</code>. Producers keep the defaults <code>acks=all</code> and idempotence on.</p>
+    <p><strong>Into the database.</strong> The database cannot join the Kafka transaction, so make the write idempotent: a <code>usage_charges</code> table with a unique constraint on the event id (or on customer + hour for aggregates), and <code>INSERT … ON CONFLICT DO NOTHING</code> (or <code>DO UPDATE</code> for aggregates that may be refined by late firings). Better still, store the consumer offset per partition in the same database transaction as the charges, and seek to it on startup. Then the database transaction is the commit, and Kafka's own offsets do not matter.</p>
+    <p><strong>Payments.</strong> When the invoice is charged through a payment provider, pass a deterministic idempotency key (invoice id) so a retried API call does not charge twice.</p>
+    <p><strong>Prove it.</strong> Reconcile: a daily job counts events per customer from the raw topic (or the lake) and compares with the charges table. Mention it: exactly-once is a property you check, not just configure.</p>
+  </div>
+</details>
+
+<details class="sol" id="q47-sessions">
+  <summary><span class="badge medium">medium</span> Compute user session lengths from a clickstream, with a 30-minute inactivity rule · system design</summary>
+  <div class="sol-body">
+    <p><strong>Window.</strong> Session windows keyed by user id with a 30-minute gap, on event time. Each click opens a 30-minute window; overlapping windows merge. When the watermark passes a session's end (last click + 30 minutes), it fires with start, end, click count and pages.</p>
+    <p><strong>Out-of-order clicks.</strong> A late click can bridge two sessions into one, so a session already emitted may be replaced by a longer one. With allowed lateness, Flink fires the merged session again; downstream must handle "this session replaces those two": emit a session id that is stable (user id + start), and retract or upsert.</p>
+    <p><strong>Cost.</strong> State per active user is one small session record. Results are delayed by at least the gap: a session is known to be over only 30 minutes after the last click. For a live "users online now" number, use a separate tumbling window count instead.</p>
+    <p><strong>Edge cases.</strong> Bots that click every 10 minutes for days create a single endless session: cap the session length and split. Users across devices need a resolved user id before keying.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Bounded / unbounded data</dt><dd>Data with an end (a table, a file) and data that keeps arriving (a stream).</dd>
+  <dt>Log, partition, offset</dt><dd>An append-only record sequence that is kept after reading; one ordered shard of a topic; a record's position in its partition.</dd>
+  <dt>Consumer group</dt><dd>Consumers that share a topic's partitions; each partition is read by one member, which commits its offset.</dd>
+  <dt>Window assigner</dt><dd>The rule mapping an event's timestamp to the windows it belongs to.</dd>
+  <dt>Tumbling / hopping / session / global window</dt><dd>Fixed and non-overlapping; fixed and overlapping with a step; ended by a gap of inactivity; one endless window per key with a trigger.</dd>
+  <dt>Trigger</dt><dd>The rule that decides when a window emits its result (watermark passed the end, every n events, a timer).</dd>
+  <dt>Event / ingestion / processing time</dt><dd>When the event happened; when it reached the log; when your code handled it.</dd>
+  <dt>Watermark</dt><dd>A timestamp flowing with the data claiming that no earlier events will arrive. Generated as the largest event time seen minus a bounded delay.</dd>
+  <dt>Stream time</dt><dd>Kafka Streams' notion of progress: the largest record timestamp a task has seen.</dd>
+  <dt>Grace period / allowed lateness</dt><dd>How long after a window's end late events are still accepted and the result updated.</dd>
+  <dt>Side output</dt><dd>A separate stream for events that are too late, so they are handled instead of dropped.</dd>
+  <dt>Idle partition</dt><dd>A partition with no recent events; excluded from the watermark minimum after an idle timeout.</dd>
+  <dt>Keyed state / state store</dt><dd>Data a job remembers, split by key; a local key-value store (often RocksDB) holding it.</dd>
+  <dt>Changelog topic</dt><dd>A compacted Kafka topic recording every state store write, used to rebuild the store elsewhere.</dd>
+  <dt>Checkpoint / barrier</dt><dd>A consistent snapshot of all operator state plus source offsets; the marker that flows with records to define it.</dd>
+  <dt>Alignment</dt><dd>Pausing an input after its barrier until the barrier arrives on every input, so the snapshot has a clean cut.</dd>
+  <dt>At-most / at-least / exactly once</dt><dd>A crash may lose records; may repeat them; does neither for the managed state and output.</dd>
+  <dt>Idempotent</dt><dd>Having the same effect when done once or many times.</dd>
+  <dt>Producer id / sequence number</dt><dd>What an idempotent Kafka producer attaches to each batch so the broker can drop retries.</dd>
+  <dt>Transactional id / fencing</dt><dd>A stable producer identity across restarts; rejecting writes from an older instance with the same id.</dd>
+  <dt>read_committed / last stable offset</dt><dd>A consumer setting that hides open and aborted transactions; the first offset still in an open transaction.</dd>
+  <dt>Effectively once</dt><dd>At-least-once delivery with an idempotent sink, so repeats change nothing.</dd>
+  <dt>KStream / KTable</dt><dd>A stream of independent events; a table of the latest value per key, kept up to date from a changelog.</dd>
+  <dt>Temporal join</dt><dd>Joining each event with the table version that was valid at the event's time.</dd>
+  <dt>Heavy hitters</dt><dd>Items that make up more than a set share of a stream; found with Misra-Gries or Space-Saving in k counters.</dd>
+  <dt>Backpressure / credits</dt><dd>Slowing a producer to the consumer's speed; permits a receiver grants, one per buffer it can accept.</dd>
+  <dt>Rebalance</dt><dd>Reassigning partitions among group members, which also moves the state tied to them.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Hopping windows of 1 hour advancing every 5 minutes. How many windows does each event update, and how can you avoid that?</summary><p>12, because 60 / 5 = 12. Count into 5-minute panes (tumbling windows of the greatest common divisor) instead, one update per event, and sum 12 panes when an hour window is emitted.</p></details>
+<details class="check"><summary>Session gap 5 seconds. Events arrive at 1, 3, 12, then 7. How many sessions are there after each arrival?</summary><p>After 1 and 3: one session [1, 8). After 12: two, [1, 8) and [12, 17). Then 7 opens [7, 12), which touches both, so they merge into one session [1, 17).</p></details>
+<details class="check"><summary>Watermark delay 3 s. The largest event time seen is 25. Does the window [10, 20) fire? Does an event at 21 that arrives now count?</summary><p>The watermark is 25 − 3 = 22, which is past 20, so [10, 20) has fired. The event at 21 belongs to [20, 30), which has not fired, so it is on time and counted.</p></details>
+<details class="check"><summary>A Flink job reads 8 Kafka partitions; one receives no data. What do you see, and what is the fix?</summary><p>The operator watermark is the minimum over inputs, so it stays at the silent partition's value: windows never fire and state grows. Use <code>withIdleness</code> on the watermark strategy, or reduce the partition count to match the traffic.</p></details>
+<details class="check"><summary>A producer uses transactions, but a downstream consumer still sees duplicates after a crash. Why?</summary><p>The consumer most likely uses the default <code>isolation.level=read_uncommitted</code>, which also returns records from aborted transactions. Set <code>read_committed</code>.</p></details>
+<details class="check"><summary>Why must an operator with two inputs stop reading the input whose barrier arrived first?</summary><p>Records behind that barrier belong after the checkpoint. If they changed the state before the snapshot, the snapshot would include them, and after a restore they would be replayed from the source and counted twice.</p></details>
+<details class="check"><summary>Space-Saving with k = 100 counters has seen n = 1,000,000 events. Which items are guaranteed to be tracked, and how wrong can a count be?</summary><p>Every item seen more than n / k = 10,000 times is tracked. Each stored count is never too low and too high by at most its recorded error, which is at most the smallest counter, at most 10,000.</p></details>
+<details class="check"><summary>Your Spring <code>@KafkaListener</code> writes to PostgreSQL and the container commits offsets after the listener returns. What can a crash cause, and how do you make it harmless?</summary><p>A crash after the database write and before the offset commit replays the records: at-least-once, so duplicate rows. Make the write idempotent (a unique event id with <code>ON CONFLICT DO NOTHING</code>), or store the offsets in the same database transaction and seek to them on startup.</p></details>
+
+<div class="pager">
+  <a class="prev" href="46-query-execution.html"><div class="dir">← Previous</div><div class="name">46 · Query execution</div></a>
+  <a class="next" href="48-scheduling-allocation.html"><div class="dir">Next →</div><div class="name">48 · Scheduling and allocation</div></a>
+</div>
+</div>
+</body>
+</html>
