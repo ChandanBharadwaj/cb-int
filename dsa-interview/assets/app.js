@@ -1,99 +1,11 @@
 /* ============================================================
    DSA Interview Runbook — shared runtime
-   1. Stepper: step-through engine for inline SVG animations
-   2. Java syntax highlighter for <pre class="code"><code> blocks
+   1. Java syntax highlighter for <pre class="code"><code> blocks
+   2. Page chrome: theme toggle, reading bar, side contents, copy buttons
    No external dependencies.
    ============================================================ */
 
-/* ---------- 1. Stepper animation engine ----------
-   Usage (per animation, in a page-level <script>):
-
-     <div class="anim" id="myAnim">
-       <svg viewBox="...">...</svg>
-       <div class="anim-caption"></div>
-       <div class="anim-controls"></div>
-     </div>
-
-     new Stepper('myAnim', {
-       totalSteps: 6,
-       captions: ['step 0 text', 'step 1 text', ...],   // length totalSteps
-       apply: function (svg, step) {
-         // Idempotent: set the FULL visual state for `step` (0-based).
-         // Helpers: Stepper.setClass(svg, '#id', 'active', bool)
-         //          Stepper.movePtr(svg, '#ptr', x, y)
-       },
-       intervalMs: 1400   // optional, default 1400
-     });
-*/
-function Stepper(rootId, opts) {
-  var root = document.getElementById(rootId);
-  if (!root) return;
-  var svg = root.querySelector('svg');
-  var captionEl = root.querySelector('.anim-caption');
-  var controls = root.querySelector('.anim-controls');
-  var total = opts.totalSteps;
-  var captions = opts.captions || [];
-  var interval = opts.intervalMs || 1400;
-  var step = 0;
-  var timer = null;
-
-  controls.innerHTML =
-    '<button type="button" class="primary" data-a="play">▶ Play</button>' +
-    '<button type="button" data-a="prev">◀ Step back</button>' +
-    '<button type="button" data-a="next">Step ▶</button>' +
-    '<button type="button" data-a="reset">↺ Reset</button>' +
-    '<span class="step-ind"></span>';
-
-  var playBtn = controls.querySelector('[data-a="play"]');
-  var indEl = controls.querySelector('.step-ind');
-
-  function render() {
-    opts.apply(svg, step);
-    if (captionEl) captionEl.textContent = captions[step] || '';
-    indEl.textContent = (step + 1) + ' / ' + total;
-  }
-  function stop() {
-    if (timer) { clearInterval(timer); timer = null; }
-    playBtn.textContent = '▶ Play';
-  }
-  function next(fromTimer) {
-    if (step < total - 1) { step++; render(); }
-    else if (fromTimer) stop();
-  }
-  controls.addEventListener('click', function (e) {
-    var a = e.target.getAttribute && e.target.getAttribute('data-a');
-    if (!a) return;
-    if (a === 'next') { stop(); next(false); }
-    if (a === 'prev') { stop(); if (step > 0) { step--; render(); } }
-    if (a === 'reset') { stop(); step = 0; render(); }
-    if (a === 'play') {
-      if (timer) { stop(); return; }
-      if (step >= total - 1) step = 0;
-      render();
-      playBtn.textContent = '⏸ Pause';
-      timer = setInterval(function () { next(true); }, interval);
-    }
-  });
-  render();
-}
-
-/* Helpers for apply() callbacks */
-Stepper.setClass = function (svg, selector, cls, on) {
-  svg.querySelectorAll(selector).forEach(function (el) {
-    el.classList.toggle(cls, !!on);
-  });
-};
-Stepper.movePtr = function (svg, selector, x, y) {
-  svg.querySelectorAll(selector).forEach(function (el) {
-    el.style.transform = 'translate(' + x + 'px,' + (y || 0) + 'px)';
-  });
-};
-Stepper.setText = function (svg, selector, text) {
-  var el = svg.querySelector(selector);
-  if (el) el.textContent = text;
-};
-
-/* ---------- 2. Syntax highlighter (Java-flavoured, good enough for pseudo-code) ----------
+/* ---------- 1. Syntax highlighter (Java-flavoured, good enough for pseudo-code) ----------
    Runs on every <pre class="code"><code> block and is reused by the viz kit
    (window.DSAHighlight). Write code with &lt; &gt; &amp; escaped in HTML. */
 (function () {
@@ -157,7 +69,7 @@ Stepper.setText = function (svg, selector, text) {
   }
   window.DSAHighlight = highlight;
 
-  /* ---------- 3. Page chrome: theme, reading bar, side contents, copy buttons ---------- */
+  /* ---------- 2. Page chrome: theme, reading bar, side contents, copy buttons ---------- */
   var root = document.documentElement;
   var saved = null;
   try { saved = localStorage.getItem('dsa-theme'); } catch (e) {}
