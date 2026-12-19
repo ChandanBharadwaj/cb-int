@@ -1,0 +1,688 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>29 · Hashing at scale — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/29-hashing-at-scale.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Hashing at scale</h1>
+<p class="subtitle">What a hash table really does inside one machine, and how the same idea spreads keys over hundreds of machines without reshuffling them every time a machine joins or leaves.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside the JDK, Rust, Go, Cassandra, DynamoDB, Redis Cluster, Kafka, load balancers</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A hash turns a key into a position. Inside one machine the hard part is what to do when two keys want the same position. Across machines the hard part is keeping positions stable when the number of machines changes.</p>
+  <div class="facts">
+    <div class="fact"><b>0.75</b><span>how full a Java <code>HashMap</code> gets before it doubles its table.</span></div>
+    <div class="fact"><b>9th entry</b><span>in one bucket turns its chain into a tree (Java 8+, table of 64 or more).</span></div>
+    <div class="fact"><b>N/(N+1)</b><span>of all keys move when <code>hash mod N</code> goes from N servers to N + 1.</span></div>
+    <div class="fact"><b>1/(N+1)</b><span>of the keys move with consistent, rendezvous or jump hashing. That is the minimum possible.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>You need two ideas from Part 1. Each gets a one-line reminder here.</p>
+<ul>
+  <li><strong>Hash maps</strong> (<a href="01-arrays-hashing.html#concepts">01 · Arrays and hashing</a>). A <dfn>hash function</dfn> turns any key into a number that looks random, and the same key always gives the same number. A <dfn>hash table</dfn> uses that number to choose a slot in an array, so finding a key takes O(1) steps on average instead of a scan. Two different keys that get the same slot are a <dfn>collision</dfn>.</li>
+  <li><strong>Sorted maps</strong> (<a href="11-trees.html#concepts">11 · Trees</a>). Java's <code>TreeMap</code> keeps its keys in sorted order in a balanced tree. <code>ceilingKey(x)</code> returns the smallest key that is at least x, in O(log n), because each step down the tree halves what is left. The hash ring later on this page is built on that one call.</li>
+</ul>
+<p>The page has two halves. <a href="#chaining">Part A</a> is one machine: how <code>HashMap</code> works, and the faster layouts that newer languages use. <a href="#modn">Part B</a> is many machines: how to decide which server owns a key.</p>
+
+<h2 id="why">Where the textbook hash table stops being enough</h2>
+<p>The textbook version says: compute <code>hash(key) % buckets.length</code>, keep a linked list in each bucket, done. That is correct, and it is roughly what <code>java.util.HashMap</code> did in 2004. Four things go wrong with it at real scale.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>What happens in production</th><th>Why the textbook version suffers</th><th>What real systems do</th></tr>
+  <tr><td>A service holds 50 million entries in memory.</td><td>Every entry is a separate object reached through a pointer. Following a pointer to a random address usually costs a cache miss, about 100 ns, which is far more than the hash itself.</td><td><a href="#open">Open addressing</a>: keep the entries inside the array.</td></tr>
+  <tr><td>Someone sends 100,000 keys chosen to land in one bucket.</td><td>The bucket becomes one long list. Every insert walks it, so the request costs billions of comparisons and the server stalls.</td><td><a href="#treeify">Tree buckets</a> and <a href="#hashfn">keyed hash functions</a>.</td></tr>
+  <tr><td>The table grows while requests are being served.</td><td>Growing re-places every entry. One unlucky request pays for all of them.</td><td>Cheap <a href="#resize">split resizes</a>, pre-sizing, incremental rehash.</td></tr>
+  <tr><td>The data no longer fits on one server, and servers come and go.</td><td><code>hash % N</code> sends almost every key to a different server when N changes.</td><td><a href="#ring">Consistent</a>, <a href="#rendezvous">rendezvous</a> and <a href="#jump">jump</a> hashing.</td></tr>
+</table>
+</div>
+
+<h2 id="chaining">Part A. How java.util.HashMap really works</h2>
+<p><code>HashMap</code> uses <dfn>separate chaining</dfn>: the table is an array of buckets, and each bucket holds a linked list (a chain) of the entries that landed there. Start with the widget. It runs the same steps as the JDK code, with the same constants.</p>
+
+<figure class="viz" data-viz="p29-hashmap" data-title="A HashMap you can fill" data-tag="try it" data-hint="Type a key and press Put. Then press Put a colliding key until the chain is longer than 8."></figure>
+
+<p>Each <code>put</code> does four things, and each one has a reason.</p>
+<ol class="steps">
+  <li><b>Ask the key for its hash code.</b> <code>key.hashCode()</code> returns a 32-bit <code>int</code>. For a <code>String</code> it is <code>31·h + c</code> repeated over the characters.</li>
+  <li><b>Fold the top half into the bottom half.</b> <code>h ^ (h &gt;&gt;&gt; 16)</code>. The next step only looks at the low bits, so this lets the high 16 bits influence the result too.</li>
+  <li><b>Keep the low bits.</b> <code>index = h &amp; (n − 1)</code>, where n is the table length. That is the bucket.</li>
+  <li><b>Walk the bucket.</b> Compare the stored hash first, then <code>equals()</code>. If the key is there, overwrite its value. If not, add a new node at the end.</li>
+</ol>
+
+<h3>Why the table length is always a power of two</h3>
+<p>When n is a power of two, such as 16, the number n − 1 is all ones in binary: <code>1111</code>. AND-ing with it keeps the last four bits of the hash, which is the same as <code>hash % 16</code> for a non-negative number but takes one CPU instruction instead of a slow division. It also never produces a negative index, which <code>%</code> does for negative hash codes. If you ask for <code>new HashMap&lt;&gt;(100)</code>, Java rounds the table up to 128.</p>
+<p>The price is that only the low bits pick the bucket. Hash codes that differ only in their high bits would all collide. Step 2, the fold, is the cheap fix for that: it costs one shift and one XOR.</p>
+
+<h3 id="resize">Load factor 0.75 and the resize that splits each bucket in two</h3>
+<p>The <dfn>load factor</dfn> is the number of entries divided by the number of buckets. The fuller the table, the longer the chains. <code>HashMap</code> doubles the table when the entry count passes 0.75 × the table length: at the 13th entry for 16 buckets. At 0.75 most buckets hold 0 or 1 entries, and little of the array is wasted.</p>
+<p>The doubling does not hash anything again. Each node already stores its hash. Going from 8 buckets to 16 means the index uses one more bit of that hash. If the new bit is 0, the entry stays in bucket j. If it is 1, the entry moves to bucket j + 8. So every old bucket is dealt out into exactly two new ones, and nothing else can happen.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 228" style="max-width:520px;margin:0 auto" role="img" aria-label="Resize from 8 to 16 buckets splits bucket 5 into buckets 5 and 13">
+  <defs><marker id="p29a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-t" x="170" y="16" text-anchor="middle">8 buckets: all four keys sit in bucket 5 (101)</text>
+  <rect class="f-box" x="8" y="28" width="74" height="40" rx="8"/><text class="f-m" x="45" y="45" text-anchor="middle">00 101</text><text class="f-s" x="45" y="60" text-anchor="middle">hash 5</text>
+  <rect class="f-box y" x="91" y="28" width="74" height="40" rx="8"/><text class="f-m" x="128" y="45" text-anchor="middle">01 101</text><text class="f-s" x="128" y="60" text-anchor="middle">hash 13</text>
+  <rect class="f-box" x="174" y="28" width="74" height="40" rx="8"/><text class="f-m" x="211" y="45" text-anchor="middle">10 101</text><text class="f-s" x="211" y="60" text-anchor="middle">hash 21</text>
+  <rect class="f-box y" x="257" y="28" width="74" height="40" rx="8"/><text class="f-m" x="294" y="45" text-anchor="middle">11 101</text><text class="f-s" x="294" y="60" text-anchor="middle">hash 29</text>
+  <text class="f-s" x="170" y="88" text-anchor="middle">16 buckets: one more bit counts, the one left of the gap.</text>
+  <path class="f-line" d="M45,68 C45,120 80,112 84,146" marker-end="url(#p29a)"/>
+  <path class="f-line" d="M211,68 C211,116 116,112 108,146" marker-end="url(#p29a)"/>
+  <path class="f-line a" d="M128,68 C128,116 228,112 236,146" marker-end="url(#p29a)"/>
+  <path class="f-line a" d="M294,68 C294,120 262,112 258,146" marker-end="url(#p29a)"/>
+  <rect class="f-box g" x="26" y="150" width="140" height="48" rx="10"/><text class="f-t" x="96" y="170" text-anchor="middle">bucket 5 (0101)</text><text class="f-s" x="96" y="187" text-anchor="middle">new bit is 0: stay</text>
+  <rect class="f-box a" x="176" y="150" width="140" height="48" rx="10"/><text class="f-t" x="246" y="170" text-anchor="middle">bucket 13 (1101)</text><text class="f-s" x="246" y="187" text-anchor="middle">new bit is 1: move by 8</text>
+  <text class="f-s" x="170" y="218" text-anchor="middle">No key can land anywhere except j or j + old length.</text>
+</svg>
+<figcaption>A resize reads one more bit of each stored hash. The JDK code tests it with <code>(e.hash &amp; oldCap) == 0</code>.</figcaption>
+</figure>
+<p>A resize still touches every entry, so it costs O(n) at that moment. Spread over all the inserts that led up to it, the cost is O(1) each. That is what <dfn>amortized</dfn> means: an average over a long run of operations, where a few are expensive and most are cheap. The single expensive one is still real, and <a href="#failures">it shows up as a latency spike</a>.</p>
+
+<h3 id="treeify">Tree buckets: what happens when a chain gets long</h3>
+<p>With a good hash, long chains almost never happen. The JDK source works it out: at load factor 0.75 with random hash codes, the chance that a given bucket holds 8 entries is about 6 in 100 million. So a long chain is a sign of a bad <code>hashCode()</code> or of an attack.</p>
+<p>Since Java 8, <code>HashMap</code> protects itself. When an insert would make a chain longer than 8 (so the 9th entry in one bucket), and the table has at least 64 buckets, the chain is rebuilt as a <dfn>red-black tree</dfn> (a binary search tree that keeps itself balanced, so its height stays near log₂ n). A lookup in that bucket then costs O(log n) comparisons instead of O(n). If the table is still smaller than 64, Java doubles the table instead, because in a small table a long chain is more likely to be bad luck that a split will fix. A tree bucket that shrinks to 6 entries during a resize goes back to a list.</p>
+<p>Inside the tree, entries are ordered by hash code first. When hash codes are equal, the tree uses <code>compareTo</code> if the key class implements <code>Comparable</code>. <code>String</code> does. If your own key class has a poor <code>hashCode()</code> and is not <code>Comparable</code>, the tree cannot order equal-hash keys and a lookup may have to search both sides.</p>
+<div class="cx">
+  <div class="good"><b>O(1)</b><span>average get and put: a good hash leaves 0 or 1 entries in most buckets</span></div>
+  <div class="mid"><b>O(log n)</b><span>worst case since Java 8, once a crowded bucket is a tree of Comparable keys</span></div>
+  <div class="bad"><b>O(n)</b><span>the one put that triggers a resize: every entry is re-linked</span></div>
+  <div class="bad"><b>~32 bytes</b><span>per entry for the node object alone on a 64-bit JVM, before the key and value objects</span></div>
+</div>
+<div class="note"><strong>ConcurrentHashMap</strong> uses the same table, the same fold-and-mask indexing and the same tree buckets. The difference is locking: since Java 8 it locks one bucket at a time, and an insert into an empty bucket takes no lock at all, only a compare-and-swap. Page <a href="40-concurrent-structures.html">40 · Concurrent structures</a> covers it.</div>
+
+<h2 id="open">Open addressing: keep the entries inside the array</h2>
+<p><strong>The problem.</strong> A chained table is a table of pointers to nodes scattered over the heap. Looking up a key reads the array slot, then follows a pointer to a node, then often another pointer to the key object. Each of those jumps can be a <dfn>cache miss</dfn>: the CPU has to fetch memory it has not got nearby, which takes roughly 100 ns, against about 1 ns for memory it already has. With 50 million entries nearly every lookup pays for two or three of them.</p>
+<p><strong>The idea.</strong> Store the entries directly in the array, one per slot, and never allocate nodes. If a key's slot is taken, put it in another slot chosen by a fixed rule. This is <dfn>open addressing</dfn>. The sequence of slots the rule visits is the key's <dfn>probe sequence</dfn>.</p>
+<div class="versus">
+  <div><h4>Separate chaining</h4><ul><li>Each bucket points to a list (or tree) of nodes.</li><li>One allocation per entry, plus pointer chasing.</li><li>Works at any load factor, only gets slower.</li><li>Deleting is unlinking a node.</li></ul><div class="pick">Java's <code>HashMap</code>, <code>HashSet</code>, <code>ConcurrentHashMap</code>.</div></div>
+  <div><h4>Open addressing</h4><ul><li>Entries live in the array itself.</li><li>No per-entry allocation. Neighbouring slots share cache lines.</li><li>Must stay well below full, or probes get long.</li><li>Deleting needs care, because a hole can cut a probe sequence.</li></ul><div class="pick">Rust, Go, Abseil (C++), Python's <code>dict</code>, Java's <code>IdentityHashMap</code>.</div></div>
+</div>
+
+<h3 id="linear">Linear probing and clustering</h3>
+<p>The simplest rule is <dfn>linear probing</dfn>: if slot i is taken, try i + 1, then i + 2, wrapping round at the end of the array. A lookup starts at the key's home slot and walks right until it finds the key or an empty slot. An empty slot proves the key is absent, because an insert would have used it.</p>
+<p>It is fast because the slots it reads are next to each other in memory, so one cache miss usually brings in the whole walk. Its weakness is <dfn>primary clustering</dfn>: a run of full slots catches every key that hashes anywhere into it, and each one makes the run longer. Long runs grow faster than short ones.</p>
+<p>Donald Knuth worked out the cost in 1963. Write α for the load factor. A successful lookup reads about <code>½ (1 + 1/(1 − α))</code> slots and a failed one about <code>½ (1 + 1/(1 − α)²)</code>. In words: the cost depends on how close to full the table is, and misses blow up with the square.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Load factor α</th><th>Slots read, key present</th><th>Slots read, key absent</th></tr>
+  <tr><td>0.50</td><td>1.5</td><td>2.5</td></tr>
+  <tr><td>0.75</td><td>2.5</td><td>8.5</td></tr>
+  <tr><td>0.90</td><td>5.5</td><td>50.5</td></tr>
+</table>
+</div>
+<p>Those are averages. The trouble is the unlucky keys at the far end of a long run. Two other things need care. Deleting cannot just empty the slot, since that would cut off keys further along the run. The classic fix is a <dfn>tombstone</dfn>: a marker that means "deleted, keep walking". And the hash must be well mixed, because keys with nearby hash values start a cluster straight away.</p>
+
+<h3 id="robinhood">Robin Hood hashing: share the bad luck</h3>
+<p>Robin Hood hashing (Pedro Celis, 1985) changes one rule of linear probing. Each entry knows how far it sits from its home slot. Call that its distance. During an insert, when the key being placed has already travelled further than the entry living in the slot it is looking at, the two swap. The newcomer takes the slot and the resident moves on. It takes from the "rich" (close to home) and gives to the "poor" (far from home).</p>
+
+<figure class="viz" data-viz="p29-probe" data-title="Linear probing and Robin Hood, same keys, same order" data-hint="Press Play. Watch the number under each key: how many slots it sits from home. Then try your own keys."></figure>
+
+<p>Three things follow from that one rule.</p>
+<ul>
+  <li><strong>The average does not change, the worst case does.</strong> The same slots end up full and the distances add up to the same total. But no key is left far behind, so the longest probe is much shorter. With a good hash it grows roughly with log n even at high load.</li>
+  <li><strong>A miss can stop early.</strong> Along a run, entries are ordered by home slot. If a lookup meets an entry that is closer to its home than the lookup has already walked, the key cannot be further on: it would have won that slot.</li>
+  <li><strong>Deleting needs no tombstones.</strong> Remove the entry, then slide each following entry back one slot until you reach an empty slot or an entry that is already at home. This is called <dfn>backward-shift deletion</dfn>.</li>
+</ul>
+<p class="code-title">RobinHoodMap.java · the whole map (tests: code/29-hashing-at-scale)</p>
+<pre class="code"><code>public class RobinHoodMap {
+    private String[] keys = new String[16];
+    private int[] vals = new int[16];
+    private int[] hashes = new int[16];   // cached, so distances need no re-hash
+    private int size;
+
+    /** How many slots the entry sitting in slot i is away from its home slot. */
+    private int dist(int i) { return (i - hashes[i]) &amp; (keys.length - 1); }
+
+    /** Slot of key, or -1. Stops early: the key cannot sit behind an entry that is closer to home. */
+    private int find(String key) {
+        int mask = keys.length - 1, h = hash(key);
+        for (int i = h &amp; mask, d = 0; keys[i] != null &amp;&amp; dist(i) &gt;= d; i = (i + 1) &amp; mask, d++) {
+            if (hashes[i] == h &amp;&amp; keys[i].equals(key)) return i;
+        }
+        return -1;
+    }
+
+    public Integer get(String key) { int i = find(key); return i &lt; 0 ? null : vals[i]; }
+
+    public void put(String key, int val) {
+        int at = find(key);
+        if (at &gt;= 0) { vals[at] = val; return; }
+        if ((size + 1) * 8 &gt; keys.length * 7) grow();          // keep the load at 7/8 or less
+        insert(key, val, hash(key));
+        size++;
+    }
+
+    private void insert(String key, int val, int h) {
+        int mask = keys.length - 1;
+        for (int i = h &amp; mask, d = 0; ; i = (i + 1) &amp; mask, d++) {
+            if (keys[i] == null) { keys[i] = key; vals[i] = val; hashes[i] = h; return; }
+            int there = dist(i);
+            if (there &lt; d) {                                   // resident is "richer": swap, carry it on
+                String k2 = keys[i]; int v2 = vals[i], h2 = hashes[i];
+                keys[i] = key; vals[i] = val; hashes[i] = h;
+                key = k2; val = v2; h = h2; d = there;
+            }
+        }
+    }
+
+    public boolean remove(String key) {
+        int i = find(key);
+        if (i &lt; 0) return false;
+        int mask = keys.length - 1, next = (i + 1) &amp; mask;
+        while (keys[next] != null &amp;&amp; dist(next) &gt; 0) {         // backward shift: pull each follower one step home
+            keys[i] = keys[next]; vals[i] = vals[next]; hashes[i] = hashes[next];
+            i = next; next = (next + 1) &amp; mask;
+        }
+        keys[i] = null;
+        size--;
+        return true;
+    }
+
+    private void grow() {
+        String[] ok = keys; int[] ov = vals, oh = hashes;
+        keys = new String[ok.length * 2]; vals = new int[ok.length * 2]; hashes = new int[ok.length * 2];
+        for (int i = 0; i &lt; ok.length; i++) if (ok[i] != null) insert(ok[i], ov[i], oh[i]);
+    }
+
+    public int size() { return size; }
+
+    int longestProbe() {
+        int max = 0;
+        for (int i = 0; i &lt; keys.length; i++) if (keys[i] != null) max = Math.max(max, dist(i));
+        return max;
+    }
+
+    /** String.hashCode has weak low bits, so finish it with the MurmurHash3 32-bit mixer. */
+    static int hash(String s) {
+        int h = s.hashCode();
+        h ^= h &gt;&gt;&gt; 16; h *= 0x85ebca6b; h ^= h &gt;&gt;&gt; 13; h *= 0xc2b2ae35;
+        return (h ^ (h &gt;&gt;&gt; 16)) &amp; 0x7fffffff;
+    }
+}</code></pre>
+<p>The test runs 50,000 random puts, gets and removes and asserts that every answer matches <code>java.util.HashMap</code>. It then checks the Robin Hood rule on the final array: along a run, the distance never grows by more than 1 from one slot to the next, and the entry after a gap is always at home.</p>
+
+<h3 id="swiss">Swiss tables: check 16 slots with one instruction</h3>
+<p>Google's Swiss table design (2017, in the Abseil C++ library) is what most new hash tables copy. The idea in plain words: before comparing any keys, compare one byte per slot, and compare 16 of those bytes at once.</p>
+<p>The table keeps a second, small array next to the slots, with one <dfn>control byte</dfn> per slot. A control byte is either a special value (empty, or deleted) or 7 bits taken from the hash of the key stored in that slot. The hash is split in two: the upper bits choose where to start, and the low 7 bits are the tag stored in the control byte.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 214" style="max-width:520px;margin:0 auto" role="img" aria-label="Swiss table: a group of control bytes is compared with the key's 7-bit tag in one step">
+  <defs><marker id="p29b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box a" x="46" y="4" width="248" height="42" rx="10"/><text class="f-m" x="170" y="21" text-anchor="middle">hash("redis")</text><text class="f-s" x="170" y="37" text-anchor="middle">upper bits: group 3 · low 7 bits: tag 5a</text>
+  <path class="f-line" d="M170,46 V68" marker-end="url(#p29b)"/>
+  <text class="f-s" x="170" y="62" text-anchor="start" dx="8">one compare, 16 bytes</text>
+  <rect class="f-box" x="6" y="72" width="38" height="28" rx="5"/><rect class="f-box g" x="47" y="72" width="38" height="28" rx="5"/><rect class="f-box" x="88" y="72" width="38" height="28" rx="5"/><rect class="f-box" x="129" y="72" width="38" height="28" rx="5"/><rect class="f-box g" x="170" y="72" width="38" height="28" rx="5"/><rect class="f-box" x="211" y="72" width="38" height="28" rx="5"/><rect class="f-box" x="252" y="72" width="38" height="28" rx="5"/><rect class="f-box" x="293" y="72" width="38" height="28" rx="5"/>
+  <text class="f-m" x="25" y="90" text-anchor="middle">17</text><text class="f-m" x="66" y="90" text-anchor="middle">5a</text><text class="f-m" x="107" y="90" text-anchor="middle">3c</text><text class="f-m" x="148" y="90" text-anchor="middle">--</text><text class="f-m" x="189" y="90" text-anchor="middle">5a</text><text class="f-m" x="230" y="90" text-anchor="middle">61</text><text class="f-m" x="271" y="90" text-anchor="middle">--</text><text class="f-m" x="312" y="90" text-anchor="middle">0e</text>
+  <text class="f-s" x="170" y="116" text-anchor="middle">control bytes (8 of the 16 shown). "--" means empty.</text>
+  <path class="f-line a" d="M66,122 V142" marker-end="url(#p29b)"/><path class="f-line a" d="M189,122 V142" marker-end="url(#p29b)"/>
+  <rect class="f-box" x="6" y="146" width="38" height="28" rx="5"/><rect class="f-box y" x="47" y="146" width="38" height="28" rx="5"/><rect class="f-box" x="88" y="146" width="38" height="28" rx="5"/><rect class="f-box" x="129" y="146" width="38" height="28" rx="5"/><rect class="f-box g" x="170" y="146" width="38" height="28" rx="5"/><rect class="f-box" x="211" y="146" width="38" height="28" rx="5"/><rect class="f-box" x="252" y="146" width="38" height="28" rx="5"/><rect class="f-box" x="293" y="146" width="38" height="28" rx="5"/>
+  <text class="f-s" x="66" y="164" text-anchor="middle">spark</text><text class="f-s" x="189" y="164" text-anchor="middle">redis</text>
+  <text class="f-s" x="170" y="190" text-anchor="middle">Only the 2 slots whose tag matched are compared as full keys.</text>
+  <text class="f-s" x="170" y="206" text-anchor="middle">spark matched by chance (1 in 128). redis is the key.</text>
+</svg>
+<figcaption>A Swiss-table lookup. The tag comparison rules out almost every slot before any key is touched.</figcaption>
+</figure>
+<ol class="steps">
+  <li><b>Pick a group.</b> The upper hash bits choose a starting group of 16 control bytes.</li>
+  <li><b>Match the tag.</b> One SIMD instruction (an instruction that works on 16 bytes in a single step) compares the key's 7-bit tag with all 16 control bytes and returns a 16-bit mask of matches.</li>
+  <li><b>Check the matches.</b> For each bit set in the mask, compare the real key. A wrong slot matches by chance only 1 time in 128.</li>
+  <li><b>Stop or move on.</b> If the group contains an empty byte, the key is absent. Otherwise go to the next group.</li>
+</ol>
+<p>Because 16 slots are ruled in or out per step, the table can run at a load factor of 7/8 and still answer most lookups from one group. Rust's standard <code>HashMap</code> has used this design since Rust 1.36 (the <code>hashbrown</code> crate), and Go's built-in <code>map</code> switched to a Swiss-table design in Go 1.24. Before that, Rust's map used Robin Hood hashing.</p>
+
+<h2 id="cuckoo">Cuckoo hashing: a lookup that reads two slots, always</h2>
+<p><strong>The problem.</strong> Every table so far is O(1) on average. A network switch that must look up a flow for every packet, with a fixed time budget, needs a hard limit on the worst lookup, not an average.</p>
+<p><strong>The idea</strong> (Pagh and Rodler, 2001). Use two tables and two hash functions. Each key has exactly one allowed slot in each table, and it is always in one of the two. A lookup reads those two slots and nothing else. All the hard work moves to the insert.</p>
+<p>To insert, put the key in its slot in table 1. If another key was living there, that key is kicked out and must go to its own slot in table 2. If that slot is taken too, its resident is kicked back to table 1, and so on. The name comes from the cuckoo chick, which pushes the other eggs out of the nest.</p>
+
+<figure class="viz" data-viz="p29-cuckoo" data-title="Cuckoo hashing: watch the kicks" data-hint="Press Play to insert 51. Then insert your own keys, or press Force a loop to see an insert that cannot succeed."></figure>
+
+<p>The widget uses two hash functions you can compute in your head so that you can predict each move. Real tables use two well-mixed hashes.</p>
+<ul>
+  <li><strong>Lookups and deletes read at most two slots.</strong> That is O(1) in the worst case, not only on average.</li>
+  <li><strong>Inserts are O(1) on average,</strong> because most find a free slot within a kick or two while the table is under half full.</li>
+  <li><strong>An insert can fail.</strong> If more keys want a set of slots than there are slots, the kicks go round in a loop for ever. The table gives up after a fixed number of kicks, picks two new hash functions and re-inserts everything (a <dfn>rehash</dfn>), or grows.</li>
+  <li><strong>The load limit is low.</strong> With two tables and one key per slot, inserts start failing near 50% full. Giving each position room for 4 keys raises that to about 95%. That bucketed form is the one used in practice, and it is the layout of the <a href="28-probabilistic-structures.html#deletable">cuckoo filter</a> on the previous page.</li>
+</ul>
+<p class="code-title">CuckooHashMap.java · two tables, kicks, rebuild on a loop</p>
+<pre class="code"><code>public class CuckooHashMap {
+    private static final int MAX_KICKS = 32;
+    private String[] k1, k2;      // the two tables of keys
+    private int[] v1, v2;         // and their values
+    private long seed = 1;        // changing it gives two new hash functions
+    private int size, rehashes;
+
+    public CuckooHashMap() { alloc(8); }
+
+    private void alloc(int n) { k1 = new String[n]; k2 = new String[n]; v1 = new int[n]; v2 = new int[n]; }
+    private int h1(String key) { return (int) mix(key.hashCode() ^ seed) &amp; (k1.length - 1); }
+    private int h2(String key) { return (int) (mix(key.hashCode() ^ seed) &gt;&gt;&gt; 32) &amp; (k2.length - 1); }
+
+    public Integer get(String key) {                       // worst case: two array reads
+        int a = h1(key); if (key.equals(k1[a])) return v1[a];
+        int b = h2(key); if (key.equals(k2[b])) return v2[b];
+        return null;
+    }
+
+    public boolean remove(String key) {
+        int a = h1(key); if (key.equals(k1[a])) { k1[a] = null; size--; return true; }
+        int b = h2(key); if (key.equals(k2[b])) { k2[b] = null; size--; return true; }
+        return false;
+    }
+
+    public void put(String key, int val) {
+        int a = h1(key); if (key.equals(k1[a])) { v1[a] = val; return; }
+        int b = h2(key); if (key.equals(k2[b])) { v2[b] = val; return; }
+        if (size + 1 &gt; k1.length * 9 / 10) rebuild(k1.length * 2);   // keep both tables under 45% full
+        place(key, val);
+        size++;
+    }
+
+    /** Put a key that is not in the map into one of its two slots, kicking others out if needed. */
+    private void place(String key, int val) {
+        while (true) {
+            for (int kick = 0; kick &lt; MAX_KICKS; kick++) {
+                int i = h1(key);                           // take the slot in table 1 ...
+                String ek = k1[i]; int ev = v1[i];
+                k1[i] = key; v1[i] = val;
+                if (ek == null) return;
+                int j = h2(ek);                            // ... the evicted key takes its slot in table 2 ...
+                key = k2[j]; val = v2[j];
+                k2[j] = ek; v2[j] = ev;
+                if (key == null) return;                   // ... and whoever was there goes back to table 1
+            }
+            rebuild(k1.length);                            // the kicks went round in a loop: new hash functions
+        }                                                  // the key in hand is still unplaced, so try again
+    }
+
+    /** Re-place every stored key with two new hash functions (and maybe bigger tables). */
+    private void rebuild(int n) {
+        String[] ok1 = k1, ok2 = k2; int[] ov1 = v1, ov2 = v2;
+        seed = mix(seed + 0x9e3779b97f4a7c15L); rehashes++;
+        alloc(n);
+        for (int i = 0; i &lt; ok1.length; i++) {
+            if (ok1[i] != null) place(ok1[i], ov1[i]);
+            if (ok2[i] != null) place(ok2[i], ov2[i]);
+        }
+    }
+
+    public int size() { return size; }
+
+    /** MurmurHash3's 64-bit finishing mix: every input bit changes about half the output bits. */
+    static long mix(long h) {
+        h ^= h &gt;&gt;&gt; 33; h *= 0xff51afd7ed558ccdL;
+        h ^= h &gt;&gt;&gt; 33; h *= 0xc4ceb9fe1a85ec53L;
+        return h ^ (h &gt;&gt;&gt; 33);
+    }
+}</code></pre>
+<p>The test checks 50,000 random operations against <code>java.util.HashMap</code>, then asserts that every stored key sits in exactly one of its two slots and that the tables are under half full.</p>
+
+<h2 id="hashfn">What makes a good hash function</h2>
+<p>Every structure above assumes the hash values look random. Three properties make that true enough.</p>
+<ul>
+  <li><strong>Deterministic.</strong> Equal keys give equal hashes, every time. In Java this is the <code>equals</code> / <code>hashCode</code> contract.</li>
+  <li><strong>Uniform.</strong> Over real keys, every bucket is equally likely.</li>
+  <li><strong>Avalanche.</strong> Changing one bit of the key flips about half of the output bits, with no pattern. Then similar keys (<code>user1</code>, <code>user2</code>) land in unrelated buckets, and any subset of the bits is as good as any other.</li>
+</ul>
+
+<figure class="viz" data-viz="p29-avalanche" data-title="Change one character and count the bits that flip" data-tag="try it" data-hint="Red bits differ between the two keys. Type your own keys, or use the buttons."></figure>
+
+<p>Java's <code>String.hashCode()</code> fails the avalanche test: a change in the last character changes only the low bits. That is why <code>HashMap</code> folds the bits, and why the open-addressing code on this page runs a <dfn>finishing mix</dfn> over it (a few multiply and shift-XOR steps that spread every input bit over all output bits).</p>
+
+<h3>Fast hashes and safe hashes</h3>
+<div class="versus">
+  <div><h4>Built for speed</h4><ul><li><strong>MurmurHash3</strong> and <strong>xxHash</strong>: multiply, rotate and XOR over 4 or 8 bytes at a time.</li><li>Excellent spread and avalanche on ordinary data.</li><li>Not secret: anyone can compute them and search for inputs that collide.</li></ul><div class="pick">Pick for sharding, Bloom filters, checksums of trusted data. Cassandra's default partitioner is Murmur3. Kafka's default partitioner uses murmur2.</div></div>
+  <div><h4>Built to resist attackers</h4><ul><li><strong>SipHash</strong> (Aumasson and Bernstein, 2012): takes a secret 128-bit key chosen at random when the process starts.</li><li>Without the key, an attacker cannot predict which inputs collide.</li><li>Slower than the fast group on short keys, far faster than a cryptographic hash like SHA-256.</li></ul><div class="pick">Pick for any hash table whose keys come from users. Python uses it for <code>str</code> and <code>bytes</code>. Rust's standard <code>HashMap</code> uses it by default.</div></div>
+</div>
+<p>Cryptographic hashes such as SHA-256 are a third group. They make it infeasible to find any two colliding inputs at all, and they cost far more per byte. Use them for signatures and content addresses, not for hash tables.</p>
+
+<h3 id="flooding">Hash flooding: a denial of service through collisions</h3>
+<p>Take a web framework that parses a JSON body or form fields into a hash map. An attacker sends 100,000 keys chosen so that all of them collide. In a plain chained table the k-th insert walks a chain of k − 1 entries, so the request costs about 100,000² / 2 = 5 billion key comparisons. One request of a few megabytes holds a CPU core for minutes. This is <dfn>hash flooding</dfn>. In December 2011 it was shown to work against PHP, Java, Python, Ruby and ASP.NET at the same time.</p>
+<p>Colliding strings for Java are not hard to find: <code>"Aa"</code> and <code>"BB"</code> have the same <code>hashCode()</code>, 2112. So does any string built from those two blocks: <code>"AaAa"</code>, <code>"AaBB"</code>, <code>"BBAa"</code>, <code>"BBBB"</code>. Twenty blocks give over a million colliding keys. The HashMap widget at the top of the page uses exactly these keys for its "colliding key" button.</p>
+<p>The two defences are the ones you have already seen:</p>
+<ul>
+  <li><strong>Make collisions cheap.</strong> Java kept <code>String.hashCode()</code> as it was, because programs depend on its value, and added tree buckets in Java 8. A flooded bucket now costs O(log n) per operation, so the attack does little.</li>
+  <li><strong>Make collisions unpredictable.</strong> Python, Rust and others key the hash with a random secret per process (SipHash). The attacker cannot compute which strings collide on your server.</li>
+</ul>
+<div class="warn"><strong>For your own code.</strong> If user-supplied data becomes keys of a custom open-addressing table hashed with a fixed, public function, you have this bug. Use a keyed hash, or cap the number of keys you accept per request. Most frameworks do the second as well: a limit on form fields and JSON size.</div>
+
+<h2 id="modn">Part B. Why <code>hash(key) mod N</code> fails across machines</h2>
+<p><strong>The problem.</strong> You run 4 cache servers holding 400 million session records. Each application server must know which cache owns a given key, without asking anyone. This is <dfn>sharding</dfn> (also called partitioning): splitting data over machines by key.</p>
+<p><strong>The obvious way.</strong> <code>server = hash(key) % 4</code>. It is one line, it needs no shared state, and it spreads keys evenly. It works until the day you add a fifth server.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>hash(key)</th><td>7</td><td>12</td><td>21</td><td>26</td><td>34</td><td>47</td><td>58</td><td>63</td></tr>
+  <tr><th>mod 4 (before)</th><td>3</td><td>0</td><td>1</td><td>2</td><td>2</td><td>3</td><td>2</td><td>3</td></tr>
+  <tr><th>mod 5 (after)</th><td>2</td><td>2</td><td>1</td><td>1</td><td>4</td><td>2</td><td>3</td><td>3</td></tr>
+  <tr><th>same server?</th><td>no</td><td>no</td><td><strong>yes</strong></td><td>no</td><td>no</td><td>no</td><td>no</td><td><strong>yes</strong></td></tr>
+</table>
+</div>
+<p>Six of the eight keys now belong to a different server. In general a key stays put only when <code>h mod N</code> equals <code>h mod (N + 1)</code>, and for random hashes that happens 1 time in N + 1. So going from 4 to 5 servers moves about 4/5 of all keys, and going from 99 to 100 moves 99%.</p>
+<p>For a cache that means 80% of lookups miss at once and fall through to the database, which may not survive it. For a data store it means copying 320 million records between servers. The new server only needed 80 million of them: one fifth, its fair share. Every scheme below gets close to that minimum.</p>
+<div class="analogy"><div class="ico">🪑</div><div><div class="t">Seats at a round table</div><p>Give each guest a seat by "guest number mod number of chairs", and adding one chair makes nearly everyone get up. Now put chairs at fixed points around a circle and send each guest to the nearest chair clockwise from where they stand. Adding a chair only moves the guests standing just before it.</p></div></div>
+
+<h2 id="ring">Consistent hashing: servers and keys on one ring</h2>
+<p><strong>The idea</strong> (Karger and others at MIT, 1997). Stop hashing keys into "server numbers". Hash the servers themselves into the same number space as the keys, and bend that space into a circle so that the largest hash value is followed by 0. A key belongs to the first server found walking clockwise from the key's position.</p>
+<p>Add a server and it takes over only the stretch of circle just before its position, all from one neighbour. Remove a server and its stretch goes to the next server clockwise. Keys elsewhere on the circle do not notice.</p>
+
+<figure class="viz" data-viz="p29-ring" data-title="A hash ring you can change" data-tag="live" data-hint="Add a server, or remove one with ×, and compare the two 'keys moved' bars. Then drag points per server and watch the loads even out."></figure>
+
+<h3 id="vnodes">Virtual nodes: many points per server</h3>
+<p>With one point per server the ring has two problems, and the widget shows both when the slider is at 1.</p>
+<ul>
+  <li><strong>Uneven load.</strong> Random points do not divide a circle evenly. With 10 servers it is normal for one to own three times its fair share and another almost nothing.</li>
+  <li><strong>A dead server dumps everything on one neighbour.</strong> The next server clockwise receives the whole stretch, may be overloaded by it and fail too. Then its neighbour gets both.</li>
+</ul>
+<p>The fix is to place each server on the ring many times: hash <code>"server-3#0"</code>, <code>"server-3#1"</code>, and so on. Each of these points is a <dfn>virtual node</dfn> (vnode). A server then owns many small arcs spread all round the circle. The lucky and unlucky arcs average out, and when a server leaves, its arcs go to many different successors.</p>
+<p>The spread shrinks roughly with the square root of the number of points: 100 points per server leave loads within about 10% of each other, and 1,000 within a few per cent. The cost is memory and lookup time for a bigger ring. Virtual nodes also give you weights: a server with twice the capacity gets twice the points.</p>
+
+<h3 id="replicas">Replication by walking the ring</h3>
+<p>Stores that keep several copies of each key use the same walk. The key's first copy goes to the first server clockwise. Keep walking, and the next <em>different</em> servers you meet hold the second and third copies. Points that belong to a server already chosen are skipped, since two copies on one machine protect nothing. Set "copies of each key" to 3 in the widget to see the walk. This ordered list of owners is what Amazon's Dynamo paper calls the key's <dfn>preference list</dfn>.</p>
+
+<h3>The ring in code</h3>
+<p>The ring is a sorted map from position to server. "First point clockwise from the key" is <code>ceilingEntry(hash(key))</code>, and if there is none, wrap round to <code>firstEntry()</code>. A lookup costs O(log(N × V)) for N servers with V points each, because it is one search in a balanced tree.</p>
+<p class="code-title">ConsistentHashRing.java · TreeMap ring with virtual nodes and replicas</p>
+<pre class="code"><code>public class ConsistentHashRing {
+    private final TreeMap&lt;Long, String&gt; ring = new TreeMap&lt;&gt;();   // position on the circle -&gt; server
+    private final int vnodes;
+
+    public ConsistentHashRing(int vnodesPerServer) { this.vnodes = vnodesPerServer; }
+
+    public void addServer(String server) {
+        for (int i = 0; i &lt; vnodes; i++) ring.put(hash64(server + "#" + i), server);
+    }
+
+    public void removeServer(String server) {
+        for (int i = 0; i &lt; vnodes; i++) ring.remove(hash64(server + "#" + i));
+    }
+
+    /** O(log(servers x vnodes)): one search in a sorted map. */
+    public String serverFor(String key) {
+        Map.Entry&lt;Long, String&gt; e = ring.ceilingEntry(hash64(key));   // first point at or after the key
+        return (e != null ? e : ring.firstEntry()).getValue();        // past the last point: wrap to the first
+    }
+
+    /** The n distinct servers met by walking clockwise from the key: the key's replicas, in order. */
+    public List&lt;String&gt; replicasFor(String key, int n) {
+        List&lt;String&gt; out = new ArrayList&lt;&gt;();
+        long start = hash64(key);
+        for (String s : ring.tailMap(start, true).values()) { if (!out.contains(s)) out.add(s); if (out.size() == n) return out; }
+        for (String s : ring.headMap(start, false).values()) { if (!out.contains(s)) out.add(s); if (out.size() == n) return out; }
+        return out;   // fewer than n servers exist
+    }
+
+    /** FNV-1a over the bytes, then a finishing mix so every input bit affects every output bit. */
+    static long hash64(String s) {
+        long h = 0xcbf29ce484222325L;
+        for (byte b : s.getBytes(StandardCharsets.UTF_8)) { h ^= b &amp; 0xff; h *= 0x100000001b3L; }
+        h ^= h &gt;&gt;&gt; 33; h *= 0xff51afd7ed558ccdL;
+        h ^= h &gt;&gt;&gt; 33; h *= 0xc4ceb9fe1a85ec53L;
+        return h ^ (h &gt;&gt;&gt; 33);
+    }
+
+    /** Largest server load divided by the average load, over the given keys. 1.0 is perfect. */
+    static double peakToAverage(ConsistentHashRing r, int servers, int keys) {
+        Map&lt;String, Integer&gt; load = new TreeMap&lt;&gt;();
+        for (int i = 0; i &lt; keys; i++) load.merge(r.serverFor("key-" + i), 1, Integer::sum);
+        int max = load.values().stream().mapToInt(Integer::intValue).max().orElse(0);
+        return max / ((double) keys / servers);
+    }
+}</code></pre>
+<p>The test puts 100,000 keys on 10 servers with 200 points each and adds an 11th. It asserts that between 7% and 11% of the keys move (the ideal is 1/11 = 9.1%, the measured value is 9.0%) and that every moved key went to the new server. The same change with <code>mod N</code> moves 91.0%. It also asserts that removing the server puts every key back, that the busiest server is within 25% of average with 200 points (measured 1.17×) and badly off with 1 point (3.56×), and that the three replicas are distinct.</p>
+<div class="cx">
+  <div class="good"><b>~1/N</b><span>of keys move when one of N servers joins or leaves</span></div>
+  <div class="good"><b>O(log(N·V))</b><span>per lookup: one search in the sorted ring</span></div>
+  <div class="mid"><b>O(N·V)</b><span>memory for the ring, on every client that routes</span></div>
+  <div class="bad"><b>±1/√V</b><span>load imbalance that never fully goes away</span></div>
+</div>
+
+<h2 id="rendezvous">Rendezvous hashing: every server bids for the key</h2>
+<p><strong>The idea</strong> (Thaler and Ravishankar, 1996, also called highest random weight). There is no ring and no table. For a key, compute <code>hash(key, server)</code> for every server. The server with the highest score owns the key.</p>
+<p>The reasoning is short. Each server's score for a key is an independent random number, so each server is equally likely to be highest: the load is even without virtual nodes. If a server leaves, the only keys affected are the ones where it had the top score, and each of those goes to its own second-highest server, so they spread over everyone. If a server joins, it takes exactly the keys where its new score beats the old winner: 1 in N + 1 of them.</p>
+
+<figure class="viz" data-viz="p29-rendezvous" data-title="Rendezvous hashing as a score table" data-tag="try it" data-hint="Click a server button, or any row of the table, to take that server down or bring it back."></figure>
+
+<p class="code-title">RendezvousHash.java · highest score wins</p>
+<pre class="code"><code>public class RendezvousHash {
+    private final List&lt;String&gt; servers = new ArrayList&lt;&gt;();
+
+    public void addServer(String s) { servers.add(s); }
+    public void removeServer(String s) { servers.remove(s); }
+
+    /** O(servers): one hash per server. */
+    public String serverFor(String key) {
+        String best = null;
+        long bestScore = 0;
+        for (String s : servers) {
+            long score = score(key, s);
+            if (best == null || Long.compareUnsigned(score, bestScore) &gt; 0) { best = s; bestScore = score; }
+        }
+        return best;
+    }
+
+    /** The n highest-scoring servers: the key's replicas, in order of preference. */
+    public List&lt;String&gt; replicasFor(String key, int n) {
+        List&lt;String&gt; sorted = new ArrayList&lt;&gt;(servers);
+        sorted.sort(Comparator.comparing((String s) -&gt; score(key, s), Long::compareUnsigned).reversed());
+        return sorted.subList(0, Math.min(n, sorted.size()));
+    }
+
+    /** A hash of the pair (key, server). The separator stops ("ab","c") colliding with ("a","bc"). */
+    static long score(String key, String server) {
+        long h = 0xcbf29ce484222325L;
+        for (byte b : (key + '\u0000' + server).getBytes(StandardCharsets.UTF_8)) { h ^= b &amp; 0xff; h *= 0x100000001b3L; }
+        h ^= h &gt;&gt;&gt; 33; h *= 0xff51afd7ed558ccdL;
+        h ^= h &gt;&gt;&gt; 33; h *= 0xc4ceb9fe1a85ec53L;
+        return h ^ (h &gt;&gt;&gt; 33);
+    }
+}</code></pre>
+<p>The test spreads 80,000 keys over 8 servers and asserts each server is within 5% of 10,000. It removes one server and asserts that exactly that server's keys moved, and that each went to its second choice. It then adds a ninth server and asserts that about 1/9 of the keys moved, all to the new server.</p>
+<p>The cost is the loop: O(N) hashes per lookup. That is nothing for 10 or 50 servers and too slow for 10,000. For replicas, take the top k scores instead of the top one. For weights, the standard formula is <code>score = −weight / ln(h)</code>, where h is the hash scaled to a number between 0 and 1.</p>
+
+<h2 id="jump">Jump consistent hash: no memory at all</h2>
+<p><strong>The idea</strong> (Lamping and Veach at Google, 2014). If your shards are simply numbered 0 to N − 1, you do not need server names, a ring or a loop over servers. A function of about five lines maps a key to a shard number, and going from N to N + 1 shards moves exactly the ideal 1/(N + 1) of the keys.</p>
+<p>Picture one key while the number of buckets grows from 1 upwards. With 1 bucket it is in bucket 0. Each time a bucket is added, the key must jump to the new bucket with probability 1/(new count), and otherwise stay. That gives the right behaviour, but simulating it one bucket at a time would be O(N). The trick is that jumps are rare, so the function computes, from one random number, <em>how far ahead the next jump is</em> and skips straight there. The random numbers come from a generator seeded with the key, so every caller gets the same sequence.</p>
+<p class="code-title">JumpHash.java · the whole algorithm</p>
+<pre class="code"><code>public class JumpHash {
+
+    public static int bucket(long key, int buckets) {
+        long b = -1, j = 0;
+        while (j &lt; buckets) {
+            b = j;                                           // the key's bucket if there were only j + 1 buckets
+            key = key * 2862933555777941757L + 1;            // next pseudo-random number, seeded by the key
+            double r = ((key &gt;&gt;&gt; 33) + 1) / (double) (1L &lt;&lt; 31);   // a number in (0, 1]
+            j = (long) ((b + 1) / r);                        // jump straight to the next bucket count that moves the key
+        }
+        return (int) b;
+    }
+
+    /** Callers with string keys hash them to 64 bits first. */
+    public static int bucket(String key, int buckets) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i &lt; key.length(); i++) { h ^= key.charAt(i); h *= 0x100000001b3L; }
+        h ^= h &gt;&gt;&gt; 33; h *= 0xff51afd7ed558ccdL;
+        h ^= h &gt;&gt;&gt; 33; h *= 0xc4ceb9fe1a85ec53L;
+        return bucket(h ^ (h &gt;&gt;&gt; 33), buckets);
+    }
+}</code></pre>
+<p>The loop runs about ln N + 1 times: 15 rounds for a million buckets (the test measures 14.4). The test also asserts that loads over 10 buckets are within 5% of equal, and that for n = 1, 2, 10, 100 and 1,000 a key either stays or moves to the new bucket n.</p>
+<div class="warn"><strong>The limit of jump hash.</strong> Buckets are numbers, and you can only add or remove the <em>last</em> one. You cannot remove shard 3 of 10 when its machine dies. So it fits storage shards whose count changes by planned growth, where each shard number is backed by a replicated group. It does not fit a pool of cache servers that fail one by one.</div>
+
+<h3 id="bounded">Consistent hashing with bounded loads</h3>
+<p>All three schemes balance the number of <em>keys</em>. Real traffic is not even per key: one popular key can overload its server while the rest sit idle. Google's bounded-load variant (2016) adds a cap. Pick a factor such as 1.25. No server may hold more than 1.25 × the average load. If a key's server is at the cap, keep walking clockwise to the next server that is not. Most keys still go where plain consistent hashing would send them, and no server can be pushed past the cap. HAProxy has this as its <code>hash-balance-factor</code> setting.</p>
+
+<h2 id="choose">Which one do I need?</h2>
+<div class="decide">
+  <div><span>A map inside a Java service</span><span>→</span><span><code>HashMap</code>, or <code>ConcurrentHashMap</code> when threads share it. Pre-size it when you know the count.</span></div>
+  <div><span>Tens of millions of primitive keys, memory is tight</span><span>→</span><span>an <a href="#open">open-addressing</a> map of primitives (linear probing or <a href="#robinhood">Robin Hood</a>) from a collections library</span></div>
+  <div><span>Lookups with a hard worst-case time</span><span>→</span><span><a href="#cuckoo">cuckoo hashing</a> with 4-slot buckets</span></div>
+  <div><span>Keys arrive from untrusted users</span><span>→</span><span>a <a href="#flooding">keyed hash (SipHash)</a>, or tree buckets, plus a limit on key count</span></div>
+  <div><span>Cache or stateless servers that join and fail one at a time</span><span>→</span><span><a href="#ring">consistent hashing with virtual nodes</a>, or <a href="#rendezvous">rendezvous</a> if there are under about 100</span></div>
+  <div><span>Numbered storage shards that only grow at the end</span><span>→</span><span><a href="#jump">jump consistent hash</a></span></div>
+  <div><span>Some keys are far hotter than others</span><span>→</span><span><a href="#bounded">bounded loads</a>, and handle the hot keys separately</span></div>
+  <div><span>You want to move data in planned, operator-controlled steps</span><span>→</span><span>a fixed number of slots mapped to servers by a table, as Redis Cluster does</span></div>
+</div>
+<div class="tablewrap">
+<table>
+  <tr><th>Scheme</th><th>Lookup</th><th>Memory</th><th>Keys moved on N → N + 1</th><th>Remove any server?</th></tr>
+  <tr><td><code>hash mod N</code></td><td>O(1)</td><td>none</td><td>N/(N + 1): nearly all</td><td>yes, with the same reshuffle</td></tr>
+  <tr><td>Ring with V points per server</td><td>O(log(N·V))</td><td>O(N·V)</td><td>about 1/(N + 1)</td><td>yes</td></tr>
+  <tr><td>Rendezvous</td><td>O(N)</td><td>the server list</td><td>exactly the new server's share</td><td>yes</td></tr>
+  <tr><td>Jump</td><td>O(log N)</td><td>none</td><td>exactly 1/(N + 1) on average</td><td>only the last one</td></tr>
+</table>
+</div>
+
+<h2 id="real">Where these run</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>java.util.HashMap</span><span>Rust and Go maps</span><span>Cassandra and DynamoDB</span><span>memcached clients</span><span>Redis Cluster</span><span>Kafka</span><span>HAProxy, nginx, Envoy</span></div>
+<ul>
+  <li><strong>Java.</strong> <code>HashMap</code>, <code>LinkedHashMap</code>, <code>HashSet</code> and <code>ConcurrentHashMap</code> all use chaining with tree buckets since Java 8. <code>IdentityHashMap</code> and the map behind <code>ThreadLocal</code> use linear probing.</li>
+  <li><strong>Rust, C++, Go.</strong> Swiss tables: Abseil's <code>flat_hash_map</code>, Rust's <code>HashMap</code> (with SipHash as the default hasher), Go's <code>map</code> from Go 1.24.</li>
+  <li><strong>Python.</strong> <code>dict</code> is an open-addressing table. String hashes are SipHash with a random key per process, which is why <code>hash("a")</code> differs between runs unless you set <code>PYTHONHASHSEED</code>. Never use it to pick a shard: two processes will disagree. Use a stable hash such as one from <code>hashlib</code>.</li>
+  <li><strong>Dynamo and Cassandra.</strong> A ring with virtual nodes (Cassandra calls them tokens, set by <code>num_tokens</code>), Murmur3 as the partitioner, and replicas chosen by walking the ring.</li>
+  <li><strong>Memcached clients.</strong> Memcached servers know nothing about each other. The client library picks the server, and the widely copied "ketama" scheme is a consistent-hash ring with on the order of a hundred points per server.</li>
+  <li><strong>Redis Cluster.</strong> Every key maps to one of 16,384 fixed slots by <code>CRC16(key) mod 16384</code>. A table assigns slots to nodes. Adding a node means moving chosen slots, at a pace the operator controls. The modulus never changes, so keys never change slot.</li>
+  <li><strong>Kafka.</strong> For a record with a key, the default partitioner computes <code>murmur2(key) mod partitionCount</code>. That is plain <code>mod N</code>. Adding partitions to a topic sends later records for the same key to a different partition, which breaks per-key ordering. Teams size the partition count generously up front for this reason.</li>
+  <li><strong>PostgreSQL.</strong> <code>PARTITION BY HASH</code> assigns rows by hash modulo a fixed modulus, so changing the number of hash partitions means moving rows. Plan the count early.</li>
+  <li><strong>Load balancers.</strong> nginx (<code>hash ... consistent</code>), HAProxy (<code>hash-type consistent</code>) and Envoy (ring hash) offer consistent hashing so that one client or one cache key keeps hitting the same backend. Apache Ignite's default way to assign partitions to nodes is rendezvous hashing.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Hot keys.</strong> Hashing spreads keys, not traffic. One celebrity account or one tenant can send 30% of all requests to a single key, and no hash function can split one key. Find hot keys with a <a href="28-probabilistic-structures.html#cms">Count-Min Sketch</a>, then cache them locally, replicate them for reads, or append a small random suffix to split writes over several sub-keys.</li>
+  <li><strong>Hash flooding.</strong> A public endpoint, a predictable hash and no limit on key count is a <a href="#flooding">denial-of-service hole</a>. The symptom is one CPU core pinned inside map inserts.</li>
+  <li><strong>Resize pauses.</strong> A map with 50 million entries doubles in one put, which re-links every entry and allocates a new array of 128 million references. That is a pause of hundreds of milliseconds and a burst of garbage. Pre-size: <code>new HashMap&lt;&gt;(expected * 4 / 3 + 1)</code>, or <code>HashMap.newHashMap(expected)</code> from Java 19. Redis avoids the pause by rehashing its main dictionary a few buckets per operation.</li>
+  <li><strong>Mutable keys.</strong> If a field used by <code>hashCode()</code> changes while the object is a key, the entry sits in the wrong bucket. <code>get</code> returns null although the entry is still in the map, and it is never freed. Use immutable keys (records, strings).</li>
+  <li><strong>Uneven rings.</strong> Too few virtual nodes leaves one server with twice the load of another, and the busiest one sets your capacity. Measure the largest share, not the average.</li>
+  <li><strong>Cascading failure.</strong> With one point per server, a dead server's whole load lands on one neighbour, which then fails and passes on a double load. Virtual nodes, bounded loads and spare capacity are the cure.</li>
+  <li><strong>Clients that disagree about membership.</strong> Client A still thinks server 7 is alive and client B does not. They route the same key to different servers, so a cache serves stale values and a counter splits in two. Distribute the member list from one source, with a version number.</li>
+  <li><strong>Different hash functions in different languages.</strong> A Java producer using <code>String.hashCode()</code> and a Python consumer using CRC32 will never agree on a shard. Name the hash function, its seed and the byte encoding in the protocol.</li>
+  <li><strong>Tombstone build-up.</strong> An open-addressing table with many deletes fills with "deleted" markers. Lookups slow down although the table looks half empty, until a rehash clears them. Robin Hood's backward shift avoids this.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>The first question is asked in almost every Java interview. The others come up in system-design rounds. A good answer names the scheme, gives the numbers, and says what happens when membership changes.</p>
+
+<details class="sol" id="q29-hashmap">
+  <summary><span class="badge medium">medium</span> Explain what happens inside HashMap.put · Java internals</summary>
+  <div class="sol-body">
+    <p><strong>Answer, in order.</strong> The map calls <code>key.hashCode()</code> and folds it with <code>h ^ (h &gt;&gt;&gt; 16)</code> so the high bits take part. The bucket is <code>h &amp; (n − 1)</code>. That works because n is always a power of two, starting at 16.</p>
+    <p>If the bucket is empty, a new node goes in. Otherwise the map walks the bucket, comparing the stored hash first and then <code>equals()</code>. A match means the value is replaced. No match means a new node is added at the tail.</p>
+    <p>If that made the chain longer than 8 and the table has at least 64 buckets, the bucket becomes a red-black tree. In a smaller table the map resizes instead. Then, if the size passed 0.75 × n, the table doubles. Each bucket splits into two lists, by the test <code>(hash &amp; oldCap) == 0</code>, and entries keep their relative order.</p>
+    <p><strong>Follow-ups to expect.</strong> Why 0.75: a balance between memory and chain length. Why power of two: masking is cheaper than modulo, and a resize becomes a split. Why <code>equals</code> and <code>hashCode</code> must agree: equal keys with different hash codes land in different buckets and are stored twice. Is it thread-safe: no. Two threads writing at once can lose entries, and before Java 8 a resize race could create a cycle in a chain and an endless loop. Use <code>ConcurrentHashMap</code>. Null keys: allowed in <code>HashMap</code> (they go to bucket 0), not in <code>ConcurrentHashMap</code>.</p>
+  </div>
+</details>
+
+<details class="sol" id="q29-cache-cluster">
+  <summary><span class="badge medium">medium</span> Design key routing for a cache cluster that grows from 20 to 30 nodes · system design</summary>
+  <div class="sol-body">
+    <p><strong>What is being asked.</strong> Many application servers read and write a cache tier. Each must pick the right cache node for a key by itself. Nodes get added, and sometimes one dies.</p>
+    <p><strong>Why not mod N.</strong> Going from 20 to 21 nodes moves 20/21, about 95%, of the keys. The hit rate drops to nearly zero and the database behind the cache takes the full load.</p>
+    <p><strong>Answer.</strong> A consistent-hash ring in the client library, with 100 to 200 virtual nodes per server and a fast non-cryptographic hash. The ring for 30 nodes is 6,000 entries in a sorted array, and a lookup is a binary search of about 13 steps. Adding one node moves about 1/21 of the keys, 5%, and those misses spread evenly over the old nodes.</p>
+    <p><strong>Membership.</strong> All clients must use the same node list. Keep it in one place (a configuration service) with a version number and push changes. During a rollout, two versions exist for a while. For a cache that causes some extra misses, which is acceptable.</p>
+    <p><strong>Follow-ups.</strong> A node dies: its keys go to the next points on the ring, which are many different nodes because of the virtual nodes. Growing by 10 nodes: add them one at a time, and let each warm up, so the miss rate stays near 5% per step. Larger machines: give them more points. A hot key: the ring cannot help. Replicate that key to several nodes or keep it in a small in-process cache. Alternative: rendezvous hashing gives the same movement with no ring, at 30 hashes per lookup.</p>
+  </div>
+</details>
+
+<details class="sol" id="q29-kafka">
+  <summary><span class="badge medium">medium</span> What breaks when you add partitions to a keyed Kafka topic · system design</summary>
+  <div class="sol-body">
+    <p><strong>Answer.</strong> The default partitioner sends a record with a key to <code>murmur2(key) mod partitionCount</code>. Kafka guarantees order only inside one partition, so all events for one key are in order as long as they go to the same partition.</p>
+    <p>Raise the count from 12 to 16 and the modulus changes. Most keys now map to a different partition. Old events for order 4711 sit in partition 3, new ones go to partition 9, and two different consumers may process them at the same time, out of order. Stateful consumers break too: a Kafka Streams state store is tied to a partition, and it now sees keys it has no state for.</p>
+    <p><strong>What teams do.</strong> Pick a partition count with room to grow, for example 3 to 5 times the consumers you expect to need, since partitions are cheap. If you must grow, create a new topic with the larger count and migrate: stop producers, drain the old topic, switch. Or accept the reordering if consumers are idempotent (processing the same event twice, or late, gives the same result).</p>
+    <p><strong>Why Kafka does not use a ring.</strong> Existing records cannot be moved between partitions, since each partition is an append-only log. Consistent hashing would reduce how many keys change partition, but any key that changes still loses its ordering. The honest fix is a stable count.</p>
+  </div>
+</details>
+
+<details class="sol" id="q29-flood">
+  <summary><span class="badge hard">hard</span> One POST request pins a CPU core for a minute. Diagnose and fix · security and internals</summary>
+  <div class="sol-body">
+    <p><strong>Diagnosis.</strong> The request body has tens of thousands of fields. A profile shows the time inside hash-map inserts in the request parser. The field names are different strings with the same hash, so they share one bucket, and n inserts cost about n²/2 comparisons. This is hash flooding.</p>
+    <p><strong>Why it is possible.</strong> The hash function is public and fixed, so colliding keys can be computed offline. For Java strings, any mix of the blocks <code>"Aa"</code> and <code>"BB"</code> works.</p>
+    <p><strong>Fixes, in order of urgency.</strong></p>
+    <ul>
+      <li>Limit the number of parameters and the body size at the edge. This stops the attack today.</li>
+      <li>Make sure the map degrades gracefully. On Java 8 or later, <code>HashMap</code> turns the bucket into a tree and the cost becomes n log n. Check custom maps, old libraries and other languages in the request path.</li>
+      <li>Where you control the table, hash with SipHash and a random per-process key, so collisions cannot be precomputed.</li>
+    </ul>
+    <p><strong>Points that earn credit.</strong> Random seeding must be per process, not a constant in the source. A keyed hash also hides iteration order, so tests must not depend on it. The same attack applies to any structure with a bad worst case that the user controls, such as a backtracking regex.</p>
+  </div>
+</details>
+
+<details class="sol" id="q29-hotkey">
+  <summary><span class="badge hard">hard</span> One shard of a sharded counter service is at 100% CPU and the rest are idle · system design</summary>
+  <div class="sol-body">
+    <p><strong>First, find out which case it is.</strong> Count keys and requests per shard. If the hot shard has many more <em>keys</em>, the placement is uneven: too few virtual nodes, or a poor hash on structured ids. If it has the usual number of keys but far more <em>requests</em>, it is a hot key.</p>
+    <p><strong>Uneven placement.</strong> Raise the virtual nodes per server (from 10 to 200, say), or switch to rendezvous hashing. Check that the hash is a mixing hash. Sequential ids fed to a weak hash produce stripes.</p>
+    <p><strong>Hot key.</strong> No placement scheme helps, because one key lives on one shard. Options:</p>
+    <ul>
+      <li>Reads: cache the hot keys in each application server for a second or two, or read them from replicas.</li>
+      <li>Writes to a counter: split the key into k sub-keys (<code>likes:post9:0</code> to <code>:15</code>), write to a random one, and sum all k on read. The sub-keys hash to different shards.</li>
+      <li>Detect hot keys continuously with a Count-Min Sketch plus a small top-k heap, since today's hot key is not tomorrow's.</li>
+    </ul>
+    <p><strong>Also mention.</strong> Bounded-load consistent hashing protects servers when the load is many medium-hot keys, by overflowing to the next server. It suits stateless routing such as a cache or a load balancer. It does not suit a store that must find the single owner of a key.</p>
+  </div>
+</details>
+
+<details class="sol" id="q29-shards">
+  <summary><span class="badge medium">medium</span> Choose a sharding scheme for a user database that will grow from 8 to 64 shards · system design</summary>
+  <div class="sol-body">
+    <p><strong>What matters here.</strong> Data must be copied when shards are added, and copying is slow and risky. So the amount moved and the control over when it moves matter more than lookup speed.</p>
+    <p><strong>Option 1: fixed logical slots.</strong> Hash each user id into one of, say, 4,096 logical slots with <code>hash mod 4096</code>. That number never changes. A small table maps slots to physical shards. To add a shard, reassign some slots to it and copy those slots one at a time. This is the Redis Cluster design. It moves the minimum, the operator decides the pace, and one slot can be moved back if something goes wrong.</p>
+    <p><strong>Option 2: jump consistent hash.</strong> Shards are numbered 0 to N − 1 and only grow at the end, which fits planned growth. No table at all, and exactly 1/(N + 1) of the users move to the new shard. Each shard number must be a replicated group, since a shard cannot be removed from the middle.</p>
+    <p><strong>Option 3: doubling.</strong> With <code>hash mod N</code> and N a power of two, going from 8 to 16 splits each shard in two, exactly like the HashMap resize: half of each shard's users stay and half move to shard j + 8. It is predictable, but each step moves half of everything.</p>
+    <p><strong>What I would say.</strong> Option 1 for most teams, because the table gives control and visibility. In every option: route by the same key that most queries filter on, and keep the mapping in one versioned place.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Bucket</dt><dd>One position of a hash table's array. In a chained table it holds a list or tree of entries.</dd>
+  <dt>Collision</dt><dd>Two different keys that map to the same bucket or slot.</dd>
+  <dt>Load factor</dt><dd>Entries divided by slots. How full the table is.</dd>
+  <dt>Separate chaining</dt><dd>Collisions are stored in a list (or tree) that hangs off the bucket.</dd>
+  <dt>Open addressing</dt><dd>Collisions are stored in other slots of the same array, found by a probe sequence.</dd>
+  <dt>Probe sequence</dt><dd>The order of slots tried for a key. Linear probing tries i, i + 1, i + 2, and so on.</dd>
+  <dt>Clustering</dt><dd>Runs of full slots that grow because every key hashing into the run extends it.</dd>
+  <dt>Tombstone</dt><dd>A marker left in a deleted slot so that probes keep walking past it.</dd>
+  <dt>Treeify</dt><dd>Java's conversion of a long chain into a red-black tree.</dd>
+  <dt>Avalanche</dt><dd>A one-bit change in the input flips about half the output bits.</dd>
+  <dt>Keyed hash</dt><dd>A hash function that takes a secret key, so outsiders cannot predict its output. SipHash is one.</dd>
+  <dt>Sharding</dt><dd>Splitting data over machines by a function of the key.</dd>
+  <dt>Virtual node</dt><dd>One of many points that a single server occupies on a hash ring.</dd>
+  <dt>Preference list</dt><dd>The ordered list of servers that hold a key's copies, found by walking the ring.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A HashMap has 64 buckets and 48 entries. You put one more key that is not in the map. What happens?</summary><p>The entry is added, making 49. The threshold is 0.75 × 64 = 48, and 49 passes it, so the table doubles to 128. Each of the 64 buckets is split between its own index j and j + 64, by one more bit of each stored hash.</p></details>
+<details class="check"><summary>A bucket holds 8 entries in a table of 32 buckets, and a 9th key lands there. Does the bucket become a tree?</summary><p>No. The table is smaller than 64, so Java doubles it to 64 instead. If the nine keys have different hashes, the split probably separates them. If their hashes are identical, the chain survives intact, and the next colliding put finds 64 buckets and builds the tree.</p></details>
+<details class="check"><summary>Why can a Robin Hood lookup stop before it reaches an empty slot?</summary><p>If it meets an entry that is closer to its own home than the lookup has already walked, the searched key cannot be further along. During its insert it would have been "poorer" than that entry and would have taken the slot.</p></details>
+<details class="check"><summary>In cuckoo hashing with two tables, three keys have the same slot in table 1 and the same slot in table 2. What happens on the third insert?</summary><p>It cannot succeed. Three keys compete for two slots, so the kicks cycle until the kick limit is reached. The table must pick new hash functions and rebuild, or grow.</p></details>
+<details class="check"><summary>You go from 9 to 10 servers. What fraction of keys moves with hash mod N, and with a consistent-hash ring?</summary><p>With mod N a key stays only if its hash gives the same remainder for 9 and 10, which happens 1 time in 10. So 90% move. With a ring about 1/10 move, all to the new server.</p></details>
+<details class="check"><summary>A ring has 5 servers with 1 point each. One server owns 45% of the keys. What do you change?</summary><p>Give every server many points, such as 100 to 200. Each then owns many small arcs and the shares average out to within roughly 10% of equal. The fraction moved on a membership change stays near 1/N.</p></details>
+<details class="check"><summary>Why can jump consistent hash not be used for a pool of cache servers?</summary><p>It only knows a bucket count, so the only change it supports is adding or removing the highest-numbered bucket. When cache server 3 of 10 dies there is no way to say "skip 3". Use a ring or rendezvous hashing there.</p></details>
+<details class="check"><summary>Two Python services compute <code>hash(user_id) % 16</code> on the string id and disagree on the shard. Why?</summary><p>Python's string hash is SipHash keyed with a random value chosen when each process starts, to prevent hash flooding. Two processes have different keys. Use a stable function such as CRC32 or a digest from <code>hashlib</code> for anything that leaves the process.</p></details>
+
+<div class="pager">
+  <a class="prev" href="28-probabilistic-structures.html"><div class="dir">← Previous</div><div class="name">28 · Probabilistic structures</div></a>
+  <a class="next" href="30-storage-engines.html"><div class="dir">Next →</div><div class="name">30 · Storage engines</div></a>
+</div>
+</div>
+</body>
+</html>
