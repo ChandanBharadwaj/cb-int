@@ -1,0 +1,832 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>32 · Rate limiting and scheduling — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/32-rate-limiting-scheduling.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Rate limiting and scheduling</h1>
+<p class="subtitle">How a service decides which requests to accept, when to run millions of timers, which server gets the next request, and when a failed call may be tried again.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Nginx, Envoy, HAProxy, Redis, Netty, Kafka, the Linux kernel, Resilience4j</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Every algorithm on this page answers "may this happen now?" from a few numbers and a clock reading, without a background thread and without remembering each request.</p>
+  <div class="facts">
+    <div class="fact"><b>2×</b><span>the limit can pass a fixed window counter in a burst across the window edge.</span></div>
+    <div class="fact"><b>1 timestamp</b><span>is all GCRA stores per client to enforce both a rate and a burst.</span></div>
+    <div class="fact"><b>O(1)</b><span>to start or cancel a timer on a timing wheel, against O(log n) on a heap.</span></div>
+    <div class="fact"><b>2 choices</b><span>instead of 1 shrink the busiest server's excess load from about log n to about log log n.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>The page has three parts. Part A limits how fast clients may send. Part B runs timers by the million. Part C spreads requests over servers and retries failures without making an outage worse. You need three ideas from earlier pages.</p>
+<ul>
+  <li><strong>Sliding window</strong> (<a href="03-sliding-window.html">03 · Sliding window</a>). A window is a stretch of a sequence that moves forward. You add what enters at the front and drop what leaves at the back, so nothing is recounted. Here the sequence is time.</li>
+  <li><strong>Queues</strong> (<a href="09-stacks-queues.html">09 · Stacks and queues</a>). A queue hands items back in the order they arrived. Java's <code>ArrayDeque</code> adds at the tail and removes at the head in O(1).</li>
+  <li><strong>Heaps</strong> (<a href="12-heaps.html">12 · Heaps</a>). A <dfn>min-heap</dfn> keeps the smallest item on top. Insert and remove-smallest cost O(log n), because an item moves at most one level per step and a heap of n items has about log₂ n levels.</li>
+</ul>
+<p>Two words appear throughout. A <dfn>client</dfn> is whoever is being limited: a user, an API key, an IP address. A <dfn>clock</dfn> is a function that returns the current time as a number. Every Java class here takes its clock as a parameter, so its tests can move time forward by hand and never sleep.</p>
+
+<h2 id="why">Why a service must say no</h2>
+<p>Your API serves 2,000 requests per second comfortably. One customer deploys a script with a bug, and it calls you 5,000 times per second in a loop. Without a limit, the database connection pool fills, every other customer's requests wait behind the script's, and the service is down for everyone.</p>
+<p>A <dfn>rate limiter</dfn> is a small check in front of the real work. It answers one question per request: has this client sent too much recently? If so, the request is refused in microseconds, before it costs a database query.</p>
+<p>"Too much recently" needs a precise meaning, and each algorithm below picks a slightly different one. The running example is a limit of <strong>100 requests per minute per user</strong>.</p>
+
+<h2 id="fixed-window">Fixed window counter, and the burst at its edge</h2>
+<p><strong>The idea.</strong> Cut time into minutes by the clock: 12:00:00 to 12:00:59, 12:01:00 to 12:01:59, and so on. Keep one counter per user. Add 1 for each request. Refuse when the counter is at 100. When a new minute starts, set the counter back to 0.</p>
+<p>It costs one integer per user and one addition per request. That is why it is the first limiter most teams write.</p>
+<p><strong>What goes wrong.</strong> The limit is meant to say "never more than 100 in any minute". The counter only promises "never more than 100 in any <em>clock</em> minute". A client can send 100 requests at 12:00:59 and 100 more at 12:01:01. Each clock minute saw 100. Your database saw 200 requests in two seconds.</p>
+<p>The widget below runs four limiters on the same traffic. It uses small numbers so you can count dots: the limit is 6 requests per 6 seconds. It opens just after the edge burst has happened. Read the "most in any 6 s" column, then press the other patterns or send your own traffic.</p>
+
+<figure class="viz" data-viz="p32-limiters" data-title="One stream of traffic, four limiters" data-tag="live" data-hint="The same requests reach all four lanes. Time flows to the left; the line marked now is the present."></figure>
+
+<p>The three lanes under the fixed window are the fixes. The next sections take them one at a time.</p>
+
+<p class="code-title">FixedWindowCounter.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class FixedWindowCounter {
+    private final int limit;
+    private final long windowNanos;
+    private final LongSupplier clock;
+    private long windowIndex = -1;   // which window the counter belongs to
+    private int count;
+
+    public FixedWindowCounter(int limit, long windowNanos, LongSupplier nanoClock) {
+        this.limit = limit;
+        this.windowNanos = windowNanos;
+        this.clock = nanoClock;
+    }
+
+    public synchronized boolean tryAcquire() {
+        long index = clock.getAsLong() / windowNanos;   // 12:00:00-12:00:59 share one index
+        if (index != windowIndex) {                     // a new window has started: forget the old count
+            windowIndex = index;
+            count = 0;
+        }
+        if (count &gt;= limit) return false;
+        count++;
+        return true;
+    }
+}</code></pre>
+
+<h2 id="sliding-log">Sliding window log: exact, and it pays in memory</h2>
+<p><strong>The idea.</strong> Stop aligning to the clock. For each user, keep the timestamp of every request you allowed. When a request arrives, throw away the timestamps older than one minute, then count what is left. If fewer than 100 remain, allow the request and store its timestamp.</p>
+<p>The window now ends at "now" for every request, so it slides smoothly. No stretch of 60 seconds can ever hold more than 100 allowed requests. This is the only limiter here that is <strong>exact</strong>.</p>
+<ol class="steps">
+  <li><b>Evict.</b> Remove timestamps from the head of the queue while they are 60 seconds old or older.</li>
+  <li><b>Count.</b> The queue's size is the number of requests in the last minute.</li>
+  <li><b>Decide.</b> Below the limit: append the new timestamp and allow. Otherwise refuse, and store nothing.</li>
+</ol>
+<p><strong>The cost.</strong> Time is O(1) amortized. <dfn>Amortized</dfn> means averaged over a long run: one request may evict many old timestamps, but each timestamp is added once and removed once. Memory is the problem. The log holds up to 100 timestamps per user. At 8 bytes each, a limit of 10,000 per hour for 1 million users is up to 80 GB.</p>
+<div class="warn"><strong>Do not log rejected requests.</strong> Some implementations store every request, allowed or not, and count them all. A client that keeps hammering then keeps its own log full and is locked out for as long as it keeps trying. Decide which behaviour you want. The code below stores only allowed requests.</div>
+
+<p class="code-title">SlidingWindowLog.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class SlidingWindowLog {
+    private final int limit;
+    private final long windowNanos;
+    private final LongSupplier clock;
+    private final ArrayDeque&lt;Long&gt; log = new ArrayDeque&lt;&gt;();   // oldest timestamp at the head
+
+    public SlidingWindowLog(int limit, long windowNanos, LongSupplier nanoClock) {
+        this.limit = limit;
+        this.windowNanos = windowNanos;
+        this.clock = nanoClock;
+    }
+
+    public synchronized boolean tryAcquire() {
+        long now = clock.getAsLong();
+        // Drop timestamps that have left the window (now - window, now].
+        while (!log.isEmpty() &amp;&amp; log.peekFirst() &lt;= now - windowNanos) log.pollFirst();
+        if (log.size() &gt;= limit) return false;   // rejected requests are NOT logged
+        log.addLast(now);
+        return true;
+    }
+
+    /** When the oldest request leaves the window and frees a place. 0 if there is room now. */
+    public synchronized long nanosUntilAvailable() {
+        long now = clock.getAsLong();
+        while (!log.isEmpty() &amp;&amp; log.peekFirst() &lt;= now - windowNanos) log.pollFirst();
+        return log.size() &lt; limit ? 0 : log.peekFirst() + windowNanos - now;
+    }
+
+    public synchronized int stored() { return log.size(); }
+}</code></pre>
+
+<h2 id="sliding-counter">Sliding window counter: two counters and a weighted blend</h2>
+<p><strong>The idea.</strong> Keep the fixed window's cheap counters, but keep two of them: the count for the current clock minute and the count for the previous one. Then <em>estimate</em> the sliding window from both.</p>
+<p>Suppose it is 15 seconds into the current minute. The sliding window covers those 15 seconds and the last 45 seconds of the previous minute. That is 75% of the previous minute. So count 75% of the previous counter:</p>
+<pre class="code"><code>estimate = previous × (1 − fraction of the current window that has passed) + current
+
+example:   previous = 80,  current = 30,  15 s into the minute
+           estimate = 80 × 0.75 + 30 = 90        →  under 100, allow</code></pre>
+<p>In words: the old window's count fades out evenly as the new window fills. In the widget, the blue area in the third lane is the part of the previous window that still counts.</p>
+<p><strong>What it assumes.</strong> The formula treats the previous minute's requests as spread evenly over that minute. If they were all at its end, the estimate is too low. If they were all at its start, it is too high. Press "Steady, 1 per second" in the widget: the sliding counter sometimes rejects a request that the exact log allows. The error is bounded, because the estimate can never ignore more than the previous window's count, and for most traffic it is small.</p>
+<div class="cx">
+  <div class="good"><b>2 integers</b><span>of state per client, whatever the limit</span></div>
+  <div class="good"><b>O(1)</b><span>per request: one multiplication and one comparison</span></div>
+  <div class="mid"><b>approximate</b><span>assumes the previous window's traffic was even</span></div>
+  <div class="good"><b>no 2× burst</b><span>the edge burst gets 101 through, not 200</span></div>
+</div>
+
+<p class="code-title">SlidingWindowCounter.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class SlidingWindowCounter {
+    private final int limit;
+    private final long windowNanos;
+    private final LongSupplier clock;
+    private long currentIndex = -1;   // index of the clock-aligned window `current` counts
+    private int current;
+    private int previous;
+
+    public SlidingWindowCounter(int limit, long windowNanos, LongSupplier nanoClock) {
+        this.limit = limit;
+        this.windowNanos = windowNanos;
+        this.clock = nanoClock;
+    }
+
+    public synchronized boolean tryAcquire() {
+        if (estimate() + 1 &gt; limit) return false;
+        current++;
+        return true;
+    }
+
+    /** The blended count for the window that ends now. */
+    public synchronized double estimate() {
+        long now = clock.getAsLong();
+        roll(now / windowNanos);
+        double intoCurrent = (double) (now % windowNanos) / windowNanos;   // 0.25 = 25% into this window
+        return previous * (1.0 - intoCurrent) + current;                  // so 75% of the previous one still counts
+    }
+
+    private void roll(long index) {
+        if (index == currentIndex) return;
+        previous = (index == currentIndex + 1) ? current : 0;   // skipped a whole window: nothing carries over
+        current = 0;
+        currentIndex = index;
+    }
+}</code></pre>
+
+<h2 id="token-bucket">Token bucket: a rate and a burst</h2>
+<p>The window limiters have one number: the limit. Real traffic needs two. A phone app that opens and fires 8 requests at once is normal. The same app sending 8 requests every second for an hour is not. You want to allow <strong>short bursts</strong> and still cap the <strong>long-run rate</strong>.</p>
+<div class="analogy"><div class="ico">🪣</div><div><div class="t">A bucket of tokens</div><p>A bucket holds at most 10 tokens. One new token drips in every 600 ms and is thrown away if the bucket is full. Each request must take one token. No token, no service. A client that was quiet arrives to a full bucket and may send 10 at once. A client that never stops gets one request per 600 ms.</p></div></div>
+<p>The two numbers are the <dfn>refill rate</dfn> (tokens added per second: the long-run limit) and the <dfn>capacity</dfn> (the most tokens the bucket holds: the largest burst). Drag "bucket size" in the widget down to 1 and the burst disappears: the bucket then allows exactly one request per second.</p>
+
+<h3>Lazy refill: there is no dripping</h3>
+<p>The obvious implementation runs a timer that adds a token to every bucket every 600 ms. With a million users that is a million writes per tick, almost all to buckets nobody is using.</p>
+<p>Nothing needs to drip. Store two numbers per user: <code>tokens</code> and <code>last</code>, the time you last looked. When a request arrives, work out what the drip <em>would have</em> added since then:</p>
+<pre class="code"><code>tokens = min(capacity, tokens + (now − last) × rate)
+last   = now</code></pre>
+<p>In words: elapsed time multiplied by the rate is the number of tokens earned, and the bucket cannot hold more than its capacity. A bucket that nobody touches costs nothing. This is called <dfn>lazy evaluation</dfn>: you compute a value when someone asks for it, not when it changes.</p>
+<p>The Java version below counts whole tokens with integer arithmetic so that its tests are exact. When it adds tokens it moves <code>last</code> forward only by the time those tokens took to earn. The leftover part of a token's time stays in the gap between <code>last</code> and now.</p>
+
+<p class="code-title">TokenBucket.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class TokenBucket {
+    private final long capacity;        // most tokens the bucket can hold = largest burst
+    private final long nanosPerToken;   // time to earn one token = 1 second / rate
+    private final LongSupplier clock;   // returns "now" in nanoseconds (System::nanoTime in production)
+    private long tokens;
+    private long last;                  // the moment up to which earned tokens are already counted
+
+    public TokenBucket(long capacity, long tokensPerSecond, LongSupplier nanoClock) {
+        this.capacity = capacity;
+        this.nanosPerToken = 1_000_000_000L / tokensPerSecond;
+        this.clock = nanoClock;
+        this.tokens = capacity;         // start full: a new client may burst at once
+        this.last = nanoClock.getAsLong();
+    }
+
+    /** Take `permits` tokens if they are all there. Never waits. */
+    public synchronized boolean tryAcquire(int permits) {
+        refill();
+        if (tokens &lt; permits) return false;
+        tokens -= permits;
+        return true;
+    }
+
+    /** How long until `permits` tokens will be there. Use it for the Retry-After header. */
+    public synchronized long nanosUntilAvailable(int permits) {
+        refill();
+        if (tokens &gt;= permits) return 0;
+        return (permits - tokens) * nanosPerToken - (clock.getAsLong() - last);
+    }
+
+    private void refill() {
+        long now = clock.getAsLong();
+        long earned = (now - last) / nanosPerToken;           // whole tokens earned since `last`
+        if (earned &gt; 0) {
+            tokens = Math.min(capacity, tokens + Math.min(earned, capacity));
+            last += earned * nanosPerToken;                   // keep the unused part of a token's time
+        }
+        if (tokens == capacity) last = now;                   // a full bucket earns nothing while it waits
+    }
+}</code></pre>
+
+<div class="note"><strong>How many requests can pass in a span of t seconds?</strong> At most <code>capacity + rate × t</code>: a full bucket plus everything earned meanwhile. A bucket of 100 refilled at 100 per minute can therefore pass 200 in one minute after a quiet spell. That is by design, but it surprises people who read "100 per minute" as a hard cap. If the hard cap matters, make the capacity small.</div>
+
+<h2 id="leaky-bucket">Leaky bucket: as a queue and as a meter</h2>
+<p>The name <dfn>leaky bucket</dfn> is used for two different things. Both picture a bucket with a hole that leaks at a constant rate.</p>
+<div class="versus">
+  <div><h4>Leaky bucket as a queue</h4><ul><li>Requests wait in a first-in first-out queue of fixed size.</li><li>A worker takes one out every 600 ms, always at that pace.</li><li>A request that finds the queue full is rejected.</li><li>Output is perfectly even. Bursts are <em>delayed</em>, not passed on.</li></ul><div class="pick">Pick when the thing behind you needs smooth input, and callers can wait.</div></div>
+  <div><h4>Leaky bucket as a meter</h4><ul><li>No queue. A number, the water level, falls at a constant rate.</li><li>Each request adds one unit of water.</li><li>If that would overflow the bucket, the request is rejected.</li><li>Nothing is delayed. Requests pass at once or not at all.</li></ul><div class="pick">Pick when you want a yes or no immediately. It makes the same decisions as a token bucket.</div></div>
+</div>
+<p>The meter is a token bucket seen upside down. "Water level" is "capacity minus tokens". Water leaking out is tokens dripping in. So in practice the real choice is between <strong>delaying</strong> excess requests (the queue) and <strong>rejecting</strong> them (the meter, or a token bucket).</p>
+<p>Nginx's <code>limit_req</code> module documents itself as a leaky bucket. With a <code>burst</code> setting it queues excess requests and releases them at the configured rate. Adding <code>nodelay</code> lets the queued requests through at once while still counting them, which turns it into the meter.</p>
+
+<h2 id="gcra">GCRA: one timestamp instead of a bucket</h2>
+<p>A token bucket stores two numbers per client and updates both on every request. The <dfn>generic cell rate algorithm</dfn> (GCRA, from ATM telephone networks, where a "cell" is a small fixed-size packet) gets the same behaviour from <strong>one</strong> number.</p>
+<p><strong>The idea.</strong> Imagine the perfect client, which sends exactly one request every <code>T</code> seconds. You could predict when its next request is due. Store that prediction. It is called the <dfn>theoretical arrival time</dfn>, or TAT.</p>
+<ol class="steps">
+  <li><b>A request arrives at time <code>now</code>.</b> It is on schedule if <code>now</code> is at or after TAT.</li>
+  <li><b>Allow some earliness.</b> To permit bursts, accept requests that are up to <code>τ</code> (tau, the tolerance) ahead of schedule. So the request is acceptable if <code>now ≥ TAT − τ</code>. A burst of <code>b</code> requests needs <code>τ = (b − 1) × T</code>.</li>
+  <li><b>If acceptable,</b> move the schedule one interval later: <code>TAT = max(TAT, now) + T</code>. The <code>max</code> stops a client that was away for an hour from saving up an hour of requests.</li>
+  <li><b>If too early,</b> reject and leave TAT alone. The wait until it becomes acceptable is <code>TAT − τ − now</code>, which is exactly the number to put in a Retry-After header.</li>
+</ol>
+<p>Play the trace. The purple line is TAT, the one stored number. Each allowed request pushes it right by one interval. A burst pushes it far ahead of "now", and when it is more than τ ahead, requests are rejected until time catches up.</p>
+
+<figure class="viz" data-viz="p32-gcra" data-title="GCRA: the schedule moves, the requests chase it" data-hint="Press Play, then type your own arrival times or change the burst."></figure>
+
+<p>How far TAT is ahead of now is the same information as how empty a token bucket is. The chip "same as a bucket holding" converts between them. GCRA is preferred where state is expensive: one value per key in a shared store, written with one atomic compare-and-set. The Redis module <code>redis-cell</code> implements it.</p>
+
+<p class="code-title">Gcra.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class Gcra {
+    private final long interval;    // T: time between requests at the allowed rate = 1 second / rate
+    private final long tolerance;   // how far ahead of schedule a client may run = (burst - 1) x T
+    private final LongSupplier clock;
+    private long tat;               // theoretical arrival time of the next request
+
+    public Gcra(long requestsPerSecond, int burst, LongSupplier nanoClock) {
+        this.interval = 1_000_000_000L / requestsPerSecond;
+        this.tolerance = (burst - 1) * interval;
+        this.clock = nanoClock;
+        this.tat = nanoClock.getAsLong();   // "due now": a new client is exactly on schedule
+    }
+
+    /** @return 0 if allowed, otherwise the nanoseconds to wait before trying again. */
+    public synchronized long tryAcquire() {
+        long now = clock.getAsLong();
+        long earliest = tat - tolerance;          // the earliest moment the next request is acceptable
+        if (now &lt; earliest) return earliest - now;     // too early: reject, and change nothing
+        tat = Math.max(tat, now) + interval;      // a late client gets no credit for the time it was away
+        return 0;
+    }
+}</code></pre>
+
+<h2 id="choose-limiter">Which limiter?</h2>
+<div class="tablewrap">
+<table>
+  <tr><th>Algorithm</th><th>State per client</th><th>Allows bursts?</th><th>Weak point</th></tr>
+  <tr><td>Fixed window</td><td>1 counter</td><td>Yes, by accident</td><td>Up to 2× the limit across a window edge.</td></tr>
+  <tr><td>Sliding log</td><td>1 timestamp per allowed request</td><td>Up to the limit</td><td>Memory grows with the limit.</td></tr>
+  <tr><td>Sliding counter</td><td>2 counters</td><td>Up to the limit</td><td>An estimate: assumes even traffic in the previous window.</td></tr>
+  <tr><td>Token bucket</td><td>1 count + 1 timestamp</td><td>Yes, and you choose the size</td><td>A span of t seconds can pass capacity + rate × t.</td></tr>
+  <tr><td>Leaky bucket queue</td><td>A bounded queue</td><td>No: it delays them</td><td>Adds latency. Old queued requests may no longer matter.</td></tr>
+  <tr><td>GCRA</td><td>1 timestamp</td><td>Yes, and you choose the size</td><td>Harder to explain to the next engineer.</td></tr>
+</table>
+</div>
+<div class="decide">
+  <div><span>Public API with "N per minute" in the docs</span><span>→</span><span>sliding window counter</span></div>
+  <div><span>Allow short bursts, cap the average</span><span>→</span><span>token bucket, or GCRA if the state lives in a shared store</span></div>
+  <div><span>Protect a fragile downstream that needs even input</span><span>→</span><span>leaky bucket as a queue</span></div>
+  <div><span>Low limits where every request must be counted exactly (login attempts, SMS sends)</span><span>→</span><span>sliding window log</span></div>
+  <div><span>A rough guard where a 2× burst does no harm</span><span>→</span><span>fixed window</span></div>
+</div>
+
+<h2 id="distributed">One limit across many servers</h2>
+<p>All the code so far keeps its state in one process. Now put 20 API servers behind a load balancer. A user's requests land on all of them. If each server enforces 100 per minute on its own, the user gets 2,000.</p>
+
+<h3>A shared store, and the race it creates</h3>
+<p>The usual fix is to move the state into one place that all servers can reach, most often Redis. The first attempt looks like this on every server:</p>
+<pre class="code"><code>count = redis.GET(key)          // server A reads 99      server B reads 99
+if (count &lt; 100)
+    redis.SET(key, count + 1)   // server A writes 100    server B writes 100   → 101 allowed</code></pre>
+<p>Two servers read the same value before either writes. Both allow. This is a <dfn>race condition</dfn>: the result depends on how the steps of two actors interleave. A "read, decide, write" sequence must be <dfn>atomic</dfn>, meaning it runs as one indivisible step that no other client's commands can interrupt.</p>
+<p>For a fixed window, Redis's <code>INCR</code> command is already atomic: it adds 1 and returns the new value in one step. For anything with a calculation in the middle (token bucket, GCRA, sliding counter) you send Redis a small <dfn>Lua script</dfn>. Redis runs a script from start to end without running any other command in between.</p>
+<p class="code-title">token_bucket.lua · runs inside Redis (5.0 or later), one round trip per request</p>
+<pre class="code"><code>-- KEYS[1] = "rl:user:42"    ARGV = capacity, tokens per second, cost of this request
+local capacity, rate, cost = tonumber(ARGV[1]), tonumber(ARGV[2]), tonumber(ARGV[3])
+local t   = redis.call('TIME')                        -- Redis's own clock: the same for all 20 servers
+local now = t[1] * 1000 + math.floor(t[2] / 1000)     -- milliseconds
+
+local state  = redis.call('HMGET', KEYS[1], 'tokens', 'ts')
+local tokens = tonumber(state[1]) or capacity         -- a new user starts with a full bucket
+local ts     = tonumber(state[2]) or now
+
+tokens = math.min(capacity, tokens + (now - ts) * rate / 1000)   -- lazy refill
+local allowed = tokens &gt;= cost
+if allowed then tokens = tokens - cost end
+
+redis.call('HSET', KEYS[1], 'tokens', tokens, 'ts', now)
+redis.call('PEXPIRE', KEYS[1], math.ceil(capacity / rate * 2000))   -- forget idle users
+return allowed and 1 or 0</code></pre>
+<p>Three details in that script are there for a reason. It reads the time from Redis, because the clocks of 20 servers disagree by milliseconds or more, and a server with a fast clock would hand out extra tokens. It sets an expiry of twice the time a bucket takes to refill, so idle users cost no memory and lose nothing (a bucket idle that long is full anyway). And it takes a <code>cost</code>, so an expensive endpoint can charge 5 tokens.</p>
+
+<h3>Avoiding a network call on every request</h3>
+<p>The shared store adds a round trip, often 0.5 to 2 ms, to every request. It also becomes something that can fail. Three ways to pay less:</p>
+<ul>
+  <li><strong>Split the limit.</strong> Give each of the 20 servers a local limit of 100 / 20 = 5. No network at all. It is only fair if the load balancer spreads each user evenly, and a user whose requests happen to land on 3 servers is cut off at 15.</li>
+  <li><strong>Take tokens in batches.</strong> Each server asks Redis for 10 tokens at a time and spends them locally. One round trip per 10 requests. The limit can overshoot by the tokens that servers hold but have not spent.</li>
+  <li><strong>Send each user to one server.</strong> If the load balancer picks the server by hashing the user id, one server sees all of a user's traffic and can limit locally. <a href="29-hashing-at-scale.html">Consistent hashing</a> keeps most users on the same server when the server list changes.</li>
+</ul>
+<div class="why"><strong>Decide in advance what happens when the store is down.</strong> <dfn>Fail open</dfn> means allow everything when the limiter cannot answer: users are not hurt by your Redis outage, but you have no protection during it. <dfn>Fail closed</dfn> means reject everything: safe for the backend, an outage for users. Most public APIs fail open with a strict local limit as a fallback. Login and payment endpoints often fail closed.</div>
+
+<h3>What to send back</h3>
+<p>HTTP has a status code for this: <code>429 Too Many Requests</code>. Send it with a <code>Retry-After</code> header that says how many seconds to wait. Every limiter above can compute that number: the token bucket's <code>nanosUntilAvailable</code>, GCRA's return value, the log's oldest timestamp plus the window.</p>
+<pre class="code"><code>HTTP/1.1 429 Too Many Requests
+Retry-After: 7
+Content-Type: application/json
+
+{"error": "rate_limited", "message": "Limit is 100 requests per minute. Retry in 7 seconds."}</code></pre>
+<p>Many APIs also report the state on every successful response, in headers such as <code>X-RateLimit-Limit</code>, <code>X-RateLimit-Remaining</code> and <code>X-RateLimit-Reset</code>, so that well-behaved clients can slow down before they are refused. Use 429 for "you sent too much" and <code>503 Service Unavailable</code> for "we are overloaded, whoever you are".</p>
+
+<h2 id="timers">Timers at scale: why a heap is not enough</h2>
+<p><strong>The problem.</strong> A chat server holds 1 million open connections. Each has a 30-second idle timeout: if nothing arrives for 30 seconds, close it. Every message that arrives cancels that connection's timer and starts a new one. So the server starts and cancels hundreds of thousands of timers per second, and almost none of them ever fire.</p>
+<p><strong>The textbook structure.</strong> Keep all timers in a min-heap ordered by deadline. The timer due soonest is on top. A thread sleeps until that deadline, pops it, runs it. Java's <code>DelayQueue</code> is this design: a <code>PriorityQueue</code> plus a lock.</p>
+<p><strong>What it costs.</strong> Starting a timer is O(log n), because the new entry may move up one level at a time. With 1 million timers that is up to 20 comparisons, each touching a different part of memory. Cancelling is worse. <code>PriorityQueue.remove(Object)</code> first searches the whole array for the entry, which is O(n). And every operation takes the same lock.</p>
+<p>A workload that is nearly all "start" and "cancel" is paying log n for an ordering it almost never uses.</p>
+
+<h2 id="wheel">The hashed timing wheel</h2>
+<p><strong>The idea.</strong> A wall clock does not sort your appointments. It has a hand that moves one step at a time, and you only care about what is written at the position under the hand. Build that: an array of slots arranged in a circle, and a hand that moves one slot per <dfn>tick</dfn> (a fixed step of time, say 100 ms).</p>
+<ol class="steps">
+  <li><b>Start a timer.</b> Work out the tick when it is due. Its slot is <code>due tick mod number of slots</code>. Append it to that slot's list. O(1), because nothing is compared or moved.</li>
+  <li><b>Handle long delays with rounds.</b> A wheel of 8 slots covers 8 ticks per turn. A timer due in 21 ticks would land in a slot the hand passes twice before it is due. So each timer stores <code>rounds</code>: how many full turns to wait. Here that is <code>(21 − 1) / 8 = 2</code>.</li>
+  <li><b>Tick.</b> Move the hand one slot. For each timer in that slot: if its rounds are 0, fire it. Otherwise subtract 1 from its rounds and leave it.</li>
+  <li><b>Cancel a timer.</b> Each slot is a doubly linked list, so a timer knows its two neighbours. Unlink it. O(1), with no search.</li>
+</ol>
+<p>It is called <em>hashed</em> because <code>due tick mod slots</code> is a hash function, and each slot is a hash bucket holding a chain of timers. The design comes from a 1987 paper by George Varghese and Tony Lauck.</p>
+
+<figure class="viz" data-viz="p32-wheel" data-title="A timing wheel with 8 slots" data-tag="try it" data-hint="Start timers with different delays and press Tick. Tap a timer to cancel it. The two step counters compare the wheel with a real heap doing the same work."></figure>
+
+<p>Start a timer with delay 37 and tick the wheel through a few turns. The hand visits that timer four times and lowers its rounds each time before it fires. Those visits are the wheel's weakness, and the two counters show it honestly: with a few long timers on a small wheel, the heap can do fewer steps.</p>
+
+<p class="code-title">HashedTimingWheel.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class HashedTimingWheel {
+    public static final class Timeout {
+        final Runnable task;
+        long rounds;            // full turns of the wheel still to wait
+        Timeout prev, next;     // neighbours in the slot's doubly linked list
+        Timeout(Runnable task) { this.task = task; }
+        public boolean isPending() { return prev != null; }
+    }
+
+    private final Timeout[] slots;   // each slot is a circular list around a dummy head node
+    private final int mask;          // slots.length - 1, for "tick mod length" with one AND
+    private long tick;               // how many ticks have passed = where the hand is
+    private int size;
+
+    public HashedTimingWheel(int slotCount) {
+        if (Integer.bitCount(slotCount) != 1) throw new IllegalArgumentException("slot count must be a power of two");
+        slots = new Timeout[slotCount];
+        for (int i = 0; i &lt; slotCount; i++) { Timeout h = new Timeout(null); h.prev = h.next = h; slots[i] = h; }
+        mask = slotCount - 1;
+    }
+
+    /** Run `task` after `delayTicks` ticks (at least 1). O(1). */
+    public Timeout schedule(Runnable task, long delayTicks) {
+        long delay = Math.max(1, delayTicks);
+        Timeout t = new Timeout(task);
+        t.rounds = (delay - 1) / slots.length;                 // 0 if the hand reaches it within one turn
+        Timeout head = slots[(int) ((tick + delay) &amp; mask)];   // the slot the hand is on when it is due
+        t.prev = head.prev; t.next = head;                     // append at the tail of the slot's list
+        head.prev.next = t; head.prev = t;
+        size++;
+        return t;
+    }
+
+    /** Remove a pending timer. O(1): unlink it from its neighbours, no search. */
+    public boolean cancel(Timeout t) {
+        if (t.prev == null) return false;                      // already fired or cancelled
+        t.prev.next = t.next; t.next.prev = t.prev;
+        t.prev = t.next = null;
+        size--;
+        return true;
+    }
+
+    /** Move the hand one slot and run every timer in it that has no rounds left. */
+    public int advance() {
+        tick++;
+        Timeout head = slots[(int) (tick &amp; mask)];
+        List&lt;Timeout&gt; due = new ArrayList&lt;&gt;();
+        for (Timeout t = head.next; t != head; t = t.next) {
+            if (t.rounds == 0) due.add(t); else t.rounds--;    // not yet: one turn fewer to wait
+        }
+        for (Timeout t : due) cancel(t);                       // unlink first, so a task may schedule safely
+        for (Timeout t : due) t.task.run();
+        return due.size();
+    }
+
+    public long tick() { return tick; }
+    public int size() { return size; }
+}</code></pre>
+
+<h3>What you give up</h3>
+<ul>
+  <li><strong>Precision.</strong> A timer fires when the hand reaches its slot, so it can be late by up to one tick. For a 30-second idle timeout, 100 ms late does not matter. For a 2 ms deadline it does.</li>
+  <li><strong>Idle work.</strong> The hand moves every tick, even when no timer is due. A heap-based timer thread sleeps until the next deadline.</li>
+  <li><strong>Repeat visits.</strong> A timer with rounds above 0 is looked at once per turn. Many long timers on a small wheel make every tick slow.</li>
+</ul>
+
+<h3>Hierarchical wheels: no repeat visits</h3>
+<p>The fix for long timers is the one a clock already uses: more than one hand. Use several wheels with coarser and coarser ticks, like seconds, minutes and hours.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 232" role="img" aria-label="Three timing wheels with ticks of one second, one minute and one hour">
+  <defs><marker id="p32a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-t" x="8" y="18">Hours wheel</text><text class="f-s" x="432" y="18" text-anchor="end">24 slots, 1 hour each</text>
+  <g><rect class="f-box" x="8" y="26" width="424" height="30" rx="6"/><rect class="f-box p" x="78" y="26" width="36" height="30"/><text class="f-s" x="96" y="45" text-anchor="middle">1 h</text><rect class="f-box y" x="8" y="26" width="34" height="30" rx="6"/><text class="f-s" x="25" y="45" text-anchor="middle">hand</text><text class="f-s" x="270" y="45" text-anchor="middle">a timer for 1 h 02 m 03 s starts here</text></g>
+  <path class="f-line" d="M96,56 C96,76 132,72 132,92" marker-end="url(#p32a)"/><text class="f-s" x="150" y="70">after 1 hour: 2 m 03 s left, move down</text>
+  <text class="f-t" x="8" y="88">Minutes wheel</text>
+  <g><rect class="f-box" x="8" y="96" width="424" height="30" rx="6"/><rect class="f-box p" x="114" y="96" width="36" height="30"/><text class="f-s" x="132" y="115" text-anchor="middle">2 m</text><text class="f-s" x="432" y="88" text-anchor="end">60 slots, 1 minute each</text></g>
+  <path class="f-line" d="M132,126 C132,146 168,142 168,162" marker-end="url(#p32a)"/><text class="f-s" x="186" y="140">after 2 minutes: 3 s left, move down</text>
+  <text class="f-t" x="8" y="158">Seconds wheel</text><text class="f-s" x="432" y="158" text-anchor="end">60 slots, 1 second each</text>
+  <g><rect class="f-box" x="8" y="166" width="424" height="30" rx="6"/><rect class="f-box g" x="150" y="166" width="36" height="30"/><text class="f-s" x="168" y="185" text-anchor="middle">3 s</text><text class="f-s" x="312" y="185" text-anchor="middle">fires when the hand arrives</text></g>
+  <text class="f-s" x="220" y="220" text-anchor="middle">144 slots cover 24 hours at 1-second precision. One flat wheel would need 86,400.</text>
+</svg>
+<figcaption>A hierarchical timing wheel. A timer starts in the coarsest wheel that fits its delay and moves down one level each time a hand reaches it. This move is called a cascade.</figcaption>
+</figure>
+<p>A timer is touched once per level, so at most three times here, however long its delay. No rounds counter is needed. The price is the cascade: when the minutes hand moves, every timer in its new slot is re-inserted into the seconds wheel.</p>
+
+<h3>Where a heap is still the right choice</h3>
+<div class="versus">
+  <div><h4>Heap (DelayQueue, ScheduledThreadPoolExecutor)</h4><ul><li>Exact deadlines: the thread sleeps until the precise time.</li><li>No work at all when nothing is due.</li><li>Fine for thousands of timers that mostly do fire: scheduled jobs, cache refreshes, periodic tasks.</li></ul><div class="pick">Pick for few timers, precise deadlines, tasks that really run.</div></div>
+  <div><h4>Timing wheel (Netty HashedWheelTimer)</h4><ul><li>O(1) start and cancel, whatever the count.</li><li>Late by up to one tick.</li><li>Built for huge numbers of timeouts that are nearly always cancelled: connection idle, request timeout, heartbeat.</li></ul><div class="pick">Pick for very many coarse timeouts that rarely fire.</div></div>
+</div>
+<p><code>ScheduledThreadPoolExecutor</code> does not use <code>DelayQueue</code> directly. It has its own heap in which each task remembers its array index, so cancelling skips the O(n) search and costs O(log n). Cancelled tasks still stay in the heap until their deadline unless you call <code>setRemoveOnCancelPolicy(true)</code>.</p>
+
+<h2 id="balancing">Choosing a server for each request</h2>
+<p>A <dfn>load balancer</dfn> sits in front of several identical servers and picks one for each request. The goal is that no server is overloaded while another is idle. Four rules, from the plainest to the one large systems use.</p>
+
+<h3>Round robin</h3>
+<p>Go through the servers in order: 1, 2, 3, 1, 2, 3. It needs one counter and gives every server the same number of requests. It is the right default when servers are equal and requests cost about the same. It goes wrong when they do not: a server that drew three 10-second report requests gets the same share of new work as an idle one.</p>
+
+<h3>Weighted round robin, the smooth variant</h3>
+<p>Server A has 5 times the CPU of B and C, so it should take 5 of every 7 requests. The plain way is to repeat it: A A A A A B C. That sends A five requests in a row and then none for two turns. <dfn>Smooth weighted round robin</dfn>, which Nginx uses, gives the same shares spread out.</p>
+<p>Each server has a running score that starts at 0. For every request: add each server's weight to its score, pick the server with the highest score, then subtract the total of all weights (7 here) from the winner.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Request</th><th>Scores after adding weights (A, B, C)</th><th>Pick</th><th>Scores after the winner pays 7</th></tr>
+  <tr><td>1</td><td>5, 1, 1</td><td>A</td><td>−2, 1, 1</td></tr>
+  <tr><td>2</td><td>3, 2, 2</td><td>A</td><td>−4, 2, 2</td></tr>
+  <tr><td>3</td><td>1, 3, 3</td><td>B</td><td>1, −4, 3</td></tr>
+  <tr><td>4</td><td>6, −3, 4</td><td>A</td><td>−1, −3, 4</td></tr>
+  <tr><td>5</td><td>4, −2, 5</td><td>C</td><td>4, −2, −2</td></tr>
+  <tr><td>6</td><td>9, −1, −1</td><td>A</td><td>2, −1, −1</td></tr>
+  <tr><td>7</td><td>7, 0, 0</td><td>A</td><td>0, 0, 0</td></tr>
+</table>
+</div>
+<p>The order is A A B A C A A. After 7 requests every score is back at 0, so the pattern repeats. Each round adds 7 in total and removes 7, which is why the scores never drift.</p>
+
+<p class="code-title">SmoothWeightedRoundRobin.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class SmoothWeightedRoundRobin {
+    private final String[] names;
+    private final int[] weight;
+    private final int[] current;   // each server's running score
+    private final int total;
+
+    public SmoothWeightedRoundRobin(String[] names, int[] weights) {
+        this.names = names.clone();
+        this.weight = weights.clone();
+        this.current = new int[weights.length];
+        int sum = 0;
+        for (int w : weights) sum += w;
+        this.total = sum;
+    }
+
+    public synchronized String next() {
+        int best = 0;
+        for (int i = 0; i &lt; weight.length; i++) {
+            current[i] += weight[i];                 // everyone earns its weight
+            if (current[i] &gt; current[best]) best = i;
+        }
+        current[best] -= total;                      // the winner pays the sum of all weights
+        return names[best];
+    }
+}</code></pre>
+
+<h3>Least connections</h3>
+<p>Count the requests each server is handling right now and send the next one to the server with the fewest. This adapts by itself to slow requests and slow servers: a server that is stuck keeps its count high and receives less.</p>
+<p>It has two costs. Finding the minimum means scanning all n servers, or keeping them in a heap. And it needs the counts to be <em>right</em>. With several load balancers, each one knows only its own connections or works from figures that are a moment old. Then all of them see the same "least loaded" server and all send to it at once. That server is flooded, its figure jumps, and the crowd moves to the next one. This is called <dfn>herd behaviour</dfn>.</p>
+
+<h3>The power of two random choices</h3>
+<p><strong>The idea.</strong> Pick two servers at random. Send the request to the less loaded of the two. That is all.</p>
+<p>It reads like a small improvement on picking one at random. It is a very large one. The classic way to measure it is <dfn>balls into bins</dfn>: throw n balls into n bins and look at the fullest bin. Here a ball is a request and a bin is a server.</p>
+
+<figure class="viz" data-viz="p32-two-choices" data-title="Balls into bins: one random choice against the best of two" data-tag="trade-off" data-hint="Both charts receive the same requests. Change the number of servers, send more, and compare the busiest server in each."></figure>
+
+<p>With one random choice, the average bin has 1 ball, but luck piles several onto a few bins. The fullest bin holds about <code>ln n / ln ln n</code> balls: 7 or 8 for 100,000 bins. With the best of two, the fullest holds about <code>log₂(ln n)</code>: 3 or 4 for 100,000 bins. The Java test below gets 7 against 3.</p>
+<p><strong>Why two choices are so strong.</strong> Ask what it takes for a bin to reach 4 balls. With one choice, a ball only has to land on a bin that already has 3. With two choices, <em>both</em> of its picks must already have 3 or more, or it would have gone to the shorter one. If a quarter of the bins have 3 or more, the chance that both picks do is ¼ × ¼ = 1/16. So at most about 1/16 of bins reach 4. Then (1/16)² = 1/256 reach 5, and 1/65,536 reach 6. The fraction is <em>squared</em> at every level, so it falls below "one bin" after very few levels.</p>
+<p>Switch the widget to "best of 3". The busiest server barely improves. The big step is from one choice to two. And "least of all" is perfect only on paper: it is the least-connections rule, with its scan and its herd. Two random picks are different for every balancer, so stale figures cannot send everyone to the same server.</p>
+
+<p class="code-title">PowerOfTwoChoices.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class PowerOfTwoChoices {
+    private final int[] load;      // open requests per server
+    private final Random random;
+
+    public PowerOfTwoChoices(int servers, long seed) {
+        this.load = new int[servers];
+        this.random = new Random(seed);
+    }
+
+    /** Pick a server for a new request and count the request against it. */
+    public int acquire() {
+        int a = random.nextInt(load.length);
+        int b = random.nextInt(load.length);
+        int pick = load[a] &lt;= load[b] ? a : b;   // two samples, one comparison
+        load[pick]++;
+        return pick;
+    }
+
+    /** Call when the request finishes. */
+    public void release(int server) { load[server]--; }
+
+    public int maxLoad() {
+        int max = 0;
+        for (int v : load) max = Math.max(max, v);
+        return max;
+    }
+
+    /** Baseline for comparison: n balls into n bins, one random bin each. */
+    static int maxLoadWithOneChoice(int n, long seed) {
+        int[] bins = new int[n];
+        Random rnd = new Random(seed);
+        int max = 0;
+        for (int i = 0; i &lt; n; i++) max = Math.max(max, ++bins[rnd.nextInt(n)]);
+        return max;
+    }
+}</code></pre>
+
+<h2 id="backoff">Retrying safely: backoff and jitter</h2>
+<p>A call to another service fails with a timeout. Trying again is reasonable: many failures last a moment. The question is <em>when</em>.</p>
+<p><strong>Retry at once.</strong> If the service failed because it is overloaded, an immediate retry adds load at the worst time. Ten thousand clients each retrying three times turn one wave of traffic into four.</p>
+<p><strong>Exponential backoff.</strong> Wait longer after each failure: 0.5 s, 1 s, 2 s, 4 s, up to a cap. <dfn>Exponential</dfn> here means the wait doubles each time. A client that keeps failing soon asks rarely. This is the standard advice, and on its own it has a flaw.</p>
+<p><strong>The flaw: everyone waits the same time.</strong> When a service goes down, all its clients fail in the same second. They all wait 0.5 s and retry together. They all fail, wait 1 s, and retry together. The retries arrive as synchronized spikes. When the service comes back it is hit by every client in the same instant, serves a few, rejects the rest, and those wait for the next spike. This is a <dfn>retry storm</dfn>, also called a <dfn>thundering herd</dfn>.</p>
+<p><strong>The fix: jitter.</strong> <dfn>Jitter</dfn> is deliberate randomness added to a delay. <dfn>Full jitter</dfn> keeps the doubling ceiling but waits a random time between 0 and that ceiling:</p>
+<pre class="code"><code>ceiling = min(cap, base × 2^attempt)
+wait    = random number between 0 and ceiling</code></pre>
+<p>In words: the range you pick from doubles, and where you land in it is up to chance. Clients that failed together now come back spread over the whole range.</p>
+
+<figure class="viz" data-viz="p32-retry" data-title="After an outage: what the recovering server receives" data-tag="simulation" data-hint="Each bar is the requests arriving in a quarter of a second. The server can serve 25 of them. If more than 75 arrive in one quarter second it falls over for 2 s."></figure>
+
+<p>The simulation runs the real client loop under one stated assumption: a server that receives three times what it can serve in a quarter second falls over again and needs 2 seconds to restart. Read the line under each title.</p>
+<ul>
+  <li><strong>Retry every 1 s.</strong> Each wave arrives as one spike and knocks the server over, five more times with 200 clients. Everyone is served in the end, at the cost of about twice as many requests.</li>
+  <li><strong>Backoff without jitter.</strong> Fewer requests, but the clients still move together, so each wave is exactly as tall as before. The waves also get further apart. Half the clients are still waiting when the 30 seconds end.</li>
+  <li><strong>Full jitter.</strong> The same clients are spread over the whole delay range. The load stays near what the server can serve, it never falls over, and this row finishes first.</li>
+</ul>
+<p>Drag "clients" down to 60. Now no wave is big enough to crash the server, and the fixed 1-second retry finishes first. Jitter does not make a small system faster. It stops a large one from failing a second time. AWS published this comparison in its guidance on exponential backoff and jitter, and its SDKs retry this way.</p>
+
+<p class="code-title">Backoff.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class Backoff {
+    private final long baseMillis;   // ceiling before the first retry
+    private final long capMillis;    // the ceiling never grows past this
+
+    public Backoff(long baseMillis, long capMillis) {
+        this.baseMillis = baseMillis;
+        this.capMillis = capMillis;
+    }
+
+    /** Ceiling for retry number `attempt` (0 = first retry): min(cap, base x 2^attempt). */
+    public long ceiling(int attempt) {
+        if (attempt &gt;= 62 || baseMillis &gt; (capMillis &gt;&gt; attempt)) return capMillis;   // avoids overflow
+        return baseMillis &lt;&lt; attempt;
+    }
+
+    /** Plain exponential backoff: every client waits the same time. Kept for comparison. */
+    public long delayWithoutJitter(int attempt) { return ceiling(attempt); }
+
+    /** Full jitter: uniform in [0, ceiling]. */
+    public long delay(int attempt, Random random) {
+        return random.nextLong(ceiling(attempt) + 1);
+    }
+}</code></pre>
+
+<div class="warn"><strong>Rules that matter as much as the formula.</strong> Cap the number of attempts, not only the delay. Retry only errors that can pass (timeouts, 429, 503), never a 400. Retry only operations that are <dfn>idempotent</dfn> (doing them twice has the same effect as once), or send an idempotency key so the server can drop the duplicate. If the server sent <code>Retry-After</code>, wait at least that long. And retry at one layer only: three layers that each retry three times multiply into 27 calls.</div>
+
+<h3>Circuit breaker: stop calling for a while</h3>
+<p>Backoff slows one request's retries. It does not stop <em>new</em> requests from being sent to a service that is plainly down, each one holding a thread until it times out. A <dfn>circuit breaker</dfn> wraps the calls to one dependency and keeps a small state machine.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 216" role="img" aria-label="Circuit breaker states: closed, open, half-open">
+  <defs><marker id="p32b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box g" x="8" y="50" width="118" height="58" rx="12"/><text class="f-t" x="67" y="75" text-anchor="middle">CLOSED</text><text class="f-s" x="67" y="93" text-anchor="middle">calls pass</text>
+  <rect class="f-box r" x="314" y="50" width="118" height="58" rx="12"/><text class="f-t" x="373" y="75" text-anchor="middle">OPEN</text><text class="f-s" x="373" y="93" text-anchor="middle">calls fail at once</text>
+  <rect class="f-box y" x="161" y="156" width="118" height="54" rx="12"/><text class="f-t" x="220" y="179" text-anchor="middle">HALF-OPEN</text><text class="f-s" x="220" y="196" text-anchor="middle">one trial call</text>
+  <path class="f-line" d="M126,66 C190,30 250,30 312,66" marker-end="url(#p32b)"/><text class="f-s" x="220" y="26" text-anchor="middle">too many failures</text>
+  <path class="f-line" d="M400,108 C400,170 340,190 283,190" marker-end="url(#p32b)"/><text class="f-s" x="394" y="186" text-anchor="middle">wait is over</text>
+  <path class="f-line" d="M250,156 C262,134 300,122 326,112" marker-end="url(#p32b)"/><text class="f-s" x="258" y="128" text-anchor="end">trial fails</text>
+  <path class="f-line" d="M161,190 C100,190 40,170 40,112" marker-end="url(#p32b)"/><text class="f-s" x="52" y="208" text-anchor="middle">trial succeeds</text>
+</svg>
+<figcaption>The three states of a circuit breaker. The name comes from the electrical kind: a closed circuit lets current through.</figcaption>
+</figure>
+<ul>
+  <li><strong>Closed.</strong> Normal. Calls go through, and the breaker counts failures.</li>
+  <li><strong>Open.</strong> After too many failures the breaker "trips". Every call fails immediately without touching the dependency, so callers get a fast error or a fallback, and the dependency gets time to recover.</li>
+  <li><strong>Half-open.</strong> After a wait, the breaker lets one trial call through. Success closes it. Failure opens it again for another wait.</li>
+</ul>
+<p>The class below trips on failures in a row, which is the smallest version that shows the state machine. Libraries such as Resilience4j trip on a failure <em>rate</em> over a sliding window of recent calls, which is the sliding window from Part A used again.</p>
+
+<p class="code-title">CircuitBreaker.java · the core (full file with tests: code/32-rate-limiting-scheduling)</p>
+<pre class="code"><code>public class CircuitBreaker {
+    public enum State { CLOSED, OPEN, HALF_OPEN }
+
+    private final int failureThreshold;   // failures in a row that open the breaker
+    private final long openNanos;         // how long to stay open before a trial call
+    private final LongSupplier clock;
+    private State state = State.CLOSED;
+    private int failures;
+    private long openedAt;
+
+    public CircuitBreaker(int failureThreshold, long openNanos, LongSupplier nanoClock) {
+        this.failureThreshold = failureThreshold;
+        this.openNanos = openNanos;
+        this.clock = nanoClock;
+    }
+
+    /** Ask before each call. false means: do not call, fail fast or use a fallback. */
+    public synchronized boolean allowRequest() {
+        if (state == State.CLOSED) return true;
+        if (state == State.OPEN &amp;&amp; clock.getAsLong() - openedAt &gt;= openNanos) {
+            state = State.HALF_OPEN;      // the wait is over: let exactly one trial call through
+            return true;
+        }
+        return false;                     // OPEN and still waiting, or a trial is already running
+    }
+
+    public synchronized void recordSuccess() {
+        failures = 0;
+        state = State.CLOSED;             // a successful trial closes the breaker
+    }
+
+    public synchronized void recordFailure() {
+        failures++;
+        if (state == State.HALF_OPEN || failures &gt;= failureThreshold) {
+            state = State.OPEN;           // a failed trial re-opens it for another full wait
+            openedAt = clock.getAsLong();
+        }
+    }
+
+    public synchronized State state() { return state; }
+}</code></pre>
+
+<h2 id="real">Where these run</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Nginx</span><span>Envoy</span><span>HAProxy</span><span>Redis</span><span>Guava</span><span>Bucket4j</span><span>Resilience4j</span><span>Netty</span><span>Kafka</span><span>Linux kernel</span><span>java.util.concurrent</span><span>AWS SDKs</span></div>
+<ul>
+  <li><strong>Nginx <code>limit_req</code></strong> is a leaky bucket keyed by whatever you choose (often the client address), with <code>burst</code> and <code>nodelay</code> settings as described <a href="#leaky-bucket">above</a>. It answers 503 by default. Set <code>limit_req_status 429</code>.</li>
+  <li><strong>Guava's <code>RateLimiter</code></strong> is a smooth token bucket for one JVM. Its <code>acquire()</code> blocks the caller until a permit is free, so it is closer to the leaky bucket queue. <code>tryAcquire()</code> returns at once. It computes permits lazily from a stored timestamp, like the code on this page.</li>
+  <li><strong>Bucket4j</strong> is a Java token bucket library that can keep its buckets in a shared store such as Redis or a JCache grid, for the many-servers case.</li>
+  <li><strong>Resilience4j</strong> provides a rate limiter that hands out a fixed number of permits per refresh period, a circuit breaker with the three states above, and a retry module with exponential and randomized backoff. Spring Boot services commonly use it.</li>
+  <li><strong>Redis</strong> is the usual shared store. Limiters run as Lua scripts, as in the <a href="#distributed">script above</a>. The <code>redis-cell</code> module adds a <code>CL.THROTTLE</code> command that implements GCRA.</li>
+  <li><strong>Netty's <code>HashedWheelTimer</code></strong> is a hashed timing wheel with rounds, by default 512 slots and a 100 ms tick. Netty uses it for idle and read timeouts on connections.</li>
+  <li><strong>Kafka</strong> keeps delayed operations (a produce request waiting for replicas, a fetch waiting for data) in a structure it calls the <dfn>purgatory</dfn>. It is a hierarchical timing wheel. Kafka also puts the non-empty slots in a <code>DelayQueue</code>, so its thread sleeps until the next slot that holds something and does no empty ticks.</li>
+  <li><strong>The Linux kernel</strong> keeps its ordinary timers (network timeouts and the like) in a hierarchical timer wheel. High-resolution timers, which need exact deadlines, use a separate sorted tree.</li>
+  <li><strong><code>java.util.concurrent</code></strong>: <code>DelayQueue</code> and <code>ScheduledThreadPoolExecutor</code> are binary heaps.</li>
+  <li><strong>Load balancers.</strong> Nginx defaults to smooth weighted round robin and offers <code>least_conn</code> and <code>random two least_conn</code>. HAProxy offers <code>roundrobin</code>, <code>leastconn</code> and <code>random</code>, which draws two servers by default. Envoy's least-request policy picks two random hosts and takes the one with fewer active requests.</li>
+</ul>
+
+<h2 id="failures">How they fail in production</h2>
+<ul>
+  <li><strong>The limit is per server, not per user.</strong> Local limiters on 20 servers enforce 20 times the limit. It is found when one customer takes the database down while every dashboard says they were within limits.</li>
+  <li><strong>The key is wrong.</strong> Limiting by IP address punishes a whole office or mobile carrier that shares one address, and does nothing against an attacker with many addresses. Limit by API key or user id where you can, and by IP only for requests that have no identity yet.</li>
+  <li><strong>The clock goes backwards.</strong> <code>System.currentTimeMillis()</code> follows the wall clock, which can be adjusted. A step backwards makes "elapsed" negative, and a careless token bucket then removes tokens or stops refilling. Use a clock that only moves forward (<code>System.nanoTime()</code>) in one process, and the store's clock across servers.</li>
+  <li><strong>Limiter keys never expire.</strong> Every user who ever called you leaves a counter in Redis. Set an expiry on every key, as the script does.</li>
+  <li><strong>The limiter becomes the outage.</strong> Redis is slow, every request now waits on it, and the API times out although the backend is healthy. Give the limiter call a very short timeout and a decided fail-open or fail-closed behaviour.</li>
+  <li><strong>Retries multiply load.</strong> A client that retries without backoff, or a chain of services that each retry, turns a brief slowdown into a long outage. Rejecting with 429 does not help if the clients treat 429 as "try again now".</li>
+  <li><strong>A timer task blocks the wheel.</strong> A timing wheel runs expired tasks on its one ticking thread. A task that does I/O there delays every other timer. Timer tasks should hand real work to another thread pool.</li>
+  <li><strong>Cancelled timers pile up.</strong> In a heap, a cancelled entry may stay until its deadline. A million cancelled 30-minute timeouts is a million dead entries holding references to request objects, which looks like a memory leak.</li>
+  <li><strong>Round robin with long-lived connections.</strong> Balancing <em>connections</em> evenly does not balance <em>requests</em> if one HTTP/2 or gRPC connection carries thousands of them. Balance per request, or use least-request.</li>
+  <li><strong>A new server is flooded.</strong> A freshly started server has zero connections, so least-connections sends it everything while its caches are cold and its JIT has compiled nothing. Balancers offer a "slow start" that raises a new server's weight gradually.</li>
+  <li><strong>Every breaker opens at once.</strong> Thresholds that are too sensitive make a short blip trip the breaker on every instance, and a 2-second problem becomes a 30-second one. Trip on a failure rate over a minimum number of calls.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>These are system design questions. Nobody expects code for all of it. They expect you to name the algorithm, say what it stores, and say how it fails.</p>
+
+<details class="sol" id="q32-rate-limiter">
+  <summary><span class="badge medium">medium</span> Design a rate limiter for an API: 100 requests per minute per user, across 20 servers · system design</summary>
+  <div class="sol-body">
+    <p><strong>Clarify first.</strong> Is 100 a hard cap or an average with bursts allowed? What identifies a user (API key, user id)? What should happen if the limiter itself is unavailable? May the limit be slightly exceeded?</p>
+    <p><strong>Where it sits.</strong> In the API gateway or a filter that runs before any business logic, so a rejected request costs almost nothing.</p>
+    <p><strong>Algorithm.</strong> A fixed window lets 200 through across a window edge. A sliding log is exact but stores 100 timestamps per user. Choose the sliding window counter (two integers, no edge burst) if the contract is "100 per minute". Choose a token bucket or GCRA (rate 100 per minute, small capacity such as 20) if short bursts should be allowed.</p>
+    <p><strong>Shared state.</strong> Each of the 20 servers limiting on its own would allow 2,000. Keep the state in Redis under a key like <code>rl:{userId}</code>. Do the read, the calculation and the write in one Lua script so two servers cannot both act on the same old value. Use the Redis clock inside the script. Put an expiry on every key.</p>
+    <p><strong>Cost and scale.</strong> One round trip per request, about a millisecond. A million active users is a million small keys, which is tens of megabytes. If the round trip is too much, let each server take tokens in batches of 10 and accept a small overshoot.</p>
+    <p><strong>Failure.</strong> Short timeout on the Redis call. On error, fail open with a strict local per-server limit as a fallback, and alert. For login or payment endpoints, fail closed.</p>
+    <p><strong>Response.</strong> <code>429 Too Many Requests</code> with <code>Retry-After</code>, and remaining-quota headers on successful responses.</p>
+    <p><strong>Also say.</strong> Different limits per plan and per endpoint are different keys and parameters, loaded from configuration. A global limit to protect the service as a whole sits beside the per-user limits.</p>
+  </div>
+</details>
+
+<details class="sol" id="q32-algorithm-choice">
+  <summary><span class="badge medium">medium</span> Explain the fixed window's flaw and two ways to fix it · system design</summary>
+  <div class="sol-body">
+    <p><strong>The flaw.</strong> The counter resets at clock boundaries. 100 requests in the last second of one window and 100 in the first second of the next are both legal, so 200 arrive in two seconds. The guarantee "at most N in any window-length span" does not hold. The true bound is 2N.</p>
+    <p><strong>Fix 1: sliding window log.</strong> Store the timestamp of each allowed request, drop those older than the window, count the rest. Exact, O(1) amortized time, O(N) memory per user.</p>
+    <p><strong>Fix 2: sliding window counter.</strong> Keep the current and previous window counts. Estimate the sliding count as <code>previous × (share of the previous window still inside) + current</code>. Two integers per user. It is approximate because it assumes the previous window's requests were evenly spread.</p>
+    <p><strong>Follow-up: when is the fixed window fine?</strong> When a 2× burst is harmless and you want the cheapest possible check, for example a coarse guard of 10,000 per hour in front of a finer limiter.</p>
+  </div>
+</details>
+
+<details class="sol" id="q32-timeouts">
+  <summary><span class="badge hard">hard</span> Schedule 10 million timeouts · system design</summary>
+  <div class="sol-body">
+    <p><strong>Ask about the workload.</strong> How precise must a timeout be? How long are the delays? What fraction is cancelled before firing? For connection or request timeouts the usual answers are: 100 ms precision is fine, delays are seconds to minutes, and almost all are cancelled.</p>
+    <p><strong>Why not a heap.</strong> With 10 million entries a heap is about 23 levels deep. Every start costs up to 23 comparisons across memory, every cancel costs a search or leaves a dead entry, and all of it goes through one lock. The heap maintains a full ordering that this workload hardly uses.</p>
+    <p><strong>Answer: a hashed timing wheel.</strong> An array of slots, each a doubly linked list. Start: compute the slot from the deadline and append, O(1). Cancel: unlink, O(1). One thread advances a hand every tick and fires the timers in that slot whose rounds are 0.</p>
+    <p><strong>Sizing.</strong> Pick the tick from the precision you need (100 ms). Pick enough slots that most timers fit in one turn: 512 slots × 100 ms is about 51 seconds. Longer timers wait extra rounds.</p>
+    <p><strong>If delays vary from milliseconds to hours,</strong> use a hierarchical wheel, so a timer is touched once per level and not once per turn. To avoid waking on empty ticks, keep the non-empty slots in a small delay queue and sleep until the next one, as Kafka does.</p>
+    <p><strong>Also say.</strong> Timers arrive from many threads. Have them put new timers and cancellations on a concurrent queue that the wheel thread drains each tick, so the wheel itself needs no lock. Expired tasks must be quick or be handed to a worker pool. And if the timeouts must survive a restart, an in-memory wheel is not enough: see the next question.</p>
+  </div>
+</details>
+
+<details class="sol" id="q32-delayed-jobs">
+  <summary><span class="badge hard">hard</span> Design a delayed job scheduler that survives restarts · system design</summary>
+  <div class="sol-body">
+    <p><strong>The requirement.</strong> "Send this reminder email in 3 days." The job must not be lost if the process dies, and several worker machines share the work.</p>
+    <p><strong>Storage.</strong> A table <code>jobs(id, run_at, payload, status)</code> with a B-tree index on <code>run_at</code>. The index plays the part of the heap: it keeps jobs ordered by due time and finds the earliest in O(log n).</p>
+    <p><strong>Claiming work.</strong> Each worker polls for due jobs. In PostgreSQL: <code>SELECT … WHERE status = 'pending' AND run_at &lt;= now() ORDER BY run_at LIMIT 50 FOR UPDATE SKIP LOCKED</code>. <code>SKIP LOCKED</code> makes each worker pass over rows another worker has locked, so two workers never take the same job and none of them waits.</p>
+    <p><strong>Precision without constant polling.</strong> Poll every few seconds for jobs due in the next minute, and put those in an in-memory timing wheel or <code>ScheduledThreadPoolExecutor</code> that fires them at the exact moment. The database is the durable long-range store. Memory handles the last minute.</p>
+    <p><strong>Failure.</strong> A worker can die after claiming a job. Give each claim a lease (a <code>locked_until</code> time) and let another worker take the job when the lease runs out. That means a job can run twice, so jobs must be idempotent. Failed jobs are rescheduled with exponential backoff and jitter, and moved aside after a maximum number of attempts.</p>
+    <p><strong>Scale.</strong> Partition the table by time or by a hash of the job id when one index gets too hot. Spread recurring jobs: a million jobs all set for the top of the hour is a self-made thundering herd.</p>
+  </div>
+</details>
+
+<details class="sol" id="q32-two-choices">
+  <summary><span class="badge medium">medium</span> Why does best-of-two beat random so strongly? · concept</summary>
+  <div class="sol-body">
+    <p><strong>The setup.</strong> Throw n balls into n bins. With one random bin per ball, the fullest bin has about <code>ln n / ln ln n</code> balls. If each ball looks at two random bins and goes into the emptier one, the fullest has about <code>log₂ ln n</code>. For a million bins that is roughly 8 or 9 against 4.</p>
+    <p><strong>The reason.</strong> For a bin to get its (h+1)-th ball, a ball must have had <em>both</em> of its choices at height h or more. If a fraction p of bins has height at least h, that happens with probability about p². So the fraction of bins at each next height is the square of the one before: ¼, 1/16, 1/256, 1/65,536. Repeated squaring reaches "less than one bin in n" after about log log n steps. With one choice the fraction only shrinks by a modest factor per level.</p>
+    <p><strong>Why not look at all servers?</strong> It costs O(n) per request, and it needs every load figure to be current. With several balancers and slightly stale figures, all of them pick the same least-loaded server and flood it. Two random samples differ from balancer to balancer, so the herd does not form.</p>
+    <p><strong>Why not three or more?</strong> Going from 2 to d choices only divides the already tiny term by log d. Nearly all the gain is in the step from 1 to 2.</p>
+  </div>
+</details>
+
+<details class="sol" id="q32-retry-storm">
+  <summary><span class="badge medium">medium</span> A dependency recovered from a 2-minute outage, then your service knocked it over again. Why, and how do you prevent it? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why.</strong> During the outage every caller was failing and retrying. Without jitter the retries are synchronized: all callers failed at the same moments, so all wait the same delays. The recovering service, with cold caches and empty connection pools, receives the whole backlog as one spike, fails again, and the cycle repeats. Retries at several layers multiply it.</p>
+    <p><strong>Client side.</strong> Exponential backoff with full jitter: wait a random time between 0 and <code>min(cap, base × 2^attempt)</code>. Limit attempts. Retry only idempotent calls and only errors that can pass. Honour <code>Retry-After</code>. Add a retry budget: allow retries only up to, say, 10% of normal request volume, so retries can never dominate.</p>
+    <p><strong>Circuit breaker.</strong> After a failure threshold, stop calling for a period and fail fast or serve a fallback. Then send a single trial call before letting traffic back.</p>
+    <p><strong>Server side.</strong> Rate-limit and shed load early with 429 or 503, which is cheaper than timing out. Let traffic back in gradually after recovery.</p>
+    <p><strong>Also say.</strong> Retry in one layer only, usually the one closest to the user. Set timeouts so a caller gives up before its own caller does, otherwise work continues for a request nobody is waiting for.</p>
+  </div>
+</details>
+
+<details class="sol" id="q32-token-vs-leaky">
+  <summary><span class="badge easy">easy</span> Token bucket or leaky bucket: what is the difference? · concept</summary>
+  <div class="sol-body">
+    <p><strong>Token bucket.</strong> Tokens accumulate at a fixed rate up to a capacity. A request spends a token or is rejected. A client that was idle can burst up to the capacity at once. The <em>output</em> can be bursty. The <em>average</em> is capped.</p>
+    <p><strong>Leaky bucket (queue form).</strong> Requests enter a bounded queue and leave at a fixed rate. Output is perfectly even. Bursts are absorbed as waiting time, and when the queue is full, new requests are dropped.</p>
+    <p><strong>The catch.</strong> "Leaky bucket" also names a meter that rejects without queueing. That version makes the same decisions as a token bucket, and GCRA is a compact way to implement it. So ask which one the interviewer means, and frame the real choice as "delay excess traffic or reject it".</p>
+    <p><strong>Implementation point.</strong> Neither needs a timer thread. Both compute the current level lazily from a stored timestamp.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Rate limiter</dt><dd>A check that refuses requests from a client that has sent too many recently.</dd>
+  <dt>Window</dt><dd>The stretch of time over which requests are counted.</dd>
+  <dt>Burst</dt><dd>Several requests arriving at almost the same moment.</dd>
+  <dt>Token bucket</dt><dd>A limiter with a refill rate (the long-run limit) and a capacity (the largest burst).</dd>
+  <dt>Lazy refill</dt><dd>Computing the tokens earned from the time elapsed when a request arrives, instead of adding them on a timer.</dd>
+  <dt>GCRA</dt><dd>Generic cell rate algorithm. A limiter that stores only the time the next request is due.</dd>
+  <dt>TAT</dt><dd>Theoretical arrival time: the stored timestamp in GCRA.</dd>
+  <dt>Atomic</dt><dd>Carried out as one step that nothing else can interleave with.</dd>
+  <dt>Fail open / fail closed</dt><dd>Allow everything, or reject everything, when the limiter cannot answer.</dd>
+  <dt>Tick</dt><dd>The fixed time step by which a timing wheel's hand moves.</dd>
+  <dt>Rounds</dt><dd>How many more full turns of the wheel a timer must wait.</dd>
+  <dt>Cascade</dt><dd>Moving a timer from a coarse wheel down to a finer one in a hierarchical wheel.</dd>
+  <dt>Herd behaviour</dt><dd>Many actors making the same choice at once because they see the same information.</dd>
+  <dt>Jitter</dt><dd>Randomness added to a delay on purpose, to spread clients out in time.</dd>
+  <dt>Retry storm</dt><dd>Synchronized retries from many clients that overload a service as it recovers.</dd>
+  <dt>Idempotent</dt><dd>Safe to do twice: the second time changes nothing more.</dd>
+  <dt>Circuit breaker</dt><dd>A wrapper that stops calling a failing dependency for a while, then tests it with one call.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A fixed window limiter allows 60 requests per minute. What is the most a client can get through in any 60-second span?</summary><p>Nearly 120. It sends 60 at the very end of one clock minute and 60 at the start of the next. Both windows are within their limit, and the two bursts are seconds apart.</p></details>
+<details class="check"><summary>A sliding window counter has previous = 40 and current = 10, and the current window is 25% over. The limit is 50. Is the next request allowed?</summary><p>The estimate is 40 × 0.75 + 10 = 40. Adding this request makes 41, which is within 50, so it is allowed.</p></details>
+<details class="check"><summary>A token bucket has capacity 20 and refills 5 tokens per second. It is empty. How many requests can it allow over the next 10 seconds? And over 10 seconds starting from full?</summary><p>From empty: 5 × 10 = 50. From full: 20 + 50 = 70. In general a span of t seconds passes at most capacity + rate × t.</p></details>
+<details class="check"><summary>Why does a token bucket not need a thread that adds tokens?</summary><p>The token count at any moment follows from three numbers: the count when you last looked, the time since then, and the rate. So it is computed when a request arrives. Buckets that nobody uses cost no CPU at all.</p></details>
+<details class="check"><summary>GCRA allows one request every 2 s with a burst of 3. TAT is 10 s. A request arrives at 5 s. Allowed?</summary><p>The tolerance is (3 − 1) × 2 = 4 s, so the earliest acceptable time is 10 − 4 = 6 s. 5 is before 6: rejected, with a retry time of 1 s. TAT stays at 10.</p></details>
+<details class="check"><summary>A timing wheel has 8 slots and the hand is at tick 3. Where does a timer with delay 21 go, and with how many rounds?</summary><p>It is due at tick 24. Slot 24 mod 8 = 0. Rounds = (21 − 1) / 8 = 2 in integer division. The hand reaches slot 0 at ticks 8, 16 and 24, and the timer fires on the third visit.</p></details>
+<details class="check"><summary>Why can "least connections" with several load balancers be worse than picking two servers at random?</summary><p>Each balancer works from load figures that are incomplete or slightly old, and all of them see the same server as least loaded. They all send to it at once. Two random samples are different for each balancer, so they do not all land on one server.</p></details>
+<details class="check"><summary>Exponential backoff already makes clients wait longer and longer. Why is jitter still needed?</summary><p>Backoff changes how long each client waits, but clients that failed at the same moment still wait the same time and return at the same moment. The server sees spikes. Jitter randomizes each client's wait, which spreads the same number of retries over time.</p></details>
+
+<div class="pager">
+  <a class="prev" href="31-caching-eviction.html"><div class="dir">← Previous</div><div class="name">31 · Caching and eviction</div></a>
+  <a class="next" href="33-search-engines.html"><div class="dir">Next →</div><div class="name">33 · Search engines</div></a>
+</div>
+</div>
+</body>
+</html>
