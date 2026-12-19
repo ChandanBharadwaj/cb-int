@@ -1,0 +1,691 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>37 · Graphs at scale — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/37-graphs-at-scale.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Graphs at scale</h1>
+<p class="subtitle">The graph algorithms that run inside build tools, dispatch systems, search ranking and map routers: strongly connected components, max flow and matching, PageRank, fast route planning, and how to store and process a graph with billions of edges.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside compilers, build tools, database lock managers, ride dispatch, search ranking, OSRM, GraphHopper, Spark GraphX, Neo4j</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Big graphs need four kinds of help. Some questions are answered in one linear pass (components, PageRank rounds). Others improve an answer path by path (flow and matching). Work done in advance makes each query tiny (contraction hierarchies). And a layout of two flat arrays (CSR) lets one machine or many stream through the edges.</p>
+  <div class="facts">
+    <div class="fact"><b>O(V + E)</b><span>Tarjan finds every strongly connected component in one depth-first search.</span></div>
+    <div class="fact"><b>max flow = min cut</b><span>the most you can push from s to t equals the cheapest set of edges that cuts them apart.</span></div>
+    <div class="fact"><b>d = 0.85</b><span>PageRank's usual damping: the surfer follows a link 85% of the time.</span></div>
+    <div class="fact"><b>4 bytes / edge</b><span>CSR storage, against roughly 20 with Java lists of boxed Integers.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>This page builds on three earlier pages and does not teach their basics again. A one-line reminder for each idea it uses:</p>
+<ul>
+  <li><strong>Graphs and how to store them</strong> (<a href="15-graphs-basics.html#store">15 · Graph basics</a>). A graph is a set of <dfn>nodes</dfn> (also called vertices, V of them) joined by <dfn>edges</dfn> (E of them). In a <dfn>directed</dfn> graph each edge is an arrow with a direction. An <dfn>adjacency list</dfn> keeps, for each node, the list of nodes it points to.</li>
+  <li><strong>Breadth-first and depth-first search</strong> (<a href="15-graphs-basics.html#bfs">BFS</a>, <a href="15-graphs-basics.html#dfs">DFS</a>). BFS visits nodes in rings of growing distance, using a queue. DFS follows one route as deep as it goes, then backs up, using recursion or a stack. Both cost O(V + E), because each node and each edge is handled once.</li>
+  <li><strong>Topological order and low-link</strong> (<a href="16-graphs-advanced.html#topo">16 · Topological sort</a>, <a href="16-graphs-advanced.html#bridges">bridges</a>). A <dfn>topological order</dfn> lists the nodes of a graph with no cycles so that every arrow points forward. Page 16 also uses discovery times and a "low" number during DFS to find weak spots; the same trick finds components here.</li>
+  <li><strong>Shortest paths</strong> (<a href="17-shortest-paths.html#dijkstra">17 · Dijkstra</a>, <a href="17-shortest-paths.html#astar">A*</a>). Dijkstra repeatedly settles the closest unsettled node. A* adds a guess of the distance left, so it leans towards the target. Page 17's <a href="17-shortest-paths.html#scale">section on continent-sized maps</a> outlines the speed-ups this page builds out.</li>
+</ul>
+
+<h2 id="why">Why big graphs need different tools</h2>
+<p>A textbook graph has ten nodes. Production graphs have millions or billions, and a question that is easy on ten nodes can become impossible to answer in time, or the graph stops fitting in memory.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Graph</th><th>Size</th><th>Question</th><th>What goes wrong with the obvious way</th></tr>
+  <tr><td>Road network of Western Europe (the DIMACS benchmark used in routing papers)</td><td>about 18 million junctions, 42 million road segments</td><td>fastest route from A to B, in milliseconds</td><td>Dijkstra settles millions of nodes per query: seconds, not milliseconds</td></tr>
+  <tr><td>Hyperlinks between web pages (the 2012 Common Crawl graph from Web Data Commons)</td><td>3.5 billion pages, 128 billion links</td><td>which pages matter most</td><td>the links alone are 512 GB at 4 bytes each, so the graph must be split across machines or stored very compactly</td></tr>
+  <tr><td>Packages and their dependencies</td><td>millions of modules in a large registry or monorepo</td><td>which modules depend on each other in a circle</td><td>testing reachability for every pair is V searches of O(V + E) each</td></tr>
+  <tr><td>Riders and nearby drivers in one city</td><td>thousands of each, every few seconds</td><td>who should pick up whom</td><td>greedy "nearest driver first" strands riders that only one driver could reach</td></tr>
+</table>
+</div>
+<p>Each section below takes one of these questions, shows the obvious answer and where it fails, then teaches the algorithm that production systems use.</p>
+
+<!-- ============================================================ -->
+<h2 id="scc">Strongly connected components: finding every cycle at once</h2>
+<p><strong>The problem.</strong> A build tool has 8 modules. Module A imports B, B imports C, and C imports A. None of the three can be compiled first, because each needs another one built. You want to find every such tangle in a graph of a million modules, and list the rest in an order you can build.</p>
+<p>A <dfn>strongly connected component</dfn> (SCC) is a largest group of nodes in which every node can reach every other by following arrows. A node on no cycle is a component of its own. Inside a component, everything depends on everything else; between components, the arrows never form a cycle.</p>
+<p><strong>The obvious way.</strong> For each node, run a search to find what it reaches. Two nodes share a component when each reaches the other. That is V searches of O(V + E) each. For a million modules and five million imports, that is about 6 × 10¹² steps: days of computing.</p>
+<p><strong>The idea.</strong> Robert Tarjan showed in 1972 that one depth-first search is enough. Number the nodes in the order the search first reaches them: that is <dfn>disc</dfn> (discovery time). For each node also track <dfn>low</dfn>: the smallest disc it can get back to through arrows into nodes that are still "open". When the search finishes a node whose low equals its own disc, nothing below it reaches above it, so that node and everything discovered after it that is still open form one component. A stack holds the open nodes in order, so the component is simply the top of the stack.</p>
+
+<figure class="viz" data-viz="p37-scc" data-title="Tarjan's algorithm: one depth-first search, components popped off a stack" data-hint="Press Play. Tap a node, then another, to add or remove that arrow. Badges show disc/low."></figure>
+
+<p>Three things to watch in the widget:</p>
+<ul>
+  <li><strong>low drops when a cycle closes.</strong> In the build graph, C → A points at A, which is still on the stack. So low[C] becomes 1, and that value travels back up to B. When the search returns to A, low[A] = disc[A] = 1, and A, B, C come off the stack together.</li>
+  <li><strong>Finished components are ignored.</strong> An arrow into a node that already belongs to a finished component cannot close a cycle: if it could, the two would have been one component.</li>
+  <li><strong>Components come out sinks first.</strong> The first component found has no arrows into components found later. Reverse the order of discovery and you have a topological order of the components: a valid build order.</li>
+</ul>
+
+<figure class="fig">
+<svg viewBox="0 0 440 200" role="img" aria-label="The condensation: each component shrunk to one box, and the boxes form a graph with no cycles">
+<defs><marker id="p37-fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+<rect class="f-box a" x="10" y="72" width="110" height="56" rx="12"/>
+<text class="f-t" x="65" y="96" text-anchor="middle">{A, B, C}</text>
+<text class="f-s" x="65" y="116" text-anchor="middle">build together</text>
+<rect class="f-box y" x="170" y="14" width="96" height="48" rx="12"/>
+<text class="f-t" x="218" y="43" text-anchor="middle">{D}</text>
+<rect class="f-box s" x="170" y="138" width="96" height="48" rx="12"/>
+<text class="f-t" x="218" y="167" text-anchor="middle">{E, F}</text>
+<rect class="f-box g" x="316" y="72" width="114" height="56" rx="12"/>
+<text class="f-t" x="373" y="96" text-anchor="middle">{G, H}</text>
+<text class="f-s" x="373" y="116" text-anchor="middle">build first</text>
+<path class="f-line" d="M120,88 L168,46" marker-end="url(#p37-fa)"/>
+<path class="f-line" d="M120,112 L168,154" marker-end="url(#p37-fa)"/>
+<path class="f-line" d="M266,46 L314,88" marker-end="url(#p37-fa)"/>
+<path class="f-line" d="M266,154 L314,112" marker-end="url(#p37-fa)"/>
+</svg>
+<figcaption>The <dfn>condensation</dfn> of the build graph: shrink each component to one node. The result never has a cycle, so it has a topological order. {G, H} must be built first, {A, B, C} last, and each component's members must be built (or loaded, or locked) as one unit.</figcaption>
+</figure>
+
+<h3 id="scc-uses">Where components answer real questions</h3>
+<ul>
+  <li><strong>Dependency cycles.</strong> Go refuses to compile a program whose packages import each other in a circle, and build systems such as Bazel reject cycles in their target graph. A component with more than one node is exactly such a circle, and the condensation gives the order for everything else.</li>
+  <li><strong>Deadlock detection.</strong> A <dfn>wait-for graph</dfn> has an arrow from transaction T1 to T2 when T1 waits for a lock that T2 holds. A deadlock is a cycle in that graph. PostgreSQL runs this check when a lock wait passes <code>deadlock_timeout</code> (1 second by default) and cancels one transaction in the cycle. The JVM's <code>ThreadMXBean.findDeadlockedThreads()</code> does the same for Java threads.</li>
+  <li><strong>Compilers.</strong> Functions that call each other recursively form a component of the call graph. LLVM's interprocedural passes visit the call graph one component at a time, callees before callers, so facts about a function are known before its callers are optimised.</li>
+  <li><strong>The shape of the web.</strong> The "bow-tie" study of the web graph (Broder and others, 2000) found one giant component in the middle, with pages that only link into it on one side and pages only reachable from it on the other.</li>
+  <li><strong>2-SAT.</strong> A formula like (x or y) and (not x or z) and … with two choices per clause can be solved in linear time. Each clause (a or b) becomes two arrows, not-a → b and not-b → a. The formula has a solution exactly when no variable x sits in the same component as not-x. Scheduling and configuration problems of the form "if this then not that" reduce to it.</li>
+</ul>
+<div class="note"><strong>Kosaraju's algorithm</strong> is the other standard method, also O(V + E). Run a DFS and record the order in which nodes finish. Reverse every arrow. Run a second DFS on the reversed graph, starting from nodes in decreasing finish order; each tree of the second pass is one component. It is easier to remember and needs the reversed graph, which in CSR form (<a href="#storage">below</a>) costs one more pass.</div>
+
+<p class="code-title">TarjanScc.java · iterative Tarjan, so a million-node chain does not overflow the stack (full file with 2-SAT and tests: code/37-graphs-at-scale)</p>
+<pre class="code"><code>/** comp[v] = component id of v. O(V + E): each node is pushed once, each edge looked at once. */
+static int[] components(int[][] adj) {
+    int n = adj.length, time = 0, sp = 0, comps = 0;
+    int[] disc = new int[n], low = new int[n], comp = new int[n], nextEdge = new int[n];
+    int[] stack = new int[n], call = new int[n];       // Tarjan's stack, and the DFS "call stack"
+    boolean[] onStack = new boolean[n];
+    for (int root = 0; root &lt; n; root++) {
+        if (disc[root] != 0) continue;
+        int cp = 0;
+        call[cp++] = root;
+        disc[root] = low[root] = ++time; stack[sp++] = root; onStack[root] = true;
+        while (cp &gt; 0) {
+            int v = call[cp - 1];
+            if (nextEdge[v] &lt; adj[v].length) {            // v still has arrows to look at
+                int w = adj[v][nextEdge[v]++];
+                if (disc[w] == 0) {                       // tree edge: "recurse" into w
+                    disc[w] = low[w] = ++time; stack[sp++] = w; onStack[w] = true;
+                    call[cp++] = w;
+                } else if (onStack[w]) {                  // arrow back into the open group
+                    low[v] = Math.min(low[v], disc[w]);
+                }                                         // else: w is in a finished component
+            } else {                                      // v is finished: "return" to its parent
+                cp--;
+                if (cp &gt; 0) { int p = call[cp - 1]; low[p] = Math.min(low[p], low[v]); }
+                if (low[v] == disc[v]) {                  // v is the first node of its component
+                    int w;
+                    do { w = stack[--sp]; onStack[w] = false; comp[w] = comps; } while (w != v);
+                    comps++;
+                }
+            }
+        }
+    }
+    return comp;
+}</code></pre>
+<div class="warn"><strong>Recursion depth.</strong> The recursive version from page 16 is fine for interviews. On a real dependency graph a chain of 100,000 modules makes 100,000 nested calls, and the default Java thread stack (1 MB on 64-bit Linux) overflows. The version above keeps its own <code>call</code> array instead. The test runs it on a cycle of one million nodes.</div>
+
+<!-- ============================================================ -->
+<h2 id="flow">Max flow and min cut: how much can get through</h2>
+<p><strong>The problem.</strong> Data centre s sends backups to data centre t through a network of links. Each link has a <dfn>capacity</dfn>: the most it can carry, say in Gb/s. How much can s send in total, and which links are the bottleneck? The same question appears as goods through roads, water through pipes, and, as the next section shows, riders matched to drivers.</p>
+<p>A <dfn>flow</dfn> gives each edge an amount between 0 and its capacity, such that at every node except s and t, what flows in equals what flows out. The <dfn>value</dfn> of the flow is what leaves s.</p>
+<p><strong>The obvious way, and why it fails.</strong> Find any path from s to t with room left, push as much as it allows, repeat. This greedy method can get stuck below the maximum: an early path may use an edge that a better plan needed for two other paths. Choose "Needs an undo" in the widget. The first path s → a → d → t fills s → a and d → t, so b's only route (through d) is blocked and a has nothing left to send to c. Greedy stops at 1, yet 2 is possible: s → a → c → t and s → b → d → t.</p>
+<p><strong>The idea: allow undo.</strong> Ford and Fulkerson (1956) fixed this with the <dfn>residual graph</dfn>. For each edge u → v carrying flow f with capacity c, it has two entries: u → v with room c − f (you can send more), and v → u with room f (you can cancel what you sent). A later path that uses v → u is not sending anything backwards in reality; it re-routes flow that was going through u → v. An <dfn>augmenting path</dfn> is any path from s to t in the residual graph; push the smallest room along it, the <dfn>bottleneck</dfn>, and the flow grows.</p>
+<p>Edmonds and Karp (1972) added one rule: always pick the <strong>shortest</strong> augmenting path, found by BFS. That bounds the number of rounds, as the cost paragraph below explains.</p>
+
+<figure class="viz" data-viz="p37-flow" data-title="Edmonds-Karp: shortest augmenting paths, then the minimum cut" data-hint="Press Play. Switch to the residual graph to see the room left in each direction. Tap a capacity to change it (1 to 9)."></figure>
+
+<p><strong>The max-flow min-cut theorem.</strong> A <dfn>cut</dfn> splits the nodes into two sides, with s on one side and t on the other. Its capacity is the total capacity of the edges going from the s side to the t side. Any flow must cross every cut, so no flow can exceed the smallest cut. The theorem says the two are always equal. The proof is the last frame of the widget: when BFS stops, the nodes it still reaches form a cut whose every outgoing edge is full and whose every incoming edge is empty, so the flow equals that cut's capacity.</p>
+<p>The cut is often the more useful answer. It names the links to upgrade for more bandwidth, the smallest set of roads whose closure disconnects two districts, and, in image editing, the cheapest boundary between foreground and background pixels (the "graph cut" method of image segmentation).</p>
+<div class="cx">
+  <div class="good"><b>O(E)</b><span>per round: one BFS over the residual graph</span></div>
+  <div class="good"><b>O(V × E)</b><span>rounds at most, because shortest-path lengths never shrink</span></div>
+  <div class="bad"><b>O(V × E²)</b><span>Edmonds-Karp in total, in the worst case</span></div>
+</div>
+<p><strong>Why the bound holds.</strong> The BFS distance from s to any node never decreases from one round to the next. Each round fills at least one edge on the path (the bottleneck), and the same edge can be the bottleneck again only after the distance to it has grown by at least 2. Distances are below V, so each edge is the bottleneck at most about V/2 times. With E edges that is O(V × E) rounds of O(E) work.</p>
+<p><strong>Faster relatives.</strong> <dfn>Dinic's algorithm</dfn> (1970) runs one BFS to label every node with its distance. It then pushes flow along many shortest paths at once, using only edges that go one level deeper. It runs in O(V² × E), and much faster on networks where every capacity is 1. <dfn>Push-relabel</dfn> (Goldberg and Tarjan, 1988) floods excess flow forward from s and pushes it back when stuck; it is the usual choice in large solvers. For interviews, know Edmonds-Karp well and name the other two.</p>
+
+<p class="code-title">EdmondsKarp.java · edges stored in pairs: edge e and its reverse e ^ 1</p>
+<pre class="code"><code>void addEdge(int u, int v, long c) {
+    to[m] = v; cap[m] = c; next[m] = head[u]; head[u] = m++;   // forward: room c
+    to[m] = u; cap[m] = 0; next[m] = head[v]; head[v] = m++;   // reverse: room 0 until flow is sent
+}
+
+long maxFlow(int s, int t) {
+    long total = 0;
+    int[] via = new int[n];                   // via[v] = edge used to reach v in this BFS
+    while (true) {
+        Arrays.fill(via, -1);
+        ArrayDeque&lt;Integer&gt; q = new ArrayDeque&lt;&gt;();
+        q.add(s); via[s] = -2;
+        while (!q.isEmpty() &amp;&amp; via[t] == -1) {
+            int u = q.poll();
+            for (int e = head[u]; e != -1; e = next[e])
+                if (cap[e] &gt; 0 &amp;&amp; via[to[e]] == -1) { via[to[e]] = e; q.add(to[e]); }
+        }
+        if (via[t] == -1) return total;       // no path with room: the flow is maximum
+        long push = Long.MAX_VALUE;
+        for (int v = t; v != s; v = to[via[v] ^ 1]) push = Math.min(push, cap[via[v]]);
+        for (int v = t; v != s; v = to[via[v] ^ 1]) {
+            cap[via[v]] -= push;              // less room forward
+            cap[via[v] ^ 1] += push;          // more room to undo it later
+        }
+        total += push;
+    }
+}</code></pre>
+<p class="small muted">The full file also returns the source side of the minimum cut, checks on every test that the cut's capacity equals the flow, and compares against a brute-force minimum cut on 300 random networks.</p>
+
+<!-- ============================================================ -->
+<h2 id="matching">Bipartite matching: riders to drivers, ads to slots</h2>
+<p><strong>The problem.</strong> Five riders are waiting and five drivers are free. Each driver can reach only some riders within five minutes. Each driver takes one rider. Serve as many riders as possible.</p>
+<p>This is a <dfn>bipartite graph</dfn>: two groups (riders, drivers), and edges only between the groups (<a href="16-graphs-advanced.html#bipartite">page 16</a> checks whether a graph can be split this way). A <dfn>matching</dfn> is a set of edges in which no node appears twice. You want a <dfn>maximum matching</dfn>: one with as many edges as possible.</p>
+<p><strong>The obvious way.</strong> Go through the riders and give each the first free driver who can reach them. In the example, rider 1 takes driver A. Then rider 2, who can only be reached by A, is stranded, though rider 1 could have used B. Greedy assignment depends on order and can serve far fewer riders than possible.</p>
+<p><strong>The idea: bump and re-route.</strong> When the driver you want is taken, ask whether their rider can move to another driver, and whether that driver's rider can move, and so on, until someone reaches a free driver. That chain is an <dfn>augmenting path</dfn>: it starts at a free rider, ends at a free driver, and alternates between edges not in the matching and edges in it. Flip every edge along it, and the matching has one more pair. Claude Berge proved in 1957 that a matching is maximum exactly when no augmenting path exists.</p>
+
+<figure class="viz" data-viz="p37-match" data-title="Augmenting paths: a new rider bumps earlier riders onto other drivers" data-hint="Press Play. Tap a rider and then a driver to add or remove a line, or press Random."></figure>
+
+<p>Watch rider 5. The only driver who can reach them, D, is taken by rider 4. Rider 4 moves to C, which bumps rider 3, who moves to E, which is free. Three pairs change so that one more rider is served.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 170" role="img" aria-label="Matching as flow: a source joined to every rider, riders to drivers, every driver to a sink, all capacities 1">
+<defs><marker id="p37-fb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+<circle class="f-box y" cx="30" cy="85" r="18"/><text class="f-t" x="30" y="90" text-anchor="middle">s</text>
+<circle class="f-box a" cx="150" cy="30" r="16"/><text class="f-t" x="150" y="35" text-anchor="middle">1</text>
+<circle class="f-box a" cx="150" cy="85" r="16"/><text class="f-t" x="150" y="90" text-anchor="middle">2</text>
+<circle class="f-box a" cx="150" cy="140" r="16"/><text class="f-t" x="150" y="145" text-anchor="middle">3</text>
+<circle class="f-box g" cx="290" cy="30" r="16"/><text class="f-t" x="290" y="35" text-anchor="middle">A</text>
+<circle class="f-box g" cx="290" cy="85" r="16"/><text class="f-t" x="290" y="90" text-anchor="middle">B</text>
+<circle class="f-box g" cx="290" cy="140" r="16"/><text class="f-t" x="290" y="145" text-anchor="middle">C</text>
+<circle class="f-box y" cx="410" cy="85" r="18"/><text class="f-t" x="410" y="90" text-anchor="middle">t</text>
+<path class="f-line" d="M46,76 L132,36" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M48,85 L132,85" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M46,94 L132,134" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M166,30 L272,30" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M166,36 L272,80" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M166,85 L272,85" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M166,134 L272,90" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M166,140 L272,140" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M306,36 L392,76" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M306,85 L390,85" marker-end="url(#p37-fb)"/>
+<path class="f-line" d="M306,134 L392,94" marker-end="url(#p37-fb)"/>
+<text class="f-s" x="88" y="160" text-anchor="middle">capacity 1</text>
+<text class="f-s" x="220" y="160" text-anchor="middle">can reach</text>
+<text class="f-s" x="352" y="160" text-anchor="middle">capacity 1</text>
+</svg>
+<figcaption>Matching is a special case of max flow. Join a source s to every rider and every driver to a sink t, give every edge capacity 1, and run max flow. Each unit of flow is one rider-driver pair, and the "undo" edges of the residual graph are exactly the bumps.</figcaption>
+</figure>
+<p><strong>Cost.</strong> Searching for one augmenting path is a DFS or BFS: O(E). At most V searches succeed, so the simple method above (often called Kuhn's algorithm) is O(V × E). <dfn>Hopcroft-Karp</dfn> (1973) does better: each phase finds all shortest augmenting paths that share no node and flips them together, and only O(√V) phases are needed, so it runs in O(E × √V). That is the version to use for large inputs.</p>
+
+<p class="code-title">BipartiteMatching.java · Hopcroft-Karp</p>
+<pre class="code"><code>int solve() {
+    int size = 0;
+    while (bfs())                                     // while some augmenting path exists
+        for (int r = 0; r &lt; adj.length; r++)
+            if (matchL[r] == FREE &amp;&amp; dfs(r)) size++;
+    return size;
+}
+
+/** Layer the left side by distance from the free riders, along unmatched-then-matched edges. */
+private boolean bfs() {
+    ArrayDeque&lt;Integer&gt; q = new ArrayDeque&lt;&gt;();
+    for (int r = 0; r &lt; adj.length; r++) {
+        if (matchL[r] == FREE) { dist[r] = 0; q.add(r); } else dist[r] = INF;
+    }
+    boolean found = false;
+    while (!q.isEmpty()) {
+        int r = q.poll();
+        for (int d : adj[r]) {
+            int owner = matchR[d];
+            if (owner == FREE) found = true;          // a free driver ends a shortest path
+            else if (dist[owner] == INF) { dist[owner] = dist[r] + 1; q.add(owner); }
+        }
+    }
+    return found;
+}
+
+/** Follow the layers one step deeper at a time; flip the path if it ends at a free driver. */
+private boolean dfs(int r) {
+    for (int d : adj[r]) {
+        int owner = matchR[d];
+        if (owner == FREE || (dist[owner] == dist[r] + 1 &amp;&amp; dfs(owner))) {
+            matchL[r] = d; matchR[d] = r;
+            return true;
+        }
+    }
+    dist[r] = INF;                                    // dead end: skip r for the rest of this phase
+    return false;
+}</code></pre>
+<p class="small muted">The test compares the result with brute force on 400 random graphs, then matches 200,000 riders with 1 million random lines in well under a second.</p>
+
+<h3 id="assignment">When pairs have costs: the assignment problem</h3>
+<p>Real dispatch cares about more than "can reach". A driver 2 minutes away is better than one 9 minutes away. Now every edge has a cost, and you want the matching that serves everyone with the smallest total cost. This is the <dfn>assignment problem</dfn>. The <dfn>Hungarian algorithm</dfn> (Kuhn, 1955) solves it for n riders and n drivers in O(n³) in its standard modern form. It keeps a price on every node and only uses edges whose cost equals the two prices added together, so each step is an augmenting-path search like the one above. A more general route is <dfn>min-cost flow</dfn>: the flow network from the figure, with a cost per unit on each edge, solved by repeatedly augmenting along the cheapest path.</p>
+<ul>
+  <li><strong>Ride dispatch.</strong> A common design waits a few seconds, collects the open requests and free drivers in an area, and solves one assignment for the whole batch. Matching a batch beats assigning each request the moment it arrives, because the solver can see that the nearest driver for one rider is the only driver for another. Waiting longer gives better matches and slower pickups: a tunable trade.</li>
+  <li><strong>Ads to slots.</strong> Search ads arrive one query at a time, and the system must decide at once which advertiser gets the slot, before seeing future queries. This is <dfn>online bipartite matching</dfn>. Karp, Vazirani and Vazirani studied a simple randomised rule in 1990: rank the advertisers in a random order once, and always give the slot to the highest-ranked one still available. It is guaranteed to reach about 63% (1 − 1/e) of the best matching chosen with hindsight, and no online rule can guarantee more. Budget-aware variants of this idea underlie ad allocation research.</li>
+  <li><strong>Other places it appears.</strong> Assigning tasks to workers, students to schools (where stable matching, a different problem, is often used), and reviewers to papers.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="pagerank">PageRank: importance from links</h2>
+<p><strong>The problem.</strong> A search engine finds 100,000 pages that contain your words. Which ten go first? In 1998 Sergey Brin and Larry Page proposed ranking pages by their links: a page is important if important pages link to it.</p>
+<p><strong>The obvious way.</strong> Count incoming links. That fails twice. A spammer can create a thousand empty pages that all link to their own page. And a single link from a major news site should count for more than a link from an unknown blog.</p>
+<p><strong>The idea: a random surfer.</strong> Imagine someone clicking links at random forever. On each page they flip a biased coin. With probability d (the <dfn>damping factor</dfn>, usually 0.85) they follow a random link on the page. Otherwise they get bored and type the address of a random page. A page's <dfn>PageRank</dfn> is the fraction of time the surfer spends on it in the long run. Pages that many visited pages link to get visited often. A link from a page with few links passes more of its importance than a link from a page with hundreds.</p>
+
+<figure class="viz" data-viz="p37-surfer" data-title="The random surfer: the share of time on each page approaches its PageRank" data-tag="simulation" data-hint="Press Run and watch a few hops, then switch to Very fast (20,000 hops a second). The pink marks are PageRank computed by power iteration."></figure>
+
+<p>Simulating a surfer works, but it is slow and noisy: the error shrinks only with the square root of the number of hops. Instead, compute the probabilities directly. Let PR(v) be the chance the surfer is on page v. One hop later, the chance of being on v is:</p>
+<pre class="code"><code>PR(v) = (1 − d) / N  +  d × Σ PR(u) / out(u)      over pages u that link to v</code></pre>
+<p>Read aloud: the surfer lands on v either by a random jump, which picks v with chance 1/N, or by following a link from some page u, which happens with chance PR(u) times d, split equally over u's out(u) links. <dfn>Power iteration</dfn> starts with every page at 1/N and applies this rule to all pages, again and again. Each round is one pass over all edges, O(V + E). The numbers settle because the random jump mixes the surfer around the whole graph.</p>
+
+<figure class="viz" data-viz="p37-pagerank" data-title="Power iteration: each round, every page passes its rank along its links" data-tag="trade-off" data-hint="Press Play to watch the rounds. Move the damping slider and count the rounds it takes. Tap two pages to add or remove a link."></figure>
+
+<p>Things to try:</p>
+<ul>
+  <li><strong>A beats C.</strong> C has the most incoming links, yet A ends up first. C's only link goes to A, so A receives almost all of C's rank. Importance flows along links; it is not a count.</li>
+  <li><strong>Dangling pages.</strong> F links nowhere, so the formula has nowhere to send its rank. Choose "drop" and the total rank leaks below 1. The usual fix, used in the Java below, treats a dangling page as linking to every page: its rank is spread evenly each round.</li>
+  <li><strong>Damping.</strong> At d = 0.85 the widget settles in about a dozen rounds. At d = 0.99 the random jump is rare, the surfer stays stuck in loops longer, and convergence takes many more rounds. The error shrinks by roughly a factor of d per round, so the rounds needed grow like log(tolerance) / log(d). The original paper reported that 322 million links converged to a reasonable tolerance in about 52 rounds.</li>
+  <li><strong>Link farm.</strong> D and E link only to F and F links back. The three trade rank in a closed loop, and F gains. Real ranking systems detect such structures and use many other signals; PageRank alone is easy to game.</li>
+</ul>
+<div class="why"><strong>Why it converges, in one paragraph.</strong> The rule is a matrix times a vector: rank<sub>next</sub> = G × rank. The matrix G (the "Google matrix") has every entry positive, thanks to the random jump, and every column adds up to 1. For such a matrix, a theorem of Perron and Frobenius says there is exactly one probability vector that G leaves unchanged, and repeated multiplication from any start approaches it. Its second-largest eigenvalue is at most d in size, which is where the "factor of d per round" comes from.</div>
+
+<p class="code-title">PageRank.java · power iteration over CSR arrays, with dangling pages spread evenly</p>
+<pre class="code"><code>static Result compute(int n, int[] offset, int[] nbr, double d, double tolerance, int maxRounds) {
+    double[] pr = new double[n], next = new double[n];
+    Arrays.fill(pr, 1.0 / n);
+    for (int round = 1; round &lt;= maxRounds; round++) {
+        double dangling = 0;
+        Arrays.fill(next, 0);
+        for (int u = 0; u &lt; n; u++) {
+            int deg = offset[u + 1] - offset[u];
+            if (deg == 0) { dangling += pr[u]; continue; }
+            double share = pr[u] / deg;
+            for (int i = offset[u]; i &lt; offset[u + 1]; i++) next[nbr[i]] += share;   // push along each link
+        }
+        double base = (1 - d) / n + d * dangling / n;    // random jump + dangling rank, same for every page
+        double change = 0;
+        for (int v = 0; v &lt; n; v++) {
+            next[v] = base + d * next[v];
+            change += Math.abs(next[v] - pr[v]);
+        }
+        double[] t = pr; pr = next; next = t;
+        if (change &lt; tolerance) return new Result(pr, round);
+    }
+    return new Result(pr, maxRounds);
+}</code></pre>
+<p class="small muted">The tests check a ring (all equal), a two-page case solved by hand (A = 0.5 / 1.425), that ranks sum to 1, that d = 0.99 needs more rounds than 0.85, and a graph of 100,000 pages with 1 million links.</p>
+<p><strong>Personalized PageRank.</strong> Change one thing: when the surfer gets bored, they jump back to <em>one</em> chosen page (or a small set) instead of a random page. The resulting scores measure how close every page is to that start, following many paths at once. Recommendation systems use this idea for "people you may know" and "accounts to follow", because it rewards being reachable by many short routes, not just one.</p>
+
+<!-- ============================================================ -->
+<h2 id="routing">Route planning in milliseconds</h2>
+<p><strong>The problem.</strong> A navigation service answers thousands of route queries a second on a road graph of tens of millions of junctions. Plain Dijkstra (<a href="17-shortest-paths.html#dijkstra">page 17</a>) from one city to a city 500 km away settles a large share of the country before it reaches the target: seconds per query. <a href="25-real-world-systems.html#maps">Page 25</a> shows where routing sits in a full navigation system and compares Dijkstra with A* on a grid. Here are the three ideas that close the gap to milliseconds.</p>
+
+<h3 id="bidirectional">Bidirectional search: two small circles instead of one big one</h3>
+<p>Search from the start and from the target at the same time, and stop when the two searches meet. On a road map, a search that reaches distance D covers an area of about π D². Two searches that each reach D/2 cover about 2 × π (D/2)² = π D² / 2: half the area. In a graph where every node has b new neighbours (social networks, for example), the gain is far larger: b<sup>D</sup> nodes against 2 × b<sup>D/2</sup>. For b = 100 and D = 4 that is 100 million against 20,000.</p>
+
+<figure class="viz" data-viz="p37-bidir" data-title="One-way BFS against bidirectional BFS on a street grid" data-hint="Switch between the two and press Play. Tap cells to build or remove walls; the counts update at once."></figure>
+
+<p>Two details make it correct:</p>
+<ul>
+  <li><strong>Grow the smaller side.</strong> Each round, extend whichever frontier is smaller by one full layer. This keeps the total work near the minimum when one end sits in a dense area and the other does not.</li>
+  <li><strong>Finish the layer before you answer.</strong> The first node where the searches touch is not always on the shortest path. Finish the layer and take the smallest total distance among all meeting nodes. For weighted graphs (bidirectional Dijkstra), the stopping rule is: stop when the two smallest queue keys add up to at least the best path found so far.</li>
+</ul>
+<p class="code-title">BidirectionalBfs.java · grow the smaller frontier, finish the layer, take the best meeting point</p>
+<pre class="code"><code>/** Returns {distance, nodes visited}; distance is -1 if t cannot be reached. */
+static int[] search(int[][] adj, int s, int t) {
+    if (s == t) return new int[]{0, 1};
+    int n = adj.length;
+    int[] distS = new int[n], distT = new int[n];
+    Arrays.fill(distS, -1); Arrays.fill(distT, -1);
+    distS[s] = 0; distT[t] = 0;
+    List&lt;Integer&gt; frontS = new ArrayList&lt;&gt;(List.of(s)), frontT = new ArrayList&lt;&gt;(List.of(t));
+    int visited = 2;
+    while (!frontS.isEmpty() &amp;&amp; !frontT.isEmpty()) {
+        boolean fromS = frontS.size() &lt;= frontT.size();       // grow the cheaper side
+        int[] mine = fromS ? distS : distT, other = fromS ? distT : distS;
+        List&lt;Integer&gt; next = new ArrayList&lt;&gt;();
+        int best = Integer.MAX_VALUE;
+        for (int u : fromS ? frontS : frontT) {
+            for (int v : adj[u]) {
+                if (mine[v] &gt;= 0) continue;
+                mine[v] = mine[u] + 1;
+                if (other[v] &gt;= 0) best = Math.min(best, mine[v] + other[v]);   // the searches touch at v
+                else { next.add(v); visited++; }
+            }
+        }
+        // Finish the whole layer before answering: a later node in it may give a shorter total.
+        if (best != Integer.MAX_VALUE) return new int[]{best, visited};
+        if (fromS) frontS = next; else frontT = next;
+    }
+    return new int[]{-1, visited};
+}</code></pre>
+<p class="small muted">The test compares the distance with plain BFS on 2,000 random graphs, including unreachable targets, and on a 1,000 × 1,000 grid.</p>
+
+<h3 id="alt">Landmarks (ALT): a better guess for A*</h3>
+<p>A* explores less when its guess of the remaining distance is tight, and straight-line distance is a weak guess for driving time on winding roads. <dfn>ALT</dfn> (A*, landmarks, triangle inequality; Goldberg and Harrelson, 2005) picks about 16 to 64 <dfn>landmark</dfn> nodes, usually near the edges of the map, and stores the exact distance from every node to every landmark. For a landmark L, the distance from v to the target t is at least dist(L, t) − dist(L, v), because going from L to t directly is never longer than going by way of v. Take the largest such bound over all landmarks as the A* guess. It never overestimates, so A* still finds the best route, and it is often far tighter than a straight line. The cost is memory: 32 landmarks × 18 million nodes × 4 bytes is about 2.3 GB.</p>
+
+<h3 id="ch">Contraction hierarchies: do the work before anyone asks</h3>
+<p>Road networks have a hierarchy: side streets lead to main roads, which lead to motorways. Long routes almost always climb to the motorways and come back down. <dfn>Contraction hierarchies</dfn> (Geisberger, Sanders, Schultes and Delling, 2008) build this into the graph in advance.</p>
+<ol class="steps">
+  <li><b>Order.</b> Rank the nodes from least to most important. A good rank puts first the nodes whose removal adds the fewest new edges.</li>
+  <li><b>Contract.</b> Remove the nodes one by one in that order. When removing v would make the shortest route between two of its remaining neighbours u and w longer, because that route was u → v → w, add a <dfn>shortcut</dfn> edge u → w with the same total weight. If another route is just as short (a <dfn>witness</dfn> path), no shortcut is needed.</li>
+  <li><b>Query.</b> Run Dijkstra from the start and from the target, where each search may only follow edges to nodes of <em>higher</em> rank. Both climb the hierarchy and meet near the top. The answer is the meeting node with the smallest total.</li>
+  <li><b>Unpack.</b> Each shortcut remembers the node it skipped, so the route is expanded back into real road segments for the turn-by-turn list.</li>
+</ol>
+
+<figure class="viz" data-viz="p37-ch" data-title="Contraction hierarchies: shortcuts while preprocessing, an upward search at query time" data-tag="trade-off" data-hint="Press Play. Compare the two contraction orders and their shortcut counts. Tap nodes to choose a new start and target."></figure>
+
+<p>The order matters a great deal. Removing the busy central junction I early forces shortcuts between its neighbours, and those shortcuts make later removals worse. On real road networks, a careless order can multiply the number of shortcuts and the preprocessing time. The published experiments on the Western European network report preprocessing in minutes and queries well under a millisecond, settling hundreds of nodes where Dijkstra settles millions.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Method</th><th>Preprocessing</th><th>Extra memory</th><th>Query</th><th>Changing weights (traffic)</th></tr>
+  <tr><td>Dijkstra</td><td>none</td><td>none</td><td>settles a large part of the graph</td><td>free</td></tr>
+  <tr><td>Bidirectional Dijkstra</td><td>none</td><td>none</td><td>about half of that</td><td>free</td></tr>
+  <tr><td>ALT</td><td>one Dijkstra per landmark</td><td>landmarks × nodes distances</td><td>several times fewer nodes than Dijkstra</td><td>bounds stay valid if weights only go up</td></tr>
+  <tr><td>Contraction hierarchies</td><td>minutes for a continent</td><td>shortcuts, roughly as many as the original edges</td><td>hundreds of nodes, under a millisecond</td><td>redo or repair the shortcuts</td></tr>
+</table>
+</div>
+<p><strong>In production.</strong> The open-source routers OSRM and GraphHopper both offer contraction hierarchies for fast fixed-profile routing. GraphHopper also offers a landmark (ALT) mode for requests whose weights change per query, and OSRM offers a multi-level partition mode that can absorb traffic updates faster. That last family, <dfn>customizable route planning</dfn> (Delling and others at Microsoft Research, 2011), splits preprocessing into a slow step that depends only on the road layout and a fast step that recomputes weights, so live traffic can be folded in within seconds.</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Storing a big graph: CSR, partitions, and "think like a vertex"</h2>
+<p><strong>The problem.</strong> Your graph has 100 million nodes and 1 billion edges. Stored as <code>List&lt;List&lt;Integer&gt;&gt;</code> in Java, it does not fit in a 16 GB heap. Every algorithm on this page reads neighbour lists in tight loops, so the layout in memory decides the speed too.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 250" role="img" aria-label="Adjacency lists of boxed objects compared with two flat int arrays">
+<rect class="f-box r" x="8" y="8" width="206" height="234" rx="12"/>
+<text class="f-t" x="20" y="30">List&lt;List&lt;Integer&gt;&gt;</text>
+<rect class="f-box" x="20" y="44" width="40" height="26" rx="5"/><text class="f-m" x="40" y="62" text-anchor="middle">u0</text>
+<rect class="f-box" x="80" y="40" width="54" height="34" rx="6"/><text class="f-s" x="107" y="61" text-anchor="middle">ArrayList</text>
+<rect class="f-box" x="152" y="44" width="50" height="26" rx="5"/><text class="f-s" x="177" y="61" text-anchor="middle">Object[]</text>
+<rect class="f-box y" x="96" y="96" width="44" height="26" rx="13"/><text class="f-m" x="118" y="114" text-anchor="middle">7</text>
+<rect class="f-box y" x="152" y="110" width="44" height="26" rx="13"/><text class="f-m" x="174" y="128" text-anchor="middle">912</text>
+<rect class="f-box y" x="60" y="140" width="44" height="26" rx="13"/><text class="f-m" x="82" y="158" text-anchor="middle">3051</text>
+<path class="f-line" d="M60,57 H80 M134,57 H152 M168,70 L124,96 M180,70 L176,110 M160,70 L92,140"/>
+<text class="f-s" x="20" y="194">one Integer object per edge,</text>
+<text class="f-s" x="20" y="212">scattered across the heap</text>
+<text class="f-t" x="20" y="234">≈ 20 bytes per edge</text>
+<rect class="f-box g" x="226" y="8" width="206" height="234" rx="12"/>
+<text class="f-t" x="238" y="30">CSR: two int arrays</text>
+<text class="f-s" x="238" y="56">offset</text>
+<rect class="f-box" x="290" y="42" width="30" height="24" rx="4"/><rect class="f-box" x="320" y="42" width="30" height="24" rx="4"/><rect class="f-box" x="350" y="42" width="30" height="24" rx="4"/><rect class="f-box" x="380" y="42" width="30" height="24" rx="4"/>
+<text class="f-m" x="305" y="59" text-anchor="middle">0</text><text class="f-m" x="335" y="59" text-anchor="middle">3</text><text class="f-m" x="365" y="59" text-anchor="middle">4</text><text class="f-m" x="395" y="59" text-anchor="middle">6</text>
+<text class="f-s" x="238" y="116">nbr</text>
+<rect class="f-box a" x="266" y="100" width="26" height="24" rx="4"/><rect class="f-box a" x="292" y="100" width="26" height="24" rx="4"/><rect class="f-box a" x="318" y="100" width="26" height="24" rx="4"/>
+<rect class="f-box" x="344" y="100" width="26" height="24" rx="4"/><rect class="f-box" x="370" y="100" width="26" height="24" rx="4"/><rect class="f-box" x="396" y="100" width="26" height="24" rx="4"/>
+<text class="f-m" x="279" y="117" text-anchor="middle">7</text><text class="f-m" x="305" y="117" text-anchor="middle">9</text><text class="f-m" x="331" y="117" text-anchor="middle">3</text>
+<text class="f-m" x="357" y="117" text-anchor="middle">0</text><text class="f-m" x="383" y="117" text-anchor="middle">2</text><text class="f-m" x="409" y="117" text-anchor="middle">5</text>
+<path class="f-line a" d="M305,66 L280,98 M335,66 L356,98"/>
+<text class="f-s" x="238" y="150">node 0's neighbours: nbr[0..3)</text>
+<text class="f-s" x="238" y="194">one unbroken stretch per node,</text>
+<text class="f-s" x="238" y="212">read in order by the processor</text>
+<text class="f-t" x="238" y="234">4 bytes per edge</text>
+</svg>
+<figcaption>The same neighbour lists two ways. With compressed object pointers (the default for heaps under 32 GB), a boxed <code>Integer</code> takes 16 bytes and the reference to it 4 more, so each edge costs about 20 bytes before the per-list overhead. For 1 billion edges: about 20 GB against 4 GB. (Java caches the Integer objects for −128 to 127, which does not help node ids in the millions.)</figcaption>
+</figure>
+<p><dfn>CSR</dfn> (compressed sparse row, introduced on <a href="15-graphs-basics.html#store">page 15</a>) stores all neighbour lists back to back in one array <code>nbr</code>, and the start of each node's stretch in <code>offset</code>. The neighbours of u are <code>nbr[offset[u]]</code> up to <code>nbr[offset[u + 1] − 1]</code>. Building it from an edge list takes a counting pass, the same idea as counting sort:</p>
+
+<figure class="viz" data-viz="p37-csr" data-title="Edge list to CSR in three passes" data-hint="Type your own edges, like 0>1 2>3, then press Play. At the end, tap a node to light up its neighbours."></figure>
+
+<p class="code-title">CsrGraph.java · build by counting, and the reverse graph</p>
+<pre class="code"><code>CsrGraph(int n, int[] from, int[] to) {
+    this.n = n;
+    offset = new int[n + 1];
+    nbr = new int[from.length];
+    for (int u : from) offset[u + 1]++;                       // pass 1: out-degrees, shifted by one
+    for (int i = 0; i &lt; n; i++) offset[i + 1] += offset[i];   // pass 2: running total = start positions
+    int[] next = Arrays.copyOf(offset, n);                    // pass 3: next free slot per node
+    for (int e = 0; e &lt; from.length; e++) nbr[next[from[e]]++] = to[e];
+}
+
+/** The same edges pointing the other way: in-neighbours become out-neighbours. */
+CsrGraph reverse() {
+    int[] from = new int[nbr.length], to = new int[nbr.length];
+    for (int u = 0, e = 0; u &lt; n; u++)
+        for (int i = offset[u]; i &lt; offset[u + 1]; i++, e++) { from[e] = nbr[i]; to[e] = u; }
+    return new CsrGraph(n, from, to);
+}</code></pre>
+<p class="small muted">The test checks the widget's example, compares 200 random graphs against <code>List&lt;List&lt;Integer&gt;&gt;</code>, and builds 10 million edges over 1 million nodes (44 MB) in a fraction of a second.</p>
+<ul>
+  <li><strong>Weights</strong> go in a third array parallel to <code>nbr</code>, so <code>w[i]</code> is the weight of edge i.</li>
+  <li><strong>In-edges.</strong> PageRank's "pull" form and Kosaraju's second pass need the reverse graph. Keep a second CSR built from the reversed edges, which doubles the memory.</li>
+  <li><strong>Changes.</strong> Adding one edge means shifting the arrays. Systems that take updates keep a small mutable buffer of recent edges next to the CSR and rebuild it in the background, the same pattern as an LSM tree's memtable (<a href="30-storage-engines.html#lsm">page 30</a>).</li>
+  <li><strong>Ids.</strong> Renumber nodes to 0 … V − 1 first. Billions of nodes do not fit in a Java <code>int</code> (at most about 2.1 billion), so the largest graphs use <code>long</code> offsets, and number nodes so that neighbours get nearby ids, which also makes the gaps in <code>nbr</code> small enough to compress (<a href="36-compression-encoding.html#integers">page 36</a>).</li>
+</ul>
+
+<h3 id="partition">When one machine is not enough: partitioning</h3>
+<p>If the graph does not fit on one machine, split it. Each machine owns some nodes and their edges. An edge whose two ends live on different machines is a <dfn>cut edge</dfn>, and every algorithm step along it becomes a network message. So a good split keeps cut edges few and gives every machine about the same work.</p>
+<ul>
+  <li><strong>Hash partitioning.</strong> Node v goes to machine hash(v) mod k. It is balanced and needs no planning, but for k machines about (k − 1)/k of all edges are cut: with 100 machines, 99% of edges cross the network.</li>
+  <li><strong>Locality-aware partitioning.</strong> Tools in the METIS family split a graph into k parts with few cut edges by shrinking it, splitting the small version, and refining on the way back up. It costs time up front and works well on road networks and meshes.</li>
+  <li><strong>Vertex cuts for celebrities.</strong> Social graphs have a few nodes with millions of edges. Putting such a node on one machine overloads it. <dfn>Vertex-cut</dfn> partitioning, used by PowerGraph and by Spark's GraphX, assigns <em>edges</em> to machines instead and copies a busy node onto every machine that holds some of its edges, then combines the copies' results.</li>
+</ul>
+
+<h3 id="pregel">The Pregel model: think like a vertex</h3>
+<p>Writing distributed graph code by hand means handling messages, partitions and failures yourself. Google's <dfn>Pregel</dfn> (2010) gave programmers a smaller job: write one function that runs at every vertex. The computation proceeds in <dfn>supersteps</dfn>. In each superstep, every vertex reads the messages sent to it in the previous step, updates its own value, and sends messages along its edges. A barrier separates the steps: no vertex starts step k + 1 until every vertex has finished step k. A vertex that has nothing to do votes to halt, and the job ends when all have halted and no messages are in flight. This style comes from the bulk synchronous parallel model; <a href="39-distributed-algorithms.html">page 39</a> covers distributed coordination in general.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 232" role="img" aria-label="Three supersteps: vertices compute, send messages, and wait at a barrier">
+<defs><marker id="p37-fc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+<text class="f-s" x="72" y="20" text-anchor="middle">superstep 1</text>
+<text class="f-s" x="220" y="20" text-anchor="middle">superstep 2</text>
+<text class="f-s" x="368" y="20" text-anchor="middle">superstep 3</text>
+<path class="f-line f-dash" d="M146,30 V200 M294,30 V200"/>
+<circle class="f-box a" cx="40" cy="60" r="16"/><circle class="f-box a" cx="40" cy="120" r="16"/><circle class="f-box a" cx="40" cy="180" r="16"/>
+<circle class="f-box a" cx="188" cy="60" r="16"/><circle class="f-box a" cx="188" cy="120" r="16"/><circle class="f-box a" cx="188" cy="180" r="16"/>
+<circle class="f-box a" cx="336" cy="60" r="16"/><circle class="f-box g" cx="336" cy="120" r="16"/><circle class="f-box a" cx="336" cy="180" r="16"/>
+<text class="f-m" x="40" y="65" text-anchor="middle">v1</text><text class="f-m" x="40" y="125" text-anchor="middle">v2</text><text class="f-m" x="40" y="185" text-anchor="middle">v3</text>
+<text class="f-m" x="188" y="65" text-anchor="middle">v1</text><text class="f-m" x="188" y="125" text-anchor="middle">v2</text><text class="f-m" x="188" y="185" text-anchor="middle">v3</text>
+<text class="f-m" x="336" y="65" text-anchor="middle">v1</text><text class="f-m" x="336" y="125" text-anchor="middle">v2</text><text class="f-m" x="336" y="185" text-anchor="middle">v3</text>
+<path class="f-line a" d="M56,64 L170,114" marker-end="url(#p37-fc)"/>
+<path class="f-line a" d="M56,176 L170,128" marker-end="url(#p37-fc)"/>
+<path class="f-line a" d="M56,116 L170,66" marker-end="url(#p37-fc)"/>
+<path class="f-line a" d="M204,66 L318,172" marker-end="url(#p37-fc)"/>
+<path class="f-line a" d="M204,116 L318,66" marker-end="url(#p37-fc)"/>
+<text class="f-s" x="358" y="124">halted</text>
+<text class="f-s" x="220" y="224" text-anchor="middle">dashed: barriers · arrows: messages for the next step</text>
+</svg>
+<figcaption>Supersteps. Messages sent in step k arrive at the start of step k + 1. In step 3, v2 received nothing and voted to halt; it wakes again only if a message arrives.</figcaption>
+</figure>
+<p>PageRank in this model is a few lines: in each superstep, a vertex sets its rank to (1 − d)/N + d × (sum of incoming messages), then sends rank / out-degree to each neighbour, and halts after a fixed number of steps. Shortest paths, connected components and label propagation fit the same mould. Apache Giraph is an open-source Pregel; Facebook described running it on a graph of one trillion edges in 2015. Spark GraphX offers a Pregel-style API on top of Spark.</p>
+<div class="warn"><strong>Where the model is slow.</strong> Every superstep waits for the slowest machine, so one overloaded partition (a celebrity vertex) holds everyone up. Algorithms that need many rounds with little work each, such as BFS across a graph with a long diameter, spend most of their time on barriers. When the graph fits in the memory of one large machine, a single-machine CSR program is often faster than a cluster.</div>
+
+<!-- ============================================================ -->
+<h2 id="communities">Finding communities: label propagation</h2>
+<p><strong>The problem.</strong> A social graph has groups of people who know each other well, with only a few links between groups. You want to find the groups without saying in advance how many there are, on a graph too big for anything slower than a few passes over the edges.</p>
+<p><strong>The idea.</strong> <dfn>Label propagation</dfn> (Raghavan, Albert and Kumara, 2007) gives every node its own label, then repeats one rule: each node, in a random order, takes the label most common among its neighbours, breaking ties at random. Inside a dense group, one label quickly wins and spreads to everyone. The few edges between groups are outvoted. It stops when every node already holds a most common label among its neighbours.</p>
+
+<figure class="viz" data-viz="p37-lpa" data-title="Label propagation: each person adopts the label most of their friends hold" data-hint="Press Play. Then run it again with another random order: most orders find the same three groups, and some merge two of them."></figure>
+
+<p>Each round is O(V + E), a handful of rounds usually suffices, and the rule is local, so it fits the Pregel model directly. The price is stability: different random orders can give different answers, and on graphs without clear groups one label can take over everything. When quality matters more than speed, the <dfn>Louvain method</dfn> (Blondel and others, 2008) greedily moves nodes between groups to raise <dfn>modularity</dfn>, a score of how many more edges fall inside groups than chance would predict, then merges each group into one node and repeats.</p>
+
+<!-- ============================================================ -->
+<h2 id="graphdb">Graph databases or Postgres?</h2>
+<p><strong>The problem.</strong> Your application already stores users and follows in Postgres. Now the product wants "people within 3 hops of you" and "how are these two accounts connected". Do you need a graph database?</p>
+<p><strong>In Postgres</strong>, a graph is an edge table, and a traversal is a <dfn>recursive common table expression</dfn>: a query that refers to its own result, so each round of the recursion adds one more hop.</p>
+<pre class="code"><code>CREATE INDEX ON follows (src, dst);
+
+-- everyone within 3 hops of user 42, with the fewest hops to reach them
+WITH RECURSIVE reach(id, depth) AS (
+    SELECT 42, 0
+  UNION ALL
+    SELECT f.dst, r.depth + 1
+    FROM reach r JOIN follows f ON f.src = r.id
+    WHERE r.depth &lt; 3
+)
+SELECT id, min(depth) AS hops FROM reach GROUP BY id;</code></pre>
+<p>Each hop is one index lookup per row in the previous round, O(log E) each on the B+ tree (<a href="30-storage-engines.html#btree">page 30</a>). The catch is that the recursion produces <em>paths</em>, not distinct nodes. With 300 follows per user, three hops produce up to 300³ = 27 million rows, most of them repeats, before <code>GROUP BY</code> removes the duplicates. Keep the depth small, keep the frontier small, and stop cycles from looping forever: PostgreSQL 14 added a <code>CYCLE</code> clause that marks a row whose path has visited the node before.</p>
+<p><strong>In a native graph database</strong> such as Neo4j, a relationship is stored as a record with direct pointers. In Neo4j's classic record store, each node record points to its first relationship, and each relationship record points to the next relationship of both of its end nodes. Following an edge is a pointer lookup, not an index search. This is called <dfn>index-free adjacency</dfn>, and it makes each hop cost about the same whatever the size of the database. Queries are written in a pattern language (Cypher): <code>MATCH (a:User {id: 42})-[:FOLLOWS*1..3]-&gt;(b) RETURN DISTINCT b</code>.</p>
+<div class="versus">
+  <div><h4>Postgres with recursive CTEs</h4><ul><li>One database, transactions, joins with the rest of your data</li><li>Fine for 1 to 3 hops with an index on (src, dst)</li><li>Each hop is an index lookup; deep or wide traversals blow up in rows</li><li>Extensions add more: Apache AGE (openCypher queries), pgRouting (Dijkstra and A* in SQL)</li></ul><div class="pick">Pick when traversals are shallow and the graph is part of your existing data.</div></div>
+  <div><h4>A graph database (Neo4j and similar)</h4><ul><li>Each hop is a pointer lookup, so deep traversals stay fast</li><li>Path patterns, variable-length paths and graph algorithms built in</li><li>A second system to run, back up and keep in sync</li><li>Sharding a highly connected graph is hard for any store</li></ul><div class="pick">Pick when many-hop path queries are the product, not a feature.</div></div>
+</div>
+<p>Two other options appear often in design interviews. For whole-graph analytics (PageRank over everything, nightly), export the edges to CSR files and run a batch job, on one big machine or in Spark. Social graphs at very large scale often need only one-hop queries ("who does this user follow"). Facebook's TAO stores such objects and associations on top of sharded MySQL with a large cache in front. The queries are simple; the hard part is serving billions of them.</p>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which algorithm do I need?</h2>
+<div class="decide">
+  <div><span>Find circular dependencies, or groups that all reach each other</span><span>→</span><span>Tarjan's SCC, then the condensation for an order</span></div>
+  <div><span>Detect a deadlock</span><span>→</span><span>a cycle in the wait-for graph (SCC or a DFS cycle check)</span></div>
+  <div><span>How much can get from s to t, or the weakest set of links</span><span>→</span><span>max flow; the min cut names the links</span></div>
+  <div><span>Pair two groups, each item at most once</span><span>→</span><span>bipartite matching (Hopcroft-Karp)</span></div>
+  <div><span>Pair two groups with costs</span><span>→</span><span>Hungarian algorithm or min-cost flow</span></div>
+  <div><span>Rank nodes by importance from links</span><span>→</span><span>PageRank by power iteration; personalized PageRank for "near me"</span></div>
+  <div><span>Shortest route, many queries, graph changes rarely</span><span>→</span><span>contraction hierarchies</span></div>
+  <div><span>Shortest route, weights change per query</span><span>→</span><span>bidirectional A* with landmarks (ALT)</span></div>
+  <div><span>Distance between two people in a social graph</span><span>→</span><span>bidirectional BFS</span></div>
+  <div><span>Groups in a huge graph, fast</span><span>→</span><span>label propagation; Louvain for better quality</span></div>
+  <div><span>Graph too big for lists of objects</span><span>→</span><span>CSR arrays; partition across machines if it still does not fit</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Go and Bazel (cycle checks)</span><span>PostgreSQL deadlock detector</span><span>LLVM call-graph passes</span><span>OSRM</span><span>GraphHopper</span><span>Apache Giraph</span><span>Spark GraphX</span><span>Neo4j</span><span>Apache AGE</span><span>pgRouting</span><span>SciPy sparse graphs</span></div>
+<ul>
+  <li><strong>Build tools and compilers</strong> find import cycles and compile order with SCCs and topological sort. LLVM's interprocedural optimisation walks call-graph components bottom-up.</li>
+  <li><strong>Databases</strong> detect deadlocks as cycles in the wait-for graph. PostgreSQL waits <code>deadlock_timeout</code> before looking, because most lock waits end on their own and the check is not free.</li>
+  <li><strong>Map routing</strong> uses contraction hierarchies, landmarks and multi-level partitions (OSRM, GraphHopper), with bidirectional search underneath all of them.</li>
+  <li><strong>Search and recommendations</strong> use PageRank-style scores and personalized PageRank among many other signals.</li>
+  <li><strong>Dispatch and advertising</strong> solve batched assignment problems and online matching.</li>
+  <li><strong>Network planning</strong> uses min cuts to find the links whose failure would split a network, and max flow to plan capacity.</li>
+  <li><strong>Graph processing frameworks</strong> (Giraph, GraphX) run Pregel-style jobs over partitioned graphs. SciPy's <code>scipy.sparse.csgraph</code> runs components, shortest paths and maximum flow directly on CSR matrices.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Stack overflow on deep graphs.</strong> Recursive DFS (Tarjan, cycle checks) dies on long chains. Use an explicit stack, as <code>TarjanScc</code> does.</li>
+  <li><strong>Celebrity nodes.</strong> A node with millions of edges makes one partition, one Pregel worker or one BFS layer far slower than the rest. Split its edges (vertex cuts), sample them, or treat it specially.</li>
+  <li><strong>Hash partitioning everything.</strong> Nearly every edge crosses the network, so a graph job that took minutes on one machine takes longer on twenty.</li>
+  <li><strong>Rank leaks and spider traps.</strong> Dangling pages leak PageRank if ignored, and small closed loops (link farms) trap it. Spread dangling rank, keep the random jump, and do not trust one score alone.</li>
+  <li><strong>Stale preprocessing.</strong> Contraction hierarchies built on yesterday's road closures send drivers into a closed street. Route planners need a fast path to update weights, or a fallback search that checks live closures.</li>
+  <li><strong>Exploding recursive queries.</strong> A recursive CTE without a depth limit or cycle check on a cyclic graph runs until it exhausts memory or the statement timeout. Always bound depth, and measure row counts, not just node counts.</li>
+  <li><strong>Greedy matching under load.</strong> Assigning each request to the nearest free resource works at low load and strands requests at high load, exactly when it matters. Batch and match.</li>
+  <li><strong>Unstable communities.</strong> Label propagation can give different groups on each run. If downstream systems store community ids, fix the random seed or match new communities to old ones before publishing.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>These are design questions, so the answers are written the way you would talk them through: numbers first, then the pieces, then what breaks.</p>
+
+<details class="sol" id="q37-dependency-cycles">
+  <summary><span class="badge medium">medium</span> Detect circular dependencies in a monorepo of 50,000 modules on every commit · system design</summary>
+  <div class="sol-body">
+    <p><strong>Model.</strong> Modules are nodes; "A imports B" is an arrow A → B. Around 50,000 nodes and perhaps 500,000 arrows. A cycle is any strongly connected component with more than one module (or a module that imports itself).</p>
+    <p><strong>Algorithm.</strong> Build the graph in CSR form and run iterative Tarjan: O(V + E), well under a second for this size, so it can run on every commit. Report each multi-node component with one concrete cycle inside it (a DFS restricted to the component finds one), because "these 40 modules are tangled" is not actionable but "a → b → c → a" is.</p>
+    <p><strong>Build order.</strong> The condensation of the graph has no cycles; its topological order is the build order, and components with no path between them can build in parallel.</p>
+    <p><strong>Incremental.</strong> Most commits change a few imports. Cache the import graph by file content hash and rebuild only changed modules' edges. Adding an edge u → v can only create a cycle if v already reaches u, so a single search from v answers that in the common case.</p>
+    <p><strong>Policy.</strong> Existing cycles in old code cannot all be fixed at once. Store the current components as a baseline and fail only commits that create a new cycle or grow an existing one.</p>
+  </div>
+</details>
+
+<details class="sol" id="q37-deadlock">
+  <summary><span class="badge hard">hard</span> Design deadlock detection for a distributed lock service · system design</summary>
+  <div class="sol-body">
+    <p><strong>Model.</strong> The wait-for graph: an arrow T1 → T2 when transaction T1 waits for a lock that T2 holds. A deadlock is a cycle. Locks live on many lock servers, so each server sees only part of the graph.</p>
+    <p><strong>Local first.</strong> Each server checks its own waits for cycles when a wait has lasted longer than a threshold (PostgreSQL uses 1 second by default), because most waits end on their own and checking every wait immediately wastes time.</p>
+    <p><strong>Global.</strong> Cross-server cycles need a combined view. Option one: each server periodically sends its wait edges to a detector, which runs SCC or cycle detection on the union. Option two: edge chasing, where a waiting transaction sends a probe along its wait arrows; if the probe comes back to its sender, there is a cycle. Either way, the global view can be stale, so a detected cycle must be confirmed before acting, or a false deadlock kills an innocent transaction.</p>
+    <p><strong>Resolution.</strong> Abort one transaction per cycle: the youngest, the one with the least work done, or the one holding the fewest locks. Make the choice deterministic so two detectors do not abort two victims for one cycle.</p>
+    <p><strong>Avoid instead of detect.</strong> Mention the alternatives: lock ordering (always take locks in a global order, so no cycle can form), lock timeouts (simple, but aborts slow transactions that were not deadlocked), and wait-die or wound-wait schemes that use transaction age to decide who waits.</p>
+  </div>
+</details>
+
+<details class="sol" id="q37-dispatch">
+  <summary><span class="badge hard">hard</span> Match riders to drivers across a city every few seconds · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> A large city at peak might have 5,000 open requests and 10,000 free drivers. A complete bipartite graph would have 50 million edges, which is too many to build every two seconds.</p>
+    <p><strong>Candidate edges.</strong> Use a geospatial index (<a href="38-geospatial-indexing.html">page 38</a>) to find, for each rider, the 10 to 20 nearest drivers by straight-line distance, then estimate pickup time for those pairs with the road router. That leaves about 100,000 weighted edges.</p>
+    <p><strong>Matching.</strong> Every few seconds, solve a min-cost assignment on the batch: the Hungarian algorithm or min-cost flow on a sparse graph, with cost = estimated pickup time plus penalties (a rider who has waited long gets a discount on cost so they are served first). Split the city into zones and solve zones in parallel, with a little overlap at the borders.</p>
+    <p><strong>The trade-off.</strong> A longer batch window sees more riders and drivers at once and finds better pairings, but every rider waits for the window to close. A window of a few seconds is a common middle ground; measure total pickup time and rider wait together.</p>
+    <p><strong>What breaks.</strong> Driver locations go stale within seconds, so re-check the chosen driver before sending the offer. Drivers decline offers, so keep the second-best choices ready. At low load the batch is tiny and greedy nearest-driver is nearly optimal, so the system can fall back to it.</p>
+  </div>
+</details>
+
+<details class="sol" id="q37-pagerank-batch">
+  <summary><span class="badge hard">hard</span> Compute PageRank nightly over 5 billion pages and 100 billion links · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 100 billion links at 4 bytes each is 400 GB of neighbour ids, more with 8-byte ids, since 5 billion pages do not fit in an int. Ranks are 5 billion doubles: 40 GB, two copies for old and new. One machine with a few terabytes of memory could hold it; a cluster is the usual choice.</p>
+    <p><strong>Storage.</strong> Renumber pages so pages of the same site get nearby ids, then store links as CSR with delta-encoded, compressed neighbour lists. Site-based numbering also keeps most links within a partition, because most links point to the same site.</p>
+    <p><strong>Computation.</strong> Power iteration, Pregel style. Each round, every page sends rank / out-degree along its links. Messages to the same destination are added up before they cross the network (a <dfn>combiner</dfn>). Every page then sets its rank to (1 − d)/N + d × the sum, plus its share of the dangling rank, which is one global sum per round.</p>
+    <p><strong>Convergence.</strong> Stop when the total change falls below a threshold or after a fixed number of rounds (around 50 is typical at d = 0.85). Start from yesterday's ranks instead of 1/N; the graph changed little, so far fewer rounds are needed.</p>
+    <p><strong>What breaks.</strong> Spam link farms, so combine with spam signals. Pages with enormous out-degree produce skewed partitions. A failed worker mid-round: checkpoint ranks every few rounds so a failure costs a few rounds, not the night.</p>
+  </div>
+</details>
+
+<details class="sol" id="q37-routing">
+  <summary><span class="badge hard">hard</span> Design the routing service behind a navigation app · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> A road graph of a large country or continent (tens of millions of nodes), thousands of queries per second, answers in tens of milliseconds, live traffic, and road closures.</p>
+    <p><strong>Graph.</strong> Junctions are nodes, road segments directed edges, weights are travel times per time of day. Turn restrictions and turn costs are modelled by making edges into nodes (an edge-based graph) so that "no left turn here" is a missing edge.</p>
+    <p><strong>Speed-up.</strong> Contraction hierarchies for the static part: minutes of preprocessing, sub-millisecond queries. For traffic, a customizable method: a fixed partition of the road network computed once, with weights recomputed per cell every few minutes. For personal preferences (avoid tolls), ALT or a per-profile hierarchy.</p>
+    <p><strong>Serving.</strong> Load the preprocessed graph into memory on every routing server (it fits in tens of GB) and scale horizontally; queries are independent. Snap the user's GPS position to the nearest road segment with a spatial index first.</p>
+    <p><strong>Freshness.</strong> Closures must apply within seconds. Keep a small overlay of closed edges that the query checks, and fall back to a slower search around them until the next rebuild. Recompute ETAs while the user drives and re-route if a much better route appears.</p>
+  </div>
+</details>
+
+<details class="sol" id="q37-friends">
+  <summary><span class="badge medium">medium</span> Show "how you are connected" between two members of a 500 million user network · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 500 million users with about 200 connections each: 50 billion connections, or 100 billion adjacency entries when each is stored in both directions. Two hops from one user reach about 40,000 people; three hops about 8 million.</p>
+    <p><strong>Algorithm.</strong> Bidirectional BFS between the two users, limited to 3 hops. Expanding 2 hops from one side and 1 from the other touches tens of thousands of nodes, not millions. Expand the side with the smaller frontier, and intersect frontiers as sets.</p>
+    <p><strong>Storage.</strong> The graph does not fit one machine as lists, so shard adjacency lists by user id across a key-value store or a graph service, with each list stored compactly (sorted ids, delta encoded). One hop is a batched multi-get of adjacency lists.</p>
+    <p><strong>Precompute.</strong> For the most common query ("people you may know"), precompute each user's 2-hop neighbourhood offline and cache it; the online query then needs only one intersection.</p>
+    <p><strong>Postgres or graph database?</strong> At this scale, neither a recursive CTE nor a single graph database instance is enough; the answer is a sharded adjacency service with the BFS in application code. For a product with a million users, a Postgres edge table with an index on (src, dst) and a depth-limited recursive query is a fine start.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Strongly connected component</dt><dd>A largest group of nodes in a directed graph in which every node can reach every other.</dd>
+  <dt>Condensation</dt><dd>The graph you get by shrinking each component to one node; it never has a cycle.</dd>
+  <dt>disc / low</dt><dd>In Tarjan's algorithm: when DFS first reached a node, and the oldest disc it can reach back to through open nodes.</dd>
+  <dt>Wait-for graph</dt><dd>An arrow from each waiting transaction to the one holding the lock it needs; a cycle is a deadlock.</dd>
+  <dt>2-SAT</dt><dd>Satisfying a formula of two-choice clauses; solvable in linear time with SCCs.</dd>
+  <dt>Flow / capacity</dt><dd>The amount sent along an edge, and the most it can carry.</dd>
+  <dt>Residual graph</dt><dd>For each edge, the room left forward (capacity − flow) and the room to undo backward (flow).</dd>
+  <dt>Augmenting path</dt><dd>A path in the residual graph, or an alternating path in matching, along which the answer can be improved by one step.</dd>
+  <dt>Bottleneck</dt><dd>The smallest room along an augmenting path: how much one round can push.</dd>
+  <dt>Cut</dt><dd>A split of the nodes with s on one side and t on the other; its capacity is the sum over edges from the s side to the t side.</dd>
+  <dt>Bipartite matching</dt><dd>A set of edges between two groups in which no node appears twice.</dd>
+  <dt>Assignment problem</dt><dd>The cheapest matching when pairs have costs; solved by the Hungarian algorithm.</dd>
+  <dt>PageRank</dt><dd>The long-run share of time a random surfer spends on each page.</dd>
+  <dt>Damping factor</dt><dd>The chance d that the surfer follows a link instead of jumping to a random page.</dd>
+  <dt>Dangling node</dt><dd>A node with no outgoing edges.</dd>
+  <dt>Power iteration</dt><dd>Applying the same update to a vector repeatedly until it stops changing.</dd>
+  <dt>Landmark (ALT)</dt><dd>A node whose exact distances to all nodes are stored and used for a tight A* estimate.</dd>
+  <dt>Shortcut / witness</dt><dd>In contraction hierarchies: an edge added to keep a shortest distance when a node is removed, and another equally short route that makes it unnecessary.</dd>
+  <dt>CSR</dt><dd>Compressed sparse row: all neighbour lists in one array plus an array of start positions.</dd>
+  <dt>Cut edge (partitioning)</dt><dd>An edge whose two ends are on different machines.</dd>
+  <dt>Superstep</dt><dd>One round of the Pregel model: read messages, update, send messages, wait at a barrier.</dd>
+  <dt>Label propagation</dt><dd>Community detection where each node repeatedly adopts the most common label among its neighbours.</dd>
+  <dt>Index-free adjacency</dt><dd>Storing each relationship with direct pointers to its neighbours, so a hop needs no index search.</dd>
+  <dt>Recursive CTE</dt><dd>A SQL query that refers to its own result, used to follow edges hop by hop.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A graph has no cycles at all. How many strongly connected components does it have?</summary><p>One per node. Two different nodes share a component only if each reaches the other, which needs a cycle through both.</p></details>
+<details class="check"><summary>In Tarjan's algorithm, why can an arrow into a node of a finished component be ignored?</summary><p>If that node could reach back to the current node, the current node would have been in its component before the component closed. So the arrow cannot be part of any cycle through the open nodes, and it cannot change any low value that matters.</p></details>
+<details class="check"><summary>Why does the greedy "push along any path" method for max flow get stuck, and what fixes it?</summary><p>An early path can use an edge that two later paths needed, and greedy never takes flow back. The residual graph adds a reverse edge with room equal to the flow, so a later path can cancel and re-route the earlier choice.</p></details>
+<details class="check"><summary>After Edmonds-Karp finishes, how do you find a minimum cut?</summary><p>Run one more search from s in the residual graph. The nodes it reaches form the s side; the original edges from that side to the rest are all full, and their capacities sum to the maximum flow.</p></details>
+<details class="check"><summary>Turn "match riders to drivers" into a max-flow problem.</summary><p>Add a source with a capacity-1 edge to every rider, a capacity-1 edge from each rider to each driver who can reach them, and a capacity-1 edge from every driver to a sink. The maximum flow is the maximum number of pairs, and the edges carrying flow between riders and drivers are the pairs.</p></details>
+<details class="check"><summary>A page has no outgoing links. What happens to PageRank if you do nothing about it, and what is the usual fix?</summary><p>Its rank flows nowhere, so the total rank shrinks every round. The usual fix treats it as linking to every page, so its rank is spread evenly at each round and the total stays 1.</p></details>
+<details class="check"><summary>Why does bidirectional BFS save more on a social graph than on a road grid?</summary><p>On a grid the reached area grows like the square of the distance, so two half-radius searches save about half. On a social graph the reached set grows like b to the power of the distance, so two searches of half the depth replace b<sup>D</sup> with 2 × b<sup>D/2</sup>, which is far smaller.</p></details>
+<details class="check"><summary>A graph has 50 million nodes and 400 million edges. Roughly how much memory does CSR need, and what changes if you add weights?</summary><p>offset: 50 million × 4 bytes = 200 MB; nbr: 400 million × 4 bytes = 1.6 GB; about 1.8 GB in total. A parallel array of 4-byte float weights adds another 1.6 GB.</p></details>
+
+<div class="pager">
+  <a class="prev" href="36-compression-encoding.html"><div class="dir">← Previous</div><div class="name">36 · Compression and encoding</div></a>
+  <a class="next" href="38-geospatial-indexing.html"><div class="dir">Next →</div><div class="name">38 · Geospatial indexing</div></a>
+</div>
+</div>
+</body>
+</html>
