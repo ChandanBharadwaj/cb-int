@@ -1,36 +1,53 @@
 # DSA Interview Runbook
 
-A complete, self-contained data-structures & algorithms interview prep site for an
-experienced Java engineer starting from zero DSA background.
+Data structures and algorithms for a working Java engineer: the interview patterns first, then the algorithms that real systems run in production.
 
-**Live site → https://chandanbharadwaj.github.io/dsa-interview/**
+**Live site:** https://chandanbharadwaj.github.io/cb-int/dsa-interview/
 
-**Or locally → open [`index.html`](index.html) in any browser.** No build step, no
-server, no internet needed — everything (styles, scripts, SVG animations) is local.
+**Or locally:** open [`index.html`](index.html) in any browser. There is no build step and no server, and nothing is loaded from the internet.
 
 ## What's inside
 
-- **26 topic pages** (`pages/`) across 10 phases, ordered so each topic builds on the
-  previous: foundations → arrays & core patterns → sorting/binary search → lists,
-  stacks & queues → recursion, trees, heaps, tries → strings → graphs & shortest
-  paths → dynamic programming & greedy → bits, math & design → a real-world-systems
-  capstone (recommendation systems, Google Maps, Git, databases, and more).
-- **Interactive SVG animations** (Play / Step / Reset) for the mechanics that benefit
-  from motion: BFS vs DFS, Dijkstra's frontier, merge/quicksort, the LCS table,
-  the sieve of Eratosthenes, and many more.
-- **Every topic page** follows the same structure: why the topic exists →
-  core concepts → reusable Java pattern templates → when-to-use-what comparison
-  tables → real-world applications → curated LeetCode problems (easy → hard) with
-  fully-commented worked solutions → pitfalls & interview tips.
-- **Runnable Java code** (`code/`): every worked solution is mirrored as a
-  standalone, compilable class with an asserting `main`. Verify all of them with:
+**Part 1: interview core (pages 00 to 27).** Foundations, then arrays and core patterns, sorting and binary search, lists, stacks and queues, recursion, trees, heaps and tries, strings, graphs and shortest paths, dynamic programming and greedy, bits, math and advanced structures. Page 25 bridges to Part 2 by following one request through a real system. Page 26 is the interview playbook, with decision tools and a study planner. Page 27 is the problem map, generated from every worked problem on the site.
 
-  ```bash
-  ./tools/verify_java.sh     # prints passed/failed counts, exits 1 on any failure
-  ```
+**Part 2: production algorithms (pages 28 to 41).**
 
-  Each `main` refuses to run without `-ea`, so a check can never pass silently.
-  `ListNode` / `TreeNode` are copied into each file on purpose, so every class
-  compiles and runs on its own.
+| Page | Topic |
+|---|---|
+| 28 | Probabilistic structures: Bloom and cuckoo filters, Count-Min Sketch, HyperLogLog, MinHash, reservoir sampling |
+| 29 | Hashing at scale: HashMap internals, open addressing, cuckoo hashing, consistent, rendezvous and jump hashing |
+| 30 | Storage engines: B+ trees, write-ahead logs, LSM trees and compaction, skip lists |
+| 31 | Caching and eviction: LRU, CLOCK, LFU, W-TinyLFU, stampedes |
+| 32 | Rate limiting and scheduling: token bucket, window counters, GCRA, timing wheels, load balancing, backoff |
+| 33 | Search engines: analysis, inverted index, postings compression, BM25, segments |
+| 34 | Vector search: exact kNN, LSH, IVF, product quantization, HNSW |
+| 35 | Text algorithms in production: Myers and patience diff, rsync, content-defined chunking, Aho-Corasick, regex engines and ReDoS, SimHash |
+| 36 | Compression and encoding: entropy, Huffman, LZ77, DEFLATE, integer encodings, Roaring bitmaps, Gorilla |
+| 37 | Graphs at scale: SCCs, max flow and matching, PageRank, contraction hierarchies, CSR, Pregel |
+| 38 | Geospatial indexing: haversine, geohash, quadtrees, R-trees, Z-order and Hilbert curves, S2 and H3, PostGIS |
+| 39 | Distributed algorithms: logical and vector clocks, gossip, quorums, Merkle trees, Raft, sagas and the outbox, CRDTs, Snowflake ids |
+| 40 | Concurrent data structures: the Java memory model, CAS, Treiber stack and ABA, ConcurrentHashMap, thread pools, ring buffers, work stealing |
+| 41 | Memory management: allocators, reference counting, tracing and generational GC, the JVM collectors |
 
-Built with plain HTML/CSS/JS (light & dark theme via `prefers-color-scheme`).
+**Interactive visuals.** Each page has its own widgets, built for its algorithm rather than forced into one format: played traces with a code marker, things you drag or tap, sliders that show a trade-off, and live simulations. Every widget runs the real algorithm on input you type. The site has light and dark themes.
+
+**Every page** explains the problem in plain words first, then the idea, the picture and the rule. It then gives Java templates, real-world uses, worked problems (Part 1) or system-design questions (Part 2), check-yourself questions and a glossary.
+
+## Runnable Java
+
+Every worked solution and every Part 2 algorithm is mirrored in `code/` as a standalone class with a self-checking `main`. Check them all with:
+
+```bash
+./tools/verify_java.sh     # prints passed and failed counts, exits 1 on any failure
+```
+
+Each `main` refuses to run without `-ea`, so a check can never pass silently. Helper classes such as `ListNode` are copied into each file on purpose, so every class compiles and runs on its own.
+
+## Tools for authors
+
+- `tools/AUTHORING.md`: the writing, visual and page-shape rules, plus the page map.
+- `tools/check_page.cjs`: headless check of one page or `--all` (JS errors, widgets, overflow on a phone, links and anchors, wording rules). Add `--shots <dir>` for per-widget screenshots.
+- `tools/gen-map.py`: regenerates `pages/27-problem-map.html` from the `details.sol` blocks on every page. Run it after adding a problem.
+- `assets/viz.js`: the widget kit. `pages/kit-gallery.html` shows reference examples of each building block.
+
+Built with plain HTML, CSS and JavaScript.

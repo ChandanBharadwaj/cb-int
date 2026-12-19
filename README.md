@@ -12,7 +12,7 @@ One repo and one GitHub Pages site for every track. Each track keeps its origina
 | The Missing Middle (Transformers) | `cb-ml-transformers/` | `/cb-int/cb-ml-transformers/` | cb-ml-transformers |
 | Applied NLP (text tasks, evaluation, production pipelines) | `cb-nlp/` | `/cb-int/cb-nlp/` | (new) |
 | Design Atlas: System Design (64 systems) and Software Architecture (69 topics) | `cb-sys-design/` (site in `cb-sys-design/docs/`) | `/cb-int/cb-sys-design/system-design/` and `/cb-int/cb-sys-design/architecture/` | cb-sys-design (`main` plus the unmerged Architecture and HLD-pages branches, merged here) |
-| DSA Interview Runbook | `dsa-interview/` | `/cb-int/dsa-interview/` | dsa-interview (`main`) |
+| DSA Interview Runbook: interview patterns (pages 00 to 27) and production algorithms (pages 28 to 41), with interactive visuals and runnable Java | `dsa-interview/` | `/cb-int/dsa-interview/` | dsa-interview (`main`) |
 
 Each track folder has its own README with its details.
 
