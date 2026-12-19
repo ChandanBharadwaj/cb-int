@@ -8,9 +8,9 @@ Data structures and algorithms for a working Java engineer: the interview patter
 
 ## What's inside
 
-**Part 1: interview core (pages 00 to 27).** Foundations, then arrays and core patterns, sorting and binary search, lists, stacks and queues, recursion, trees, heaps and tries, strings, graphs and shortest paths, dynamic programming and greedy, bits, math and advanced structures. Page 25 bridges to Part 2 by following one request through a real system. Page 26 is the interview playbook, with decision tools and a study planner. Page 27 is the problem map, generated from every worked problem on the site.
+**Part 1: interview core (pages 00 to 27 and 42 to 45).** Foundations, then arrays and core patterns, sorting and binary search, lists, stacks and queues, recursion, trees, heaps and tries, strings, graphs and shortest paths, dynamic programming and greedy, bits, math and advanced structures. Page 25 bridges to Part 2 by following one request through a real system. Page 26 is the interview playbook, with decision tools and a study planner. Pages 42 to 45 are advanced interview topics, read after page 26: game theory, randomized algorithms, advanced trees (binary lifting, heavy-light decomposition, rerooting) and advanced range queries (square-root decomposition, Mo's algorithm, persistent segment trees). Page 27 is the problem map, generated from every worked problem on the site.
 
-**Part 2: production algorithms (pages 28 to 41).**
+**Part 2: production algorithms (pages 28 to 41 and 46 to 51).**
 
 | Page | Topic |
 |---|---|
@@ -28,8 +28,16 @@ Data structures and algorithms for a working Java engineer: the interview patter
 | 39 | Distributed algorithms: logical and vector clocks, gossip, quorums, Merkle trees, Raft, sagas and the outbox, CRDTs, Snowflake ids |
 | 40 | Concurrent data structures: the Java memory model, CAS, Treiber stack and ABA, ConcurrentHashMap, thread pools, ring buffers, work stealing |
 | 41 | Memory management: allocators, reference counting, tracing and generational GC, the JVM collectors |
+| 46 | Query execution: how PostgreSQL scans, joins, sorts and plans a query; statistics, EXPLAIN, MVCC and VACUUM |
+| 47 | Stream processing: windows, event time and watermarks, state and checkpoints, exactly-once, stream joins, heavy hitters |
+| 48 | Scheduling and allocation: CPU scheduling, thread pools, bin packing and the Kubernetes scheduler, fair sharing and DRF, autoscaling |
+| 49 | Builds and dependencies: Maven and Gradle conflict rules, version solving, lockfiles, incremental builds and build caches |
+| 50 | Security algorithms: hashes, HMAC, password hashing, AES-GCM, DH and RSA, TLS 1.3, JWT pitfalls, Merkle proofs |
+| 51 | Collaborative editing: three-way merge, operational transformation, text CRDTs, presence and cursors |
 
-**Interactive visuals.** Each page has its own widgets, built for its algorithm rather than forced into one format: played traces with a code marker, things you drag or tap, sliders that show a trade-off, and live simulations. Every widget runs the real algorithm on input you type. The site has light and dark themes.
+**Interactive visuals.** Each page has its own widgets, built for its algorithm rather than forced into one format: played traces with a code marker, things you drag or tap, sliders that show a trade-off, and live simulations. Every widget runs the real algorithm on input you type. The site has light and dark themes, and diagram text stays readable on a phone.
+
+**Progress tracking.** Mark a page done at its end. The index then ticks it, shows a progress bar per part, offers to resume where you left off, and builds a review queue from the check-yourself questions of finished pages. It is stored only in your browser.
 
 **Every page** explains the problem in plain words first, then the idea, the picture and the rule. It then gives Java templates, real-world uses, worked problems (Part 1) or system-design questions (Part 2), check-yourself questions and a glossary.
 

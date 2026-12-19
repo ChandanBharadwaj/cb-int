@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates pages/27-problem-map.html from the anchored problem blocks on all
 topic pages. Run from the repo root after adding problems:  python3 tools/gen-map.py
-Every <details class="sol" id="..."> on pages 01-24, 26 and 28-41 becomes one table row;
+Every <details class="sol" id="..."> on pages 01-24, 26 and 28-51 becomes one table row;
 the "why this concept" cue comes from CUES below (add a line per new problem)."""
 import re, glob, sys
 
@@ -31,6 +31,10 @@ PAGES = [
     ('23', '23-math-geometry.html',       'Math & Geometry'),
     ('24', '24-advanced-structures.html', 'Advanced Structures & Design'),
     ('26', '26-interview-playbook.html',  'Interview Playbook drills'),
+    ('42', '42-game-theory.html',         'Game Theory'),
+    ('43', '43-randomized-algorithms.html', 'Randomized Algorithms'),
+    ('44', '44-advanced-trees.html',      'Advanced Trees'),
+    ('45', '45-advanced-range-queries.html', 'Advanced Range Queries'),
 ]
 
 # One line per concept: where this pattern shows up in production (links into page 25).
@@ -60,10 +64,58 @@ REAL = {
     '23': 'sharding and consistent hashing arithmetic (<a href="25-real-world-systems.html#infra">infra</a>), weighted load balancing, A/B bucketing',
     '24': 'caches at every layer (<a href="25-real-world-systems.html#infra">infra</a>), rate limiters, time-series and versioned stores (<a href="25-real-world-systems.html#db">databases</a>)',
     '26': 'the interview itself — one problem, many algorithms, and the constraints that flip the verdict',
+    '42': 'chess and game engines (minimax, alpha-beta), endgame tablebases, adversarial search and worst-case planning (<a href="42-game-theory.html#realworld">where it runs</a>)',
+    '43': 'random pivots and shuffles in standard libraries, hash seeds against flooding (<a href="29-hashing-at-scale.html">hashing at scale</a>), skip lists in Redis and LevelDB, sampling in analytics',
+    '44': 'org charts and permission trees as nested sets or ltree paths, Git merge-base, file systems, network routing trees',
+    '45': 'block min/max summaries such as PostgreSQL BRIN indexes and Parquet statistics, persistent versions in immutable data and MVCC snapshots',
 }
 
 # "Why this concept applies" — one line per problem, keyed "page:id".
 CUES = {
+    '42:lc292': 'Losing positions repeat with period 4: reason from the end of the game.',
+    '42:lc1025': 'Win/lose by parity; prove it by trying the small cases bottom-up.',
+    '42:lc877': 'Score-difference interval DP; with an even number of piles the first player can even force a win.',
+    '42:lc486': 'Minimax as score difference over an interval: dp[i][j] = max(take left, take right).',
+    '42:lc1908': 'Plain Nim: the XOR of the piles decides who wins.',
+    '42:lc464': 'Win/lose DP over the set of used numbers, kept as a bitmask.',
+    '42:lc1140': 'Score-difference DP with an extra state (M), suffix sums for the totals.',
+    '42:lc1406': 'Take 1 to 3 from the front: suffix DP of the best score difference.',
+    '42:lc1510': 'Win/lose DP: a position wins if some square move leads to a losing one.',
+    '42:p-split-piles': 'Sprague-Grundy: mex over moves, XOR over independent piles.',
+    '42:lc913': 'Games that can loop: retrograde BFS from known results on (mouse, cat, turn) states.',
+    '43:lc384': 'Fisher-Yates: swap position i with a random position in the untouched part.',
+    '43:lc382': 'Unknown length: reservoir sampling with k = 1.',
+    '43:lc398': 'Reservoir sampling over the matching indexes, O(1) extra memory.',
+    '43:lc528': 'Prefix sums of the weights plus binary search on a random number.',
+    '43:lc470': 'Rejection sampling: build a uniform 1..49 and throw away 41..49.',
+    '43:lc380': 'Array plus index map: delete by swapping with the last element.',
+    '43:lc381': 'Same as 380 with a set of indexes per value.',
+    '43:lc215': 'Quickselect with a random pivot: expected O(n).',
+    '43:lc519': 'Virtual Fisher-Yates: a map remaps taken cells to the end of the range.',
+    '43:p-treap-rank': 'Treap with subtree sizes: random priorities keep it balanced, sizes give ranks.',
+    '44:lc1245': 'Diameter: BFS from any node to the farthest, then BFS again from there.',
+    '44:lc310': 'Centres of the diameter path (or peel leaves): the roots of minimum height.',
+    '44:lc1519': 'Subtree counts: merge child label counts bottom-up, or use entry/exit times.',
+    '44:lc1483': 'Binary lifting: up[k][v] jumps 2^k ancestors, k-th ancestor in O(log n).',
+    '44:lc834': 'Rerooting DP: one pass down for subtree sums, one pass to move the root across each edge.',
+    '44:lc2246': 'Diameter-style DP: combine the two best child chains through each node.',
+    '44:lc2322': 'Entry/exit times give O(1) ancestor tests; XOR of subtrees by prefix.',
+    '44:lc2458': 'Euler order: the height without a subtree is the best depth outside its range.',
+    '44:lc2846': 'LCA plus per-weight prefix counts along root paths.',
+    '44:p-path-sum': 'Heavy-light decomposition: a path is O(log n) chain ranges in a segment tree.',
+    '44:p-colours': 'Small-to-large merging: keep the biggest child set, merge smaller ones into it.',
+    '44:p-paths-k': 'Centroid decomposition: count paths through each centroid, recurse on the parts.',
+    '45:lc307': 'Square-root blocks: a partial block cell by cell, full blocks by their totals.',
+    '45:lc2250': 'Offline: sort points and queries, sweep with a structure over heights.',
+    '45:lc315': 'Compress the values, walk from the right, count with a Fenwick tree.',
+    '45:lc493': 'Compression plus Fenwick (or merge sort) to count pairs across positions.',
+    '45:lc2179': 'Map to positions in the other array, count smaller-before and larger-after with Fenwick trees.',
+    '45:lc327': 'Prefix sums, then count earlier prefixes in a value range: compress plus Fenwick.',
+    '45:lc1157': 'Random candidates or a segment tree of majority votes, checked with position lists.',
+    '45:lc2407': 'DP over values with a max segment tree over the previous k values.',
+    '45:lc699': 'Compress the coordinates, range max with range assign in a segment tree.',
+    '45:p-dquery': "Distinct values in ranges: Mo's algorithm, or an offline sweep keeping only each value's last position.",
+    '45:p-kth-range': 'Persistent segment tree over values: version r minus version l-1, then walk down by counts.',
     '01:lc217': 'Seen-before test — one HashSet membership check per element.',
     '01:lc242': 'Frequency counting: two strings are anagrams iff their count maps match.',
     '01:lc1':   'Complement lookup: “have I seen target−x?” is one HashMap probe.',
@@ -382,6 +434,12 @@ PART2 = [
     ('39', '39-distributed-algorithms.html',   'Distributed algorithms'),
     ('40', '40-concurrent-structures.html',    'Concurrent data structures'),
     ('41', '41-memory-management.html',        'Memory management'),
+    ('46', '46-query-execution.html',          'Query execution'),
+    ('47', '47-stream-processing.html',        'Stream processing'),
+    ('48', '48-scheduling-allocation.html',    'Scheduling and allocation'),
+    ('49', '49-builds-dependencies.html',      'Builds and dependencies'),
+    ('50', '50-security-algorithms.html',      'Security algorithms'),
+    ('51', '51-collaborative-editing.html',    'Collaborative editing'),
 ]
 
 HEAD = """<!DOCTYPE html>
@@ -441,7 +499,7 @@ HEAD = """<!DOCTYPE html>
 
 TAIL = """
 <div class="pager">
-  <a class="prev" href="26-interview-playbook.html"><div class="dir">← Previous</div><div class="name">26 · Interview Playbook</div></a>
+  <a class="prev" href="45-advanced-range-queries.html"><div class="dir">← Previous</div><div class="name">45 · Advanced range queries</div></a>
   <a class="next" href="28-probabilistic-structures.html"><div class="dir">Next →</div><div class="name">28 · Probabilistic Structures</div></a>
 </div>
 
@@ -539,12 +597,16 @@ def main():
         for aid, diff, t in rows:
             parts = [x.strip() for x in t.rsplit('·', 1)]
             disp, kind = (parts[0], parts[1]) if len(parts) == 2 else (t, 'system design')
+            lcm = re.search(r'\s*—\s*LeetCode (\d+).*$', disp)
+            if lcm:  # a worked interview problem on a production page
+                disp, kind = clean(disp[:lcm.start()]), f'interview problem (LC {lcm.group(1)})'
             known = diff in ('easy', 'medium', 'hard')
             key = esc(f'{disp} {kind} {diff} {title}'.lower())
             body.append(f'\n  <tr data-k="{key}"><td><a href="{fname}#{aid}">{disp}</a></td>'
                         f'<td>{kind}</td>'
                         f'<td><span class="badge {diff if known else "medium"}">{diff if known else "open"}</span></td></tr>')
-            ndesign += 1
+            if lcm: nprob += 1
+            else: ndesign += 1
         body.append('\n</table>\n</div>\n</section>\n')
 
     head = (HEAD.replace('@@NPROB@@', str(nprob)).replace('@@NDESIGN@@', str(ndesign))
