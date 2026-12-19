@@ -1,0 +1,639 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>48 · Scheduling and allocation — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/48-scheduling-allocation.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Scheduling and allocation: CPUs, thread pools, clusters and autoscalers</h1>
+<p class="subtitle">How an operating system, a Java thread pool, the Kubernetes scheduler and an autoscaler decide which work runs next, where it runs and how many machines to keep, and why each choice trades speed for fairness or cost.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside the Linux kernel, ThreadPoolExecutor, kube-scheduler, the HPA, YARN, Airflow and Spark</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A scheduler answers three questions again and again: <b>which</b> job next, <b>where</b> it runs, and <b>when</b> (or how many machines). Short-job-first rules give the lowest average wait, round robin and fair shares stop anyone from starving, bin-packing heuristics place work on machines, critical-path order finishes dependency graphs sooner, and autoscalers are feedback loops that need damping.</p>
+  <div class="facts">
+    <div class="fact"><b>SRPT</b><span>"shortest remaining work first" gives the lowest average response time on one CPU.</span></div>
+    <div class="fact"><b>LeastAllocated</b><span>kube-scheduler's default scoring: it spreads pods onto the emptiest node.</span></div>
+    <div class="fact"><b>⌈n × u / t⌉</b><span>the HPA rule; no change within ±10% (the default tolerance).</span></div>
+    <div class="fact"><b>2 − 1/m</b><span>Graham's bound: any greedy list schedule on m workers is within this factor of the best.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>Heaps</strong> (<a href="12-heaps.html#concepts">12 · Heaps</a>). A priority queue returns the smallest item in O(log n). Almost every scheduler on this page keeps one: "shortest job", "earliest deadline", "least loaded node".</li>
+  <li><strong>Greedy interval scheduling</strong> (<a href="21-greedy-intervals.html#schedule">21 · Greedy</a>). Pick the interval that ends first and you fit the most meetings. The exchange argument used there also proves that shortest-job-first is optimal here.</li>
+  <li><strong>Topological order</strong> (<a href="16-graphs-advanced.html#topo">16 · Topological sort</a>). Order the tasks of a dependency graph so each task comes after everything it needs. DAG scheduling starts from it.</li>
+  <li><strong>Rate limiting, timers and load balancing</strong> (<a href="32-rate-limiting-scheduling.html#token-bucket">32 · Token bucket</a>, <a href="32-rate-limiting-scheduling.html#wheel">timing wheels</a>, <a href="32-rate-limiting-scheduling.html#balancing">power of two choices</a>, <a href="32-rate-limiting-scheduling.html#backoff">backoff</a>). That page decides <em>whether</em> a request may run and <em>when</em> a delayed job fires. This page decides the order and the placement of work that is allowed to run.</li>
+  <li><strong>Work stealing and virtual threads</strong> (<a href="40-concurrent-structures.html#stealing">40 · Work stealing</a>, <a href="40-concurrent-structures.html#vthreads">virtual threads</a>). How <code>ForkJoinPool</code> balances many small tasks across cores.</li>
+  <li><strong>Memory allocators</strong> (<a href="41-memory-management.html#freelist">41 · Free lists</a>, <a href="41-memory-management.html#buddy">buddy</a>). Placing pods on nodes is the same problem as placing objects in memory, one level up: first fit, best fit and fragmentation appear in both.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">What a scheduler decides, and why "first come, first served" is not enough</h2>
+<p><strong>The concrete problem.</strong> Your team runs 40 Spring Boot services on a Kubernetes cluster of 30 nodes. At every moment something must decide:</p>
+<ul>
+  <li><b>Which job next.</b> A request thread pool has 200 requests waiting. One is a 10-second report; the rest take 20 ms each.</li>
+  <li><b>Where.</b> A new pod asks for 2 CPU and 6 GB of memory. Which of the 30 nodes gets it?</li>
+  <li><b>When, and how many.</b> Traffic doubles at 9:00. How many replicas should run, and how fast should that number change?</li>
+</ul>
+<p><strong>The obvious way.</strong> Serve requests in arrival order, put each pod on the first node with room, and run a fixed number of replicas. Each choice breaks in a way you have probably seen:</p>
+<ol class="steps">
+  <li><b>The convoy.</b> The 10-second report arrives first. The 199 short requests behind it each wait 10 seconds, so their p99 latency is 500 times their work.</li>
+  <li><b>Pending pods with free CPU.</b> The cluster has 12 CPU free in total, but 1 or 2 per node. A pod that asks for 4 CPU fits nowhere and stays <code>Pending</code>.</li>
+  <li><b>One tenant takes everything.</b> A batch job submits 5,000 tasks. Every interactive user waits behind them.</li>
+  <li><b>Flapping.</b> An autoscaler adds pods when CPU is high and removes them when it is low. New pods take a minute to start, so it overshoots, removes too many, and repeats.</li>
+</ol>
+<p>Each fix on this page is a small algorithm: a different order (shortest first, round robin), a placement rule (best fit, spread), a sharing rule (max-min fairness, DRF), an order for a dependency graph (critical path first), and a damped feedback loop (tolerance, stabilization window).</p>
+
+<h3 id="goals">The goals, and why they conflict</h3>
+<p>A few words to measure schedules with. For one job: its <dfn>turnaround time</dfn> (finish time minus arrival time), its <dfn>waiting time</dfn> (turnaround minus the time it actually ran), and its <dfn>response time</dfn> (first moment it runs minus arrival: how long until the user sees anything). For the whole system:</p>
+<div class="tablewrap"><table>
+  <tr><th>Goal</th><th>Measured as</th><th>Favoured by</th><th>Hurts</th></tr>
+  <tr><td><b>Throughput</b></td><td>jobs finished per second</td><td>few switches, big batches</td><td>response time</td></tr>
+  <tr><td><b>Latency</b></td><td>average or p99 turnaround / response</td><td>short jobs first, preemption</td><td>long jobs (they can starve)</td></tr>
+  <tr><td><b>Fairness</b></td><td>each user's share vs what they are owed</td><td>round robin, fair queues, DRF</td><td>average latency, utilisation</td></tr>
+  <tr><td><b>Utilisation</b></td><td>busy CPU and memory / total</td><td>tight packing, no idle machine</td><td>headroom for spikes</td></tr>
+  <tr><td><b>Deadlines</b></td><td>jobs that finish in time</td><td>earliest deadline first</td><td>everything without a deadline</td></tr>
+  <tr><td><b>Makespan</b></td><td>time until the last of a batch finishes</td><td>critical path first, balanced load</td><td>individual job latency</td></tr>
+</table></div>
+<p>No single rule wins on every line. A scheduler is a choice of which lines matter for this workload, so the first question in any design discussion is "what are we optimising?"</p>
+
+<!-- ============================================================ -->
+<h2 id="cpu">One CPU, many jobs: FCFS, SJF, SRPT, round robin, priorities, MLFQ</h2>
+<p><strong>The small example.</strong> Five jobs arrive at one CPU. Job A arrives at time 0 and needs 8 units of CPU time, B arrives at 1 and needs 4, C at 2 needs 2, D at 3 needs 1, E at 6 needs 3. The widget runs each policy on these jobs; type your own in the three fields (one number per job, A first).</p>
+
+<figure class="viz" data-viz="p48-cpu" data-title="CPU scheduling lab: the same five jobs under six policies" data-hint="Play FCFS: B to E wait behind the long A. Switch to SJF, then SRPT: C and D jump ahead, the average wait drops from 7.4 to 3.2, but A finishes last. Try RR with quantum 1, then 5. In MLFQ every job starts in the top queue, so the response time is 0."></figure>
+
+<p>What each policy does, and what the table under the widget shows for the default jobs:</p>
+<dl class="gloss">
+  <dt>FCFS (first come, first served)</dt><dd>Run jobs in arrival order, each to completion. Simple and fair in arrival order, but one long job at the front makes everyone behind it wait: the <dfn>convoy effect</dfn>. Average wait 7.4.</dd>
+  <dt>SJF (shortest job first)</dt><dd>When the CPU becomes free, start the waiting job with the smallest length. No preemption: a job that started keeps the CPU. Average wait 6.0, but A already started, so C and D still wait for it.</dd>
+  <dt>SRPT (shortest remaining processing time)</dt><dd>At every moment run the job with the least work <em>left</em>, preempting (interrupting) the current job when a shorter one arrives. Average wait 3.2. A, the long job, finishes last.</dd>
+  <dt>Round robin (RR)</dt><dd>Keep a FIFO queue; each job runs for at most one <dfn>time slice</dfn> (quantum) and then goes to the back. Nobody waits more than (n − 1) slices for a turn, so the response time is good (2.6 here), but the average wait is no better than SJF.</dd>
+  <dt>Priority</dt><dd>Run the most important waiting job (here 1 = most important), with preemption. Low-priority jobs can wait for ever while important work keeps arriving: <dfn>starvation</dfn>. The fix is <dfn>aging</dfn>: a job's priority improves the longer it waits.</dd>
+  <dt>MLFQ (multi-level feedback queue)</dt><dd>Several round-robin queues, short slices at the top. New jobs start at the top; a job that uses its whole slice moves down. Short and interactive jobs finish while still at the top; long jobs sink. A periodic boost moves everyone back up, so sunk jobs do not starve.</dd>
+</dl>
+
+<h3 id="srpt-proof">Why shortest-first minimises the average</h3>
+<p>Take any order where a longer job L runs right before a shorter job S. Swap them. S now finishes L time units earlier, and L finishes S time units later. Since S &lt; L, the total of finish times drops by L − S. Repeat until no longer job comes before a shorter one: that order is shortest-first, and no swap can improve it. This is the <dfn>exchange argument</dfn> from <a href="21-greedy-intervals.html#proof">page 21</a>. With all jobs present at time 0 it proves SJF optimal for average waiting time; with arrivals over time, the preemptive version SRPT is optimal for average response time (Schrage, 1968). The Java file <code>CpuSchedulers.java</code> checks both against a brute force over every order.</p>
+<div class="warn"><p><strong>The catch.</strong> SJF and SRPT need the job lengths in advance, and they starve long jobs: under steady load, a 10-second report can wait for ever behind a stream of 20 ms requests. Real systems estimate lengths from history (an exponential average of the last bursts), cap the wait with aging, or use MLFQ, which learns roughly how long a job is by watching whether it uses its slices.</p></div>
+
+<h3 id="quantum">Choosing the time slice</h3>
+<p>Round robin with a huge slice is FCFS. With a tiny slice, each switch costs a <dfn>context switch</dfn> (saving one thread's registers and loading another's, plus cold caches afterwards), and the CPU spends more time switching than working. A slice should be much longer than a switch (microseconds) and longer than a typical burst of interactive work, so that short jobs finish within one slice. Set the quantum to 1 and then 5 in the widget: response time and average wait move in opposite directions.</p>
+
+<p class="code-title">CpuSchedulers.java · SRPT, one tick at a time (the full file runs all six policies)</p>
+<pre class="code"><code>// each tick: run the arrived job with the least work left; ties keep the running job
+while (done &lt; n) {
+    for (int i = 0; i &lt; n; i++) if (jobs.get(i).arrival() == t) ready.add(i);
+    final int running = cur;
+    int pick = best(ready, (a, b) -&gt; left[a] != left[b] ? left[a] - left[b]
+            : a == running ? -1 : b == running ? 1 : a - b);
+    if (pick &lt; 0) { gantt.add(-1); t++; continue; }   // nothing waiting: idle
+    cur = pick;
+    if (first[cur] &lt; 0) first[cur] = t;                 // response time starts here
+    gantt.add(cur); left[cur]--; t++;
+    if (left[cur] == 0) { finish[cur] = t; done++; ready.remove(cur); cur = -1; }
+}</code></pre>
+<p>A tick loop costs O(total work × n). A real implementation keeps the ready jobs in a min-heap by remaining time and only wakes up at arrivals and completions, so each event costs O(log n), because a heap insert or removal walks one root-to-leaf path. LeetCode 1834 (<a href="#lc1834">below</a>) is exactly this, without preemption.</p>
+
+<!-- ============================================================ -->
+<h2 id="linux">How Linux does it: CFS, vruntime and EEVDF</h2>
+<p><strong>The problem at scale.</strong> A server runs thousands of threads: your JVM's request threads, GC threads, the kernel's own workers. The kernel cannot know job lengths, and it must be fair between processes while still letting a mouse click or a network packet be handled quickly.</p>
+<p><strong>CFS, the Completely Fair Scheduler</strong> (merged in Linux 2.6.23, per the kernel documentation), models an ideal CPU that runs all n runnable threads at the same time, each at 1/n speed. Each thread has a <dfn>vruntime</dfn> (virtual runtime: the CPU time it has received, scaled by its weight). CFS always runs the thread with the <em>smallest</em> vruntime, the one furthest behind its fair share. Runnable threads sit in a red-black tree ordered by vruntime, so the next thread is the leftmost node: finding it is O(1) with a cached pointer, and putting a thread back costs O(log n), because a red-black tree stays balanced.</p>
+<ul>
+  <li><strong>Weights.</strong> The <code>nice</code> value (−20 to 19) maps to a weight: nice 0 is 1024, and each step is about 1.25 times heavier or lighter (the kernel's <code>sched_prio_to_weight</code> table). A thread's vruntime grows more slowly when its weight is higher, so it gets a bigger share. Two threads one nice level apart split the CPU about 55% to 45%.</li>
+  <li><strong>Sleepers.</strong> A thread that slept for an hour would have a tiny vruntime and could then hog the CPU. CFS places waking threads near the tree's current minimum (<code>min_vruntime</code>) instead.</li>
+</ul>
+<p><strong>EEVDF.</strong> The kernel documentation says Linux began moving from CFS to <dfn>EEVDF</dfn> (Earliest Eligible Virtual Deadline First) in version 6.6. It keeps the idea of fair virtual time and adds a <dfn>lag</dfn> per task: how much CPU it is owed. Tasks with lag ≥ 0 are <em>eligible</em>; each gets a virtual deadline, and the eligible task with the earliest deadline runs. A task that asks for a shorter time slice gets an earlier deadline, so latency-sensitive work can run sooner without being given more total CPU.</p>
+<div class="note"><p><strong>What this means in a container.</strong> A Kubernetes CPU <em>limit</em> becomes a CFS bandwidth quota: CPU time per 100 ms period. A pod with limit 2 that runs 8 busy threads uses its 200 ms of quota in 25 ms of wall time and is then <dfn>throttled</dfn> (not allowed to run) for the remaining 75 ms. A GC pause or a burst of requests then shows up as p99 latency, even though average CPU looks low. Check <code>container_cpu_cfs_throttled_periods_total</code> before you raise thread counts. In current JDKs, <code>Runtime.availableProcessors()</code> inside a container follows the CPU limit, and the JVM sizes its GC threads and the common pool from that number.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="pools">Thread pools in Java: what ThreadPoolExecutor really does</h2>
+<p><strong>The concrete problem.</strong> You configure <code>new ThreadPoolExecutor(2, 10, 60, SECONDS, new LinkedBlockingQueue&lt;&gt;())</code>, expecting "2 threads normally, up to 10 under load". Under load you see 2 threads and a queue of 50,000 tasks. Nothing is broken: that is the documented rule.</p>
+<p><code>execute(task)</code> follows three steps, in this order (from the OpenJDK source):</p>
+<ol class="steps">
+  <li>If fewer than <b>core</b> threads exist, start a new thread with this task, even if other threads are idle.</li>
+  <li>Otherwise <b>offer</b> the task to the queue. If the queue accepts it, done.</li>
+  <li>Only if the queue refuses, start a new thread, up to <b>max</b>. If that is not possible either, call the <dfn>rejection policy</dfn> (what to do with a task that cannot be taken).</li>
+</ol>
+<p>So threads above core are created only when the queue is full. An unbounded queue is never full, so max is never used. Try it with your own burst:</p>
+
+<figure class="viz" data-viz="p48-pool" data-title="ThreadPoolExecutor.execute(): core, queue, max, reject" data-hint="Play with Bounded (3) and Abort: 2 core threads, 3 queued, 2 extra threads, then exceptions. Switch to Unbounded queue: only 2 threads ever run and the queue grows. Switch back to Bounded and pick CallerRuns: the caller runs a task itself and stops submitting, which slows the producer."></figure>
+
+<div class="tablewrap"><table>
+  <tr><th>Queue</th><th>Behaviour</th><th>Used by</th></tr>
+  <tr><td><code>LinkedBlockingQueue</code> (no bound)</td><td>Never full: pool stays at core size, queue grows until memory runs out.</td><td><code>Executors.newFixedThreadPool(n)</code> (core = max = n), and Spring Boot's default <code>applicationTaskExecutor</code> (core 8, queue capacity <code>Integer.MAX_VALUE</code>).</td></tr>
+  <tr><td><code>ArrayBlockingQueue(k)</code></td><td>Fills to k, then threads grow to max, then rejection. Memory is bounded.</td><td>What you usually want for a service, with an explicit rejection policy.</td></tr>
+  <tr><td><code>SynchronousQueue</code></td><td>Holds nothing: a task is handed to an idle thread or needs a new one.</td><td><code>Executors.newCachedThreadPool()</code> (core 0, max <code>Integer.MAX_VALUE</code>, idle threads die after 60 s): unbounded threads under a burst.</td></tr>
+  <tr><td><code>PriorityBlockingQueue</code></td><td>Takes the smallest task first: SJF or deadline order inside a pool. Unbounded, so the same max caveat.</td><td>Hand-built priority executors.</td></tr>
+</table></div>
+<div class="tablewrap"><table>
+  <tr><th>Rejection policy</th><th>What happens to the task that does not fit</th></tr>
+  <tr><td><code>AbortPolicy</code> (the default)</td><td>Throws <code>RejectedExecutionException</code> to the caller. Visible, and the caller can return 503.</td></tr>
+  <tr><td><code>CallerRunsPolicy</code></td><td>The submitting thread runs it itself. That thread cannot submit more meanwhile, so it is a simple form of backpressure (making a fast producer slow down to the consumer's speed). If the caller is a Tomcat request thread, that request becomes slow instead of failing.</td></tr>
+  <tr><td><code>DiscardPolicy</code></td><td>Drops it silently. Almost never what you want: nothing logs it.</td></tr>
+  <tr><td><code>DiscardOldestPolicy</code></td><td>Drops the oldest queued task and retries. Reasonable for "latest value wins" work, wrong for anything that must happen.</td></tr>
+</table></div>
+<p><code>PoolBehaviour.java</code> checks all of this on the real JDK class: with 20 blocked tasks, an unbounded queue gives 2 threads and 18 queued; <code>ArrayBlockingQueue(5)</code> gives 10 threads, 5 queued and 5 rejections.</p>
+
+<h3 id="little">Sizing a pool with Little's law</h3>
+<p><dfn>Little's law</dfn> says that in any stable system, the average number of items inside equals the arrival rate times the average time each item spends inside: <b>L = λ × W</b>. Read it as "how many are in flight = how many arrive per second × how long each stays".</p>
+<p><strong>Example.</strong> Your service receives 400 requests a second, and each calls a partner API that takes 50 ms. Requests in flight = 400 × 0.050 = 20. A pool of 20 threads is exactly full on average, so it queues at every small burst; give it about 30 to 40 and a bounded queue. If the partner slows to 500 ms, in flight becomes 200: the pool fills, the queue fills, and the rejection policy decides what your users see. That is why the pool for each slow dependency should be separate (a <dfn>bulkhead</dfn>; see the <a href="40-concurrent-structures.html#q40-thread-pools">thread-pool design question on page 40</a>).</p>
+<p>For CPU-bound work the rule is different: more threads than cores only adds switching. Use about one thread per core (the <code>ForkJoinPool</code> common pool uses <code>availableProcessors() − 1</code> workers plus the caller). For work that blocks on I/O, threads ≈ cores × (1 + wait time / CPU time).</p>
+<div class="why"><p><strong>Virtual threads change the question.</strong> With Java 21 virtual threads, a blocked thread costs a little heap, not an OS thread, so you stop sizing thread pools for I/O. The JVM runs virtual threads on a small <code>ForkJoinPool</code> of carrier threads (one per core by default), which is a work-stealing scheduler (<a href="40-concurrent-structures.html#stealing">page 40</a>). The limit you still need moves to the scarce resource: a <code>Semaphore</code> of 40 permits around the partner call, or the database connection pool's size.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="realtime">Deadlines and real-time scheduling</h2>
+<p><strong>The problem.</strong> Some work is late if it misses a time, not just slow: a car's brake controller every 10 ms, an audio buffer every 5 ms, a trading system's market-data handler. Average latency means nothing here; only "did every job meet its deadline" counts.</p>
+<p>Two classic rules for periodic tasks (each task i needs C<sub>i</sub> of CPU every period T<sub>i</sub>, and must finish before its next period starts):</p>
+<div class="versus">
+  <div><h4>Rate monotonic (RM)</h4><ul><li>Fixed priorities: the shorter the period, the higher the priority</li><li>Simple, works with any fixed-priority OS</li><li>Guaranteed if total utilisation ≤ n(2<sup>1/n</sup> − 1), which falls to about 69% for many tasks (Liu and Layland, 1973)</li></ul><div class="pick">Pick when the platform only offers fixed priorities.</div></div>
+  <div><h4>Earliest deadline first (EDF)</h4><ul><li>Dynamic: always run the job whose deadline is nearest</li><li>On one CPU with preemption it meets all deadlines whenever utilisation ≤ 100%</li><li>Under overload it fails badly: many jobs miss at once</li></ul><div class="pick">Pick when you can change priorities at run time. Linux <code>SCHED_DEADLINE</code> is EDF.</div></div>
+</div>
+<p>Utilisation is the sum of C<sub>i</sub> / T<sub>i</sub>: the fraction of the CPU the tasks need. Three tasks needing 1 ms every 4 ms, 2 ms every 6 ms and 1 ms every 8 ms use 0.25 + 0.33 + 0.125 = 71%. EDF schedules them; RM's simple test (78% for 3 tasks) also passes. EDF is the same greedy rule you use in <a href="#lc630">Course Schedule III</a>: do things in deadline order.</p>
+
+<h3 id="inversion">Priority inversion and priority inheritance</h3>
+<p><strong>The problem.</strong> Three threads share one CPU: H (high priority), M (medium), L (low). L takes a lock. H wakes up, needs the same lock, and blocks. Now M wakes up. M does not need the lock, and it outranks L, so M runs. L cannot finish its critical section and release the lock, so H waits for M, a thread less important than itself. This is <dfn>priority inversion</dfn>. How long H waits now depends on M, which may run for any length of time.</p>
+<figure class="viz" data-viz="p48-pinv" data-title="Three tasks and one lock" data-hint="Play with No protocol: H is blocked while M runs all 6 ticks. Raise M's work to 12: H's wait grows with it. Switch to Priority inheritance: L borrows H's priority, M cannot preempt it, and H finishes 6 ticks sooner."></figure>
+<ul>
+  <li><strong>Priority inheritance.</strong> While H waits for a lock held by L, L runs at H's priority. M can no longer preempt L, so L finishes the critical section and H gets the lock. H's wait is now bounded by the length of the critical section. POSIX offers it as <code>PTHREAD_PRIO_INHERIT</code> on a mutex; Linux implements it in its real-time mutexes.</li>
+  <li><strong>Priority ceiling.</strong> Each lock has a ceiling: the priority of the highest thread that ever uses it. Whoever takes the lock runs at that ceiling at once. This also prevents some deadlocks, but you must know every lock's users in advance.</li>
+</ul>
+<div class="note"><p><strong>Mars Pathfinder (1997).</strong> The best-known case: according to the account the flight-software team published afterwards, the lander kept resetting itself on Mars. A low-priority weather task held a mutex on a shared data bus; a high-priority bus task waited for it; medium-priority communication tasks kept running; a watchdog saw the high-priority task miss its deadline and reset the system. The fix was to turn on priority inheritance for that mutex in the VxWorks operating system, uploaded as a patch from Earth.</p></div>
+<p>In Java, thread priorities are only hints and <code>synchronized</code> and <code>ReentrantLock</code> do not do priority inheritance. The same shape appears anyway: a "high priority" request waits for a lock or a connection held by a batch job, and the batch job is starved of CPU by everything else. The fix is the same idea: keep critical sections short, and do not let low-priority work hold resources that high-priority work needs.</p>
+
+<!-- ============================================================ -->
+<h2 id="packing">Placing work on machines: bin packing</h2>
+<p><strong>The problem.</strong> You have pods of different sizes and nodes of a fixed size. Put them on as few nodes as possible (to save money), or place as many as possible on the nodes you have. In one dimension this is <dfn>bin packing</dfn>: items of sizes between 0 and 1, bins of size 1, use the fewest bins.</p>
+<p><strong>The obvious way.</strong> Try every assignment and keep the best. With 30 pods and 10 nodes that is 10<sup>30</sup> assignments. Bin packing is <dfn>NP-hard</dfn> (no algorithm is known that is always fast and always exact), so real schedulers use quick rules that are provably not far from the best:</p>
+<div class="tablewrap"><table>
+  <tr><th>Rule</th><th>Place each item…</th><th>Worst case (bins used vs optimum)</th></tr>
+  <tr><td><b>Next fit</b></td><td>in the current bin, or close it and open a new one</td><td>at most 2 × OPT</td></tr>
+  <tr><td><b>First fit</b></td><td>in the first bin with room</td><td>at most ⌊1.7 × OPT⌋ (Dósa and Sgall, 2013)</td></tr>
+  <tr><td><b>Best fit</b></td><td>in the bin it fills most tightly</td><td>also at most ⌊1.7 × OPT⌋</td></tr>
+  <tr><td><b>First fit decreasing (FFD)</b></td><td>sort items largest first, then first fit</td><td>at most 11/9 × OPT + 6/9 (Dósa, 2007), and this is tight</td></tr>
+</table></div>
+<p>Sorting first helps because big items are the hard ones: placed early, they each get a bin, and small items fill the gaps afterwards. Placed late, a big item finds every bin half full and needs a new one. FFD needs all items in advance, so it fits batch placement (planning a cluster, packing nightly jobs); first fit and best fit work <dfn>online</dfn> (one item at a time, as it arrives), which is what a pod scheduler does.</p>
+
+<h3 id="vector">Two resources at once, and fragmentation</h3>
+<p>A pod asks for CPU <em>and</em> memory. Now a node is full when <em>either</em> runs out. Picture a node as a square: CPU across, memory up. Each pod is a box of its CPU × memory; pods on one node stack from the bottom-left corner, so what is left is the box at the top right. A node with 6 CPU free but 1 GB of memory free has <dfn>stranded</dfn> CPU: no realistic pod can use it. When the free resources are scattered across nodes in pieces too small for the next pod, the cluster is <dfn>fragmented</dfn>: <code>kubectl describe pod</code> says <code>Insufficient cpu</code> although the dashboard shows 30% of CPU unused.</p>
+
+<figure class="viz" data-viz="p48-pack" data-title="Placing pods on nodes: CPU across, memory up" data-tag="try it" data-hint="Play Worst fit (LeastAllocated): the small pods spread over all three nodes, and the big 6/12 pod fits nowhere although 15 CPU are free. Switch to Best fit (MostAllocated): the small pods pack onto node 1 and the big pod fits. Then type 1/8 3/4 6/2 5/4 with 2 nodes: first fit leaves a pod Pending, FFD places all four."></figure>
+
+<p>Two scoring rules from Kubernetes appear in the widget, and they are the classic heuristics under other names. Kubernetes' <code>LeastAllocated</code> scores a node higher the more of it is <em>free</em> after placing the pod: that is <dfn>worst fit</dfn>, and it spreads pods out. <code>MostAllocated</code> scores a node higher the more of it is <em>used</em>: that is <dfn>best fit</dfn>, and it packs pods together.</p>
+<div class="versus">
+  <div><h4>Spread (LeastAllocated, the default)</h4><ul><li>Each node keeps headroom for a pod to grow and for bursts</li><li>Losing a node hurts fewer pods</li><li>Leaves no whole node free: big pods go Pending</li><li>Empty nodes rarely appear, so the cluster cannot shrink</li></ul><div class="pick">Pick for steady services on a fixed-size cluster.</div></div>
+  <div><h4>Pack (MostAllocated)</h4><ul><li>Fills nodes one by one; others stay empty</li><li>Big pods find room; empty nodes can be removed</li><li>Neighbours compete when they burst together</li><li>A node failure takes out more pods</li></ul><div class="pick">Pick for batch and autoscaled clusters where cost matters.</div></div>
+</div>
+
+<p class="code-title">BinPacking.java · filter, then score (first fit stops at the first node that passes)</p>
+<pre class="code"><code>for (int n = 0; n &lt; nodes; n++) {
+    if (usedCpu[n] + p.cpu() &gt; capCpu
+            || usedMem[n] + p.mem() &gt; capMem) continue;   // filter: does not fit
+    if (rule == Rule.FIRST_FIT) { chosen = n; break; }
+    double cpuUsed = 100.0 * (usedCpu[n] + p.cpu()) / capCpu;
+    double memUsed = 100.0 * (usedMem[n] + p.mem()) / capMem;
+    double score = rule == Rule.BEST_FIT
+            ? (cpuUsed + memUsed) / 2                     // MostAllocated
+            : ((100 - cpuUsed) + (100 - memUsed)) / 2;    // LeastAllocated
+    if (score &gt; bestScore) { bestScore = score; chosen = n; }
+}</code></pre>
+<p>Placing one pod costs O(nodes), because every node is filtered and scored once. The test file compares all four rules with an exact search (try every placement, with pruning) on 300 random cases, and checks FFD against its 11/9 bound in one dimension.</p>
+
+<!-- ============================================================ -->
+<h2 id="k8s">How the Kubernetes scheduler places a pod</h2>
+<p>kube-scheduler takes one pending pod at a time from a priority queue (higher <code>PriorityClass</code> first) and runs a pipeline of plugins:</p>
+<figure class="fig">
+<svg viewBox="0 0 440 178" role="img" aria-label="The scheduling cycle: queue, filter, score, then bind">
+  <defs><marker id="p48f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box" x="6" y="22" width="88" height="44" rx="8"/><text class="f-t" x="50" y="42" text-anchor="middle">queue</text><text class="f-s" x="50" y="58" text-anchor="middle">by priority</text>
+  <rect class="f-box y" x="118" y="22" width="92" height="44" rx="8"/><text class="f-t" x="164" y="42" text-anchor="middle">filter</text><text class="f-s" x="164" y="58" text-anchor="middle">can it run here?</text>
+  <rect class="f-box a" x="234" y="22" width="92" height="44" rx="8"/><text class="f-t" x="280" y="42" text-anchor="middle">score</text><text class="f-s" x="280" y="58" text-anchor="middle">how good is it?</text>
+  <rect class="f-box g" x="350" y="22" width="84" height="44" rx="8"/><text class="f-t" x="392" y="42" text-anchor="middle">bind</text><text class="f-s" x="392" y="58" text-anchor="middle">write nodeName</text>
+  <path class="f-line" d="M94,44 H114" marker-end="url(#p48f1)"/><path class="f-line" d="M210,44 H230" marker-end="url(#p48f1)"/><path class="f-line" d="M326,44 H346" marker-end="url(#p48f1)"/>
+  <text class="f-s" x="118" y="92">resources fit, taints,</text><text class="f-s" x="118" y="108">node affinity, ports,</text><text class="f-s" x="118" y="124">volumes, spread limits</text>
+  <text class="f-s" x="250" y="92">LeastAllocated,</text><text class="f-s" x="250" y="108">balance, affinity,</text><text class="f-s" x="250" y="124">image already there</text>
+  <path class="f-line f-dash" d="M164,130 V150 H50 V70" marker-end="url(#p48f1)"/>
+  <text class="f-s" x="58" y="168">no node passes: preempt lower priority, or stay Pending</text>
+</svg>
+<figcaption>One scheduling cycle per pod. Filter removes nodes where the pod cannot run; score ranks the rest from 0 to 100 per plugin, weighted; the best node wins (ties broken at random).</figcaption>
+</figure>
+<ul>
+  <li><strong>Filter</strong> plugins answer yes or no. <code>NodeResourcesFit</code> checks that the pod's <em>requests</em> fit in the node's allocatable resources minus the requests of pods already there. <code>TaintToleration</code>, <code>NodeAffinity</code>, <code>NodePorts</code>, volume plugins and <code>PodTopologySpread</code> (with <code>whenUnsatisfiable: DoNotSchedule</code>) remove more nodes.</li>
+  <li><strong>Score</strong> plugins rank what is left. In the default profile, <code>NodeResourcesFit</code> scores with the <code>LeastAllocated</code> strategy (configurable to <code>MostAllocated</code> or <code>RequestedToCapacityRatio</code>), <code>NodeResourcesBalancedAllocation</code> prefers nodes whose CPU and memory are used in similar proportion (less stranding), and taint, affinity, spread and image-locality plugins add their own scores with weights.</li>
+  <li><strong>Bind</strong> writes the chosen node into the pod. The kubelet on that node starts it.</li>
+  <li><strong>Preemption.</strong> If no node passes the filter, the <code>DefaultPreemption</code> plugin looks for a node where evicting lower-priority pods would make room, and evicts them.</li>
+  <li><strong>Large clusters.</strong> Filtering every node for every pod is slow at 5,000 nodes, so the scheduler stops after finding enough feasible nodes: a share of the cluster that shrinks as the cluster grows, but never fewer than 100 nodes or 5%. The result is good, not necessarily the best.</li>
+</ul>
+
+<h3 id="requests">Requests, limits and the rest, at the level you need</h3>
+<div class="grid2">
+  <div class="card"><h4>Requests</h4><p>What the scheduler packs with. A pod requesting 500m CPU (half a core) and 1 GiB reserves that much on its node, whether or not it uses it. Requests set too high waste nodes; too low, and nodes are overcommitted.</p></div>
+  <div class="card"><h4>Limits</h4><p>What the kernel enforces at run time. Above its CPU limit a container is throttled (CFS quota); above its memory limit it is killed (<code>OOMKilled</code>). The scheduler ignores limits.</p></div>
+  <div class="card"><h4>QoS classes</h4><p><code>Guaranteed</code> (requests = limits for every container), <code>Burstable</code> (some requests), <code>BestEffort</code> (none). Under memory pressure, BestEffort pods are usually the first the kubelet evicts.</p></div>
+  <div class="card"><h4>Taints, tolerations, affinity</h4><p>A taint on a node repels pods unless they tolerate it (GPU nodes, dedicated nodes). Affinity attracts pods to nodes or to each other; anti-affinity and topology spread keep replicas apart across nodes and zones.</p></div>
+</div>
+<p>Every one of these is a constraint that removes nodes in the filter step. Each makes the packing problem smaller and harder: a pod with a strict zone spread, a GPU toleration and a 16 GiB request may have only two feasible nodes in a 200-node cluster.</p>
+
+<!-- ============================================================ -->
+<h2 id="fair">Fair sharing: max-min, fair queuing and DRF</h2>
+<p><strong>The problem.</strong> Several tenants share one resource: a link, a request queue, a cluster. When there is enough for everyone, give everyone what they ask. When there is not, who gets what?</p>
+
+<h3 id="maxmin">Max-min fairness on one resource</h3>
+<p>The common answer is <dfn>max-min fairness</dfn>: make the smallest allocation as large as possible, then the next smallest, and so on. It works like filling water into glasses of different heights: raise everyone's share together; a user who has all they asked for drops out, and the rest keep rising.</p>
+<p><strong>Example.</strong> 10 units of bandwidth, four users asking for 2, 2.6, 4 and 5. An equal split is 2.5 each. User 1 needs only 2, so give 2 and split the other 8 three ways: 2.67 each. User 2 needs only 2.6: give it, split the remaining 5.4 two ways: 2.7 each. Final: 2, 2.6, 2.7, 2.7. Nobody can get more without taking from someone who has less.</p>
+
+<h3 id="wfq">Fair queuing for requests: weighted fair queuing and deficit round robin</h3>
+<p><strong>The problem.</strong> One API pool serves two tenants. Plain round robin takes one request from each tenant in turn. If tenant X sends 1,500-byte (or 1,500 ms) requests and tenant Y sends 100-byte ones, round robin gives X 15 times the capacity. Fairness must count work, not items.</p>
+<p><strong>Weighted fair queuing</strong> (WFQ) computes, for every item, the time it would finish under a perfectly fair "everyone at once" server, and sends items in that order. It is exact but needs a heap and virtual-time bookkeeping per item. <strong>Deficit round robin</strong> (DRR, Shreedhar and Varghese, 1995) gets nearly the same result in O(1) per item: each queue has a <dfn>deficit counter</dfn> (credit it has earned but not spent). Each round, add the queue's <dfn>quantum</dfn> (its weight in bytes or milliseconds) to the counter, then send items from its head while the counter covers them. Leftover credit carries over to the next round; a queue that empties loses it, so idle tenants cannot save up a burst.</p>
+<p class="code-title">DeficitRoundRobin.java · one round over all queues</p>
+<pre class="code"><code>for (Flow f : flows) {
+    if (f.items.isEmpty()) { f.deficit = 0; continue; }  // idle: no banking
+    f.deficit += f.quantum;                              // earn this round's credit
+    while (!f.items.isEmpty() &amp;&amp; f.items.peek() &lt;= f.deficit) {
+        int size = f.items.poll();
+        f.deficit -= size;                               // spend it
+        send(f, size);
+    }
+}</code></pre>
+<p>With equal quanta, the test sends 1,500-byte items from one tenant and 100-byte items from another, and both get the same bytes within 1%. With quanta 3000 and 1000 they get 3:1. Linux's <code>fq_codel</code> queueing discipline (RFC 8290) uses a modified DRR scheduler between flows; the same idea fits a multi-tenant job queue where the "size" is estimated milliseconds of work.</p>
+
+<h3 id="drf">Dominant Resource Fairness: fair shares of several resources</h3>
+<p><strong>The problem.</strong> A cluster has 9 CPUs and 18 GB of memory. User A runs tasks that each need ⟨1 CPU, 4 GB⟩; user B's tasks need ⟨3 CPU, 1 GB⟩. Max-min on CPU alone would ignore that A is memory-hungry; on memory alone it would ignore B's CPU. Giving each half of each resource wastes what the other cannot use.</p>
+<p><strong>The idea</strong> (Ghodsi et al., NSDI 2011). A user's <dfn>dominant share</dfn> is the largest of their shares across resources: A's tasks use 4/18 of memory but only 1/9 of CPU, so memory is A's <dfn>dominant resource</dfn>. <b>Dominant Resource Fairness</b> (DRF) applies max-min fairness to dominant shares: repeatedly give one more task to the user with the smallest dominant share, while it fits.</p>
+
+<figure class="viz" data-viz="p48-drf" data-title="DRF, one task at a time" data-hint="Play the paper's example: A ends with 3 tasks (12 of 18 GB = 67%), B with 2 tasks (6 of 9 CPU = 67%). Give user C a task of 1/1. Then try A = 2/2, B = 1/2 with 6 CPU and 21 GB: B gets 2 tasks, fewer than the 3 that half of each resource would give, because tasks come in whole units."></figure>
+
+<p>In the paper's example, DRF ends with A at 3 tasks (3 CPU, 12 GB) and B at 2 tasks (6 CPU, 2 GB): both have a dominant share of 2/3. The paper proves four properties for divisible demands: every user does at least as well as with an equal 1/n slice of each resource (<dfn>sharing incentive</dfn>), lying about your demands does not help (<dfn>strategy-proof</dfn>), nobody prefers another's allocation (<dfn>envy-free</dfn>), and no user can get more without someone getting less (<dfn>Pareto efficient</dfn>). With whole tasks the first one holds only approximately; the widget's last suggestion shows a case where it falls one task short, and <code>Drf.java</code> keeps that case as a comment.</p>
+<p class="code-title">Drf.java · progressive filling</p>
+<pre class="code"><code>while (true) {
+    int pick = -1; double lowest = Double.MAX_VALUE;
+    for (int u = 0; u &lt; users; u++) {                 // smallest dominant share
+        if (blocked[u]) continue;
+        double dom = dominantShare(tasks[u], perTask[u], capacity);
+        if (dom &lt; lowest) { lowest = dom; pick = u; }
+    }
+    if (pick &lt; 0) return tasks;                       // nobody's task fits any more
+    if (!fits(used, perTask[pick], capacity)) { blocked[pick] = true; continue; }
+    for (int r = 0; r &lt; res; r++) used[r] += perTask[pick][r];
+    tasks[pick]++;
+}</code></pre>
+<p>Each step costs O(users × resources) to find the lowest share; with a heap keyed by dominant share it is O(log users + resources). Where it runs: Hadoop YARN's Fair Scheduler offers a <code>drf</code> scheduling policy per queue, and its Capacity Scheduler compares multi-resource requests with a <code>DominantResourceCalculator</code> (both default to memory only). Apache Mesos, which the DRF authors also worked on, used DRF to decide which framework to offer resources to next.</p>
+
+<!-- ============================================================ -->
+<h2 id="dag">Scheduling a dependency graph: critical path and list scheduling</h2>
+<p><strong>The problem.</strong> A CI pipeline has eight steps: compile the core, then the API and the web module, run core tests, run integration tests after both modules, lint, build docs, and package at the end. You have two build agents. In what order should they take the steps?</p>
+<p><strong>Two lower bounds.</strong> The <dfn>critical path</dfn> is the longest chain of dependent steps, measured in time. No number of agents finishes sooner, because each step in the chain must wait for the one before. Total work divided by the number of agents is the other bound: m agents cannot do W units of work in less than W/m. The best possible <dfn>makespan</dfn> (time until everything is done) is at least the larger of the two.</p>
+<p><strong>List scheduling.</strong> Give every task a priority. Whenever an agent is free, it takes the ready task (all inputs done) with the highest priority. Never leave an agent idle when a task is ready. The good priority is the task's <dfn>bottom level</dfn>: the longest path from the task to the end, its own length included. Starting the tasks with the most work behind them first keeps the critical path moving.</p>
+
+<figure class="viz" data-viz="p48-dag" data-title="A build DAG on m workers" data-hint="Play Longest path first with 2 workers: A starts at once and everything ends at 13, the critical path. Switch to Shortest task first: lint and docs go first, A starts late, and the end moves to 14. Set workers to 1: the makespan is the total work, 22."></figure>
+
+<div class="why"><p><strong>Graham's bound, and why greedy is never terrible.</strong> Take the task that finishes last. Walk back through time: at every moment before it, either all m workers were busy, or some worker was idle, which a list scheduler only allows when nothing else was ready, so a task on the critical chain behind the last task was running. Busy moments add up to at most W/m, and the other moments to at most the critical path CP. So any list schedule finishes by <b>W/m + (1 − 1/m) × CP</b>, which is at most (2 − 1/m) times the optimum (Graham, 1966). With independent tasks sorted longest first, the bound improves to 4/3 − 1/(3m) (Graham, 1969).</p></div>
+<p class="code-title">ListScheduling.java · event loop (bottom levels computed in reverse topological order)</p>
+<pre class="code"><code>PriorityQueue&lt;Integer&gt; ready = new PriorityQueue&lt;&gt;(prio);   // e.g. highest bottom level
+PriorityQueue&lt;int[]&gt; running = new PriorityQueue&lt;&gt;(Comparator.comparingInt(a -&gt; a[0]));
+while (done &lt; n) {
+    while (free &gt; 0 &amp;&amp; !ready.isEmpty()) {          // never idle while work is ready
+        int v = ready.poll();
+        start[v] = t; free--;
+        running.add(new int[]{t + dur[v], v});
+    }
+    t = running.peek()[0];                             // jump to the next finish
+    while (!running.isEmpty() &amp;&amp; running.peek()[0] == t) {
+        int v = running.poll()[1]; free++; done++;
+        for (int s : succ.get(v)) if (--waiting[s] == 0) ready.add(s);
+    }
+}</code></pre>
+<p>The cost is O((V + E) log V): every task enters and leaves each heap once, and every edge is followed once when its source finishes. The test runs 1,000 random DAGs with three priority rules and checks the lower bounds, the dependency order and Graham's bound.</p>
+<ul>
+  <li><strong>Unlimited workers.</strong> With as many agents as tasks, the answer is just the critical path: <a href="#lc2050">LeetCode 2050</a> below, a longest path in a DAG computed in topological order.</li>
+  <li><strong>Airflow</strong> runs a task when its upstream tasks have succeeded, limited by pools and concurrency settings. Its <code>priority_weight</code> with the default <code>weight_rule</code> of <code>downstream</code> sums the weights of all downstream tasks, so tasks with much work behind them go first: a cousin of the bottom-level rule.</li>
+  <li><strong>Spark</strong> splits a job into <dfn>stages</dfn> at shuffle boundaries (where data must be regrouped across machines), runs a stage when its parent stages are done, and runs one task per partition inside a stage. A slow task (a <dfn>straggler</dfn>, often from a skewed key) delays the whole stage, which is why Spark can launch a speculative copy of it.</li>
+  <li><strong>Build tools</strong> such as Gradle and Bazel run their task graphs on a fixed number of workers in a similar way; page 49 covers build graphs.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="autoscale">Autoscaling as a control loop</h2>
+<p><strong>The problem.</strong> Load changes over the day. Too few replicas and latency explodes; too many and you pay for idle pods. You want the number of replicas to follow the load, automatically.</p>
+<p><strong>The Horizontal Pod Autoscaler (HPA)</strong> is a feedback loop. Every 15 seconds by default it reads a metric (say average CPU utilisation as a percentage of the pods' CPU request) and computes, per the Kubernetes documentation:</p>
+<p style="text-align:center"><b>desired = ⌈ current replicas × current metric / target metric ⌉</b></p>
+<p>Read it as: "if pods are twice as busy as the target, run twice as many". Four pods at 120% CPU with a 60% target become ⌈4 × 120/60⌉ = 8. The documented details that keep it stable:</p>
+<ul>
+  <li><strong>Tolerance.</strong> No action if the ratio is within ±0.1 of 1 (the default, set by <code>--horizontal-pod-autoscaler-tolerance</code> on the controller manager). Kubernetes 1.33 added a per-HPA <code>tolerance</code> field behind the <code>HPAConfigurableTolerance</code> feature gate.</li>
+  <li><strong>Scale-down stabilization window.</strong> Before scaling down, the HPA takes the <em>highest</em> recommendation of the last 300 seconds (default). A short dip does not remove pods. Scaling up has no window by default.</li>
+  <li><strong>Rate limits.</strong> By default it may add at most 100% of the current pods or 4 pods per 15 seconds, whichever is more; scale-down policies can be set too.</li>
+  <li><strong>Pods that are starting.</strong> Pods not yet ready, or missing metrics, are counted conservatively: when scaling up, a not-yet-ready pod counts as 0% busy, so the HPA does not add pods for load that the starting pods will absorb.</li>
+</ul>
+
+<figure class="viz" data-viz="p48-hpa" data-title="The HPA loop over one hour" data-tag="trade-off" data-hint="Spike, defaults: replicas jump to cover the spike and stay up 5 minutes after it. Switch to Noisy steady and set tolerance 0 and window 0: the replica count changes almost every 15 seconds. Then pick Ignore starting pods with startup 120 s on the Spike: the loop overshoots to the maximum."></figure>
+
+<p>Three effects from control theory show up in the widget:</p>
+<ul>
+  <li><strong>Delay causes overshoot.</strong> A new pod takes a minute to start. A loop that keeps seeing "too busy" during that minute keeps adding pods, and ends far above what is needed. Counting starting pods (as the HPA does) removes most of it; slow startup (a JVM warming up) still means a period of overload after each step.</li>
+  <li><strong>Noise causes flapping.</strong> With no tolerance, every 5% wobble in load changes the replica count. Each change costs a pod start or a drained connection pool. <dfn>Hysteresis</dfn> (reacting at a different threshold going up than going down, or not reacting to small changes) stops it: the tolerance band and the scale-down window are both forms of it.</li>
+  <li><strong>Damping costs capacity.</strong> The 300-second window holds extra pods after every spike. Move the window slider and watch pod-hours (cost) and scaling changes (stability) trade against each other.</li>
+</ul>
+<p class="code-title">HpaSimulation.java · one decision</p>
+<pre class="code"><code>double util = load / (ready * capacityPerPod);           // average over ready pods
+double ratio = util / target;
+int base = ready;
+if (ratio &gt; 1) {                                          // scale up: starting pods
+    ratio = (util * ready / current) / target;            // count as 0% busy
+    base = current;
+    if (ratio &lt;= 1) return current;
+}
+if (Math.abs(ratio - 1) &lt;= tolerance) return current;    // inside the band: no change
+return (int) Math.ceil(base * ratio);</code></pre>
+
+<h3 id="queue-scaling">Scaling on queue length instead of CPU</h3>
+<p>CPU is a poor signal for consumers of a queue: a consumer that waits on a database is slow at 20% CPU. Scale on what you care about. For a Kafka or SQS consumer that is the backlog: with a target of 100 messages per replica and a backlog of 2,400, the HPA formula asks for 24 replicas. <dfn>KEDA</dfn> (Kubernetes Event-Driven Autoscaling) acts as a metrics server for the HPA for such sources (queue length, consumer lag, a Prometheus query), and also scales a deployment to and from zero when there are no events. For latency targets, scale on requests per second per pod, which you can measure in advance against p99, rather than on p99 itself, which reacts late and non-linearly.</p>
+<div class="note"><p><strong>Two loops on top of each other.</strong> The HPA adds pods; if they do not fit, they stay Pending, and the Cluster Autoscaler (or Karpenter) sees unschedulable pods and adds nodes, which takes minutes. Removing nodes needs nodes that are empty or can be drained, which is where packing (<code>MostAllocated</code>) helps. Tune the two together: a fast pod loop on a slow node loop still waits for the slow one.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="choose">Choosing a scheduling rule</h2>
+<div class="decide">
+  <div class="q">Jobs share one worker and you know (or can estimate) their lengths?</div><div class="a">Shortest first (SJF, SRPT) for the lowest average; add aging or a maximum wait so long jobs do not starve.</div>
+  <div class="q">Unknown lengths, interactive users?</div><div class="a">Round robin with a sensible slice, or MLFQ, which favours short work without knowing it in advance.</div>
+  <div class="q">Hard deadlines?</div><div class="a">EDF if priorities can change at run time; rate monotonic with fixed priorities. Keep utilisation well under the bound.</div>
+  <div class="q">Several tenants share a queue?</div><div class="a">Weighted fair queuing or deficit round robin, with weights per tenant and size measured in work, not items.</div>
+  <div class="q">Several tenants share several resources?</div><div class="a">DRF (YARN <code>drf</code>, or your own allocator).</div>
+  <div class="q">Placing work on machines?</div><div class="a">Spread (LeastAllocated) for headroom and availability; pack (MostAllocated, best fit) for cost and room for big jobs; FFD when you plan a batch in advance.</div>
+  <div class="q">Tasks with dependencies?</div><div class="a">List scheduling with longest-path-first priorities; compare the result with max(critical path, work / m).</div>
+  <div class="q">Capacity should follow load?</div><div class="a">A feedback loop with a tolerance band, a scale-down window, and a metric that leads latency (requests per pod, queue backlog).</div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Linux CFS / EEVDF</span><span>Linux SCHED_DEADLINE</span><span>ThreadPoolExecutor</span><span>ForkJoinPool</span><span>kube-scheduler</span><span>Horizontal Pod Autoscaler</span><span>KEDA</span><span>YARN Fair and Capacity schedulers</span><span>Airflow</span><span>Spark</span><span>fq_codel</span></div>
+<ul>
+  <li><strong>Linux</strong> runs CFS (and from 6.6, EEVDF) for normal threads, <code>SCHED_FIFO</code> and <code>SCHED_RR</code> fixed-priority classes for real-time threads, and <code>SCHED_DEADLINE</code>, documented in the kernel as EDF with bandwidth reservations.</li>
+  <li><strong>Java</strong>: <code>ThreadPoolExecutor</code> (core, queue, max, rejection), <code>ScheduledThreadPoolExecutor</code> (a heap of tasks by due time; see <a href="32-rate-limiting-scheduling.html#timers">page 32</a>), <code>ForkJoinPool</code> (work stealing), and virtual threads on a ForkJoinPool of carriers.</li>
+  <li><strong>Spring Boot</strong> auto-configures an <code>applicationTaskExecutor</code> for <code>@Async</code> with 8 core threads and an unbounded queue, so it never grows past 8 threads. Set <code>spring.task.execution.pool.queue-capacity</code> if you want max size to matter.</li>
+  <li><strong>Kubernetes</strong>: kube-scheduler (filter, score, bind, preemption), the HPA (the formula, tolerance, windows), the Cluster Autoscaler and Karpenter (nodes for Pending pods), and the descheduler (moves pods later to undo fragmentation or imbalance).</li>
+  <li><strong>Data platforms</strong>: YARN's Fair Scheduler (fair shares, optional DRF per queue) and Capacity Scheduler (guaranteed queue capacities, optional dominant-resource comparison), Spark's DAG scheduler and its FIFO or FAIR pools, Airflow's scheduler with pools and priority weights.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Head-of-line blocking.</strong> One slow task type shares a FIFO pool with fast ones: report exports and health checks on the same executor. Separate pools per class of work, or a priority queue with aging.</li>
+  <li><strong>The unbounded queue.</strong> <code>newFixedThreadPool</code> or the Spring default executor under sustained overload: the queue grows, latency grows with it, and finally the heap runs out. Bound the queue and decide what rejection means.</li>
+  <li><strong>CPU throttling.</strong> A CPU limit below what bursts need throttles the container in the middle of requests. Watch throttled periods; many teams set CPU requests and leave CPU limits off for latency-sensitive services.</li>
+  <li><strong>Pending with free capacity.</strong> Fragmentation, requests far above real usage, or constraints (spread, affinity, taints) leaving no feasible node. <code>kubectl describe pod</code> lists the reason per node group.</li>
+  <li><strong>Noisy neighbours.</strong> Tight packing puts two services that peak at the same time on one node. Requests that match real peaks, anti-affinity for replicas, and spreading critical services.</li>
+  <li><strong>Starvation of the low tier.</strong> Strict priorities with constant high-priority load: the batch tier never runs, or is preempted forever. Give it a guaranteed minimum share or use weights instead of strict order.</li>
+  <li><strong>Autoscaler thrash.</strong> No tolerance or window, a noisy metric, slow startup, or two autoscalers (an HPA and a VPA, or two HPAs) acting on the same pods.</li>
+  <li><strong>Priority inversion in disguise.</strong> A high-priority request waits for a database connection held by a batch query that is itself waiting for CPU. Separate connection pools by priority.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="problems">Interview problems</h2>
+<p>Scheduling problems in coding interviews almost always reduce to "simulate time with one or two heaps". Some are worked on other pages: <a href="12-heaps.html#lc621">Task Scheduler (LeetCode 621)</a> fills idle slots around the most frequent task, <a href="12-heaps.html#lc502">IPO (LeetCode 502)</a> is two heaps where projects unlock as capital grows, and <a href="21-greedy-intervals.html#lc253">Meeting Rooms II (LeetCode 253)</a> counts overlapping intervals with a min-heap of end times. Four more, each tied to a section above:</p>
+
+<details class="sol" id="lc1834">
+  <summary><span class="badge medium">medium</span> Single-Threaded CPU — LeetCode 1834</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> <code>tasks[i] = [enqueueTime, processingTime]</code>. One CPU: when it is free, it starts the available task with the shortest processing time (ties: smallest index) and runs it to the end. If nothing is available, it waits for the next task. Return the order in which tasks run.</p>
+    <p><strong>Example.</strong> <code>[[1,2],[2,4],[3,2],[4,1]]</code> gives <code>[0,2,3,1]</code>: task 0 runs 1 to 3; at 3, tasks 1 and 2 are waiting and 2 is shorter; at 5, task 3 (length 1) beats task 1.</p>
+    <p><strong>The idea.</strong> This is non-preemptive SJF from <a href="#cpu">the CPU section</a>. Sort task indexes by enqueue time. Keep a min-heap of available tasks by (processing time, index). When the heap is empty, jump the clock to the next arrival instead of ticking. Cost O(n log n) for the sort and the heap operations. Use a <code>long</code> clock: n × 10<sup>9</sup> overflows an int.</p>
+<pre class="code"><code>public int[] getOrder(int[][] tasks) {
+    int n = tasks.length;
+    Integer[] byTime = new Integer[n];
+    for (int i = 0; i &lt; n; i++) byTime[i] = i;
+    Arrays.sort(byTime, Comparator.comparingInt(i -&gt; tasks[i][0]));
+    PriorityQueue&lt;Integer&gt; ready = new PriorityQueue&lt;&gt;((a, b) -&gt;
+            tasks[a][1] != tasks[b][1] ? Integer.compare(tasks[a][1], tasks[b][1]) : Integer.compare(a, b));
+    int[] order = new int[n];
+    long time = 0;
+    int next = 0, k = 0;
+    while (k &lt; n) {
+        if (ready.isEmpty() &amp;&amp; time &lt; tasks[byTime[next]][0]) time = tasks[byTime[next]][0];
+        while (next &lt; n &amp;&amp; tasks[byTime[next]][0] &lt;= time) ready.add(byTime[next++]);
+        int t = ready.poll();
+        order[k++] = t;
+        time += tasks[t][1];
+    }
+    return order;
+}</code></pre>
+  </div>
+</details>
+
+<details class="sol" id="lc1882">
+  <summary><span class="badge medium">medium</span> Process Tasks Using Servers — LeetCode 1882</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> <code>servers[i]</code> is a server's weight; task j arrives at second j and takes <code>tasks[j]</code> seconds. Each task goes to the free server with the smallest weight (ties: smallest index). If none is free, it waits until one is, then picks the same way among those freed. Tasks are assigned in order. Return the server for each task.</p>
+    <p><strong>Example.</strong> servers <code>[3,3,2]</code>, tasks <code>[1,2,3,2,1,2]</code> gives <code>[2,2,0,2,1,2]</code>.</p>
+    <p><strong>The idea.</strong> This is a tiny cluster scheduler: a filter (is the server free?) and a score (weight, then index). Keep two heaps: free servers by (weight, index), and busy servers by (time it becomes free, weight, index). Before assigning task j, move every busy server that is free by time j into the free heap. If the free heap is empty, jump the clock to the earliest busy server and move it (and any freed at the same moment). Cost O((n + m) log n).</p>
+<pre class="code"><code>public int[] assignTasks(int[] servers, int[] tasks) {
+    PriorityQueue&lt;Integer&gt; free = new PriorityQueue&lt;&gt;((a, b) -&gt;
+            servers[a] != servers[b] ? Integer.compare(servers[a], servers[b]) : Integer.compare(a, b));
+    PriorityQueue&lt;long[]&gt; busy = new PriorityQueue&lt;&gt;((a, b) -&gt; a[0] != b[0] ? Long.compare(a[0], b[0])
+            : servers[(int) a[1]] != servers[(int) b[1]] ? Integer.compare(servers[(int) a[1]], servers[(int) b[1]])
+            : Long.compare(a[1], b[1]));                       // {time it becomes free, server}
+    for (int i = 0; i &lt; servers.length; i++) free.add(i);
+    int[] ans = new int[tasks.length];
+    long time = 0;
+    for (int j = 0; j &lt; tasks.length; j++) {
+        time = Math.max(time, j);
+        if (free.isEmpty()) time = Math.max(time, busy.peek()[0]);
+        while (!busy.isEmpty() &amp;&amp; busy.peek()[0] &lt;= time) free.add((int) busy.poll()[1]);
+        int s = free.poll();
+        ans[j] = s;
+        busy.add(new long[]{time + tasks[j], s});
+    }
+    return ans;
+}</code></pre>
+  </div>
+</details>
+
+<details class="sol" id="lc630">
+  <summary><span class="badge hard">hard</span> Course Schedule III — LeetCode 630</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> <code>courses[i] = [duration, lastDay]</code>. You take one course at a time, starting on day 1; a course must be finished by its last day. Return the most courses you can take.</p>
+    <p><strong>Example.</strong> <code>[[100,200],[200,1300],[1000,1250],[2000,3200]]</code> gives 3.</p>
+    <p><strong>The idea.</strong> Two facts from <a href="#realtime">the deadlines section</a>. First, a set of courses can be done if and only if doing them in deadline order (EDF) meets every deadline. So go through courses sorted by last day. Second, keep the chosen set in a max-heap by duration. Add each course; if the running total passes its last day, drop the <em>longest</em> course chosen so far. Dropping the longest keeps the count the same and leaves the most time for later courses (an exchange argument again). Cost O(n log n).</p>
+<pre class="code"><code>public int scheduleCourse(int[][] courses) {
+    int[][] c = courses.clone();
+    Arrays.sort(c, Comparator.comparingInt(x -&gt; x[1]));       // earliest deadline first
+    PriorityQueue&lt;Integer&gt; taken = new PriorityQueue&lt;&gt;(Comparator.reverseOrder());
+    int total = 0;
+    for (int[] course : c) {
+        taken.add(course[0]);
+        total += course[0];
+        if (total &gt; course[1]) total -= taken.poll();          // over the deadline: drop the longest
+    }
+    return taken.size();
+}</code></pre>
+  </div>
+</details>
+
+<details class="sol" id="lc2050">
+  <summary><span class="badge hard">hard</span> Parallel Courses III — LeetCode 2050</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> n courses, <code>time[i]</code> months each, and <code>relations[j] = [prev, next]</code> (1-indexed): prev must finish before next starts. Any number of courses can run at once. Return the minimum number of months to finish all.</p>
+    <p><strong>Example.</strong> n = 3, relations <code>[[1,3],[2,3]]</code>, time <code>[3,2,5]</code> gives 8: course 3 starts when the slower of 1 and 2 ends (month 3) and takes 5.</p>
+    <p><strong>The idea.</strong> With unlimited workers, the answer is the critical path from <a href="#dag">the DAG section</a>. Process courses in topological order (Kahn's algorithm, <a href="16-graphs-advanced.html#topo">page 16</a>); a course finishes at its own time plus the latest finish among its prerequisites. Cost O(n + E), because each course and each relation is handled once.</p>
+<pre class="code"><code>public int minimumTime(int n, int[][] relations, int[] time) {
+    List&lt;List&lt;Integer&gt;&gt; next = new ArrayList&lt;&gt;();
+    for (int i = 0; i &lt; n; i++) next.add(new ArrayList&lt;&gt;());
+    int[] indeg = new int[n], finish = new int[n];
+    for (int[] r : relations) { next.get(r[0] - 1).add(r[1] - 1); indeg[r[1] - 1]++; }
+    Deque&lt;Integer&gt; q = new ArrayDeque&lt;&gt;();
+    for (int i = 0; i &lt; n; i++) if (indeg[i] == 0) { q.add(i); finish[i] = time[i]; }
+    int best = 0;
+    while (!q.isEmpty()) {
+        int v = q.poll();
+        best = Math.max(best, finish[v]);
+        for (int w : next.get(v)) {
+            finish[w] = Math.max(finish[w], finish[v] + time[w]);
+            if (--indeg[w] == 0) q.add(w);
+        }
+    }
+    return best;
+}</code></pre>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>System design questions where the answer is mostly a scheduling or allocation algorithm. Each answer names the algorithm, the data structures, the numbers and the failure cases.</p>
+
+<details class="sol" id="q48-cron">
+  <summary><span class="badge hard">hard</span> Design a job scheduler that runs 1 million cron jobs reliably · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Users register jobs with a cron expression and an HTTP or queue target. Each job fires within a few seconds of its time, at least once, and never twice at the same time if it says so. 1 million jobs; peaks where 50,000 jobs are due in the same minute (every hour at :00).</p>
+    <p><strong>Storage.</strong> A jobs table (id, cron, next_run_at, owner, target, concurrency policy) with an index on <code>next_run_at</code>. The next fire time is computed when a job is created and after every run, so the scheduler never parses cron expressions in its hot loop.</p>
+    <p><strong>Finding due jobs.</strong> Shard jobs by id hash into, say, 64 partitions; each scheduler instance owns some partitions (a lease in the database, or Kafka partition assignment). Every second, an instance claims due jobs: <code>SELECT … WHERE next_run_at &lt;= now() AND partition IN (…) ORDER BY next_run_at LIMIT 500 FOR UPDATE SKIP LOCKED</code>, sets the next fire time and writes a run record, in one transaction. Locally it can keep the next few minutes in a heap or a timing wheel (<a href="32-rate-limiting-scheduling.html#wheel">page 32</a>) to fire on the second.</p>
+    <p><strong>Running.</strong> The scheduler does not run the work itself: it puts a run message on a queue, and workers execute it. Workers are a separate pool sized by Little's law (jobs per second × average duration), scaled on queue backlog (KEDA).</p>
+    <p><strong>The :00 peak.</strong> Add jitter for jobs that allow it ("hourly" becomes a fixed random minute per job), and give the run queue per-tenant fair queuing (DRR) so one tenant's 20,000 hourly jobs do not delay everyone else's.</p>
+    <p><strong>Exactly when it matters.</strong> At-least-once delivery plus an idempotency key per run (job id + scheduled time) at the target. For "no overlapping runs", a per-job lease that the worker renews; a new run is skipped or queued while the lease is held. Missed runs after an outage: a per-job policy (run once now, run all missed, or skip).</p>
+  </div>
+</details>
+
+<details class="sol" id="q48-fair-api">
+  <summary><span class="badge medium">medium</span> Design a fair multi-tenant request queue in front of an expensive API · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> One backend (a report generator or an LLM endpoint) can handle 200 concurrent requests. 500 tenants share it; a few send most of the traffic. A small tenant's request should not wait behind a large tenant's backlog. Paid tiers get more.</p>
+    <p><strong>Admission.</strong> A token bucket per tenant (<a href="32-rate-limiting-scheduling.html#token-bucket">page 32</a>) rejects traffic far above the plan with 429. What passes goes into a queue per tenant, bounded, so one tenant's backlog cannot use all memory.</p>
+    <p><strong>Ordering between tenants.</strong> Deficit round robin over the non-empty tenant queues, with a quantum proportional to the tier's weight (say 1, 3, 10). Measure size in estimated cost (tokens, rows or milliseconds from past requests), not request count, otherwise a tenant with heavy requests gets more. An idle tenant's credit resets, so it cannot bank a burst. The result is weighted max-min fairness: a light tenant gets everything it asks; heavy tenants split the rest by weight.</p>
+    <p><strong>Concurrency.</strong> A semaphore of 200 permits in front of the backend; the DRR dispatcher takes the next item whenever a permit frees. Keep per-tenant in-flight caps as well, so one tenant with long requests cannot hold all 200 permits.</p>
+    <p><strong>Several dispatcher instances.</strong> Fairness per instance is usually enough if tenants are hashed to instances evenly; for strict global fairness keep the queues in one place (Redis sorted sets keyed by virtual finish time) at the cost of an extra hop.</p>
+    <p><strong>Observe.</strong> Queue wait per tenant and tier (p50, p99), rejections, and the share each tenant actually got against its weight.</p>
+  </div>
+</details>
+
+<details class="sol" id="q48-gpu">
+  <summary><span class="badge hard">hard</span> Place ML training jobs on a cluster of GPU nodes · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> 100 nodes with 8 GPUs each. Jobs ask for 1, 2, 4, 8 or 64 GPUs. A multi-GPU job must get all its GPUs at once (a job with 63 of 64 is useless), ideally on few nodes with fast links. Several teams share the cluster with quotas.</p>
+    <p><strong>Packing, not spreading.</strong> Small jobs must not scatter over every node, or no node ever has 8 free GPUs for a big job. Use best fit (most-allocated scoring) for small jobs, so they fill partly used nodes first and leave whole nodes free. This is the fragmentation from the <a href="#vector">packing section</a>, with GPUs as the scarce dimension; CPU and memory per GPU must also fit, or GPUs get stranded.</p>
+    <p><strong>All or nothing.</strong> <dfn>Gang scheduling</dfn>: a 64-GPU job is placed only when 8 whole nodes can be reserved together. Without it, two big jobs each grab half the GPUs and wait for ever for the rest. On Kubernetes this needs a batch scheduler or plugin with gang support (Volcano, or Kueue for queueing and quotas) rather than the default one-pod-at-a-time cycle.</p>
+    <p><strong>Topology.</strong> Prefer nodes in the same rack or under the same network switch for a multi-node job: score placements by link speed, not only free GPUs.</p>
+    <p><strong>Fairness between teams.</strong> Each team gets a guaranteed quota; idle quota is lent to others, and reclaimed by preemption when the owner needs it. With GPUs, CPU and memory as resources, DRF gives a sound rule for the order in which waiting teams are served. Preemption must checkpoint first, so training jobs must save state regularly.</p>
+    <p><strong>Waiting big jobs.</strong> Strict FIFO with a 64-GPU job at the head idles the cluster; letting small jobs jump ahead starves the big one. <dfn>Backfilling</dfn>: reserve a future start time for the big job, and let smaller jobs run now only if they will finish before that time (needs runtime estimates).</p>
+  </div>
+</details>
+
+<details class="sol" id="q48-p99">
+  <summary><span class="badge medium">medium</span> Design autoscaling that keeps p99 latency under 200 ms · system design</summary>
+  <div class="sol-body">
+    <p><strong>Measure the capacity first.</strong> Load-test one pod: find the requests per second at which its p99 crosses 200 ms (say 120 req/s). That number is what the autoscaler needs, not a CPU percentage.</p>
+    <p><strong>Metric and target.</strong> Scale on requests per second per pod (a custom metric through Prometheus Adapter or KEDA), with the target below the knee: 80 req/s, which leaves 50% headroom for the time it takes new pods to arrive. CPU is a fallback for when traffic is not the bottleneck. Do not scale on p99 directly: it rises late (after the queue has formed) and not in proportion to load, so the proportional HPA formula over- and under-reacts.</p>
+    <p><strong>Speed up.</strong> Scale-up with no window and an aggressive policy; pod startup is the delay that matters, so cut it: a readiness probe that passes only after warm-up, class data sharing or a smaller image, and a minimum replica count that covers the normal morning ramp. For known peaks, scheduled scaling ahead of time.</p>
+    <p><strong>Calm down.</strong> A scale-down window of 5 to 10 minutes and a policy that removes at most 10 to 20% per minute, so a short dip does not drop capacity right before the next burst.</p>
+    <p><strong>Nodes.</strong> The HPA's new pods need nodes: keep a little spare node capacity (a low-priority placeholder deployment that is preempted when real pods need the room), or new pods wait minutes for the Cluster Autoscaler.</p>
+    <p><strong>Protect the tail anyway.</strong> Load shedding when in-flight requests per pod exceed a limit (fast 503 instead of slow 200), timeouts shorter than the client's, and a bounded request queue: autoscaling handles minutes, shedding handles seconds.</p>
+  </div>
+</details>
+
+<details class="sol" id="q48-pending">
+  <summary><span class="badge medium">medium</span> Pods stay Pending although the cluster shows free CPU. Find out why and fix it · system design</summary>
+  <div class="sol-body">
+    <p><strong>Read the reason.</strong> <code>kubectl describe pod</code> shows the scheduler's event, for example <code>0/12 nodes are available: 7 Insufficient cpu, 3 node(s) had untolerated taint, 2 node(s) didn't match pod anti-affinity rules</code>. Each node failed one filter; the counts tell you which filter matters.</p>
+    <p><strong>"Insufficient cpu" with free CPU.</strong> The scheduler packs by <em>requests</em>, not usage. A dashboard of actual CPU can show 30% used while requests total 95%. And free requests can be fragmented: 1.5 CPU free on each of 8 nodes cannot host a 2-CPU pod. Fixes: right-size requests from real usage (VPA recommendations, p95 of usage), use smaller pods, switch scoring to <code>MostAllocated</code> or run the descheduler so free space collects on fewer nodes, or let the Cluster Autoscaler add a node.</p>
+    <p><strong>Constraints.</strong> A <code>topologySpreadConstraints</code> with <code>DoNotSchedule</code> and maxSkew 1 can block a pod when one zone is full; required anti-affinity allows at most one replica per node, so replicas above the node count are Pending. Use preferred rules or <code>ScheduleAnyway</code> where strictness is not needed.</p>
+    <p><strong>Taints and node selectors.</strong> GPU or dedicated nodes tainted without the pod tolerating them, or a node selector for a label that no node has.</p>
+    <p><strong>Other causes.</strong> A <code>PersistentVolumeClaim</code> bound to a volume in another zone, a <code>ResourceQuota</code> in the namespace (that error shows on the ReplicaSet, not the pod), or a pod priority too low to preempt anything.</p>
+  </div>
+</details>
+
+<details class="sol" id="q48-batch">
+  <summary><span class="badge medium">medium</span> Share a batch cluster between an ETL team and a data-science team, fairly · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> ETL jobs are CPU-heavy and must finish by 6:00; notebooks and training are memory-heavy and interactive. Each team paid for half the cluster. Neither should wait when the other is idle.</p>
+    <p><strong>Shares.</strong> Two queues with guaranteed capacity (50% each) and the right to borrow idle capacity up to a maximum, as in YARN's Capacity Scheduler or Kueue's cohorts. Because the teams stress different resources, compare their usage with dominant shares (DRF): an ETL job using 40% of CPU and 5% of memory counts as 40%.</p>
+    <p><strong>Deadlines.</strong> The ETL graph has a critical path; compute it from past run times and start the nightly run early enough that critical path plus a margin ends before 6:00. Within the run, order tasks by bottom level so the critical chain never waits for agents.</p>
+    <p><strong>Reclaiming borrowed capacity.</strong> When ETL starts and data science has borrowed its share, preempt the newest borrowed work first, after a grace period for checkpoints. Without preemption, ETL waits for long training jobs and misses the deadline.</p>
+    <p><strong>Within a team.</strong> Fair sharing between users (so one person's 1,000-task sweep does not block everyone), and short interactive jobs ahead of long ones: a two-level queue, or MLFQ-like demotion of jobs that run long.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Turnaround / waiting / response time</dt><dd>Finish minus arrival; turnaround minus the time actually run; first run minus arrival.</dd>
+  <dt>Throughput / utilisation / makespan</dt><dd>Jobs finished per second; the busy fraction of a resource; the time until the last job of a batch finishes.</dd>
+  <dt>Preemption</dt><dd>Taking the CPU (or a node) away from running work to give it to more important work.</dd>
+  <dt>Convoy effect</dt><dd>Short jobs stuck behind one long job in a FIFO queue.</dd>
+  <dt>FCFS, SJF, SRPT</dt><dd>Arrival order; shortest job first without preemption; shortest remaining work first with preemption.</dd>
+  <dt>Round robin, time slice</dt><dd>Taking turns from a FIFO queue; the most CPU time a job gets per turn.</dd>
+  <dt>Starvation, aging</dt><dd>A job that never gets to run; raising a waiting job's priority over time to prevent it.</dd>
+  <dt>MLFQ</dt><dd>Several queues with different priorities and slices; jobs that use whole slices move down; periodic boosts move them back up.</dd>
+  <dt>vruntime</dt><dd>CFS's per-thread CPU time, scaled by weight; the thread with the smallest runs next.</dd>
+  <dt>EEVDF, lag</dt><dd>Linux's newer fair scheduler: among tasks owed CPU (lag ≥ 0), run the one with the earliest virtual deadline.</dd>
+  <dt>CFS quota, throttling</dt><dd>CPU time a cgroup may use per period; being stopped until the next period once it is used up.</dd>
+  <dt>Core / max pool size</dt><dd>Threads a ThreadPoolExecutor keeps; threads it may add, only when its queue is full.</dd>
+  <dt>Rejection policy</dt><dd>What a pool does with a task it cannot take: throw, run on the caller, drop, or drop the oldest.</dd>
+  <dt>Little's law</dt><dd>Items inside a system = arrival rate × time each spends inside.</dd>
+  <dt>EDF, rate monotonic</dt><dd>Run the nearest deadline first; fixed priorities by period, shortest period highest.</dd>
+  <dt>Priority inversion, inheritance, ceiling</dt><dd>High priority waiting on low priority while medium runs; the lock holder borrowing the waiter's priority; the lock holder running at the lock's highest user priority.</dd>
+  <dt>Bin packing, first fit, best fit, FFD</dt><dd>Fewest bins for items; first bin with room; tightest bin; first fit after sorting largest first.</dd>
+  <dt>Fragmentation, stranded resources</dt><dd>Free capacity split into pieces too small to use; one resource left free on a node because another ran out.</dd>
+  <dt>Filter, score, bind</dt><dd>kube-scheduler's steps: remove nodes where a pod cannot run, rank the rest, assign the best.</dd>
+  <dt>Requests, limits, QoS class</dt><dd>What the scheduler reserves; what the kernel enforces; how Kubernetes ranks pods for eviction.</dd>
+  <dt>Taint, toleration, affinity</dt><dd>A node mark that repels pods; a pod's permission to ignore it; a rule that attracts pods to nodes or to each other.</dd>
+  <dt>Max-min fairness</dt><dd>Raise the smallest allocation as far as possible, then the next, until capacity or demand runs out.</dd>
+  <dt>WFQ, DRR, quantum, deficit</dt><dd>Fair queuing by virtual finish time; its O(1) round-robin version; credit added per round; credit not yet spent.</dd>
+  <dt>Dominant share, DRF</dt><dd>A user's largest share across resources; max-min fairness applied to dominant shares.</dd>
+  <dt>Critical path, bottom level</dt><dd>The longest chain of dependent work; the longest path from a task to the end, including the task.</dd>
+  <dt>List scheduling</dt><dd>Free workers take the highest-priority ready task and never idle while one is ready.</dd>
+  <dt>Gang scheduling, backfilling</dt><dd>Placing all parts of a job at once or none; running small jobs in gaps that do not delay a reserved big job.</dd>
+  <dt>HPA, tolerance, stabilization window</dt><dd>Kubernetes' replica autoscaler; the band around the target with no action; the time over which scale-down takes the highest recommendation.</dd>
+  <dt>Hysteresis, flapping</dt><dd>Reacting differently going up and down, to ignore noise; scaling back and forth on noise.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Jobs of length 6, 1 and 2 all arrive at time 0. What is the average waiting time under FCFS (in that order) and under SJF?</summary><p>FCFS waits 0, 6 and 7: average 13/3 ≈ 4.3. SJF runs 1, 2, 6 and waits 0, 1 and 3: average 4/3 ≈ 1.3. Each job's length is added to the wait of every job after it, so short jobs should go first.</p></details>
+<details class="check"><summary><code>new ThreadPoolExecutor(4, 32, 60, SECONDS, new LinkedBlockingQueue&lt;&gt;())</code> receives 1,000 slow tasks at once. How many threads run?</summary><p>4. Extra threads are created only when the queue refuses a task, and an unbounded queue never refuses. Use a bounded <code>ArrayBlockingQueue</code> if you want the pool to grow towards 32.</p></details>
+<details class="check"><summary>A service gets 300 requests a second, and each holds a database connection for 40 ms. About how many connections are in use?</summary><p>Little's law: 300 × 0.040 = 12 on average. Size the pool with headroom above that, and remember that if queries slow to 400 ms, the need becomes 120.</p></details>
+<details class="check"><summary>Three periodic tasks need 2 ms every 5 ms, 1 ms every 4 ms and 2 ms every 10 ms. Can EDF meet every deadline on one CPU?</summary><p>Utilisation is 0.4 + 0.25 + 0.2 = 0.85, which is at most 1, so preemptive EDF meets every deadline. Rate monotonic's simple test for 3 tasks (about 0.78) does not guarantee it, so RM would need an exact analysis.</p></details>
+<details class="check"><summary>Nodes have 8 CPU. Pods requesting 3, 3, 3, 5 and 5 CPU arrive in that order. How many nodes does first fit use, and how many does FFD use?</summary><p>First fit: 3 + 3 on node 1, 3 + 5 on node 2, 5 on node 3: three nodes. FFD sorts to 5, 5, 3, 3, 3: 5 + 3, 5 + 3, 3: also three. The total is 19 CPU, more than 16, so three nodes is optimal either way.</p></details>
+<details class="check"><summary>A cluster has 12 CPU and 24 GB. User A's tasks need ⟨2 CPU, 2 GB⟩ and B's need ⟨1 CPU, 4 GB⟩. What are their dominant resources, and where does DRF end?</summary><p>A: CPU (2/12 = 17% vs 8%). B: memory (4/24 = 17% vs 8%). Their per-task dominant shares are equal, so they alternate: A 4 tasks (8 CPU, 8 GB), B 4 tasks (4 CPU, 16 GB). That uses all 12 CPU and 24 GB, with both dominant shares at 2/3.</p></details>
+<details class="check"><summary>A DAG has 30 units of total work and a critical path of 12. With 3 workers, what range can a list schedule's makespan fall in?</summary><p>At least max(12, 30/3) = 12. At most W/m + (1 − 1/m) × CP = 10 + 8 = 18 by Graham's argument. A longest-path-first priority usually lands near the lower end.</p></details>
+<details class="check"><summary>An HPA targets 50% CPU. 6 pods average 54%. What happens, and what if they average 80%?</summary><p>At 54% the ratio is 1.08, inside the 0.1 tolerance: nothing. At 80% the ratio is 1.6: desired = ⌈6 × 1.6⌉ = 10, allowed at once because the default scale-up policy permits doubling (or +4) per 15 seconds.</p></details>
+
+<div class="pager">
+  <a class="prev" href="47-stream-processing.html"><div class="dir">← Previous</div><div class="name">47 · Stream processing</div></a>
+  <a class="next" href="49-builds-dependencies.html"><div class="dir">Next →</div><div class="name">49 · Builds and dependencies</div></a>
+</div>
+</div>
+</body>
+</html>
