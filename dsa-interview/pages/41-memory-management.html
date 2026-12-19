@@ -1,0 +1,781 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>41 · Memory management and garbage collection — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/41-memory-management.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Memory management and garbage collection</h1>
+<p class="subtitle">How a program gets memory for each new object, how that memory comes back when the object is no longer needed, and what the JVM's garbage collectors do so that your Spring Boot service rarely has to think about it.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside every JVM (Serial, Parallel, G1, ZGC, Shenandoah), the Linux kernel's page and slab allocators, glibc malloc and jemalloc, Netty's buffer pools, CPython, Swift and Go</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Memory management is two jobs: hand out free memory fast (an <b>allocator</b>), and find out which memory is no longer used so it can be handed out again (<b>reference counting</b> or a <b>tracing garbage collector</b>). Each method trades speed of allocation, speed of reclaiming, pause length and wasted space against each other. The JVM allocates by bumping a pointer and collects by copying the few live young objects, because most objects die young.</p>
+  <div class="facts">
+    <div class="fact"><b>16 bytes</b><span>the smallest Java object on a 64-bit JVM: a 12-byte header rounded up to a multiple of 8.</span></div>
+    <div class="fact"><b>1 add</b><span>allocating in a thread's own buffer (TLAB) is a bounds check and one addition.</span></div>
+    <div class="fact"><b>live, not dead</b><span>a copying collector's work grows with the objects that survive, not with the garbage.</span></div>
+    <div class="fact"><b>25%</b><span>of the container's memory becomes the default maximum heap if you set nothing.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>References and linked structures</strong> (<a href="08-linked-lists.html#memory">08 · What a node costs</a>). A Java variable of object type holds a <dfn>reference</dfn>: the address of the object, not the object itself. Objects that hold references to each other form a graph.</li>
+  <li><strong>Graph traversal</strong> (<a href="15-graphs-basics.html">15 · Graph basics</a>). Depth-first search uses a stack, breadth-first search uses a queue, and a "visited" mark stops you from looping around a cycle. A tracing garbage collector is exactly a graph traversal over the heap.</li>
+  <li><strong>Stacks</strong> (<a href="09-stacks-queues.html">09 · Stacks and queues</a>). Last in, first out. Method calls use a stack, which is where this page starts.</li>
+  <li><strong>Compare-and-swap and volatile</strong> (<a href="40-concurrent-structures.html#cas">40 · Concurrent data structures</a>). A CAS writes a new value only if memory still holds the value you read. The JVM uses one CAS to hand a chunk of memory to a thread.</li>
+  <li><strong>Caches and eviction</strong> (<a href="31-caching-eviction.html">31 · Caching and eviction</a>). Many Java memory leaks are caches that never evict.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Why memory management matters in a Java service</h2>
+<p><strong>The problem.</strong> A Spring Boot service handles 2,000 requests a second. If each request parses JSON, builds DTOs and renders a response with 200 KB of short-lived objects, that is 400 MB of new objects every second. The container has 2 GB. Within five seconds the program has asked for more memory than exists.</p>
+<p><strong>What happens without reclaiming.</strong> Never giving memory back stops the service within seconds. Giving it back by hand, as C does with <code>free()</code>, turns every forgotten <code>free</code> into a leak, and every early one into a <dfn>dangling pointer</dfn> (an address that now belongs to another object), a classic source of security holes.</p>
+<p><strong>What the JVM does instead.</strong> It hands out memory with an allocator that costs a few instructions, and it runs a <dfn>garbage collector</dfn> (GC): a part of the runtime that finds objects no running code can reach any more and reuses their memory. You pay for this with CPU time spent collecting, with extra memory the collector needs to work well, and sometimes with <dfn>pauses</dfn>: moments where all your threads are stopped while the collector works. The rest of this page shows how each part works, so you can read a GC log, size a container and find a leak.</p>
+
+
+<!-- ============================================================ -->
+<h2 id="stack-heap">The stack and the heap</h2>
+<p>A running Java thread uses two kinds of memory.</p>
+<p><strong>The stack.</strong> Each thread has its own <dfn>call stack</dfn>. Every method call pushes a <dfn>frame</dfn> holding that call's parameters and local variables; returning pops it. Allocation and release are free, because they are just moving the top of the stack, and they happen in a strict last-in, first-out order. The catch: a frame's memory disappears when the method returns, so anything that must outlive the call cannot live there. A Java thread's stack is 1 MB by default on 64-bit Linux (<code>-Xss</code>); recursing too deep throws <code>StackOverflowError</code>.</p>
+<p><strong>The heap.</strong> Every object created with <code>new</code> (and every array) lives in the shared <dfn>heap</dfn>. It stays there as long as something refers to it, however many methods have returned in between. Local variables of type <code>int</code>, <code>long</code> or <code>double</code> hold their value in the frame; a local variable of object type holds only a reference, and the object is in the heap.</p>
+
+<figure class="fig">
+<svg viewBox="0 0 440 236" role="img" aria-label="Thread stack with two frames on the left; the frames hold an int and references; arrows go from the references to objects in the heap on the right, and one heap object is unreachable">
+<defs><marker id="p41fb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+<text class="f-t" x="12" y="18">thread stack</text>
+<rect class="f-box a" x="8" y="28" width="156" height="84" rx="8"/>
+<text class="f-s" x="18" y="46">frame: handle(req)</text>
+<text class="f-m" x="18" y="68">int qty = 3</text>
+<text class="f-m" x="18" y="92">Order o = •</text>
+<rect class="f-box" x="8" y="120" width="156" height="66" rx="8"/>
+<text class="f-s" x="18" y="138">frame: controller()</text>
+<text class="f-m" x="18" y="162">Request req = •</text>
+<text class="f-s" x="12" y="210">popped on return</text>
+<text class="f-t" x="250" y="18">heap (shared by all threads)</text>
+<rect class="f-box g" x="246" y="34" width="84" height="40" rx="8"/><text class="f-m" x="288" y="58" text-anchor="middle">Order</text>
+<rect class="f-box g" x="346" y="34" width="84" height="40" rx="8"/><text class="f-m" x="388" y="58" text-anchor="middle">List</text>
+<rect class="f-box g" x="246" y="124" width="84" height="40" rx="8"/><text class="f-m" x="288" y="148" text-anchor="middle">Request</text>
+<rect class="f-box r" x="346" y="170" width="84" height="40" rx="8"/><text class="f-m" x="388" y="194" text-anchor="middle">old DTO</text>
+<path class="f-line a" d="M126,88 C190,88 200,56 242,54" marker-end="url(#p41fb)"/>
+<path class="f-line a" d="M150,158 C200,158 210,144 242,144" marker-end="url(#p41fb)"/>
+<path class="f-line" d="M330,54 H342" marker-end="url(#p41fb)"/>
+<text class="f-s" x="346" y="228">nothing points here</text>
+</svg>
+<figcaption>Primitive locals live in the frame. Object locals are references into the heap. The "old DTO" is no longer referenced from any frame or object, so it is garbage, even though nobody freed it.</figcaption>
+</figure>
+
+<p>The references held in stack frames, together with static fields and a few JVM-internal references, are the <dfn>GC roots</dfn>: the starting points from which a collector decides what is still in use. An object is <dfn>reachable</dfn> if you can get to it by following references from a root. Everything else is garbage, whatever the program "intended".</p>
+<div class="note"><p><strong>Escape analysis.</strong> If the JIT compiler (C2) can prove that an object never leaves the method that created it (it does not <dfn>escape</dfn>), it may skip the heap allocation and keep the object's fields in registers or the frame. This is called <dfn>scalar replacement</dfn>. It is an optimisation you cannot rely on, but it is why small temporary objects in hot loops are often cheaper than you would expect.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="object-cost">What one Java object costs</h2>
+<p><strong>The problem.</strong> You cache one million order totals as <code>HashMap&lt;Long, Long&gt;</code>. The data is 16 bytes per entry (two 8-byte numbers), so you expect 16 MB. The heap dump says about 80 MB. Where did the rest go?</p>
+<p><strong>The answer is object layout.</strong> On a 64-bit HotSpot JVM (the JVM in OpenJDK, Temurin, Corretto and Oracle's builds), every object starts with a <dfn>header</dfn>:</p>
+<ul>
+  <li>A <dfn>mark word</dfn> of 8 bytes. It holds the identity hash code once you call <code>hashCode()</code>, the lock state when the object is used with <code>synchronized</code>, and the object's GC age (how many collections it has survived, in 4 bits, which is why the age limit is 15).</li>
+  <li>A <dfn>class pointer</dfn> of 4 bytes, saying which class the object is. It is 4 bytes because of <dfn>compressed class pointers</dfn>, on by default.</li>
+  <li>For arrays only: a 4-byte length. So an empty <code>byte[0]</code> is 16 bytes.</li>
+</ul>
+<p>After the header come the fields. A reference field takes 4 bytes when the heap is smaller than 32 GB, because of <dfn>compressed references</dfn> ("compressed oops"): the JVM stores an object's address divided by 8, and 2<sup>32</sup> × 8 bytes = 32 GB. Finally, the whole object is padded to a multiple of 8 bytes, because objects start at 8-byte boundaries. That padding is the <dfn>alignment</dfn> cost.</p>
+
+<figure class="viz" data-viz="p41-layout" data-title="The bytes of one object" data-tag="try it" data-hint="Pick a class and compare the three heap settings. Long shows a 4-byte hole that only alignment explains. Then build your own class with the + buttons and watch where each field lands."></figure>
+
+<p>Things to see in the widget. <code>Integer</code> and <code>new Object()</code> are both 16 bytes. <code>Long</code> is 24, because an 8-byte field must start at a multiple of 8, so bytes 12 to 15 stay empty. A <code>ListNode</code> from <a href="08-linked-lists.html#memory">page 08</a> is 24 bytes for 8 bytes of data. With a heap of 32 GB or more the references double to 8 bytes and a <code>HashMap.Node</code> grows from 32 to 40 bytes. Compact object headers, a product option from Java 25 (<code>-XX:+UseCompactObjectHeaders</code>, off by default), fold the class pointer into an 8-byte header; many small objects shrink by 8 bytes, while some, like <code>Integer</code>, stay at 16 because of padding.</p>
+<p>The field order in the drawing follows the JVM's rule of thumb: larger fields first, small fields filling gaps. The exact layout can differ between JDK versions. To see the real one for your classes, use the <dfn>JOL</dfn> tool (Java Object Layout, an OpenJDK project): <code>ClassLayout.parseClass(Order.class)</code> and print the result.</p>
+
+<p><strong>Back to the cache.</strong> One <code>HashMap&lt;Long, Long&gt;</code> entry is a 32-byte <code>HashMap.Node</code>, two 24-byte <code>Long</code> objects and a 4-byte slot in the table array (more while the table is partly empty): about 84 bytes for 16 bytes of data. Two ways out: a primitive map from a library such as fastutil or Eclipse Collections (<code>Long2LongOpenHashMap</code> stores two <code>long[]</code> arrays, about 16 bytes per entry plus empty slots), or a different design.</p>
+<div class="cx">
+  <div class="bad"><b>~84 B</b><span>per <code>HashMap&lt;Long, Long&gt;</code> entry: node, two boxed Longs, table slot</span></div>
+  <div class="mid"><b>~20 B</b><span>per element of <code>ArrayList&lt;Integer&gt;</code>: 16-byte Integer plus 4-byte slot</span></div>
+  <div class="good"><b>4 B</b><span>per element of <code>int[]</code>: the data and nothing else (plus one 16-byte header)</span></div>
+</div>
+<div class="tip"><p><strong>Why 32 GB is a cliff.</strong> At <code>-Xmx32g</code> or more, compressed references switch off and every reference doubles. A heap of 31 GB can then hold more objects than a heap of 36 GB. This is why Elasticsearch's documentation tells you to keep its heap below that threshold. ZGC never uses compressed references, so under ZGC every reference is 8 bytes whatever the heap size.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="bump">Bump-pointer allocation and TLABs</h2>
+<p><strong>The fastest allocator</strong> keeps all free memory as one contiguous range, from <code>top</code> to <code>end</code>. To allocate n bytes, check that <code>top + n</code> does not pass <code>end</code>, return the old <code>top</code>, and add n to it. That is all: a comparison and an addition. This is a <dfn>bump-pointer</dfn> allocator. It cannot free one object in the middle; it can only reset the whole range at once. That restriction is fine when a collector moves every surviving object somewhere else and then declares the whole range empty, which is exactly what the JVM's young generation does (later on this page).</p>
+<p><strong>The problem with threads.</strong> Two hundred request threads allocating from one shared <code>top</code> would each need a CAS on it, and that one memory word would bounce between all cores (the contention problem from <a href="40-concurrent-structures.html#counters">page 40</a>).</p>
+<p><strong>The JVM's answer: TLABs.</strong> Each thread takes a chunk of the shared space, its <dfn>thread-local allocation buffer</dfn> (TLAB), with one CAS. Inside its TLAB, the thread bumps a plain field that no other thread touches, with no atomic instruction at all. Only when the TLAB is full does the thread go back for another chunk. HotSpot sizes TLABs per thread from how fast each thread allocates, and it has TLABs on by default (<code>-XX:+UseTLAB</code>).</p>
+
+<figure class="fig">
+<svg viewBox="0 0 440 156" role="img" aria-label="Eden as a long strip; three threads each own a TLAB chunk with their own top pointer; the shared eden top is past the last TLAB">
+<text class="f-t" x="10" y="18">eden (shared)</text>
+<rect class="f-box" x="10" y="28" width="420" height="44" rx="8"/>
+<rect class="f-box a" x="12" y="30" width="120" height="40" rx="6"/><rect class="f-box s" x="134" y="30" width="120" height="40" rx="6"/><rect class="f-box g" x="256" y="30" width="96" height="40" rx="6"/>
+<rect class="f-box a" x="12" y="30" width="78" height="40" rx="6" style="opacity:.55"/><rect class="f-box s" x="134" y="30" width="40" height="40" rx="6" style="opacity:.55"/><rect class="f-box g" x="256" y="30" width="70" height="40" rx="6" style="opacity:.55"/>
+<text class="f-s" x="72" y="92" text-anchor="middle">TLAB of T1</text><text class="f-s" x="194" y="92" text-anchor="middle">TLAB of T2</text><text class="f-s" x="304" y="92" text-anchor="middle">TLAB of T3</text>
+<path class="f-line a" d="M90,74 V82"/><path class="f-line a" d="M174,74 V82"/><path class="f-line a" d="M326,74 V82"/>
+<text class="f-m" x="90" y="112" text-anchor="middle">top</text><text class="f-m" x="174" y="112" text-anchor="middle">top</text><text class="f-m" x="326" y="112" text-anchor="middle">top</text>
+<path class="f-line" d="M352,20 V28"/><text class="f-m" x="356" y="18">eden top</text>
+<text class="f-s" x="10" y="132">shaded: objects already allocated</text><text class="f-s" x="10" y="148">each thread bumps its own top; a refill uses one CAS</text>
+</svg>
+<figcaption>Three threads, three TLABs. A new object is placed at its thread's <code>top</code>, which then moves right. When a TLAB cannot fit the next object, the thread claims a new TLAB from eden with one CAS. Objects too big for a TLAB are allocated in eden directly.</figcaption>
+</figure>
+
+<p class="code-title">BumpAllocator.java · eden claims with CAS, the TLAB bumps a plain int</p>
+<pre class="code"><code>int claim(int size) {
+    while (true) {
+        int t = top.get();
+        if (t + size &gt; end) return -1;          // full: time for a young GC
+        if (top.compareAndSet(t, t + size)) return t;
+    }
+}
+
+int allocate(int bytes) {
+    int size = align(bytes);
+    if (top + size &lt;= end) {                    // fast path: a compare and an add
+        int addr = top; top += size; return addr;
+    }
+    if (size &gt; tlabSize / 2) return eden.claim(size);   // big object: straight to eden
+    wasted += end - top;                        // the unused tail of the old TLAB
+    int start = eden.claim(tlabSize);           // slow path: one CAS for a new TLAB
+    if (start &lt; 0) return -1;
+    refills++; top = start; end = start + tlabSize;
+    int addr = top; top += size; return addr;
+}</code></pre>
+<p class="small muted">The full file runs four threads that allocate 8,000 objects of mixed sizes through their own TLABs and checks that no two objects overlap.</p>
+<p><strong>Cost.</strong> O(1) per allocation, because the fast path is one comparison and one addition. A refill costs one CAS. The waste is the unused tail of each retired TLAB.</p>
+
+<!-- ============================================================ -->
+<h2 id="freelist">Free lists and fragmentation</h2>
+<p><strong>The problem.</strong> A bump allocator cannot reuse the memory of one object while its neighbours are still alive. C's <code>malloc</code> and <code>free</code> must do exactly that: objects are freed in any order, and their memory must be reused without moving anything else, because C code holds raw addresses.</p>
+<p><strong>The idea.</strong> Keep the free pieces of memory (<dfn>holes</dfn>) in a linked list, the <dfn>free list</dfn>. The list costs no extra memory: each hole stores its own size and the address of the next hole inside itself, since nobody else is using those bytes. Every block in use also starts with a small <dfn>header</dfn> that records its size, so <code>free(p)</code> knows how much memory to give back.</p>
+<ol class="steps">
+  <li><b>Allocate n.</b> Walk the free list and choose a hole of at least n. If the hole is bigger, <dfn>split</dfn> it: hand out the front part and leave the rest on the list as a smaller hole.</li>
+  <li><b>Free.</b> Put the block back on the list. If the hole right before or right after it in memory is also free, <dfn>coalesce</dfn> them into one bigger hole.</li>
+  <li><b>Choose a policy.</b> <dfn>First fit</dfn> takes the first hole that is big enough. <dfn>Next fit</dfn> starts searching where the last search ended. <dfn>Best fit</dfn> takes the smallest hole that is big enough.</li>
+</ol>
+
+<figure class="viz" data-viz="p41-free" data-title="A free-list allocator and its holes" data-tag="try it" data-hint="Allocate a few blocks, then tap blocks to free them and watch the free list. Ask for 9 when the free total is above 9 but no hole is that big. Random churn shows where long-running programs drift. Compare the three policies from Reset."></figure>
+
+<p>Things to see. After a few rounds of random churn, the total free memory is often enough for a request that still fails, because no single hole is big enough. This is <dfn>external fragmentation</dfn>: free memory broken into pieces too small to use. The meter shows it as 1 − (largest hole ÷ total free). Freeing a block between two holes merges all three at once, which is why coalescing matters.</p>
+
+<p class="code-title">FreeListAllocator.java · malloc with first or best fit, free with coalescing</p>
+<pre class="code"><code>/** Returns the address of n usable words, or NIL if no free block is big enough. */
+int malloc(int n) {
+    int need = Math.max(MIN, n + 1);               // + 1 for the header
+    int best = NIL, bestPrev = NIL;
+    for (int b = freeHead, p = NIL; b != NIL; p = b, b = heap[b + 1]) {
+        if (heap[b] &lt; need) continue;
+        if (best == NIL || heap[b] &lt; heap[best]) { best = b; bestPrev = p; }
+        if (fit == Fit.FIRST) break;               // first fit: stop at the first that fits
+    }
+    if (best == NIL) return NIL;
+    int prev = bestPrev, b = best, size = heap[b], next = heap[b + 1];
+    if (size - need &gt;= MIN) {                      // split: the tail stays free
+        int rest = b + need;
+        heap[rest] = size - need; heap[rest + 1] = next;
+        next = rest; heap[b] = need;
+    }
+    if (prev == NIL) freeHead = next; else heap[prev + 1] = next;
+    return b + 1;                                  // the caller's words start after the header
+}
+
+void free(int p) {
+    int b = p - 1, prev = NIL, cur = freeHead;
+    while (cur != NIL &amp;&amp; cur &lt; b) { prev = cur; cur = heap[cur + 1]; }
+    heap[b + 1] = cur;                             // insert in address order
+    if (prev == NIL) freeHead = b; else heap[prev + 1] = b;
+    if (cur != NIL &amp;&amp; b + heap[b] == cur) {        // merge with the block after
+        heap[b] += heap[cur]; heap[b + 1] = heap[cur + 1];
+    }
+    if (prev != NIL &amp;&amp; prev + heap[prev] == b) {   // merge with the block before
+        heap[prev] += heap[b]; heap[prev + 1] = heap[b + 1];
+    }
+}</code></pre>
+<p class="small muted">The file's test builds a case like the widget's: four blocks of 7 words in 32, free the first and third, and a request for 10 fails although 16 words are free. Freeing the second merges all three holes and the same request succeeds.</p>
+<div class="cx">
+  <div class="mid"><b>O(holes)</b><span>first or best fit: walk the list until a hole fits (best fit walks all of it)</span></div>
+  <div class="mid"><b>O(holes)</b><span>free with an address-ordered list: find the insertion point to see the neighbours</span></div>
+  <div class="bad"><b>unbounded</b><span>external fragmentation: no simple free list can promise a big request will fit</span></div>
+</div>
+<p><strong>What real allocators do.</strong> They keep one list per size range (<dfn>segregated free lists</dfn>) and store each block's size at both ends (boundary tags), so free finds its neighbours in O(1). glibc's <code>malloc</code> adds a per-thread cache (tcache, glibc 2.26+) and several <dfn>arenas</dfn> (independent heaps) so threads do not share one lock. Java developers meet the arenas in containers: a JVM with many threads can collect many arenas full of freed native memory, and resident memory grows. The environment variable <code>MALLOC_ARENA_MAX=2</code> is the common fix.</p>
+
+<!-- ============================================================ -->
+<h2 id="buddy">The buddy allocator</h2>
+<p><strong>The problem.</strong> The Linux kernel manages physical memory in pages of 4 KB. Drivers and the kernel itself need runs of 1, 2, 4 or more contiguous pages, they free them in any order, and finding a free neighbour to merge with must be instant, without walking a list.</p>
+<p><strong>The idea.</strong> Only hand out blocks whose size is a power of two, each starting at a multiple of its own size. A block of size 2<sup>k</sup> is either whole, or split into two halves of 2<sup>k−1</sup>: the two halves are <dfn>buddies</dfn>. The address of a block's buddy is the block's address with one bit flipped: <code>buddy = addr XOR size</code>. For the 8-unit block at 16, the buddy is 16 XOR 8 = 24; for the one at 24, it is 24 XOR 8 = 16. No search is needed.</p>
+<ol class="steps">
+  <li><b>Allocate n.</b> Round n up to a power of two, 2<sup>k</sup>. Look at the free list for size 2<sup>k</sup>. If it is empty, take a block from the next larger non-empty list and split it in half repeatedly, putting each unused upper half on its list, until a block of 2<sup>k</sup> is left.</li>
+  <li><b>Free.</b> Compute the buddy's address. If the buddy is free and whole (on the same size's list), remove it, merge the two into one block of twice the size, and repeat one level up. Stop when the buddy is busy.</li>
+</ol>
+
+<figure class="viz" data-viz="p41-buddy" data-title="A buddy allocator over 64 units" data-hint="Press Play. Numbers allocate blocks A, B, C… in order; -B frees block B. Type your own script, for example 3 3 3 -A -B, to see two freed buddies merge, or 33 33 to see a request fail."></figure>
+
+<p>Things to see. A request for 12 takes a block of 16; the 4 units in between are wasted inside the block. This is <dfn>internal fragmentation</dfn>, the price of rounding, and it can approach half of a block (a request for 33 takes 64). In exchange, external fragmentation is limited, because freed buddies always merge back into larger blocks, and both operations are O(log n): at most one split or merge per size level.</p>
+
+<p class="code-title">BuddyAllocator.java · alloc splits, free merges with addr ^ size</p>
+<pre class="code"><code>/** Returns the start of a block of at least n units, or -1. */
+int alloc(int n) {
+    int want = orderFor(n), k = want;
+    while (k &lt;= maxOrder &amp;&amp; free[k].isEmpty()) k++; // smallest free block that is big enough
+    if (k &gt; maxOrder) return -1;
+    int addr = free[k].pollFirst();
+    while (k &gt; want) {                             // split in half until it fits
+        k--;
+        free[k].add(addr + (1 &lt;&lt; k));              // the upper half becomes a free buddy
+    }
+    orderOf[addr] = want;
+    return addr;
+}
+
+void free(int addr) {
+    int k = orderOf[addr];
+    if (k &lt; 0) throw new IllegalArgumentException("not allocated: " + addr);
+    orderOf[addr] = -1;
+    while (k &lt; maxOrder) {
+        int buddy = addr ^ (1 &lt;&lt; k);               // flip the bit worth 2^k
+        if (!free[k].remove(buddy)) break;         // buddy busy or split: stop merging
+        addr = Math.min(addr, buddy);              // the merged block starts at the lower one
+        k++;
+    }
+    free[k].add(addr);
+}</code></pre>
+<div class="usedin"><span class="k">Runs inside</span><span>the Linux page allocator (blocks of 2<sup>0</sup> to 2<sup>10</sup> pages, 4 KB to 4 MB on x86-64; see <code>/proc/buddyinfo</code>)</span><span>older versions of Netty's pooled allocator (a buddy-style tree of pages inside each chunk)</span><span>embedded and real-time allocators</span></div>
+<p>Reading <code>/proc/buddyinfo</code> on a Linux host shows, for each zone, how many free blocks exist of each order. A machine with many order-0 and order-1 blocks free but almost no order-9 or order-10 blocks has plenty of free memory and cannot satisfy a 2 MB contiguous request: the same external fragmentation, at the level of pages. The kernel then runs <dfn>compaction</dfn>, moving pages to rebuild large blocks, which is why huge-page allocations can stall.</p>
+
+<!-- ============================================================ -->
+<h2 id="slab">Slab allocators and size classes</h2>
+<p><strong>The problem.</strong> The kernel allocates millions of small objects of the same few types: inodes, network buffers, task structures. Asking the buddy allocator for a 4 KB page per 200-byte object wastes 95% of it. A general free list fragments and spends time searching.</p>
+<p><strong>The idea</strong> (Jeff Bonwick, SunOS, 1994). Keep a separate <dfn>cache</dfn> per object size. Each cache owns <dfn>slabs</dfn>: one or more pages cut into equal slots. Allocation pops a free slot from a partly full slab; free pushes it back. Because all slots in a slab are the same size, there is no search, no splitting and no external fragmentation inside the slab; the only waste is the slot's rounding and a slab's unused tail.</p>
+
+<figure class="fig">
+<svg viewBox="0 0 440 200" role="img" aria-label="Three size classes, 64, 128 and 256 bytes, each with slabs of equal slots; a request for 100 bytes goes to the 128-byte class">
+<text class="f-t" x="10" y="18">size classes, each with its own slabs of equal slots</text>
+<text class="f-m" x="10" y="50">64 B</text>
+<g><rect class="f-box g" x="64" y="34" width="22" height="26" rx="3"/><rect class="f-box g" x="88" y="34" width="22" height="26" rx="3"/><rect class="f-box" x="112" y="34" width="22" height="26" rx="3"/><rect class="f-box g" x="136" y="34" width="22" height="26" rx="3"/><rect class="f-box" x="160" y="34" width="22" height="26" rx="3"/><rect class="f-box" x="184" y="34" width="22" height="26" rx="3"/><rect class="f-box g" x="208" y="34" width="22" height="26" rx="3"/><rect class="f-box g" x="232" y="34" width="22" height="26" rx="3"/></g>
+<text class="f-m" x="10" y="98">128 B</text>
+<g><rect class="f-box g" x="64" y="82" width="46" height="26" rx="3"/><rect class="f-box a" x="112" y="82" width="46" height="26" rx="3"/><rect class="f-box g" x="160" y="82" width="46" height="26" rx="3"/><rect class="f-box" x="208" y="82" width="46" height="26" rx="3"/></g>
+<text class="f-m" x="10" y="146">256 B</text>
+<g><rect class="f-box g" x="64" y="130" width="94" height="26" rx="3"/><rect class="f-box" x="160" y="130" width="94" height="26" rx="3"/></g>
+<rect class="f-box y" x="292" y="74" width="140" height="42" rx="8"/><text class="f-m" x="362" y="92" text-anchor="middle">malloc(100)</text><text class="f-s" x="362" y="108" text-anchor="middle">→ 128-byte class</text>
+<path class="f-line a" d="M292,95 H160"/>
+<text class="f-s" x="10" y="186">green: slot in use · plain: free slot · each row is one slab (one or more pages)</text>
+</svg>
+<figcaption>A request is rounded up to the nearest size class and served from a slab of that class in O(1). Freed slots are reused by the next request of the same class.</figcaption>
+</figure>
+
+<p><strong>Size classes.</strong> User-space allocators apply the same idea to every <code>malloc</code>: round the request up to one of a fixed set of <dfn>size classes</dfn> and keep a slab-like run per class. jemalloc's small classes are 8, 16, 32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256 and so on. From 64 bytes up there are four classes per doubling. So a request is never rounded up by more than a quarter of its size, far less than a buddy allocator's up-to-half. Each thread also keeps a small cache of free slots per class, so most allocations take no lock.</p>
+<div class="usedin"><span class="k">Runs inside</span><span>Linux SLUB (the default slab allocator; <code>/proc/slabinfo</code>, <code>slabtop</code>; kmalloc caches from kmalloc-8 to kmalloc-8k)</span><span>jemalloc (FreeBSD's libc, Redis on Linux)</span><span>tcmalloc and mimalloc</span><span>Netty's <code>PooledByteBufAllocator</code></span></div>
+<p><strong>In a Java service you meet this in Netty.</strong> Netty (under Spring WebFlux, gRPC Java, many HTTP clients) pools its byte buffers with <code>PooledByteBufAllocator</code>, modelled on jemalloc: arenas to spread threads, chunks carved into pages and size classes, and a thread-local cache per class. Pooled buffers are often <dfn>direct</dfn> (outside the Java heap) and are returned by reference counting: <code>buf.release()</code>. A forgotten <code>release()</code> is a leak the garbage collector cannot see; Netty's <code>ResourceLeakDetector</code> samples buffers and logs <code>LEAK:</code> when one is collected without being released.</p>
+
+<!-- ============================================================ -->
+<h2 id="refcount">Reference counting</h2>
+<p><strong>The question every reclaiming scheme answers:</strong> when is an object garbage? The most direct answer: keep, inside each object, a <dfn>reference count</dfn>, the number of references that point at it. Every time a reference to the object is stored, add 1. Every time one is overwritten or goes out of scope, subtract 1. When the count reaches 0, nobody can reach the object, so free it on the spot, and subtract 1 from everything it pointed at. That can bring other counts to 0, so freeing <dfn>cascades</dfn>.</p>
+
+<figure class="viz" data-viz="p41-rc" data-title="Reference counts, a cascade and a leaking cycle" data-tag="try it" data-hint="Tap the arrow from local to A: watch the counts fall and the frees cascade. Then tap the arrow from static to E. E, F and G point at each other in a circle. Then switch G → E to weak and do it again."></figure>
+
+<p>Things to see. Cutting <b>local → A</b> frees A, B and C in a cascade. D starts at count 2 (from B and from C), so it survives the first drop and goes only when the second parent goes. Cutting <b>static → E</b> lowers E from 2 to 1 and stops: E, F and G keep each other's counts at 1, forever, although no root can reach them. That is the fundamental weakness: <strong>reference counting cannot reclaim cycles</strong>.</p>
+
+<p class="code-title">RefCountHeap.java · retain, release with a cascade, and a field store</p>
+<pre class="code"><code>/** A root (a local variable or static field) starts or stops pointing at an object. */
+void retain(int a) { if (a != NIL) heap[a]++; }
+void release(int a) {
+    ArrayDeque&lt;Integer&gt; work = new ArrayDeque&lt;&gt;();  // explicit stack: long chains do not overflow
+    if (a != NIL) work.push(a);
+    while (!work.isEmpty()) {
+        int x = work.pop();
+        if (--heap[x] &gt; 0) continue;
+        freed[x] = true; frees++;                   // count hit 0: free it now
+        for (int i = 0; i &lt; heap[x + 1]; i++) {
+            int slot = x + 2 + i, y = heap[slot];
+            if (y != NIL &amp;&amp; !weak[slot]) work.push(y);   // drop what it pointed at
+            heap[slot] = NIL;
+        }
+    }
+}
+
+/** obj.field[i] = target. Retain the new value before releasing the old one. */
+void set(int obj, int i, int target, boolean isWeak) {
+    int slot = obj + 2 + i, old = heap[slot];
+    boolean wasWeak = weak[slot];
+    if (!isWeak) retain(target);
+    heap[slot] = target; weak[slot] = isWeak;
+    if (!wasWeak) release(old);
+}
+void set(int obj, int i, int target) { set(obj, i, target, false); }</code></pre>
+<p>Two traps hide here. The field store must <em>retain the new value before releasing the old one</em>: if both are the same object with count 1, releasing first would free it. And the cascade uses an explicit work stack, because freeing a million-node list recursively would overflow the call stack.</p>
+
+<h3 id="rc-cost">What reference counting costs</h3>
+<div class="versus">
+  <div><h4>Good</h4><ul><li>Memory comes back the moment it becomes garbage; no heap growth while waiting for a collection.</li><li>No collector pauses; the work is spread over the program.</li><li>Deterministic: you can close files and sockets in the code that frees the object.</li></ul></div>
+  <div><h4>Bad</h4><ul><li>Cycles leak unless something else finds them.</li><li>Every reference store does two count updates and touches two objects' memory.</li><li>Shared between threads, counts need atomic instructions, which are much slower.</li><li>Freeing a big structure is one long cascade, so pauses come back.</li></ul></div>
+</div>
+<p><strong>How real systems live with cycles.</strong></p>
+<ul>
+  <li><strong>Weak references.</strong> A <dfn>weak reference</dfn> lets you reach an object without adding to its count. Make "back" pointers weak (child → parent, delegate → owner) and the cycle no longer holds itself up. Rust has <code>Rc&lt;T&gt;</code> with <code>Weak&lt;T&gt;</code> (<code>upgrade()</code> returns <code>None</code> once the target is gone) and <code>Arc&lt;T&gt;</code> with atomic counts for sharing across threads. Swift and Objective-C use <dfn>ARC</dfn> (automatic reference counting: the compiler inserts the retain and release calls) with <code>weak</code> and <code>unowned</code>. C++ has <code>shared_ptr</code> and <code>weak_ptr</code>. In all of them a forgotten <code>weak</code> is a memory leak, and Rust considers such a leak memory-safe.</li>
+  <li><strong>A backup cycle collector.</strong> CPython frees most objects by reference count, then periodically runs the <code>gc</code> module, which looks only at container objects (lists, dicts, class instances) and finds groups whose counts are fully explained by references inside the group. Press <b>Run cycle collector</b> in the widget to see it.</li>
+  <li><strong>Counting by hand.</strong> Linux's <code>kref</code>, COM objects and Netty's <code>ByteBuf</code> are counted by explicit calls: you call <code>release()</code> yourself.</li>
+</ul>
+<div class="note"><p><strong>Why the JVM does not count references.</strong> Java programs store references constantly, from many threads, and build cyclic structures all the time (a doubly linked list, a parent with children that know their parent, a Spring bean graph). Atomic count updates on every store would slow every program, and cycles would leak. Tracing collectors, next, avoid both problems and handle cycles for free.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="tracing">Tracing collectors: mark-sweep, mark-compact, copying</h2>
+<p><strong>The idea.</strong> Do not track garbage at all. From time to time, find everything that is <em>live</em> by walking the object graph from the roots, and treat everything not found as free. Cycles are no problem: a cycle that no root reaches is never visited. The walk is the graph search from <a href="15-graphs-basics.html">page 15</a>, with a "marked" bit in each object's header as the visited set.</p>
+<p>The three classic designs differ only in what they do with the live objects once they know them.</p>
+<ol class="steps">
+  <li><b>Mark-sweep</b> (John McCarthy, Lisp, 1960). Mark every reachable object. Then <dfn>sweep</dfn>: walk the whole heap from start to end, and put every unmarked block on a free list. Objects never move. The heap fragments, and the sweep costs time proportional to the whole heap.</li>
+  <li><b>Mark-compact.</b> Mark, then slide all live objects to the start of the heap, in their original order, and fix every reference to point at the new addresses. Free space becomes one block, so allocation can go back to bumping a pointer. The classic LISP2 version makes three passes over the heap: compute new addresses, rewrite references, move.</li>
+  <li><b>Copying</b> (C. J. Cheney, 1970). Split the heap into two halves, <dfn>from-space</dfn> and <dfn>to-space</dfn>. Allocate in from-space only. To collect, copy every reachable object into to-space, then swap the roles of the halves. Garbage is never touched, so the work is proportional to the live objects only. The price is that half of the memory is always empty.</li>
+</ol>
+
+<figure class="viz" data-viz="p41-trace" data-title="Three tracing collectors on one heap" data-hint="Press Play for mark-sweep, then switch to Mark-compact and Copying. Tap any arrow to cut that reference (the stack and static roots too) and play again: more objects become garbage. The row below the graph is the same objects in memory, 16 cells."></figure>
+
+<p>Things to see. In <b>mark-sweep</b>, the mark stack grows and shrinks while A, B, E, C and the rest turn black. The cycle B ⇄ E causes no loop: when E is scanned, B is already marked. The garbage F ⇄ G cycle is collected without any special effort, and G's pointer to E keeps nothing alive. After the sweep the free memory is in several holes. In <b>mark-compact</b> the same live objects slide down and the free space is one block at the end. In <b>copying</b>, watch <code>scan</code> chase <code>free</code> along to-space: the region between them is the breadth-first queue, stored in the to-space itself, so the collector needs no extra memory for it.</p>
+
+<h3 id="ms-code">Mark-sweep in code</h3>
+<p>The heap is an <code>int[]</code>. Every block starts with a header word holding its size and two flag bits (marked, free), so the sweep can walk the heap block by block from address 0.</p>
+<p class="code-title">MarkSweepHeap.java · mark with an explicit stack, sweep with coalescing</p>
+<pre class="code"><code>/** Mark: everything reachable from the roots, with an explicit stack (no recursion). */
+int mark() {
+    ArrayDeque&lt;Integer&gt; stack = new ArrayDeque&lt;&gt;();
+    int marked = 0;
+    for (int r : roots) if (r != NIL) stack.push(r);
+    while (!stack.isEmpty()) {
+        int a = stack.pop();
+        if ((heap[a] &amp; MARK) != 0) continue;       // already marked: cycles stop here
+        heap[a] |= MARK; marked++;
+        for (int i = 1; i &lt;= size(heap[a]); i++) if (heap[a + i] != NIL) stack.push(heap[a + i]);
+    }
+    return marked;
+}
+
+/** Sweep: walk every block; unmarked objects become free; neighbours merge. */
+int sweep() {
+    int freed = 0, lastFree = NIL;
+    for (int a = 0; a &lt; heap.length; a = next(a)) {
+        int h = heap[a];
+        if ((h &amp; FREE) == 0 &amp;&amp; (h &amp; MARK) == 0) { heap[a] = h | FREE; freed++; }
+        else heap[a] = h &amp; ~MARK;                  // survivor: clear the mark for next time
+        if ((heap[a] &amp; FREE) == 0) { lastFree = NIL; continue; }
+        if (lastFree != NIL)                       // merge with the free block just before
+            heap[lastFree] = ((size(heap[lastFree]) + 1 + size(heap[a])) &lt;&lt; 2) | FREE;
+        else lastFree = a;
+    }
+    return freed;
+}</code></pre>
+<p class="code-title">MarkSweepHeap.java · LISP2 mark-compact</p>
+<pre class="code"><code>/** Mark-compact (LISP2): slide live objects to the start of the heap in address order. */
+int compact() {
+    mark();
+    int[] fwd = new int[heap.length];              // side table of new addresses
+    int to = 0, live = 0;
+    for (int a = 0; a &lt; heap.length; a = next(a))  // pass 1: compute new addresses
+        if ((heap[a] &amp; MARK) != 0) { fwd[a] = to; to += 1 + size(heap[a]); live++; }
+    roots.replaceAll(r -&gt; r == NIL ? NIL : fwd[r]);
+    for (int a = 0; a &lt; heap.length; a = next(a))  // pass 2: rewrite every reference
+        if ((heap[a] &amp; MARK) != 0)
+            for (int i = 1; i &lt;= size(heap[a]); i++) if (heap[a + i] != NIL) heap[a + i] = fwd[heap[a + i]];
+    for (int a = 0; a &lt; heap.length; ) {           // pass 3: move, lowest address first
+        int n = next(a);
+        if ((heap[a] &amp; MARK) != 0) {
+            int dst = fwd[a];
+            heap[a] &amp;= ~MARK;
+            System.arraycopy(heap, a, heap, dst, n - a);
+        }
+        a = n;
+    }
+    if (to &lt; heap.length) heap[to] = ((heap.length - to - 1) &lt;&lt; 2) | FREE;   // one free block
+    return live;
+}</code></pre>
+<p class="small muted">Real collectors store the forwarding address in the object header or in a side table, as here. Moving objects in address order is safe because an object only ever moves down, onto space that is already garbage or already moved.</p>
+
+<h3 id="cheney">Cheney's copying algorithm in code</h3>
+<p>The neat part is the queue. <code>free</code> is a bump pointer in to-space: copying an object appends it there. <code>scan</code> walks the copied objects in order and copies whatever they point at. Objects between <code>scan</code> and <code>free</code> are copied but not yet scanned. When <code>scan</code> catches <code>free</code>, everything reachable has been copied. When an object is copied, its old header is overwritten with a <dfn>forwarding address</dfn>, so the next reference to it finds the copy instead of copying it twice.</p>
+<p class="code-title">CopyingHeap.java · copy with forwarding, then the scan loop</p>
+<pre class="code"><code>/** Copy one object to to-space unless it was copied already. Returns its new address. */
+private int copy(int a) {
+    if (a == NIL) return NIL;
+    if (mem[a] &lt; 0) return -mem[a] - 1;            // forwarded: follow it
+    int n = mem[a], to = free;
+    System.arraycopy(mem, a, mem, to, 1 + n);
+    free += 1 + n; copied++;
+    mem[a] = -to - 1;                              // leave a forwarding address behind
+    return to;
+}
+
+void collect() {
+    int toStart = from == 0 ? semi : 0;
+    free = toStart; copied = 0;
+    int scan = toStart;
+    roots.replaceAll(this::copy);                  // 1. copy what the roots point at
+    while (scan &lt; free) {                          // 2. scan copied objects in order
+        int n = mem[scan];
+        for (int i = 1; i &lt;= n; i++) mem[scan + i] = copy(mem[scan + i]);
+        scan += 1 + n;                             //    their children join the queue
+    }
+    from = toStart; top = free;                    // 3. swap: old from-space is all free
+}</code></pre>
+
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Mark-sweep</th><th>Mark-compact</th><th>Copying</th></tr>
+  <tr><td>Work grows with</td><td>live objects (mark) + whole heap (sweep)</td><td>live objects + whole heap, several passes</td><td>live objects only</td></tr>
+  <tr><td>Moves objects</td><td>no</td><td>yes, in place</td><td>yes, to the other half</td></tr>
+  <tr><td>Free space after</td><td>fragmented holes, free list</td><td>one block, bump allocation</td><td>one block, bump allocation</td></tr>
+  <tr><td>Extra memory</td><td>a mark bit per object</td><td>forwarding addresses</td><td>half the heap kept empty</td></tr>
+  <tr><td>Best when</td><td>most objects live, moving is impossible</td><td>most objects live, fragmentation hurts</td><td>most objects are dead</td></tr>
+  <tr><td>JVM uses it for</td><td>(CMS, removed in Java 14)</td><td>Serial and Parallel old generation, G1 full GC</td><td>every young generation; G1, ZGC and Shenandoah also copy old regions</td></tr>
+</table>
+</div>
+<p>The last two rows lead to the key idea of real collectors: copying is cheap when almost everything is dead, and mark-compact is better when almost everything is live. Which one is true depends on the age of the objects.</p>
+
+<!-- ============================================================ -->
+<h2 id="generational">Generations: most objects die young</h2>
+<p><strong>The observation</strong>, called the <dfn>weak generational hypothesis</dfn>: most objects die very soon after they are created. In a Spring Boot request, the parsed JSON tree, the DTOs, the <code>StringBuilder</code>s and the iterators are all garbage a few milliseconds later. A few objects (caches, connection pools, Spring beans) live for the whole run.</p>
+<p><strong>The idea.</strong> Split the heap by age and collect the parts differently.</p>
+<ul>
+  <li>The <dfn>young generation</dfn> is where new objects are bump-allocated (in TLABs). In Serial and Parallel it is <dfn>eden</dfn> plus two small <dfn>survivor spaces</dfn>, S0 and S1. When eden is full, a <dfn>young collection</dfn> (minor GC) copies the few live objects from eden and the occupied survivor space into the empty survivor space, then declares eden and the other survivor space empty. Because most objects are dead, this copy is small and fast.</li>
+  <li>Each object's age (in its mark word) goes up by one per young collection it survives. Past an age threshold (at most 15; HotSpot adjusts it as it runs), the object is <dfn>promoted</dfn> (tenured) to the <dfn>old generation</dfn>.</li>
+  <li>The old generation is collected rarely, with mark-compact or a concurrent collector, because its objects mostly stay alive.</li>
+</ul>
+
+<figure class="viz" data-viz="p41-gen" data-title="A generational heap, running" data-tag="simulation" data-hint="Watch a few young GCs at the default settings. Then raise 'survive a GC' to 30% or more: survivors overflow, objects are promoted early, the old generation fills and full GCs appear. Then make eden bigger and compare."></figure>
+
+<p>The simulation is a model, not a benchmark (fixed copy cost per MB, survivors halve at each young GC, 300 MB of long-lived old data). Things to see. With a low survival rate, young GCs are frequent and very short, and almost nothing reaches the old generation. When survival rises, the survivor space overflows and objects that would have died soon are promoted anyway (<dfn>premature promotion</dfn>). They fill the old generation, which eventually needs a full collection that is far longer than a young one. A bigger eden means fewer young GCs, and more time for objects to die before the next one, so fewer of them are copied at all.</p>
+
+<h3 id="cards">Old-to-young references: the card table</h3>
+<p><strong>The problem.</strong> A young collection should look only at the young generation. But an old object can point at a young one: a long-lived cache gets a new entry, or a list in the old generation gets a new element. That young object is live, and the young collection must find it without scanning the whole old generation.</p>
+<p><strong>The idea.</strong> Divide the old generation into <dfn>cards</dfn> of 512 bytes, and keep a <dfn>card table</dfn>: one byte per card. Every time the program stores a reference into a field, a few instructions added by the JIT (a <dfn>write barrier</dfn>) mark that field's card as dirty. A young collection treats references in dirty cards as extra roots, scans only those cards, and cleans them. The set of places that may hold old-to-young references is called the <dfn>remembered set</dfn>; G1 keeps one per region.</p>
+
+<figure class="fig">
+<svg viewBox="0 0 440 176" role="img" aria-label="The old generation split into cards; one card is dirty because an old object in it got a reference to a young object; the card table below has one byte per card">
+<defs><marker id="p41fc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+<text class="f-t" x="10" y="16">old generation, in 512-byte cards</text>
+<rect class="f-box" x="10" y="24" width="64" height="40"/><rect class="f-box" x="76" y="24" width="64" height="40"/><rect class="f-box r" x="142" y="24" width="64" height="40"/><rect class="f-box" x="208" y="24" width="64" height="40"/><rect class="f-box" x="274" y="24" width="64" height="40"/>
+<rect class="f-box g" x="150" y="32" width="46" height="24" rx="4"/><text class="f-m" x="173" y="49" text-anchor="middle">cache</text>
+<text class="f-t" x="350" y="16">young</text>
+<rect class="f-box a" x="352" y="24" width="80" height="40" rx="6"/><text class="f-m" x="392" y="49" text-anchor="middle">entry</text>
+<path class="f-line a" d="M196,44 C260,4 320,4 350,40" marker-end="url(#p41fc)"/>
+<text class="f-t" x="10" y="98">card table: one byte per card</text>
+<rect class="f-box" x="10" y="106" width="64" height="26"/><rect class="f-box" x="76" y="106" width="64" height="26"/><rect class="f-box r" x="142" y="106" width="64" height="26"/><rect class="f-box" x="208" y="106" width="64" height="26"/><rect class="f-box" x="274" y="106" width="64" height="26"/>
+<text class="f-m" x="42" y="124" text-anchor="middle">clean</text><text class="f-m" x="108" y="124" text-anchor="middle">clean</text><text class="f-m" x="174" y="124" text-anchor="middle">dirty</text><text class="f-m" x="240" y="124" text-anchor="middle">clean</text><text class="f-m" x="306" y="124" text-anchor="middle">clean</text>
+<text class="f-s" x="10" y="152">cache.put(k, entry) runs a write barrier: card marked dirty.</text><text class="f-s" x="10" y="168">A young GC scans only the dirty cards.</text>
+</svg>
+<figcaption>The write barrier costs a couple of instructions per reference store. In return a young collection scans a few dirty cards instead of the whole old generation.</figcaption>
+</figure>
+<div class="tip"><p><strong>What this means for your code.</strong> Short-lived objects are nearly free: allocating them is a pointer bump and collecting them costs nothing, because the young collector never touches dead objects. What costs is objects that live <em>a little too long</em>: held for seconds by a queue, a batch or a slow request, they survive several young GCs, get copied each time, and may be promoted. Large caches are not a GC problem in themselves; their churn is.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="concurrent">Concurrent marking: tri-colour and barriers</h2>
+<p><strong>The problem.</strong> Marking a 16 GB old generation with all threads stopped can take seconds. A service with a 100 ms latency target cannot stop that long. So modern collectors mark <dfn>concurrently</dfn>: GC threads mark while your threads (the <dfn>mutator</dfn>, in GC vocabulary: the code that mutates the object graph) keep running. The danger is that the graph changes under the collector.</p>
+<p><strong>Tri-colour marking</strong> (Edsger Dijkstra and others, 1978) describes the state of a marking walk with three colours:</p>
+<ul>
+  <li><b>White</b>: not reached yet. At the end of marking, white means garbage.</li>
+  <li><b>Grey</b>: reached, but its fields have not been scanned. Grey objects are the worklist.</li>
+  <li><b>Black</b>: reached and fully scanned. The collector will not look at it again.</li>
+</ul>
+<p>Marking moves objects only from white to grey to black, and ends when no grey object is left. The rule that keeps it correct: <strong>a black object must never point at a white object</strong> that no grey object can still reach. If the mutator breaks that rule, a live object stays white and is freed while in use.</p>
+
+<figure class="viz" data-viz="p41-tri" data-title="Tri-colour marking with a mutator running" data-tag="try it" data-hint="With No barrier: press Mark one step once, then Mutator, then Finish and sweep. C and F are freed while A uses C. Reset, choose Insertion barrier or SATB barrier, and repeat the same three presses."></figure>
+
+<p>An object is lost only when <em>both</em> of these happen while marking runs: the mutator stores a reference to a white object into a black object, and it destroys every path to that white object from grey objects. A <dfn>write barrier</dfn> (a few instructions the JIT adds around every reference store) breaks one of the two:</p>
+<div class="versus">
+  <div><h4>Insertion barrier (incremental update)</h4><ul><li>On every store <code>a.f = c</code>: if c is white, shade it grey (or re-grey a).</li><li>Breaks condition 1: a black object never gains a white child silently.</li><li>Objects that die during marking may still be kept until the next cycle.</li></ul><div class="pick">Used by CMS (removed in Java 14), and by Go together with a deletion barrier.</div></div>
+  <div><h4>Deletion barrier (snapshot at the beginning, SATB)</h4><ul><li>On every store <code>b.f = x</code>: shade the <em>old</em> value of <code>b.f</code> grey before overwriting it.</li><li>Breaks condition 2: anything reachable when marking started stays found.</li><li>Objects allocated during marking count as live (black).</li></ul><div class="pick">Used by G1 and Shenandoah.</div></div>
+</div>
+<p><strong>Moving objects concurrently</strong> is harder still: the mutator might read a field of an object the collector is copying. ZGC and Shenandoah solve it with <dfn>load barriers</dfn>, code on every reference <em>load</em> that checks whether the object has moved and, if so, returns (or first makes) the new copy. ZGC keeps a few metadata bits inside each 64-bit reference (<dfn>coloured pointers</dfn>) so the check is a test of those bits; this is also why ZGC cannot use compressed references.</p>
+
+<!-- ============================================================ -->
+<h2 id="collectors">The JVM's collectors: Serial, Parallel, G1, ZGC, Shenandoah</h2>
+<p>Every HotSpot collector is generational or region-based, bump-allocates in TLABs, and copies young objects. They differ in how they handle the old generation and in what they optimise. <dfn>Throughput</dfn> is the share of CPU time spent running your code rather than collecting. <dfn>Latency</dfn> is how long any single pause lasts. <dfn>Footprint</dfn> is how much extra memory and CPU the collector itself needs. You cannot have the best of all three.</p>
+
+<div class="tablewrap">
+<table>
+  <tr><th>Collector</th><th>Flag</th><th>How it works</th><th>Optimises</th><th>Pauses</th></tr>
+  <tr><td><b>Serial</b></td><td><code>-XX:+UseSerialGC</code></td><td>One GC thread. Copying young generation; mark-compact old generation. Everything stops the world.</td><td>footprint</td><td>grow with heap and live data; fine for small heaps</td></tr>
+  <tr><td><b>Parallel</b></td><td><code>-XX:+UseParallelGC</code></td><td>Like Serial, but young and old collections use many GC threads. The default up to Java 8.</td><td>throughput</td><td>stop the world, can reach seconds on big old generations</td></tr>
+  <tr><td><b>G1</b></td><td><code>-XX:+UseG1GC</code></td><td>Heap of equal regions. Young collections copy eden and survivor regions. Concurrent marking (SATB) measures old regions; mixed collections then copy the old regions with the most garbage. The default since Java 9.</td><td>balance, with a pause goal (<code>-XX:MaxGCPauseMillis</code>, 200 ms by default)</td><td>usually tens of ms; a full GC if it falls behind</td></tr>
+  <tr><td><b>ZGC</b></td><td><code>-XX:+UseZGC</code></td><td>Region-based, marks and moves objects concurrently using coloured pointers and load barriers. Production-ready since Java 15; a generational mode came in Java 21 (<code>-XX:+ZGenerational</code>), became the default in Java 23, and the only mode in Java 24.</td><td>latency</td><td>typically under a millisecond, independent of heap size (up to 16 TB)</td></tr>
+  <tr><td><b>Shenandoah</b></td><td><code>-XX:+UseShenandoahGC</code></td><td>Region-based, concurrent marking (SATB) and concurrent compaction with load-reference barriers. Developed by Red Hat; included in most OpenJDK builds (Temurin, Corretto, Red Hat) but not in Oracle's JDK.</td><td>latency</td><td>a few milliseconds or less, independent of heap size</td></tr>
+</table>
+</div>
+<p class="small muted">Epsilon (<code>-XX:+UnlockExperimentalVMOptions -XX:+UseEpsilonGC</code>) allocates and never collects, for measurements and very short jobs. CMS, a concurrent mark-sweep collector that did not compact, was removed in Java 14.</p>
+
+<h3 id="g1">How G1 works</h3>
+<p>G1 cuts the heap into equal <dfn>regions</dfn>, 1 MB to 32 MB each (a power of two chosen from the heap size, aiming at about 2,048 regions; <code>-XX:G1HeapRegionSize</code> overrides it). A region has no fixed role: at any moment it is free, eden, survivor, old, or part of a humongous object. Each collection copies a chosen set of regions, the <dfn>collection set</dfn>, into free regions and frees them whole, so G1 never needs a free list and never fragments inside a region.</p>
+<ul>
+  <li><strong>Young collection.</strong> The collection set is all eden and survivor regions. G1 changes the number of eden regions from one collection to the next to stay inside the pause goal.</li>
+  <li><strong>Concurrent marking.</strong> When the old generation passes a threshold (45% of the heap to start with, adjusted at run time), G1 marks the whole heap while the application runs, and learns how much live data each old region holds.</li>
+  <li><strong>Mixed collections.</strong> The next few young collections also include some old regions, those with the least live data first. That is the "garbage first" of the name: the most memory freed per millisecond of copying.</li>
+  <li><strong>Humongous objects.</strong> An object of at least half a region (a 3 MB array with 4 MB regions) is allocated directly in one or more <em>contiguous</em> free regions, outside eden. Many humongous allocations waste space at the end of their last region and need contiguous free regions, which a fragmented heap may not have.</li>
+</ul>
+
+<figure class="viz" data-viz="p41-g1" data-title="G1's heap of regions" data-tag="try it" data-hint="Press Run the app until a young GC happens. Then Mark, then mixed GC with a budget of 2 and with 8. Allocate 5 MB arrays until one fails although free regions remain, then run a mixed GC and try again."></figure>
+
+<h3 id="choose-gc">Which collector to choose</h3>
+<div class="decide">
+  <div><span>Most Spring Boot services, heaps from 1 to 32 GB, p99 targets of 100 ms or more</span><span>→</span><span>G1, the default. Set the heap size, leave the rest.</span></div>
+  <div><span>Latency-critical APIs, p99 targets of a few ms, or heaps of tens to hundreds of GB</span><span>→</span><span>Generational ZGC (Java 21: add <code>-XX:+ZGenerational</code>). Give it some heap headroom.</span></div>
+  <div><span>Batch jobs, ETL, offline computation where only total run time counts</span><span>→</span><span>Parallel: the most work per CPU second.</span></div>
+  <div><span>Tiny containers (one CPU, a few hundred MB), CLI tools, serverless functions</span><span>→</span><span>Serial: smallest overhead. The JVM picks it by itself when it sees fewer than 2 CPUs or less than about 1.8 GB.</span></div>
+  <div><span>You use a non-Oracle OpenJDK build and want low pauses with a smaller heap headroom than ZGC</span><span>→</span><span>Shenandoah.</span></div>
+</div>
+<div class="warn"><p><strong>The quiet Serial trap.</strong> A Kubernetes pod with <code>cpu: 1</code> or a memory limit under about 1.8 GB makes Java 21 decide it is not on a "server-class machine" and select the Serial collector, not G1. Your service then runs with single-threaded, stop-the-world collections that nobody chose. Check with <code>java -Xlog:gc -version</code> inside the container (the first line says <code>Using Serial</code> or <code>Using G1</code>) and set the collector explicitly.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="sizing">Sizing the heap and the container</h2>
+<p><strong>The problem.</strong> A pod with a 2 GB memory limit runs a Spring Boot service with <code>-Xmx2g</code>. Under load it is killed with exit code 137 and the status <code>OOMKilled</code>. There is no <code>OutOfMemoryError</code> in the logs and the heap graphs looked fine.</p>
+<p><strong>Why.</strong> The limit applies to the whole process, and the heap is only one part of it. The JVM also uses native memory for <dfn>metaspace</dfn> (class metadata; it replaced PermGen in Java 8), the <dfn>code cache</dfn> (compiled machine code), one stack per platform thread, the GC's own data structures (card tables, remembered sets, mark bitmaps), direct byte buffers, and native libraries. When the total passes the limit, the Linux kernel's OOM killer ends the process. The JVM never sees it coming.</p>
+
+<figure class="viz" data-viz="p41-budget" data-title="Where a container's memory goes" data-tag="trade-off" data-hint="Start at 2 GB and 60%. Raise the percentage to 75, the threads to 800 or the direct buffers to 512 MB, and watch the headroom vanish. Then try a 1 GB container."></figure>
+
+<p><strong>Rules that hold up in production.</strong></p>
+<ol class="steps">
+  <li><b>Size the heap as a share of the container, not as a fixed number.</b> Since Java 10 the JVM reads the container's limits. With no flags, the maximum heap is 25% of the limit (<code>-XX:MaxRAMPercentage=25</code>), which wastes most of the pod. Around 60 to 75% is common for a typical service; less if it uses many threads, large direct buffers or Netty.</li>
+  <li><b>Set the initial heap equal to the maximum</b> (<code>-Xms</code> = <code>-Xmx</code>, or <code>InitialRAMPercentage</code> = <code>MaxRAMPercentage</code>) for a service that runs for days. The JVM then never pauses to grow the heap, and you see at startup whether the memory exists.</li>
+  <li><b>Measure the rest.</b> Start with <code>-XX:NativeMemoryTracking=summary</code> and run <code>jcmd &lt;pid&gt; VM.native_memory summary</code> under load. It lists heap, class, thread, code, GC and other parts separately.</li>
+  <li><b>Watch the trends, not one number.</b> Micrometer in Spring Boot Actuator exports <code>jvm.memory.used</code> per pool, <code>jvm.gc.pause</code> and <code>jvm.buffer.memory.used</code>. Compare them with the container's own memory metric; a growing gap is native memory.</li>
+</ol>
+<div class="note"><p><strong>Why a GC wants headroom.</strong> A tracing collector's cost per collection depends on the live data, and the number of collections depends on how fast free space runs out. If the live set is 1 GB, a 1.2 GB heap fills almost at once and collects constantly; a 2 GB heap collects five times less often for the same work per collection. Concurrent collectors also need room to keep allocating while they run. The usual advice is a heap of at least 1.5 to 2 times the live set measured after a full collection; ZGC is the most sensitive to running short.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="gclog">Reading a GC log line</h2>
+<p>Turn GC logging on in every production JVM. It costs almost nothing. <code>-Xlog:gc</code> writes one line per collection to standard output. For a detailed, rotated file (unified logging, Java 9+):</p>
+<pre class="code"><code>-Xlog:gc*:file=gc.log:time,uptime,level,tags:filecount=5,filesize=20m</code></pre>
+<p>A G1 young collection looks like this:</p>
+
+<figure class="fig">
+<svg viewBox="0 0 440 250" role="img" aria-label="A G1 log line split into labelled parts: uptime, level and tag, GC number, pause type and cause, heap before and after with total, and duration">
+<text class="f-m" x="10" y="22">[2843.112s][info][gc] GC(311)</text>
+<text class="f-m" x="10" y="44">Pause Young (Normal) (G1 Evacuation Pause)</text>
+<text class="f-m" x="10" y="66">1873M-&gt;412M(4096M) 23.418ms</text>
+<rect class="f-box a" x="10" y="86" width="204" height="44" rx="6"/><text class="f-s" x="18" y="104">2843.112s: seconds since start</text><text class="f-s" x="18" y="122">GC(311): the 312th collection</text>
+<rect class="f-box s" x="226" y="86" width="204" height="44" rx="6"/><text class="f-s" x="234" y="104">Pause Young: stop-the-world</text><text class="f-s" x="234" y="122">young GC; (Normal) = no marking</text>
+<rect class="f-box g" x="10" y="140" width="204" height="44" rx="6"/><text class="f-s" x="18" y="158">1873M before, 412M after:</text><text class="f-s" x="18" y="176">1461 MB freed in this pause</text>
+<rect class="f-box y" x="226" y="140" width="204" height="44" rx="6"/><text class="f-s" x="234" y="158">(4096M): heap size right now</text><text class="f-s" x="234" y="176">23.418ms: length of the pause</text>
+<text class="f-s" x="10" y="210">"after" right after a young GC still includes old garbage;</text>
+<text class="f-s" x="10" y="228">the live set shows best after a full GC or a mixed cycle.</text>
+</svg>
+<figcaption>One line per pause. Plot "after" over time: a sawtooth whose low points stay flat is healthy; low points that keep rising mean the live set is growing.</figcaption>
+</figure>
+
+<p>Words to search for in a G1 log, and what they mean:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Text in the log</th><th>Meaning</th><th>What to do</th></tr>
+  <tr><td><code>Pause Young (Normal)</code></td><td>An ordinary young collection.</td><td>Nothing, if the pauses are within your target.</td></tr>
+  <tr><td><code>Pause Young (Concurrent Start)</code></td><td>A young collection that also starts concurrent marking of the old generation.</td><td>Normal. If it comes with <code>G1 Humongous Allocation</code>, large arrays are forcing it.</td></tr>
+  <tr><td><code>Pause Remark</code>, <code>Pause Cleanup</code></td><td>Short pauses that finish a concurrent marking cycle.</td><td>Normal.</td></tr>
+  <tr><td><code>Pause Young (Mixed)</code></td><td>A young collection that also copies some old regions.</td><td>Normal after marking.</td></tr>
+  <tr><td><code>Evacuation Failure</code> or <code>To-space exhausted</code></td><td>There were not enough free regions to copy survivors into.</td><td>The heap is too small or the live set too large; expect a full GC next.</td></tr>
+  <tr><td><code>Pause Full</code></td><td>A stop-the-world collection of the whole heap.</td><td>Investigate. In G1 this means it fell behind; one per day may be acceptable, one per minute is not.</td></tr>
+</table>
+</div>
+<p>Two numbers to compute from a log: the <strong>allocation rate</strong> (heap before this pause minus heap after the previous one, divided by the time between them) and the <strong>GC overhead</strong> (total pause time divided by elapsed time). Tools such as GCViewer and GCeasy read these logs and plot both.</p>
+
+<!-- ============================================================ -->
+<h2 id="leaks">Memory leaks in Java</h2>
+<p>A garbage collector frees what is unreachable. A Java <dfn>memory leak</dfn> is therefore an object that is still reachable but will never be used again: the GC cannot tell "reachable" from "useful". The symptom is a heap-after-collection that keeps rising, with collections getting more frequent, until <code>OutOfMemoryError: Java heap space</code> hours or days later.</p>
+<p>The usual suspects in a Spring Boot code base:</p>
+<ul>
+  <li><strong>A static or singleton map used as a cache, with no eviction.</strong> <code>private static final Map&lt;String, Report&gt; CACHE = new ConcurrentHashMap&lt;&gt;();</code> keyed by user id, request URL or timestamp grows for ever. Every Spring bean is a singleton by default, so an instance field in a <code>@Service</code> behaves the same. Use a bounded cache with a size and an expiry (Caffeine, see <a href="31-caching-eviction.html#tinylfu">page 31</a>).</li>
+  <li><strong>Listeners and callbacks never removed.</strong> An object registers itself with a long-lived event bus or a scheduler and never unregisters. The bus holds it, and everything it references.</li>
+  <li><strong><code>ThreadLocal</code> in a thread pool.</strong> A value stored in a <code>ThreadLocal</code> lives as long as the thread, and pool threads live for ever. Tomcat's request threads accumulate whatever the last request left behind. Always call <code>remove()</code> in a <code>finally</code> block. In application servers that redeploy, a ThreadLocal value whose class came from the old application keeps the whole old class loader, and every class it loaded, alive.</li>
+  <li><strong>Unbounded queues and buffers.</strong> An executor with a <code>LinkedBlockingQueue</code> and no bound, a reactive pipeline that buffers without back-pressure, or a list of "pending" items that is appended to and only cleared on success.</li>
+  <li><strong>Ever-new keys.</strong> Metrics tagged with a raw URL or user id create a time series per value, and the registry keeps them all.</li>
+  <li><strong>Accidental capture.</strong> A stored lambda or anonymous class that uses <code>this</code> keeps the whole enclosing object alive.</li>
+  <li><strong>Native memory.</strong> Direct buffers not released (Netty's <code>release()</code>), JNI libraries, unclosed streams from <code>java.util.zip</code> (which hold native zlib memory until closed). These do not show in the heap at all.</li>
+</ul>
+<p><strong>How to find one.</strong></p>
+<ol class="steps">
+  <li><b>Confirm it is a leak</b>: plot heap after GC over hours. A flat sawtooth is not a leak, however high it is.</li>
+  <li><b>Get a heap dump</b>: start with <code>-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/dumps</code>, or take one with <code>jcmd &lt;pid&gt; GC.heap_dump /dumps/h.hprof</code> (or Spring Boot Actuator's <code>/actuator/heapdump</code>, which you must secure). Put the path on a volume that survives the pod.</li>
+  <li><b>Open it in Eclipse MAT</b> (Memory Analyzer) and look at the <dfn>dominator tree</dfn>: for each object, the memory that would be freed if only that object went away (its <dfn>retained size</dfn>). The leak is usually one collection retaining gigabytes. "Path to GC roots" then shows which static field or thread holds it.</li>
+  <li><b>Cheaper first look</b>: <code>jcmd &lt;pid&gt; GC.class_histogram</code> twice, ten minutes apart. The class whose instance count only grows is your lead. JDK Flight Recorder's Old Object Sample event can also record where long-lived objects were allocated.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="references">Weak, soft and phantom references</h2>
+<p>Java lets you hold an object without keeping it alive, through <code>java.lang.ref</code>. The garbage collector treats these references specially.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Type</th><th>The collector clears it</th><th>Typical use</th></tr>
+  <tr><td>strong (a normal field)</td><td>never, while the holder is reachable</td><td>everything</td></tr>
+  <tr><td><code>SoftReference</code></td><td>when memory is short; all of them are cleared before an <code>OutOfMemoryError</code> is thrown</td><td>memory-sensitive caches, though a bounded cache is usually better</td></tr>
+  <tr><td><code>WeakReference</code></td><td>at the first collection that finds the object reachable only through weak references</td><td><code>WeakHashMap</code> keys, canonicalising maps, listener lists that must not keep listeners alive</td></tr>
+  <tr><td><code>PhantomReference</code></td><td>its <code>get()</code> always returns null; it is enqueued after the object becomes unreachable</td><td>running clean-up code after an object is gone, through <code>Cleaner</code></td></tr>
+</table>
+</div>
+<ul>
+  <li><strong><code>WeakHashMap</code></strong> drops an entry when its <em>key</em> is no longer strongly reachable. The values are strong: if a value refers to its own key, the entry never goes away.</li>
+  <li><strong>Soft-reference caches</strong> look attractive and behave badly: they fill the heap, and the GC clears them in bulk under pressure, often all at once, right when the service is busiest. HotSpot keeps a soft reference alive for about one second per free megabyte of heap since its last use (<code>-XX:SoftRefLRUPolicyMSPerMB=1000</code>). Prefer an explicit size limit.</li>
+  <li><strong><code>Cleaner</code></strong> (Java 9) replaces <code>finalize()</code>, which is deprecated for removal since Java 18. Register an object and a clean-up action that must not refer to the object itself; the action runs on a Cleaner thread after the object is unreachable. It is a safety net. The primary way to release a resource is still <code>close()</code> in a try-with-resources block.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="offheap">Off-heap memory, direct buffers and arenas</h2>
+<p><strong>Direct buffers.</strong> <code>ByteBuffer.allocateDirect(n)</code> allocates n bytes outside the Java heap. The OS can read and write them during I/O without the copy a heap buffer needs, so Netty, NIO channels and Kafka clients use them. The small <code>ByteBuffer</code> object is on the heap; when the GC collects it, a <code>Cleaner</code> frees the native memory. Two consequences: the native memory comes back only as fast as the GC finds the tiny buffer objects, and the total is capped by <code>-XX:MaxDirectMemorySize</code> (by default equal to the maximum heap size), past which you get <code>OutOfMemoryError: Direct buffer memory</code>. That is why serious users pool direct buffers instead of allocating them per request.</p>
+<p><strong>Off-heap caches</strong> (Ehcache's off-heap tier, Chronicle Map) store serialised entries in native memory, so the GC sees a few buffers instead of millions of entries. The price is serialising on every read and write.</p>
+<p><strong>Arenas.</strong> An <dfn>arena</dfn> (or region, or pool) is a bump allocator whose memory is freed all at once when the arena is closed. Compilers allocate syntax trees this way, web servers allocate per request this way (Apache httpd's pools), and since Java 22 the Foreign Function and Memory API gives Java the same thing for native memory:</p>
+<p class="code-title">Native memory with a confined arena (Java 22+)</p>
+<pre class="code"><code>try (Arena arena = Arena.ofConfined()) {          // one thread may use it
+    MemorySegment buf = arena.allocate(4096);       // native, not on the heap
+    buf.set(ValueLayout.JAVA_INT, 0, 42);
+    MemorySegment rows = arena.allocate(ValueLayout.JAVA_LONG, 1000);
+    // ... pass segments to native code or fill them ...
+}                                                    // everything freed here, at once
+// using buf after this point throws IllegalStateException, not a crash</code></pre>
+<p>Arenas give C-like control with Java-like safety: the segment checks its bounds and refuses access once its arena is closed. <code>Arena.ofShared()</code> allows several threads, <code>Arena.ofAuto()</code> lets the GC free the memory when the segments become unreachable, and <code>Arena.global()</code> never frees.</p>
+
+<!-- ============================================================ -->
+<h2 id="real">Where this runs</h2>
+<div class="tablewrap">
+<table>
+  <tr><th>System</th><th>Allocation</th><th>Reclaiming</th></tr>
+  <tr><td>HotSpot JVM (Java, Kotlin, Scala)</td><td>bump pointer in TLABs; humongous objects in G1 directly in regions</td><td>generational tracing: copying young collections, then mark-compact (Serial, Parallel) or concurrent region copying (G1, ZGC, Shenandoah)</td></tr>
+  <tr><td>V8 (Node.js, Chrome)</td><td>bump pointer in a young space</td><td>generational: a Cheney-style semispace "scavenger" for young objects, concurrent and parallel mark-compact for the old space</td></tr>
+  <tr><td>Go</td><td>size classes per thread (modelled on tcmalloc)</td><td>concurrent tri-colour mark-sweep, not generational and not moving, with a hybrid insertion and deletion write barrier</td></tr>
+  <tr><td>CPython</td><td>its own small-object allocator (pymalloc) with size classes</td><td>reference counting, plus a cycle collector in the <code>gc</code> module</td></tr>
+  <tr><td>Swift, Objective-C</td><td>malloc</td><td>ARC: compiler-inserted reference counting; cycles broken with <code>weak</code> and <code>unowned</code></td></tr>
+  <tr><td>Rust</td><td>the system allocator, or jemalloc or mimalloc by choice</td><td>ownership: values are freed when their owner goes out of scope; <code>Rc</code> and <code>Arc</code> count references where sharing is needed</td></tr>
+  <tr><td>Linux kernel</td><td>buddy allocator for pages; SLUB slab caches for objects</td><td>explicit free; <code>kref</code> reference counts for shared objects</td></tr>
+  <tr><td>Redis</td><td>jemalloc (the default on Linux)</td><td>explicit free, plus reference counts on shared values; active defragmentation moves values to fight fragmentation</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>OOMKilled with a healthy heap.</strong> Native memory (threads, direct buffers, metaspace, glibc arenas) pushed the process past the container limit. Lower <code>MaxRAMPercentage</code>, cap thread pools and direct memory, and measure with Native Memory Tracking.</li>
+  <li><strong>GC thrashing before an OutOfMemoryError.</strong> The live set approaches the heap size; each collection frees a little; the JVM spends most of its time collecting and latency collapses long before the error. Parallel throws <code>OutOfMemoryError: GC overhead limit exceeded</code> when more than 98% of time goes to GC. Alert on GC overhead, not only on the error.</li>
+  <li><strong>Long full GCs.</strong> G1 falls behind (allocation too fast, heap too small, marking started too late), runs out of free regions and does a full, stop-the-world compaction of the whole heap: seconds for large heaps. Look for <code>Pause Full</code> and <code>Evacuation Failure</code>; give the heap more room or reduce the allocation rate.</li>
+  <li><strong>Humongous allocations.</strong> Large byte arrays (big JSON bodies, report buffers, batch arrays) become humongous objects in G1, start concurrent cycles early, and need contiguous regions. Stream large bodies, or raise <code>G1HeapRegionSize</code> so they are no longer humongous.</li>
+  <li><strong>Premature promotion.</strong> Objects held for a few seconds (slow downstream calls, large in-memory batches) survive young collections, fill the old generation and cause frequent mixed or full collections. Shorten their lifetime or make the young generation larger.</li>
+  <li><strong>ZGC allocation stalls.</strong> If the application allocates faster than ZGC can collect, threads are stopped until memory is freed. The log says <code>Allocation Stall</code>. Give ZGC more heap headroom.</li>
+  <li><strong>Leaks through class loaders.</strong> Hot redeploys in application servers, or libraries that generate classes at runtime (scripting engines, some proxies), fill metaspace until <code>OutOfMemoryError: Metaspace</code>. Cap it with <code>-XX:MaxMetaspaceSize</code> so it fails visibly instead of eating native memory.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>Memory questions are usually about a real incident. Name the evidence you would collect, the mechanism, and the fix with its cost.</p>
+
+<details class="sol" id="q41-explain-gc">
+  <summary><span class="badge easy">easy</span> Explain what happens to an object in the JVM from new to freed · system design</summary>
+  <div class="sol-body">
+    <p><strong>Allocation.</strong> <code>new Order()</code> is placed in the thread's TLAB inside eden by bumping a pointer: no lock, a few instructions. Objects too large for a TLAB go to eden directly; in G1, objects of half a region or more go straight into humongous regions.</p>
+    <p><strong>Young collection.</strong> When eden is full, the JVM stops the application threads briefly, finds live young objects from the roots (thread stacks, static fields) plus the old-to-young references recorded in the card table or remembered sets, copies them into a survivor space, and declares eden empty. Dead objects cost nothing.</p>
+    <p><strong>Promotion.</strong> An object that survives enough young collections (age threshold up to 15) is copied into the old generation.</p>
+    <p><strong>Old collection.</strong> With G1, concurrent marking runs alongside the application with an SATB write barrier; mixed collections then copy the old regions with the least live data. With ZGC, marking and copying are both concurrent, with load barriers. If the collector falls behind, a full stop-the-world compaction is the last resort.</p>
+    <p><strong>Freed.</strong> Never one by one: its space is reused as a whole once the live objects have been copied out.</p>
+  </div>
+</details>
+
+<details class="sol" id="q41-oomkilled">
+  <summary><span class="badge medium">medium</span> A Spring Boot pod is OOMKilled every few hours, but the heap never looks full. Diagnose it · system design</summary>
+  <div class="sol-body">
+    <p><strong>Read the signal.</strong> Exit code 137 and <code>OOMKilled</code> mean the kernel killed the process for exceeding the cgroup limit. No <code>OutOfMemoryError</code> means the Java heap was not the part that ran out. Compare the container's memory metric with <code>jvm.memory.used</code>: the gap is native memory.</p>
+    <p><strong>Measure.</strong> Restart with <code>-XX:NativeMemoryTracking=summary</code>; take <code>jcmd &lt;pid&gt; VM.native_memory baseline</code>, then <code>summary.diff</code> an hour later. The growing category names the cause. Thread: the thread count grew. Other or Internal: direct buffers, often Netty. Class: metaspace, a class loader leak. If NMT shows no growth while the process still grows, suspect native libraries or glibc arenas (try <code>MALLOC_ARENA_MAX=2</code>).</p>
+    <p><strong>Fix the budget.</strong> Heap at 60 to 75% of the limit via <code>MaxRAMPercentage</code>, not a fixed <code>-Xmx</code> equal to the limit. Cap direct memory with <code>-XX:MaxDirectMemorySize</code>, cap thread pools, cap metaspace. Set the Kubernetes memory request equal to the limit so the pod is not placed on a node that cannot hold it.</p>
+  </div>
+</details>
+
+<details class="sol" id="q41-latency-spikes">
+  <summary><span class="badge medium">medium</span> p99 latency jumps to 2 seconds every few minutes on a G1 service. Find and fix the cause · system design</summary>
+  <div class="sol-body">
+    <p><strong>Correlate.</strong> Line up the latency spikes with <code>jvm.gc.pause</code> or the GC log. If a <code>Pause Full</code> or a long <code>Pause Young</code> matches each spike, it is the collector; if not, look elsewhere (connection pool waits, downstream calls, CPU throttling by the container's CPU quota, or other safepoint pauses, visible with <code>-Xlog:safepoint</code>).</p>
+    <p><strong>If full GCs.</strong> G1 fell behind. Check for <code>Evacuation Failure</code>, the heap after each mixed cycle (is the live set close to the heap size?), and humongous allocations. Fixes: a bigger heap, starting marking earlier, removing humongous allocations (stream large payloads), or reducing the allocation rate.</p>
+    <p><strong>If long young pauses.</strong> Too much survives each young collection: objects held across many collections, or huge eden sizes. A JFR recording (allocation and Old Object Sample events) shows who allocates and who holds.</p>
+    <p><strong>If the target is truly a few milliseconds,</strong> switch to generational ZGC, give it 20 to 30% more heap headroom, and verify there are no allocation stalls under peak load.</p>
+  </div>
+</details>
+
+<details class="sol" id="q41-leak-hunt">
+  <summary><span class="badge medium">medium</span> Heap after GC grows by 200 MB a day until OutOfMemoryError. Find the leak · system design</summary>
+  <div class="sol-body">
+    <p><strong>Confirm.</strong> A rising floor of the heap-after-GC curve over days is a leak; a high but flat floor is just a big live set.</p>
+    <p><strong>Narrow down without stopping production.</strong> <code>jcmd &lt;pid&gt; GC.class_histogram</code> twice, an hour apart: the classes whose counts only grow (often <code>HashMap$Node</code>, <code>byte[]</code> and one of your own classes) point at the structure. JFR's Old Object Sample event, enabled with a small path-to-GC-roots cost, shows where long-lived objects were allocated.</p>
+    <p><strong>Heap dump.</strong> Dump a canary instance (a full dump pauses the JVM and writes a file the size of the used heap), open it in Eclipse MAT, sort the dominator tree by retained size, and follow "path to GC roots" from the largest suspicious collection. Typical results: a static map, a singleton bean's field, a <code>ThreadLocal</code> on a pool thread, a listener list, a metrics registry with unbounded tags.</p>
+    <p><strong>Fix.</strong> Bound it (Caffeine with <code>maximumSize</code> and <code>expireAfterWrite</code>), remove the entry on the success and failure paths, <code>remove()</code> ThreadLocals in <code>finally</code>, unregister listeners on shutdown. Then add a test or a production alert on heap-after-GC growth so the next one is caught in hours, not weeks.</p>
+  </div>
+</details>
+
+<details class="sol" id="q41-choose-gc">
+  <summary><span class="badge easy">easy</span> Choose collector and heap settings for a nightly batch job, a 10 ms p99 API and a 4-CPU service in a 1.5 GB pod · system design</summary>
+  <div class="sol-body">
+    <p><strong>Nightly batch job.</strong> Only total run time matters, pauses do not. Parallel GC, a large heap (<code>-Xms</code> = <code>-Xmx</code>), and let it use all cores. Check the GC overhead in the log; under 5% is good.</p>
+    <p><strong>10 ms p99 API.</strong> G1's default goal is 200 ms; even tuned, its young pauses grow with what survives. Use generational ZGC (<code>-XX:+UseZGC</code>, plus <code>-XX:+ZGenerational</code> on Java 21), a heap of 2 to 3 times the live set, and watch for <code>Allocation Stall</code>. Reduce allocation in the hot path as well: fewer pauses are better than short ones.</p>
+    <p><strong>4 CPUs, 1.5 GB pod.</strong> Under about 1.8 GB the JVM picks Serial by itself. Decide on purpose: with 4 CPUs, G1 with <code>MaxRAMPercentage=70</code> is a reasonable choice; with 1 CPU, Serial is often the better one, because concurrent collectors need spare cores. Either way, write the flag down so a reader sees the choice.</p>
+  </div>
+</details>
+
+<details class="sol" id="q41-big-cache">
+  <summary><span class="badge hard">hard</span> Keep 50 GB of reference data in memory in a Java service with p99 under 10 ms · system design</summary>
+  <div class="sol-body">
+    <p><strong>The problem with a plain heap.</strong> 50 GB of small objects is hundreds of millions of objects. Every old collection must trace them, at 84 bytes or so per boxed map entry the data grows two to five times, and above 32 GB every reference doubles in size.</p>
+    <p><strong>Option 1: generational ZGC with a compact layout.</strong> Pauses stay under a millisecond whatever the heap size. But concurrent marking still costs CPU in proportion to the live objects, so reduce their number. Store the data in large primitive arrays or a columnar layout (one <code>long[]</code> per field, an open-addressing index of <code>int</code> offsets), not one object per record. Thousands of big arrays are cheap to trace; hundreds of millions of small objects are not.</p>
+    <p><strong>Option 2: off-heap.</strong> Keep the data in native memory (memory segments from an <code>Arena</code>, a memory-mapped file, or a library like Chronicle Map) with a small on-heap index. The GC sees almost nothing. Each read deserialises a record, so keep the format fixed-width and zero-copy where possible. A memory-mapped file also survives restarts and lets several processes share the page cache.</p>
+    <p><strong>Option 3: keep it elsewhere.</strong> Sharded Redis or a local RocksDB with a small hot cache on the heap: slower lookups, but a small JVM that restarts fast.</p>
+    <p><strong>Operations.</strong> Loading 50 GB takes minutes, so plan readiness probes and rolling deploys around it, and never let it swap.</p>
+  </div>
+</details>
+
+<details class="sol" id="q41-buffer-pool">
+  <summary><span class="badge hard">hard</span> Design the buffer allocator for a network server that reads and writes 200,000 messages a second · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Messages from 64 bytes to 1 MB; buffers handed between I/O threads and worker threads; no GC pressure from per-message allocation; no unbounded memory growth; leaks must be detectable.</p>
+    <p><strong>Structure.</strong> Allocate native memory in large chunks (say 4 MB), outside the heap so I/O needs no copy. Serve small sizes from size classes carved out of pages (a slab per class: O(1) pop and push), and large sizes as runs of pages managed with a buddy scheme. Give each thread a small cache per size class so the common case takes no lock, and several arenas so threads do not contend on one. This is Netty's <code>PooledByteBufAllocator</code> design.</p>
+    <p><strong>Lifetime.</strong> A buffer moves between threads, so its owner is not clear from the code. Use an explicit reference count: <code>retain()</code> when handing it on, <code>release()</code> when done; the last release returns it to the pool. Sample a share of allocations with a leak detector that notices a buffer object being garbage-collected without having been released, and log where it was allocated.</p>
+    <p><strong>Limits.</strong> Cap the pooled total and apply back-pressure (stop reading sockets) at the cap; trim idle threads' caches.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>GC root</dt><dd>A reference the collector starts from: locals on thread stacks, static fields, JNI and JVM-internal references.</dd>
+  <dt>Object header</dt><dd>The bytes before an object's fields: the mark word (hash, lock, age) and the class pointer.</dd>
+  <dt>Compressed references</dt><dd>32-bit references that the JVM multiplies by 8, usable for heaps under 32 GB.</dd>
+  <dt>TLAB</dt><dd>Thread-local allocation buffer: a chunk of eden owned by one thread, so it can allocate without atomics.</dd>
+  <dt>External fragmentation</dt><dd>Free memory split into holes too small to serve a request.</dd>
+  <dt>Internal fragmentation</dt><dd>Unused space inside a block because the request was rounded up.</dd>
+  <dt>Buddy</dt><dd>The other half of the block a block was split from; at address addr XOR size.</dd>
+  <dt>Slab, size class</dt><dd>A page or more cut into equal slots for one object size; requests are rounded up to the nearest class.</dd>
+  <dt>Arena</dt><dd>A region of memory allocated by bumping and freed all at once.</dd>
+  <dt>Reference count</dt><dd>The number of references to an object; the object is freed when it reaches 0.</dd>
+  <dt>Weak reference</dt><dd>A reference that does not keep its target alive.</dd>
+  <dt>Eden, survivor, old</dt><dd>The areas of a generational heap: new objects, young survivors, promoted long-lived objects.</dd>
+  <dt>Card table</dt><dd>One byte per 512-byte card of the old generation, marked dirty when a reference is stored there.</dd>
+  <dt>Remembered set</dt><dd>The places outside a region that may hold references into it.</dd>
+  <dt>Write barrier, load barrier</dt><dd>Code the JIT adds around reference stores or loads so the collector can track changes.</dd>
+  <dt>Tri-colour marking</dt><dd>White (not reached), grey (reached, not scanned), black (scanned).</dd>
+  <dt>SATB</dt><dd>Snapshot at the beginning: a deletion barrier that keeps everything that was reachable when marking began.</dd>
+  <dt>Humongous object</dt><dd>In G1, an object of at least half a region, stored in contiguous regions of its own.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>How many bytes is an object with one <code>long</code> and one <code>int</code> field on a default 64-bit JVM?</summary><p>24. The 12-byte header leaves bytes 12 to 15 for the int, the long goes at 16 to 23, and 24 is already a multiple of 8. With only the long, it is still 24, with a 4-byte hole.</p></details>
+<details class="check"><summary>Why does a TLAB need no atomic instruction for each allocation?</summary><p>Only its owning thread allocates in it, so its top pointer is a plain field. The single CAS happens when the thread claims a new TLAB from eden.</p></details>
+<details class="check"><summary>A free-list allocator has 30 KB free and refuses a 10 KB request. How can that be, and which allocator design cannot have this problem?</summary><p>The free memory is split into holes all smaller than 10 KB (external fragmentation). A compacting or copying collector, which moves live objects together and leaves one free block, cannot have it.</p></details>
+<details class="check"><summary>In a buddy allocator of 64 units, which block is the buddy of the 4-unit block at address 20?</summary><p>20 XOR 4 = 16: the block from 16 to 19. They merge into the 8-unit block at 16.</p></details>
+<details class="check"><summary>Two objects point at each other and nothing else points at them. What do reference counting and a tracing collector each do?</summary><p>Reference counting keeps both (each count stays at 1), a leak. A tracing collector never reaches them from a root, so it frees both.</p></details>
+<details class="check"><summary>Why is a young collection fast even with a 4 GB eden?</summary><p>It copies only the live objects, and in eden almost everything is dead. Its cost grows with the survivors, not with the size of eden.</p></details>
+<details class="check"><summary>During concurrent marking, the program stores a reference to a white object into a black one and removes the only other reference. Without a barrier, what happens, and what does SATB do?</summary><p>The white object is never scanned and is freed while still in use. SATB shades the overwritten reference's target grey before the store, so the object is marked.</p></details>
+<details class="check"><summary>A pod has a 4 GB limit and runs with <code>-Xmx4g</code>. Why is it likely to be OOMKilled?</summary><p>The heap alone can fill the limit, and the JVM also needs metaspace, code cache, thread stacks, GC structures and direct buffers outside the heap. Their total exceeds 4 GB, and the kernel kills the process.</p></details>
+
+<div class="pager">
+  <a class="prev" href="40-concurrent-structures.html"><div class="dir">← Previous</div><div class="name">40 · Concurrent data structures</div></a>
+  <a class="next" href="../index.html#curriculum"><div class="dir">Back to the start →</div><div class="name">Course home: all topics</div></a>
+</div>
+</div>
+</body>
+</html>
