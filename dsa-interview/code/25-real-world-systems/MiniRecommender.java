@@ -12,7 +12,7 @@ public class MiniRecommender {
     // This IS the "users who watched X also watched Y" signal, stored as nested hashing (page 01).
     private final Map<String, Map<String, Integer>> coVis = new HashMap<>();
     // Watch history: user -> items already seen. Doubles as our "don't re-recommend"
-    // filter — production uses a bloom filter (page 24) for exactly this role.
+    // filter — production uses a Bloom filter (page 28) for exactly this role.
     private final Map<String, Set<String>> watched = new HashMap<>();
 
     public void recordWatch(String user, String item) {
