@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>38 · Geospatial indexing — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/38-geospatial-indexing.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Geospatial indexing</h1>
+<p class="subtitle">How maps, delivery apps and databases answer "what is near this point?" over millions of places in a few milliseconds: distance on a sphere, grids, geohash, space-filling curves, quadtrees, R-trees, S2 and H3, and nearest-neighbour search.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside PostGIS, Redis GEO, Elasticsearch and Lucene, MongoDB, SQLite R*Tree, ride-hailing and delivery dispatch</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A normal index sorts one number, but a location is two. Every geospatial index turns the map into cells: a fixed grid, geohash strings, quadtree squares, R-tree boxes, S2 squares or H3 hexagons. Then "near this point" becomes "in these few cells", and exact distance is measured only for the few places inside them.</p>
+  <div class="facts">
+    <div class="fact"><b>111 km</b><span>one degree of latitude, everywhere. A degree of longitude shrinks to 111 × cos(latitude) km.</span></div>
+    <div class="fact"><b>5 bits</b><span>per geohash character. A shared prefix means a shared cell.</span></div>
+    <div class="fact"><b>3 × 3</b><span>cells to check when the radius is no bigger than a cell: yours and the 8 around it.</span></div>
+    <div class="fact"><b>&lt;-&gt;</b><span>PostGIS's distance operator. <code>ORDER BY geog &lt;-&gt; me LIMIT 10</code> walks a GiST index nearest first.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>This page uses a few ideas from earlier pages. A one-line reminder for each:</p>
+<ul>
+  <li><strong>B-trees</strong> (<a href="30-storage-engines.html#btree">30 · Storage engines</a>). A database index keeps keys in sorted order inside pages on disk. It can jump to one key, or read a <dfn>range</dfn> (every key between a low and a high value), in O(log n) plus the size of the answer, because each level of the tree narrows the search.</li>
+  <li><strong>Heaps and priority queues</strong> (<a href="12-heaps.html">12 · Heaps</a>). A priority queue hands back its smallest item first, at O(log n) per push or pop. Nearest-neighbour search uses one.</li>
+  <li><strong>Bits and shifts</strong> (<a href="22-bit-manipulation.html#shifts">22 · Bit manipulation</a>). <code>x &gt;&gt; 1</code> drops the lowest bit; <code>x &amp; 1</code> reads it. Geohash and Z-order build a number by taking bits from two numbers in turn.</li>
+  <li><strong>Trees that split space</strong>. <a href="24-advanced-structures.html#concepts">Page 24's segment tree</a> splits a line in half again and again. A quadtree does the same to a square, in both directions at once. <a href="34-vector-search.html#curse">Page 34</a> explains why such trees stop working in hundreds of dimensions; on a map there are only two, and they work very well.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">The "find nearby" problem</h2>
+<p><strong>The problem.</strong> A food delivery app has 2 million restaurants. A user opens the app in Bengaluru at latitude 12.9716, longitude 77.5946. The app must list every restaurant within 3 km, in under 50 milliseconds, for thousands of users each second.</p>
+<p>A <dfn>latitude</dfn> says how far north or south of the equator a point is, from −90° (South Pole) to 90° (North Pole). A <dfn>longitude</dfn> says how far east or west of the Greenwich meridian in London it is, from −180° to 180°. A <dfn>meridian</dfn> is a line of constant longitude running from pole to pole.</p>
+<p><strong>The obvious way.</strong> Measure the distance from the user to all 2 million restaurants and keep those under 3 km. That is 2 million distance calculations per request. At 5,000 requests a second, that is 10 billion a second: a large cluster doing nothing else.</p>
+<p><strong>The next obvious way: a B-tree index.</strong> Put an index on latitude and ask for latitudes within 3 km of the user's. The index finds that range fast, but the range is a stripe running all the way round the Earth. A band 6 km tall at Bengaluru's latitude also crosses the rest of India, Thailand, the Philippines, Central America and a string of African countries, and every place in it is read. An index on (lat, lng) does not help either: within the stripe, entries are sorted by exact latitude first, so the longitude condition can only be checked entry by entry.</p>
+<p><strong>The idea.</strong> Stop sorting by one number. Cut the map into <dfn>cells</dfn> (small regions with a name), store each place under its cell, and look only at the few cells that overlap the search circle. Every method on this page is a different way of cutting the map into cells.</p>
+
+<figure class="viz" data-viz="p38-band" data-title="What each method has to read to answer one query" data-tag="trade-off" data-hint="Switch between the three methods. Tap the map to move the user. In Grid mode, move the cell size and watch cells looked up against places read for nothing."></figure>
+
+<p>Two numbers decide the cost of any spatial index: how many places it <em>reads</em>, and how many separate lookups it needs to read them. The stripe reads too many places. Tiny grid cells read few places but need many lookups. A good index keeps both small, and the next sections show how.</p>
+
+<!-- ============================================================ -->
+<h2 id="distance">Distance on a sphere: haversine</h2>
+<p><strong>The problem.</strong> Two points are given as (latitude, longitude). How far apart are they, in kilometres?</p>
+<p><strong>The obvious way.</strong> Treat the degrees as x and y and use Pythagoras: √(Δlat² + Δlng²) × 111 km. This fails because degrees of longitude are not all the same size. Every meridian meets at the poles, so a degree of longitude is 111 km wide at the equator, 56 km at 60° north (Oslo, Helsinki), and 0 at the pole. A degree of latitude stays about 111 km everywhere.</p>
+<p><strong>The idea.</strong> The shortest path on the surface of a sphere is an arc of a <dfn>great circle</dfn> (a circle around the sphere whose centre is the sphere's centre, like the equator). The <dfn>haversine formula</dfn> gives the length of that arc from the two latitudes φ₁, φ₂ and the two longitudes λ₁, λ₂ (in radians), with R the Earth's mean radius, 6,371 km:</p>
+<pre class="code"><code>a = sin²(Δφ / 2) + cos φ₁ · cos φ₂ · sin²(Δλ / 2)
+d = 2R · asin(√a)</code></pre>
+<p>Read aloud: <code>a</code> is the square of half the straight-line distance between the two points through the Earth, on a sphere of radius 1. The first term is the north-south part. The second is the east-west part, shrunk by cos φ because longitude lines bunch together towards the poles. <code>asin</code> turns that straight-line half-distance back into an angle, and multiplying the angle by R gives the arc length. The name comes from the function hav(θ) = sin²(θ/2), which old navigation tables listed.</p>
+
+<figure class="viz" data-viz="p38-dist" data-title="Haversine against two flat shortcuts" data-tag="trade-off" data-hint="Move the latitude and the distance. Switch direction. The chart shows each shortcut's error for every starting latitude; the dots are your current setting."></figure>
+
+<p>What the widget shows:</p>
+<ul>
+  <li><strong>The flat shortcut is fine for "nearby".</strong> Multiply the longitude difference by cos(average latitude), then use Pythagoras. This is the <dfn>equirectangular approximation</dfn>. Up to about 200 km it is off by less than 1% at any latitude, and by far less away from the poles. It needs one cosine instead of several trigonometric calls and a square root, so it is a common inner loop when you sort a few hundred candidates.</li>
+  <li><strong>Raw degrees are wrong almost everywhere.</strong> Going east at 60° north, raw degrees double the distance, because they count a 56 km degree as 111 km.</li>
+  <li><strong>Long distances need haversine.</strong> From about 1,000 km, away from the equator, the flat shortcut drifts by several percent, and near the poles by much more.</li>
+</ul>
+
+<p class="code-title">Haversine.java · great-circle distance in kilometres</p>
+<pre class="code"><code>public static final double EARTH_RADIUS_KM = 6371.0088;   // mean radius of the Earth
+
+public static double distanceKm(double lat1, double lng1, double lat2, double lng2) {
+    double phi1 = Math.toRadians(lat1), phi2 = Math.toRadians(lat2);
+    double dPhi = Math.toRadians(lat2 - lat1);
+    double dLambda = Math.toRadians(lng2 - lng1);
+    double sLat = Math.sin(dPhi / 2), sLng = Math.sin(dLambda / 2);
+    double a = sLat * sLat + Math.cos(phi1) * Math.cos(phi2) * sLng * sLng;
+    return 2 * EARTH_RADIUS_KM * Math.asin(Math.min(1, Math.sqrt(a)));   // min: guards rounding
+}</code></pre>
+<p class="small muted">The full file also has the bounding box of a circle (used below). Its tests check that equator to pole is a quarter circle, Bengaluru to Delhi is about 1,740 km, London to New York about 5,570 km, and 179.9° E to 179.9° W is 0.2°, not 359.8°.</p>
+
+<div class="note"><strong>The Earth is not a sphere.</strong> It is slightly flattened: the radius at the equator is about 21 km larger than at the poles. Haversine can be off by up to about 0.5% for that reason. For "restaurants near me" that does not matter. For surveying, aviation or legal boundaries, use distance on the <dfn>ellipsoid</dfn> (the flattened shape used by GPS, called WGS 84), computed by Vincenty's or Karney's method. PostGIS does this by default for its <code>geography</code> type.</div>
+
+<h3 id="bbox">A box first, the circle second</h3>
+<p>Every index on this page answers rectangle questions cheaply, and circles only by checking each candidate. So a radius search runs in two steps. First, find the smallest latitude/longitude box that contains the circle and ask the index for that box. Second, compute haversine for each place in the box and keep those within the radius. The box is about 2r high in latitude. Its width in longitude is about 2r / (111 × cos φ) degrees, so it widens towards the poles; when the circle covers a pole, the box must cover every longitude. The two-step pattern is called <dfn>filter and refine</dfn>: a cheap, generous filter, then an exact check on what survives.</p>
+
+<!-- ============================================================ -->
+<h2 id="grid">Fixed grids: one hash lookup per cell</h2>
+<p><strong>The idea.</strong> Choose a cell size, say 0.02° (about 2 km). A place at (lat, lng) lives in cell (⌊(lat + 90) / 0.02⌋, ⌊(lng + 180) / 0.02⌋). Keep a hash map from cell to the list of places in it. A query computes the circle's bounding box, looks up every cell the box touches, and checks distance for the places in those cells. Switch the first widget to <b>Grid</b> to see it.</p>
+<p><strong>Cost.</strong> If the cell is about as big as the search radius, the box touches 2 × 2 or 3 × 3 cells, so a query is a handful of hash lookups plus the places in those cells. Moving a place (a driver's position update every few seconds) is O(1): remove it from the old cell's list and add it to the new one.</p>
+<p><strong>The weakness is density.</strong> One cell size cannot suit a city centre and a desert at once. In central Mumbai a 2 km cell may hold thousands of places, all read on every query. In the Sahara, a 500 km search with 2 km cells touches about 200,000 empty cells. The structures below adapt the cell size to the data or to the query.</p>
+
+<p class="code-title">GridNearby.java · a hash map from cell to points, with wrap-around at 180°</p>
+<pre class="code"><code>int col(double lng) { return Math.floorMod((int) Math.floor((lng + 180) / cellDeg), cols); }
+int row(double lat) { return Math.min(rows - 1, (int) Math.floor((lat + 90) / cellDeg)); }
+
+/** Every point within radiusKm of (lat, lng). */
+List&lt;Pt&gt; within(double lat, double lng, double radiusKm) {
+    double dLat = Math.toDegrees(radiusKm / R);
+    double cos = Math.cos(Math.toRadians(lat));
+    boolean allLng = lat + dLat &gt;= 90 || lat - dLat &lt;= -90 || cos &lt; 1e-9;
+    double dLng = allLng ? 180 : Math.toDegrees(Math.asin(Math.min(1, Math.sin(radiusKm / R) / cos)));
+    int r0 = row(Math.max(-90, lat - dLat)), r1 = row(Math.min(90, lat + dLat));
+    int c0 = (int) Math.floor((lng - dLng + 180) / cellDeg), c1 = (int) Math.floor((lng + dLng + 180) / cellDeg);
+    if (allLng || c1 - c0 + 1 &gt;= cols) { c0 = 0; c1 = cols - 1; }   // the box goes all the way round
+    List&lt;Pt&gt; out = new ArrayList&lt;&gt;();
+    for (int r = r0; r &lt;= r1; r++)
+        for (int c = c0; c &lt;= c1; c++) {                    // floorMod wraps across the 180 degree line
+            List&lt;Pt&gt; list = cells.get(key(r, Math.floorMod(c, cols)));
+            if (list == null) continue;
+            for (Pt p : list) if (haversineKm(lat, lng, p.lat(), p.lng()) &lt;= radiusKm) out.add(p);
+        }
+    return out;
+}</code></pre>
+<p class="small muted">The full file adds <code>put</code> (insert or move) and tests against a full scan of 20,000 points, half of them packed into one city, with queries near both poles and on both sides of the 180° line.</p>
+
+<!-- ============================================================ -->
+<h2 id="geohash">Geohash: a cell name you can sort</h2>
+<p><strong>The problem with the grid.</strong> A hash map lives in memory. A database wants a key it can store in a B-tree, and ideally a key where a shorter version names a bigger cell, so the cell size can be chosen per query.</p>
+<p><strong>The idea.</strong> Describe the location by a series of yes/no questions. Is it east of the middle longitude? Is it north of the middle latitude? Each answer is one bit and halves the box that could contain the point. Alternate the two questions: bit 1 is about longitude, bit 2 about latitude, bit 3 about longitude again. This is called <dfn>bit interleaving</dfn>. Group the bits in fives and write each group as one character from a 32-symbol alphabet (<code>0–9</code> and <code>b–z</code> without <code>a</code>, <code>i</code>, <code>l</code>, <code>o</code>). Gustavo Niemeyer published this scheme as <dfn>geohash</dfn> in 2008.</p>
+
+<figure class="viz" data-viz="p38-geohash" data-title="Geohash, one bit at a time" data-hint="Press Play. Each step halves the box. After five bits the box is cut into 32 named cells and zooms into the one holding the point. Tap the map to encode any point."></figure>
+
+<p>Three properties fall out of the construction:</p>
+<ul>
+  <li><strong>A prefix is a containing cell.</strong> Bengaluru is <code>tdr1v9</code>. Every place with a geohash starting <code>tdr1</code> lies in one box about 38 km × 20 km around it, because the first 20 bits answered the same 20 questions. So "everything in cell <code>tdr1</code>" is the B-tree range from <code>tdr1</code> up to just before <code>tdr2</code>, or <code>WHERE geohash LIKE 'tdr1%'</code>.</li>
+  <li><strong>Length is precision.</strong> Each character adds 5 bits, so each cell splits into 32. The table gives the size at the equator; cells get narrower towards the poles.</li>
+  <li><strong>It is a number in disguise.</strong> The bits read as a binary number are a <dfn>Z-order</dfn> index of the two coordinates (explained <a href="#curves">below</a>). Sorting geohashes sorts the map along a zigzag path.</li>
+</ul>
+<div class="tablewrap">
+<table>
+  <tr><th>Characters</th><th>Bits (lng + lat)</th><th>Cell at the equator</th><th>Good for</th></tr>
+  <tr><td>1</td><td>3 + 2</td><td>5,000 km × 5,000 km</td><td>a continent</td></tr>
+  <tr><td>3</td><td>8 + 7</td><td>156 km × 156 km</td><td>a region</td></tr>
+  <tr><td>5</td><td>13 + 12</td><td>4.9 km × 4.9 km</td><td>a town, "within 5 km"</td></tr>
+  <tr><td>6</td><td>15 + 15</td><td>1.2 km × 0.61 km</td><td>a neighbourhood</td></tr>
+  <tr><td>7</td><td>18 + 17</td><td>153 m × 153 m</td><td>a few streets</td></tr>
+  <tr><td>8</td><td>20 + 20</td><td>38 m × 19 m</td><td>a building</td></tr>
+  <tr><td>12</td><td>30 + 30</td><td>about 4 cm × 2 cm</td><td>more than GPS can tell you</td></tr>
+</table>
+</div>
+
+<p class="code-title">Geohash.java · encode: alternate longitude and latitude halvings</p>
+<pre class="code"><code>private static final String BASE32 = "0123456789bcdefghjkmnpqrstuvwxyz";   // no a, i, l, o
+
+public static String encode(double lat, double lng, int length) {
+    double latLo = -90, latHi = 90, lngLo = -180, lngHi = 180;
+    StringBuilder sb = new StringBuilder();
+    boolean lngTurn = true;                 // bit 0 is a longitude bit
+    int bits = 0, ch = 0;
+    while (sb.length() &lt; length) {
+        if (lngTurn) {
+            double mid = (lngLo + lngHi) / 2;
+            if (lng &gt;= mid) { ch = ch &lt;&lt; 1 | 1; lngLo = mid; } else { ch &lt;&lt;= 1; lngHi = mid; }
+        } else {
+            double mid = (latLo + latHi) / 2;
+            if (lat &gt;= mid) { ch = ch &lt;&lt; 1 | 1; latLo = mid; } else { ch &lt;&lt;= 1; latHi = mid; }
+        }
+        lngTurn = !lngTurn;
+        if (++bits == 5) { sb.append(BASE32.charAt(ch)); bits = 0; ch = 0; }
+    }
+    return sb.toString();
+}</code></pre>
+
+<h3 id="edge">The edge problem: close points, different prefixes</h3>
+<p>Geohash has one trap. Two points can be a few metres apart and share no prefix at all, because a cell border runs between them. The worst borders are the earliest cuts: the equator, the Greenwich meridian and the 180° line. Just west of the Royal Observatory in Greenwich, geohashes begin with <code>g</code>; a few steps east, with <code>u</code>. Searching only "my cell" (one prefix) misses them.</p>
+<p><strong>The fix.</strong> Search your cell and its 8 <dfn>neighbours</dfn> (the cells that share a side or a corner with it). If the radius is no larger than a cell's width and height, the circle cannot leave that 3 × 3 block. So: choose the geohash length whose cells are at least as large as the radius, compute the 9 cell names, run 9 prefix range scans, and refine with haversine.</p>
+
+<figure class="viz" data-viz="p38-edge" data-title="Searching by prefix near the Greenwich meridian" data-hint="Start with Your cell only and look at the red dots. Switch to Cell + 8 neighbours. Then raise the radius above a cell's size. Tap to move."></figure>
+
+<p class="code-title">Geohash.java · the 8 neighbours: step one cell from the centre and encode again</p>
+<pre class="code"><code>public static List&lt;String&gt; neighbours(String hash) {
+    double[] b = decode(hash);                         // {latMin, latMax, lngMin, lngMax}
+    double h = b[1] - b[0], w = b[3] - b[2];
+    double lat = (b[0] + b[1]) / 2, lng = (b[2] + b[3]) / 2;
+    int[][] steps = { {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1} };
+    List&lt;String&gt; out = new ArrayList&lt;&gt;();
+    for (int[] s : steps) {
+        double la = lat + s[0] * h, ln = lng + s[1] * w;
+        if (la &gt; 90 || la &lt; -90) continue;            // nothing north of the North Pole
+        if (ln &gt;= 180) ln -= 360;                       // wrap around the 180 degree line
+        if (ln &lt; -180) ln += 360;
+        out.add(encode(la, ln, hash.length()));
+    }
+    return out;
+}</code></pre>
+<p class="small muted">The full file has <code>decode</code> and a cell-size helper. Its tests cover the original geohash.org example (57.64911, 10.40744 → <code>u4pruydqqvj</code>), prefixes of one point, neighbours that touch, two points 14 m apart across the Greenwich meridian (<code>g…</code> and <code>u…</code>), wrap-around at 180°, and the 5 neighbours of a cell at the pole.</p>
+<div class="warn"><strong>Cells are not circles.</strong> Nine cells cover a square about three cells wide, so many places they return are outside the circle. Always finish with an exact distance check. And near the poles a geohash cell is a thin sliver: very narrow east to west, still tall north to south, so the "cell at least as big as the radius" rule must use the narrow side.</div>
+
+<!-- ============================================================ -->
+<h2 id="curves">Space-filling curves: Z-order and Hilbert</h2>
+<p><strong>The problem.</strong> Storage engines are best at one thing: reading keys in sorted order (a B-tree range, or an LSM tree's SSTables on <a href="30-storage-engines.html#lsm">page 30</a>). To store 2D points in them, you need to turn (x, y) into one number so that points close on the map tend to get close numbers. Then a map region becomes a few ranges of numbers.</p>
+<p>A <dfn>space-filling curve</dfn> is a path that visits every cell of a grid exactly once. The position of a cell along the path is its index. Two curves are used in practice:</p>
+<ul>
+  <li><strong>Z-order</strong> (also called the <dfn>Morton order</dfn>, after G. M. Morton, 1966). Interleave the bits of x and y: x₂ y₂ x₁ y₁ x₀ y₀. It is what geohash does, and it costs a few shifts and masks. Inside every 2 × 2 block it draws the same small zigzag, then repeats that pattern at every scale. (With x supplying the higher bit of each pair and north at the top, the zigzag looks like an N; with the bits the other way round, it looks like a Z.)</li>
+  <li><strong>Hilbert</strong> (David Hilbert, 1891). Also fills one quadrant before moving to the next, but rotates and flips the pattern inside each quadrant so that the path never jumps: consecutive indexes are always side neighbours.</li>
+</ul>
+
+<figure class="viz" data-viz="p38-curve" data-title="Drawing Z-order and Hilbert through a grid" data-hint="Press Play to draw the curve. Switch curves and grid sizes. After the curve is drawn, tap a cell to place a box and compare how many index ranges each curve needs to cover it."></figure>
+
+<p>What to notice:</p>
+<ul>
+  <li><strong>Both curves finish a quadrant before leaving it.</strong> So the top two bits of the index say which quadrant, the next two which quarter of that, and so on. A shared prefix of the index is a shared square, for both.</li>
+  <li><strong>Z-order jumps.</strong> On a 16 × 16 grid, index 127 is cell (7, 15) and 128 is (8, 0): neighbours on the curve, 16 cells apart on the map. A query box that straddles such a seam splits into more ranges.</li>
+  <li><strong>Hilbert needs fewer ranges.</strong> For the same box, Hilbert usually needs fewer contiguous ranges than Z-order, so fewer seeks. It costs a little more arithmetic per point. Google's S2 library numbers its cells along a Hilbert curve for this reason.</li>
+  <li><strong>Neither is perfect.</strong> No curve keeps every pair of map neighbours close in the index: a cell has 4 side neighbours but only 2 neighbours along a line. Some neighbours always end up far apart, which is why queries use several ranges, not one.</li>
+</ul>
+
+<p class="code-title">ZOrder.java and Hilbert.java · the two indexes</p>
+<pre class="code"><code>/** Spread the low 32 bits of v so that there is a 0 between every two bits. */
+static long spread(long v) {
+    v &amp;= 0xFFFFFFFFL;
+    v = (v | v &lt;&lt; 16) &amp; 0x0000FFFF0000FFFFL;
+    v = (v | v &lt;&lt; 8)  &amp; 0x00FF00FF00FF00FFL;
+    v = (v | v &lt;&lt; 4)  &amp; 0x0F0F0F0F0F0F0F0FL;
+    v = (v | v &lt;&lt; 2)  &amp; 0x3333333333333333L;
+    v = (v | v &lt;&lt; 1)  &amp; 0x5555555555555555L;
+    return v;
+}
+/** x supplies the higher bit of each pair, like longitude in a geohash. */
+static long zIndex(int x, int y) { return spread(x) &lt;&lt; 1 | spread(y); }
+
+/** Cell (x, y) of an n x n grid (n a power of two) to its position on the Hilbert curve. */
+static long hilbertIndex(int n, int x, int y) {
+    long d = 0;
+    for (int s = n / 2; s &gt; 0; s /= 2) {          // s = side of the current quadrant
+        int rx = (x &amp; s) &gt; 0 ? 1 : 0;
+        int ry = (y &amp; s) &gt; 0 ? 1 : 0;
+        d += (long) s * s * ((3 * rx) ^ ry);      // quadrants in the order 0, 1, 2, 3
+        if (ry == 0) {                            // the two bottom quadrants are rotated copies
+            if (rx == 1) { x = s - 1 - x; y = s - 1 - y; }
+            int t = x; x = y; y = t;
+        }
+    }
+    return d;
+}</code></pre>
+<p><code>spread</code> moves the bits apart in five steps instead of a loop over 32 bits: first the two 16-bit halves move 16 places apart, then each 8-bit group moves 8 apart, and so on, with a mask after each step to clear the copies. On recent x86 processors the <code>PDEP</code> instruction does the same in one step. The tests check round trips on both curves, that every Hilbert step moves to a side neighbour on grids up to 256 × 256, and that Z-order's longest jump on a 16 × 16 grid is 16 cells, from (7, 15) to (8, 0).</p>
+
+<!-- ============================================================ -->
+<h2 id="quadtree">Quadtrees: cells that split where the points are</h2>
+<p><strong>The problem.</strong> A fixed grid and a fixed geohash length both pick one cell size for the whole map. Real data is lumpy: thousands of places in one square kilometre of a city centre, none across a lake. You want small cells where points are dense and large cells where they are sparse.</p>
+<p><strong>The idea.</strong> Start with one square, the whole map. A square may hold at most a few points, its <dfn>capacity</dfn>. When one more arrives, split the square into four equal quarters (north-west, north-east, south-west, south-east) and move its points into them. Each quarter splits again when it overflows. The result is a <dfn>quadtree</dfn> (Finkel and Bentley, 1974): a tree in which every inner node has exactly four children, and the leaves are the cells.</p>
+
+<figure class="viz" data-viz="p38-quad" data-title="A quadtree that splits as you add points" data-hint="Tap to drop points; full leaves split into four. Lower the capacity to see deeper trees. Then switch to Range query and tap to move the box: shaded cells are the ones the query opened."></figure>
+
+<p><strong>Range query.</strong> Start at the root. If a node's square does not touch the query box, skip it and everything below it. Otherwise, if it is a leaf, check its few points; if not, visit its four children. Dense areas have deep, small leaves, so the query reads few extra points there; empty areas are one big leaf, rejected in one comparison.</p>
+<div class="cx">
+  <div class="good"><b>O(depth)</b><span>to insert: walk down to one leaf, split if it overflows</span></div>
+  <div class="good"><b>about √n + k</b><span>range query for n evenly spread points and k answers: a box edge crosses about √n leaves</span></div>
+  <div class="bad"><b>unbounded depth</b><span>two points very close together force many splits; cap the depth</span></div>
+</div>
+<p>The depth of a quadtree depends on how close the points are, not on how many there are. Two points 1 mm apart on a 40,000 km map force about 35 splits (40,000 km halved 35 times is about 1 mm), so real implementations stop splitting at a maximum depth and let that leaf grow.</p>
+
+<p class="code-title">QuadTree.java · insert with split, and range query</p>
+<pre class="code"><code>void insert(Pt p) {
+    if (kids != null) { child(p).insert(p); return; }
+    pts.add(p);
+    if (pts.size() &gt; CAPACITY &amp;&amp; depth &lt; MAX_DEPTH) {
+        double mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        kids = new Node[] { new Node(x0, y0, mx, my, depth + 1), new Node(mx, y0, x1, my, depth + 1),
+                            new Node(x0, my, mx, y1, depth + 1), new Node(mx, my, x1, y1, depth + 1) };
+        for (Pt q : pts) child(q).insert(q);
+        pts = null;
+    }
+}
+Node child(Pt p) { double mx = (x0 + x1) / 2, my = (y0 + y1) / 2; return kids[(p.x() &gt;= mx ? 1 : 0) + (p.y() &gt;= my ? 2 : 0)]; }
+
+private void range(Node n, double qx0, double qy0, double qx1, double qy1, List&lt;Pt&gt; out) {
+    if (n.x1 &lt; qx0 || n.x0 &gt; qx1 || n.y1 &lt; qy0 || n.y0 &gt; qy1) return;   // the square misses the box
+    visited++;
+    if (n.kids == null) {
+        for (Pt p : n.pts) if (p.x() &gt;= qx0 &amp;&amp; p.x() &lt;= qx1 &amp;&amp; p.y() &gt;= qy0 &amp;&amp; p.y() &lt;= qy1) out.add(p);
+    } else for (Node c : n.kids) range(c, qx0, qy0, qx1, qy1, out);
+}</code></pre>
+<p class="small muted">The quadtree works on flat x, y coordinates. For a city, project latitude and longitude to metres first (x = lng × 111,320 × cos(lat₀), y = lat × 110,574, with lat₀ the city's latitude); the error inside one city is tiny. The test inserts 50,000 points, two thirds of them in one dense cluster, and compares range and nearest-neighbour answers with a full scan on 300 random queries.</p>
+
+<h3 id="kd">Relatives: k-d trees and region quadtrees</h3>
+<ul>
+  <li><strong>k-d tree</strong> (Bentley, 1975). Split in two instead of four, alternating x and y, at the median point instead of the middle of the square. It is balanced for a fixed set of points, so depth is O(log n). It is harder to keep balanced under inserts. Lucene's <dfn>BKD tree</dfn> is a disk-friendly k-d tree built in blocks; Elasticsearch stores <code>geo_point</code> fields in it.</li>
+  <li><strong>Region quadtree</strong>. Split at fixed midpoints whatever the data, so each cell is one of the cells of a fixed hierarchy, which is exactly what a geohash or an S2 cell names. A quadtree whose leaves are named this way can be stored flat as a sorted list of cell names.</li>
+  <li><strong>In Postgres</strong>, SP-GiST (space-partitioned GiST) indexes support both: <code>quad_point_ops</code> builds a quadtree over the <code>point</code> type and <code>kd_point_ops</code> a k-d tree.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="knn">k nearest neighbours with a priority queue</h2>
+<p><strong>The problem.</strong> "Show the 5 closest charging stations." There is no radius. Guess a radius too small and you find 2; too big and you read thousands.</p>
+<p><strong>The obvious way.</strong> Search a small radius, and double it until you have at least k results. This works, but each retry reads the inner area again, and in empty regions it takes many rounds.</p>
+<p><strong>The idea.</strong> Put cells and points into one priority queue, keyed by distance. A point's key is its exact distance from the query. A cell's key is the smallest distance any point inside it could have: the distance from the query to the nearest edge of its square (0 if the query is inside). Always take the smallest key. If it is a cell, open it and push its children or its points. If it is a point, it is the next nearest answer. This is <dfn>best-first search</dfn> (Hjaltason and Samet, 1999).</p>
+
+<figure class="viz" data-viz="p38-knn" data-title="Best-first k-nearest search over a quadtree" data-hint="Press Play. The dashed circle is the key just taken: everything inside it has been seen. Tap the map to move the query; change k."></figure>
+
+<p><strong>Why the first point taken is the nearest.</strong> A cell's key never overstates how close its contents are; it is a <dfn>lower bound</dfn> (a value that the true answer can only equal or exceed). When a point reaches the front of the queue, every other entry has a key at least as large. Every unopened cell's contents are at least that far away, and every point in the queue too. So nothing closer can exist. The same argument then holds for the second point, the third, and so on.</p>
+<p><strong>Cost.</strong> It opens only the cells whose key is smaller than the k-th answer's distance: the cells that overlap the smallest circle containing k answers, and nothing outside it. Each push or pop costs O(log q) for a queue of q entries. The test on 50,000 points never opens more than 200 nodes for k up to 10.</p>
+
+<p class="code-title">QuadTree.java · k nearest, best first</p>
+<pre class="code"><code>List&lt;Pt&gt; nearest(double x, double y, int k) {
+    record Entry(double d, Node node, Pt pt) {}
+    PriorityQueue&lt;Entry&gt; pq = new PriorityQueue&lt;&gt;((a, b) -&gt; Double.compare(a.d(), b.d()));
+    pq.add(new Entry(root.minDist(x, y), root, null));
+    List&lt;Pt&gt; out = new ArrayList&lt;&gt;();
+    while (!pq.isEmpty() &amp;&amp; out.size() &lt; k) {
+        Entry e = pq.poll();
+        if (e.pt() != null) { out.add(e.pt()); continue; }   // a point: nothing left in the queue is closer
+        Node n = e.node();
+        if (n.kids == null) for (Pt p : n.pts) pq.add(new Entry(Math.hypot(p.x() - x, p.y() - y), null, p));
+        else for (Node c : n.kids) pq.add(new Entry(c.minDist(x, y), c, null));
+    }
+    return out;
+}
+
+/** Node: distance from (x, y) to the nearest point of this square; 0 when inside. */
+double minDist(double x, double y) {
+    double dx = Math.max(Math.max(x0 - x, 0), x - x1), dy = Math.max(Math.max(y0 - y, 0), y - y1);
+    return Math.sqrt(dx * dx + dy * dy);
+}</code></pre>
+<p>The same algorithm works on any tree of boxes: R-trees, k-d trees, S2 cells. It is what PostGIS runs for <code>ORDER BY geog &lt;-&gt; :me LIMIT 10</code> on a GiST index, as the <a href="#postgis">Postgres section</a> shows. Compare <a href="34-vector-search.html">page 34</a>, where nearest-neighbour search in hundreds of dimensions needs approximate methods instead, because there almost every cell's lower bound is too weak to rule it out.</p>
+
+<!-- ============================================================ -->
+<h2 id="rtree">R-trees: boxes around groups of shapes</h2>
+<p><strong>The problem.</strong> Not everything is a point. Roads are lines, delivery zones and countries are polygons. A polygon may cross many grid cells or quadtree cells, so a cell-based index has to store it many times or in a large parent cell.</p>
+<p><strong>The idea.</strong> Describe each shape by its <dfn>bounding box</dfn> (the smallest rectangle, aligned with the axes, that contains it; also called the minimum bounding rectangle, MBR). Group nearby boxes, and store each group under one larger box that contains them all. Group those groups the same way, up to one root. This is the <dfn>R-tree</dfn> (Antonin Guttman, 1984). It is a B-tree for rectangles: every node is a disk page holding up to M entries, every leaf is at the same depth, and a node splits in two when it overflows.</p>
+
+<figure class="fig">
+<svg viewBox="0 0 440 236" role="img" aria-label="Eight shapes grouped into three bounding boxes R1, R2 and R3 under one root; a query box touches only R2">
+<rect class="f-box a" x="16" y="16" width="108" height="98" rx="4"/>
+<rect class="f-box g" x="138" y="26" width="116" height="98" rx="4"/>
+<rect class="f-box y" x="54" y="112" width="180" height="108" rx="4"/>
+<rect class="f-box" x="26" y="26" width="42" height="26" rx="3"/><text class="f-m" x="47" y="44" text-anchor="middle">a</text>
+<rect class="f-box" x="70" y="56" width="44" height="34" rx="3"/><text class="f-m" x="92" y="78" text-anchor="middle">b</text>
+<rect class="f-box" x="28" y="74" width="34" height="30" rx="3"/><text class="f-m" x="45" y="94" text-anchor="middle">c</text>
+<rect class="f-box" x="148" y="36" width="40" height="32" rx="3"/><text class="f-m" x="168" y="57" text-anchor="middle">d</text>
+<rect class="f-box" x="200" y="70" width="44" height="44" rx="3"/><text class="f-m" x="222" y="97" text-anchor="middle">e</text>
+<rect class="f-box" x="64" y="146" width="54" height="34" rx="3"/><text class="f-m" x="91" y="168" text-anchor="middle">f</text>
+<rect class="f-box" x="140" y="176" width="40" height="34" rx="3"/><text class="f-m" x="160" y="198" text-anchor="middle">g</text>
+<rect class="f-box" x="190" y="122" width="36" height="30" rx="3"/><text class="f-m" x="208" y="142" text-anchor="middle">h</text>
+<text class="f-t" x="20" y="130">R1</text><text class="f-t" x="230" y="20">R2</text><text class="f-t" x="60" y="214">R3</text>
+<rect x="196" y="38" width="58" height="22" rx="3" fill="none" stroke="var(--v-path)" stroke-width="2.4" stroke-dasharray="6 4"/>
+<text class="f-s" x="226" y="54" text-anchor="middle" style="fill:var(--v-path)">query</text>
+<rect class="f-box" x="318" y="14" width="64" height="28" rx="8"/><text class="f-t" x="350" y="33" text-anchor="middle">root</text>
+<rect class="f-box a" x="276" y="88" width="42" height="28" rx="8"/><text class="f-t" x="297" y="107" text-anchor="middle">R1</text>
+<rect class="f-box g" x="330" y="88" width="42" height="28" rx="8"/><text class="f-t" x="351" y="107" text-anchor="middle">R2</text>
+<rect class="f-box y" x="384" y="88" width="42" height="28" rx="8"/><text class="f-t" x="405" y="107" text-anchor="middle">R3</text>
+<path class="f-line" d="M340,42 L297,88 M350,42 L351,88 M360,42 L405,88"/>
+<path class="f-line a" d="M350,42 L351,88"/>
+<text class="f-m" x="297" y="150" text-anchor="middle">a b c</text>
+<text class="f-m" x="351" y="150" text-anchor="middle">d e</text>
+<text class="f-m" x="405" y="150" text-anchor="middle">f g h</text>
+<path class="f-line" d="M297,116 V136 M351,116 V136 M405,116 V136"/>
+<text class="f-s" x="270" y="190">query: the root says only</text>
+<text class="f-s" x="270" y="208">R2 overlaps, so R1 and R3</text>
+<text class="f-s" x="270" y="226">are never read</text>
+</svg>
+<figcaption>An R-tree with three leaf nodes. Each parent stores its children's bounding boxes. The query box overlaps only R2's box, so the search reads the root and one leaf, then checks d and e exactly. Boxes may overlap (R2 and R3 do), and then a query in the overlap must visit both.</figcaption>
+</figure>
+
+<ul>
+  <li><strong>Search.</strong> From the root, descend into every child whose box overlaps the query. Unlike a B-tree, more than one child may match, because sibling boxes can overlap. Less overlap means fewer paths per query.</li>
+  <li><strong>Insert.</strong> At each level, choose the child whose box would grow least to include the new shape. Add it to that leaf; if the leaf has more than M entries, split it into two groups whose boxes are small, and push the split up like a B-tree.</li>
+  <li><strong>Better splits.</strong> The <dfn>R*-tree</dfn> (Beckmann and others, 1990) picks splits that reduce overlap and box perimeter, and on overflow first re-inserts some entries elsewhere. For data that is loaded once, <dfn>bulk loading</dfn> sorts the boxes (for example by Hilbert index of their centres) and packs full pages, which gives tighter boxes than inserting one by one.</li>
+  <li><strong>Nearest neighbours</strong> use the best-first queue from the previous section, with each box's key being its distance from the query.</li>
+</ul>
+<p><strong>Where it runs.</strong> PostGIS indexes geometry with a <dfn>GiST</dfn> index (Generalized Search Tree, a Postgres framework for search trees with custom rules); for geometry the rules make it an R-tree over bounding boxes. SQLite has an R*Tree module, and MySQL's InnoDB builds R-trees for <code>SPATIAL</code> indexes. The R-tree answers only "which boxes overlap?"; the database then runs the exact geometric test (does the polygon really contain the point?) on the survivors: filter and refine again.</p>
+
+<!-- ============================================================ -->
+<h2 id="s2h3">S2 and H3: cells for the whole sphere</h2>
+<p>Geohash cuts a flat rectangle of latitude and longitude. That rectangle stretches badly near the poles, where a cell becomes a thin sliver, and it has hard seams at the equator and the meridian. Two libraries fix this by cutting the sphere itself.</p>
+<h3 id="s2">S2: a cube of quadtrees, numbered along a Hilbert curve</h3>
+<p>Google's <dfn>S2</dfn> library puts the Earth inside a cube and projects each point outwards onto one of the cube's 6 faces. Each face is a square, so it can be split as a quadtree: level 0 is the whole face, and each level splits every cell into 4, down to level 30, where a cell is about a centimetre across. Within each face, cells are numbered along a Hilbert curve. A cell's id is one 64-bit integer: 3 bits for the face, then 2 bits per level along the curve, then a marker bit.</p>
+<ul>
+  <li><strong>Cell sizes stay even.</strong> Because the projection is chosen to spread area evenly, cells at one level vary in size far less than geohash cells do, at every latitude.</li>
+  <li><strong>Prefix is containment</strong>, as with geohash: a parent cell's id range contains all its descendants.</li>
+  <li><strong>Coverings.</strong> The S2 <dfn>region coverer</dfn> approximates any circle or polygon by a small set of cells of mixed levels: big cells inside, small cells at the edge, with a limit you choose (for example at most 8 cells). Each cell is one range of ids, so a query is a few range scans on any sorted store.</li>
+</ul>
+<p>S2 is open source. CockroachDB builds its spatial indexes from S2 cell ids, and MongoDB's <code>2dsphere</code> index stores S2 cells.</p>
+
+<h3 id="h3">H3: hexagons</h3>
+<p>Uber's <dfn>H3</dfn> library (open-sourced in 2018) covers the Earth with hexagons instead of squares. It starts from an <dfn>icosahedron</dfn> (a solid with 20 triangular faces) wrapped around the globe, and tiles it with hexagons at 16 resolutions, 0 to 15. Resolution 0 has 122 cells; each finer resolution has about 7 times as many. A hexagon cannot be split exactly into 7 smaller hexagons, so a parent only approximately contains its children, and to close the sphere each resolution needs exactly 12 pentagons, all placed over the oceans.</p>
+
+<figure class="fig">
+<svg viewBox="0 0 380 196" role="img" aria-label="A square cell has 4 neighbours at distance 1 and 4 at distance 1.41; a hexagon has 6 neighbours all at distance 1">
+<rect class="f-box" x="20" y="22" width="50" height="50"/><rect class="f-box" x="70" y="22" width="50" height="50"/><rect class="f-box" x="120" y="22" width="50" height="50"/>
+<rect class="f-box" x="20" y="72" width="50" height="50"/><rect class="f-box" x="120" y="72" width="50" height="50"/>
+<rect class="f-box" x="20" y="122" width="50" height="50"/><rect class="f-box" x="70" y="122" width="50" height="50"/><rect class="f-box" x="120" y="122" width="50" height="50"/>
+<rect class="f-box a" x="70" y="72" width="50" height="50"/>
+<text class="f-m" x="45" y="51" text-anchor="middle">1.41</text><text class="f-m" x="95" y="51" text-anchor="middle">1</text><text class="f-m" x="145" y="51" text-anchor="middle">1.41</text>
+<text class="f-m" x="45" y="101" text-anchor="middle">1</text><text class="f-m" x="145" y="101" text-anchor="middle">1</text>
+<text class="f-m" x="45" y="151" text-anchor="middle">1.41</text><text class="f-m" x="95" y="151" text-anchor="middle">1</text><text class="f-m" x="145" y="151" text-anchor="middle">1.41</text>
+<text class="f-s" x="95" y="190" text-anchor="middle">square: two kinds of neighbour</text>
+<g transform="translate(-48,0)">
+<path class="f-box a" d="M354.2,81.0 L354.2,109.0 L330.0,123.0 L305.8,109.0 L305.8,81.0 L330.0,67.0 Z"/>
+<path class="f-box" d="M402.7,81.0 L402.7,109.0 L378.5,123.0 L354.2,109.0 L354.2,81.0 L378.5,67.0 Z"/>
+<path class="f-box" d="M378.5,123.0 L378.5,151.0 L354.2,165.0 L330.0,151.0 L330.0,123.0 L354.2,109.0 Z"/>
+<path class="f-box" d="M330.0,123.0 L330.0,151.0 L305.8,165.0 L281.5,151.0 L281.5,123.0 L305.8,109.0 Z"/>
+<path class="f-box" d="M305.8,81.0 L305.8,109.0 L281.5,123.0 L257.3,109.0 L257.3,81.0 L281.5,67.0 Z"/>
+<path class="f-box" d="M330.0,39.0 L330.0,67.0 L305.8,81.0 L281.5,67.0 L281.5,39.0 L305.8,25.0 Z"/>
+<path class="f-box" d="M378.5,39.0 L378.5,67.0 L354.2,81.0 L330.0,67.0 L330.0,39.0 L354.2,25.0 Z"/>
+<text class="f-m" x="378.5" y="99" text-anchor="middle">1</text><text class="f-m" x="354.2" y="141" text-anchor="middle">1</text><text class="f-m" x="305.8" y="141" text-anchor="middle">1</text>
+<text class="f-m" x="281.5" y="99" text-anchor="middle">1</text><text class="f-m" x="305.8" y="57" text-anchor="middle">1</text><text class="f-m" x="354.2" y="57" text-anchor="middle">1</text>
+<text class="f-s" x="330" y="190" text-anchor="middle">hexagon: six equal neighbours</text>
+</g>
+</svg>
+<figcaption>Distance from the centre cell to each neighbour's centre, in cell widths. Squares have 4 side neighbours at 1 and 4 corner neighbours at 1.41. Every hexagon neighbour is at the same distance, so "one ring out" is close to a circle.</figcaption>
+</figure>
+
+<p><strong>Why hexagons.</strong> Ride-hailing and delivery systems do a lot of counting per cell (open requests, free drivers, prices) and smoothing between neighbouring cells. With hexagons, "neighbours" has one meaning, and a <dfn>k-ring</dfn> (all cells within k steps) is a good approximation of a circle. Movement between cells is also more even: a car leaving a hexagon enters one of 6 equal neighbours, never through a corner. Uber built H3 for exactly this kind of market analysis and pricing by area.</p>
+<div class="versus">
+  <div><h4>S2 (squares on a cube)</h4><ul><li>Exact hierarchy: a parent contains its 4 children exactly</li><li>Cell ids on a Hilbert curve, so a region is a few id ranges in any sorted store</li><li>Good coverings of arbitrary polygons</li></ul><div class="pick">Pick to index and query shapes in a database or key-value store.</div></div>
+  <div><h4>H3 (hexagons on an icosahedron)</h4><ul><li>Six equal neighbours; rings approximate circles</li><li>Children only approximately inside the parent; 12 pentagons per resolution</li><li>Good for aggregation, heat maps, pricing zones, smoothing</li></ul><div class="pick">Pick to count, compare and analyse things per area.</div></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="postgis">Doing it in Postgres: PostGIS</h2>
+<p>If your data already lives in Postgres, the <dfn>PostGIS</dfn> extension adds spatial types, functions and index support. It offers two column types, and the choice matters:</p>
+<div class="versus">
+  <div><h4>geometry</h4><ul><li>Flat coordinates in some projection (SRID); math on a plane</li><li>With SRID 4326 (plain latitude/longitude), distances come out in <em>degrees</em>, which is almost never what you want</li><li>Fast, and has every function</li></ul><div class="pick">Pick for projected local data (a city in metres), or shapes where you only test overlap.</div></div>
+  <div><h4>geography</h4><ul><li>Latitude/longitude on the WGS 84 ellipsoid</li><li>Distances and radii in metres, correct across the 180° line and near the poles</li><li>A little slower; fewer functions</li></ul><div class="pick">Pick for global "within N metres" and "nearest" queries on lat/lng data.</div></div>
+</div>
+<pre class="code"><code>CREATE EXTENSION IF NOT EXISTS postgis;
+
+CREATE TABLE places (
+    id   bigserial PRIMARY KEY,
+    name text NOT NULL,
+    geog geography(Point, 4326) NOT NULL
+);
+CREATE INDEX places_geog_gix ON places USING GIST (geog);
+
+-- insert: ST_MakePoint takes (longitude, latitude), in that order
+INSERT INTO places (name, geog)
+VALUES ('Cafe', ST_SetSRID(ST_MakePoint(77.5946, 12.9716), 4326)::geography);
+
+-- everything within 2 km; ST_DWithin can use the index
+SELECT id, name
+FROM places
+WHERE ST_DWithin(geog, ST_SetSRID(ST_MakePoint(77.5946, 12.9716), 4326)::geography, 2000);
+
+-- the 10 nearest, nearest first: the &lt;-&gt; operator walks the GiST index best-first
+-- (from application code, pass the point as a parameter, $1, instead of repeating it)
+SELECT id, name,
+       ST_Distance(geog, ST_SetSRID(ST_MakePoint(77.5946, 12.9716), 4326)::geography) AS metres
+FROM places
+ORDER BY geog &lt;-&gt; ST_SetSRID(ST_MakePoint(77.5946, 12.9716), 4326)::geography
+LIMIT 10;</code></pre>
+<ul>
+  <li><strong><code>ST_DWithin</code>, not <code>ST_Distance(...) &lt; 2000</code>.</strong> <code>ST_DWithin</code> expands the point into a box, asks the GiST index for overlapping boxes, and runs the exact check only on those: filter and refine. A <code>WHERE ST_Distance(...) &lt; 2000</code> computes the distance for every row, a full scan.</li>
+  <li><strong>The <code>&lt;-&gt;</code> operator</strong> in <code>ORDER BY ... LIMIT k</code> is <dfn>index-assisted nearest neighbour</dfn>: the GiST index is walked with a priority queue, as in the <a href="#knn">k-nearest section</a>, so the 10 nearest of 10 million rows read a few pages. It only uses the index when it appears in <code>ORDER BY</code> with the indexed column on one side and a constant or query parameter on the other.</li>
+  <li><strong>Check the plan.</strong> <code>EXPLAIN</code> should show an index scan on <code>places_geog_gix</code>. If you see a sequential scan, the usual causes are a type mismatch (geometry against geography), a function wrapped around the indexed column, or a table so small the planner prefers to scan it.</li>
+  <li><strong>Other index types.</strong> PostGIS also supports SP-GiST (quadtree or k-d tree style, often faster to build for points) and BRIN (one tiny summary per block range; useful only when rows are stored roughly in spatial order, such as GPS tracks appended in time order).</li>
+</ul>
+<div class="tip"><strong>Without PostGIS.</strong> You can store a geohash column with an ordinary B-tree index and search with <code>geohash LIKE 'tdr1v%'</code> for the 9 cells, then refine with a haversine expression. The B-tree uses <code>LIKE 'prefix%'</code> only with the C collation or the <code>text_pattern_ops</code> operator class. Postgres's built-in <code>point</code> type also supports GiST and SP-GiST, on flat coordinates.</div>
+
+<!-- ============================================================ -->
+<h2 id="redis">Redis GEO: geohash inside a sorted set</h2>
+<p>Redis (since version 3.2) stores locations without a new data structure. <code>GEOADD</code> computes a 52-bit interleaved geohash of the longitude and latitude and stores it as the <dfn>score</dfn> of a member in an ordinary sorted set (a skip list plus a hash table, <a href="30-storage-engines.html#skiplist">page 30</a>). A double holds integers up to 2⁵³ exactly, so 52 bits fit without loss, giving cells under a metre across.</p>
+<pre class="code"><code>GEOADD drivers 77.5946 12.9716 driver:17          # longitude first, then latitude
+GEOADD drivers 77.6010 12.9750 driver:42
+
+# Redis 6.2+: within 3 km of a point, nearest first, at most 10, with distances
+GEOSEARCH drivers FROMLONLAT 77.5950 12.9720 BYRADIUS 3 km ASC COUNT 10 WITHDIST
+
+GEOPOS  drivers driver:17     # back to longitude, latitude
+GEOHASH drivers driver:17     # the standard 11-character geohash string
+ZREM    drivers driver:17     # GEO keys are sorted sets, so ZREM deletes</code></pre>
+<p><strong>How the search works.</strong> Redis picks a geohash precision whose cells are at least as big as the radius, and computes the cell of the centre and its 8 neighbours. Each cell becomes a score range (all 52-bit values with that prefix). Redis reads those ranges from the sorted set and drops members outside the radius, using haversine on a sphere. It is the 3 × 3 method from the <a href="#edge">edge problem</a> section, on a skip list. Two limits to know: Redis accepts latitudes only between about −85.05° and 85.05° (the limit of the Web Mercator map projection), and its sphere model can be off by up to about 0.5%. <code>GEORADIUS</code> is the older command, deprecated in favour of <code>GEOSEARCH</code> since 6.2.</p>
+<p>Because updates are just <code>GEOADD</code> again (it overwrites the score), Redis is a common home for fast-moving locations such as drivers and couriers, with one key per city or region so no single key grows too large.</p>
+
+<!-- ============================================================ -->
+<h2 id="search">Elasticsearch and other stores</h2>
+<ul>
+  <li><strong>Elasticsearch and OpenSearch.</strong> A <code>geo_point</code> field is indexed by Lucene in a BKD tree. Queries include <code>geo_distance</code> (a radius), <code>geo_bounding_box</code>, and <code>geo_shape</code> for polygons. Aggregations such as <code>geohash_grid</code> and <code>geotile_grid</code> count documents per cell, which is how map heat layers are drawn. Results can be sorted by distance (<code>_geo_distance</code>) or scored lower the further they are, which mixes "near" with "relevant": a better-rated restaurant 2 km away can outrank a poor one 300 m away.</li>
+  <li><strong>MongoDB.</strong> A <code>2dsphere</code> index on GeoJSON points supports <code>$near</code> (sorted by distance) and <code>$geoWithin</code>.</li>
+  <li><strong>Key-value and wide-column stores</strong> (Bigtable-style stores, DynamoDB, Cassandra) have no spatial index. Put a geohash or S2 cell id at the start of the sort key, so one cell is one contiguous range, and run the 9 range scans or the S2 covering yourself.</li>
+</ul>
+<pre class="code"><code>GET /restaurants/_search
+{
+  "query": {
+    "bool": {
+      "must":   { "match": { "cuisine": "dosa" } },
+      "filter": { "geo_distance": { "distance": "3km", "location": { "lat": 12.9716, "lon": 77.5946 } } }
+    }
+  },
+  "sort": [ { "_geo_distance": { "location": { "lat": 12.9716, "lon": 77.5946 }, "order": "asc", "unit": "km" } } ]
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="apps">Ride matching, delivery radius and geofences</h2>
+<p><a href="25-real-world-systems.html#maps">Page 25</a> walks through a whole navigation and delivery system; <a href="37-graphs-at-scale.html#matching">page 37</a> covers how riders are matched to drivers once candidates are known. This section is the geospatial part in between.</p>
+<ol class="steps">
+  <li><b>Driver locations.</b> Each driver's app sends a position every few seconds. A city with 50,000 active drivers sends over 10,000 updates a second. Keep them in memory, in a grid or cell map keyed by H3, S2 or geohash cell (or Redis GEO), not in a disk index that must rebalance on every write. Each update moves one entry between two cells: O(1).</li>
+  <li><b>Candidates.</b> For a ride request, read the rider's cell and its neighbours (an H3 k-ring of 1 or 2), and keep the drivers within a few kilometres, nearest first. This is the cheap filter.</li>
+  <li><b>Real cost.</b> Straight-line distance ignores rivers and one-way streets. Estimate driving time for the best 10 to 20 candidates with the road router (<a href="37-graphs-at-scale.html#routing">page 37</a>), then match.</li>
+  <li><b>Per-cell counting.</b> Demand and supply per cell over the last few minutes drive pricing and driver guidance. Hexagonal cells make the counts comparable between neighbours.</li>
+</ol>
+<p><strong>Delivery radius</strong> is the reverse question: not "which restaurants are near me" but "which restaurants deliver to me". Each restaurant has a zone, often a polygon drawn by hand rather than a circle. Index the zones' bounding boxes in an R-tree (or cover each polygon with S2 or H3 cells and index the cells), find the zones whose box contains the user, and run an exact <dfn>point-in-polygon</dfn> test on those. The classic test casts a ray from the point in one direction and counts how many polygon edges it crosses: odd means inside, even means outside.</p>
+<p>A <dfn>geofence</dfn> is the same thing used for events: "notify me when a courier enters the restaurant's pickup area". Each location update checks the few fences whose cells contain the new position, and an event fires when the answer changes from outside to inside.</p>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which index do I need?</h2>
+<div class="tablewrap">
+<table>
+  <tr><th>Structure</th><th>Cells adapt to data?</th><th>Move a point</th><th>Shapes, not just points</th><th>Lives in</th></tr>
+  <tr><td>Fixed grid</td><td>no: one size everywhere</td><td>O(1)</td><td>store in every cell it touches</td><td>memory (hash map)</td></tr>
+  <tr><td>Geohash</td><td>per query: pick the length</td><td>delete + insert in a sorted index</td><td>store a few covering cells</td><td>any sorted store (B-tree, Redis sorted set)</td></tr>
+  <tr><td>Quadtree / k-d tree</td><td>yes: splits where points are dense</td><td>remove + insert, O(depth)</td><td>region quadtrees, awkwardly</td><td>memory; SP-GiST; Lucene BKD</td></tr>
+  <tr><td>R-tree</td><td>yes: boxes follow the data</td><td>remove + insert, O(log n), may split</td><td>yes, its main purpose</td><td>disk pages (PostGIS GiST, SQLite, InnoDB)</td></tr>
+  <tr><td>S2 cells</td><td>per region: coverings mix levels</td><td>new cell id</td><td>yes, by covering</td><td>any sorted store</td></tr>
+  <tr><td>H3 cells</td><td>per query: pick the resolution</td><td>new cell id</td><td>yes, by filling with hexagons</td><td>hash maps, analytics tables</td></tr>
+</table>
+</div>
+<div class="decide">
+  <div><span>Points in memory, roughly even density, frequent moves</span><span>→</span><span>a fixed grid (hash map of cells), cell ≈ search radius</span></div>
+  <div><span>Points in a database you already run (Postgres)</span><span>→</span><span>PostGIS geography + GiST; <code>ST_DWithin</code> and <code>&lt;-&gt;</code></span></div>
+  <div><span>Points in a sorted key-value store</span><span>→</span><span>geohash or S2 cell id as the key prefix; 9 cells or a covering</span></div>
+  <div><span>Fast-moving points, shared by many services</span><span>→</span><span>Redis GEO, one key per region</span></div>
+  <div><span>Very uneven density, in memory</span><span>→</span><span>a quadtree (or k-d tree) with a depth cap</span></div>
+  <div><span>Polygons and lines (zones, roads, countries)</span><span>→</span><span>an R-tree on bounding boxes, then exact geometry</span></div>
+  <div><span>Count, price or analyse per area</span><span>→</span><span>H3 hexagons</span></div>
+  <div><span>k nearest with no radius</span><span>→</span><span>best-first search with a priority queue on any of the trees</span></div>
+  <div><span>Text relevance and distance together</span><span>→</span><span>Elasticsearch / OpenSearch geo queries</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>PostGIS (GiST R-tree, SP-GiST, BRIN)</span><span>Redis GEO</span><span>Lucene BKD trees (Elasticsearch, OpenSearch)</span><span>MongoDB 2dsphere</span><span>CockroachDB (S2)</span><span>SQLite R*Tree</span><span>MySQL InnoDB SPATIAL</span><span>Google S2</span><span>Uber H3</span></div>
+<ul>
+  <li><strong>Databases</strong> keep R-trees (PostGIS via GiST, SQLite, MySQL), cell ids in B-trees (CockroachDB with S2), or BKD trees (Lucene).</li>
+  <li><strong>Caches and fast-moving data</strong>: Redis GEO's geohash scores in a sorted set.</li>
+  <li><strong>Ride-hailing and delivery</strong>: in-memory cell maps for driver positions, hexagon grids for demand and pricing, R-trees or cell coverings for delivery zones.</li>
+  <li><strong>Maps</strong>: map tiles are themselves a quadtree. Zoom level z splits the Web Mercator square into 2<sup>z</sup> × 2<sup>z</sup> tiles, and each tile at zoom z + 1 is a quarter of one at zoom z.</li>
+  <li><strong>Search</strong>: geo filters, distance sorting and per-cell aggregations in Elasticsearch and OpenSearch.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Latitude and longitude swapped.</strong> GeoJSON, PostGIS's <code>ST_MakePoint</code> and Redis take (longitude, latitude); most people say "lat, lng". A swapped Bengaluru (77.59, 12.97 read as lat 77.59) lands in the Arctic. Validate that latitude is within ±90 and test with a known city.</li>
+  <li><strong>The edge problem.</strong> Searching one geohash prefix, or one grid cell, misses neighbours across the border. Always include the 8 neighbours, and choose a cell size at least as large as the radius.</li>
+  <li><strong>The 180° line and the poles.</strong> Code that computes <code>lng2 − lng1</code> directly says two villages on either side of the line in Fiji are about 38,000 km apart. Bounding boxes must split into two boxes when they cross 180°, and must cover all longitudes near a pole.</li>
+  <li><strong>Degrees as distance.</strong> <code>ST_Distance</code> on a <code>geometry</code> column in SRID 4326 returns degrees. A "radius of 0.02" means 2.2 km north-south but only 1.1 km east-west at 60°.</li>
+  <li><strong>Hot cells.</strong> A stadium, an airport or a festival puts thousands of points in one cell. Every query there reads them all, and one shard or Redis key takes all the writes. Use adaptive cells (quadtree, S2 coverings at a finer level) or split hot keys.</li>
+  <li><strong>Write churn on a disk index.</strong> Updating a GiST index for every GPS ping from thousands of vehicles makes the index bloat and the database spend its time on writes. Keep live positions in memory or Redis, and write history in batches.</li>
+  <li><strong>Stale positions.</strong> A driver who lost signal two minutes ago still sits in the index. Store a timestamp with each position and expire entries (in Redis, one key per time bucket, or a separate sorted set of last-seen times).</li>
+  <li><strong>Float precision.</strong> A 32-bit float has 24 bits of precision, so a longitude near 180° is only accurate to about 2 metres. Store coordinates as doubles, or as scaled integers (degrees × 10⁷).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>These are design questions, so the answers are written the way you would talk them through: numbers first, then the pieces, then what breaks.</p>
+
+<details class="sol" id="q38-yelp">
+  <summary><span class="badge medium">medium</span> Design "restaurants near me" for 200 million places and 50,000 queries a second · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 200 million places with id, latitude, longitude and a few ranking fields is about 100 bytes each, 20 GB in total: it fits in memory on a few machines. Places change rarely (a few thousand edits a minute); reads dominate, so build for reads.</p>
+    <p><strong>Index.</strong> Store places with a geohash (or S2 cell id) at a fixed fine precision. For a query with radius r, choose the precision whose cell is at least r on its narrower side, compute the user's cell and its 8 neighbours, and read those 9 prefix ranges. Refine with haversine, then rank by a mix of distance, rating and open hours. Return the top 20 with a cursor.</p>
+    <p><strong>Storage and sharding.</strong> The source of truth can be Postgres with PostGIS. The serving index is an in-memory copy (or Elasticsearch) rebuilt from a change stream. Shard by region (say geohash prefix of 2 or 3 characters) so most queries hit one shard; a query near a shard border goes to two. Replicate each shard for read throughput.</p>
+    <p><strong>Uneven density.</strong> Manhattan and a rural county need different cell sizes. Either pick the precision per query from the radius and accept more reads in dense areas, or cap results and widen the radius only when too few are found (or use a quadtree or S2 covering that adapts).</p>
+    <p><strong>Caching.</strong> Many users stand in the same few cells. Cache results per (cell, filters) for a minute; a cell's answer is the same for everyone inside it before the distance sort.</p>
+  </div>
+</details>
+
+<details class="sol" id="q38-driver-locations">
+  <summary><span class="badge hard">hard</span> Track a million moving drivers and find the nearest free ones for each ride request · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 1 million active drivers, one position every 4 seconds: 250,000 writes a second. Ride requests are far fewer, perhaps 10,000 a second at peak. The data is small (a million positions is tens of MB); the write rate is the hard part.</p>
+    <p><strong>Location service.</strong> Drivers send positions to a stateless gateway, which routes each update by city or region to an in-memory location service. Inside, keep a hash map from cell (H3 at a resolution with cells a few hundred metres across, or a geohash of 6 characters) to the set of drivers in it, plus a map from driver to its current cell. An update that stays in its cell changes one record; one that moves cells removes and adds one entry. O(1) either way.</p>
+    <p><strong>Query.</strong> For a request, read the rider's cell and a k-ring of neighbours, growing the ring until there are enough free drivers or a maximum distance is reached. Sort by straight-line distance, keep the best 10 to 20, then ask the routing service for driving ETAs and pass them to the matcher.</p>
+    <p><strong>Durability.</strong> Positions are only useful for seconds, so the in-memory store does not need to be durable. Replicate each region to a second instance for failover; after a crash, the index refills within one update interval. Write the position history to a log (Kafka) for analytics, not to the serving index.</p>
+    <p><strong>What breaks.</strong> Stale drivers: drop any with no update for 30 seconds. Hot cells at airports: queue drivers there instead of searching. Region borders: query both regions near a border. GPS noise that makes a driver hop between two cells is harmless, because each hop is O(1).</p>
+  </div>
+</details>
+
+<details class="sol" id="q38-delivery-zones">
+  <summary><span class="badge medium">medium</span> Which of 500,000 restaurants deliver to this address? Each has its own delivery polygon · system design</summary>
+  <div class="sol-body">
+    <p><strong>Shape of the problem.</strong> The user is a point; the restaurants are polygons. The question is which polygons contain the point.</p>
+    <p><strong>Index.</strong> Store each zone's bounding box in an R-tree (PostGIS: a <code>geometry(Polygon)</code> column with a GiST index, queried with <code>ST_Contains(zone, point)</code>, which filters by the index first). In a custom service, cover each polygon with H3 or S2 cells at a fixed resolution and keep a map from cell to the list of zones touching it.</p>
+    <p><strong>Query.</strong> Find the user's cell, read its zone list, and run an exact point-in-polygon test (ray casting) on each. Cells entirely inside a polygon can be marked as "inside" when the covering is built, so most checks skip the polygon test.</p>
+    <p><strong>Updates.</strong> Restaurants change zones occasionally (rain, busy kitchen). Recompute that restaurant's covering and swap its cell entries; versioned snapshots let readers see either the old or the new zone, never half of each.</p>
+    <p><strong>Then rank.</strong> The result is the set of restaurants that can deliver; rank by ETA, rating and preferences as usual.</p>
+  </div>
+</details>
+
+<details class="sol" id="q38-surge">
+  <summary><span class="badge hard">hard</span> Compute demand and supply per area every minute to set surge prices · system design</summary>
+  <div class="sol-body">
+    <p><strong>Cells.</strong> Use H3 hexagons at a resolution of roughly 0.1 to 1 km² per cell. Hexagons make neighbours equal, so smoothing over a ring is fair in every direction, and cell ids are stable keys for storage and dashboards.</p>
+    <p><strong>Pipeline.</strong> Ride requests and driver positions flow through a stream (Kafka). A stream processor maps each event to its cell and keeps sliding-window counts per cell: requests and free drivers over the last few minutes (<a href="03-sliding-window.html">page 03</a>'s windows, per key).</p>
+    <p><strong>Price.</strong> Each minute, compute demand/supply per cell, smooth it with the k-ring average so one busy cell does not create a sharp price edge, and map the ratio to a multiplier with caps. Publish a cell → multiplier table to the pricing service, which looks up the rider's cell on every quote.</p>
+    <p><strong>What breaks.</strong> Sparse cells give noisy ratios: fall back to a coarser resolution when counts are small. Pentagons and cells crossing city borders need special handling. Drivers chase surge cells, so the next minute's supply reacts to this minute's price; damp changes over time.</p>
+  </div>
+</details>
+
+<details class="sol" id="q38-friends">
+  <summary><span class="badge medium">medium</span> Show friends who are within 5 km of you right now · system design</summary>
+  <div class="sol-body">
+    <p><strong>Two ways round.</strong> A user has about 200 friends. Either fetch the friends' last positions and filter by distance (200 lookups and 200 haversines), or search everyone near you and intersect with the friend list. The first is better when friend lists are small; the second when many people share one place and the friend list is huge.</p>
+    <p><strong>Store.</strong> Last known position per user in a key-value store or Redis hash, with a timestamp, updated only while the app is open and the user opted in. For the reverse direction, also index positions by geohash cell.</p>
+    <p><strong>Push, not poll.</strong> When a user moves to a new cell, publish an event on a channel for that cell; friends subscribed to nearby cells get "Asha is nearby" without polling. Subscribing to your cell and its 8 neighbours bounds how many channels each user watches.</p>
+    <p><strong>Privacy.</strong> Round displayed distances (a few hundred metres), expire positions after minutes, and never return exact coordinates of other users to the client.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Latitude / longitude</dt><dd>Degrees north or south of the equator (−90 to 90), and east or west of the Greenwich meridian (−180 to 180).</dd>
+  <dt>Great circle</dt><dd>A circle around a sphere whose centre is the sphere's centre; its arcs are the shortest paths on the surface.</dd>
+  <dt>Haversine formula</dt><dd>Great-circle distance from two latitude/longitude pairs, using hav(θ) = sin²(θ/2).</dd>
+  <dt>Equirectangular approximation</dt><dd>Flat distance with longitude shrunk by cos(latitude); fine over short distances.</dd>
+  <dt>Ellipsoid (WGS 84)</dt><dd>The slightly flattened Earth shape used by GPS; exact distances are computed on it.</dd>
+  <dt>Bounding box / MBR</dt><dd>The smallest axis-aligned rectangle containing a shape or circle.</dd>
+  <dt>Filter and refine</dt><dd>A cheap, generous index search followed by an exact check of each candidate.</dd>
+  <dt>Cell</dt><dd>One region of a map that has been cut up for indexing; places are stored under their cell.</dd>
+  <dt>Geohash</dt><dd>A cell name made by interleaving longitude and latitude bits, written 5 bits per base-32 character; a prefix is a containing cell.</dd>
+  <dt>Bit interleaving</dt><dd>Taking bits from two numbers in turn to build one number.</dd>
+  <dt>Edge problem</dt><dd>Nearby points in different cells, possibly sharing no prefix; solved by checking neighbouring cells.</dd>
+  <dt>Space-filling curve</dt><dd>A path that visits every cell of a grid once, giving each cell a one-dimensional index.</dd>
+  <dt>Z-order (Morton order)</dt><dd>The curve produced by interleaving coordinate bits; cheap, with jumps at block seams.</dd>
+  <dt>Hilbert curve</dt><dd>A space-filling curve that never jumps; better locality than Z-order.</dd>
+  <dt>Quadtree</dt><dd>A tree in which every inner node splits its square into four quarters; leaves hold a few points each.</dd>
+  <dt>k-d tree / BKD tree</dt><dd>A tree that splits in two at the median, alternating axes; BKD is Lucene's block-based, disk-friendly version.</dd>
+  <dt>Best-first search</dt><dd>Nearest-neighbour search that always opens the queue entry with the smallest lower-bound distance.</dd>
+  <dt>Lower bound</dt><dd>A value the true answer can only equal or exceed.</dd>
+  <dt>R-tree / R*-tree</dt><dd>A balanced tree of nested bounding boxes for shapes; R* chooses splits that reduce overlap.</dd>
+  <dt>GiST</dt><dd>Postgres's Generalized Search Tree framework; PostGIS uses it as an R-tree.</dd>
+  <dt>S2</dt><dd>Google's sphere cells: a cube of quadtrees numbered along a Hilbert curve, 64-bit ids.</dd>
+  <dt>H3</dt><dd>Uber's hexagonal cells on an icosahedron, 16 resolutions, about 7 children per cell.</dd>
+  <dt>k-ring</dt><dd>All cells within k steps of a cell.</dd>
+  <dt>Point-in-polygon</dt><dd>Testing whether a point lies inside a polygon, usually by counting ray crossings.</dd>
+  <dt>Geofence</dt><dd>A region that triggers an event when a tracked object enters or leaves it.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Why does a B-tree index on (lat, lng) not answer "within 3 km" well?</summary><p>It can narrow latitude to a band, but inside the band entries are sorted by exact latitude, so the longitude condition is checked entry by entry. The band runs round the whole Earth and holds far more places than the circle.</p></details>
+<details class="check"><summary>At 60° north, how wide is one degree of longitude, and why?</summary><p>About 111 × cos 60° = 56 km. Meridians converge towards the poles, so the distance between them shrinks with the cosine of the latitude.</p></details>
+<details class="check"><summary>Two places have geohashes <code>tdr1v9</code> and <code>tdr1vd</code>. What do you know? What about <code>gcpuzg</code> and <code>u10hb5</code>?</summary><p>The first two share the cell <code>tdr1v</code> (about 5 km across), so they are within a few kilometres. The second pair shares no prefix, which says nothing about distance: they could be metres apart across the Greenwich meridian, as in the widget.</p></details>
+<details class="check"><summary>You search a geohash cell and its 8 neighbours. When can you still miss a place inside the radius?</summary><p>When the radius is larger than the cell's width or height (the narrower side, which near the poles is the width). Then the circle reaches past the 3 × 3 block. Use a shorter geohash or more rings.</p></details>
+<details class="check"><summary>Why does the Hilbert curve usually need fewer index ranges than Z-order to cover a box?</summary><p>Hilbert never jumps: consecutive indexes are always side neighbours, so a compact region tends to be visited in fewer separate runs. Z-order jumps at the seams between blocks, which splits runs.</p></details>
+<details class="check"><summary>In best-first k-nearest search, why is a point safe to report when it reaches the front of the queue?</summary><p>Every cell's key is a lower bound on the distance of anything inside it, and every point's key is exact. If the point's distance is the smallest key, nothing in any cell or elsewhere in the queue can be closer.</p></details>
+<details class="check"><summary>A quadtree with capacity 4 holds 10 points that all have the same coordinates. What goes wrong without a depth limit?</summary><p>Splitting never separates identical points, so the leaf splits forever. A maximum depth stops the splitting and lets that one leaf hold more than its capacity.</p></details>
+<details class="check"><summary>Why would a ride-hailing company pick hexagons for pricing zones?</summary><p>All six neighbours of a hexagon are at the same distance, so smoothing and "one ring out" treat every direction the same and approximate a circle. Squares have two kinds of neighbour, at 1 and 1.41 cell widths.</p></details>
+
+<div class="pager">
+  <a class="prev" href="37-graphs-at-scale.html"><div class="dir">← Previous</div><div class="name">37 · Graphs at scale</div></a>
+  <a class="next" href="39-distributed-algorithms.html"><div class="dir">Next →</div><div class="name">39 · Distributed algorithms</div></a>
+</div>
+</div>
+</body>
+</html>
