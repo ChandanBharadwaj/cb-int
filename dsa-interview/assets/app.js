@@ -2,6 +2,7 @@
    DSA Interview Runbook — shared runtime
    1. Java syntax highlighter for <pre class="code"><code> blocks
    2. Page chrome: theme toggle, reading bar, side contents, copy buttons
+   3. Minimum on-screen size for SVG diagram text on small screens
    No external dependencies.
    ============================================================ */
 
@@ -133,6 +134,57 @@
         });
       }, { rootMargin: '-80px 0px -70% 0px' });
       heads.forEach(function (h) { io.observe(h); });
+    }
+  });
+
+  /* ---------- 3. Readable diagram text on small screens ----------
+     Diagrams are drawn in a fixed viewBox (often 440 units wide) and shrink with the
+     screen, so 12-unit labels end up about 9 px on a phone. This keeps every SVG label
+     at MIN_PX or more on screen: it reads each label's own size and only raises it while
+     the drawing is scaled down. Runs for widgets and static figures,
+     after every redraw (MutationObserver) and on resize (ResizeObserver). */
+  var MIN_PX = 11;
+  function scaleOf(el) { var m = el.getScreenCTM && el.getScreenCTM(); return m ? Math.sqrt(m.a * m.a + m.b * m.b) : 1; }
+  function floorSvg(svg) {
+    if (!svg.isConnected || !svg.getBoundingClientRect().width) return;
+    var texts = svg.querySelectorAll('text');
+    for (var i = 0; i < texts.length; i++) {
+      var t = texts[i];
+      var mine = t.getAttribute('data-floor');
+      if (mine && t.style.fontSize === mine) t.style.removeProperty('font-size'); // undo only our own override, then read the label's size
+      var fs0 = parseFloat(getComputedStyle(t).fontSize) || 0;
+      var k = scaleOf(t);
+      if (!fs0 || !k) continue;
+      var need = MIN_PX / k;
+      // inline !important: some page styles pin a label size with !important
+      if (fs0 < need) { var v = need.toFixed(2) + 'px'; t.style.setProperty('font-size', v, 'important'); t.setAttribute('data-floor', t.style.fontSize); }
+      else if (mine) t.removeAttribute('data-floor');
+    }
+  }
+  var pending = [], queued = false;
+  function queue(svg) {
+    if (!svg || pending.indexOf(svg) >= 0) return;
+    pending.push(svg);
+    if (!queued) { queued = true; requestAnimationFrame(function () { var list = pending; pending = []; queued = false; list.forEach(floorSvg); }); }
+  }
+  function svgOf(n) { return n && n.nodeType === 1 ? (n.tagName.toLowerCase() === 'svg' ? n : n.ownerSVGElement || n.closest && n.closest('svg')) : null; }
+  window.DSAFloorText = function (svg) { if (svg) floorSvg(svg); else [].forEach.call(document.querySelectorAll('svg[viewBox]'), floorSvg); };
+  document.addEventListener('DOMContentLoaded', function () {
+    var ro = 'ResizeObserver' in window ? new ResizeObserver(function (es) { es.forEach(function (e) { queue(e.target); }); }) : null;
+    function watch(svg) { if (svg.__floor) return; svg.__floor = 1; if (ro) ro.observe(svg); queue(svg); }
+    [].forEach.call(document.querySelectorAll('svg[viewBox]'), watch);
+    if ('MutationObserver' in window) {
+      new MutationObserver(function (ms) {
+        ms.forEach(function (m) {
+          var s = svgOf(m.target);
+          if (s && s.getAttribute('viewBox')) { watch(s); queue(s); }
+          [].forEach.call(m.addedNodes, function (n) {
+            if (n.nodeType !== 1) return;
+            if (n.tagName.toLowerCase() === 'svg' && n.getAttribute('viewBox')) watch(n);
+            else if (n.querySelectorAll) [].forEach.call(n.querySelectorAll('svg[viewBox]'), watch);
+          });
+        });
+      }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'transform', 'font-size'] });
     }
   });
 })();

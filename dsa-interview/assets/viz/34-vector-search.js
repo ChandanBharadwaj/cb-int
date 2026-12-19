@@ -218,7 +218,7 @@
       var nx = X0 + s.min / s.max * (X1 - X0);
       svg.appendChild(k.s('path', { d: 'M' + nx + ',' + (TY0 - 8) + ' V' + (TY1 + 5), stroke: 'var(--v-done)', 'stroke-width': 2.5 }));
       svg.appendChild(k.s('path', { d: 'M' + X1 + ',' + (TY0 - 8) + ' V' + (TY1 + 5), stroke: 'var(--v-bad)', 'stroke-width': 2.5 }));
-      svg.appendChild(t(X0, TY1 + 18, '0', '', 'middle'));
+      svg.appendChild(t(X0 - 6, TY1 + 4, '0', '', 'end'));
       svg.appendChild(t(Math.max(X0 + 44, Math.min(nx, X1 - 90)), TY1 + 18, 'nearest ' + s.min.toFixed(2), 'ink', 'middle'));
       svg.appendChild(t(X1, TY1 + 18, 'farthest ' + s.max.toFixed(2), 'ink', 'end'));
       /* bottom: the ratio for every dimension count */
@@ -445,7 +445,7 @@
       svg.textContent = '';
       svg.appendChild(k.s('text', { x: 10, y: 14, class: 'p34-txt ink', text: '1. The vector: 8 floats = 32 bytes' }));
       numRow(22, vec, '', lastHot);
-      svg.appendChild(k.s('text', { x: 10, y: 68, class: 'p34-txt ink', text: '2. Each pair of numbers is a point. Snap it to the nearest centre.' }));
+      svg.appendChild(k.s('text', { x: 10, y: 68, class: 'p34-txt ink', text: '2. Each pair is a point. Snap it to the nearest centre.' }));
       for (j = 0; j < M; j++) {
         var x0 = PX(j);
         svg.appendChild(k.s('rect', { class: 'p34-plot', x: x0, y: PY, width: PW, height: PW, rx: 8, 'data-j': j }));

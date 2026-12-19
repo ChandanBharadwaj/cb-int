@@ -8,6 +8,7 @@
      - no horizontal page scroll; no viz wider than the page
      - local links and #anchors resolve
      - prose rules from tools/AUTHORING.md (banned words, em dashes, legacy stepper)
+     - at 390px: no diagram label under 10px on screen, and no two labels collide
    With --shots, writes one PNG per widget (mid-run) per width into <dir>.
    Exits 1 if any page has a problem. */
 const fs = require('fs');
@@ -131,6 +132,42 @@ function staticChecks(file, html) {
           return out.join(', ');
         });
         errs.push(`page scrolls sideways by ${over}px at ${width}px (${who})`);
+      }
+      if (width < 600) {
+        // Diagram text must stay readable on a phone, and must not collide with other labels.
+        await page.evaluate(async () => {
+          for (let y = 0; y < document.body.scrollHeight; y += 700) { window.scrollTo(0, y); await new Promise((r) => setTimeout(r, 20)); }
+          window.scrollTo(0, 0);
+          if (window.DSAFloorText) window.DSAFloorText();
+        });
+        await page.waitForTimeout(900); // let card and node glides settle before measuring collisions
+        const t = await page.evaluate(() => {
+          let tiny = 0, overlaps = 0; const ex = [], ox = [];
+          document.querySelectorAll('svg').forEach((svg) => {
+            const boxes = [];
+            svg.querySelectorAll('text').forEach((el) => {
+              if (!el.textContent.trim()) return;
+              const st = getComputedStyle(el);
+              if (st.visibility === 'hidden' || st.display === 'none' || +st.opacity === 0 || el.closest('[opacity="0"], .off')) return;
+              for (let a = el.parentElement; a && a !== svg; a = a.parentElement) if (+getComputedStyle(a).opacity < 0.05) return;
+              const b = el.getBoundingClientRect();
+              if (!b.width || !b.height) return;
+              const m = el.getScreenCTM();
+              const k = m ? Math.hypot(m.a, m.b) : 1;
+              const px = parseFloat(st.fontSize) * k;
+              if (px < 10) { tiny++; if (ex.length < 3) ex.push(`"${el.textContent.trim().slice(0, 18)}" ${px.toFixed(1)}px`); }
+              boxes.push(b); b.label = el.textContent.trim().slice(0, 14) + (svg.closest('[data-viz]') ? ' @' + svg.closest('[data-viz]').dataset.viz : '');
+            });
+            for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+              const a = boxes[i], c = boxes[j];
+              const w = Math.min(a.right, c.right) - Math.max(a.left, c.left), h = Math.min(a.bottom, c.bottom) - Math.max(a.top, c.top);
+              if (w > 2 && h > 2 && w * h > 0.35 * Math.min(a.width * a.height, c.width * c.height)) { overlaps++; if (ox.length < 4) ox.push(`"${a.label}" / "${c.label}"`); }
+            }
+          });
+          return { tiny, overlaps, ex, ox };
+        });
+        if (t.tiny) errs.push(`${t.tiny} diagram label(s) under 10px on a phone, e.g. ${t.ex.join(', ')}`);
+        if (t.overlaps) errs.push(`${t.overlaps} pair(s) of diagram labels overlap on a phone, e.g. ${t.ox.join(', ')}`);
       }
       errs.forEach((e) => problems.push(`[${width}px] ${e}`));
       await page.close();
