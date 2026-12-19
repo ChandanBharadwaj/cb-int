@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>30 · Storage engines — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/30-storage-engines.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Storage engines</h1>
+<p class="subtitle">How a database keeps a billion rows on disk and still finds one of them in a few milliseconds: B+ trees, write-ahead logs, LSM trees and skip lists.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Postgres, MySQL, SQLite, RocksDB, Cassandra, Kafka, Redis</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A disk read costs thousands of times more than a memory read, so storage engines are built to touch as few disk pages as possible: a B+ tree by making every node a whole page, an LSM tree by only ever writing sorted files from start to end.</p>
+  <div class="facts">
+    <div class="fact"><b>4 levels</b><span>is the height of a B+ tree index over about a billion rows.</span></div>
+    <div class="fact"><b>log first</b><span>Every engine appends a change to a log on disk before it does anything else.</span></div>
+    <div class="fact"><b>B+ tree</b><span>updates pages in place. Best for reads and range scans. Postgres, MySQL, SQLite.</span></div>
+    <div class="fact"><b>LSM tree</b><span>never updates a file. Best for heavy writes. RocksDB, Cassandra, HBase.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>A <dfn>storage engine</dfn> is the part of a database that puts data on disk and finds it again. SQL parsing, transactions and replication sit on top of it. This page covers the data structures inside the engine.</p>
+<p>You need three ideas from earlier pages. Each gets a one-line reminder.</p>
+<ul>
+  <li><strong>Binary search</strong> (<a href="07-binary-search.html">07 · Binary search</a>). In sorted data, look at the middle item and throw away the half that cannot hold the answer. Each step halves what is left, so n items take about log₂ n steps. (<code>log₂ n</code> is how many times you can halve n before reaching 1. For a billion it is 30.)</li>
+  <li><strong>Binary search trees</strong> (<a href="11-trees.html">11 · Trees</a>). A tree where each node holds one key, smaller keys go left and larger keys go right. A <dfn>balanced</dfn> tree (one that keeps all its branches about the same length) has about log₂ n levels.</li>
+  <li><strong>Merging sorted lists with a heap</strong> (<a href="12-heaps.html">12 · Heaps</a>). To merge k sorted lists, keep the front item of each list in a min-heap and take the smallest again and again. This is called a <dfn>k-way merge</dfn>, and it is how an LSM tree combines its files.</li>
+</ul>
+<p>One section links to <a href="28-probabilistic-structures.html#bloom">Bloom filters</a>: a small bit array that answers "this key is definitely not here" or "it might be here".</p>
+
+<h2 id="disk">Why a disk changes the rules</h2>
+<p><strong>The problem.</strong> Your <code>orders</code> table has 1 billion rows. A request asks for order number 734,201,553. The table is about 200 GB and the server has 32 GB of RAM, so most of the table is on disk, not in memory.</p>
+<p>In memory, every algorithm on this site counts comparisons. On disk, comparisons are almost free. What costs time is fetching data from the disk, and the difference is large:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Operation</th><th>Rough time</th><th>If a memory read took 1 second</th></tr>
+  <tr><td>Read from RAM</td><td>100 nanoseconds</td><td>1 second</td></tr>
+  <tr><td>Random read from an SSD</td><td>100 microseconds</td><td>17 minutes</td></tr>
+  <tr><td>Random read from a spinning disk</td><td>10 milliseconds</td><td>28 hours</td></tr>
+</table>
+</div>
+<p>These are orders of magnitude, not measurements of one device. Two more facts about disks shape every design on this page.</p>
+<ul>
+  <li><strong>Disks work in pages.</strong> A disk does not read one byte. It reads a fixed-size block, and databases group their data the same way. A <dfn>page</dfn> is the unit a database reads or writes in one go: 8 KB in Postgres, 16 KB in MySQL's InnoDB, 4 KB in SQLite by default. Reading 1 byte of a page costs the same as reading all of it.</li>
+  <li><strong>Sequential is far cheaper than random.</strong> <dfn>Sequential I/O</dfn> means reading or writing pages that sit next to each other, in order. <dfn>Random I/O</dfn> means jumping to an unrelated place for each page. A spinning disk must move its arm for every jump, so it manages about 100 random reads per second, yet it streams over 100 MB per second in order. On an SSD the gap is smaller but still there, because the drive and the operating system batch and read ahead when access is in order.</li>
+</ul>
+<p>So the cost of a disk algorithm is counted in <strong>pages read and written</strong>, and whether they are in order.</p>
+
+<h3>Why a binary search tree is a bad disk structure</h3>
+<p><strong>The obvious way.</strong> Store the billion keys in a balanced binary search tree, such as the red-black tree inside Java's <code>TreeMap</code>. A lookup follows about 30 nodes from the root to a leaf.</p>
+<p><strong>What goes wrong.</strong> Each node holds one key and was allocated at a different time, so the 30 nodes sit on 30 different pages. That is 30 random reads: about 300 ms on a spinning disk for one lookup. Each of those reads fetched 8 KB to use about 40 bytes of it.</p>
+<figure class="fig">
+<svg viewBox="0 0 400 214" style="max-width:560px;margin:0 auto" role="img" aria-label="A binary tree path touches many pages, a B+ tree path touches few">
+  <text class="f-t" x="8" y="16">Binary tree: one key per node, nodes scattered</text>
+  <g>
+    <rect class="f-box" x="8" y="62" width="34" height="26" rx="5"/><rect class="f-box r" x="46" y="62" width="34" height="26" rx="5"/><rect class="f-box" x="84" y="62" width="34" height="26" rx="5"/><rect class="f-box r" x="122" y="62" width="34" height="26" rx="5"/><rect class="f-box r" x="160" y="62" width="34" height="26" rx="5"/><rect class="f-box" x="198" y="62" width="34" height="26" rx="5"/><rect class="f-box r" x="236" y="62" width="34" height="26" rx="5"/><rect class="f-box" x="274" y="62" width="34" height="26" rx="5"/><rect class="f-box r" x="312" y="62" width="34" height="26" rx="5"/><rect class="f-box r" x="350" y="62" width="34" height="26" rx="5"/>
+    <path class="f-line a" d="M177,60 C177,30 63,30 63,60"/><path class="f-line a" d="M63,60 C63,22 329,22 329,60"/><path class="f-line a" d="M329,60 C329,36 139,36 139,60"/><path class="f-line a" d="M139,60 C139,40 253,40 253,60"/><path class="f-line a" d="M253,60 C253,42 367,42 367,60"/>
+    <text class="f-s" x="196" y="104" text-anchor="middle">6 comparisons = 6 different pages read (30 for a billion keys)</text>
+  </g>
+  <text class="f-t" x="8" y="136">B+ tree: hundreds of keys per node, one node per page</text>
+  <g>
+    <rect class="f-box g" x="8" y="160" width="34" height="26" rx="5"/><rect class="f-box" x="46" y="160" width="34" height="26" rx="5"/><rect class="f-box" x="84" y="160" width="34" height="26" rx="5"/><rect class="f-box g" x="122" y="160" width="34" height="26" rx="5"/><rect class="f-box" x="160" y="160" width="34" height="26" rx="5"/><rect class="f-box" x="198" y="160" width="34" height="26" rx="5"/><rect class="f-box" x="236" y="160" width="34" height="26" rx="5"/><rect class="f-box g" x="274" y="160" width="34" height="26" rx="5"/><rect class="f-box" x="312" y="160" width="34" height="26" rx="5"/><rect class="f-box" x="350" y="160" width="34" height="26" rx="5"/>
+    <path class="f-line a" d="M25,158 C25,140 139,140 139,158"/><path class="f-line a" d="M139,158 C139,140 291,140 291,158"/>
+    <text class="f-s" x="196" y="202" text-anchor="middle">many comparisons inside each page, only 3 or 4 pages read</text>
+  </g>
+</svg>
+<figcaption>The comparisons are the same binary search either way. What changes is how many pages you must fetch to make them.</figcaption>
+</figure>
+<p><strong>The idea that fixes it.</strong> If one read brings in a whole page, fill the page with keys. Make each tree node exactly one page and put hundreds of sorted keys in it. Then each read does the work of 8 or 9 levels of a binary tree.</p>
+
+<h2 id="btree">B-tree and B+ tree: one node per page</h2>
+<p>A <dfn>B-tree</dfn> is a balanced search tree in which every node holds many sorted keys and has many children. It was published by Rudolf Bayer and Edward McCreight in 1972 for exactly this disk problem. The number of children a node can have is its <dfn>fan-out</dfn>.</p>
+<p>The arithmetic is short. Suppose a page fits 300 keys. The root points to 300 pages. Those point to 300 × 300 = 90,000 pages. One more level reaches 27 million pages, and a fourth level holds 27 million × 300 = 8.1 billion keys. So <strong>four page reads find one key among billions</strong>. The height is log of n to the base of the fan-out: how many times you can divide n by 300 before reaching 1.</p>
+<p>Move the sliders. Watch what a wide key does: fewer keys fit in a page, so the fan-out drops and the tree gets taller.</p>
+
+<figure class="viz" data-viz="p30-height" data-title="Fan-out decides the height" data-tag="trade-off" data-hint="Drag the row count up to a trillion. Then make the key wider and watch the number of keys per page fall."></figure>
+
+<p>The last line of that widget matters most in practice. Everything above the leaf level is tiny, a few tens of megabytes for a billion rows, so the database keeps those pages in memory. A lookup in a warm database costs about one disk read, not four.</p>
+
+<h3>What a B+ tree is</h3>
+<p>Almost every database uses a variant called the <dfn>B+ tree</dfn>. It has two rules that the plain B-tree does not.</p>
+<ul>
+  <li><strong>Values live only in the leaves.</strong> The pages above the leaves, called <dfn>inner pages</dfn>, hold only keys that act as signposts: "keys below 40 are to the left, 40 and above are to the right". Signposts are small, so more of them fit in a page and the fan-out is higher.</li>
+  <li><strong>Leaves are linked.</strong> Each leaf page points to the next leaf to its right. All the entries, in sorted order, form one chain along the bottom of the tree.</li>
+</ul>
+<p>In the widget below, a page holds at most 3 keys so that splits happen quickly. A real page holds hundreds. Dashed keys are signposts. Solid keys in the bottom row are the real entries.</p>
+
+<figure class="viz" data-viz="p30-bplus" data-title="A B+ tree you can insert into" data-tag="try it" data-hint="Press Play to watch 45 go in and split a leaf. Then insert 64, 65 and 66 one by one, and try Range scan."></figure>
+
+<h3>Search</h3>
+<ol class="steps">
+  <li><b>Read the root page.</b> Binary-search its keys to find which child covers your key.</li>
+  <li><b>Follow that pointer.</b> Read the child page and repeat. Each step is one page read.</li>
+  <li><b>At a leaf, binary-search for the key.</b> It is there or it is nowhere, because exactly one leaf covers each key range.</li>
+</ol>
+<p>The cost is one page read per level, and the number of levels is the same for every key, because all leaves are at the same depth.</p>
+
+<h3>Insert and page splits</h3>
+<ol class="steps">
+  <li><b>Find the leaf</b> the key belongs in, exactly as a search does.</li>
+  <li><b>If the leaf has room,</b> put the key in its sorted place. One page changes. This is the usual case.</li>
+  <li><b>If the leaf is full, split it.</b> Allocate a new page and move the upper half of the keys there. Copy the first key of the new page into the parent as a new signpost.</li>
+  <li><b>If the parent is now full, split it too.</b> For an inner page the middle key moves up instead of being copied. The split can travel all the way to the root.</li>
+  <li><b>If the root splits,</b> create a new root above it with two children. This is the only way the tree gets taller.</li>
+</ol>
+<div class="why"><strong>Why the tree is always balanced.</strong> A binary search tree grows downward at the leaves, so an unlucky insert order makes one branch long. A B-tree grows upward at the root. Every leaf gets one level deeper at the same moment, so no branch can be longer than another, and no rotation or rebalancing step is needed.</div>
+<p>A <dfn>page split</dfn> is the expensive insert: it writes at least three pages (the old leaf, the new leaf and the parent) where a normal insert writes one. It also leaves two half-empty pages behind.</p>
+
+<h3>Range scans along the leaf chain</h3>
+<p>A query such as <code>WHERE created_at BETWEEN '2026-12-01' AND '2026-12-07'</code> needs every key in a range. The B+ tree descends once to the leaf that holds the first key. Then it walks right along the leaf links and stops at the first key past the end. It never goes back up to the root. Because neighbouring leaves hold neighbouring keys, this is close to a sequential read.</p>
+<p>This is the main reason databases chose B+ trees over hash tables. A hash table finds one key in one step, but it scatters keys on purpose, so "all orders from last week" would need a full scan. The same sorted order also serves <code>ORDER BY</code>, <code>MIN</code>, <code>MAX</code> and prefix matches such as <code>LIKE 'chan%'</code>.</p>
+
+<h3>Delete, merge and fill factor</h3>
+<p>Deleting a key removes it from its leaf. The textbook rule says that when a page falls below half full, it borrows keys from a neighbour or merges with it, and the signpost in the parent is removed. Real engines are lazier, because pages that empty out often fill again. InnoDB tries to merge a page when it drops below half full. Postgres only removes a page once it is completely empty.</p>
+<p>The <dfn>fill factor</dfn> is how full the engine packs a page when it builds or extends an index. Postgres packs B-tree leaf pages to 90% by default. The spare 10% lets a few later inserts land in the page without splitting it. A lower fill factor means fewer splits and a larger index. Over time, with inserts in random positions, B-tree pages settle at roughly two-thirds full.</p>
+
+<p class="code-title">BPlusTree.java · the core (full file with tests: code/30-storage-engines)</p>
+<pre class="code"><code>/** order = the most children an inner node may have, so every node holds at most order - 1 keys. */
+public class BPlusTree {
+    static final class Node {
+        final boolean leaf;
+        final List&lt;Integer&gt; keys = new ArrayList&lt;&gt;();
+        final List&lt;String&gt; vals = new ArrayList&lt;&gt;();   // leaf only: vals.get(i) belongs to keys.get(i)
+        final List&lt;Node&gt; kids = new ArrayList&lt;&gt;();     // inner only: always keys.size() + 1 children
+        Node next;                                     // leaf only: the leaf to the right
+        Node(boolean leaf) { this.leaf = leaf; }
+    }
+    /** What a full node hands to its parent: a separator key and the new right-hand node. */
+    record Split(int sep, Node right) {}
+
+    private final int order;
+    private Node root = new Node(true);
+    private int height = 1, size = 0;
+
+    /** Which child to follow: skip every separator that is &lt;= key. */
+    private static int childIndex(Node n, int key) {
+        int i = 0;
+        while (i &lt; n.keys.size() &amp;&amp; key &gt;= n.keys.get(i)) i++;
+        return i;
+    }
+    private Node findLeaf(int key) {
+        Node n = root;
+        while (!n.leaf) n = n.kids.get(childIndex(n, key));   // one page read per level
+        return n;
+    }
+    public String get(int key) {
+        Node leaf = findLeaf(key);
+        int i = Collections.binarySearch(leaf.keys, key);
+        return i &gt;= 0 ? leaf.vals.get(i) : null;
+    }
+
+    public void put(int key, String val) {
+        Split s = insert(root, key, val);
+        if (s == null) return;
+        Node r = new Node(false);            // the root itself split: the tree grows at the top
+        r.keys.add(s.sep); r.kids.add(root); r.kids.add(s.right);
+        root = r; height++;
+    }
+    private Split insert(Node n, int key, String val) {
+        if (n.leaf) {
+            int i = Collections.binarySearch(n.keys, key);
+            if (i &gt;= 0) { n.vals.set(i, val); return null; }          // key exists: overwrite
+            i = -i - 1;
+            n.keys.add(i, key); n.vals.add(i, val); size++;
+            return n.keys.size() &lt; order ? null : splitLeaf(n);
+        }
+        int ci = childIndex(n, key);
+        Split s = insert(n.kids.get(ci), key, val);
+        if (s == null) return null;
+        n.keys.add(ci, s.sep); n.kids.add(ci + 1, s.right);           // the child split: adopt its new sibling
+        return n.keys.size() &lt; order ? null : splitInner(n);
+    }
+    private Split splitLeaf(Node n) {
+        int mid = n.keys.size() / 2;
+        Node right = new Node(true);
+        right.keys.addAll(n.keys.subList(mid, n.keys.size())); n.keys.subList(mid, n.keys.size()).clear();
+        right.vals.addAll(n.vals.subList(mid, n.vals.size())); n.vals.subList(mid, n.vals.size()).clear();
+        right.next = n.next; n.next = right;                          // keep the leaf chain intact
+        return new Split(right.keys.get(0), right);                   // COPY the first right key up
+    }
+    private Split splitInner(Node n) {
+        int mid = n.keys.size() / 2;
+        int sep = n.keys.get(mid);                                    // MOVE the middle key up
+        Node right = new Node(false);
+        right.keys.addAll(n.keys.subList(mid + 1, n.keys.size())); n.keys.subList(mid, n.keys.size()).clear();
+        right.kids.addAll(n.kids.subList(mid + 1, n.kids.size())); n.kids.subList(mid + 1, n.kids.size()).clear();
+        return new Split(sep, right);
+    }
+
+    /** All keys in [lo, hi], in order: one descent, then a walk along the leaf chain. */
+    public List&lt;Integer&gt; range(int lo, int hi) {
+        List&lt;Integer&gt; out = new ArrayList&lt;&gt;();
+        for (Node leaf = findLeaf(lo); leaf != null; leaf = leaf.next)
+            for (int k : leaf.keys) {
+                if (k &gt; hi) return out;
+                if (k &gt;= lo) out.add(k);
+            }
+        return out;
+    }
+}</code></pre>
+<p>The test in the file checks 20,000 random inserts against <code>TreeMap</code> for orders 3, 4, 5 and 64: every lookup, a full sorted scan and a sub-range. It asserts that the height never exceeds the bound log(n) to the base of the minimum fan-out, plus 1. It then inserts one million keys in increasing order with order 128 and asserts a height of at most 4.</p>
+<div class="cx">
+  <div class="good"><b>O(log<sub>f</sub> n)</b><span>page reads per lookup, where f is the fan-out: 3 to 4 for a billion rows</span></div>
+  <div class="good"><b>1 descent + k</b><span>range scan returning k entries: find the start, then walk the leaf chain</span></div>
+  <div class="mid"><b>1 to a few pages</b><span>written per insert: one normally, three or more on a split</span></div>
+  <div class="bad"><b>random writes</b><span>each insert changes a page wherever its key happens to live</span></div>
+</div>
+
+<h2 id="postgres">How Postgres and MySQL use B+ trees</h2>
+<p>Every index you create with <code>CREATE INDEX</code> in Postgres is a B-tree unless you ask for another type. The Postgres implementation has all entries in linked leaf pages, as on this page, plus extra sideways links that let readers and writers share the tree safely. The two big databases differ in where the row itself lives.</p>
+<figure class="fig">
+<svg viewBox="0 0 400 226" style="max-width:560px;margin:0 auto" role="img" aria-label="Postgres index leaf entries point to rows in heap pages">
+  <defs><marker id="p30a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-t" x="8" y="16">Index on orders(id): a B+ tree</text>
+  <rect class="f-box s" x="150" y="26" width="100" height="26" rx="6"/><text class="f-m" x="200" y="43" text-anchor="middle">40 | 80</text>
+  <path class="f-line" d="M165,52 L70,76" marker-end="url(#p30a)"/><path class="f-line" d="M200,52 L200,76" marker-end="url(#p30a)"/><path class="f-line" d="M235,52 L330,76" marker-end="url(#p30a)"/>
+  <rect class="f-box" x="14" y="78" width="112" height="40" rx="6"/><text class="f-m" x="70" y="95" text-anchor="middle">12 → (3,1)</text><text class="f-m" x="70" y="111" text-anchor="middle">27 → (9,4)</text>
+  <rect class="f-box a" x="144" y="78" width="112" height="40" rx="6"/><text class="f-m" x="200" y="95" text-anchor="middle">42 → (7,2)</text><text class="f-m" x="200" y="111" text-anchor="middle">63 → (3,5)</text>
+  <rect class="f-box" x="274" y="78" width="112" height="40" rx="6"/><text class="f-m" x="330" y="95" text-anchor="middle">80 → (9,1)</text><text class="f-m" x="330" y="111" text-anchor="middle">95 → (1,6)</text>
+  <path class="f-line" d="M126,98 H142" marker-end="url(#p30a)"/><path class="f-line" d="M256,98 H272" marker-end="url(#p30a)"/>
+  <text class="f-s" x="200" y="134" text-anchor="middle">each leaf entry = key → (heap page, slot in that page)</text>
+  <path class="f-line a" d="M200,140 C200,158 260,150 268,166" marker-end="url(#p30a)"/>
+  <text class="f-t" x="8" y="160">Heap: the table itself</text>
+  <rect class="f-box" x="14" y="170" width="112" height="46" rx="6"/><text class="f-s" x="70" y="188" text-anchor="middle">page 3</text><text class="f-s" x="70" y="204" text-anchor="middle">rows in arrival order</text>
+  <rect class="f-box g" x="144" y="170" width="242" height="46" rx="6"/><text class="f-s" x="265" y="188" text-anchor="middle">page 7</text><text class="f-m" x="265" y="205" text-anchor="middle">slot 2: id=42, total=18.50, …</text>
+</svg>
+<figcaption>A Postgres lookup by id: 3 or 4 index pages to find the entry for 42, then one more read to fetch the row from heap page 7.</figcaption>
+</figure>
+<ul>
+  <li><strong>Postgres: heap plus index.</strong> The rows of a table sit in a <dfn>heap</dfn>: a pile of pages with no order, where a new row goes wherever there is room. (This heap has nothing to do with the priority-queue heap.) Each index leaf entry holds a key and the row's address, a page number and a slot. A lookup walks the index, then makes one more read into the heap.</li>
+  <li><strong>Index-only scans.</strong> If the query needs only columns that are in the index, Postgres can answer from the leaf pages and skip the heap. There is one catch. An index entry does not say whether its row is visible to your transaction. Postgres keeps a small <dfn>visibility map</dfn> with one bit per heap page that means "every row here is visible to everyone". When the bit is set, the heap read is skipped. A table that is changing fast has few bits set, so the "index-only" scan still visits the heap.</li>
+  <li><strong>MySQL InnoDB: the table is the tree.</strong> InnoDB stores each table inside the B+ tree of its primary key, and the leaf pages hold the full rows. This is called a <dfn>clustered index</dfn>. A primary-key lookup needs no extra hop. A secondary index stores the primary key as its "address", so a lookup through it walks two trees. A wide primary key is therefore copied into every secondary index.</li>
+  <li><strong>SQLite</strong> works like InnoDB here: a table is a B+ tree keyed by row id, and each index is a separate B-tree.</li>
+</ul>
+
+<h2 id="wal">The write-ahead log: append first</h2>
+<p><strong>The problem.</strong> Changed pages are kept in memory for a while and written to disk later, because writing an 8 KB page at a random position for every small change would be far too slow. Memory is lost when the process crashes or the power fails. A client that was told "committed" must not lose its write.</p>
+<p><strong>The idea.</strong> Before changing anything else, append a short description of the change to the end of a file on disk, and make sure it has reached the disk. That file is the <dfn>write-ahead log</dfn>, or WAL. Appending is sequential I/O, the cheapest kind. The slow random page writes can then happen whenever convenient.</p>
+<ol class="steps">
+  <li><b>Append</b> a record of the change to the log.</li>
+  <li><b>Force it to disk.</b> The system call <code>fsync</code> returns only when the data is on the device and not just in an operating-system buffer.</li>
+  <li><b>Apply</b> the change to the in-memory structure and tell the client "saved".</li>
+  <li><b>Later,</b> write the changed in-memory data to its real place on disk. After that, the old part of the log is no longer needed and can be deleted.</li>
+</ol>
+<p>Try it. Write a few keys, crash, and recover. Then switch the log off and do the same.</p>
+
+<figure class="viz" data-viz="p30-wal" data-title="Crash and recover, with and without a log" data-tag="try it" data-hint="Write, then Crash, then Restart and recover. Try Crash mid-write to see a half-written record being thrown away."></figure>
+
+<h3>Crash recovery in outline</h3>
+<p>On restart, the engine reads the log from the last point where it knew everything was safely on disk, and applies each record again. This is called <dfn>replay</dfn>. Two details make it safe.</p>
+<ul>
+  <li><strong>Checksums catch a torn tail.</strong> A crash can cut the last record in half. Each record carries its length and a <dfn>checksum</dfn> (a short number computed from the bytes, which changes if any byte changes). Replay stops at the first record that is cut short or fails its checksum. That record was never acknowledged, so dropping it breaks no promise.</li>
+  <li><strong>Checkpoints keep replay short.</strong> A <dfn>checkpoint</dfn> writes all changed pages to disk and notes the log position. Recovery starts from the latest checkpoint, and log before it can be recycled.</li>
+</ul>
+<p>Replay must be <dfn>idempotent</dfn>: applying a record twice has to give the same result as applying it once, because a crash during recovery means doing it again. Engines achieve this by stamping each page with the log position of the last change applied to it.</p>
+<div class="note"><strong>Group commit.</strong> One <code>fsync</code> takes from a fraction of a millisecond to several milliseconds. Calling it once per transaction would cap a database at a few hundred or thousand commits per second. So engines collect the log records of all transactions that are waiting and flush them with a single <code>fsync</code>. Throughput rises, and each commit waits a little.</div>
+
+<p class="code-title">WriteAheadLog.java · append and replay (full file with tests: code/30-storage-engines)</p>
+<pre class="code"><code>/** Record layout:  [4 bytes length] [4 bytes CRC-32 of the payload] [payload]. */
+public class WriteAheadLog {
+    private final ByteArrayOutputStream file = new ByteArrayOutputStream();   // stands in for the log file
+
+    public void append(String record) {
+        byte[] payload = record.getBytes(StandardCharsets.UTF_8);
+        ByteBuffer header = ByteBuffer.allocate(8);
+        header.putInt(payload.length).putInt(crc(payload));
+        file.writeBytes(header.array());
+        file.writeBytes(payload);
+        // A real log now calls fsync (or batches several appends into one fsync) before saying "committed".
+    }
+
+    private static int crc(byte[] payload) {
+        CRC32 c = new CRC32();
+        c.update(payload);
+        return (int) c.getValue();
+    }
+
+    /** Recovery: return every complete, undamaged record, in order. Stop at the first bad one. */
+    public static List&lt;String&gt; replay(byte[] log) {
+        List&lt;String&gt; out = new ArrayList&lt;&gt;();
+        ByteBuffer buf = ByteBuffer.wrap(log);
+        while (buf.remaining() &gt;= 8) {
+            int len = buf.getInt(), expected = buf.getInt();
+            if (len &lt; 0 || len &gt; buf.remaining()) break;        // torn write: the crash cut this record short
+            byte[] payload = new byte[len];
+            buf.get(payload);
+            if (crc(payload) != expected) break;                // damaged bytes: trust nothing from here on
+            out.add(new String(payload, StandardCharsets.UTF_8));
+        }
+        return out;
+    }
+}</code></pre>
+<p>The test appends three records. It cuts the log at every possible byte inside the third record and asserts that replay returns exactly the first two each time. It flips one bit in the second record and asserts that replay returns only the first. It then replays the clean log into a map and asserts the final state.</p>
+<p>Both families of engine on this page use a log. A B+ tree engine logs page changes. An LSM engine, described next, logs each write before putting it in memory. Kafka goes further: a Kafka topic partition <em>is</em> an append-only log, split into segment files, and consumers read it in order.</p>
+
+<h2 id="lsm">LSM tree: turn random writes into sequential ones</h2>
+<p><strong>The problem.</strong> A service records 100,000 sensor readings per second, keyed by device id. The keys arrive in no order. In a B+ tree, each insert lands in a different leaf page, so the engine must read and later rewrite a random page for almost every write. Once the index is larger than memory, the disk spends its time jumping, and write speed collapses.</p>
+<p><strong>The idea.</strong> Do not put each write in its final place. Collect writes in memory, sorted. When there are enough, write them out as one sorted file, from start to end, and never change that file again. A <dfn>log-structured merge tree</dfn>, or LSM tree, is this plan plus a background job that merges the files. Patrick O'Neil and co-authors described it in 1996.</p>
+<figure class="fig">
+<svg viewBox="0 0 400 268" style="max-width:560px;margin:0 auto" role="img" aria-label="The write path of an LSM tree">
+  <defs><marker id="p30b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box" x="150" y="4" width="100" height="28" rx="8"/><text class="f-t" x="200" y="23" text-anchor="middle">put(key, value)</text>
+  <path class="f-line" d="M175,32 C160,48 110,44 96,62" marker-end="url(#p30b)"/><path class="f-line" d="M225,32 C240,48 290,44 304,62" marker-end="url(#p30b)"/>
+  <text class="f-s" x="112" y="46" text-anchor="middle">1</text><text class="f-s" x="290" y="46" text-anchor="middle">2</text>
+  <rect class="f-box y" x="14" y="64" width="166" height="46" rx="8"/><text class="f-t" x="97" y="83" text-anchor="middle">write-ahead log</text><text class="f-s" x="97" y="100" text-anchor="middle">disk · append only</text>
+  <rect class="f-box s" x="220" y="64" width="166" height="46" rx="8"/><text class="f-t" x="303" y="83" text-anchor="middle">memtable</text><text class="f-s" x="303" y="100" text-anchor="middle">RAM · sorted (skip list)</text>
+  <path class="f-line a" d="M303,110 V136" marker-end="url(#p30b)"/><text class="f-s" x="294" y="128" text-anchor="end">3 · when full, flush in one pass</text>
+  <text class="f-s" x="8" y="152">Level 0</text>
+  <rect class="f-box g" x="220" y="140" width="78" height="26" rx="6"/><rect class="f-box g" x="308" y="140" width="78" height="26" rx="6"/><text class="f-m" x="259" y="157" text-anchor="middle">SSTable</text><text class="f-m" x="347" y="157" text-anchor="middle">SSTable</text>
+  <path class="f-line a" d="M303,166 V190" marker-end="url(#p30b)"/><text class="f-s" x="294" y="183" text-anchor="end">4 · compaction merges files</text>
+  <text class="f-s" x="8" y="206">Level 1</text>
+  <rect class="f-box g" x="130" y="194" width="256" height="26" rx="6"/><text class="f-s" x="258" y="211" text-anchor="middle">larger sorted files</text>
+  <path class="f-line a" d="M258,220 V238" marker-end="url(#p30b)"/>
+  <text class="f-s" x="8" y="254">Level 2</text>
+  <rect class="f-box g" x="60" y="240" width="326" height="26" rx="6"/><text class="f-s" x="223" y="257" text-anchor="middle">about 10 times larger again</text>
+</svg>
+<figcaption>Every disk write in this picture is sequential: an append to the log, or a whole sorted file written from start to end.</figcaption>
+</figure>
+<ol class="steps">
+  <li><b>Log it.</b> Append the write to the write-ahead log, so a crash cannot lose it.</li>
+  <li><b>Put it in the memtable.</b> The <dfn>memtable</dfn> is a sorted structure in memory, often a <a href="#skiplist">skip list</a>. A write is now finished: no data page was read or changed on disk.</li>
+  <li><b>Flush.</b> When the memtable reaches its size limit (64 MB by default in RocksDB), it is frozen and written to disk as a sorted file. A fresh memtable takes over, and the old log is dropped.</li>
+  <li><b>Compact.</b> A background job merges files into fewer, larger ones and throws away entries that have been replaced or deleted.</li>
+</ol>
+
+<h3>SSTables: sorted, immutable files</h3>
+<p>The files are called <dfn>SSTables</dfn> (sorted string tables). Each one holds key-value pairs sorted by key and is <dfn>immutable</dfn>: once written, it is never modified, only read and eventually deleted. Being sorted and immutable buys three things.</p>
+<figure class="fig">
+<svg viewBox="0 0 400 150" style="max-width:560px;margin:0 auto" role="img" aria-label="Layout of an SSTable file">
+  <defs><marker id="p30c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box g" x="8" y="60" width="62" height="40" rx="5"/><rect class="f-box g" x="74" y="60" width="62" height="40" rx="5"/><rect class="f-box g" x="140" y="60" width="62" height="40" rx="5"/>
+  <text class="f-s" x="39" y="77" text-anchor="middle">block 0</text><text class="f-m" x="39" y="92" text-anchor="middle">ant…cat</text>
+  <text class="f-s" x="105" y="77" text-anchor="middle">block 1</text><text class="f-m" x="105" y="92" text-anchor="middle">cow…fox</text>
+  <text class="f-s" x="171" y="77" text-anchor="middle">block 2</text><text class="f-m" x="171" y="92" text-anchor="middle">gnu…owl</text>
+  <rect class="f-box a" x="214" y="60" width="92" height="40" rx="5"/><text class="f-t" x="260" y="77" text-anchor="middle">sparse index</text><text class="f-s" x="260" y="92" text-anchor="middle">ant, cow, gnu</text>
+  <rect class="f-box y" x="310" y="60" width="82" height="40" rx="5"/><text class="f-t" x="351" y="77" text-anchor="middle">Bloom filter</text><text class="f-s" x="351" y="92" text-anchor="middle">~10 bits a key</text>
+  <text class="f-s" x="303" y="116" text-anchor="middle">loaded into memory</text>
+  <text class="f-t" x="8" y="18">get("dog")</text>
+  <path class="f-line a" d="M80,14 H340 V56" marker-end="url(#p30c)"/><text class="f-s" x="210" y="28" text-anchor="middle">1 · filter: "maybe here"</text>
+  <path class="f-line a" d="M260,40 V56" marker-end="url(#p30c)"/><text class="f-s" x="188" y="46" text-anchor="middle">2 · cow ≤ dog &lt; gnu</text>
+  <path class="f-line a" d="M240,102 C240,140 105,142 105,104" marker-end="url(#p30c)"/><text class="f-s" x="172" y="144" text-anchor="middle">3 · read block 1 only</text>
+</svg>
+<figcaption>One SSTable. The green data blocks hold a few kilobytes of sorted entries each. A lookup that gets past the Bloom filter reads one block, because the sparse index says which one.</figcaption>
+</figure>
+<ul>
+  <li><strong>A sparse index.</strong> The file is cut into blocks of a few kilobytes. A <dfn>sparse index</dfn> stores only the first key of each block and where the block starts. It is small enough to keep in memory. To find a key, binary-search the index, read one block and search inside it.</li>
+  <li><strong>A Bloom filter per file.</strong> The engine builds a <a href="28-probabilistic-structures.html#bloom">Bloom filter</a> over the file's keys when it writes the file. Before reading a file, it asks the filter. "Definitely not here" skips the file with no disk read. The filter never needs a delete, because the file never changes.</li>
+  <li><strong>No locking for readers.</strong> A file that cannot change can be read by many threads at once and copied for a backup while writes continue.</li>
+</ul>
+
+<h3>Reads check newest to oldest</h3>
+<p>The same key can be in several places: a new value in the memtable and older values in older files. So a read looks at the newest data first and stops at the first hit.</p>
+<ol class="steps">
+  <li><b>Memtable.</b> It has the most recent writes.</li>
+  <li><b>Each SSTable that could hold the key, newest first.</b> Skip a file if the key is outside its smallest-to-largest key range, or if its Bloom filter says no.</li>
+  <li><b>First hit wins.</b> Anything older is out of date and is never looked at.</li>
+</ol>
+<p>The worst read is for a key that does not exist: nothing stops the search early, so every candidate file must be ruled out. That is the case Bloom filters are there for.</p>
+
+<h3>Deletes are writes: tombstones</h3>
+<p>You cannot remove a key from an immutable file. So a delete writes a marker called a <dfn>tombstone</dfn>: an entry that says "this key was deleted at this time". A read that meets the tombstone first answers "not found" and stops. The old value and the tombstone both stay on disk until a compaction merges them together and can drop both.</p>
+<div class="warn"><strong>A tombstone cannot be dropped early.</strong> If compaction removed a tombstone while an older file still held the value, the old value would become visible again. The key would come back from the dead. A tombstone may only be dropped when the merge includes all older data for that key.</div>
+
+<h3>Watch it run</h3>
+<p>In this simulation there are 32 possible keys along the bottom axis. Each file is drawn as a bar over the keys it covers, with one small square per entry. Blue squares are the current version of a key. Grey squares are old versions that a newer write has replaced: wasted space until compaction removes them.</p>
+
+<figure class="viz" data-viz="p30-lsm" data-title="An LSM tree, live" data-tag="live" data-hint="Press Run and watch flushes and merges. Then read a key. Then switch between Leveled and Size-tiered and compare the three numbers."></figure>
+
+<h3>Compaction: size-tiered versus leveled</h3>
+<p><dfn>Compaction</dfn> takes several SSTables, runs a k-way merge over them (the heap technique from <a href="12-heaps.html">12 · Heaps</a>), keeps the newest version of each key, and writes new files. Then the inputs are deleted. Without it, files pile up, reads check more and more of them, and dead data is never reclaimed. There are two main strategies, and the widget lets you switch between them.</p>
+<div class="versus">
+  <div>
+    <h4>Size-tiered</h4>
+    <ul>
+      <li>When about 4 files of similar size exist, merge them into one bigger file.</li>
+      <li>Files of any tier may cover the whole key range, so they overlap.</li>
+      <li>Each entry is rewritten once per tier: few rewrites.</li>
+      <li>A read may have to check every file.</li>
+      <li>Merging the biggest files needs free disk space as large as the files themselves.</li>
+    </ul>
+    <div class="pick">Pick for write-heavy data, time series, logs. The long-standing default in Cassandra.</div>
+  </div>
+  <div>
+    <h4>Leveled</h4>
+    <ul>
+      <li>Each level below level 0 is one sorted run cut into files whose key ranges do not overlap.</li>
+      <li>Each level is about 10 times the size of the one above.</li>
+      <li>When a level is over its limit, one file is merged into the overlapping files of the next level.</li>
+      <li>A read checks at most one file per level.</li>
+      <li>An entry is rewritten many times as it moves down.</li>
+    </ul>
+    <div class="pick">Pick for read-heavy data and when disk space is tight. The default in RocksDB and LevelDB.</div>
+  </div>
+</div>
+
+<h3 id="amplification">Read, write and space amplification</h3>
+<p>Three numbers describe what a storage engine costs. "Amplification" means how much more work or space the engine uses than the bare minimum.</p>
+<ul>
+  <li><dfn>Write amplification</dfn>: bytes written to disk divided by bytes the application wrote. If each entry is rewritten by 10 compactions, it is at least 10. High write amplification uses up disk bandwidth and wears out SSDs.</li>
+  <li><dfn>Read amplification</dfn>: how many places a read must check, or disk reads per lookup.</li>
+  <li><dfn>Space amplification</dfn>: bytes on disk divided by the size of the live data. Old versions and tombstones that have not been compacted yet push it above 1.</li>
+</ul>
+<p>You cannot make all three small at once. Merging more often lowers read and space amplification and raises write amplification. Merging less often does the reverse. Leveled compaction buys low read and space cost with extra writes. Size-tiered buys cheap writes with extra space and slower reads. A B+ tree sits at a third point: low read cost, moderate space, and writes that are random.</p>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Leveled LSM</th><th>Size-tiered LSM</th><th>B+ tree</th></tr>
+  <tr><td>Write amplification</td><td>High: often 10 to 30</td><td>Lower</td><td>A whole page per changed row, plus the log</td></tr>
+  <tr><td>Read amplification</td><td>Low: about one file per level</td><td>Higher: many overlapping files</td><td>Lowest: one path down one tree</td></tr>
+  <tr><td>Space amplification</td><td>Low: about 1.1</td><td>High: 2 or more at times</td><td>About 1.5, from part-empty pages</td></tr>
+  <tr><td>Kind of disk writes</td><td>Sequential</td><td>Sequential</td><td>Random</td></tr>
+</table>
+</div>
+<p>The figures are typical ranges from the engines' own documentation, not guarantees. Real numbers depend on the workload.</p>
+
+<p class="code-title">MiniLsm.java · the core (full file with tests: code/30-storage-engines)</p>
+<pre class="code"><code>public class MiniLsm {
+    /** A delete is a write of this marker. Compared by identity, so no real value can collide with it. */
+    static final String TOMBSTONE = new String("&lt;tombstone&gt;");
+
+    record Entry(String key, String value) {}
+    static final Comparator&lt;Entry&gt; BY_KEY = Comparator.comparing(Entry::key);
+
+    private TreeMap&lt;String, String&gt; memtable = new TreeMap&lt;&gt;();
+    private final List&lt;List&lt;Entry&gt;&gt; runs = new ArrayList&lt;&gt;();   // index 0 = newest; each run sorted by key
+    private final int memtableLimit;
+
+    public void put(String key, String value) {
+        memtable.put(key, value);                       // a real engine appends to the write-ahead log first
+        if (memtable.size() &gt;= memtableLimit) flush();
+    }
+    public void delete(String key) { put(key, TOMBSTONE); }     // never touches the old files
+
+    /** Newest first: the memtable, then each run from newest to oldest. The first hit wins. */
+    public String get(String key) {
+        String v = memtable.get(key);
+        if (v != null) return v == TOMBSTONE ? null : v;
+        for (List&lt;Entry&gt; run : runs) {
+            int i = Collections.binarySearch(run, new Entry(key, null), BY_KEY);
+            if (i &gt;= 0) { v = run.get(i).value(); return v == TOMBSTONE ? null : v; }
+        }
+        return null;
+    }
+
+    /** Freeze the memtable into a sorted run. One sequential write, no random I/O. */
+    public void flush() {
+        if (memtable.isEmpty()) return;
+        List&lt;Entry&gt; run = new ArrayList&lt;&gt;(memtable.size());
+        for (Map.Entry&lt;String, String&gt; e : memtable.entrySet()) run.add(new Entry(e.getKey(), e.getValue()));
+        runs.add(0, run);
+        memtable = new TreeMap&lt;&gt;();
+    }
+
+    /** Full compaction: k-way merge of every run. For equal keys the newest run wins. */
+    public void compact() {
+        record Cursor(int run, int pos) {}
+        PriorityQueue&lt;Cursor&gt; heap = new PriorityQueue&lt;&gt;(Comparator
+                .comparing((Cursor c) -&gt; runs.get(c.run()).get(c.pos()).key())
+                .thenComparingInt(Cursor::run));                 // lower run index = newer = first
+        for (int r = 0; r &lt; runs.size(); r++) heap.add(new Cursor(r, 0));
+
+        List&lt;Entry&gt; merged = new ArrayList&lt;&gt;();
+        String lastKey = null;
+        while (!heap.isEmpty()) {
+            Cursor c = heap.poll();
+            Entry e = runs.get(c.run()).get(c.pos());
+            if (c.pos() + 1 &lt; runs.get(c.run()).size()) heap.add(new Cursor(c.run(), c.pos() + 1));
+            if (e.key().equals(lastKey)) continue;               // an older version of a key already handled
+            lastKey = e.key();
+            if (e.value() != TOMBSTONE) merged.add(e);           // safe to drop: nothing older remains
+        }
+        runs.clear();
+        if (!merged.isEmpty()) runs.add(merged);
+    }
+}</code></pre>
+<p>The memtable here is a <code>TreeMap</code> and a "file" is a sorted list in memory, so the logic is visible without file handling. The test asserts that a newer run hides an older one and that a tombstone hides a value in an older run. It asserts that 5 stored entries shrink to 2 after compaction. It runs 50,000 random puts and deletes against a <code>TreeMap</code> and compares every key. It also asserts that a lookup for a missing key checks every run, and that the measured write amplification is above 1.</p>
+<div class="cx">
+  <div class="good"><b>O(log m)</b><span>per write, in memory, where m is the memtable size. No disk read at all.</span></div>
+  <div class="good"><b>sequential</b><span>every disk write: log appends, flushes and merges</span></div>
+  <div class="mid"><b>files × 1 block</b><span>per point read in the worst case. Bloom filters cut most of it.</span></div>
+  <div class="bad"><b>background work</b><span>compaction competes with your queries for disk and CPU</span></div>
+</div>
+
+<h2 id="skiplist">Skip list: the sorted structure inside the memtable</h2>
+<p><strong>The problem.</strong> The memtable must stay sorted, so that it can be flushed in key order and scanned by range. It also takes writes from many threads at once. A balanced tree such as a red-black tree keeps order, but one insert can rotate nodes far up the tree, so writers must lock large parts of it and wait for each other.</p>
+<p><strong>The obvious simpler structure.</strong> A sorted linked list. Inserting is two pointer changes. But finding the place means walking from the start: n / 2 steps on average.</p>
+<p><strong>The idea.</strong> Add express lanes above the list. The bottom lane links every node. The next lane up links about every second node, the one above that about every fourth. A search starts in the top lane, runs right while the next key is too small, and drops down a lane when it would overshoot. A <dfn>skip list</dfn> is this stack of lanes. William Pugh published it in 1990.</p>
+<p>How do you decide which nodes get into the upper lanes? Counting "every second node" would need rebuilding on each insert. Instead, <strong>flip a coin</strong> for each new node: heads, the node grows one lane taller and you flip again. Tails, stop. Half the nodes end at height 1, a quarter at height 2, an eighth at height 3. On average that gives the same halving, with no bookkeeping.</p>
+
+<figure class="viz" data-viz="p30-skip" data-title="Skip list: search drops down the lanes" data-hint="Press Play to follow a search for 26. Then insert a key and watch the coin flips decide its height."></figure>
+
+<p><strong>Cost.</strong> A search takes O(log n) steps <em>on average</em>, because each lane up has about half as many nodes, so there are about log₂ n lanes and the search takes about 2 steps in each. The Java test below measures 32.6 steps per search with 63,000 keys, where log₂ n is 16. The worst case is O(n), if the coins are extremely unlucky, but for a large list that chance is negligible. The shape depends only on the coins, never on the order of the keys, so sorted input cannot produce a bad shape.</p>
+<p><strong>Why it suits concurrent memtables.</strong> An insert changes only the few pointers next to the new node, one lane at a time, from the bottom up. No rotation touches distant nodes. Each of those pointer changes can be done with a single atomic compare-and-swap instruction, so many threads insert at once without a lock around the whole structure. Java's <code>ConcurrentSkipListMap</code> works this way, and <a href="40-concurrent-structures.html">40 · Concurrent structures</a> covers the technique. The default memtable in RocksDB and the memtable in LevelDB are skip lists. HBase keeps its in-memory store in a <code>ConcurrentSkipListMap</code>.</p>
+
+<p class="code-title">SkipList.java · the core (full file with tests: code/30-storage-engines)</p>
+<pre class="code"><code>public class SkipList {
+    static final int MAX_LEVEL = 20;          // enough for about 2^20 = 1 million keys
+
+    static final class Node {
+        final int key; String val;
+        final Node[] next;                    // next[i] = the next node in lane i
+        Node(int key, String val, int height) { this.key = key; this.val = val; this.next = new Node[height]; }
+    }
+
+    private final Node head = new Node(Integer.MIN_VALUE, null, MAX_LEVEL);   // a sentinel taller than everything
+    private final Random rnd;
+    private int level = 1;                    // how many lanes are in use
+
+    /** Flip a coin until it lands tails: height 1 with chance 1/2, height 2 with 1/4, and so on. */
+    private int randomHeight() {
+        int h = 1;
+        while (h &lt; MAX_LEVEL &amp;&amp; rnd.nextBoolean()) h++;
+        return h;
+    }
+
+    public String get(int key) {
+        Node x = head;
+        for (int i = level - 1; i &gt;= 0; i--)                       // start in the top lane
+            while (x.next[i] != null &amp;&amp; x.next[i].key &lt; key) x = x.next[i];   // go right, then drop a lane
+        x = x.next[0];
+        return x != null &amp;&amp; x.key == key ? x.val : null;
+    }
+
+    public void put(int key, String val) {
+        Node[] update = new Node[MAX_LEVEL];   // update[i] = the last node before `key` in lane i
+        Node x = head;
+        for (int i = level - 1; i &gt;= 0; i--) {
+            while (x.next[i] != null &amp;&amp; x.next[i].key &lt; key) x = x.next[i];
+            update[i] = x;
+        }
+        Node hit = x.next[0];
+        if (hit != null &amp;&amp; hit.key == key) { hit.val = val; return; }
+
+        int h = randomHeight();
+        for (int i = level; i &lt; h; i++) update[i] = head;          // new lanes start at the head
+        level = Math.max(level, h);
+        Node n = new Node(key, val, h);
+        for (int i = 0; i &lt; h; i++) {                              // splice into each lane it reaches
+            n.next[i] = update[i].next[i];
+            update[i].next[i] = n;
+        }
+    }
+
+    public boolean remove(int key) {
+        Node[] update = new Node[MAX_LEVEL];
+        Node x = head;
+        for (int i = level - 1; i &gt;= 0; i--) {
+            while (x.next[i] != null &amp;&amp; x.next[i].key &lt; key) x = x.next[i];
+            update[i] = x;
+        }
+        Node hit = x.next[0];
+        if (hit == null || hit.key != key) return false;
+        for (int i = 0; i &lt; hit.next.length; i++) update[i].next[i] = hit.next[i];   // unlink from every lane
+        while (level &gt; 1 &amp;&amp; head.next[level - 1] == null) level--;
+        return true;
+    }
+}</code></pre>
+<p>The test uses a fixed random seed, so it gives the same towers on every run. It inserts 100,000 random keys, compares the bottom lane and every lookup with a <code>TreeMap</code>, removes every third key and compares again. It then asserts that the average search takes fewer than 4 × log₂ n steps. The file's <code>get</code> also counts its steps for that assertion.</p>
+<p>Redis uses a skip list for sorted sets (<code>ZADD</code>, <code>ZRANGE</code>), paired with a hash table from member to score. Its author chose a skip list over a balanced tree because it is shorter to implement and range queries are a plain walk along the bottom lane. Redis promotes a node with probability 1/4 instead of 1/2, which gives shorter towers and less memory per node.</p>
+
+<h2 id="versus">B+ tree or LSM tree</h2>
+<div class="versus">
+  <div>
+    <h4>B+ tree</h4>
+    <ul>
+      <li>Each key lives in exactly one place, so a read follows one path.</li>
+      <li>Range scans walk linked leaves.</li>
+      <li>Latency is steady: there is no large background merge.</li>
+      <li>Locking a range of keys for a transaction is natural, because the key has one home.</li>
+      <li>Random-order inserts cause random page writes and page splits.</li>
+    </ul>
+    <div class="pick">Pick for read-heavy and mixed workloads, range queries and transactions: the usual business database.</div>
+  </div>
+  <div>
+    <h4>LSM tree</h4>
+    <ul>
+      <li>Writes never read from disk and are always sequential.</li>
+      <li>Files are compact and compress well, because they are written once, sorted and full.</li>
+      <li>A read may check several files. Range scans merge several files and Bloom filters do not help them.</li>
+      <li>Compaction runs in the background and can disturb latency.</li>
+    </ul>
+    <div class="pick">Pick for very high write rates, data larger than memory with keys in random order, and append-mostly data such as events, metrics and messages.</div>
+  </div>
+</div>
+<p>Two more designs complete the map.</p>
+<ul>
+  <li><strong>Append-only log with a hash index (Bitcask).</strong> Append every write to a data file, and keep a hash map in memory from each key to the position of its latest value. A write is one append. A read is one hash lookup and one disk read. Old values are reclaimed by rewriting files, as in compaction. The limits: every key must fit in memory, and there is no sorted order, so no range scans. Bitcask is a storage engine of the Riak database.</li>
+  <li><strong>Columnar files.</strong> All the engines above store a row's fields together, which suits "fetch this order". Analytics queries such as "sum one column over a billion rows" are better served by storing each column separately. Similar values then sit next to each other and compress very well. Parquet and ORC files work this way. The encodings they use are on <a href="36-compression-encoding.html">36 · Compression and encoding</a>.</li>
+</ul>
+
+<h2 id="choose">Which structure for which job</h2>
+<div class="decide">
+  <div><span>General application database: lookups, joins, range queries, transactions</span><span>→</span><span>B+ tree (Postgres, MySQL)</span></div>
+  <div><span>Hundreds of thousands of small writes per second, keys in random order</span><span>→</span><span>LSM tree, size-tiered or leveled by read share</span></div>
+  <div><span>Write-heavy and also read-heavy, disk space is tight</span><span>→</span><span>LSM tree with leveled compaction</span></div>
+  <div><span>Time-ordered events that expire together</span><span>→</span><span>LSM with time-window files, or an append-only log (Kafka)</span></div>
+  <div><span>Point lookups only, all keys fit in RAM</span><span>→</span><span>append-only log plus in-memory hash index</span></div>
+  <div><span>Sorted data in memory with many concurrent writers</span><span>→</span><span>skip list (<code>ConcurrentSkipListMap</code>)</span></div>
+  <div><span>Scans over a few columns of very many rows</span><span>→</span><span>columnar files (<a href="36-compression-encoding.html">page 36</a>)</span></div>
+</div>
+
+<h2 id="real">Where these run</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>PostgreSQL</span><span>MySQL InnoDB</span><span>SQLite</span><span>RocksDB</span><span>LevelDB</span><span>Cassandra</span><span>HBase</span><span>ScyllaDB</span><span>Kafka</span><span>Redis</span></div>
+<ul>
+  <li><strong>PostgreSQL.</strong> Tables are heaps of 8 KB pages. The default index type is a B-tree with a default leaf fill factor of 90%. Every change goes to the WAL first, and the same WAL stream feeds replicas. Since version 13, B-tree leaves store a repeated key once with a list of row addresses, which shrinks indexes on columns with many duplicates.</li>
+  <li><strong>MySQL InnoDB.</strong> Each table is a clustered B+ tree on the primary key with 16 KB pages. Its write-ahead log is called the redo log.</li>
+  <li><strong>SQLite.</strong> One file of pages holding B-trees. For crash safety it uses either a rollback journal or, in WAL mode, a write-ahead log.</li>
+  <li><strong>RocksDB and LevelDB.</strong> LSM engines used as libraries inside other systems. RocksDB uses a skip-list memtable and leveled compaction by default, and can keep a Bloom filter per SSTable. Kafka Streams keeps its local state in RocksDB. CockroachDB and TiDB store their data in LSM engines of this family.</li>
+  <li><strong>Cassandra, ScyllaDB and HBase.</strong> Distributed databases whose nodes each run an LSM tree. Cassandra's long-standing default is size-tiered compaction. It also offers leveled compaction and a time-window strategy for time series.</li>
+  <li><strong>Kafka.</strong> Each topic partition is an append-only log split into segment files. A small sparse index per segment maps message offsets to file positions, the same trick as an SSTable's sparse index. Old segments are deleted whole, which is why retention is cheap.</li>
+  <li><strong>Redis.</strong> Sorted sets use a skip list. For durability Redis can append every write command to a file, the append-only file, which is a write-ahead log in spirit.</li>
+  <li><strong>Your own services.</strong> When you add an index in a Spring Boot migration, you are adding a B+ tree that every insert must now update. When an agent in Python keeps a local key-value cache with a library built on LevelDB or RocksDB, compaction is running in your process.</li>
+</ul>
+
+<h2 id="failures">How they fail in production</h2>
+<ul>
+  <li><strong>Random primary keys split pages everywhere.</strong> A UUID version 4 is random, so each new row lands in a random leaf of the primary-key index. Once the index is larger than memory, almost every insert needs a page read from disk, and pages split all over the tree and stay about two-thirds full. A key that grows over time (a sequence, or a UUID version 7, which starts with a timestamp) sends every insert to the rightmost leaf. That page is always in memory and fills completely before a new one starts. In InnoDB the damage is larger, because the table itself is ordered by the primary key.</li>
+  <li><strong>Index bloat.</strong> After many updates and deletes, a B-tree's pages are partly empty and the index is several times larger than its live entries need. More pages mean fewer of them fit in memory. In Postgres, dead entries are removed by vacuum, but half-empty pages are not merged. <code>REINDEX CONCURRENTLY</code> rebuilds the index compactly.</li>
+  <li><strong>Too many indexes.</strong> Each index is one more B+ tree to update on every insert. A table with eight indexes does nine tree inserts per row, each producing log records. Write throughput falls long before anyone notices why.</li>
+  <li><strong>Compaction falls behind.</strong> If writes arrive faster than compaction can merge, level 0 fills with files. Reads slow down because every level-0 file must be checked. Space grows because dead data is not reclaimed.</li>
+  <li><strong>Write stalls.</strong> To stop that pile-up, LSM engines deliberately slow writes down, and then stop them completely, when level 0 has too many files or too much compaction is pending. From outside this looks like a database that suddenly has multi-second write latency under steady load. The fixes are more compaction threads, faster disks or a lower write rate.</li>
+  <li><strong>Tombstone build-up.</strong> A workload that inserts and deletes a lot, such as a queue kept in a table, leaves long runs of tombstones. A range scan must read and skip every one of them before it finds a live row. Cassandra logs a warning when one query scans too many tombstones and aborts the query past a higher limit. Cassandra also keeps tombstones for a grace period, 10 days by default, so that a replica that was offline cannot bring deleted data back.</li>
+  <li><strong>Running out of disk during compaction.</strong> A merge writes its output before it deletes its inputs. Size-tiered compaction of the largest files can briefly need as much free space as the data itself. A disk that is 70% full can fail to compact, and then it only gets fuller.</li>
+  <li><strong>The log that was never forced to disk.</strong> If <code>fsync</code> is turned off, or the drive acknowledges writes it has only cached, "committed" data is lost in a power failure. Settings that trade this away for speed exist in every database. Know which one you are running with.</li>
+  <li><strong>The log that cannot be recycled.</strong> A stuck replica or a very long transaction stops the engine from deleting old log files. They grow until the disk is full and the database stops.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>These appear in system-design and database rounds. A good answer starts from what the disk charges for, then names the structure and its trade-off.</p>
+
+<details class="sol" id="q30-why-btree">
+  <summary><span class="badge medium">medium</span> Why do databases use B+ trees and not binary trees or hash tables? · concept</summary>
+  <div class="sol-body">
+    <p><strong>Start with the cost model.</strong> On disk, the unit of cost is a page read, not a comparison. A page is 4 to 16 KB, and a random read costs about 0.1 ms on an SSD and 10 ms on a spinning disk.</p>
+    <p><strong>Against a binary tree.</strong> A balanced binary tree over a billion keys is 30 levels deep, and each node is on a different page: 30 random reads per lookup. A B+ tree node is a whole page holding a few hundred keys. The height becomes log base 300 of a billion, which is 4. The upper levels total a few tens of megabytes and stay cached, so a lookup is usually one disk read.</p>
+    <p><strong>Against a hash table.</strong> A hash index finds one key in one read, which beats a tree. But hashing destroys order. It cannot serve <code>BETWEEN</code>, <code>&lt;</code>, <code>ORDER BY</code>, prefix <code>LIKE</code> or <code>MIN</code> and <code>MAX</code>, and it cannot use the leading columns of a multi-column index. Growing a hash table on disk means re-hashing pages. Databases do offer hash indexes for the pure equality case, but the B+ tree is the default because it handles both.</p>
+    <p><strong>Why B+ and not plain B.</strong> Keeping values only in leaves makes inner pages hold more keys, so the fan-out is higher. Linked leaves make a range scan one descent plus a sequential walk.</p>
+    <p><strong>Close with the cost.</strong> Inserts in random key order cause random page writes and splits. That weakness is what LSM trees were designed to remove.</p>
+  </div>
+</details>
+
+<details class="sol" id="q30-kv-100k">
+  <summary><span class="badge hard">hard</span> Design a key-value store that takes 100k writes per second · system design</summary>
+  <div class="sol-body">
+    <p><strong>Clarify.</strong> Ask for value size, read-to-write ratio, whether range scans are needed and what durability means. Assume 1 KB values, so 100 MB per second of new data, reads at a tenth of the write rate, and no acknowledged write may be lost.</p>
+    <p><strong>Why not a B+ tree.</strong> With keys in random order, each write changes a random leaf page. 100,000 random page updates per second is far beyond one disk, and the data set outgrows memory quickly at 100 MB per second.</p>
+    <p><strong>Design for one node: an LSM tree.</strong></p>
+    <ol>
+      <li><strong>Write path.</strong> Append to a write-ahead log and insert into a skip-list memtable. Use group commit: one <code>fsync</code> covers every write that arrived in the last millisecond or so. Sequential log writes of 100 MB per second are within reach of one SSD.</li>
+      <li><strong>Flush.</strong> At 64 MB the memtable is frozen and written as an SSTable with a sparse index and a Bloom filter of 10 bits per key. That is a flush about every second, so allow several frozen memtables to queue.</li>
+      <li><strong>Read path.</strong> Memtables, then level 0 files newest first, then one file per level. Bloom filters skip most files. A block cache holds hot blocks.</li>
+      <li><strong>Compaction.</strong> Choose by read share. Leveled gives the cheapest reads and least space, at a write amplification of 10 or more, which here means over 1 GB per second of compaction writes. Size-tiered is the safer first choice at this write rate.</li>
+    </ol>
+    <p><strong>Beyond one node.</strong> Split the key space across nodes by hashing the key (<a href="29-hashing-at-scale.html">consistent hashing</a>), so each node takes a share of the writes and compaction load. Replicate each range to three nodes.</p>
+    <p><strong>Points that earn credit.</strong> Name the three amplifications and which one you are spending. Mention back-pressure: when compaction falls behind, slow the writers down in a controlled way instead of letting level 0 grow without limit. Mention that deletes are tombstones and need compaction to free space.</p>
+  </div>
+</details>
+
+<details class="sol" id="q30-slow-reads">
+  <summary><span class="badge medium">medium</span> Your LSM store's reads got slow: why? · debugging</summary>
+  <div class="sol-body">
+    <p>A read in an LSM tree is slow when it has to look in too many places, or when the places it looks are not in memory. Work through the causes in that order.</p>
+    <ul>
+      <li><strong>Too many files to check.</strong> Compaction is behind, so level 0 (or the number of size-tiered runs) has grown. Check the file count per level and the pending compaction backlog. Cause: a write burst, too few compaction threads, or a disk that cannot keep up.</li>
+      <li><strong>Bloom filters not helping.</strong> They may be switched off, sized with too few bits per key, or pushed out of memory so that each filter check is itself a disk read. And they never help range scans, only point lookups.</li>
+      <li><strong>Tombstones.</strong> A scan over a range with many deleted keys reads and discards every tombstone. Typical of queue-like tables and of mass deletes. Check tombstones scanned per query.</li>
+      <li><strong>Cache misses.</strong> The data grew, and the index and data blocks no longer fit in the block cache. Or a large compaction just replaced files, so the cached blocks of the old files are useless.</li>
+      <li><strong>Compaction is competing.</strong> A big merge is using the disk, and foreground reads queue behind it. Latency rises in waves that match compaction activity. Rate-limit compaction I/O.</li>
+      <li><strong>Many versions of hot keys.</strong> A key that is overwritten constantly has copies in many files. A point read stops at the first, but a scan must merge them all.</li>
+    </ul>
+    <p><strong>Fixes by cause.</strong> More compaction capacity or a switch to leveled compaction for a read-heavy table. More Bloom bits per key and enough memory for filters. A data model that avoids delete-heavy ranges, for example time-window tables dropped whole. A larger block cache.</p>
+  </div>
+</details>
+
+<details class="sol" id="q30-uuid">
+  <summary><span class="badge medium">medium</span> Inserts slowed down after switching the primary key to a random UUID: explain · debugging</summary>
+  <div class="sol-body">
+    <p><strong>What changed.</strong> With a sequence, every new key is the largest so far, so every insert goes to the rightmost leaf of the index. That one page is always in memory, and pages fill up before a new one is started. With a random UUID (version 4), each insert goes to a random leaf.</p>
+    <p><strong>Three costs follow.</strong></p>
+    <ul>
+      <li><strong>Cache misses.</strong> While the index fits in memory, nothing is noticed. Once it is larger than memory, the target leaf is usually not cached, so each insert first needs a random disk read. This is the cliff people hit months after the change.</li>
+      <li><strong>Page splits.</strong> Random inserts fill pages unevenly and split them anywhere in the tree. Pages average about two-thirds full, so the index is roughly 50% larger than a sequentially built one.</li>
+      <li><strong>More log volume.</strong> More distinct pages are changed between checkpoints. Postgres writes a full copy of a page to the WAL the first time it changes after a checkpoint, so touching many different pages inflates the WAL.</li>
+    </ul>
+    <p>In MySQL InnoDB it is worse: the table is clustered on the primary key, so the rows themselves are being inserted at random positions, and every secondary index carries the 16-byte key.</p>
+    <p><strong>Fix.</strong> Use a time-ordered identifier: UUID version 7 or a Snowflake-style id (<a href="39-distributed-algorithms.html">39 · Distributed algorithms</a>). Both start with a timestamp, so new keys cluster at the right edge of the tree again while remaining unique across machines. Store UUIDs in a 16-byte type, not as 36 characters of text.</p>
+  </div>
+</details>
+
+<details class="sol" id="q30-wal">
+  <summary><span class="badge medium">medium</span> What is a write-ahead log and how does crash recovery use it? · concept</summary>
+  <div class="sol-body">
+    <p><strong>What it is.</strong> An append-only file that receives a record of every change before the change is applied to the main data structure. "Write-ahead" is the rule: the log record must be on disk before the changed data page is, and before the client is told the write succeeded.</p>
+    <p><strong>Why it exists.</strong> Durability needs a disk write per commit. Writing the real data pages at commit time would be many random page writes. The log replaces them with one small sequential append, and the pages are written later in bulk.</p>
+    <p><strong>Recovery.</strong> Find the last checkpoint, which marks a log position before which all changes are known to be in the data files. Read the log forward from there and re-apply each record. Verify each record's checksum, and stop at the first torn or damaged one. Changes belonging to transactions that never committed are then undone or ignored, depending on the engine.</p>
+    <p><strong>Details worth saying.</strong> Replay must be idempotent, since recovery itself can crash. Group commit shares one <code>fsync</code> among many transactions. A partially written data page is a separate danger: Postgres guards against it by logging a full copy of each page on its first change after a checkpoint, and InnoDB by writing pages twice. The same log, shipped to another machine and replayed there, is how replication works in Postgres.</p>
+  </div>
+</details>
+
+<details class="sol" id="q30-compaction">
+  <summary><span class="badge medium">medium</span> Leveled or size-tiered compaction: how do you choose? · trade-off</summary>
+  <div class="sol-body">
+    <p><strong>Frame it with the three amplifications.</strong> No strategy minimises write, read and space cost together. The choice is which one you are willing to pay.</p>
+    <p><strong>Size-tiered.</strong> Merge files of similar size when about four have collected. Each entry is rewritten roughly once per tier, so write amplification is low. But files overlap, so a read may check many of them, and several versions of a key can sit in different files for a long time. Merging the largest tier needs temporary space about equal to its size. Choose it for write-dominated workloads: ingest pipelines, logs, metrics.</p>
+    <p><strong>Leveled.</strong> Keep each level as one sorted run of non-overlapping files, each level about ten times the one above. A read checks one file per level, and at most about 10% of the data is stale, so read and space amplification are low. The price: moving an entry down one level rewrites it together with up to ten times as much data from the next level. With five levels, each byte may be written tens of times. Choose it for read-heavy workloads, frequent updates of the same keys, and limited disk space.</p>
+    <p><strong>A third option.</strong> For time-series data that expires, group files by time window and never merge across windows. A whole window is deleted when it expires, with no tombstones at all.</p>
+    <p><strong>How to decide in practice.</strong> Estimate the read share and the update share. Then measure: watch compaction backlog, disk write rate and read latency under real load. Many engines also allow tiered behaviour in the upper levels and leveled at the bottom, which gets most of both.</p>
+  </div>
+</details>
+
+<details class="sol" id="q30-skiplist">
+  <summary><span class="badge easy">easy</span> Why does Redis use a skip list for sorted sets instead of a balanced tree? · concept</summary>
+  <div class="sol-body">
+    <p><strong>What a sorted set needs.</strong> Insert and delete by member, look up a member's score, return members by score range or by rank, all in about O(log n).</p>
+    <p><strong>Both structures meet the bound.</strong> A red-black tree gives O(log n) in the worst case. A skip list gives O(log n) on average, with a worst case that is so unlikely for large n that it does not matter.</p>
+    <p><strong>Why the skip list wins here.</strong></p>
+    <ul>
+      <li><strong>Range queries are a walk.</strong> Find the start in O(log n), then follow the bottom lane. In a tree, an in-order walk has to climb back up through parents.</li>
+      <li><strong>It is short to implement and to get right.</strong> Insert and delete change a few neighbouring pointers. There are no rotations and no colour rules.</li>
+      <li><strong>Memory is tunable.</strong> The promotion probability sets the average number of pointers per node. Redis uses 1/4, which gives about 1.33 pointers per node, fewer than the two child pointers of a binary tree.</li>
+      <li><strong>Rank comes cheaply.</strong> Redis stores in each forward pointer how many nodes it skips, so "what is the rank of this member" is answered during the same descent.</li>
+    </ul>
+    <p><strong>The companion structure.</strong> A skip list is ordered by score, so finding a member by name would be a scan. Redis keeps a hash table from member to score next to it. Small sorted sets use a compact array encoding instead, and switch to the skip list when they grow.</p>
+    <p><strong>For Java.</strong> The same reasoning, plus lock-free concurrent inserts, is why the JDK has <code>ConcurrentSkipListMap</code> and no concurrent red-black tree.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Page</dt><dd>The fixed-size block (4 to 16 KB) that a database reads or writes as one unit.</dd>
+  <dt>Fan-out</dt><dd>How many children a tree node has. In a B+ tree it is the number of keys that fit in a page.</dd>
+  <dt>B+ tree</dt><dd>A balanced tree with one node per page, values only in the leaves, and leaves linked in key order.</dd>
+  <dt>Page split</dt><dd>Dividing a full page in two during an insert and adding a signpost to the parent.</dd>
+  <dt>Fill factor</dt><dd>How full the engine packs a page when building an index, leaving the rest for later inserts.</dd>
+  <dt>Heap (table storage)</dt><dd>Unordered pages of rows. Indexes point into it. Not the priority-queue heap.</dd>
+  <dt>Clustered index</dt><dd>A B+ tree whose leaves hold the full rows, so the table is stored in key order.</dd>
+  <dt>Write-ahead log (WAL)</dt><dd>An append-only file that records each change before it is applied anywhere else.</dd>
+  <dt>fsync</dt><dd>The system call that returns only when written data has reached the storage device.</dd>
+  <dt>Checkpoint</dt><dd>A moment when all changed pages are written to disk, so older log is no longer needed.</dd>
+  <dt>Memtable</dt><dd>The sorted in-memory table that receives writes in an LSM tree.</dd>
+  <dt>SSTable</dt><dd>An immutable file of key-value pairs sorted by key, with a sparse index and usually a Bloom filter.</dd>
+  <dt>Tombstone</dt><dd>A marker written in place of a delete. It hides older values until compaction removes both.</dd>
+  <dt>Compaction</dt><dd>Merging SSTables into new ones, keeping the newest version of each key and dropping dead entries.</dd>
+  <dt>Write / read / space amplification</dt><dd>Disk bytes written per byte the user wrote. Places checked per read. Disk bytes used per byte of live data.</dd>
+  <dt>Skip list</dt><dd>A sorted linked list with randomly chosen express lanes, giving O(log n) search on average.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A page holds 100 keys. How many page reads does a lookup need among 100 million keys? And in a balanced binary tree?</summary><p>100 × 100 × 100 × 100 = 100 million, so the B+ tree has 4 levels and needs 4 page reads, usually fewer from disk because the top levels are cached. The binary tree has log₂ of 100 million, about 27 levels, each on a different page.</p></details>
+<details class="check"><summary>During a leaf split the separator key is copied up. During an inner-page split it is moved up. Why the difference?</summary><p>Leaves hold the real entries, so the key must stay in a leaf or it would be lost. An inner page holds only signposts. Once the middle signpost is in the parent, it already separates the two halves, and keeping a second copy below would be wasted space.</p></details>
+<details class="check"><summary>Why can a B+ tree answer a range query quickly while a hash index cannot?</summary><p>The B+ tree keeps keys in sorted order and links its leaves, so all keys in a range sit in neighbouring leaves: one descent, then a walk. A hash function scatters neighbouring keys to unrelated buckets, so the only way to find a range is to look at everything.</p></details>
+<details class="check"><summary>A database acknowledges a write, then the power fails before the changed page reaches disk. Why is the write not lost?</summary><p>Its log record was appended to the write-ahead log and forced to disk with <code>fsync</code> before the acknowledgement. On restart, recovery replays the log from the last checkpoint and applies the change again.</p></details>
+<details class="check"><summary>In an LSM tree, which read is the most expensive: a key written a second ago, a key written last month, or a key that never existed?</summary><p>The key that never existed. A recent key is found in the memtable. An old key is found in some file, and the search stops there. A missing key never produces a hit, so every candidate file must be ruled out. Bloom filters exist mainly to make that case cheap.</p></details>
+<details class="check"><summary>You delete half the rows of a table stored in an LSM engine, and disk usage goes up. Why?</summary><p>Each delete writes a tombstone, which is new data. The old values are still in their files. Space is freed only when compaction merges the tombstones with the files that hold the old values.</p></details>
+<details class="check"><summary>Why does a skip list not need rebalancing, even if keys are inserted in sorted order?</summary><p>The height of each node comes from coin flips, not from the keys or their order. Sorted input gives the same distribution of tower heights as random input, so the expected search cost stays O(log n).</p></details>
+<details class="check"><summary>Leveled compaction makes reads cheaper than size-tiered. What does it cost, and why?</summary><p>More write amplification. To keep each level as one non-overlapping sorted run, pushing a file down means rewriting it together with every overlapping file in the next level, which is about ten times larger. An entry is rewritten several times per level instead of once per tier.</p></details>
+
+<div class="pager">
+  <a class="prev" href="29-hashing-at-scale.html"><div class="dir">← Previous</div><div class="name">29 · Hashing at scale</div></a>
+  <a class="next" href="31-caching-eviction.html"><div class="dir">Next →</div><div class="name">31 · Caching and eviction</div></a>
+</div>
+</div>
+</body>
+</html>
