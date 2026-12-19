@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>35 · Text algorithms in production — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/35-text-algorithms-production.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Text algorithms in production</h1>
+<p class="subtitle">The string algorithms inside the tools you use every day: how Git shows what changed, how rsync copies only the changed part of a file, how a scanner checks text against 50,000 phrases at once, why one regular expression can take down a service, and how a crawler spots pages that are almost the same.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Git, rsync, restic, Snort, ripgrep, RE2, java.util.regex, web crawlers</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>At scale, text work is never "compare everything with everything": a diff searches only near the cheapest path, a sync compares cheap rolling checksums before expensive hashes, a scanner reads the text once for all patterns, a safe regex engine tracks a set of states in place of guessing, and a fingerprint turns "almost equal" into "a few bits differ".</p>
+  <div class="facts">
+    <div class="fact"><b>O((n+m)·D)</b><span>Myers diff: fast when the number of edits D is small, which is the normal case.</span></div>
+    <div class="fact"><b>O(1) per byte</b><span>rsync's rolling checksum slides one byte without re-reading the block.</span></div>
+    <div class="fact"><b>one pass</b><span>Aho-Corasick finds every pattern of a large set in a single left-to-right read.</span></div>
+    <div class="fact"><b>2ⁿ steps</b><span>what a backtracking regex can spend on (a+)+b. A Thompson NFA spends about 4n.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>This page builds on four earlier ideas. Each gets a one-line reminder here.</p>
+<ul>
+  <li><strong>Longest common subsequence</strong> (<a href="19-dp-2d.html#lcs">19 · 2-D DP</a>). The longest list of items that appears, in the same order, in both of two sequences. A diff is the same question asked about lines.</li>
+  <li><strong>Rolling hash</strong> (<a href="14-strings-advanced.html#hashing">14 · Strings, Rabin-Karp</a>). A hash of a window that can be updated in O(1) when the window slides one position, by removing the outgoing character and adding the incoming one.</li>
+  <li><strong>KMP and failure functions</strong> (<a href="14-strings-advanced.html#kmp">14 · Strings, KMP</a>). After a mismatch, jump to the longest prefix of the pattern that is also a suffix of what you have read, so the text is never read twice.</li>
+  <li><strong>Tries and basic Aho-Corasick</strong> (<a href="13-tries.html#aho">13 · Tries</a>). A tree of characters where each path from the root spells a prefix. Aho-Corasick adds a failure link to every node. This page goes further: output links, the cost of the scan, a full transition table, and real deployments.</li>
+</ul>
+
+<h2 id="why">Five text problems at production size</h2>
+<p>Textbook string algorithms answer "where does this pattern occur?". Production systems ask harder versions of the question, with sizes where the direct approach fails.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>The job</th><th>The direct way</th><th>Why it fails</th><th>What production uses</th></tr>
+  <tr><td>Show what changed between two versions of a 20,000-line file</td><td>LCS table, one cell per pair of lines</td><td>400 million cells: 1.6 GB of 4-byte integers for one file</td><td>Myers diff, then patience or histogram for readability</td></tr>
+  <tr><td>Update a 2 GB file on a laptop where 10 KB changed</td><td>Send the whole file</td><td>2 GB over a slow link for 10 KB of news</td><td>rsync: rolling checksum plus strong hash</td></tr>
+  <tr><td>Check every log line against 50,000 known bad strings</td><td>One search per string</td><td>50,000 passes over every line</td><td>Aho-Corasick: one pass for all of them</td></tr>
+  <tr><td>Run a regular expression a customer typed into your service</td><td>Hand it to <code>java.util.regex</code></td><td>One bad pattern or input can use a CPU core for hours</td><td>An automaton engine (RE2) or strict limits</td></tr>
+  <tr><td>Find pages among billions that are copies with small changes</td><td>Compare every pair</td><td>10¹⁸ pairs; an exact hash misses any change</td><td>SimHash fingerprints and a bit-block index</td></tr>
+</table>
+</div>
+<p>Each section below takes one row. It starts with the problem on a small example, shows the idea in a widget that runs the real algorithm on your input, and then gives the Java, the cost, and how it is used and how it fails.</p>
+
+<h2 id="diff">Diff: the shortest edit script</h2>
+<p><strong>The problem.</strong> You changed a file and want to see what changed. A <dfn>diff</dfn> is a list of lines to delete from the old version and lines to insert from the new one. Lines that are in neither list are kept. That list is called an <dfn>edit script</dfn>, and a good diff tool finds a short one.</p>
+<p><strong>The direct way.</strong> The kept lines form a common subsequence of the two versions, so the shortest edit script keeps the <em>longest</em> common subsequence (LCS). Every other line is one edit. The dynamic-programming table on <a href="19-dp-2d.html#lcs">page 19</a> finds it with one cell per pair of lines: n × m cells. For two versions of a 20,000-line file that is 400 million cells, even when you changed three lines.</p>
+<p><strong>The idea.</strong> Most diffs are small. If only D lines changed, the answer lies close to the main diagonal of that table, and almost all of the 400 million cells are irrelevant. Eugene Myers' algorithm (1986) searches outward from the start in rounds: first every place you can reach with 0 edits, then with 1 edit, then 2, and it stops at the first round that reaches the end. The work is about (n + m) × D, so a 20,000-line file with 3 changed lines needs tens of thousands of steps, not hundreds of millions.</p>
+
+<h3>The edit graph</h3>
+<p>Myers draws the problem as a grid. Put the old text along the top and the new text down the side. You start at the top-left corner and must reach the bottom-right corner.</p>
+<ul>
+  <li>A step <strong>right</strong> deletes one old letter. It costs 1.</li>
+  <li>A step <strong>down</strong> inserts one new letter. It costs 1.</li>
+  <li>A <strong>diagonal</strong> step is allowed only where the old letter and the new letter are equal. It keeps the letter and costs 0.</li>
+</ul>
+<p>A path from corner to corner is an edit script, and its cost is the number of edits. The cheapest path is the shortest edit script. In the widget, the dashed diagonals are the free moves. Myers' example from the paper, ABCABBA to CBABAC, is loaded.</p>
+
+<figure class="viz" data-viz="p35-myers" data-title="Myers diff: search the edit graph in rounds of d edits" data-hint="Press Play. Each step extends one diagonal. Type your own two words (up to 8 letters each) and play again."></figure>
+
+<p><strong>How the rounds work.</strong> Number the diagonals by k = x − y, where x is the position in the old text and y in the new text. Every path that has used d edits ends on one of the diagonals k = −d, −d + 2, …, d. For each of those diagonals Myers keeps one number: the furthest x it has reached. Round d builds each entry from round d − 1 in two moves:</p>
+<ol class="steps">
+  <li><b>One edit.</b> Take the better of the two neighbouring diagonals: step down from diagonal k + 1, or step right from diagonal k − 1. "Better" means the one that got further along the old text.</li>
+  <li><b>Free slide.</b> From there, follow equal letters down the diagonal as far as they go. In the paper this run of free diagonal steps is called a <dfn>snake</dfn>.</li>
+  <li><b>Stop</b> as soon as some diagonal reaches the bottom-right corner. Then d is the minimum number of edits.</li>
+</ol>
+<p>Why keeping only the furthest point is safe: two points on the same diagonal that both used d edits differ only in how far they slid. The one further along can still reach everything the other can, because the rest of the path is the same grid. So one number per diagonal is all the state you need.</p>
+<p><strong>Getting the script back.</strong> The rounds tell you the cost, not the path. The simple version below keeps a copy of the "furthest x per diagonal" array from every round, then walks backwards from the corner, asking at each round which neighbour it came from. Real tools save that memory with Myers' linear-space refinement: run the search from both ends at once, find a middle snake where they meet, and recurse on the two halves.</p>
+
+<pre class="code"><code>import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Myers diff: the shortest list of deletions and insertions that turns a into b.
+ * Greedy form from the 1986 paper: for d = 0, 1, 2 ... edits, record how far
+ * along each diagonal k = x - y you can get. Time O((n + m) * d).
+ */
+public class MyersDiff {
+
+    /** Lines of the script: "  x" keep, "- x" delete from a, "+ x" insert from b. */
+    public static List&lt;String&gt; diff(String[] a, String[] b) {
+        int n = a.length, m = b.length, max = n + m, off = max + 1;
+        int[] v = new int[2 * max + 3];          // v[off + k] = furthest x reached on diagonal k
+        List&lt;int[]&gt; trace = new ArrayList&lt;&gt;();   // a copy of v before each round, for walking back
+        for (int d = 0; d &lt;= max; d++) {
+            trace.add(v.clone());
+            for (int k = -d; k &lt;= d; k += 2) {
+                int x;
+                if (k == -d || (k != d &amp;&amp; v[off + k - 1] &lt; v[off + k + 1])) {
+                    x = v[off + k + 1];          // step down from diagonal k + 1: insert b[y]
+                } else {
+                    x = v[off + k - 1] + 1;      // step right from diagonal k - 1: delete a[x]
+                }
+                int y = x - k;
+                while (x &lt; n &amp;&amp; y &lt; m &amp;&amp; a[x].equals(b[y])) { x++; y++; }   // free diagonal run
+                v[off + k] = x;
+                if (x &gt;= n &amp;&amp; y &gt;= m) return backtrack(a, b, trace, d, off);
+            }
+        }
+        throw new IllegalStateException("unreachable: d = n + m always succeeds");
+    }
+
+    /** Walk from (n, m) back to (0, 0), one round at a time, and emit the script. */
+    private static List&lt;String&gt; backtrack(String[] a, String[] b, List&lt;int[]&gt; trace, int dEnd, int off) {
+        List&lt;String&gt; out = new ArrayList&lt;&gt;();
+        int x = a.length, y = b.length;
+        for (int d = dEnd; d &gt; 0; d--) {
+            int[] v = trace.get(d);
+            int k = x - y;
+            boolean down = k == -d || (k != d &amp;&amp; v[off + k - 1] &lt; v[off + k + 1]);
+            int prevK = down ? k + 1 : k - 1;
+            int prevX = v[off + prevK], prevY = prevX - prevK;
+            while (x &gt; prevX &amp;&amp; y &gt; prevY) { x--; y--; out.add("  " + a[x]); }   // undo the diagonal run
+            if (down) { y--; out.add("+ " + b[y]); } else { x--; out.add("- " + a[x]); }
+        }
+        while (x &gt; 0 &amp;&amp; y &gt; 0) { x--; y--; out.add("  " + a[x]); }               // round 0 is all diagonal
+        Collections.reverse(out);
+        return out;
+    }
+
+    public static int edits(List&lt;String&gt; script) {
+        int e = 0;
+        for (String s : script) if (s.charAt(0) != ' ') e++;
+        return e;
+    }
+}</code></pre>
+<p class="small muted">Full file with its self-check: <code>code/35-text-algorithms-production/MyersDiff.java</code>. It checks the paper's example (5 edits), empty inputs, and 2,000 random pairs: every script must rebuild both texts and have exactly n + m − 2 × LCS edits, the minimum.</p>
+
+<div class="cx"><div class="good"><b>O((n+m)·D)</b><span>time: D rounds, each touching at most n + m diagonals</span></div><div class="good"><b>O(n+m)</b><span>space with the linear-space version (this simple one keeps D arrays)</span></div><div class="bad"><b>O(n·m)</b><span>the LCS table it replaces, whatever D is</span></div></div>
+<p>The worst case is two files with nothing in common: D = n + m and the work is quadratic. Diff tools defend against that. GNU diff and Git cap the search cost on large inputs and accept a path that is short but not guaranteed shortest. <code>git diff --minimal</code> turns that shortcut off.</p>
+<div class="note"><strong>Diffs run on lines, not letters.</strong> A real diff first maps every distinct line to a small integer, using a hash table, and then runs Myers on the two integer arrays. Comparing two integers is one instruction; comparing two lines is a loop. The widget uses letters only because a grid of letters fits on a phone.</div>
+
+<h2 id="patience">Readable diffs: patience and histogram</h2>
+<p><strong>The problem.</strong> The shortest edit script is not always the one a person wants to read. Code is full of lines that repeat: <code>}</code>, blank lines, <code>return 1;</code>. Myers will happily keep a <code>}</code> from one function and pair it with the <code>}</code> of a different function, if that saves one edit. The result is minimal and confusing.</p>
+<p><strong>The idea.</strong> <dfn>Patience diff</dfn>, designed by Bram Cohen (the author of BitTorrent) and first used in the Bazaar version-control system, looks first at lines that appear <em>exactly once</em> in each version. A line like <code>void save() {</code> is a reliable landmark, called an <dfn>anchor</dfn> here. It keeps the longest run of anchors that are in the same order in both versions (a longest increasing subsequence, found with the card game "patience" sorting, hence the name). Then it diffs the gaps between anchors, recursing, and falls back to Myers in gaps with no unique lines.</p>
+
+<figure class="viz" data-viz="p35-diffcmp" data-title="Myers or patience: the same change, two diffs" data-tag="try it" data-hint="Start with 'Move a function'. Then edit either side: both diffs update as you type."></figure>
+
+<p>In the "Move a function" example, <code>load()</code> moved below <code>save()</code>. Myers finds 6 edits by renaming the headers and shuffling body lines between them, so the diff suggests both functions were rewritten. Patience needs 8 edits and shows one function moving. The closing brace of the moved block still lines up one line early. Git's hunk sliding (the <dfn>indent heuristic</dfn>, which shifts a block of added lines up or down to where the indentation suggests it starts) cleans up cases like that.</p>
+<ul>
+  <li><strong>Histogram diff</strong> extends patience. When no line is unique, it uses the lines that occur least often as anchors, and it is fast. It was written for JGit, the Java implementation of Git, where it is the default, and was then ported to Git.</li>
+  <li><strong>In Git</strong>, the default is Myers. Choose per command with <code>git diff --patience</code>, <code>--histogram</code> or <code>--diff-algorithm=histogram</code>, or for good with <code>git config diff.algorithm histogram</code>.</li>
+  <li><strong>Inside a changed line</strong>, code-review tools run a second diff on words or characters to highlight the exact part that changed. <code>git diff --word-diff</code> does the same in a terminal.</li>
+</ul>
+<div class="why"><strong>A diff is not a merge.</strong> A three-way merge (see <a href="25-real-world-systems.html#git">page 25</a>) diffs each branch against the common ancestor and then combines the two scripts. Lines changed by only one side are taken; lines changed by both are a conflict. The diff algorithm decides where hunk borders fall, so switching to histogram can turn a conflict into a clean merge, or the reverse.</div>
+
+<h2 id="rsync">rsync: send only what changed</h2>
+<p><strong>The problem.</strong> A server has a 2 GB file. Your laptop has yesterday's copy. Between them, someone inserted 10 KB near the start. You want the laptop to end up with today's file, and the link is slow.</p>
+<p><strong>The obvious way, and why it fails.</strong> Cut both copies into 1 MB blocks, hash each block, and send only the blocks whose hashes differ. That fails on an insert. Every byte after the insert moves 10 KB to the right, so every block boundary after it cuts through different data. Nearly every block hash changes, and you send nearly the whole file.</p>
+<p><strong>The idea.</strong> Andrew Tridgell and Paul Mackerras (1996) let the side with the <em>new</em> file look for the old blocks at <em>every</em> byte offset, not only at multiples of the block size. Hashing a block at every one of 2 billion offsets would be too slow, so they use two checksums:</p>
+<ul>
+  <li>a <dfn>weak checksum</dfn> that is cheap and <dfn>rolling</dfn>: when the window slides one byte, the new value comes from the old value, the byte that left and the byte that entered, in O(1);</li>
+  <li>a <dfn>strong checksum</dfn> (a cryptographic-quality hash such as MD5) that is computed only when the weak one matches, to rule out false alarms.</li>
+</ul>
+
+<figure class="viz" data-viz="p35-rsync" data-title="rsync: a rolling window finds the old blocks in the new file" data-hint="Press Play. Watch the window slide one character on a miss and jump a whole block on a hit. Then try 'Weak checksum collision'."></figure>
+
+<p><strong>The weak checksum.</strong> For a window of L bytes x₀ … x_(L−1), rsync keeps two sums, both modulo 2¹⁶: <code>a</code> is the sum of the bytes, and <code>b</code> is the sum of each byte times its distance from the end, (L − i) × xᵢ. When the window slides right by one, dropping <code>out</code> and taking <code>in</code>:</p>
+<pre class="code"><code>a' = a − out + in
+b' = b − L × out + a'</code></pre>
+<p>Read aloud: the new a is the old a minus the byte that left plus the byte that arrived. Every byte still in the window moves one place closer to the end, so each loses one copy of itself from b; that total is exactly the new a, added back, while the byte that left takes all L of its copies with it. Two additions and a multiplication, whatever L is. This is the same family as Adler-32, the checksum in zlib.</p>
+<p><strong>Why the weak sum is not enough.</strong> It is easy to fool. "bbb" and "ada" have the same a (294) and the same b (588). The widget's third preset shows the strong hash catching exactly that pair. With a 32-bit weak value and a block at every offset, a 2 GB file produces many weak matches by chance, so the strong check is required, not optional.</p>
+
+<ol class="steps">
+  <li><b>Receiver</b> (has the old file): cut it into blocks of L bytes, and send the weak and strong checksum of each block. That is about 20 bytes per block.</li>
+  <li><b>Sender</b> (has the new file): put the weak checksums in a hash table. Slide a window of L bytes over the new file. At each offset, look the weak value up.</li>
+  <li><b>On a weak hit</b>, compute the strong hash of the window. If it matches a block, emit "copy block j" and jump L bytes ahead.</li>
+  <li><b>On a miss</b>, emit the first byte of the window as a literal, roll the window one byte, and try again.</li>
+  <li><b>Receiver</b> rebuilds the new file from its own blocks and the literals.</li>
+</ol>
+
+<pre class="code"><code>import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The rsync idea: describe a new file as "copy block j of your old file" plus the
+ * few bytes that are really new. A cheap rolling checksum finds candidate blocks
+ * at every byte offset; a strong hash confirms them.
+ */
+public class RollingChecksum {
+    private static final int MOD = 1 &lt;&lt; 16;
+    private int a, b, len;                    // a = sum of bytes, b = sum of (len - i) * byte[i]
+
+    public void reset(byte[] buf, int from, int n) {
+        a = 0; b = 0; len = n;
+        for (int i = 0; i &lt; n; i++) {
+            int x = buf[from + i] &amp; 0xff;
+            a = (a + x) % MOD;
+            b = (b + (n - i) * x) % MOD;
+        }
+    }
+
+    /** Slide the window one byte: drop `out` on the left, take `in` on the right. O(1). */
+    public void roll(byte out, byte in) {
+        int o = out &amp; 0xff, i = in &amp; 0xff;
+        a = ((a - o + i) % MOD + MOD) % MOD;
+        b = ((b - len * o + a) % MOD + MOD) % MOD;
+    }
+
+    public int value() { return a | (b &lt;&lt; 16); }
+
+    /** One instruction of the delta: either copy a whole old block, or send literal bytes. */
+    public record Op(int block, byte[] literal) {}
+
+    private record Sig(int block, String strong) {}
+
+    private static String strong(byte[] buf, int from, int n) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            md.update(buf, from, n);
+            return new java.math.BigInteger(1, md.digest()).toString(16);
+        } catch (Exception e) { throw new IllegalStateException(e); }
+    }
+
+    /** Run by the side that holds the NEW file. `sigs` came from the side with the old file. */
+    public static List&lt;Op&gt; delta(byte[] oldFile, byte[] newFile, int blockSize) {
+        Map&lt;Integer, List&lt;Sig&gt;&gt; sigs = new HashMap&lt;&gt;();            // weak checksum -&gt; blocks that have it
+        RollingChecksum rc = new RollingChecksum();
+        for (int j = 0; (j + 1) * blockSize &lt;= oldFile.length; j++) {
+            rc.reset(oldFile, j * blockSize, blockSize);
+            sigs.computeIfAbsent(rc.value(), w -&gt; new ArrayList&lt;&gt;()).add(new Sig(j, strong(oldFile, j * blockSize, blockSize)));
+        }
+        List&lt;Op&gt; ops = new ArrayList&lt;&gt;();
+        java.io.ByteArrayOutputStream lit = new java.io.ByteArrayOutputStream();
+        int i = 0;
+        boolean fresh = true;                                       // window needs a full recompute
+        while (i + blockSize &lt;= newFile.length) {
+            if (fresh) { rc.reset(newFile, i, blockSize); fresh = false; }
+            int match = -1;
+            List&lt;Sig&gt; cands = sigs.get(rc.value());
+            if (cands != null) {                                    // weak hit: now pay for the strong hash
+                String s = strong(newFile, i, blockSize);
+                for (Sig c : cands) if (c.strong().equals(s)) { match = c.block(); break; }
+            }
+            if (match &gt;= 0) {
+                if (lit.size() &gt; 0) { ops.add(new Op(-1, lit.toByteArray())); lit.reset(); }
+                ops.add(new Op(match, null));
+                i += blockSize; fresh = true;                       // jump past the matched block
+            } else {
+                lit.write(newFile[i]);                              // this byte is new: send it as is
+                if (i + blockSize &lt; newFile.length) rc.roll(newFile[i], newFile[i + blockSize]);
+                i++;
+            }
+        }
+        lit.write(newFile, i, newFile.length - i);                  // tail shorter than one block
+        if (lit.size() &gt; 0) ops.add(new Op(-1, lit.toByteArray()));
+        return ops;
+    }
+
+    /** Run by the side that holds the OLD file: rebuild the new one. */
+    public static byte[] apply(byte[] oldFile, List&lt;Op&gt; ops, int blockSize) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        for (Op op : ops) {
+            if (op.block() &gt;= 0) out.write(oldFile, op.block() * blockSize, blockSize);
+            else out.write(op.literal(), 0, op.literal().length);
+        }
+        return out.toByteArray();
+    }
+
+    public static int literalBytes(List&lt;Op&gt; ops) {
+        int n = 0;
+        for (Op op : ops) if (op.block() &lt; 0) n += op.literal().length;
+        return n;
+    }
+}</code></pre>
+<p class="small muted">Full file with its self-check: <code>code/35-text-algorithms-production/RollingChecksum.java</code>. It checks that rolling gives the same value as recomputing, at every offset of a random 5,000-byte buffer, that "bbb" and "ada" collide, and that a 3-byte insert into a 100,000-byte file is sent as 143 instructions with 1,303 literal bytes, about 1.3% of the file.</p>
+
+<div class="cx"><div class="good"><b>O(n)</b><span>weak checksums over the new file: O(1) per byte</span></div><div class="good"><b>~20 B</b><span>of signature per block sent by the receiver</span></div><div class="bad"><b>2 round trips</b><span>signatures first, then the delta: rsync needs both copies online</span></div></div>
+<p><strong>Choosing the block size</strong> is a trade-off. Small blocks find more matches near an edit but cost more signature bytes, and they raise the chance of weak-checksum collisions. rsync's default block size grows with about the square root of the file size, with a minimum of 700 bytes. The strong hash was MD4 in early versions and MD5 from rsync 3.0; recent versions can negotiate faster hashes such as xxHash.</p>
+
+<h3 id="cdc">Content-defined chunking: rsync's idea for backups and storage</h3>
+<p>rsync compares one file against one older copy, live, between two machines. Backup tools and deduplicating storage have a different problem: store a million files, every day, and keep each distinct piece of data only once. There is no "old copy" to talk to. There is only a big store of pieces, each named by its hash.</p>
+<p>Fixed-size pieces have the insert problem again: one inserted byte changes every later piece. <dfn>Content-defined chunking</dfn> (CDC) moves the boundaries with the content. Slide a rolling hash over the data, and cut a chunk wherever the hash of the last few dozen bytes has a chosen pattern, for example its top 8 bits all zero. That happens on average once every 256 bytes. An insert changes the hash only while the window overlaps it, so after a few dozen bytes the cut points are back where they were, relative to the content.</p>
+
+<figure class="viz" data-viz="p35-cdc" data-title="One insert: fixed-size chunks against content-defined chunks" data-tag="trade-off" data-hint="Change the edit and its position. Compare how many chunks must be uploaded again. Then change the average chunk size."></figure>
+
+<p>Real chunkers add a minimum and a maximum chunk size, so that unlucky data cannot make a chunk of 3 bytes or of 3 GB; the widget uses a quarter and four times the average. The idea comes from the Low-Bandwidth File System (LBFS, 2001), which used Rabin fingerprints. restic uses Rabin fingerprints with chunks of 512 KiB to 8 MiB, Borg uses a rolling hash called buzhash, and FastCDC (2016) uses the Gear hash shown in the widget, which needs only a shift and an add per byte. Each chunk is stored under its strong hash, so identical chunks from different files, days or users are stored once.</p>
+<div class="warn"><strong>Deduplication leaks information.</strong> If a shared store skips the upload of a chunk it already has, an attacker can learn whether some other user stored a given file, by timing the upload or watching the bytes sent. Systems that deduplicate across users either deduplicate only per user, or encrypt with per-user keys and accept less sharing.</div>
+
+<h2 id="aho">Aho-Corasick at scale: every pattern in one pass</h2>
+<p><strong>The problem.</strong> A log pipeline receives 200,000 lines per second. Security wants every line checked against 50,000 known bad strings: leaked-key prefixes, exploit payloads, banned user agents. A chat service wants every message checked against a list of banned phrases.</p>
+<p><strong>The direct way.</strong> Run one search per pattern. Even with KMP, that is 50,000 passes over each line. The work grows with the number of patterns, and pattern lists only grow.</p>
+<p><strong>The idea, in one paragraph</strong> (the full build is on <a href="13-tries.html#aho">page 13</a>). Put all the patterns in one trie. Walk the text one character at a time, moving down the trie. When the next character has no child, follow the node's <dfn>failure link</dfn>: a pointer to the node for the longest ending of the current string that is also the start of some pattern. The text pointer never moves back, so one pass finds every occurrence of every pattern. Alfred Aho and Margaret Corasick published it in 1975, for a bibliographic search tool at Bell Labs, and it became the core of the Unix tool <code>fgrep</code>.</p>
+
+<figure class="viz" data-viz="p35-ac" data-title="Aho-Corasick: failure links, output links and the full table" data-hint="Press Play. Watch the dashed failure links on a mismatch and the dotted output links when a shorter pattern ends inside a longer one. Then switch to the full table and play again."></figure>
+
+<h3>Output links: reporting matches without walking</h3>
+<p>When you stand on the node for <code>she</code>, the pattern <code>he</code> also ends here. The basic method finds it by walking the failure chain: she → he → … → root, checking each node. Most nodes on that chain end no pattern, so the walk wastes steps on every character. An <dfn>output link</dfn> (also called a dictionary link) points from each node directly to the nearest node on its failure chain where a pattern ends. Reporting then costs one hop per match and nothing when there is no match.</p>
+
+<h3>What the scan costs</h3>
+<ul>
+  <li><strong>Trie steps:</strong> exactly one per character of text.</li>
+  <li><strong>Failure hops:</strong> at most one per character in total over the whole scan. Each step down raises the depth by one and each failure hop lowers it by at least one, and the depth never goes below zero, so the hops can never outnumber the steps. Counting the total like this, instead of the worst single step, is called <dfn>amortized</dfn> analysis.</li>
+  <li><strong>Output hops:</strong> one per match reported.</li>
+</ul>
+<p>So the scan is O(n + z) for a text of n characters with z matches, <em>whatever the number of patterns</em>. Building costs O(total length of the patterns) with hash-map children.</p>
+
+<h3>Links or a full table</h3>
+<p>Failure links make one character cost "between 1 and many" steps, which is fine on average and annoying for a network device that must keep up with every packet. The alternative is to work out every move in advance: for each node and each possible byte, store the node you end up at after any failure hops. The scan becomes exactly one table lookup per byte, and the automaton is then a <dfn>DFA</dfn> (deterministic finite automaton: one fixed next state for each state and input). The price is memory. 50,000 patterns of 12 bytes can make 600,000 nodes, and 600,000 × 256 entries × 4 bytes is about 600 MB. Production matchers sit between the two: full rows for the busy nodes near the root, compressed rows or failure links deeper down.</p>
+
+<pre class="code"><code>import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Aho-Corasick: find every occurrence of every pattern in one pass over the text.
+ * A trie of the patterns, plus one failure link per node that says where to
+ * continue when the next character does not fit.
+ */
+public class AhoCorasick {
+    private final List&lt;Map&lt;Character, Integer&gt;&gt; next = new ArrayList&lt;&gt;();   // trie edges
+    private final List&lt;Integer&gt; fail = new ArrayList&lt;&gt;();      // longest proper suffix that is also a trie path
+    private final List&lt;Integer&gt; out = new ArrayList&lt;&gt;();       // nearest node on the fail chain that ends a pattern
+    private final List&lt;Integer&gt; word = new ArrayList&lt;&gt;();      // pattern index ending here, or -1
+    private final String[] patterns;
+
+    public AhoCorasick(String... patterns) {
+        this.patterns = patterns;
+        newNode();                                             // node 0 is the root
+        for (int p = 0; p &lt; patterns.length; p++) {
+            if (patterns[p].isEmpty()) throw new IllegalArgumentException("empty pattern");
+            int node = 0;
+            for (char c : patterns[p].toCharArray()) {
+                Integer child = next.get(node).get(c);
+                if (child == null) { child = newNode(); next.get(node).put(c, child); }
+                node = child;
+            }
+            word.set(node, p);                                 // duplicates: the last one wins
+        }
+        buildLinks();
+    }
+
+    private int newNode() {
+        next.add(new HashMap&lt;&gt;()); fail.add(0); out.add(-1); word.add(-1);
+        return next.size() - 1;
+    }
+
+    /** Breadth-first, so a node's parent and every shallower node already have their links. */
+    private void buildLinks() {
+        ArrayDeque&lt;Integer&gt; queue = new ArrayDeque&lt;&gt;(next.get(0).values());   // depth 1: fail = root
+        while (!queue.isEmpty()) {
+            int u = queue.poll();
+            for (Map.Entry&lt;Character, Integer&gt; e : next.get(u).entrySet()) {
+                char c = e.getKey();
+                int v = e.getValue();
+                int f = fail.get(u);
+                while (f != 0 &amp;&amp; !next.get(f).containsKey(c)) f = fail.get(f);
+                Integer target = next.get(f).get(c);
+                fail.set(v, target == null ? 0 : target);
+                int fv = fail.get(v);
+                out.set(v, word.get(fv) &gt;= 0 ? fv : out.get(fv));
+                queue.add(v);
+            }
+        }
+    }
+
+    /** One match: pattern `pattern` occupies text[start, end). */
+    public record Match(int start, int end, int pattern) {}
+
+    public List&lt;Match&gt; search(String text) {
+        List&lt;Match&gt; found = new ArrayList&lt;&gt;();
+        int node = 0;
+        for (int i = 0; i &lt; text.length(); i++) {
+            char c = text.charAt(i);
+            while (node != 0 &amp;&amp; !next.get(node).containsKey(c)) node = fail.get(node);
+            node = next.get(node).getOrDefault(c, 0);
+            for (int n = word.get(node) &gt;= 0 ? node : out.get(node); n &gt; 0; n = out.get(n)) {
+                int p = word.get(n);
+                found.add(new Match(i + 1 - patterns[p].length(), i + 1, p));
+            }
+        }
+        return found;
+    }
+}</code></pre>
+<p class="small muted">Full file with its self-check: <code>code/35-text-algorithms-production/AhoCorasick.java</code>. It checks the classic he, she, his, hers example, overlapping patterns (a, aa, aaa in aaaa gives 9 matches), a case that needs output links, and 500 random pattern sets against <code>indexOf</code>.</p>
+
+<h3>Making it work on real text</h3>
+<ul>
+  <li><strong>Normalise first.</strong> Lower-case, fold accents, and map look-alike characters (Cyrillic а for Latin a, zero for o) before matching. Run the same normalisation on the patterns. Otherwise a filter is bypassed by one changed letter.</li>
+  <li><strong>Word boundaries.</strong> A raw match for a short banned word also fires inside longer innocent words; this is known as the Scunthorpe problem, after the English town whose name was blocked. Check that the characters before and after a match are not letters, or match whole tokens.</li>
+  <li><strong>Hot reload.</strong> Build a new automaton in the background when the list changes, then swap a single reference. Scans that are running keep the old one; the automaton is never changed in place.</li>
+  <li><strong>Prefilter, then confirm.</strong> Many scanners use Aho-Corasick to find a fixed string that every rule needs, and run the expensive regular expression only on lines that contain it.</li>
+</ul>
+
+<h2 id="regex">Regex engines: backtracking and automata</h2>
+<p><strong>The problem.</strong> A regular expression is a small program for matching text, and some engines run some programs in exponential time. To see why, you need to know how the two families of engines work.</p>
+<p>Both start by compiling the pattern into a list of instructions. Ken Thompson described this in 1968. There are four kinds: <code>char c</code> (the next character must be c), <code>split x, y</code> (continue at x or at y), <code>jmp x</code>, and <code>match</code>. Here is <code>(a+)+b</code>:</p>
+
+<figure class="fig">
+  <svg viewBox="0 0 440 170" role="img" aria-label="The compiled program for (a+)+b: five instructions with two loops back to char a">
+    <defs><marker id="p35fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+    <rect class="f-box a" x="6" y="84" width="74" height="38" rx="9"/><rect class="f-box" x="96" y="84" width="74" height="38" rx="9"/><rect class="f-box" x="186" y="84" width="74" height="38" rx="9"/><rect class="f-box a" x="276" y="84" width="74" height="38" rx="9"/><rect class="f-box g" x="366" y="84" width="68" height="38" rx="9"/>
+    <g class="f-m" text-anchor="middle"><text x="43" y="108">0 char a</text><text x="133" y="108">1 split</text><text x="223" y="108">2 split</text><text x="313" y="108">3 char b</text><text x="400" y="108">4 match</text></g>
+    <g class="f-line"><path d="M80,103 H94" marker-end="url(#p35fa)"/><path d="M170,103 H184" marker-end="url(#p35fa)"/><path d="M260,103 H274" marker-end="url(#p35fa)"/><path d="M350,103 H364" marker-end="url(#p35fa)"/></g>
+    <path class="f-line a" d="M133,84 C133,52 43,52 43,82" marker-end="url(#p35fa)"/>
+    <path class="f-line a" d="M223,84 C223,18 43,18 43,82" marker-end="url(#p35fa)"/>
+    <g class="f-s"><text x="58" y="78">another a</text><text x="150" y="26">outer +: start a new group</text><text x="6" y="146">After each a there are two ways back to "char a".</text><text x="6" y="164">n a's can be grouped in 2ⁿ⁻¹ ways, and all of them fail at b.</text></g>
+  </svg>
+  <figcaption>The program both engines run for <code>(a+)+b</code>. A split means "there are two ways to continue".</figcaption>
+</figure>
+
+<ul>
+  <li>A <dfn>backtracking</dfn> engine is a depth-first search over that program. At a split it takes the first way and remembers the second on a stack. If the first way fails later, it comes back and tries the second. It answers early when a guess is right. When the text almost matches and then fails, it may try every combination of choices before it can say no.</li>
+  <li>A <dfn>Thompson NFA simulation</dfn> follows every way at once. NFA stands for nondeterministic finite automaton: a machine that may be in several states at the same time. The engine keeps the <em>set</em> of instructions that could be current, and advances the whole set by one character. An instruction is either in the set or not, so two ways that reach the same instruction at the same position merge into one. The work is at most (number of instructions) × (length of the text), for every pattern and every input.</li>
+</ul>
+
+<figure class="viz" data-viz="p35-redos" data-title="Catastrophic backtracking: a step counter you can blow up" data-tag="trade-off" data-hint="Drag n to the right with (a+)+b. Then try the other patterns, switch the text to end in b, or type your own pattern using letters, . | ( ) * + ? and {n}."></figure>
+
+<p>Both engines in the widget run the same compiled program and agree on every answer. Only the work differs. With <code>(a+)+b</code> and a text of a's that ends in "!", each extra a roughly doubles the backtracker's steps: about 5,000 steps at n = 10, 160,000 at n = 15, over a million by n = 20. The NFA takes about 4 steps per character. <code>a*a*a*b</code> grows roughly as n³, which is slower to explode but still unbounded. This failure mode has a name: <dfn>catastrophic backtracking</dfn>, and an attack that feeds such input on purpose is a <dfn>ReDoS</dfn> (regular-expression denial of service).</p>
+
+<pre class="code"><code>import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * A small regex engine that cannot blow up. Supports literals, '.', '|', '()', '*', '+', '?'.
+ * The pattern is compiled to a list of instructions (a Thompson NFA). Matching keeps the
+ * SET of instructions that could be current, and advances the whole set one character
+ * at a time. Work is at most (instructions x text length), whatever the pattern.
+ */
+public class NfaRegex {
+    private static final int CHAR = 0, ANY = 1, SPLIT = 2, JMP = 3, MATCH = 4;
+    private final List&lt;int[]&gt; prog = new ArrayList&lt;&gt;();       // each instruction: {op, x, y}
+    private final String re;
+    private int pos;
+    public long steps;                                        // instructions visited by the last matches()
+
+    public NfaRegex(String pattern) {
+        re = pattern;
+        alternation();
+        if (pos != re.length()) throw new IllegalArgumentException("unexpected '" + re.charAt(pos) + "' at " + pos);
+        emit(MATCH, 0, 0);
+    }
+
+    private int emit(int op, int x, int y) { prog.add(new int[] {op, x, y}); return prog.size() - 1; }
+
+    // alternation := concat ('|' concat)*
+    private void alternation() {
+        int start = prog.size();
+        concat();
+        while (pos &lt; re.length() &amp;&amp; re.charAt(pos) == '|') {
+            pos++;
+            prog.add(start, new int[] {SPLIT, 0, 0});          // try the left side, or jump to the right side
+            shift(start + 1, prog.size(), start);
+            int jmp = emit(JMP, 0, 0);                         // the left side, once done, skips the right side
+            prog.get(start)[1] = start + 1;
+            prog.get(start)[2] = prog.size();
+            concat();
+            prog.get(jmp)[1] = prog.size();
+        }
+    }
+
+    private void concat() {
+        while (pos &lt; re.length() &amp;&amp; re.charAt(pos) != '|' &amp;&amp; re.charAt(pos) != ')') repeat();
+    }
+
+    // repeat := atom ('*' | '+' | '?')*
+    private void repeat() {
+        int start = prog.size();
+        atom();
+        while (pos &lt; re.length() &amp;&amp; "*+?".indexOf(re.charAt(pos)) &gt;= 0) {
+            char q = re.charAt(pos++);
+            if (q == '+') {                                    // body, then: go round again or leave
+                emit(SPLIT, start, prog.size() + 1);
+            } else {
+                prog.add(start, new int[] {SPLIT, 0, 0});      // enter the body or skip it
+                shift(start + 1, prog.size(), start);
+                prog.get(start)[1] = start + 1;
+                if (q == '*') emit(JMP, start, 0);             // after the body, come back to the choice
+                prog.get(start)[2] = prog.size();
+            }
+        }
+    }
+
+    private void atom() {
+        if (pos &gt;= re.length()) throw new IllegalArgumentException("pattern ends early");
+        char c = re.charAt(pos++);
+        if (c == '(') {
+            alternation();
+            if (pos &gt;= re.length() || re.charAt(pos++) != ')') throw new IllegalArgumentException("missing )");
+        } else if (c == '.') emit(ANY, 0, 0);
+        else if ("*+?)|".indexOf(c) &gt;= 0) throw new IllegalArgumentException("unexpected '" + c + "'");
+        else emit(CHAR, c, 0);
+    }
+
+    /** One instruction was inserted at `at`: every jump target at or after it moves up by one. */
+    private void shift(int from, int to, int at) {
+        for (int i = from; i &lt; to; i++) {
+            int[] in = prog.get(i);
+            if (in[0] == SPLIT) { if (in[1] &gt;= at) in[1]++; if (in[2] &gt;= at) in[2]++; }
+            if (in[0] == JMP &amp;&amp; in[1] &gt;= at) in[1]++;
+        }
+    }
+
+    /** True when the WHOLE text matches the pattern. */
+    public boolean matches(String text) {
+        steps = 0;
+        int n = prog.size();
+        boolean[] cur = new boolean[n], nxt = new boolean[n];
+        add(cur, 0);
+        for (int i = 0; i &lt; text.length(); i++) {
+            char c = text.charAt(i);
+            boolean any = false;
+            for (int pc = 0; pc &lt; n; pc++) {
+                if (!cur[pc]) continue;
+                int[] in = prog.get(pc);
+                if (in[0] == ANY || (in[0] == CHAR &amp;&amp; in[1] == c)) { add(nxt, pc + 1); any = true; }
+            }
+            if (!any) return false;                            // the set is empty: no way to continue
+            boolean[] t = cur; cur = nxt; nxt = t;
+            java.util.Arrays.fill(nxt, false);
+        }
+        for (int pc = 0; pc &lt; n; pc++) if (cur[pc] &amp;&amp; prog.get(pc)[0] == MATCH) return true;
+        return false;
+    }
+
+    /** Put pc in the set, following SPLIT and JMP at once. The `set[pc]` test is what bounds the work. */
+    private void add(boolean[] set, int pc) {
+        if (set[pc]) return;
+        set[pc] = true; steps++;
+        int[] in = prog.get(pc);
+        if (in[0] == JMP) add(set, in[1]);
+        else if (in[0] == SPLIT) { add(set, in[1]); add(set, in[2]); }
+    }
+
+    public int size() { return prog.size(); }
+}</code></pre>
+<p class="small muted">Full file with its self-check: <code>code/35-text-algorithms-production/NfaRegex.java</code>. It compares the answers with <code>java.util.regex</code> on 10 patterns × 400 random texts, and checks that <code>(a+)+b</code> on 50,000 a's takes 200,001 steps, under the bound of instructions × length.</p>
+
+<h3>What java.util.regex does</h3>
+<p>Java's engine is a backtracking engine. That is what lets it support <dfn>backreferences</dfn> (<code>(\w+) \1</code>, "the same word twice"), lookahead and lookbehind. Backreferences cannot be expressed as a finite automaton at all, so an engine that offers them must search. Three details matter in practice:</p>
+<ul>
+  <li><strong>Recent JDKs defuse the textbook case.</strong> In a test on Java 21 for this page, <code>(a+)+b</code> against 5,000 a's and a "!" took about a tenth of a second: much more than linear, far from exponential. Patterns slightly further from the textbook still explode. <code>(.*a){12}</code> against 28 a's and a "!" took over a second, and each extra character multiplied the time by about 1.6.</li>
+  <li><strong>Deep recursion.</strong> A repeated group with alternation, such as <code>(a|b)*</code>, is matched with one level of Java recursion per repetition. On Java 21, <code>(a|aa)+b</code> against 5,000 a's threw <code>StackOverflowError</code>. That is an error, not an exception, and it is easy to miss in a catch block.</li>
+  <li><strong>No time limit.</strong> <code>Matcher</code> has no timeout and does not check for thread interruption. Once a match starts, it runs to the end.</li>
+</ul>
+<p>Java gives you two tools to stop backtracking where you know it is useless. A <dfn>possessive quantifier</dfn> (<code>a++</code>, <code>a*+</code>) takes as much as it can and never gives any back. An <dfn>atomic group</dfn> <code>(?&gt;…)</code> does the same for a whole group. <code>(a++)+b</code> fails at once on a string of a's, because no a can be handed back to try another grouping.</p>
+
+<h3>RE2 and the engines that cannot blow up</h3>
+<p>RE2, a library Russ Cox wrote at Google and released in 2010, uses only automaton methods. It builds DFA states lazily from the NFA as the text needs them, caches them in a fixed amount of memory, and falls back to NFA simulation when the cache fills. It guarantees time linear in the length of the text. The price is features: no backreferences and no lookaround. Go's <code>regexp</code> package and Rust's <code>regex</code> crate make the same promise. <dfn>RE2/J</dfn> is a port of RE2 to Java with an API close to <code>java.util.regex</code>. .NET 7 added a <code>RegexOptions.NonBacktracking</code> mode, and .NET has long offered a match timeout.</p>
+<div class="versus"><div><h4>Backtracking (java.util.regex, Python re, JavaScript, PCRE)</h4><ul><li>Backreferences, lookaround, possessive quantifiers</li><li>Fast when the first guesses are right</li><li>Exponential on some pattern and input pairs</li></ul><div class="pick">Pick for patterns you wrote and tested, on input of bounded size.</div></div><div><h4>Automaton (RE2, RE2/J, Go, Rust regex)</h4><ul><li>Time linear in the input, always</li><li>Memory bounded by the pattern and a cache</li><li>No backreferences or lookaround</li></ul><div class="pick">Pick when the pattern or the input comes from someone you do not trust.</div></div></div>
+
+<h2 id="redos">Defending a Java service against ReDoS</h2>
+<p>Two public outages show the shape of the risk. In July 2016 Stack Overflow was down for 34 minutes: a regex that trimmed whitespace from the end of a line met a post with about 20,000 consecutive spaces, and its backtracking was quadratic in that run. In July 2019 Cloudflare lost traffic globally for 27 minutes: a new firewall rule containing <code>.*(?:.*=.*)</code> drove CPUs to 100%. Neither pattern looked dangerous in review.</p>
+<ol class="steps">
+  <li><b>Never run a pattern written by a user</b> through <code>java.util.regex</code>. Use RE2/J for search boxes, alert rules and any configurable filter.</li>
+  <li><b>Cap the input length</b> before matching. A field that should hold an email address does not need 1 MB, and the length check costs nothing.</li>
+  <li><b>Remove the ambiguity</b> from your own patterns. Avoid a repeat inside a repeat over the same characters (<code>(a+)+</code>, <code>(\w+\s?)*</code>). Prefer a negated class to a dot: <code>"[^"]*"</code> in place of <code>".*"</code>. Use possessive quantifiers or atomic groups where nothing should be given back.</li>
+  <li><b>Put a time budget on matching.</b> The matcher reads the text only through <code>CharSequence.charAt</code>, so a wrapper that checks a deadline there can stop a runaway match from inside.</li>
+  <li><b>Contain the damage.</b> Run regex-heavy work on a bounded thread pool, so a stuck match takes one worker and not the whole service. Alert on CPU per request, not only on latency.</li>
+  <li><b>Test with hostile input.</b> For each pattern, try long runs of the characters it repeats followed by one that makes it fail. Static-analysis rules for slow regular expressions catch many nested repeats in review.</li>
+</ol>
+
+<pre class="code"><code>import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * A time limit for java.util.regex. The matcher reads the input only through
+ * CharSequence.charAt, so a wrapper that checks the clock there can stop a
+ * runaway match from inside. Cap the input length first: that is cheaper still.
+ */
+public class RegexTimeout {
+
+    public static class TimeoutException extends RuntimeException {
+        public TimeoutException(String msg) { super(msg); }
+    }
+
+    /** Wraps the text; throws once the deadline has passed. Checks the clock every 4,096 reads. */
+    static final class Deadline implements CharSequence {
+        private final CharSequence inner;
+        private final long deadlineNanos;
+        private int reads;
+
+        Deadline(CharSequence inner, long deadlineNanos) { this.inner = inner; this.deadlineNanos = deadlineNanos; }
+
+        @Override public char charAt(int i) {
+            if ((++reads &amp; 4095) == 0 &amp;&amp; System.nanoTime() &gt; deadlineNanos)
+                throw new TimeoutException("regex took longer than its budget");
+            return inner.charAt(i);
+        }
+        @Override public int length() { return inner.length(); }
+        @Override public CharSequence subSequence(int s, int e) { return new Deadline(inner.subSequence(s, e), deadlineNanos); }
+        @Override public String toString() { return inner.toString(); }
+    }
+
+    /** find() with a length cap and a time budget. Compile the Pattern once and reuse it. */
+    public static boolean find(Pattern p, String text, int maxLength, long budgetMillis) {
+        if (text.length() &gt; maxLength) throw new IllegalArgumentException("input longer than " + maxLength);
+        long deadline = System.nanoTime() + budgetMillis * 1_000_000L;
+        Matcher m = p.matcher(new Deadline(text, deadline));
+        return m.find();
+    }
+}</code></pre>
+<p class="small muted">Full file with its self-check: <code>code/35-text-algorithms-production/RegexTimeout.java</code>. It stops <code>(.*a){12}</code> on 41 characters about 100 ms after the start, where the unguarded call would run for a very long time, and refuses an over-long input before matching.</p>
+
+<h2 id="simhash">SimHash: finding near-duplicate documents</h2>
+<p><strong>The problem.</strong> A web crawler fetches billions of pages. Many are copies of one another with small differences: a different date in the footer, another advert, a session id in a link. Indexing each copy wastes storage and fills search results with the same page.</p>
+<p><strong>Why an exact hash fails.</strong> A normal hash of the page text changes completely when one character changes, by design. It finds exact copies and nothing else.</p>
+<p><strong>The idea.</strong> Build a fingerprint where similar inputs give similar outputs: a <dfn>locality-sensitive</dfn> hash. A method by Moses Charikar (2002), known as <dfn>SimHash</dfn>, makes a 64-bit fingerprint, and the measure of similarity is the <dfn>Hamming distance</dfn>: the number of bit positions where two fingerprints differ.</p>
+<ol class="steps">
+  <li><b>Split the text into features.</b> Here, pairs of neighbouring words (<dfn>shingles</dfn>). Give each a weight, for example how often it occurs.</li>
+  <li><b>Hash each feature to 64 bits.</b> Each feature votes on every bit position: +weight where its hash has a 1, −weight where it has a 0.</li>
+  <li><b>Keep the sign.</b> The fingerprint has a 1 wherever the total vote is positive.</li>
+</ol>
+<p>Changing one word changes two word pairs out of dozens. Most bit totals move a little and keep their sign; only the bits with a close vote flip. Unrelated texts vote independently, so about half of the 64 bits differ.</p>
+
+<figure class="viz" data-viz="p35-simhash" data-title="SimHash: votes, fingerprints and the bits that differ" data-tag="try it" data-hint="Switch between the presets, then edit text B a word at a time and watch the red bits."></figure>
+
+<pre class="code"><code>import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * SimHash: a 64-bit fingerprint where similar documents get fingerprints that
+ * differ in only a few bits. Each feature (here: a pair of neighbouring words)
+ * votes +weight or -weight on every bit position; the sign of the total is the bit.
+ */
+public class SimHash {
+
+    public static long fingerprint(String text) {
+        Map&lt;String, Integer&gt; weight = new HashMap&lt;&gt;();
+        String[] w = text.toLowerCase().split("[^a-z0-9]+");
+        for (int i = 0; i + 1 &lt; w.length; i++) weight.merge(w[i] + " " + w[i + 1], 1, Integer::sum);
+        if (w.length == 1) weight.put(w[0], 1);
+        int[] votes = new int[64];
+        for (Map.Entry&lt;String, Integer&gt; e : weight.entrySet()) {
+            long h = hash64(e.getKey());
+            for (int bit = 0; bit &lt; 64; bit++) {
+                votes[bit] += ((h &gt;&gt;&gt; bit) &amp; 1) == 1 ? e.getValue() : -e.getValue();
+            }
+        }
+        long fp = 0;
+        for (int bit = 0; bit &lt; 64; bit++) if (votes[bit] &gt; 0) fp |= 1L &lt;&lt; bit;
+        return fp;
+    }
+
+    /** Number of bit positions where the two fingerprints differ. */
+    public static int distance(long a, long b) { return Long.bitCount(a ^ b); }
+
+    /** FNV-1a over the characters, then a finishing mix so every output bit depends on every input bit. */
+    static long hash64(String s) {
+        long h = 0xcbf29ce484222325L;
+        for (int i = 0; i &lt; s.length(); i++) { h ^= s.charAt(i); h *= 0x100000001b3L; }
+        h ^= h &gt;&gt;&gt; 33; h *= 0xff51afd7ed558ccdL; h ^= h &gt;&gt;&gt; 33; h *= 0xc4ceb9fe1a85ec53L; h ^= h &gt;&gt;&gt; 33;
+        return h;
+    }
+
+    /**
+     * Find stored fingerprints within 3 bits of a query without scanning them all.
+     * Cut the 64 bits into 4 blocks of 16. Three differing bits can spoil at most
+     * 3 blocks, so at least one block is identical: look that block up exactly.
+     */
+    public static class Index {
+        private final List&lt;Map&lt;Integer, List&lt;Long&gt;&gt;&gt; tables = new ArrayList&lt;&gt;();
+
+        public Index() { for (int t = 0; t &lt; 4; t++) tables.add(new HashMap&lt;&gt;()); }
+
+        private static int block(long fp, int t) { return (int) ((fp &gt;&gt;&gt; (16 * t)) &amp; 0xffff); }
+
+        public void add(long fp) {
+            for (int t = 0; t &lt; 4; t++) tables.get(t).computeIfAbsent(block(fp, t), k -&gt; new ArrayList&lt;&gt;()).add(fp);
+        }
+
+        public Set&lt;Long&gt; near(long query) {
+            Set&lt;Long&gt; hits = new LinkedHashSet&lt;&gt;();
+            for (int t = 0; t &lt; 4; t++)
+                for (long cand : tables.get(t).getOrDefault(block(query, t), List.of()))
+                    if (distance(cand, query) &lt;= 3) hits.add(cand);     // verify: sharing a block is only a hint
+            return hits;
+        }
+    }
+}</code></pre>
+<p class="small muted">Full file with its self-check: <code>code/35-text-algorithms-production/SimHash.java</code>. One changed word moves 3 of 64 bits; an unrelated text differs in 23. The block index is checked against a full scan for 200 queries over 20,000 fingerprints.</p>
+
+<h3>Searching billions of fingerprints for "within 3 bits"</h3>
+<p>Finding every stored fingerprint within 3 bits of a new one cannot mean comparing with all of them. The trick is the pigeonhole principle. Cut the 64 bits into 4 blocks of 16. Three differing bits can touch at most 3 of the 4 blocks, so at least one block is <em>identical</em>. Keep 4 hash tables, one per block, and look up each of the query's 4 blocks exactly. Every true neighbour shows up in at least one lookup, and a full 64-bit comparison discards the rest.</p>
+
+<figure class="fig">
+  <svg viewBox="0 0 440 150" role="img" aria-label="A 64-bit fingerprint in four blocks of 16 bits; three differing bits touch three blocks and leave one identical">
+    <g class="f-s"><text x="6" y="16">stored fingerprint and a query that differs in 3 bits (×)</text></g>
+    <rect class="f-box r" x="6" y="26" width="102" height="34" rx="7"/><rect class="f-box r" x="114" y="26" width="102" height="34" rx="7"/><rect class="f-box g" x="222" y="26" width="102" height="34" rx="7"/><rect class="f-box r" x="330" y="26" width="102" height="34" rx="7"/>
+    <g class="f-m" text-anchor="middle"><text x="57" y="48">bits 0–15 ×</text><text x="165" y="48">16–31 ×</text><text x="273" y="48">32–47 same</text><text x="381" y="48">48–63 ×</text></g>
+    <g class="f-line"><path d="M273,60 V86" marker-end="url(#p35fb)"/></g>
+    <defs><marker id="p35fb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+    <rect class="f-box a" x="170" y="88" width="206" height="34" rx="7"/>
+    <g class="f-t" text-anchor="middle"><text x="273" y="110">table 3: exact lookup hits</text></g>
+    <g class="f-s"><text x="6" y="142">4 tables, 4 exact lookups, then check the few candidates bit by bit.</text></g>
+  </svg>
+  <figcaption>The block index: 3 differing bits cannot spoil all 4 blocks, so one exact lookup always finds the neighbour.</figcaption>
+</figure>
+
+<p>Google's web crawler used this design (Manku, Jain and Das Sarma, 2007): 64-bit SimHash fingerprints for about 8 billion pages, with pages within 3 bits treated as near-duplicates. Their tables used more blocks and permuted the bits so that each table's lookup returned few candidates.</p>
+<div class="decide">
+  <div><span>Near-duplicate <em>documents</em>, one fingerprint each, billions of them</span><span>→</span><span>SimHash, 64 bits, block index</span></div>
+  <div><span>Similarity of two <em>sets</em> (users' items, a document's shingles), with a tunable threshold</span><span>→</span><span>MinHash and LSH bands (<a href="28-probabilistic-structures.html#minhash">page 28</a>)</span></div>
+  <div><span>Exact copies only</span><span>→</span><span>a strong hash of the normalised text</span></div>
+</div>
+<p>SimHash approximates <dfn>cosine similarity</dfn> of the weighted feature vectors; MinHash estimates the Jaccard similarity of sets. SimHash stores less (one 64-bit number per document) and works best for small distances, which is exactly the near-duplicate case.</p>
+
+<h2 id="toolbox">The rest of the toolbox</h2>
+<ul>
+  <li><strong>One pattern in a text:</strong> KMP and Rabin-Karp, taught on <a href="14-strings-advanced.html#kmp">page 14</a>. In Java, <code>String.indexOf</code> is a well-tuned direct search and is usually fastest for short patterns.</li>
+  <li><strong>Many searches in one fixed text:</strong> a <dfn>suffix array</dfn> sorts all suffixes of the text once, so any pattern is found by binary search in O(m log n). See <a href="14-strings-advanced.html#suffix">page 14</a>. Genome tools and code-search indexes use suffix arrays and their compressed relatives; the Burrows-Wheeler transform behind bzip2 is built on the same sorted order (<a href="36-compression-encoding.html">page 36</a>).</li>
+  <li><strong>Typos:</strong> edit distance (<a href="19-dp-2d.html#edit">page 19</a>) and Levenshtein automata in search engines (<a href="33-search-engines.html#fuzzy">page 33</a>).</li>
+  <li><strong>Prefixes and autocomplete:</strong> tries and radix trees (<a href="13-tries.html#radix">page 13</a>).</li>
+</ul>
+
+<h2 id="choose">Which algorithm do I need?</h2>
+<div class="decide">
+  <div><span>Show a person what changed between two versions</span><span>→</span><span>Myers on line ids; histogram or patience for code</span></div>
+  <div><span>Bring a remote copy of one big file up to date</span><span>→</span><span>rsync: rolling weak checksum, strong hash on a hit</span></div>
+  <div><span>Store many versions of many files without repeats</span><span>→</span><span>content-defined chunks, stored by hash</span></div>
+  <div><span>Find any of thousands of fixed strings in a stream</span><span>→</span><span>Aho-Corasick, with output links</span></div>
+  <div><span>Match a regex you did not write, or on input you do not control</span><span>→</span><span>RE2 / RE2/J; never a backtracking engine</span></div>
+  <div><span>Match your own regex on short, bounded input</span><span>→</span><span>java.util.regex with a compiled Pattern, length cap, possessive quantifiers</span></div>
+  <div><span>Drop near-duplicate documents</span><span>→</span><span>SimHash with a bit-block index</span></div>
+  <div><span>Search one large fixed text many times</span><span>→</span><span>suffix array</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Git</span><span>GNU diff</span><span>JGit</span><span>rsync</span><span>restic</span><span>Borg</span><span>Snort</span><span>Suricata</span><span>ripgrep</span><span>RE2</span><span>Go regexp</span><span>java.util.regex</span></div>
+<ul>
+  <li><strong>Git and GNU diff.</strong> Both implement Myers with the linear-space refinement and cost limits for large inputs. Git's diff code lives in its bundled xdiff library and also offers patience and histogram; JGit uses histogram by default.</li>
+  <li><strong>rsync.</strong> The receiver's generator sends block signatures; the sender scans the new file with the rolling checksum and sends the delta. The same algorithm is available as a library, librsync, used by backup tools.</li>
+  <li><strong>restic and Borg.</strong> Backups are split into content-defined chunks and stored by hash, so an unchanged chunk is never uploaded twice, across files or across days.</li>
+  <li><strong>Snort and Suricata.</strong> These intrusion-detection systems match packet payloads against large rule sets. Their fast pattern matchers are built on Aho-Corasick, and each rule's full check runs only after its fixed string has been seen. Suricata can also use Intel's Hyperscan, a library that matches many regular expressions at once with automata.</li>
+  <li><strong>ripgrep.</strong> Rust's <code>aho-corasick</code> crate, written by the author of ripgrep, finds multiple literal strings at once and speeds up the <code>regex</code> crate by locating literals first.</li>
+  <li><strong>RE2 everywhere it is safe to be strict.</strong> Go's standard library, Rust's regex crate and RE2/J on the JVM give linear-time matching. Services that accept patterns from users use them.</li>
+  <li><strong>Web crawlers.</strong> SimHash with a bit-block index, as described above, removes near-duplicate pages before indexing.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>A diff that never finishes.</strong> Two large files with little in common (a minified bundle, a regenerated lock file) make D close to n + m and the diff close to quadratic. Detect generated and binary files and skip the line diff, cap the work, and show "file changed" instead.</li>
+  <li><strong>Diffs that mislead reviewers.</strong> A minimal diff that pairs braces across functions hides what moved. Use histogram or patience for code, and show moved blocks as moves.</li>
+  <li><strong>rsync on data that shifts everywhere.</strong> Compressed or encrypted files change completely after a one-byte edit of the content, so no block matches and the "delta" is the whole file plus signatures. Sync the data before compressing it, or use compression designed to be rsync-friendly.</li>
+  <li><strong>A memory bomb in the pattern list.</strong> A full transition table grows with nodes × 256. A list that grows from 5,000 to 500,000 patterns can push it into gigabytes. Measure the automaton size when the list is loaded, and refuse or fall back above a limit.</li>
+  <li><strong>A filter that is easy to bypass, or blocks innocent words.</strong> Missing normalisation lets "fr3e m0ney" through; missing word boundaries blocks town names. Both need test lists.</li>
+  <li><strong>ReDoS.</strong> One request uses a core for minutes, and a few of them stop the service. The thread dump shows threads deep in <code>java.util.regex.Pattern</code> frames. See the defences above.</li>
+  <li><strong><code>StackOverflowError</code> from a regex.</strong> A repeated alternation on long input exhausts the thread stack. It is an <code>Error</code>, so <code>catch (Exception e)</code> does not catch it.</li>
+  <li><strong>Near-duplicate detection dominated by boilerplate.</strong> If navigation menus and footers make up most of every page, all pages on a site look alike. Extract the main content before fingerprinting.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>These are design questions, so the answers are written the way you would talk them through: numbers first, then the pieces, then what breaks.</p>
+
+<details class="sol" id="q35-diff-service">
+  <summary><span class="badge hard">hard</span> Design the diff view of a code-review tool · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Show the change between two commits for every file, side by side, with changed words highlighted. Most reviews touch fewer than 50 files of under 2,000 lines; a few touch generated files of 100,000 lines. Target: the first screen in under a second.</p>
+    <p><strong>Pipeline per file.</strong></p>
+    <ol>
+      <li>Fetch both blobs by hash. If the hashes are equal, the file is unchanged: done.</li>
+      <li>Classify: binary (a zero byte in the first 8 KB), generated (path rules, a marker comment), or too large. These get a summary, not a line diff.</li>
+      <li>Map each distinct line to an integer with a hash table, so the diff compares integers.</li>
+      <li>Strip the common prefix and suffix of lines, which is often most of the file.</li>
+      <li>Run histogram diff on the middle. It gives readable code diffs and handles repeated lines well. Fall back to Myers with a cost limit.</li>
+      <li>For each pair of changed lines, run a second diff on words to highlight the exact change.</li>
+    </ol>
+    <p><strong>Caching.</strong> A diff depends only on the two blob hashes and the algorithm version, so cache it under that key. Reviewers reload the same pages many times, and the cache can be shared across reviews.</p>
+    <p><strong>Limits.</strong> Myers costs (n + m) × D. Cap D or wall time per file, and show "large diff, load anyway?" above the cap. Load files lazily as the reviewer scrolls.</p>
+    <p><strong>Extras worth mentioning.</strong> Detect moved blocks by matching deleted and inserted runs with the same line hashes. Ignore-whitespace mode normalises lines before hashing. Store the diff algorithm used, so comments anchored to line numbers stay valid when the algorithm changes.</p>
+  </div>
+</details>
+
+<details class="sol" id="q35-file-sync">
+  <summary><span class="badge hard">hard</span> Design file sync for large files over slow links · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 10 million users, files up to 10 GB, typical edits of a few KB. Uploading a whole file per edit would cost terabytes a day and minutes per save on a home connection.</p>
+    <p><strong>Chunking.</strong> Split every file with content-defined chunking (Gear or Rabin rolling hash, average about 1 to 4 MB, with a minimum and maximum). An edit then changes one or two chunks, even when bytes are inserted.</p>
+    <p><strong>Storage.</strong> Store each chunk in object storage under its SHA-256. A file version is a manifest: the ordered list of chunk hashes plus metadata. A new version is a new manifest that reuses most hashes.</p>
+    <p><strong>Upload protocol.</strong> The client chunks the file, sends the list of hashes, the server answers which ones it lacks, and the client uploads only those. Uploads are per chunk, so they resume after a dropped connection. Downloads are the mirror image.</p>
+    <p><strong>Deduplication scope.</strong> Deduplicating across users saves the most space but reveals whether another user has a file. Deduplicate per user or per organisation, or encrypt chunks with per-user keys.</p>
+    <p><strong>Garbage collection.</strong> Count references from manifests to chunks, and delete a chunk some time after its count reaches zero, so a manifest being written cannot lose a chunk it is about to reference.</p>
+    <p><strong>Where rsync fits.</strong> rsync is the right tool for one file between two live machines, with no chunk store. Its rolling checksum is the same idea, applied to fixed old blocks at every offset of the new file.</p>
+  </div>
+</details>
+
+<details class="sol" id="q35-keyword-scan">
+  <summary><span class="badge medium">medium</span> Check every chat message against 50,000 banned phrases · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 100,000 messages per second, about 200 characters each. One search per phrase would mean 50,000 × 200 × 100,000 = 10¹² character steps per second. That is not possible.</p>
+    <p><strong>Algorithm.</strong> Normalise each message (lower-case, fold accents, map look-alike characters and common digit swaps), then scan it once with an Aho-Corasick automaton of the normalised phrases. The scan costs one trie step per character plus at most one failure hop per character on average, and the number of phrases does not appear in the cost. 20 million characters per second is easy on a few cores.</p>
+    <p><strong>Correctness.</strong> Check word boundaries around each match so that short phrases do not fire inside innocent words. Keep a test list of known false positives and known evasions, and run it on every list change.</p>
+    <p><strong>Updates.</strong> Moderators change the list during the day. Build a new automaton off the request path, check its size, then publish it by swapping one atomic reference. Every scan uses one consistent automaton.</p>
+    <p><strong>Memory.</strong> 50,000 phrases of 15 characters is at most 750,000 trie nodes. With hash-map children and failure links that is tens of MB in Java. A full 256-wide table would be about 750 MB, so keep failure links, or use full rows only near the root.</p>
+    <p><strong>Beyond fixed strings.</strong> For rules that need regular expressions, use Aho-Corasick as a prefilter on a literal each rule contains, then run the rule, with RE2/J, only on messages that hit.</p>
+  </div>
+</details>
+
+<details class="sol" id="q35-user-regex">
+  <summary><span class="badge medium">medium</span> Let customers write regex filters in your log product, safely · system design</summary>
+  <div class="sol-body">
+    <p><strong>The threat.</strong> A customer pattern runs on your servers, over your data, often in a shared process. One pattern like <code>(.*a){12}</code>, or <code>(\w+\s?)*$</code> on a long line, can occupy a core for minutes. With a backtracking engine you cannot prove a pattern is safe by looking at it, because the danger depends on the input too.</p>
+    <p><strong>Engine.</strong> Use an automaton engine: RE2/J on the JVM, Go's regexp or Rust's regex elsewhere. Matching time is then linear in the line length for any pattern. Reject features they lack (backreferences, lookaround) with a clear message at save time, not at run time.</p>
+    <p><strong>Limits even so.</strong> Cap pattern length and compiled program size, since an automaton for <code>(a|b){1000}</code> is large. Cap line length. Give each query a total CPU budget and cancel it when spent.</p>
+    <p><strong>Isolation.</strong> Run customer queries on a separate pool or separate machines from ingestion, with per-tenant quotas, so one tenant's slow query cannot delay everyone's data.</p>
+    <p><strong>Speed.</strong> Extract required literals from each pattern and use them as a prefilter (an index lookup or an Aho-Corasick pass), so most lines never reach the regex engine.</p>
+    <p><strong>If you must keep java.util.regex</strong> for compatibility, wrap the input in a <code>CharSequence</code> that checks a deadline, cap input length, run on a bounded pool, and catch <code>StackOverflowError</code> as well as exceptions.</p>
+  </div>
+</details>
+
+<details class="sol" id="q35-near-dup">
+  <summary><span class="badge hard">hard</span> Remove near-duplicate pages from a web crawl of billions · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 5 billion pages. Comparing all pairs is about 10¹⁹ comparisons. Exact hashes catch only byte-identical copies.</p>
+    <p><strong>Fingerprint.</strong> Extract the main text (drop navigation, footers, adverts), split it into word shingles, weight them, and compute a 64-bit SimHash. Store 8 bytes per page: 40 GB for 5 billion pages.</p>
+    <p><strong>Index.</strong> Pages within 3 bits are near-duplicates. Split the fingerprint into blocks so that any 3 differing bits leave at least one block intact, and keep one sorted table or hash table per block. Using more, smaller tables with permuted bits keeps the candidate lists short. A lookup is a handful of exact searches plus a 64-bit XOR and bit count per candidate.</p>
+    <p><strong>Online and batch.</strong> When a page is fetched, look up its fingerprint before indexing it, and on a hit link it to the existing cluster in place of indexing it again. A periodic batch job recomputes clusters with the latest fingerprints.</p>
+    <p><strong>Choosing the copy to keep.</strong> Within a cluster, keep the canonical URL, the oldest, or the most linked page, and record the others as aliases.</p>
+    <p><strong>Tuning.</strong> Label a sample of pairs by hand at each distance and choose the threshold from that. Mention the alternative: MinHash with LSH bands estimates Jaccard similarity with a tunable threshold, at the cost of more storage per page.</p>
+  </div>
+</details>
+
+<details class="sol" id="q35-cpu-regex">
+  <summary><span class="badge medium">medium</span> After a deploy, CPU is at 100% and threads are stuck in java.util.regex · system design</summary>
+  <div class="sol-body">
+    <p><strong>Stop the bleeding.</strong> Roll back the deploy or turn off the feature flag. If the trigger is one client's input, block or rate-limit it at the edge.</p>
+    <p><strong>Confirm the cause.</strong> Take two or three thread dumps a few seconds apart. Threads that stay deep in <code>java.util.regex.Pattern</code> frames (loops, group heads and tails, branches) across dumps are backtracking. The application frame under them names the pattern.</p>
+    <p><strong>Find the input.</strong> Log the length and a prefix of the text in those requests. ReDoS inputs look like a long run of one repeated character class followed by a character that makes the match fail.</p>
+    <p><strong>Fix the pattern.</strong> Remove the nested or overlapping repeat, use a negated character class in place of <code>.*</code>, or make the repeat possessive. Write a test with the hostile input and a time limit, so the problem cannot return.</p>
+    <p><strong>Prevent the next one.</strong> Cap input lengths at the API boundary, add a deadline wrapper around matching on user-supplied text, move user-written patterns to RE2/J, and add a static check for nested quantifiers to code review.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Edit script</dt><dd>A list of deletions and insertions that turns one sequence into another. A diff prints one.</dd>
+  <dt>Edit graph</dt><dd>A grid with the old text across and the new text down. Right is a delete, down is an insert, a diagonal (only where letters are equal) is free.</dd>
+  <dt>Snake</dt><dd>In Myers diff, a run of free diagonal steps after one edit.</dd>
+  <dt>Hunk</dt><dd>One block of consecutive changed lines in a diff, with its surrounding context.</dd>
+  <dt>Anchor</dt><dd>In patience diff, a line that appears exactly once in each version and is used to align them.</dd>
+  <dt>Rolling checksum</dt><dd>A checksum of a window that can be updated in O(1) when the window slides by one position.</dd>
+  <dt>Weak and strong checksum</dt><dd>A cheap checksum that may give false matches, and an expensive one used only to confirm them.</dd>
+  <dt>Content-defined chunking</dt><dd>Cutting data into pieces where a rolling hash of the content has a chosen pattern, so the cut points move with the content.</dd>
+  <dt>Failure link</dt><dd>In Aho-Corasick, a pointer to the node of the longest proper ending of the current string that is also a trie path.</dd>
+  <dt>Output link</dt><dd>A pointer to the nearest node on the failure chain where a pattern ends, so matches are reported without walking the chain.</dd>
+  <dt>DFA / NFA</dt><dd>Deterministic finite automaton: exactly one next state for each state and input. Nondeterministic: possibly several, so a simulation tracks a set of states.</dd>
+  <dt>Backtracking</dt><dd>Trying one choice, and returning to try the next when it fails. Regex engines that work this way can take exponential time.</dd>
+  <dt>ReDoS</dt><dd>Regular-expression denial of service: input chosen to make a backtracking matcher run for a very long time.</dd>
+  <dt>Possessive quantifier</dt><dd>A repeat such as <code>a++</code> that never gives back what it matched, so there is nothing to backtrack into.</dd>
+  <dt>Shingle</dt><dd>A short run of consecutive words (or characters) used as one feature of a document.</dd>
+  <dt>Hamming distance</dt><dd>The number of positions where two bit strings differ: the bit count of their XOR.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Two versions of a 10,000-line file differ in 4 lines. Roughly how much work does Myers do, and how much does the LCS table do?</summary><p>Myers: about (n + m) × D = 20,000 × 4 = 80,000 steps, since it stops after round 4. The LCS table fills 10,000 × 10,000 = 100 million cells whatever the change.</p></details>
+<details class="check"><summary>Why does Myers keep only the furthest point on each diagonal after d edits?</summary><p>Any two points on one diagonal reached with the same number of edits can make the same future moves. The one further along has less left to do, so it is never worse. One number per diagonal per round is enough.</p></details>
+<details class="check"><summary>Why does patience diff sometimes produce more edits than Myers, and why is that acceptable?</summary><p>It refuses to align lines that are not unique, such as <code>}</code> and blank lines, until unique lines have fixed the structure. That can cost extra edits, but the result follows the real structure of the code, which is what a reviewer needs.</p></details>
+<details class="check"><summary>A 1-byte insert at the start of a file. How many fixed 4 KB blocks still match, and how does rsync still find almost all of them?</summary><p>With fixed boundaries, none after the insert match. rsync's sender checks every byte offset of the new file with the rolling checksum, so it finds each old block one byte to the right of its old position.</p></details>
+<details class="check"><summary>The window holds "abc" (a = 294, b = 586). It slides to "bcd". What are the new a and b?</summary><p>a' = 294 − 97 + 100 = 297. b' = 586 − 3 × 97 + 297 = 592. Check from scratch: 3 × 98 + 2 × 99 + 100 = 592.</p></details>
+<details class="check"><summary>Aho-Corasick scans a 1 MB text for 100 patterns and then for 100,000 patterns. How does the scan time change?</summary><p>Hardly at all, apart from cache effects of a larger automaton. Each character costs one trie step plus, on average, at most one failure hop. Only the number of matches reported can grow.</p></details>
+<details class="check"><summary>Why can a Thompson NFA not take exponential time, when a backtracking engine can on the same pattern?</summary><p>The NFA keeps a set of current instructions. Two ways of reaching the same instruction at the same position merge into one set entry, so each position costs at most the number of instructions. The backtracker explores each way separately.</p></details>
+<details class="check"><summary>Why does RE2 not support backreferences?</summary><p>A backreference such as <code>(\w+) \1</code> needs memory of an unbounded string, which no finite automaton has. Matching regexes with backreferences is NP-hard in general, so offering them would break the linear-time guarantee.</p></details>
+<details class="check"><summary>Two 64-bit SimHash fingerprints differ in 2 bits. With 4 blocks of 16 bits, how many blocks are certainly identical?</summary><p>At least 2. Each differing bit spoils at most one block. With 4 blocks you can find all neighbours within 3 bits, since at least one block survives.</p></details>
+
+<div class="pager">
+  <a class="prev" href="34-vector-search.html"><div class="dir">← Previous</div><div class="name">34 · Vector search</div></a>
+  <a class="next" href="36-compression-encoding.html"><div class="dir">Next →</div><div class="name">36 · Compression and encoding</div></a>
+</div>
+</div>
+</body>
+</html>
