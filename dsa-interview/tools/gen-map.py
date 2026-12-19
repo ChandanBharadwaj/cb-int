@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates pages/27-problem-map.html from the anchored problem blocks on all
 topic pages. Run from the repo root after adding problems:  python3 tools/gen-map.py
-Every <details class="sol" id="..."> on pages 01-24 and 26 becomes one table row;
+Every <details class="sol" id="..."> on pages 01-24, 26 and 28-41 becomes one table row;
 the "why this concept" cue comes from CUES below (add a line per new problem)."""
 import re, glob, sys
 
@@ -30,7 +30,7 @@ PAGES = [
     ('22', '22-bit-manipulation.html',    'Bit Manipulation'),
     ('23', '23-math-geometry.html',       'Math & Geometry'),
     ('24', '24-advanced-structures.html', 'Advanced Structures & Design'),
-    ('26', '26-interview-playbook.html',  'Interview Playbook — the decision-gym drills'),
+    ('26', '26-interview-playbook.html',  'Interview Playbook drills'),
 ]
 
 # One line per concept: where this pattern shows up in production (links into page 25).
@@ -367,12 +367,29 @@ CUES = {
     '26:p-drill-7-best-contiguous-stretch-window-vs-prefix-m': 'Window vs prefix-map vs Kadane — negatives and the objective decide.',
 }
 
-HEAD = '''<!DOCTYPE html>
+PART2 = [
+    ('28', '28-probabilistic-structures.html', 'Probabilistic structures'),
+    ('29', '29-hashing-at-scale.html',         'Hashing at scale'),
+    ('30', '30-storage-engines.html',          'Storage engines'),
+    ('31', '31-caching-eviction.html',         'Caching and eviction'),
+    ('32', '32-rate-limiting-scheduling.html', 'Rate limiting and scheduling'),
+    ('33', '33-search-engines.html',           'Search engines'),
+    ('34', '34-vector-search.html',            'Vector search'),
+    ('35', '35-text-algorithms-production.html', 'Text algorithms in production'),
+    ('36', '36-compression-encoding.html',     'Compression and encoding'),
+    ('37', '37-graphs-at-scale.html',          'Graphs at scale'),
+    ('38', '38-geospatial-indexing.html',      'Geospatial indexing'),
+    ('39', '39-distributed-algorithms.html',   'Distributed algorithms'),
+    ('40', '40-concurrent-structures.html',    'Concurrent data structures'),
+    ('41', '41-memory-management.html',        'Memory management'),
+]
+
+HEAD = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>27 · Concept → Problem Map — DSA Interview Runbook</title>
+<title>27 · Problem Map — DSA Interview Runbook</title>
 <link rel="stylesheet" href="../assets/style.css">
 <script src="../assets/app.js"></script>
 </head>
@@ -390,82 +407,150 @@ HEAD = '''<!DOCTYPE html>
 
 <div class="wrap">
 
-<h1>The Concept → Problem Map</h1>
-<p class="subtitle">Every fully worked problem on this site, indexed by the concept that solves it — with a one-line cue for <em>why</em> that concept applies, and where the pattern runs in production.</p>
-<p>
-  <span class="badge phase">Reference · use throughout</span>
-  <span class="badge freq">The reverse index of the whole runbook</span>
-</p>
+<h1>The Problem Map</h1>
+<p class="subtitle">Every worked problem on this site in one place, grouped by the idea that solves it.</p>
 
-<div class="why">
-  <strong>How to use this page.</strong> Reading a topic teaches you a pattern; this page answers the
-  reverse question — <em>“show me everything this pattern solves.”</em> Each row links straight to the
-  fully worked solution (statement, examples, brute→optimal variations in commented Java). Cover the
-  cue column and quiz yourself: read the problem name, say the cue out loud, then click through and
-  check. The <strong>Real-world</strong> line under each table points at the production systems on
-  <a href="25-real-world-systems.html">page 25</a> that run the same pattern. Remember the grid
-  shortest-path question that started this runbook? It sits in
-  <a href="17-shortest-paths.html">17 · Shortest Paths</a> and gets the full four-algorithm face-off in
-  <a href="26-interview-playbook.html#p-drill-4-cheapest-path-through-a-grid-4-algorithms">drill 4 of the playbook</a>.
-</div>
-'''
-
-TAIL = '''
-<div class="note">
-  <strong>This page grows with the runbook.</strong> Every newly worked problem lands here
-  automatically, so if a table looks short today it will fill out as more problems are added to its
-  topic page. The drills of the <a href="26-interview-playbook.html">Interview Playbook</a> are listed
-  last — they are the “one problem, many algorithms” capstone this whole map builds toward.
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A topic page teaches you a pattern. This page answers the opposite question: which problems does that pattern solve, and why?</p>
+  <div class="facts">
+    <div class="fact"><b>@@NPROB@@</b><span>interview problems</span></div>
+    <div class="fact"><b>@@NDESIGN@@</b><span>system design questions</span></div>
+    <div class="fact"><b>@@NPAGES@@</b><span>topic pages indexed</span></div>
+  </div>
 </div>
 
-<nav class="pager">
-  <a class="prev" href="26-interview-playbook.html"><span class="dir">⟵ Prev</span><span class="name">26 · Interview Playbook</span></a>
-  <a class="next" href="../index.html#cheatsheet"><span class="dir">Next ⟶</span><span class="name">Master cheat-sheet</span></a>
-</nav>
+<ol class="steps">
+  <li><strong>Find.</strong> Type in the box below to filter by problem name, LeetCode number or keyword.</li>
+  <li><strong>Quiz yourself.</strong> Read a problem name, say out loud which idea solves it, then check the last column.</li>
+  <li><strong>Open the solution.</strong> Each row links to the full worked answer on its topic page.</li>
+</ol>
+
+<div class="map-filter">
+  <input id="map-q" type="search" placeholder="Filter problems, for example: window, 146, cache" aria-label="Filter problems">
+  <span id="map-n" class="muted small"></span>
+</div>
+<style>
+.map-filter { position: sticky; top: 8px; z-index: 5; display: flex; gap: 12px; align-items: center; flex-wrap: wrap;
+  padding: 10px 12px; margin: 18px 0; border: 1px solid var(--line, #d0d7de); border-radius: 12px; background: var(--card, var(--bg, #fff)); }
+.map-filter input { flex: 1 1 220px; min-width: 0; font: inherit; padding: 8px 12px; border-radius: 8px;
+  border: 1px solid var(--line, #d0d7de); background: transparent; color: inherit; }
+.map-hide { display: none !important; }
+</style>
+"""
+
+TAIL = """
+<div class="pager">
+  <a class="prev" href="26-interview-playbook.html"><div class="dir">← Previous</div><div class="name">26 · Interview Playbook</div></a>
+  <a class="next" href="28-probabilistic-structures.html"><div class="dir">Next →</div><div class="name">28 · Probabilistic Structures</div></a>
+</div>
 
 </div>
+<script>
+(function () {
+  var q = document.getElementById('map-q'), n = document.getElementById('map-n');
+  var secs = [].slice.call(document.querySelectorAll('section.map-sec'));
+  function run() {
+    var t = q.value.trim().toLowerCase(), shown = 0, total = 0;
+    secs.forEach(function (sec) {
+      var any = false;
+      [].forEach.call(sec.querySelectorAll('tr[data-k]'), function (tr) {
+        total++;
+        var ok = !t || tr.getAttribute('data-k').indexOf(t) >= 0;
+        tr.classList.toggle('map-hide', !ok);
+        if (ok) { any = true; shown++; }
+      });
+      sec.classList.toggle('map-hide', !any);
+    });
+    n.textContent = t ? shown + ' of ' + total + ' shown' : total + ' problems';
+  }
+  q.addEventListener('input', run); run();
+})();
+</script>
 </body>
 </html>
-'''
+"""
+
+def clean(t):
+    """House style: no em dashes in prose."""
+    t = re.sub(r'\s*—\s*', ': ', t, count=1)
+    return re.sub(r'\s*—\s*', ', ', t)
+
+def scan(fname):
+    try:
+        src = open('pages/' + fname).read()
+    except FileNotFoundError:
+        return None
+    rows = []
+    for m in re.finditer(
+            r'<details class="sol" id="([^"]+)">\s*<summary><span class="badge ([a-z0-9 ]+)">[^<]*</span>\s*(.*?)</summary>',
+            src, re.S):
+        aid, diff, raw = m.group(1), m.group(2).split()[0], m.group(3)
+        title = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', raw)).strip()
+        title = re.sub(r'\s*—\s*(?=LeetCode)', ' — ', title)
+        rows.append((aid, diff, title))
+    return rows
+
+def esc(t):
+    return t.replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;')
 
 def main():
-    rows_by_page, missing = {}, []
-    for num, fname, _t in PAGES:
-        src = open('pages/' + fname).read()
-        rows = []
-        for m in re.finditer(
-                r'<details class="sol" id="([^"]+)">\s*<summary><span class="badge ([a-z0-9 ]+)">[^<]*</span>\s*(.*?)</summary>',
-                src, re.S):
-            aid, diff, raw = m.group(1), m.group(2).split()[0], m.group(3)
-            title = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', '', raw)).strip()
-            lc = re.search(r'LeetCode (\d+)', title)
-            disp = re.sub(r'\s*—\s*LeetCode \d+.*$', '', title)
+    out, missing, nprob, ndesign, npages = [], [], 0, 0, 0
+    body = []
+    toc = ' ·\n  '.join(f'<a href="#m-{n}">{n} {t}</a>' for n, _f, t in PAGES + PART2
+                        if scan(_f))
+    body.append(f'<p class="muted small" style="line-height:2">Jump to:\n  {toc}\n</p>\n')
+    body.append('\n<h2 id="part1">Part 1 · Interview problems</h2>\n')
+    for num, fname, title in PAGES:
+        rows = scan(fname) or []
+        if not rows:
+            continue
+        npages += 1
+        body.append(f'\n<section class="map-sec">\n<h3 id="m-{num}"><a href="{fname}">{num} · {title}</a></h3>\n<div class="tablewrap">\n<table>')
+        body.append('\n  <tr><th>Problem</th><th>LC</th><th>Level</th><th>Why this idea fits</th></tr>')
+        for aid, diff, t in rows:
+            lc = re.search(r'LeetCode (\d+)', t)
+            disp = clean(re.sub(r'\s*—\s*LeetCode \d+.*$', '', t))
             cue = CUES.get(f'{num}:{aid}')
             if cue is None:
                 cue = ''
                 missing.append(f'{num}:{aid}')
-            rows.append((aid, diff, disp, lc.group(1) if lc else '—', cue))
-        rows_by_page[num] = rows
+            cue = clean(cue)
+            known = diff in ('easy', 'medium', 'hard')
+            lcn = lc.group(1) if lc else ''
+            key = esc(f'{disp} {lcn} {diff} {re.sub("<[^>]+>", "", cue)} {num}'.lower())
+            body.append(f'\n  <tr data-k="{key}"><td><a href="{fname}#{aid}">{disp}</a></td>'
+                        f'<td>{lcn}</td>'
+                        f'<td><span class="badge {diff if known else "medium"}">{diff if known else "drill"}</span></td>'
+                        f'<td>{cue}</td></tr>')
+            nprob += 1
+        body.append('\n</table>\n</div>')
+        body.append(f'\n<p class="small"><strong>In real systems:</strong> {clean(REAL[num])}.</p>\n</section>\n')
 
-    out = [HEAD]
-    toc = ' ·\n  '.join(f'<a href="#m-{n}">{n} {t.split(" — ")[0]}</a>' for n, _f, t in PAGES)
-    out.append(f'<p class="muted small" style="line-height:2">Jump to:\n  {toc}\n</p>\n')
-    for num, fname, title in PAGES:
-        out.append(f'\n<h2 id="m-{num}">{num} · {title}</h2>\n<div class="tablewrap">\n<table>')
-        out.append('\n  <tr><th>Problem</th><th>LC</th><th>Difficulty</th><th>Why this concept</th></tr>')
-        for aid, diff, disp, lc, cue in rows_by_page[num]:
-            badge = 'drill' if diff not in ('easy', 'medium', 'hard') else diff
-            dclass = diff if diff in ('easy', 'medium', 'hard') else 'medium'
-            out.append(f'\n  <tr><td><a href="{fname}#{aid}">{disp}</a></td>'
-                       f'<td>{lc}</td>'
-                       f'<td><span class="badge {dclass}">{badge if badge != "drill" else "drill"}</span></td>'
-                       f'<td>{cue}</td></tr>')
-        out.append('\n</table>\n</div>')
-        out.append(f'\n<p class="small"><strong>Real-world:</strong> {REAL[num]}.</p>\n')
-    out.append(TAIL)
-    open('pages/27-problem-map.html', 'w').write(''.join(out))
-    n = sum(len(r) for r in rows_by_page.values())
-    print(f'wrote pages/27-problem-map.html: {n} problems across {len(PAGES)} concepts')
+    body.append('\n<h2 id="part2">Part 2 · System design questions</h2>\n'
+                '<p>These come from the production pages. There is no single right answer, so each one links to a worked discussion of the trade-offs.</p>\n')
+    for num, fname, title in PART2:
+        rows = scan(fname)
+        if not rows:
+            continue
+        npages += 1
+        body.append(f'\n<section class="map-sec">\n<h3 id="m-{num}"><a href="{fname}">{num} · {title}</a></h3>\n<div class="tablewrap">\n<table>')
+        body.append('\n  <tr><th>Question</th><th>Kind</th><th>Level</th></tr>')
+        for aid, diff, t in rows:
+            parts = [x.strip() for x in t.rsplit('·', 1)]
+            disp, kind = (parts[0], parts[1]) if len(parts) == 2 else (t, 'system design')
+            known = diff in ('easy', 'medium', 'hard')
+            key = esc(f'{disp} {kind} {diff} {title}'.lower())
+            body.append(f'\n  <tr data-k="{key}"><td><a href="{fname}#{aid}">{disp}</a></td>'
+                        f'<td>{kind}</td>'
+                        f'<td><span class="badge {diff if known else "medium"}">{diff if known else "open"}</span></td></tr>')
+            ndesign += 1
+        body.append('\n</table>\n</div>\n</section>\n')
+
+    head = (HEAD.replace('@@NPROB@@', str(nprob)).replace('@@NDESIGN@@', str(ndesign))
+                .replace('@@NPAGES@@', str(npages)))
+    open('pages/27-problem-map.html', 'w').write(head + ''.join(body) + TAIL)
+    print(f'wrote pages/27-problem-map.html: {nprob} problems, {ndesign} design questions, {npages} pages')
     if missing:
         print('MISSING CUES (add to tools/gen-map.py):')
         for k in missing:
