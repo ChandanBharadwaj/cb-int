@@ -2,7 +2,11 @@
    Read with tools/AUTHORING.md. Page: pages/kit-gallery.html */
 
 /* 1. Tape + window + code marker + chips + the reader's own input.
-      Frames come from running the real algorithm, so any input works. */
+      Frames come from running the real algorithm, so any input works.
+      Captions: each frame carries its own note. When the caption depends on
+      something draw() works out, take the 4th argument instead:
+        function draw(fr, i, frames, say) { ...; say('<b>' + x + '</b> ...'); }
+      Chips flash when a value changes; k.vars({ flash: false }) for live sims. */
 DSA.viz('ex-window', function (body, k) {
   var tape = k.tape({ ptrRows: 2 });
   var vars = k.vars();

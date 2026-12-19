@@ -141,8 +141,9 @@
     };
 
     /* ---------- variable chips ---------- */
-    k.vars = function () {
-      var el = h('div', { class: 'vars' }), chips = {}, last = {};
+    /* k.vars({ flash: false }) turns the change flash off, e.g. for live simulations */
+    k.vars = function (opt) {
+      var el = h('div', { class: 'vars' }), chips = {}, last = {}, flash = !(opt && opt.flash === false);
       return {
         el: el,
         set: function (obj) {
@@ -152,7 +153,7 @@
             if (!chips[name]) { chips[name] = h('span', { class: 'var' }, name, h('b')); el.appendChild(chips[name]); }
             if (last[name] !== v) {
               chips[name].lastChild.textContent = v;
-              if (last[name] !== undefined && !reduced) { chips[name].classList.remove('flash'); void chips[name].offsetWidth; chips[name].classList.add('flash'); }
+              if (last[name] !== undefined && flash && !reduced) { chips[name].classList.remove('flash'); void chips[name].offsetWidth; chips[name].classList.add('flash'); }
               last[name] = v;
             }
           });
@@ -382,8 +383,10 @@
     };
 
     /* ---------- frame player ----------
-       k.player({ frames, draw(frame, i, frames), interval, autoplay })
+       k.player({ frames, draw(frame, i, frames, say), interval, autoplay })
        A frame is any object; frame.note (HTML) becomes the caption.
+       Or call say(html) inside draw to write the caption from what draw computed;
+       it wins over frame.note.
        Build frames by running the real algorithm and pushing a snapshot per step.
        Returns { set(frames), go(i), i }.                                              */
     k.player = function (o) {
@@ -407,8 +410,9 @@
         if (!frames.length) return;
         i = Math.max(0, Math.min(frames.length - 1, n));
         var f = frames[i];
-        try { o.draw(f, i, frames); } catch (err) { console.error('viz "' + fig.dataset.viz + '" draw failed at frame ' + i, err); }
-        note.firstChild.innerHTML = (f && f.note) || '';
+        var said = null;
+        try { o.draw(f, i, frames, function (html) { said = html; }); } catch (err) { console.error('viz "' + fig.dataset.viz + '" draw failed at frame ' + i, err); }
+        note.firstChild.innerHTML = said != null ? said : (f && f.note) || '';
         scrub.max = Math.max(0, frames.length - 1); scrub.value = i;
         count.textContent = (i + 1) + ' / ' + frames.length;
         bPrev.disabled = i === 0; bNext.disabled = i >= frames.length - 1;
