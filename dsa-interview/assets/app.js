@@ -3,6 +3,7 @@
    1. Java syntax highlighter for <pre class="code"><code> blocks
    2. Page chrome: theme toggle, reading bar, side contents, copy buttons
    3. Minimum on-screen size for SVG diagram text on small screens
+   4. Progress: mark pages done, resume reading, review queue (localStorage only)
    No external dependencies.
    ============================================================ */
 
@@ -186,5 +187,136 @@
         });
       }).observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'transform', 'font-size'] });
     }
+  });
+})();
+
+/* ---------- 4. Progress tracking ----------
+   Everything stays in this browser, under one localStorage key. Nothing is sent anywhere.
+   Shape: { done: { slug: { t, q: [question text] } }, last: { slug, title, id, t }, seen: { 'slug#n': t } }
+   Topic pages: a "Mark done" bar above the pager, check questions get ids check-1..n,
+   and the reading position is saved as the last section heading passed.
+   Index: ticks on topic cards, per-part progress bars, resume link, review queue. */
+(function () {
+  var KEY = 'dsa-progress';
+  function load() { try { var o = JSON.parse(localStorage.getItem(KEY)) || {}; o.done = o.done || {}; o.seen = o.seen || {}; return o; } catch (e) { return { done: {}, seen: {} }; } }
+  function save(o) { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) { /* private mode or full: progress is optional */ } }
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  function txt(n) { return (n.textContent || '').replace(/\s+/g, ' ').trim(); }
+  window.DSAProgress = { load: load, save: save, KEY: KEY };
+
+  function onTopicPage(slug) {
+    var checks = [].slice.call(document.querySelectorAll('details.check'));
+    checks.forEach(function (d, i) { if (!d.id) d.id = 'check-' + (i + 1); });
+    var m = /^#(check-\d+)$/.exec(location.hash);
+    if (m) { var d = document.getElementById(m[1]); if (d) d.open = true; }
+
+    var title = txt(document.querySelector('h1') || document.createElement('i')) || document.title;
+    var pager = document.querySelector('.pager');
+    var bar = el('div', 'done-bar');
+    var btn = el('button', 'viz-btn'); btn.type = 'button';
+    var info = el('span', 'done-info');
+    bar.appendChild(btn); bar.appendChild(info);
+    function paint() {
+      var on = !!load().done[slug];
+      btn.innerHTML = on ? '✓ Done' : 'Mark this page done';
+      btn.classList.toggle('primary', !on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      info.textContent = on ? 'Its check-yourself questions are now in the review queue on the index page. Click again to undo.'
+                            : 'Finished reading? Marking it done adds a tick on the index and puts its check-yourself questions in your review queue.';
+    }
+    btn.addEventListener('click', function () {
+      var o = load();
+      if (o.done[slug]) delete o.done[slug];
+      else o.done[slug] = { t: Date.now(), title: title, q: checks.map(function (d) { var s = d.querySelector('summary'); return s ? txt(s) : ''; }) };
+      save(o); paint();
+    });
+    paint();
+    if (pager) pager.parentNode.insertBefore(bar, pager); else (document.querySelector('.wrap') || document.body).appendChild(bar);
+
+    var heads = [].slice.call(document.querySelectorAll('h2[id]')), ticking = false;
+    function remember() {
+      ticking = false;
+      var id = '';
+      for (var i = 0; i < heads.length; i++) { if (heads[i].getBoundingClientRect().top < 140) id = heads[i].id; else break; }
+      var o = load(); o.last = { slug: slug, title: title, id: id, t: Date.now() }; save(o);
+    }
+    window.addEventListener('scroll', function () { if (!ticking) { ticking = true; setTimeout(remember, 800); } }, { passive: true });
+    remember();
+  }
+
+  function onIndex(panel) {
+    var o = load();
+    var cards = [].slice.call(document.querySelectorAll('.topic-card[data-topic]'));
+    var part2 = document.getElementById('production');
+    var parts = [{ name: 'Part 1 · Interview core', total: 0, done: 0 }, { name: 'Part 2 · Production algorithms', total: 0, done: 0 }];
+    cards = cards.filter(function (c) { return c.getAttribute('data-topic') !== '27-problem-map'; }); // the map has no "done" state
+    cards.forEach(function (c) {
+      var slug = c.getAttribute('data-topic'), isDone = !!o.done[slug];
+      var p = part2 && (part2.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) ? parts[1] : parts[0];
+      p.total++; if (isDone) p.done++;
+      c.classList.toggle('is-done', isDone);
+      if (isDone && !c.querySelector('.done-tick')) { var t = el('span', 'done-tick', '✓'); t.setAttribute('title', 'You marked this page done'); c.appendChild(t); }
+    });
+    var html = '<div class="k prog-title">Your progress, saved in this browser only</div>';
+    if (o.last && o.last.slug) {
+      html += '<div class="resume"><span class="k">Pick up where you left off</span> <a href="pages/' + o.last.slug + '.html' + (o.last.id ? '#' + o.last.id : '') + '">' +
+        o.last.title.replace(/</g, '&lt;') + '</a></div>';
+    }
+    html += '<div class="prog-parts">' + parts.map(function (p) {
+      var pct = p.total ? Math.round(100 * p.done / p.total) : 0;
+      return '<div class="prog-part"><div class="prog-top"><span>' + p.name + '</span><b>' + p.done + ' / ' + p.total + '</b></div>' +
+        '<div class="viz-meter" style="--pct:' + pct + '%" role="progressbar" aria-valuemin="0" aria-valuemax="' + p.total + '" aria-valuenow="' + p.done + '" aria-label="' + p.name + ' pages done"><i></i></div></div>';
+    }).join('') + '</div>';
+
+    var qs = [];
+    Object.keys(o.done).forEach(function (slug) {
+      (o.done[slug].q || []).forEach(function (q, i) { if (q) qs.push({ key: slug + '#' + (i + 1), slug: slug, n: i + 1, q: q, title: o.done[slug].title || slug, seen: o.seen[slug + '#' + (i + 1)] || 0 }); });
+    });
+    qs.sort(function (a, b) { return a.seen - b.seen || a.n - b.n || (a.slug < b.slug ? -1 : 1); }); // oldest first, then one per page in turn
+    if (qs.length) {
+      html += '<div class="review"><div class="k">Review queue: ' + qs.length + ' question' + (qs.length > 1 ? 's' : '') + ' from pages you finished, least recently opened first</div><ol>' +
+        qs.slice(0, 5).map(function (x) {
+          return '<li><a data-key="' + x.key + '" href="pages/' + x.slug + '.html#check-' + x.n + '">' + x.q.replace(/</g, '&lt;') + '</a><span class="from">' + x.title.replace(/</g, '&lt;') + '</span></li>';
+        }).join('') + '</ol></div>';
+    } else {
+      html += '<p class="review-empty">Mark a page done at its end and its check-yourself questions show up here for review.</p>';
+    }
+    html += '<button type="button" class="linklike prog-reset">Clear my progress</button>';
+    panel.innerHTML = html;
+    panel.hidden = false;
+    panel.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a[data-key]');
+      if (a) { var s = load(); s.seen[a.getAttribute('data-key')] = Date.now(); save(s); }
+      if (e.target.classList.contains('prog-reset') && confirm('Clear all ticks, the resume point and the review queue in this browser?')) {
+        try { localStorage.removeItem(KEY); } catch (err) {}
+        cards.forEach(function (c) { c.classList.remove('is-done'); var t = c.querySelector('.done-tick'); if (t) t.remove(); });
+        onIndex(panel);
+      }
+    });
+  }
+
+  /* Widgets mount after the browser has jumped to #anchor, which pushes the target down.
+     Once layout settles, jump again, unless the reader has scrolled in the meantime. */
+  function settleAnchor() {
+    var id = decodeURIComponent(location.hash.slice(1)), t = id && document.getElementById(id);
+    if (!t) return;
+    var moved = false, tries = 0, evs = ['wheel', 'touchstart', 'keydown', 'mousedown'];
+    function stop() { moved = true; evs.forEach(function (e) { window.removeEventListener(e, stop, true); }); }
+    evs.forEach(function (e) { window.addEventListener(e, stop, { capture: true, passive: true }); });
+    function align() {
+      if (moved) return; // the reader took over: leave them be
+      var want = /^check-/.test(id) ? (window.innerHeight - t.offsetHeight) / 2 : 80;
+      if (Math.abs(t.getBoundingClientRect().top - want) > 30) t.scrollIntoView({ block: /^check-/.test(id) ? 'center' : 'start', behavior: 'instant' });
+      if (++tries < 12) setTimeout(align, 250); else stop();
+    }
+    setTimeout(align, 60);
+  }
+  window.addEventListener('load', settleAnchor);
+
+  document.addEventListener('DOMContentLoaded', function () {
+    var panel = document.getElementById('progress');
+    if (panel) { onIndex(panel); return; }
+    var m = /\/pages\/(\d\d-[a-z0-9-]+)\.html$/.exec(location.pathname);
+    if (m && m[1] !== '27-problem-map') onTopicPage(m[1]);
   });
 })();

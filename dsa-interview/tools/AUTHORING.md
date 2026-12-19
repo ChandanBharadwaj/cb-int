@@ -181,7 +181,13 @@ Parts and pager order (previous → next):
 → 06 sorting → 07 binary-search → 08 linked-lists → 09 stacks-queues → 10 recursion-backtracking
 → 11 trees → 12 heaps → 13 tries → 14 strings-advanced → 15 graphs-basics → 16 graphs-advanced
 → 17 shortest-paths → 18 dp-1d → 19 dp-2d → 20 dp-advanced → 21 greedy-intervals → 22 bit-manipulation
-→ 23 math-geometry → 24 advanced-structures → 25 real-world-systems → 26 interview-playbook → 27 problem-map
+→ 23 math-geometry → 24 advanced-structures → 25 real-world-systems → 26 interview-playbook
+→ Advanced interview topics (still Part 1):
+42-game-theory                 minimax, win/lose DP, alpha-beta, Nim and Sprague-Grundy
+43-randomized-algorithms       expected time, quickselect, Las Vegas vs Monte Carlo, Fisher-Yates, randomized hashing, treaps
+44-advanced-trees              binary lifting LCA, Euler tour, heavy-light decomposition, rerooting DP, centroid decomposition
+45-advanced-range-queries      sqrt decomposition, Mo's algorithm, persistent segment tree, offline queries, coordinate compression
+→ 27 problem-map
 → Part 2:
 28-probabilistic-structures    Bloom and cuckoo filters, Count-Min Sketch, HyperLogLog, MinHash, reservoir sampling, t-digest
 29-hashing-at-scale            HashMap internals, open addressing (linear, Robin Hood, Swiss tables), cuckoo hashing, hash functions and flooding, consistent / rendezvous / jump hashing
@@ -197,9 +203,16 @@ Parts and pager order (previous → next):
 39-distributed-algorithms      Lamport and vector clocks, gossip, quorums, Merkle trees, Raft, two-phase commit, CRDTs, Snowflake ids
 40-concurrent-structures       CAS, Treiber stack and ABA, Michael-Scott queue, ConcurrentHashMap, copy-on-write, ring buffer (Disruptor), concurrent skip list, work stealing, LongAdder
 41-memory-management           bump, free-list, buddy and slab allocators; reference counting; mark-sweep, copying, generational and concurrent (tri-colour) collectors
+46-query-execution             scans, nested-loop / hash / merge joins, external sort, hash aggregation, cost-based planning, MVCC and vacuum (PostgreSQL)
+47-stream-processing           windows, event vs processing time, watermarks, exactly-once, stream joins, streaming top-k (Kafka Streams, Flink)
+48-scheduling-allocation       bin packing (Kubernetes filter and score), fair queuing, DRF, DAG schedulers, priority inversion, autoscaling loops
+49-builds-dependencies         Maven nearest-wins vs version solving (PubGrub, SAT), lockfiles, incremental builds, content hashing, remote caches
+50-security-algorithms         hash vs HMAC vs signature, password hashing, JWT pitfalls, Merkle proofs, constant-time compare, TLS 1.3 handshake
+51-collaborative-editing       operational transformation, text CRDTs (RGA, Yjs-style), three-way merge, presence
+→ back to the index
 ```
 
-Link across pages freely (`28-probabilistic-structures.html#bloom`), but only to ids that exist: the checker verifies them. For Part 2 pages still being written, link to the page without an anchor. The checker skips links to Part 2 pages that do not exist yet.
+Link across pages freely (`28-probabilistic-structures.html#bloom`), but only to ids that exist: the checker verifies them. For Part 2 pages still being written, link to the page without an anchor. The checker skips links to pages 28 to 51 that do not exist yet (not with STRICT=1).
 
 ## 7. Done means
 
