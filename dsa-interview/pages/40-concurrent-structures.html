@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>40 · Concurrent data structures — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/40-concurrent-structures.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Concurrent data structures</h1>
+<p class="subtitle">How maps, queues, stacks and counters stay correct when many threads use them at once, and how <code>java.util.concurrent</code> does it without making every thread wait in one line.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside java.util.concurrent, Tomcat and Netty, Kafka clients, Log4j 2 async loggers, Caffeine, parallel streams and virtual threads</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A plain <code>HashMap</code> or <code>count++</code> breaks when two threads touch it, because each operation is really several steps that can interleave, and because one core may not see another core's writes. The fix is not "lock everything": it is a small set of building blocks (an atomic compare-and-swap instruction, <code>volatile</code> fields, one lock per hash bin, counters split into several cells, ring buffers with a single writer, a task deque per thread) arranged so that threads rarely need the same memory at the same moment.</p>
+  <div class="facts">
+    <div class="fact"><b>3 steps</b><span><code>count++</code> is read, add, write. Two threads can both read 7 and both write 8.</span></div>
+    <div class="fact"><b>1 CAS</b><span>compare-and-swap writes a new value only if memory still holds the value you read.</span></div>
+    <div class="fact"><b>8 and 64</b><span>a <code>ConcurrentHashMap</code> bin becomes a red-black tree at 8 nodes, once the table has 64 bins.</span></div>
+    <div class="fact"><b>seq &amp; (n − 1)</b><span>the slot of sequence number seq in a ring buffer of n slots, n a power of two.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>How a hash map stores keys</strong> (<a href="29-hashing-at-scale.html#chaining">29 · Hashing at scale</a>). An array of <dfn>bins</dfn> (slots); a key goes to bin hash &amp; (n − 1); keys that land in the same bin form a short linked list. When the map gets too full it <a href="29-hashing-at-scale.html#resize">resizes</a> to twice the bins, and Java 8+ turns a long chain into a <a href="29-hashing-at-scale.html#treeify">red-black tree</a>.</li>
+  <li><strong>Linked lists</strong> (<a href="08-linked-lists.html">08 · Linked lists</a>). Nodes that each hold a value and a reference to the next node. The lock-free stack and queue on this page are linked lists whose links are changed with one atomic instruction.</li>
+  <li><strong>Stacks, queues and deques</strong> (<a href="09-stacks-queues.html#arraydeque">09 · Stacks and queues</a>). A stack takes and gives at one end (last in, first out); a queue adds at the back and takes from the front; a <dfn>deque</dfn> (double-ended queue) can do both at both ends. A bounded queue gives <a href="09-stacks-queues.html#backpressure">back-pressure</a>: a fast producer must wait for a slow consumer.</li>
+  <li><strong>Skip lists</strong> (<a href="30-storage-engines.html#skiplist">30 · Storage engines</a>). A sorted linked list with extra "express lane" links, so search takes about log n steps.</li>
+  <li><strong>Happened-before</strong> (<a href="39-distributed-algorithms.html#clocks">39 · Distributed algorithms</a>). Event a happened before b if a could have influenced b. The Java memory model uses the same idea, with threads in place of machines.</li>
+  <li><strong>Java threads.</strong> You know <code>new Thread(…).start()</code>, <code>join()</code>, <code>synchronized</code> and <code>ExecutorService</code> from day-to-day Spring code. A <dfn>core</dfn> is one CPU that runs one thread at a time; a thread can be paused at any instruction and resumed later.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Why a plain counter or HashMap breaks under threads</h2>
+<p><strong>The problem.</strong> A Spring Boot service counts requests in a field: <code>private long hits;</code> and every request thread runs <code>hits++</code>. Tomcat serves requests on up to 200 threads by default. After a load test that sent exactly 1,000,000 requests, the counter says 981,442.</p>
+<p><strong>What went wrong.</strong> <code>hits++</code> looks like one action, but the CPU runs it as three: read the value from memory into a register, add 1 in the register, write the register back. A <dfn>register</dfn> is a slot inside one core, private to the thread running there. If two threads both read 7 before either writes, both write 8. Two increments ran; one is lost. This is a <dfn>race condition</dfn>: the result depends on the timing of threads. This particular kind is a <dfn>lost update</dfn>.</p>
+
+<figure class="viz" data-viz="p40-race" data-title="Two threads, one counter" data-hint="Press Step T1 and Step T2 in any order. Try T1, T2, T1, T2, T1, T2. Then switch to synchronized and AtomicInteger and try the same order. Every order counts all the possible interleavings."></figure>
+
+<p>Things to see in the widget. With plain <code>count++</code>, "Every order" finds 20 possible interleavings of the six steps, and only 2 of them give the right answer: the ones where one thread finishes before the other starts. With <code>synchronized</code>, the second thread is stopped at <code>lock</code>, so the overlapping orders cannot happen. With <code>AtomicInteger</code>, the threads still overlap, but the last step refuses to write when memory changed, and the loser tries again.</p>
+
+<h3 id="hashmap-race">What happens to a HashMap</h3>
+<p>A <code>HashMap</code> has the same problem in many places at once, and some of them do more damage than a wrong number:</p>
+<ul>
+  <li><strong>Two puts into one empty bin.</strong> Both threads see <code>null</code> in bin 5, both create a node, both write it. The second write replaces the first, and that key is gone.</li>
+  <li><strong>A put during a resize.</strong> One thread is copying bins into the new table while another writes into the old one. The write lands in a table that is about to be thrown away.</li>
+  <li><strong>Two resizes at once in Java 7.</strong> Java 7 moved each chain to the new table by inserting at the head, which reverses the chain. Two threads doing this to the same chain could leave node A pointing at B and B pointing back at A. After that, any <code>get</code> that reaches this bin loops forever, and the thread burns a core at 100%. Java 8 keeps chains in order during a resize, so this cycle no longer forms, but entries can still be lost and <code>size()</code> can be wrong.</li>
+</ul>
+
+<figure class="fig">
+<svg viewBox="0 0 440 222" role="img" aria-label="Two panels: a chain reversed twice by two Java 7 resizes ends as a loop between A and B; two Java 8 puts into one empty bin leave only one node">
+<rect class="f-box r" x="6" y="6" width="210" height="210" rx="10"/>
+<text class="f-t" x="18" y="28">Java 7: two resizes</text>
+<rect class="f-box" x="30" y="46" width="40" height="30" rx="6"/><text class="f-m" x="50" y="66" text-anchor="middle">A</text>
+<rect class="f-box" x="100" y="46" width="40" height="30" rx="6"/><text class="f-m" x="100" y="66" dx="20" text-anchor="middle">B</text>
+<path class="f-line" d="M70,61 L96,61"/><path class="f-fill" d="M96,57 L104,61 L96,65z"/>
+<text class="f-s" x="18" y="100">old bin: A → B</text>
+<text class="f-s" x="18" y="122">T1 and T2 each reverse it</text>
+<rect class="f-box r" x="40" y="138" width="40" height="30" rx="6"/><text class="f-m" x="60" y="158" text-anchor="middle">A</text>
+<rect class="f-box r" x="130" y="138" width="40" height="30" rx="6"/><text class="f-m" x="150" y="158" text-anchor="middle">B</text>
+<path class="f-line a" d="M80,146 Q105,126 128,146"/><path class="f-line a" d="M130,162 Q105,184 82,162"/>
+<text class="f-s" x="18" y="202">A → B → A → …: get() never ends</text>
+<rect class="f-box y" x="224" y="6" width="210" height="210" rx="10"/>
+<text class="f-t" x="236" y="28">Java 8+: two puts, one bin</text>
+<text class="f-s" x="236" y="54">T1: bin 5 is null → new node "k1"</text>
+<text class="f-s" x="236" y="76">T2: bin 5 is null → new node "k2"</text>
+<text class="f-s" x="236" y="98">T1 writes table[5] = k1</text>
+<text class="f-s" x="236" y="120">T2 writes table[5] = k2</text>
+<rect class="f-box" x="250" y="140" width="56" height="30" rx="6"/><text class="f-m" x="278" y="160" text-anchor="middle">k2</text>
+<rect class="f-box r" x="330" y="140" width="56" height="30" rx="6"/><text class="f-m" x="358" y="160" text-anchor="middle">k1</text>
+<path class="f-line" d="M336,146 L380,164 M380,146 L336,164" style="stroke:var(--red)"/>
+<text class="f-s" x="236" y="202">k1 is lost; no error is thrown</text>
+</svg>
+<figcaption>Two ways a <code>HashMap</code> breaks under concurrent writes. Neither throws an exception at the moment of damage, which is why these bugs are found late.</figcaption>
+</figure>
+
+<div class="warn"><p><strong>Rule.</strong> If more than one thread can write a plain <code>HashMap</code>, <code>ArrayList</code> or field, and the code has no lock and no concurrent class around it, the program is wrong even if every test passes. <code>Collections.synchronizedMap</code> fixes correctness by putting one lock around every method; the rest of this page is about doing better than one lock.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="jmm">Visibility and the Java memory model</h2>
+<p><strong>The problem.</strong> Even with no lost updates, a thread may not <em>see</em> another thread's write. A Spring <code>@Component</code> has a field <code>boolean running = true;</code>. A background thread loops <code>while (running) { … }</code>, and a shutdown hook sets <code>running = false</code>. Sometimes the loop never stops.</p>
+<p><strong>Why.</strong> Three layers are allowed to keep or reorder values, as long as a single thread cannot tell the difference:</p>
+<ol class="steps">
+  <li><b>The JIT compiler.</b> It sees that the loop body never writes <code>running</code>, so it may read the field once and turn the loop into <code>if (running) while (true) …</code>. This is called <dfn>hoisting</dfn> a read out of a loop.</li>
+  <li><b>The CPU's store buffer.</b> A core puts its writes in a small queue before they reach the shared cache, and keeps running. Another core reading the same address in the meantime gets the old value.</li>
+  <li><b>Reordering.</b> The compiler and CPU may run two independent writes in the other order. If thread A writes <code>data = 42</code> and then <code>ready = true</code>, thread B may see <code>ready == true</code> and still read the old <code>data</code>.</li>
+</ol>
+
+<figure class="fig">
+<svg viewBox="0 0 440 200" role="img" aria-label="Two cores, each with a store buffer and a cache, above shared memory. Core 1's write of ready = true waits in its store buffer while core 2 reads ready = false">
+<rect class="f-box a" x="10" y="8" width="190" height="112" rx="10"/>
+<text class="f-t" x="22" y="30">Core 1 · thread A</text>
+<text class="f-m" x="22" y="52">data = 42;</text>
+<text class="f-m" x="22" y="70">ready = true;</text>
+<rect class="f-box y" x="22" y="82" width="166" height="28" rx="6"/><text class="f-s" x="30" y="101">store buffer: ready=true</text>
+<rect class="f-box s" x="240" y="8" width="190" height="112" rx="10"/>
+<text class="f-t" x="252" y="30">Core 2 · thread B</text>
+<text class="f-m" x="252" y="52">if (ready)</text>
+<text class="f-m" x="252" y="70">  use(data);</text>
+<rect class="f-box" x="252" y="82" width="166" height="28" rx="6"/><text class="f-s" x="260" y="101">cache: ready=false</text>
+<rect class="f-box" x="10" y="150" width="420" height="40" rx="10"/>
+<text class="f-t" x="22" y="175">shared memory and caches: ready = false, data = 0</text>
+<path class="f-line f-dash" d="M105,120 L105,148"/>
+<path class="f-line" d="M335,148 L335,122"/>
+<text class="f-s" x="112" y="140">not written yet</text>
+<text class="f-s" x="342" y="140">reads old value</text>
+</svg>
+<figcaption>Each core works ahead on its own. Without an instruction that forces order, thread B can see the writes late, or in a different order than A made them.</figcaption>
+</figure>
+
+<p><strong>The rule Java gives you.</strong> The <dfn>Java memory model</dfn> (JMM, chapter 17 of the language specification, fixed in Java 5 by JSR-133) does not promise that writes become visible at any particular time. It promises one thing: if action a <dfn>happens-before</dfn> action b, then b sees everything a saw and did. You create happens-before edges with a short list of tools:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Edge</th><th>Meaning in plain words</th></tr>
+  <tr><td>Program order</td><td>Inside one thread, each statement happens-before the next one.</td></tr>
+  <tr><td>Unlock → lock</td><td>Leaving a <code>synchronized</code> block (or <code>lock.unlock()</code>) happens-before the next entry by any thread on the same lock.</td></tr>
+  <tr><td>Volatile write → read</td><td>A write to a <code>volatile</code> field happens-before every later read of that field.</td></tr>
+  <tr><td>start and join</td><td><code>t.start()</code> happens-before everything in t; everything in t happens-before <code>t.join()</code> returning.</td></tr>
+  <tr><td>Concurrent collections</td><td>Putting an object into a <code>java.util.concurrent</code> collection happens-before another thread getting it out.</td></tr>
+  <tr><td>Final fields</td><td>A thread that sees a reference to an object after its constructor finished sees its <code>final</code> fields set.</td></tr>
+</table>
+</div>
+<p>Edges chain: if A writes <code>data = 42</code>, then writes the volatile <code>ready = true</code>, and B reads <code>ready == true</code>, then B also sees <code>data == 42</code>. This is called <dfn>safe publication</dfn>: you prepare an object with plain writes, then hand it over through one volatile write (or a lock, or a concurrent collection). Every lock-free structure on this page publishes this way.</p>
+<p>Making <code>running</code> <code>volatile</code> fixes the shutdown loop: the JIT may no longer hoist the read, and the write leaves the store buffer before later operations. <code>volatile</code> does <strong>not</strong> fix <code>count++</code>: the read and the write are each visible, but another thread can still slip in between them.</p>
+
+<h3 id="dcl">Double-checked locking and why it needed volatile</h3>
+<p>A classic lazy singleton checks the field once without a lock (fast path), and again inside the lock:</p>
+<p class="code-title">Lazy initialisation, correct only with volatile</p>
+<pre class="code"><code>private static volatile Config instance;     // without volatile: broken
+
+static Config get() {
+    Config c = instance;                     // 1st check, no lock
+    if (c == null) {
+        synchronized (Config.class) {
+            c = instance;                    // 2nd check, under the lock
+            if (c == null) instance = c = new Config();
+        }
+    }
+    return c;
+}</code></pre>
+<p>Without <code>volatile</code>, <code>instance = new Config()</code> is several steps: allocate memory, run the constructor, store the reference. The store may become visible to another thread <em>before</em> the constructor's writes. That thread passes the first check, skips the lock, and uses a half-built object. With <code>volatile</code>, the store of the reference happens-before any read that sees it, so the reader sees a finished object. In practice prefer the <dfn>holder idiom</dfn> (a nested class with a <code>static final</code> field, initialised by the class loader on first use) or Spring's own singleton beans, which are created before any request thread can see them.</p>
+
+<!-- ============================================================ -->
+<h2 id="cas">Locks and compare-and-swap</h2>
+<p><strong>A lock</strong> (<code>synchronized</code> or <code>ReentrantLock</code>) makes a block of code run by one thread at a time. It is simple and always correct when used consistently. Its cost appears under <dfn>contention</dfn> (several threads wanting the same lock at once): the losers are <dfn>parked</dfn> (put to sleep by the operating system), and waking a parked thread takes microseconds. If the holder is paused by the scheduler or a garbage collection, everyone waits for it.</p>
+<p><strong>Compare-and-swap</strong> (<dfn>CAS</dfn>) is a single CPU instruction (<code>LOCK CMPXCHG</code> on x86, an LL/SC pair or <code>CAS</code> on ARM) with three inputs: an address, the value you expect there, and a new value. It writes the new value only if the address still holds the expected value, and reports whether it did. No thread is ever put to sleep. In Java you reach it through <code>AtomicInteger</code>, <code>AtomicLong</code>, <code>AtomicReference</code> and <code>VarHandle</code>, each with <code>compareAndSet(expected, newValue)</code>.</p>
+<p>Almost every lock-free algorithm is the same loop: read the current state, compute the new state privately, try to publish it with one CAS, and start over if the CAS fails.</p>
+<p class="code-title">The CAS retry loop (what AtomicLong.updateAndGet does)</p>
+<pre class="code"><code>long updateAndGet(AtomicLong a, LongUnaryOperator f) {
+    while (true) {
+        long cur = a.get();                  // 1. read
+        long next = f.applyAsLong(cur);      // 2. compute privately
+        if (a.compareAndSet(cur, next))      // 3. publish if nobody changed it
+            return next;
+    }                                        // someone did: try again
+}</code></pre>
+<p>Switch the widget above to <b>AtomicInteger</b> to watch this loop: a thread whose CAS fails has wasted its work, but it has not damaged anything, and it retries with the fresh value. A small detail: on x86, <code>incrementAndGet</code> and <code>getAndAdd</code> compile to one <code>LOCK XADD</code> instruction (fetch-and-add), which cannot fail. It still makes every core fight over the same memory, as the next section shows.</p>
+
+<div class="versus">
+  <div><h4>Lock (synchronized, ReentrantLock)</h4><ul><li>Protects any amount of state and any number of steps.</li><li>Losers sleep; no CPU burned while waiting.</li><li>A paused holder stalls everyone; deadlock is possible with two locks.</li></ul><div class="pick">Pick for multi-field updates, I/O inside the critical section, or low contention.</div></div>
+  <div><h4>CAS (Atomic*, VarHandle)</h4><ul><li>Changes one memory word at a time.</li><li>Nobody sleeps; some thread always makes progress.</li><li>Losers retry, which wastes CPU when many threads hit one word.</li></ul><div class="pick">Pick for counters, flags, single-reference swaps, and the building blocks below.</div></div>
+</div>
+<p>Two words you will meet: an algorithm is <dfn>lock-free</dfn> if, whatever the scheduler does, at least one thread finishes its operation in a bounded number of its own steps. It is <dfn>wait-free</dfn> if <em>every</em> thread does. A CAS loop is lock-free (some CAS always wins) but not wait-free (an unlucky thread may lose forever, in theory).</p>
+
+<!-- ============================================================ -->
+<h2 id="counters">Hot counters: AtomicLong against LongAdder</h2>
+<p><strong>The problem.</strong> Sixteen request threads all increment one <code>AtomicLong</code> for a metric. Each CAS needs exclusive ownership of the 64-byte <dfn>cache line</dfn> (the unit in which cores copy memory between their caches) that holds the counter. With sixteen cores asking, the line travels from core to core, and each increment waits its turn. Adding threads adds no throughput, only waiting.</p>
+<p><strong>The idea.</strong> Do not make every thread update the same word. <code>LongAdder</code> (Java 8) starts with one <code>base</code> counter. When a CAS on base fails, it creates an array of <dfn>cells</dfn>, and each thread adds to the cell chosen by its own per-thread hash. Threads that still collide on a cell move to another cell, and the array doubles until it is as large as the number of CPUs. <code>sum()</code> adds base and every cell. This is <dfn>striping</dfn>: one logical value spread over several physical ones.</p>
+
+<figure class="viz" data-viz="p40-contend" data-title="Many threads, one counter" data-tag="simulation" data-hint="Start with AtomicLong and 1 thread, then raise the thread count and watch the failed-CAS meter. Switch to LongAdder at 8 or more threads. Set more 'other work per loop' to see that contention needs threads to arrive together."></figure>
+
+<p>The simulation is a model, not a benchmark: each tick, at most one CAS can succeed per memory location, a parked thread needs a tick to wake up, and the CPU count is 8. Real numbers depend on the hardware, but the shape is the one you see: the lock and the single atomic flatten out as threads grow, while striped cells keep growing.</p>
+
+<p class="code-title">StripedCounter.java · a simplified LongAdder</p>
+<pre class="code"><code>public void add(long x) {
+    if (!contended) {
+        long b = base.get();
+        if (base.compareAndSet(b, b + x)) return;   // cheap while nobody competes
+        contended = true;                           // lost once: use cells from now on
+    }
+    int[] h = probe.get();                          // this thread's hash
+    while (true) {
+        int i = (h[0] &amp; mask) * PAD;                // cells sit 128 bytes apart
+        long c = cells.get(i);
+        if (cells.compareAndSet(i, c, c + x)) return;
+        h[0] ^= h[0] &lt;&lt; 13; h[0] ^= h[0] &gt;&gt;&gt; 17; h[0] ^= h[0] &lt;&lt; 5;   // collided: move
+    }
+}
+
+public long sum() {                                 // not an atomic snapshot
+    long s = base.get();
+    for (int i = 0; i &lt;= mask; i++) s += cells.get(i * PAD);
+    return s;
+}</code></pre>
+<p class="small muted">The full file runs 8 threads that each add 200,000 to the striped counter, an <code>AtomicLong</code>, a <code>LongAdder</code> and a plain <code>long</code>. The first three must reach exactly 1,600,000; the plain one can only come out lower, and the test prints how far.</p>
+
+<div class="cx">
+  <div class="good"><b>O(1)</b><span>LongAdder.increment: one CAS on a cell that few other threads use</span></div>
+  <div class="bad"><b>O(cells)</b><span>LongAdder.sum: reads base and up to one cell per CPU</span></div>
+  <div class="mid"><b>~CPUs × 128 B</b><span>extra memory per adder once contended; the cells are padded apart</span></div>
+</div>
+<p><strong>When to use which.</strong> <code>LongAdder</code> for counters that are written often and read rarely: request counts, metrics, statistics. <code>AtomicLong</code> when you need the exact current value as part of the operation (an id generator, a sequence number, compare-and-set logic). <code>LongAccumulator</code> generalises the adder to any associative function, such as a running maximum. <code>ConcurrentHashMap</code> counts its own size with the same cells, and Micrometer counters in Spring Boot Actuator use <code>DoubleAdder</code>.</p>
+
+<!-- ============================================================ -->
+<h2 id="treiber">A lock-free stack (Treiber stack)</h2>
+<p><strong>The problem.</strong> A pool of reusable buffers is shared by all request threads: take one, use it, give it back. A <code>synchronized</code> stack works, but every take and give queues up behind one lock.</p>
+<p><strong>The idea</strong> (R. Kent Treiber, IBM, 1986). Keep the stack as a linked list whose only shared variable is <code>top</code>, an <code>AtomicReference</code> to the first node. To push, point the new node at the current top and CAS <code>top</code> from the old node to the new one. To pop, read top and its next node and CAS <code>top</code> from the old node to next. If the CAS fails, another thread changed the stack; read again and retry.</p>
+<p class="code-title">TreiberStack.java · push and pop</p>
+<pre class="code"><code>private final AtomicReference&lt;Node&lt;T&gt;&gt; top = new AtomicReference&lt;&gt;();
+
+public void push(T value) {
+    Node&lt;T&gt; node = new Node&lt;&gt;(value);
+    while (true) {
+        Node&lt;T&gt; old = top.get();
+        node.next = old;                          // private until the CAS publishes it
+        if (top.compareAndSet(old, node)) return;
+    }
+}
+
+public T pop() {
+    while (true) {
+        Node&lt;T&gt; old = top.get();
+        if (old == null) return null;
+        Node&lt;T&gt; next = old.next;
+        if (top.compareAndSet(old, next)) return old.value;
+    }
+}</code></pre>
+<p>Why the plain write <code>node.next = old</code> is safe: the CAS on <code>top</code> is a volatile write, so any thread that later reads the new top also sees <code>next</code>. The push is <dfn>linearizable</dfn> (it appears to happen at one instant, the moment of the successful CAS), which is what lets you reason about a lock-free structure as if it were a plain one.</p>
+
+<h3 id="aba">The ABA problem</h3>
+<p>CAS asks "is the value still A?", not "has anything happened since I looked?". If the value went from A to B and back to A while you were paused, your CAS succeeds against a world that has changed. For a stack this is fatal, because the <code>next</code> you read earlier may no longer be the right next.</p>
+
+<figure class="viz" data-viz="p40-aba" data-title="ABA on a Treiber stack" data-hint="Press Play. T1 starts a pop and is paused before its CAS; T2 pops twice and pushes once. Compare the three tabs: a node reused from a pool, a fresh node as normal Java code makes, and a stamped reference."></figure>
+
+<p><strong>Why Java code usually escapes ABA.</strong> The bug needs the same node object to come back. In Java, a node that T1 still refers to (in <code>old</code> or <code>next</code>) can never be collected, so a <code>new Node</code> is always a different object, and T1's CAS fails as it should. You meet ABA in Java when you <em>reuse</em> objects yourself (object pools, free lists, preallocated nodes in a ring), or when the CAS compares plain values such as an <code>int</code> index or a state code that can return to an old value. In C and C++, where freed memory is reused by the allocator, ABA is a constant danger, which is why those libraries need <dfn>hazard pointers</dfn> or epoch-based reclamation.</p>
+<p><strong>The fix: add a version.</strong> <code>AtomicStampedReference</code> pairs the reference with an <code>int</code> stamp, and its CAS checks both. Every successful change increases the stamp, so A-with-stamp-0 and A-with-stamp-3 are different.</p>
+<p class="code-title">TreiberStack.java · the stamped pop</p>
+<pre class="code"><code>private final AtomicStampedReference&lt;Node&lt;T&gt;&gt; top =
+        new AtomicStampedReference&lt;&gt;(null, 0);
+
+Node&lt;T&gt; popNode() {
+    int[] stamp = new int[1];
+    while (true) {
+        Node&lt;T&gt; old = top.get(stamp);            // reference and stamp, read together
+        if (old == null) return null;
+        if (top.compareAndSet(old, old.next, stamp[0], stamp[0] + 1)) return old;
+    }
+}</code></pre>
+<p class="small muted"><code>AtomicStampedReference</code> allocates a small pair object on every successful change, which is the cost of the fix. The test in the file replays all three widget scenarios step by step in one thread (the plain stack really hands out B twice), then runs four threads pushing and popping 80,000 values and checks that each comes out exactly once.</p>
+
+<!-- ============================================================ -->
+<h2 id="msqueue">A lock-free queue (Michael-Scott)</h2>
+<p><strong>The problem.</strong> A queue has two ends, so a single CAS on one reference cannot cover both an enqueue (changes the last node and <code>tail</code>) and a dequeue (changes <code>head</code>). Adding a node at the back needs two writes: link it after the last node, then move <code>tail</code>. A thread can be paused between them.</p>
+<p><strong>The idea</strong> (Maged Michael and Michael Scott, 1996). Accept that <code>tail</code> may lag one node behind, and let <em>any</em> thread that notices the lag fix it. A <dfn>dummy</dfn> node always sits at the front, so head and tail are never null and producers and consumers do not touch the same node in an empty queue.</p>
+<ol class="steps">
+  <li><b>Enqueue step 1.</b> Read <code>tail</code> and <code>tail.next</code>. If next is null, CAS <code>tail.next</code> from null to the new node. From this moment the node is in the queue.</li>
+  <li><b>Enqueue step 2.</b> CAS <code>tail</code> from the old last node to the new node. If this fails, someone already did it for you.</li>
+  <li><b>Helping.</b> If a thread reads <code>tail.next</code> and finds it is <em>not</em> null, the tail lags. It moves <code>tail</code> forward itself, then retries its own work. So a producer paused between steps 1 and 2 never blocks anyone.</li>
+  <li><b>Dequeue.</b> Read head and <code>head.next</code>. If next is null the queue is empty. Otherwise CAS <code>head</code> to next and return next's value; next becomes the new dummy.</li>
+</ol>
+
+<figure class="viz" data-viz="p40-msq" data-title="Michael-Scott queue under different schedules" data-hint="Press Play. 'P1 pauses' stops P1 between its two steps, and P2 finishes P1's job. 'Both link at once' makes P2 lose the CAS on next. Random order runs the real state machines in a random interleaving."></figure>
+
+<p class="code-title">MsQueue.java · enqueue and dequeue</p>
+<pre class="code"><code>public void enqueue(T value) {
+    Node&lt;T&gt; node = new Node&lt;&gt;(value);
+    while (true) {
+        Node&lt;T&gt; last = tail.get(), next = last.next.get();
+        if (last != tail.get()) continue;              // tail moved: re-read
+        if (next == null) {
+            if (last.next.compareAndSet(null, node)) { // step 1: link
+                tail.compareAndSet(last, node);        // step 2: may fail, fine
+                return;
+            }
+        } else {
+            tail.compareAndSet(last, next);            // help a lagging tail
+        }
+    }
+}
+
+public T dequeue() {
+    while (true) {
+        Node&lt;T&gt; first = head.get(), last = tail.get(), next = first.next.get();
+        if (first != head.get()) continue;
+        if (next == null) return null;                 // only the dummy
+        if (first == last) { tail.compareAndSet(last, next); continue; }
+        if (head.compareAndSet(first, next)) return next.value;
+    }
+}</code></pre>
+<p><strong>In the JDK.</strong> <code>ConcurrentLinkedQueue</code> is based on this algorithm, with one change for speed: it lets head and tail lag behind and moves them only once they are two or more nodes behind, which saves CAS operations on those two hot references. <code>ConcurrentLinkedDeque</code> extends the idea to both ends. Both are unbounded and never block, so <code>size()</code> walks the whole list (O(n)) and is only an estimate while other threads write. For a bounded queue with waiting, use a <code>BlockingQueue</code> (below).</p>
+
+<!-- ============================================================ -->
+<h2 id="chm">ConcurrentHashMap from the inside</h2>
+<p><strong>The problem.</strong> A session cache in a busy service is read thousands of times per second by hundreds of threads and written now and then. <code>Collections.synchronizedMap</code> makes every read wait for every other read. Java 5 to 7 split the map into 16 <dfn>segments</dfn>, each a small hash table with its own lock: better, but capped at 16 concurrent writers and costly to resize.</p>
+<p><strong>The idea in Java 8+.</strong> Lock as little as possible, as late as possible, and never for reads:</p>
+<ol class="steps">
+  <li><b>Reads take no lock.</b> The table is an array of bins read with volatile reads, and node values and <code>next</code> links are volatile. <code>get</code> walks the chain and returns.</li>
+  <li><b>An empty bin is filled with one CAS.</b> The first key in a bin needs no lock: CAS the slot from null to the new node.</li>
+  <li><b>A non-empty bin is locked on its first node.</b> <code>synchronized (f)</code>, where f is the bin's head node. Only writers to that one bin wait. With a good hash spread and a table that resizes at 75% load, most bins hold zero or one node, so collisions on a lock are rare.</li>
+  <li><b>Long chains become trees.</b> When a chain reaches 8 nodes and the table has at least 64 bins, the bin is converted to a <code>TreeBin</code> (a red-black tree), so lookups in a bin flooded with colliding keys take O(log n) instead of O(n). A smaller table resizes instead. The tree turns back into a list below 6 nodes.</li>
+  <li><b>Resizes are shared.</b> When the count reaches <code>sizeCtl</code> (¾ of the table size), one thread allocates a table twice as big and moves bins from the highest index down, a stride of at least 16 bins at a time. A moved bin is replaced by a <code>ForwardingNode</code>. A reader that hits one follows it to the new table. A writer that hits one joins the work (<code>helpTransfer</code>) and moves a stride itself. More writers make the resize finish faster.</li>
+  <li><b>The size is striped.</b> The count lives in a <code>baseCount</code> plus <code>CounterCell</code>s, the same design as <code>LongAdder</code>. <code>size()</code> and <code>mappingCount()</code> add them up, so under concurrent writes the answer is an estimate.</li>
+</ol>
+
+<figure class="viz" data-viz="p40-chm" data-title="ConcurrentHashMap: puts, bin locks and a shared resize" data-hint="Press Play. Watch which puts need only a CAS and which take a bin lock, then the resize: bins move from the top index down, each old bin becomes a forwarding node, and T2 joins halfway. Type your own keys, or try Same bin."></figure>
+
+<p>Each key in a resize goes to one of exactly two new bins, <code>i</code> or <code>i + n</code>, decided by one bit of its hash (the bit worth n). The old chain is split into a "low" list and a "high" list without recomputing any hash. Java 8's <code>HashMap</code> resizes the same way; see <a href="29-hashing-at-scale.html#resize">page 29</a>.</p>
+
+<h3 id="chm-api">Using it well: atomic methods, and computeIfAbsent pitfalls</h3>
+<p>Each single call is thread-safe, but a sequence of calls is not. <code>if (!map.containsKey(k)) map.put(k, v);</code> is a race between the check and the put. Use the atomic methods instead:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>You want</th><th>Write</th></tr>
+  <tr><td>Insert only if absent</td><td><code>putIfAbsent(k, v)</code>, or <code>computeIfAbsent(k, f)</code> to build the value only when needed</td></tr>
+  <tr><td>Count occurrences</td><td><code>map.merge(k, 1L, Long::sum)</code>, or <code>computeIfAbsent(k, x -&gt; new LongAdder()).increment()</code> for very hot keys</td></tr>
+  <tr><td>Change a value based on its old value</td><td><code>compute(k, (key, old) -&gt; …)</code>, or a loop with <code>replace(k, old, new)</code></td></tr>
+  <tr><td>A concurrent set</td><td><code>ConcurrentHashMap.newKeySet()</code></td></tr>
+</table>
+</div>
+<p>The pitfalls all come from one fact: <code>compute</code>, <code>computeIfAbsent</code> and <code>merge</code> run your function <strong>while holding the bin lock</strong>.</p>
+<ul>
+  <li><strong>Slow functions block a bin.</strong> A <code>computeIfAbsent</code> that calls a database or a REST service holds the lock for the whole call, and every other writer to that bin (and every other <code>computeIfAbsent</code> for that key) waits. Keep the function short, or store a <code>CompletableFuture</code> as the value so the slow work runs outside the lock. Caffeine's <code>LoadingCache</code> handles this for you.</li>
+  <li><strong>Never touch the same map inside the function.</strong> A recursive <code>computeIfAbsent</code> on the same map (a memoised Fibonacci is the classic example) can hit the same bin. Java 9+ detects this and throws <code>IllegalStateException("Recursive update")</code>; Java 8 could loop forever.</li>
+  <li><strong>Nulls are not allowed.</strong> Neither keys nor values may be null, because <code>get</code> returning null must mean "absent" without a second lookup. A function that returns null from <code>computeIfAbsent</code> stores nothing.</li>
+  <li><strong>Java 8 locked even on a hit.</strong> In Java 8, <code>computeIfAbsent</code> could take the bin lock even when the key was already present, which made a hot key a bottleneck. Java 9 added a lock-free check of the bin's first node. On Java 8, call <code>get</code> first.</li>
+  <li><strong>Iterators are weakly consistent.</strong> They never throw <code>ConcurrentModificationException</code> and may or may not show changes made during the iteration. Bulk methods such as <code>forEach</code> and <code>reduce</code> have the same rule.</li>
+</ul>
+<p class="code-title">A per-key memo that keeps the slow call outside the lock</p>
+<pre class="code"><code>ConcurrentHashMap&lt;String, CompletableFuture&lt;Price&gt;&gt; memo = new ConcurrentHashMap&lt;&gt;();
+
+CompletableFuture&lt;Price&gt; price(String sku) {
+    // the lambda only creates a future: microseconds under the bin lock
+    return memo.computeIfAbsent(sku, s -&gt; CompletableFuture.supplyAsync(() -&gt; pricing.fetch(s), ioPool));
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="cow">Copy-on-write: CopyOnWriteArrayList</h2>
+<p><strong>The problem.</strong> An event bus keeps a list of listeners. Every published event iterates over the list (thousands of times a second); listeners are added at startup and almost never removed. With a plain <code>ArrayList</code>, a registration during an iteration throws <code>ConcurrentModificationException</code>; with a lock, every publish waits for every other.</p>
+<p><strong>The idea.</strong> Never change the array that readers use. A write takes a lock, <strong>copies the whole array</strong>, changes the copy, and publishes it with one volatile write. A reader does one volatile read of the array reference and then works on an array nobody will ever change. An iterator is a <dfn>snapshot</dfn>: it shows the list as it was when the iterator was created.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 150" role="img" aria-label="A reader keeps iterating the old array a, b, c while a writer publishes a new copy a, b, c, d">
+<text class="f-t" x="10" y="20">array reference (volatile)</text>
+<rect class="f-box a" x="10" y="30" width="80" height="30" rx="6"/><text class="f-m" x="50" y="50" text-anchor="middle">array</text>
+<rect class="f-box" x="160" y="30" width="36" height="30" rx="4"/><text class="f-m" x="178" y="50" text-anchor="middle">a</text>
+<rect class="f-box" x="196" y="30" width="36" height="30" rx="4"/><text class="f-m" x="214" y="50" text-anchor="middle">b</text>
+<rect class="f-box" x="232" y="30" width="36" height="30" rx="4"/><text class="f-m" x="250" y="50" text-anchor="middle">c</text>
+<text class="f-s" x="282" y="50">old, still read by an iterator</text>
+<rect class="f-box g" x="160" y="96" width="36" height="30" rx="4"/><text class="f-m" x="178" y="116" text-anchor="middle">a</text>
+<rect class="f-box g" x="196" y="96" width="36" height="30" rx="4"/><text class="f-m" x="214" y="116" text-anchor="middle">b</text>
+<rect class="f-box g" x="232" y="96" width="36" height="30" rx="4"/><text class="f-m" x="250" y="116" text-anchor="middle">c</text>
+<rect class="f-box g" x="268" y="96" width="36" height="30" rx="4"/><text class="f-m" x="286" y="116" text-anchor="middle">d</text>
+<text class="f-s" x="316" y="116">new copy</text>
+<path class="f-line f-dash" d="M90,45 L156,45"/>
+<path class="f-line a" d="M90,52 Q120,110 156,111"/>
+<text class="f-s" x="10" y="142">add(d): copy, change, then swing the reference</text>
+</svg>
+<figcaption>Readers never lock and never see a half-made change. The price is a full copy on every write.</figcaption>
+</figure>
+<p class="code-title">CowList.java · add and the snapshot iterator</p>
+<pre class="code"><code>private volatile Object[] array = new Object[0];
+
+public void add(T value) {
+    synchronized (writeLock) {                 // writers queue; readers never wait
+        Object[] old = array;
+        Object[] copy = Arrays.copyOf(old, old.length + 1);   // O(n) per write
+        copy[old.length] = value;
+        array = copy;                          // one volatile write publishes it
+    }
+}
+
+public Iterator&lt;T&gt; iterator() {
+    Object[] snapshot = array;                 // one volatile read, then private
+    …                                          // walks snapshot; never throws CME
+}</code></pre>
+<div class="cx">
+  <div class="good"><b>O(1)</b><span>get(i) and starting an iteration: one volatile read, no lock</span></div>
+  <div class="bad"><b>O(n)</b><span>every add, set and remove copies the whole array</span></div>
+  <div class="mid"><b>2 × memory</b><span>briefly during a write, and old snapshots live as long as their iterators</span></div>
+</div>
+<p><strong>When it fits.</strong> Reads outnumber writes by a large factor and the list is small: listener and observer lists, interceptor chains, routing tables loaded at startup. It is a poor fit for a list that grows by appends at request rate: a thousand adds to a list of a thousand items copy half a million references. <code>CopyOnWriteArraySet</code> is the same thing with a <code>contains</code> check. For a map, the same pattern is "build a new immutable <code>Map</code>, publish it through a <code>volatile</code> field or <code>AtomicReference</code>", which is how many services hold hot-reloaded configuration.</p>
+
+<!-- ============================================================ -->
+<h2 id="blocking">BlockingQueue and how a thread pool grows</h2>
+<p><strong>The problem.</strong> A <code>ThreadPoolExecutor</code> hands tasks from submitting threads to worker threads through a <code>BlockingQueue</code>: a queue whose <code>take()</code> waits while it is empty and whose <code>put()</code> waits while it is full. The queue you choose decides how the pool behaves under load, often more than the thread counts do.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Queue</th><th>Capacity</th><th>Inside</th><th>Effect in a pool</th></tr>
+  <tr><td><code>ArrayBlockingQueue</code></td><td>fixed</td><td>one array, one lock shared by put and take</td><td>bounded memory; when full the pool adds threads up to max, then rejects</td></tr>
+  <tr><td><code>LinkedBlockingQueue</code></td><td>optional bound, default unbounded</td><td>linked nodes, separate locks for put and take</td><td>unbounded: never full, so the pool never grows past core and the queue can eat the heap</td></tr>
+  <tr><td><code>SynchronousQueue</code></td><td>zero</td><td>a direct hand-off from producer to a waiting consumer</td><td>every task needs a thread now: the pool grows fast, then rejects</td></tr>
+  <tr><td><code>PriorityBlockingQueue</code></td><td>unbounded</td><td>a binary heap under one lock</td><td>tasks run by priority; never full</td></tr>
+  <tr><td><code>LinkedTransferQueue</code></td><td>unbounded</td><td>lock-free, with <code>transfer()</code> that waits for a consumer</td><td>low-latency hand-off with a buffer</td></tr>
+</table>
+</div>
+<p><strong>The rule of <code>execute()</code></strong>, in order: (1) if fewer than <code>corePoolSize</code> threads exist, start a new thread with this task; (2) otherwise offer the task to the queue; (3) if the queue refuses, start a new thread if there are fewer than <code>maximumPoolSize</code>; (4) otherwise reject. Threads above the core count exit after being idle for <code>keepAliveTime</code>.</p>
+
+<figure class="viz" data-viz="p40-pool" data-title="ThreadPoolExecutor: core, queue, max, reject" data-tag="simulation" data-hint="Submit 6 at once with each queue type. With the bounded queue you see all four decisions. With LinkedBlockingQueue the pool never passes the core size. Wait a few seconds after a burst to see extra threads time out."></figure>
+
+<p>Step (2) before step (3) surprises many people: a pool with core 10, max 100 and an unbounded queue runs <strong>10</strong> threads forever, and requests wait in the queue while 90 threads are never created. That is the setup of <code>Executors.newFixedThreadPool</code> (an unbounded <code>LinkedBlockingQueue</code>), and also of Spring Boot's auto-configured <code>applicationTaskExecutor</code>, whose default <code>spring.task.execution.pool.queue-capacity</code> is unbounded. <code>Executors.newCachedThreadPool</code> is the other extreme: core 0, max unlimited, a <code>SynchronousQueue</code>, so a burst of 10,000 slow tasks creates 10,000 threads. Tomcat wants "grow first, queue later" for its connector threads, so its <code>TaskQueue</code> refuses an offer while all threads are busy and the pool is below its maximum, which forces step (3).</p>
+<p class="code-title">A pool that grows, then queues a little, then pushes back</p>
+<pre class="code"><code>ThreadPoolExecutor pool = new ThreadPoolExecutor(
+        8, 32,                                   // core, max
+        30, TimeUnit.SECONDS,                    // idle extra threads exit
+        new ArrayBlockingQueue&lt;&gt;(200),           // bounded: memory stays bounded
+        new ThreadPoolExecutor.CallerRunsPolicy());  // full: the caller runs it itself
+</code></pre>
+<p><code>CallerRunsPolicy</code> turns rejection into back-pressure: the submitting thread (for example a Kafka listener) runs the task itself and so stops pulling new work. The other built-in policies are <code>AbortPolicy</code> (the default, throws <code>RejectedExecutionException</code>), <code>DiscardPolicy</code> and <code>DiscardOldestPolicy</code>.</p>
+
+<!-- ============================================================ -->
+<h2 id="disruptor">Ring buffers and the LMAX Disruptor</h2>
+<p><strong>The problem.</strong> A trading system or an async logger passes millions of small events per second from one thread to another. An <code>ArrayBlockingQueue</code> takes a lock on every put and take, and wakes sleeping threads through the operating system. A <code>LinkedBlockingQueue</code> also allocates a node per event, which feeds the garbage collector. At this rate the queue, not the work, becomes the bottleneck.</p>
+<p><strong>The idea</strong> (the LMAX Disruptor, from the LMAX exchange, 2011). Preallocate a fixed array of slots, sized as a power of two, and never free them. Give every event a <dfn>sequence number</dfn> that only grows: 0, 1, 2, … Sequence s lives in slot <code>s &amp; (size − 1)</code>, which is s mod size computed with one AND. The producer keeps a <dfn>cursor</dfn> (the last sequence it published); each consumer keeps its own sequence (the last one it processed). The producer may write sequence s only when the slowest consumer has passed s − size, so it never overwrites an event someone still needs.</p>
+
+<figure class="viz" data-viz="p40-ring" data-title="A ring buffer with producer and consumer sequences" data-tag="simulation" data-hint="Make the producer faster than the consumer and watch the ring fill until the producer must wait. Pause the consumer to fill it at once. Switch between 8 and 16 slots."></figure>
+
+<p><strong>Why it is fast.</strong> With one producer, nobody else writes the cursor, so no CAS is needed: the producer writes the slot with plain writes and then publishes the cursor with one release write (the cheap half of a volatile write: earlier writes cannot move after it). This is the <dfn>single-writer principle</dfn>: if only one thread ever writes a variable, the hardware never has to arbitrate. A consumer that falls behind can read all available events in one batch, up to the cursor, and catch up. Waiting is a choice of <dfn>wait strategy</dfn>: busy-spin (lowest latency, burns a core), yield, or block on a lock (lowest CPU). Several producers claim sequences with a CAS or fetch-and-add on the cursor.</p>
+<p class="code-title">SpscRingBuffer.java · offer and poll (one producer, one consumer)</p>
+<pre class="code"><code>public boolean offer(T value) {                  // producer thread only
+    long t = tail.getPlain();
+    if (t - cachedHead == slots.length) {        // looks full: refresh the consumer's position
+        cachedHead = head.getAcquire();
+        if (t - cachedHead == slots.length) return false;
+    }
+    slots[(int) (t &amp; mask)] = value;             // write the slot ...
+    tail.setRelease(t + 1);                      // ... then publish it
+    return true;
+}
+
+public T poll() {                                // consumer thread only
+    long h = head.getPlain();
+    if (h == cachedTail) {
+        cachedTail = tail.getAcquire();          // sees every slot written before the release
+        if (h == cachedTail) return null;
+    }
+    int i = (int) (h &amp; mask);
+    T v = (T) slots[i];
+    slots[i] = null;
+    head.setRelease(h + 1);                      // hand the slot back
+    return v;
+}</code></pre>
+<p class="small muted">Each side keeps a private, possibly stale copy of the other's counter and refreshes it only when the buffer looks full or empty, so most operations touch no shared cache line at all. The test sends 2,000,000 integers between two threads and checks that the consumer sees 0, 1, 2, … with no gap and no repeat.</p>
+
+<h3 id="false-sharing">False sharing and padding</h3>
+<p>Caches move memory in lines of 64 bytes on most x86 and ARM servers. If the producer's <code>tail</code> and the consumer's <code>head</code> sit in the same line, every write by one core takes the line away from the other, although the two threads never touch the same <em>variable</em>. This is <dfn>false sharing</dfn>, and it can make a two-thread queue several times slower than it should be.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 168" role="img" aria-label="Top: head and tail in one 64-byte cache line, bounced between two cores. Bottom: padding puts them in separate lines">
+<text class="f-t" x="10" y="18">Without padding: one line, two writers</text>
+<rect class="f-box r" x="90" y="28" width="260" height="30" rx="6"/>
+<rect class="f-box y" x="100" y="32" width="56" height="22" rx="4"/><text class="f-m" x="128" y="48" text-anchor="middle">head</text>
+<rect class="f-box s" x="160" y="32" width="56" height="22" rx="4"/><text class="f-m" x="188" y="48" text-anchor="middle">tail</text>
+<text class="f-s" x="226" y="48">… 64 bytes</text>
+<text class="f-s" x="10" y="47">core 1</text><text class="f-s" x="392" y="47">core 2</text>
+<path class="f-line a" d="M52,43 L86,43 M354,43 L388,43"/>
+<text class="f-s" x="90" y="76">every write moves the whole line to the writer's core</text>
+<text class="f-t" x="10" y="104">With padding (or @Contended): one variable per line</text>
+<rect class="f-box g" x="40" y="114" width="170" height="30" rx="6"/>
+<rect class="f-box y" x="50" y="118" width="56" height="22" rx="4"/><text class="f-m" x="78" y="134" text-anchor="middle">head</text><text class="f-s" x="112" y="134">padding</text>
+<rect class="f-box g" x="230" y="114" width="170" height="30" rx="6"/>
+<rect class="f-box s" x="240" y="118" width="56" height="22" rx="4"/><text class="f-m" x="268" y="134" text-anchor="middle">tail</text><text class="f-s" x="302" y="134">padding</text>
+<text class="f-s" x="40" y="162">each core keeps its own line; no traffic until the other side reads</text>
+</svg>
+<figcaption>False sharing: two independent variables, one cache line. The fix wastes a few bytes to keep them apart.</figcaption>
+</figure>
+<p>The Disruptor surrounds its sequence counters with seven unused <code>long</code> fields on each side. The JDK uses the <code>@jdk.internal.vm.annotation.Contended</code> annotation, which tells the JVM to pad a field or class: <code>LongAdder</code>'s cells, <code>ConcurrentHashMap</code>'s counter cells and some fields of <code>Thread</code> have it. Outside the JDK it works only with <code>-XX:-RestrictContended</code>, so libraries pad by hand with fields or class inheritance. Some CPUs fetch two adjacent lines together, which is why padding to 128 bytes is also common.</p>
+<p><strong>Where ring buffers run.</strong> Log4j 2's async loggers are built on the Disruptor. JCTools provides single- and multi-producer array queues on the same ideas, which Netty uses for its event-loop task queues. Caffeine records cache reads in small striped, lossy ring buffers and replays them on one thread, so a cache hit never takes a lock.</p>
+
+<!-- ============================================================ -->
+<h2 id="skiplist">Sorted and concurrent: ConcurrentSkipListMap</h2>
+<p><strong>The problem.</strong> You need a sorted map that many threads read and write: an order book keyed by price, a leaderboard, a set of timers by deadline, or range queries such as "all sessions that expire before 12:00". <code>TreeMap</code> is not thread-safe, and a balanced tree is hard to make lock-free, because one insert can rotate nodes all the way to the root.</p>
+<p><strong>The idea.</strong> A skip list changes only nearby links on insert: the bottom level is a sorted linked list, and each upper level is an "express lane" that skips over nodes (see <a href="30-storage-engines.html#skiplist">page 30</a>). Each link can be changed with a CAS, as in the queue above, so <code>ConcurrentSkipListMap</code> needs no locks. A deletion first marks the node as deleted with one CAS and then unlinks it with another, so that a concurrent insert never links a new node after a node that is being removed.</p>
+<div class="cx">
+  <div class="good"><b>O(log n)</b><span>expected get, put, remove, because each level skips about half of the level below</span></div>
+  <div class="good"><b>sorted</b><span>firstKey, ceilingKey, headMap, subMap: range views that stay live</span></div>
+  <div class="bad"><b>O(n)</b><span><code>size()</code> walks the list, and is only an estimate during writes</span></div>
+</div>
+<p>Use it for sorted data under concurrency. For plain key lookup, <code>ConcurrentHashMap</code> is faster and uses less memory (a skip-list node carries index nodes on top of the data node). <code>ConcurrentSkipListSet</code> is the set version.</p>
+
+<!-- ============================================================ -->
+<h2 id="stealing">Work stealing: ForkJoinPool and parallel streams</h2>
+<p><strong>The problem.</strong> You want to sum 100 million numbers on 8 cores. Split the work into 8 equal chunks and one may finish late: its core was busy, its data was not in cache, or its part was harder. With one shared task queue, every worker fights over the queue's head for each small task.</p>
+<p><strong>The idea.</strong> Give every worker its <strong>own deque</strong>. A worker splits a big task in two, pushes one half on the <em>top</em> of its own deque, and keeps working on the other half. When it finishes, it pops the newest task from its own top: last in, first out, the smallest and most recently touched piece, likely still in its cache. Only a worker with an empty deque goes looking: it <dfn>steals</dfn> from the <em>bottom</em> of another worker's deque, where the oldest and therefore largest pieces sit. The owner and the thieves work at opposite ends, so they rarely need the same memory: the owner's push needs no CAS, and the owner and a thief compete only when one item is left.</p>
+
+<figure class="viz" data-viz="p40-steal" data-title="Work stealing over per-worker deques" data-hint="Press Play. W1 starts with everything and splits; idle workers steal from the bottom of another deque. Change the number of workers and the leaf size, and compare the number of steals with the number of splits."></figure>
+
+<p class="code-title">WorkStealing.java · the same job for ForkJoinPool</p>
+<pre class="code"><code>static final class SumTask extends RecursiveTask&lt;Long&gt; {
+    final long[] data; final int from, to;
+    SumTask(long[] data, int from, int to) { this.data = data; this.from = from; this.to = to; }
+
+    protected Long compute() {
+        if (to - from &lt;= LEAF) {                      // small: just do it
+            long s = 0; for (int i = from; i &lt; to; i++) s += data[i];
+            return s;
+        }
+        int mid = (from + to) &gt;&gt;&gt; 1;
+        SumTask right = new SumTask(data, mid, to);
+        right.fork();                                 // push on my deque: stealable
+        long left = new SumTask(data, from, mid).compute();
+        return left + right.join();                   // run it myself if nobody stole it
+    }
+}</code></pre>
+<p class="small muted">The file also contains a 40-line work-stealing pool built from <code>ConcurrentLinkedDeque</code>s (<code>pollFirst</code> for the owner, <code>pollLast</code> for thieves). Its test checks the invariants that hold under every schedule: the sum is right, the number of tasks run equals the number of splits plus one whatever thread ran them, and a single worker never steals.</p>
+<p><strong>In your Spring code.</strong> <code>ForkJoinPool.commonPool()</code> has <code>availableProcessors() − 1</code> workers and is shared by the whole JVM: parallel streams, <code>CompletableFuture.supplyAsync</code> without an executor, and <code>Arrays.parallelSort</code> all run there. A parallel stream that calls a REST API or a database blocks common-pool workers, and every other parallel stream in the service slows down with it. Keep parallel streams for CPU-bound work on large in-memory data, and give I/O its own executor.</p>
+
+<!-- ============================================================ -->
+<h2 id="rwlock">Read-mostly locks: ReentrantReadWriteLock and StampedLock</h2>
+<p><strong>The problem.</strong> A price table is read on every request and rewritten once a minute. A normal lock makes readers wait for each other, although readers never conflict.</p>
+<p><strong>ReentrantReadWriteLock</strong> has two locks: any number of threads may hold the read lock at once, and the write lock is exclusive. It helps when reads are long and frequent. Its costs: every read lock still updates a shared counter (a CAS on one word, the same contention as <code>AtomicLong</code>); a thread that holds the read lock and asks for the write lock waits forever, because the write lock waits for every reader to leave, itself included; and a steady stream of readers can delay a writer for a long time in the default non-fair mode. Downgrading (take read while holding write, then release write) is allowed.</p>
+<p><strong>StampedLock</strong> (Java 8) adds an <dfn>optimistic read</dfn>: get a stamp without locking, read the fields into local variables, then ask "was there a write since this stamp?". If not, use the values; if so, retry with a real read lock. A reader writes nothing to shared memory, so readers do not slow each other down at all.</p>
+<p class="code-title">Optimistic read with StampedLock</p>
+<pre class="code"><code>private final StampedLock sl = new StampedLock();
+private double x, y;
+
+double distanceFromOrigin() {
+    long stamp = sl.tryOptimisticRead();          // no lock, just a version number
+    double cx = x, cy = y;                        // copy into locals
+    if (!sl.validate(stamp)) {                    // a writer ran in between
+        stamp = sl.readLock();                    // fall back to a real read lock
+        try { cx = x; cy = y; } finally { sl.unlockRead(stamp); }
+    }
+    return Math.hypot(cx, cy);
+}</code></pre>
+<p>The stamp is the same trick as <code>AtomicStampedReference</code>: a version number that every writer increases. Two warnings: <code>StampedLock</code> is <strong>not reentrant</strong> (taking it twice in one thread deadlocks), and the values read optimistically may be inconsistent until validated, so never act on them (follow a reference, index an array) before <code>validate</code>. For data replaced as a whole, an immutable object behind a <code>volatile</code> field is simpler than either lock.</p>
+
+<!-- ============================================================ -->
+<h2 id="vthreads">A note on virtual threads (Java 21+)</h2>
+<p>Virtual threads are cheap threads scheduled by the JVM onto a small pool of <dfn>carrier</dfn> (platform) threads, a work-stealing <code>ForkJoinPool</code>. When a virtual thread blocks on I/O or on a <code>java.util.concurrent</code> lock, it is unmounted and the carrier runs another one. Three consequences for this page:</p>
+<ul>
+  <li><strong>Pinning.</strong> In Java 21 to 23, a virtual thread that blocks <em>inside</em> a <code>synchronized</code> block (or a native call) stays mounted and <dfn>pins</dfn> its carrier. With few carriers, a handful of pinned threads can stall the whole application. Java 24 (JEP 491) removed pinning for <code>synchronized</code>. On Java 21, use <code>ReentrantLock</code> around code that can block, and look for pinning with JFR's <code>jdk.VirtualThreadPinned</code> event.</li>
+  <li><strong>Do not pool them.</strong> A virtual thread per task is the intended use. To limit concurrency against a database, use a <code>Semaphore</code> or the connection pool's own size, not a small pool of virtual threads.</li>
+  <li><strong>The structures stay the same.</strong> Races, visibility and contention do not care whether threads are virtual. <code>ConcurrentHashMap</code>, atomics and <code>LongAdder</code> are as needed as before; a <code>ThreadLocal</code> cache per thread is not, because there may be millions of threads.</li>
+</ul>
+<p>In Spring Boot 3.2+, <code>spring.threads.virtual.enabled=true</code> runs Tomcat request handling and the default task executor on virtual threads.</p>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which structure for which job</h2>
+<div class="decide">
+  <div><span>A counter or metric written by many threads, read now and then</span><span>→</span><span><code>LongAdder</code> (or <code>ConcurrentHashMap&lt;K, LongAdder&gt;</code> per key)</span></div>
+  <div><span>A sequence number or id that must be exact at each step</span><span>→</span><span><code>AtomicLong</code></span></div>
+  <div><span>A flag or a reference to an immutable snapshot (config, routing table)</span><span>→</span><span><code>volatile</code> field or <code>AtomicReference</code></span></div>
+  <div><span>Key-value data shared by request threads</span><span>→</span><span><code>ConcurrentHashMap</code>; with expiry or size limits, Caffeine</span></div>
+  <div><span>Sorted data or range queries under concurrency</span><span>→</span><span><code>ConcurrentSkipListMap</code> / <code>Set</code></span></div>
+  <div><span>A list read constantly and changed rarely (listeners)</span><span>→</span><span><code>CopyOnWriteArrayList</code></span></div>
+  <div><span>Hand work between threads, with back-pressure</span><span>→</span><span><code>ArrayBlockingQueue</code> or bounded <code>LinkedBlockingQueue</code></span></div>
+  <div><span>Unbounded non-blocking queue, many producers and consumers</span><span>→</span><span><code>ConcurrentLinkedQueue</code></span></div>
+  <div><span>Millions of events per second between known threads</span><span>→</span><span>a ring buffer: the Disruptor or JCTools queues</span></div>
+  <div><span>Divide-and-conquer CPU work</span><span>→</span><span><code>ForkJoinPool</code> / parallel streams (CPU-bound only)</span></div>
+  <div><span>Several fields that must change together</span><span>→</span><span>a lock (<code>synchronized</code> or <code>ReentrantLock</code>); read-mostly: <code>StampedLock</code></span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>ConcurrentHashMap in Spring's bean and cache registries</span><span>Tomcat ThreadPoolExecutor and TaskQueue</span><span>Netty event loops (JCTools MPSC queues)</span><span>Log4j 2 async loggers (Disruptor)</span><span>Caffeine (striped ring buffers, CHM)</span><span>Kafka producer (copy-on-write map of batches)</span><span>Micrometer counters (DoubleAdder)</span><span>ForkJoinPool common pool and virtual-thread carriers</span><span>HikariCP (lock-free connection bag)</span></div>
+<ul>
+  <li><strong>Spring itself</strong> keeps singleton beans, metadata caches and <code>@Cacheable</code>'s default <code>ConcurrentMapCacheManager</code> in <code>ConcurrentHashMap</code>s.</li>
+  <li><strong>Tomcat</strong> runs request threads in its own <code>ThreadPoolExecutor</code> whose <code>TaskQueue</code> makes the pool grow to <code>maxThreads</code> (200 by default) before tasks queue.</li>
+  <li><strong>HikariCP</strong> hands out database connections from a <code>ConcurrentBag</code>: a thread first looks in a thread-local list of connections it used before, then in a shared <code>CopyOnWriteArrayList</code> with a CAS on each connection's state, and only then waits on a <code>SynchronousQueue</code> hand-off.</li>
+  <li><strong>The Kafka producer</strong> keeps per-partition batches in a copy-on-write map, because the set of partitions changes rarely while every <code>send()</code> reads it.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Check-then-act on a concurrent map.</strong> <code>if (!map.containsKey(k)) map.put(k, load(k));</code> loads twice and may overwrite. Use <code>computeIfAbsent</code>, or <code>putIfAbsent</code> and use the returned value.</li>
+  <li><strong>A slow function inside <code>computeIfAbsent</code>.</strong> A remote call under the bin lock turns one slow dependency into blocked request threads for every key in that bin. Store futures, or use a loading cache.</li>
+  <li><strong>Unbounded queues.</strong> A fixed thread pool with an unbounded queue never rejects; when the downstream slows, the queue grows until the heap is full and the JVM dies, and requests in the queue wait minutes. Bound the queue and choose a rejection policy.</li>
+  <li><strong>Blocking in the common pool.</strong> A parallel stream or <code>supplyAsync</code> doing I/O occupies one of only (cores − 1) shared workers. Pass your own executor.</li>
+  <li><strong>Iterating a synchronized wrapper without the lock.</strong> <code>Collections.synchronizedList</code> locks each method, but a for-each over it must be wrapped in <code>synchronized (list)</code>, or it throws <code>ConcurrentModificationException</code>.</li>
+  <li><strong>Copy-on-write lists that grow at request rate.</strong> Each add copies the array; at 10,000 items and 1,000 adds a second, that is 10 million reference copies a second, and plenty of garbage.</li>
+  <li><strong>Non-volatile flags and lazy singletons.</strong> A stop flag that never stops a loop, or a half-initialised object from double-checked locking without <code>volatile</code>. Both show up only on some JIT compilations and some CPUs.</li>
+  <li><strong>Deadlocks.</strong> Thread 1 locks A then B, thread 2 locks B then A. Take locks in one global order, or use <code>tryLock</code> with a timeout. <code>jstack</code> prints "Found one Java-level deadlock" when it sees one.</li>
+  <li><strong>Hot keys.</strong> <code>ConcurrentHashMap</code> spreads writers over bins, but a thousand threads updating the same key still meet on one bin lock. Use a <code>LongAdder</code> as the value, or batch updates per thread.</li>
+  <li><strong>Pinned virtual threads on Java 21.</strong> A library that does I/O inside <code>synchronized</code> pins carriers; with 8 carriers and 8 such calls in flight, every virtual thread in the service waits.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>These are design questions, answered the way you would talk them through: the requirement, the structure, then what breaks under load.</p>
+
+<details class="sol" id="q40-metrics">
+  <summary><span class="badge medium">medium</span> Count requests per endpoint and status code at 100,000 requests a second in one JVM · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Increments on every request from hundreds of threads, with no measurable latency. A scraper reads all counters every 15 seconds. Exactness at the moment of reading does not matter; losing increments does.</p>
+    <p><strong>Structure.</strong> <code>ConcurrentHashMap&lt;String, LongAdder&gt;</code> keyed by "endpoint|status". The hot path is <code>map.computeIfAbsent(key, k -&gt; new LongAdder()).increment()</code>. After the first request for a key, <code>computeIfAbsent</code> finds the key with a lock-free read (Java 9+), and the increment goes to a striped cell, so threads on the same key rarely collide.</p>
+    <p><strong>Why not the alternatives.</strong> <code>AtomicLong</code> values make the most popular endpoint a single hot cache line. <code>map.merge(key, 1L, Long::sum)</code> takes the bin lock on every request. A plain <code>HashMap</code> loses keys and can corrupt itself.</p>
+    <p><strong>Reading and resetting.</strong> The scraper iterates the map (weakly consistent, never blocks writers) and calls <code>sum()</code>. For per-interval rates, call <code>sumThenReset()</code>, or better, keep cumulative counters and let the monitoring system compute rates; that is how Prometheus and Micrometer work.</p>
+    <p><strong>Cardinality.</strong> If a key includes user input (a raw URL with ids), the map grows without limit. Normalise to route templates and cap the number of keys.</p>
+  </div>
+</details>
+
+<details class="sol" id="q40-local-cache">
+  <summary><span class="badge medium">medium</span> Design an in-process cache for product prices loaded from a slow service · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Reads on every request; a miss costs a 200 ms remote call; the same hot product may be requested by 500 threads at the moment its entry expires. Memory is limited to about 100,000 entries.</p>
+    <p><strong>Stampede.</strong> If every thread that misses calls the service, one expiry causes 500 identical calls. Make the first thread load and the others wait for its result: store <code>CompletableFuture&lt;Price&gt;</code> values with <code>computeIfAbsent</code>. Creating the future is fast, so the bin lock is held for microseconds, and the remote call runs on an I/O executor.</p>
+    <p><strong>Failures.</strong> If the future completes exceptionally, remove it (<code>map.remove(key, future)</code>, which removes only that exact future) so the next request retries, maybe after a short negative-cache time.</p>
+    <p><strong>Bounds and expiry.</strong> A bare <code>ConcurrentHashMap</code> has neither. Use Caffeine: it wraps a <code>ConcurrentHashMap</code>, records reads in striped ring buffers so hits stay lock-free, applies W-TinyLFU eviction under one lock in batches, and offers <code>refreshAfterWrite</code> so hot entries reload in the background while the old value is still served (see <a href="31-caching-eviction.html">page 31</a>).</p>
+    <p><strong>In Spring.</strong> <code>@Cacheable</code> with a <code>CaffeineCacheManager</code>, and <code>sync = true</code> on the annotation so that concurrent misses for one key load once.</p>
+  </div>
+</details>
+
+<details class="sol" id="q40-thread-pools">
+  <summary><span class="badge medium">medium</span> A Spring Boot service calls a slow partner API; configure its thread pools so a slowdown does not take the whole service down · system design</summary>
+  <div class="sol-body">
+    <p><strong>What goes wrong by default.</strong> Calls made on Tomcat request threads: when the partner slows from 50 ms to 5 s, all 200 request threads end up waiting on it, and even health checks stop answering. Or calls on an executor with an unbounded queue: the queue grows and memory runs out.</p>
+    <p><strong>Bulkhead.</strong> Give the partner its own <code>ThreadPoolExecutor</code>: core 20, max 40, an <code>ArrayBlockingQueue</code> of 100, and a rejection policy that fails fast with a clear error (or <code>CallerRunsPolicy</code> if slowing the caller is acceptable). Its size follows Little's law: threads needed ≈ request rate × call time; 200 calls a second at 100 ms needs about 20.</p>
+    <p><strong>Timeouts.</strong> Connect and read timeouts on the HTTP client shorter than the caller's own deadline, and a circuit breaker (Resilience4j) that stops calling after repeated failures, so the pool drains instead of filling.</p>
+    <p><strong>Observe it.</strong> Export active threads, queue size and rejections (Micrometer's executor metrics). A queue that stays non-empty means the pool is too small or the partner is too slow.</p>
+    <p><strong>With virtual threads.</strong> Thread count stops being the limit, so the bulkhead becomes a <code>Semaphore</code> of 40 permits around the call. Check the HTTP client for pinning on Java 21.</p>
+  </div>
+</details>
+
+<details class="sol" id="q40-async-logger">
+  <summary><span class="badge hard">hard</span> Design an asynchronous logger or event pipeline that adds microseconds, not milliseconds, to the calling thread · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Request threads must not wait for disk. Events must be written in order per producer. Memory must be bounded, and the policy when the writer falls behind must be explicit.</p>
+    <p><strong>Structure.</strong> A preallocated ring buffer of event objects, size a power of two (say 262,144). Producers claim a sequence (a CAS or fetch-and-add on the cursor, since there are many producers), copy the message fields into the slot's existing object (no allocation), and publish the sequence. One consumer thread reads all published sequences in a batch, formats them into a buffer and writes to the file in one system call.</p>
+    <p><strong>Details that matter.</strong> Pad the cursor and the consumer sequence onto separate cache lines. Choose the wait strategy: blocking for a service that must not burn CPU, busy-spin only on dedicated cores. Copy parameters at log time, because the objects may change before the consumer formats them.</p>
+    <p><strong>When the ring is full.</strong> Block the producer (back-pressure, keeps every event), drop events and count drops (keeps latency), or drop only DEBUG and INFO. Log4j 2 makes this a configurable policy. Say which you pick and why.</p>
+    <p><strong>Shutdown.</strong> On shutdown, stop accepting, drain the ring up to the last published sequence, flush, close. Without this, the last seconds of logs before a crash are lost.</p>
+  </div>
+</details>
+
+<details class="sol" id="q40-config-reload">
+  <summary><span class="badge easy">easy</span> Reload a routing table at runtime that every request reads, without locks on the request path · system design</summary>
+  <div class="sol-body">
+    <p><strong>Structure.</strong> Build the new table completely as an immutable object (<code>Map.copyOf</code>, records, final fields). Publish it with one write to a <code>volatile</code> field or <code>AtomicReference</code>. Readers do one volatile read per request and then use their copy without any further synchronisation.</p>
+    <p><strong>Why it is correct.</strong> The volatile write happens-before every read that sees it, so a reader sees the whole new table or the whole old one, never a mix. Final fields guarantee the same even if the reference leaked by a plain write, but the volatile makes the new table visible promptly.</p>
+    <p><strong>Consistency inside one request.</strong> Read the reference once at the start of the request and pass it down, so one request never uses two versions.</p>
+    <p><strong>Listeners.</strong> Components that want to be told about reloads register in a <code>CopyOnWriteArrayList</code>; the reload thread iterates a snapshot and calls each.</p>
+  </div>
+</details>
+
+<details class="sol" id="q40-order-book">
+  <summary><span class="badge hard">hard</span> Design the in-memory order book of a matching engine that handles 1 million orders a second · system design</summary>
+  <div class="sol-body">
+    <p><strong>The key decision.</strong> Make matching <strong>single-threaded</strong>. Matching an order touches the best price levels on both sides, and almost every order competes for the same few levels. Locks or CAS there would serialise the threads anyway, with extra coordination cost. One thread that owns the book needs no synchronisation at all inside it: the single-writer principle.</p>
+    <p><strong>Pipeline.</strong> Network threads decode orders and publish them into a ring buffer (the Disruptor was built for this at LMAX). Consumers in sequence: one journals the input to disk and replicates it (for recovery), then the matching thread processes each order, then publishers send execution reports. Each stage tracks its own sequence; the matcher waits for the journal's sequence.</p>
+    <p><strong>Book structure.</strong> Per side, price levels in a sorted structure (an array indexed by price tick when the range is narrow, otherwise a tree map), each level a FIFO queue of orders, plus a hash map from order id to order for cancels. All owned by the matching thread, so plain <code>TreeMap</code> and <code>HashMap</code> are fine.</p>
+    <p><strong>Readers.</strong> Market-data views and risk checks must not touch the matcher's structures. The matcher publishes snapshots or deltas into another ring. If other threads must query the live book, a <code>ConcurrentSkipListMap</code> per side works, but costs throughput on the hot path.</p>
+    <p><strong>Recovery.</strong> Because matching is deterministic, replaying the journaled input rebuilds the exact book; replicas replay the same stream.</p>
+  </div>
+</details>
+
+<details class="sol" id="q40-dedupe">
+  <summary><span class="badge medium">medium</span> Twelve consumer threads receive messages at least once; process each message id exactly once within one JVM · system design</summary>
+  <div class="sol-body">
+    <p><strong>Atomic claim.</strong> <code>Set&lt;String&gt; seen = ConcurrentHashMap.newKeySet();</code> and <code>if (seen.add(id)) process(msg);</code>. <code>add</code> returns true for exactly one thread per id, because the insert into the bin is a CAS or happens under the bin lock. A check with <code>contains</code> followed by <code>add</code> would let two threads in.</p>
+    <p><strong>Failures.</strong> If processing fails after the claim, remove the id so a redelivery can retry, or record the state per id (claimed, done) with <code>compute</code>.</p>
+    <p><strong>Memory.</strong> The set grows forever. Expire ids older than the broker's redelivery window: a Caffeine cache with <code>expireAfterWrite</code>, using <code>asMap().putIfAbsent</code> as the claim.</p>
+    <p><strong>Beyond one JVM.</strong> Several instances need a shared claim: a unique constraint in the database inside the same transaction as the effect, or <code>SET key NX EX</code> in Redis. See the idempotent consumer in <a href="39-distributed-algorithms.html#outbox">page 39</a>.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Race condition</dt><dd>A result that depends on the timing of threads.</dd>
+  <dt>Lost update</dt><dd>Two threads read the same old value and both write; one write is overwritten.</dd>
+  <dt>Critical section</dt><dd>Code that must run in one thread at a time.</dd>
+  <dt>Happens-before</dt><dd>The JMM's ordering rule: if a happens-before b, b sees everything a did.</dd>
+  <dt>volatile</dt><dd>A field whose writes are visible to later reads in other threads and are not reordered with surrounding code.</dd>
+  <dt>Safe publication</dt><dd>Handing an object to other threads through a volatile write, a lock or a concurrent collection, so they see it fully built.</dd>
+  <dt>CAS (compare-and-swap)</dt><dd>An atomic instruction: write the new value only if memory holds the expected value.</dd>
+  <dt>Lock-free</dt><dd>Some thread always completes in a bounded number of steps, whatever the scheduling.</dd>
+  <dt>Wait-free</dt><dd>Every thread completes in a bounded number of its own steps.</dd>
+  <dt>Linearizable</dt><dd>Each operation appears to take effect at one instant between its call and its return.</dd>
+  <dt>Contention</dt><dd>Several threads needing the same lock or memory location at the same time.</dd>
+  <dt>Cache line</dt><dd>The block of memory (usually 64 bytes) that cores copy and own as a unit.</dd>
+  <dt>False sharing</dt><dd>Two variables written by different cores that share one cache line, slowing both.</dd>
+  <dt>Striping</dt><dd>Splitting one logical value or lock into several, chosen by hash, to spread contention.</dd>
+  <dt>ABA problem</dt><dd>A CAS succeeds because a value changed from A to something else and back to A.</dd>
+  <dt>Stamp / version</dt><dd>A counter changed on every write, checked together with the value to detect ABA.</dd>
+  <dt>Dummy node</dt><dd>A placeholder node at the front of a linked queue, so head and tail are never null.</dd>
+  <dt>Helping</dt><dd>A thread finishing another thread's half-done step, so a paused thread blocks nobody.</dd>
+  <dt>Forwarding node</dt><dd>A marker in a ConcurrentHashMap bin that says "this bin moved to the new table".</dd>
+  <dt>Copy-on-write</dt><dd>Writers copy the data, change the copy and publish it; readers never lock.</dd>
+  <dt>BlockingQueue</dt><dd>A queue whose take waits while empty and whose put waits while full.</dd>
+  <dt>Back-pressure</dt><dd>Slowing a producer down when the consumer cannot keep up.</dd>
+  <dt>Ring buffer</dt><dd>A fixed array used as a circle; slot = sequence &amp; (size − 1).</dd>
+  <dt>Single-writer principle</dt><dd>Only one thread ever writes a given variable, so no CAS or lock is needed for it.</dd>
+  <dt>Work stealing</dt><dd>Idle workers take tasks from the far end of busy workers' deques.</dd>
+  <dt>Optimistic read</dt><dd>Reading without a lock, then checking a version to see whether a write happened.</dd>
+  <dt>Pinning</dt><dd>A virtual thread that cannot leave its carrier thread while blocked.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A field <code>volatile long hits</code> is incremented with <code>hits++</code> by 50 threads. Is the count right?</summary><p>No. volatile makes each read and each write visible, but <code>hits++</code> is still a read and a separate write, and another thread can write in between. Use <code>AtomicLong</code> or <code>LongAdder</code>.</p></details>
+<details class="check"><summary>Two threads each run <code>count++</code> once, starting from 0. What values can count end with, and in how many of the 20 interleavings is it right?</summary><p>1 or 2. It is 2 only when one thread's write comes before the other thread's read, which leaves 2 of the 20 orders of the six steps.</p></details>
+<details class="check"><summary>Why does a CAS-based increment never lose an update, although threads still overlap?</summary><p>The write happens only if memory still holds the value the thread read. If another thread wrote in between, the CAS fails, nothing is written, and the thread reads the new value and retries.</p></details>
+<details class="check"><summary>A Treiber stack in Java allocates a new node for every push. Can it suffer from ABA?</summary><p>Not through node reuse: while a thread holds a reference to node A, the garbage collector cannot free A, so a new node is never the same object. ABA comes back if you pool and reuse nodes yourself.</p></details>
+<details class="check"><summary>In a Michael-Scott queue, a producer pauses after linking its node but before moving tail. What does the next producer do?</summary><p>It reads tail, sees tail.next is not null, and moves tail forward itself with a CAS (helping). Then it retries and links its own node after the real last node.</p></details>
+<details class="check"><summary>A ConcurrentHashMap has 16 bins. Key 37 is being moved during a resize to 32 bins. Which new bins can it go to, and which does it?</summary><p>Its old bin is 37 &amp; 15 = 5. In the new table it goes to 5 or 5 + 16 = 21, decided by the bit worth 16: 37 &amp; 16 = 0, so it stays in bin 5.</p></details>
+<details class="check"><summary>A pool has core 4, max 16 and a <code>LinkedBlockingQueue</code> with no bound. 100 slow tasks arrive at once. How many threads run them?</summary><p>4. The first 4 tasks start core threads; the unbounded queue accepts every other task, so the condition "queue refused" that would start extra threads never happens.</p></details>
+<details class="check"><summary>A ring buffer has 1,024 slots. Where does sequence 5,000 go, and when may the producer write it?</summary><p>Slot 5000 &amp; 1023 = 904. It may write once the slowest consumer has processed sequence 5000 − 1024 = 3976, the previous event in that slot.</p></details>
+
+<div class="pager">
+  <a class="prev" href="39-distributed-algorithms.html"><div class="dir">← Previous</div><div class="name">39 · Distributed algorithms</div></a>
+  <a class="next" href="41-memory-management.html"><div class="dir">Next →</div><div class="name">41 · Memory management</div></a>
+</div>
+</div>
+</body>
+</html>
