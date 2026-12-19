@@ -1,0 +1,619 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>46 · Query execution — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/46-query-execution.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Query execution: how PostgreSQL runs your SQL</h1>
+<p class="subtitle">The algorithms between your repository method and the rows it gets back: scans, three join algorithms, sorting that spills to disk, a cost-based planner that guesses row counts, and the row versions that let readers and writers work at the same time.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside PostgreSQL, and the same ideas in MySQL, SQL Server, Oracle, SQLite, Spark SQL, Presto/Trino and DuckDB</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>PostgreSQL turns your SQL into a tree of small operators that pull rows from each other one at a time. A planner chooses that tree by <b>estimating</b> how many rows each step produces and pricing each choice in page reads. Almost every slow query is the planner choosing well for the wrong row count, or a step that ran out of memory and spilled to disk.</p>
+  <div class="facts">
+    <div class="fact"><b>3 joins</b><span>nested loop, hash, merge. Each is the best choice for some sizes.</span></div>
+    <div class="fact"><b>4.0 vs 1.0</b><span>default <code>random_page_cost</code> vs <code>seq_page_cost</code>: a random page is priced at four sequential ones.</span></div>
+    <div class="fact"><b>4 MB</b><span>default <code>work_mem</code> for each sort or hash before it spills to temp files.</span></div>
+    <div class="fact"><b>12</b><span>FROM items (default <code>geqo_threshold</code>) where exhaustive join-order search gives way to a genetic search.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>B+ trees and the heap</strong> (<a href="30-storage-engines.html#postgres">30 · How Postgres uses B+ trees</a>). A table is a <dfn>heap</dfn>: unordered 8 KB pages of rows. An index is a separate B+ tree whose leaf entries hold a key and a <dfn>TID</dfn> (tuple id: the row's page number and slot in that page). This page does not re-teach either; it uses them.</li>
+  <li><strong>Hash tables</strong> (<a href="29-hashing-at-scale.html#chaining">29 · Chaining</a>). Hash a key to a bucket, keep a short chain per bucket: lookups cost O(1) on average.</li>
+  <li><strong>External sorting</strong> (<a href="06-sorting.html#external">06 · External sort</a>). When data does not fit in memory, sort chunks that do, write them out, then merge them.</li>
+  <li><strong>Top-k with a heap</strong> (<a href="12-heaps.html#topk">12 · Top-k</a>). To keep the k smallest items of a stream, keep a max-heap of size k and evict its top when something smaller arrives.</li>
+  <li><strong>DP over subsets</strong> (<a href="20-dp-advanced.html#bitmask">20 · Bitmask DP</a>). Number the items, use a bitmask for each subset, and build the answer for a set from answers for its smaller subsets.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Why a Java developer should look inside the executor</h2>
+<p><strong>The problem.</strong> A monthly report runs <code>SELECT … FROM orders JOIN customers … WHERE region = 'EU' AND created_at &gt; …</code>. In January it took 300 ms. By June the <code>orders</code> table has grown from 2 million to 20 million rows and the same query takes 30 seconds. Nothing in your code changed. The database's <em>plan</em> changed, or it did not change when it should have.</p>
+<p><strong>The obvious fix, and why it fails.</strong> Adding an index on every column you filter on is the usual reflex. Sometimes it works. Often the new index is ignored, or it makes the query slower, or it makes every <code>INSERT</code> slower and the report no faster. Without knowing how the database chooses between a full scan and an index, or between three join algorithms, you are guessing.</p>
+<p><strong>What this page gives you.</strong> SQL says <em>what</em> rows you want, never <em>how</em> to get them. PostgreSQL's <dfn>planner</dfn> (the part that picks the method) chooses the how from many candidates by estimating the cost of each. Its <dfn>executor</dfn> (the part that runs the chosen method) then runs a handful of classic algorithms: a few scans, three joins, a sort, two aggregations. Once you know them, <code>EXPLAIN</code> output stops being noise and the 30-second report becomes a diagnosis.</p>
+
+<!-- ============================================================ -->
+<h2 id="pipeline">From SQL text to rows: parse, rewrite, plan, execute</h2>
+<p>Every statement goes through four stages inside the server process that serves your connection.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 150" role="img" aria-label="SQL text flows through parser, rewriter, planner and executor">
+  <defs><marker id="p46f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box s" x="6" y="12" width="98" height="46" rx="8"/><text class="f-t" x="55" y="33" text-anchor="middle">Parser</text><text class="f-s" x="55" y="50" text-anchor="middle">text → tree</text>
+  <rect class="f-box s" x="116" y="12" width="98" height="46" rx="8"/><text class="f-t" x="165" y="33" text-anchor="middle">Rewriter</text><text class="f-s" x="165" y="50" text-anchor="middle">views, rules</text>
+  <rect class="f-box a" x="226" y="12" width="98" height="46" rx="8"/><text class="f-t" x="275" y="33" text-anchor="middle">Planner</text><text class="f-s" x="275" y="50" text-anchor="middle">cheapest plan</text>
+  <rect class="f-box g" x="336" y="12" width="98" height="46" rx="8"/><text class="f-t" x="385" y="33" text-anchor="middle">Executor</text><text class="f-s" x="385" y="50" text-anchor="middle">pull rows</text>
+  <path class="f-line" d="M104,35 H114" marker-end="url(#p46f1)"/><path class="f-line" d="M214,35 H224" marker-end="url(#p46f1)"/><path class="f-line" d="M324,35 H334" marker-end="url(#p46f1)"/>
+  <rect class="f-box y" x="226" y="94" width="98" height="46" rx="8"/><text class="f-t" x="275" y="115" text-anchor="middle">Statistics</text><text class="f-s" x="275" y="132" text-anchor="middle">pg_statistic</text>
+  <path class="f-line f-dash" d="M275,92 V60" marker-end="url(#p46f1)"/>
+  <rect class="f-box" x="336" y="94" width="98" height="46" rx="8"/><text class="f-t" x="385" y="115" text-anchor="middle">Storage</text><text class="f-s" x="385" y="132" text-anchor="middle">pages, buffers</text>
+  <path class="f-line f-dash" d="M385,92 V60" marker-end="url(#p46f1)"/>
+  <text class="f-s" x="6" y="110">The planner reads</text><text class="f-s" x="6" y="126">statistics, never data.</text>
+</svg>
+<figcaption>The planner works from statistics gathered by ANALYZE. Only the executor touches table pages.</figcaption>
+</figure>
+<ol class="steps">
+  <li><b>Parse.</b> Check the syntax and build a <dfn>query tree</dfn>: which tables, which columns, which conditions. Names are resolved against the system catalogs here, which is why a typo in a column name fails before anything runs.</li>
+  <li><b>Rewrite.</b> Apply stored rules. The main use: a query on a view is rewritten into a query on the view's base tables, so the planner sees through views.</li>
+  <li><b>Plan.</b> Generate the possible ways to run the query (paths), estimate the cost of each, keep the cheapest. For a single table there is always a sequential scan path, plus one per usable index. For joins, every join order and every join method is a candidate.</li>
+  <li><b>Execute.</b> Walk the chosen plan tree and produce rows. The PostgreSQL docs call it "a demand-pull pipeline": each time a plan node is called, it must deliver one more row or report that it is done.</li>
+</ol>
+<div class="note"><p><strong>Prepared statements.</strong> Your JDBC driver and Hibernate send parameterised SQL (<code>WHERE id = $1</code>). PostgreSQL can then skip parsing on later calls and, after several executions, may switch to a <dfn>generic plan</dfn> that ignores the actual parameter values. That saves planning time, but a generic plan can be wrong for an unusual value. The setting <code>plan_cache_mode</code> controls this.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="iterator">The iterator model: every operator has next()</h2>
+<p><strong>The concrete problem.</strong> <code>SELECT * FROM users WHERE age &gt; 30 LIMIT 2</code> on a table of 10 million rows. The obvious way to run it is in phases: read the table into a list, filter the list into another list, take the first two. That needs memory for 10 million rows and reads all of them to return two.</p>
+<p><strong>The idea.</strong> Make every operator a Java-style <code>Iterator</code>. Each plan node has <code>open()</code>, <code>next()</code> and <code>close()</code>. A node's <code>next()</code> calls <code>next()</code> on its child as often as it needs, does its small job, and returns one row (or "end"). The root is called by the client. This is the <dfn>Volcano</dfn> or <dfn>iterator model</dfn>, named after the research system that described it in the early 1990s, and nearly every row-store database executes this way.</p>
+<div class="analogy"><div class="ico">☕</div><div><div class="t">Like chaining Java Streams, with the pull made explicit</div><p><code>users.stream().filter(u -&gt; u.age() &gt; 30).limit(2)</code> also reads only as many users as it needs. A Java stream pulls elements through its stages lazily; so does a PostgreSQL plan. The difference: the plan's stages are chosen at runtime by the planner, not written by you.</p></div></div>
+<figure class="viz" data-viz="p46-volcano" data-title="A plan tree pulling rows with next()" data-hint="Press Play and watch how few rows the scan reads. Then switch to ORDER BY … LIMIT: the Sort node must read everything first. Change the limit or the ages and compare the 'rows read' chip."></figure>
+<p>The widget shows the two kinds of operator you will meet in every plan:</p>
+<div class="versus">
+  <div><h4>Pipelined (streaming)</h4><ul><li>Returns a row as soon as it has one</li><li>Holds only the current row</li><li>Seq Scan, Index Scan, Filter, Limit, the probe side of a Hash Join, Nested Loop, Merge Join</li></ul><div class="pick">First row arrives fast; LIMIT can stop the work early.</div></div>
+  <div><h4>Blocking</h4><ul><li>Must consume all input before its first output</li><li>Needs memory (<code>work_mem</code>) or temp files</li><li>Sort, HashAggregate, the build side of a Hash Join (the Hash node)</li></ul><div class="pick">EXPLAIN shows a large startup cost for these.</div></div>
+</div>
+<p>This is the meaning of the two numbers in <code>cost=0.00..445.00</code> in EXPLAIN output: the <dfn>startup cost</dfn> (work before the first row can come out) and the <dfn>total cost</dfn> (work to return all rows). A pipelined plan has a startup cost near zero. Under a <code>LIMIT</code>, the planner prefers plans with a low startup cost, because it will stop early.</p>
+<p>Here are the operators from the widget as Java code. Full, runnable file: <code>code/46-query-execution/VolcanoOperators.java</code>.</p>
+<pre class="code"><code>interface Operator { void open(); int[] next(); void close(); }   // next() == null: no more rows
+
+/** Pulls from the child until a row passes the predicate. */
+static final class Filter implements Operator {
+    private final Operator child; private final Predicate&lt;int[]&gt; pred;
+    Filter(Operator child, Predicate&lt;int[]&gt; pred) { this.child = child; this.pred = pred; }
+    public void open() { child.open(); }
+    public int[] next() {
+        for (int[] r = child.next(); r != null; r = child.next()) if (pred.test(r)) return r;
+        return null;
+    }
+    public void close() { child.close(); }
+}
+
+/** Stops asking its child once it has returned n rows. */
+static final class Limit implements Operator {
+    private final Operator child; private final int n; private int done;
+    Limit(Operator child, int n) { this.child = child; this.n = n; }
+    public void open() { child.open(); done = 0; }
+    public int[] next() {
+        if (done == n) return null;               // never touches the child again
+        int[] r = child.next();
+        if (r != null) done++;
+        return r;
+    }
+    public void close() { child.close(); }
+}
+
+/** Blocking: open() drains the child completely, sorts, then next() hands rows out. */
+static final class Sort implements Operator {
+    private final Operator child; private final Comparator&lt;int[]&gt; cmp;
+    private List&lt;int[]&gt; buf; private int pos;
+    Sort(Operator child, Comparator&lt;int[]&gt; cmp) { this.child = child; this.cmp = cmp; }
+    public void open() {
+        child.open(); buf = new ArrayList&lt;&gt;();
+        for (int[] r = child.next(); r != null; r = child.next()) buf.add(r);
+        buf.sort(cmp); pos = 0;
+    }
+    public int[] next() { return pos &lt; buf.size() ? buf.get(pos++) : null; }
+    public void close() { child.close(); buf = null; }
+}</code></pre>
+<div class="why"><p><strong>The cost of the model.</strong> One virtual call per row per operator is cheap for disk-bound work but adds up in analytics over billions of in-memory rows. Column stores such as DuckDB and ClickHouse pass <em>batches</em> of a thousand or so values per call (vectorised execution), and some engines compile the whole plan into one tight loop. PostgreSQL stays row-at-a-time, and can JIT-compile expressions for expensive queries (the <code>jit</code> setting: on by default in versions 12 to 18, while the current development source turns the default off).</p></div>
+
+<!-- ============================================================ -->
+<h2 id="scans">Access paths: four ways to read a table</h2>
+<p>The leaves of every plan read a table. PostgreSQL has four main ways, and choosing among them is the planner's most frequent decision.</p>
+<div class="tablewrap"><table>
+  <tr><th>Path</th><th>What it does</th><th>Good when</th></tr>
+  <tr><td><b>Seq Scan</b></td><td>Reads every page of the heap in order and tests each row.</td><td>A large share of rows match, or the table is small.</td></tr>
+  <tr><td><b>Index Scan</b></td><td>Walks the B+ tree to the first matching key, then follows the leaf entries in key order, fetching each row from the heap by its TID.</td><td>Few rows match, or you need rows in index order (ORDER BY, merge join).</td></tr>
+  <tr><td><b>Index Only Scan</b></td><td>Like an index scan, but answers from the index entries alone and skips the heap when the page is marked all-visible.</td><td>The index contains every column the query needs and the table is mostly vacuumed.</td></tr>
+  <tr><td><b>Bitmap Index Scan + Bitmap Heap Scan</b></td><td>First collects the TIDs of all matches into a bitmap of pages, then reads those heap pages in physical order, each once.</td><td>A middle share of rows match, or several indexes are combined with AND / OR.</td></tr>
+</table></div>
+<p><strong>Why the index scan is not always faster.</strong> Reading pages in order lets the disk and the operating system read ahead; one sequential 8 KB read is cheap. An index scan's heap fetches jump to wherever each row happens to live. If 5% of a 1-million-row table matches and the rows are spread out, that is 50,000 jumps, more than the 14,000 or so pages the whole table occupies. The seq scan wins.</p>
+<p><strong>Why the bitmap scan sorts by page.</strong> The bitmap scan fixes the jumping. Step 1 reads only the index and sets one bit per heap page that holds a match. Step 2 visits those pages in page order, each exactly once, and takes all matching rows from each. The PostgreSQL docs put it directly: the upper node "sorts the row locations identified by the index into physical order before reading them, to minimize the cost of separate fetches". Watch it happen:</p>
+<figure class="viz" data-viz="p46-bitmap" data-title="Index scan vs bitmap scan: which pages, in which order" data-hint="Play the index scan and count the page reads and backward jumps. Switch to Bitmap scan and play again. Press New TIDs or add matching rows to see the gap grow."></figure>
+<p>Two details of real bitmap scans:</p>
+<ul>
+  <li><strong>Recheck.</strong> If the bitmap would not fit in <code>work_mem</code>, PostgreSQL makes parts of it <dfn>lossy</dfn>: it remembers only "this page has matches", not which rows. The heap scan must then test the condition again on every row of those pages. EXPLAIN shows this as <code>Recheck Cond</code> and <code>Heap Blocks: exact=… lossy=…</code>.</li>
+  <li><strong>Combining indexes.</strong> Two bitmaps from two indexes can be ANDed or ORed (<code>BitmapAnd</code>, <code>BitmapOr</code>) before touching the heap. This is how <code>WHERE a = 1 OR b = 2</code> can use two separate indexes.</li>
+</ul>
+<p><strong>Index-only scans and the visibility map.</strong> An index entry says nothing about whether its row version is visible to your transaction (more on that in <a href="#mvcc">MVCC</a>). So even when the index holds every column you need, PostgreSQL must check visibility. It keeps a <dfn>visibility map</dfn>: one bit per heap page meaning "every row here is visible to everyone". VACUUM sets these bits; any change to the page clears them. If the bit is set, the heap fetch is skipped. On a table that changes constantly, few bits are set and the "index-only" scan still visits the heap. EXPLAIN ANALYZE reports this as <code>Heap Fetches: N</code>.</p>
+
+<h3>Selectivity decides the access path</h3>
+<p>The <dfn>selectivity</dfn> of a condition is the share of rows that pass it (0.01 means 1%). The planner estimates it, prices each path at that selectivity, and picks the cheapest. Here are the three curves, using a simplified version of PostgreSQL's own cost formulas from <code>costsize.c</code>:</p>
+<figure class="viz" data-viz="p46-access" data-title="Seq scan, index scan or bitmap scan?" data-tag="trade-off" data-hint="Slide the matching share from 0.001% to 100% and watch the cheapest path change. Then raise the correlation to 1.0 (rows stored in index order), switch random_page_cost to 1.1, and try the covering index."></figure>
+<ul>
+  <li><strong>Seq scan</strong> is a flat line: it reads every page whatever the condition. Its cost is <code>pages × seq_page_cost + rows × cpu_tuple_cost</code> (plus a small charge per condition checked).</li>
+  <li><strong>Index scan</strong> starts cheapest and rises steeply, because each extra row may be another random page at <code>random_page_cost</code>. The <dfn>correlation</dfn> statistic (how closely the physical row order follows the index order, from -1 to 1) bends it down: when the table is stored in key order, the matching rows sit on neighbouring pages. PostgreSQL blends the two extremes using the correlation squared.</li>
+  <li><strong>Bitmap scan</strong> sits between them: a bit more start-up work, but each heap page is read once and the per-page price falls toward <code>seq_page_cost</code> as more of the table is read.</li>
+</ul>
+<div class="tip"><p><strong>On SSDs, lower random_page_cost.</strong> The docs explain that random access to storage is normally much more than four times slower than sequential access, and that 4.0 is lower because most random reads are assumed to hit a cache. On SSDs and in cloud databases many teams set it to 1.1 to 2. Move the toggle in the widget: the index scan stays cheapest up to a much larger share of rows.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="joins">Join algorithms: nested loop, hash, merge</h2>
+<p><strong>The concrete problem.</strong> <code>orders</code> has 1 million rows, <code>customers</code> has 100,000. You want each order with its customer. The obvious method, for each order look at every customer, makes 100 billion comparisons. At 100 million comparisons a second that is 17 minutes. Real databases answer in about a second, using one of three algorithms. Try all three on small tables first:</p>
+<figure class="viz" data-viz="p46-join" data-title="Three ways to join R and S on a key" data-hint="Play the hash join: build the buckets from S, then probe them with R. Switch to Nested loop and Merge join and compare the comparison count. Type your own keys, with duplicates, to see how each handles them."></figure>
+
+<h3>Nested loop join</h3>
+<p>For each row of the <dfn>outer</dfn> input (the left child in EXPLAIN), scan the <dfn>inner</dfn> input (the right child) and output every pair whose keys match. It costs |R| × |S| comparisons, because every pair is tested. That sounds hopeless, but it has two strengths: it needs no memory and no setup, and it works for any join condition, including <code>&lt;</code>, <code>LIKE</code> or a function call.</p>
+<p><strong>With an index on the inner key</strong>, the nested loop becomes the best plan for small outer inputs. For each outer row, one index descent finds the matches: O(log |S|) page touches instead of |S| comparisons. In EXPLAIN this is a <code>Nested Loop</code> whose inner child is an <code>Index Scan</code> with <code>Index Cond: (t2.id = t1.customer_id)</code> and <code>loops=N</code>. Fetching one order and its customer, or 20 orders on one page of a screen, is always this plan.</p>
+<p>Since PostgreSQL 14, the planner can also put a <code>Memoize</code> node above the inner index scan. It caches the inner result for each distinct outer key, which helps when the same keys repeat many times on the outer side.</p>
+
+<h3 id="hashjoin">Hash join: build, probe, and batches</h3>
+<p>Read the smaller input once and build an in-memory hash table on the join key (the <dfn>build</dfn> phase; EXPLAIN shows it as a <code>Hash</code> node). Then stream the larger input and, for each row, look up its key (the <dfn>probe</dfn> phase). Each input is read once and each probe is O(1) on average, so the cost is O(|R| + |S|). It works only for equality conditions, because a hash says nothing about order.</p>
+<p><strong>When the build side does not fit.</strong> The hash table may use <code>work_mem × hash_mem_multiplier</code>: 4 MB × 2.0 = 8 MB by default (the multiplier was 1.0 in versions 13 and 14 and became 2.0 in 15). If the inner side is bigger, PostgreSQL splits the work into <dfn>batches</dfn> by a few bits of each key's hash. This is the <dfn>hybrid hash join</dfn>. It improves on the older <dfn>Grace hash join</dfn>, which wrote every partition to disk before joining any, by keeping batch 0 in memory the whole time:</p>
+<ol class="steps">
+  <li><b>Partition the inner side.</b> Rows of batch 0 go into the in-memory hash table. Rows of every other batch are written to a temp file for that batch.</li>
+  <li><b>Probe with the outer side.</b> Outer rows of batch 0 are probed at once. All other outer rows are written to their batch's temp file. Matching keys always land in the same batch, because they have the same hash.</li>
+  <li><b>Process the remaining batches one at a time.</b> Load batch i's inner file into a fresh hash table, then stream batch i's outer file through it.</li>
+  <li><b>Grow at run time.</b> The number of batches is always a power of two. If a batch turns out too big when loaded, the executor doubles the count, which splits each batch into two, and moves rows that now belong to a later batch out to its file.</li>
+</ol>
+<p>Each spilled row is written once and read once, so a hash join that needs 8 batches still costs only about three passes over the data. The trap is <dfn>skew</dfn>: if one key value has more rows than fit in memory, splitting by hash cannot separate them. The source comments say the executor then stops doubling for that join and lets the batch exceed the limit. For the most common values in the outer input, PostgreSQL also keeps a separate small "skew" hash table, so those rows are joined without being spilled.</p>
+<p>EXPLAIN ANALYZE prints the result on the Hash node: <code>Buckets: 1024 Batches: 1 Memory Usage: 35kB</code>. <code>Batches</code> above 1 means the join spilled to disk.</p>
+<pre class="code"><code>static List&lt;int[]&gt; join(List&lt;int[]&gt; outer, List&lt;int[]&gt; inner, int memRows) {
+    int nbatch = 1;
+    while ((long) inner.size() &gt; (long) memRows * nbatch) nbatch *= 2;   // planner's estimate
+    List&lt;List&lt;int[]&gt;&gt; innerFiles = new ArrayList&lt;&gt;(), outerFiles = new ArrayList&lt;&gt;();
+    for (int b = 0; b &lt; 1024; b++) { innerFiles.add(new ArrayList&lt;&gt;()); outerFiles.add(new ArrayList&lt;&gt;()); }  // one "temp file" per batch
+    Map&lt;Integer, List&lt;int[]&gt;&gt; table = new HashMap&lt;&gt;();
+    int inTable = 0;
+    for (int[] s : inner) {                              // batch 0 stays in memory
+        int b = batchOf(s[0], nbatch);
+        if (b == 0) { table.computeIfAbsent(s[0], x -&gt; new ArrayList&lt;&gt;()).add(s); inTable++; }
+        else innerFiles.get(b).add(s);
+    }
+    List&lt;int[]&gt; out = new ArrayList&lt;&gt;();
+    for (int cur = 0; cur &lt; nbatch; cur++) {
+        if (cur &gt; 0) { /* load batch cur from its file, re-routing rows that moved */ }
+        while (inTable &gt; memRows &amp;&amp; nbatch &lt; 1024) {
+            nbatch *= 2;            // split: rows whose new batch != cur go to later files
+            /* ... move them out; stop if nothing moved (one key fills the batch) ... */
+        }
+        List&lt;int[]&gt; probe = cur == 0 ? outer : outerFiles.get(cur);
+        for (int[] r : probe) {
+            int b = batchOf(r[0], nbatch);
+            if (b != cur) { outerFiles.get(b).add(r); continue; }   // belongs to a later batch
+            List&lt;int[]&gt; hits = table.get(r[0]);
+            if (hits != null) for (int[] s : hits) out.add(new int[]{r[0], r[1], s[1]});
+        }
+    }
+    return out;
+}</code></pre>
+<p>That is a shortened excerpt. The full version, which is checked against a brute-force join on 300 random inputs and asserts that no hash table outgrows its memory, is <code>code/46-query-execution/HashJoin.java</code>.</p>
+
+<h3 id="mergejoin">Merge join: two sorted inputs, two cursors</h3>
+<p>If both inputs are sorted on the join key, walk them together like the merge step of merge sort: compare the two current keys, advance the side with the smaller key, and output pairs when they are equal. Each input is read once, so the merge itself is O(|R| + |S|). Duplicates need care: when several rows on each side share a key, every pair must come out. PostgreSQL <em>marks</em> the start of the inner group and <em>restores</em> to it for each matching outer row.</p>
+<pre class="code"><code>static List&lt;int[]&gt; join(List&lt;int[]&gt; r, List&lt;int[]&gt; s) {       // both sorted by row[0]
+    List&lt;int[]&gt; out = new ArrayList&lt;&gt;();
+    int i = 0, j = 0;
+    while (i &lt; r.size() &amp;&amp; j &lt; s.size()) {
+        int a = r.get(i)[0], b = s.get(j)[0];
+        if (a &lt; b) i++;                                // r is behind: advance it
+        else if (a &gt; b) j++;                           // s is behind: advance it
+        else {
+            int mark = j;                              // start of the inner group with key a
+            while (i &lt; r.size() &amp;&amp; r.get(i)[0] == a) {
+                for (j = mark; j &lt; s.size() &amp;&amp; s.get(j)[0] == a; j++)
+                    out.add(new int[]{a, r.get(i)[1], s.get(j)[1]});
+                i++;
+            }
+        }
+    }
+    return out;
+}</code></pre>
+<p>The catch is the sort. If an input is not already ordered, a Sort node must run first at O(n log n), and it may spill. Merge join wins when both sides arrive sorted for free: from index scans on the join keys, or because the query also needs <code>ORDER BY</code> on that key. It also handles very large inputs gracefully, because sorting degrades smoothly when memory runs out.</p>
+
+<h3 id="joincost">Which join for which sizes</h3>
+<p>Now scale up. The widget prices the four strategies in PostgreSQL's units (one sequential page read = 1) with a deliberately simple model. Change the table sizes, the memory and whether an index or sorted input is available:</p>
+<figure class="viz" data-viz="p46-joincost" data-title="The four join strategies, priced" data-tag="trade-off" data-hint="Start with 100k outer and 10k inner rows. Drop the outer side to 10 rows: the indexed nested loop wins. Raise both to 100M with 4 MB: watch the hash batches. Then pick 'already sorted'."></figure>
+<div class="decide">
+  <div><span>Few outer rows, index on the inner join key</span><span>→</span><span>Nested Loop + Index Scan (OLTP lookups, a page of results)</span></div>
+  <div><span>Large inputs, equality condition, smaller side fits in memory</span><span>→</span><span>Hash Join (reports, analytics)</span></div>
+  <div><span>Both inputs already sorted on the key, or the result must be sorted anyway</span><span>→</span><span>Merge Join</span></div>
+  <div><span>Non-equality condition (<code>&lt;</code>, <code>BETWEEN</code>, function)</span><span>→</span><span>Nested Loop is the only option</span></div>
+  <div><span>Both tables tiny</span><span>→</span><span>Any. Nested Loop has no set-up cost.</span></div>
+</div>
+<div class="warn"><p><strong>The nested loop that should have been a hash join.</strong> The planner chooses a nested loop because it believes the outer side returns 10 rows. It actually returns 200,000. The inner index scan now runs 200,000 times, each a few random page reads. The query that was planned as 5 ms takes minutes. This is the most common bad plan in PostgreSQL, and the cause is never the join algorithm: it is a row estimate that was wrong by four orders of magnitude. The next sections explain where estimates come from and how to spot this in EXPLAIN.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="sort">Sorting: in memory, on disk, and the top N</h2>
+<p><code>ORDER BY</code>, <code>DISTINCT</code>, merge joins, window functions and <code>GROUP BY</code> without hashing all need sorted rows. PostgreSQL's sort has three modes, and EXPLAIN ANALYZE names the one it used in <code>Sort Method:</code>.</p>
+<ul>
+  <li><strong><code>quicksort</code></strong>: all rows fit in <code>work_mem</code>. Collect them into an array, sort it in memory, hand them out.</li>
+  <li><strong><code>external merge</code></strong>: they do not fit. This is the textbook <dfn>external merge sort</dfn>. Fill memory, sort it with quicksort, write it out as a sorted <dfn>run</dfn>; repeat until the input ends. Then merge the runs with a min-heap holding the front row of each, as in <a href="12-heaps.html#merge">merging k sorted lists</a>, until one run remains.</li>
+  <li><strong><code>top-N heapsort</code></strong>: there is a <code>LIMIT k</code> above the sort. Once more than 2k rows have arrived, the sort switches to a bounded heap that keeps only the k best rows seen so far. Memory O(k), time O(n log k), no temp files.</li>
+</ul>
+<figure class="viz" data-viz="p46-extsort" data-title="External merge sort with tiny memory" data-hint="Press Play with memory 4 and fan-in 2. Then set memory to 2 (more runs, more passes) or fan-in to 4 (fewer passes). Switch to LIMIT 3 to see the bounded heap."></figure>
+<p><strong>Counting the cost.</strong> With n rows and memory for M rows, pass 0 makes ⌈n / M⌉ runs. Each merge pass combines F runs at a time (the <dfn>fan-in</dfn>), so the number of merge passes is ⌈log<sub>F</sub>(n / M)⌉: "how many times you can divide the number of runs by F before one is left". Every pass reads and writes every row once. PostgreSQL picks F from the memory it has: about <code>work_mem</code> divided by 272 KB of buffer per input run, at least 6 and at most 500. So 4 MB gives a fan-in of 15, and a sort of 1 GB with 4 MB of memory makes about 250 runs and needs 3 merge passes. With 64 MB, the 16 runs merge in one pass. Since version 15 the merge is a balanced k-way merge; earlier versions used Knuth's polyphase merge.</p>
+<pre class="code"><code>static int[] sort(int[] input, int memRows, int fanIn) {
+    List&lt;int[]&gt; runs = new ArrayList&lt;&gt;();
+    for (int i = 0; i &lt; input.length; i += memRows) {          // pass 0: run generation
+        int[] run = Arrays.copyOfRange(input, i, Math.min(input.length, i + memRows));
+        Arrays.sort(run);
+        runs.add(run);
+    }
+    if (runs.size() &lt;= 1) return runs.isEmpty() ? new int[0] : runs.get(0);   // fit in memory
+    while (runs.size() &gt; 1) {                                   // merge passes
+        List&lt;int[]&gt; next = new ArrayList&lt;&gt;();
+        for (int g = 0; g &lt; runs.size(); g += fanIn)
+            next.add(merge(runs.subList(g, Math.min(runs.size(), g + fanIn))));
+        runs = next;
+    }
+    return runs.get(0);
+}
+
+/** k-way merge: the heap holds one entry {value, run, position} per run. */
+static int[] merge(List&lt;int[]&gt; runs) {
+    int total = 0;
+    for (int[] r : runs) total += r.length;
+    int[] out = new int[total];
+    PriorityQueue&lt;int[]&gt; heap = new PriorityQueue&lt;&gt;(Comparator.comparingInt((int[] e) -&gt; e[0]));
+    for (int r = 0; r &lt; runs.size(); r++) if (runs.get(r).length &gt; 0) heap.add(new int[]{runs.get(r)[0], r, 0});
+    int n = 0;
+    while (!heap.isEmpty()) {
+        int[] e = heap.poll();
+        out[n++] = e[0];
+        int[] run = runs.get(e[1]);
+        if (e[2] + 1 &lt; run.length) heap.add(new int[]{run[e[2] + 1], e[1], e[2] + 1});
+    }
+    return out;
+}</code></pre>
+<p>The full file, <code>ExternalSort.java</code>, also has the top-N heap and asserts the pass count on 300 random inputs.</p>
+
+<h3 id="aggregate">Aggregation: HashAggregate or GroupAggregate</h3>
+<p><code>SELECT customer_id, sum(total) FROM orders GROUP BY customer_id</code> has two classic algorithms, mirroring hash join and merge join:</p>
+<div class="versus">
+  <div><h4>HashAggregate</h4><ul><li>One hash table entry per group, holding the running sum</li><li>Reads the input once, in any order</li><li>Blocking: no group is final until the input ends</li><li>Memory grows with the number of groups</li></ul><div class="pick">Pick for unsorted input with a moderate number of groups.</div></div>
+  <div><h4>GroupAggregate</h4><ul><li>Input sorted by the group key</li><li>Keeps one running sum; outputs it when the key changes</li><li>Pipelined: groups stream out in order</li><li>Memory O(1), but needs the sort</li></ul><div class="pick">Pick when the input is already sorted (an index) or there are very many groups.</div></div>
+</div>
+<p>Since version 13, a HashAggregate that outgrows <code>hash_mem</code> no longer just uses more memory: it keeps updating the groups already in its table, writes rows of new groups to partitioned temp files, and processes those partitions afterwards. EXPLAIN ANALYZE then shows <code>Batches:</code> and <code>Disk Usage:</code> on the HashAggregate node.</p>
+<div class="note"><p><strong>work_mem is per operation, not per query.</strong> The docs warn that one complex query can run several sorts and hash tables at once, each allowed its own <code>work_mem</code>, and many sessions can do so at the same time. A report with 5 hash joins in 50 connections could in principle use 5 × 50 × 8 MB = 2 GB. Raise <code>work_mem</code> per session or per query (<code>SET LOCAL work_mem = '256MB'</code> inside the report's transaction), not globally.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="stats">Statistics and row estimates</h2>
+<p>Every decision so far depended on one number: how many rows does each step produce? The planner never counts; it estimates from statistics collected by <code>ANALYZE</code> (autovacuum runs it for you after enough rows change). ANALYZE reads a random sample of 300 × <code>default_statistics_target</code> rows, which with the default target of 100 is 30,000 rows, and stores per column:</p>
+<div class="tablewrap"><table>
+  <tr><th><code>pg_stats</code> column</th><th>Meaning</th><th>Used for</th></tr>
+  <tr><td><code>null_frac</code></td><td>Share of rows that are NULL</td><td><code>IS NULL</code>, and removed from every other estimate</td></tr>
+  <tr><td><code>n_distinct</code></td><td>Number of distinct values; a negative number means a fraction of the row count (−1: all distinct)</td><td>Equality on values not in the MCV list, GROUP BY sizes, join sizes</td></tr>
+  <tr><td><code>most_common_vals</code>, <code>most_common_freqs</code></td><td>The <dfn>MCV list</dfn>: values noticeably more common than the rest, with their exact frequencies</td><td>Equality and range on skewed data</td></tr>
+  <tr><td><code>histogram_bounds</code></td><td>An equal-frequency <dfn>histogram</dfn> of the values not in the MCV list: each bucket holds the same number of rows</td><td>Range conditions (<code>&lt;</code>, <code>BETWEEN</code>)</td></tr>
+  <tr><td><code>correlation</code></td><td>How closely physical row order follows sorted value order, from −1 to 1</td><td>Index scan cost (the slider in the access-path widget)</td></tr>
+</table></div>
+<p><strong>The rules, from the PostgreSQL docs' worked examples.</strong></p>
+<ul>
+  <li><strong>Equality with an MCV value:</strong> selectivity = that value's stored frequency.</li>
+  <li><strong>Equality with any other value:</strong> selectivity = (1 − sum of MCV frequencies − null_frac) / (n_distinct − number of MCVs). In words: the rows not covered by the MCV list are assumed to be spread evenly over the remaining distinct values.</li>
+  <li><strong>Range (<code>x &lt; v</code>):</strong> add the frequencies of MCVs below v exactly, then find v's bucket in the histogram, count the full buckets below it plus a straight-line fraction of its own bucket, and scale by the share of rows not in the MCV list.</li>
+  <li><strong>Estimated rows</strong> = rows in the table × selectivity.</li>
+</ul>
+<figure class="viz" data-viz="p46-estimate" data-title="From statistics to a row estimate" data-hint="Start with x = 3: the estimate matches. Switch to 'histogram only' and see it go wrong on skewed data. Then pick x &lt; value and drag the value across a bucket. Set skew to 0 for evenly spread data."></figure>
+<p>On evenly spread data, everything is close. On skewed data, the MCV list carries the estimate: without it, a common value is underestimated and a rare one overestimated, by large factors. Raise the statistics target for a column with many distinct, skewed values: <code>ALTER TABLE orders ALTER COLUMN status SET STATISTICS 1000</code>, then ANALYZE.</p>
+
+<h3 id="correlated">Why estimates go wrong: correlated columns</h3>
+<p><strong>The problem.</strong> <code>WHERE city = 'Munich' AND country = 'DE'</code>. Suppose 1% of rows have city Munich and 15% have country DE. The planner assumes conditions are <dfn>independent</dfn> (knowing one tells you nothing about the other) and multiplies: 1% × 15% = 0.15%. But every Munich row is in Germany, so the truth is 1%. The estimate is 6.7 times too low. With three or four such conditions, the errors multiply into factors of thousands. That is how a planner comes to expect 10 rows and get 200,000.</p>
+<p><strong>The fix: extended statistics.</strong> Tell PostgreSQL the columns are related:</p>
+<pre class="code"><code>CREATE STATISTICS orders_city_country (dependencies, mcv) ON city, country FROM orders;
+ANALYZE orders;</code></pre>
+<p><code>dependencies</code> records that city mostly determines country, <code>mcv</code> stores the common <em>combinations</em> and their frequencies, and <code>ndistinct</code> counts distinct combinations, which fixes <code>GROUP BY city, country</code> estimates. Other sources of bad estimates: stale statistics after a bulk load (run ANALYZE yourself before the first query), conditions on expressions such as <code>lower(email)</code> (an expression index or expression statistics gives the planner statistics for them), and values that appear after the last ANALYZE, such as today's dates.</p>
+
+<!-- ============================================================ -->
+<h2 id="costs">Cost units: pricing a plan in page reads</h2>
+<p>The planner turns row estimates into a cost in arbitrary units, where by convention reading one page sequentially costs 1.0. The defaults, from the sample configuration file:</p>
+<div class="tablewrap"><table>
+  <tr><th>Setting</th><th>Default</th><th>Meaning</th></tr>
+  <tr><td><code>seq_page_cost</code></td><td>1.0</td><td>read one page as part of a sequential run</td></tr>
+  <tr><td><code>random_page_cost</code></td><td>4.0</td><td>read one page at a random place</td></tr>
+  <tr><td><code>cpu_tuple_cost</code></td><td>0.01</td><td>process one row</td></tr>
+  <tr><td><code>cpu_index_tuple_cost</code></td><td>0.005</td><td>process one index entry</td></tr>
+  <tr><td><code>cpu_operator_cost</code></td><td>0.0025</td><td>evaluate one operator or function call (a comparison, a hash)</td></tr>
+  <tr><td><code>effective_cache_size</code></td><td>4GB</td><td>how much of the data the planner assumes is cached (the OS cache plus shared buffers); nothing is allocated</td></tr>
+</table></div>
+<p><strong>A worked example from the docs.</strong> The test table <code>tenk1</code> has 10,000 rows in 345 pages. A seq scan costs 345 × 1.0 + 10,000 × 0.01 = <b>445</b>. Adding <code>WHERE unique1 &lt; 7000</code> adds one operator call per row, 10,000 × 0.0025 = 25, for 470: the filter does not make a seq scan cheaper, because every row is still read. With <code>WHERE unique1 &lt; 100</code>, the planner switches to a bitmap scan costing about 225.</p>
+<p>Costs are only compared with each other, never with time. A plan of cost 445 says nothing about milliseconds; it says this plan is about half the price of one costing 900. That is why tuning the cost constants (for example <code>random_page_cost</code> on SSDs) changes plans without changing what the plans themselves do.</p>
+
+<!-- ============================================================ -->
+<h2 id="joinorder">Choosing the join order: dynamic programming over subsets</h2>
+<p><strong>The problem.</strong> A join of 4 tables can be done in many orders: ((A⋈B)⋈C)⋈D, (A⋈B)⋈(C⋈D), and so on. The number of join trees grows faster than n!: for 4 tables there are 120, for 10 tables over 17 billion. The costs differ by orders of magnitude, because a bad order builds huge intermediate results that a good order never creates.</p>
+<p><strong>The idea (from IBM's System R optimizer, 1979).</strong> The best plan for a set of tables must be built from the best plans of two smaller sets. So compute the best plan for every subset, smallest first, and store it in a table indexed by the subset's bitmask, exactly the <a href="20-dp-advanced.html#bitmask">DP over subsets</a> from Part 1. For each subset S, try every split into two non-empty halves A and B, and keep the cheapest cost(A) + cost(B) + cost of joining them.</p>
+<figure class="viz" data-viz="p46-dp" data-title="Join order by DP over subsets" data-hint="Press Play and watch each subset reuse the stored winners of its halves. Then make B huge (1000000) or switch to the star query and see the order change."></figure>
+<p>In the widget, each join condition is a foreign key from the larger table to the smaller one, so a join returns one row per row of its larger input, and a pair with no condition between them is a cross product. This toy DP allows cross products, and in the star query it even picks one (two small tables multiplied first); PostgreSQL would normally not consider that plan, as the next list explains. It prices a plan by the rows every step produces, the simplest common cost model; PostgreSQL prices each pair with all three join methods and the real cost constants. For n tables the DP considers about 3<sup>n</sup> splits in total instead of enumerating every tree: 81 for 4 tables, 59,049 for 10. Two practical refinements in PostgreSQL:</p>
+<ul>
+  <li>It first considers joining tables that have a join condition between them, and builds a <dfn>cross product</dfn> (every row with every row) only when there is no other way.</li>
+  <li>At 12 or more FROM items (the default <code>geqo_threshold</code>), 3<sup>n</sup> becomes too slow, and the planner switches to <dfn>GEQO</dfn>, a genetic search that breeds and mutates join orders and keeps good ones. Its plans are good, not guaranteed best. Separately, <code>join_collapse_limit</code> and <code>from_collapse_limit</code> (default 8) stop the planner from reordering explicit JOIN lists and subqueries beyond that size.</li>
+</ul>
+<pre class="code"><code>double solve() {
+    int full = (1 &lt;&lt; n) - 1;
+    best = new double[full + 1]; plan = new String[full + 1];
+    Arrays.fill(best, Double.POSITIVE_INFINITY);
+    for (int i = 0; i &lt; n; i++) { best[1 &lt;&lt; i] = card[i]; plan[1 &lt;&lt; i] = String.valueOf((char) ('A' + i)); }
+    for (int set = 1; set &lt;= full; set++) {
+        if (Integer.bitCount(set) &lt; 2) continue;
+        double out = rows(set);
+        // every way to split `set` into two non-empty halves; a &lt; its complement avoids mirror twins
+        for (int a = (set - 1) &amp; set; a &gt; 0; a = (a - 1) &amp; set) {
+            int b = set ^ a;
+            if (a &lt; b) continue;
+            double c = best[a] + best[b] + out;
+            if (c &lt; best[set]) { best[set] = c; plan[set] = "(" + plan[a] + " JOIN " + plan[b] + ")"; }
+        }
+    }
+    return best[full];
+}</code></pre>
+<p>Iterating <code>set</code> in increasing numeric order is enough: both halves of a set are smaller numbers than the set itself, so their answers are always ready. <code>JoinOrderDP.java</code> checks the DP against a brute force that builds every join tree on 60 random queries.</p>
+
+<!-- ============================================================ -->
+<h2 id="explain">Reading EXPLAIN (ANALYZE, BUFFERS)</h2>
+<p><code>EXPLAIN</code> shows the chosen plan with its estimates. <code>EXPLAIN ANALYZE</code> also <em>runs</em> the query and adds what really happened (so do not run it on an <code>UPDATE</code> outside a transaction you roll back). <code>BUFFERS</code> adds page counts; since PostgreSQL 18 it is included automatically with ANALYZE. Read the plan from the innermost, most indented nodes outwards; each <code>-&gt;</code> is a child of the node above it.</p>
+<pre class="code"><code>Nested Loop  (cost=4.65..118.50 rows=10 width=488) (actual time=0.017..0.051 rows=10.00 loops=1)
+  Buffers: shared hit=36 read=6
+  -&gt;  Bitmap Heap Scan on tenk1 t1  (cost=4.36..39.38 rows=10 width=244) (actual time=0.009..0.017 rows=10.00 loops=1)
+        Recheck Cond: (unique1 &lt; 10)
+        -&gt;  Bitmap Index Scan on tenk1_unique1  (cost=0.00..4.36 rows=10 width=0) (actual … rows=10.00 loops=1)
+              Index Cond: (unique1 &lt; 10)
+  -&gt;  Index Scan using tenk2_unique2 on tenk2 t2  (cost=0.29..7.90 rows=1 width=244) (actual time=0.003..0.003 rows=1.00 loops=10)
+        Index Cond: (unique2 = t1.unique2)</code></pre>
+<p>(Adapted from the PostgreSQL 18 documentation; version 18 prints actual rows with two decimals.)</p>
+<ul>
+  <li><strong><code>cost=startup..total</code></strong>: the planner's estimate, in cost units.</li>
+  <li><strong><code>rows=10</code> before <code>actual</code></strong>: estimated rows. <strong><code>rows=10.00</code> inside <code>actual</code></strong>: real rows. Compare these first: an error of 10× or more on a node is where a bad plan begins.</li>
+  <li><strong><code>loops=10</code></strong>: the node ran 10 times (once per outer row of the nested loop). <code>actual time</code> and <code>rows</code> are <em>averages per loop</em>, so multiply by loops for the total.</li>
+  <li><strong><code>Buffers: shared hit=36 read=6</code></strong>: 36 pages were found in PostgreSQL's cache, 6 had to be read from the operating system (which may still have had them cached). <code>temp read/written</code> means a sort or hash spilled.</li>
+  <li><strong><code>Rows Removed by Filter</code></strong>: rows read and thrown away. A large number next to a small result often means a missing or unusable index.</li>
+</ul>
+<h3>The classic misestimate, step by step</h3>
+<pre class="code"><code>Nested Loop  (cost=0.85..52.10 rows=12 width=…) (actual time=0.05..48210.33 rows=184233.00 loops=1)
+  -&gt;  Index Scan using orders_status_created_idx on orders o  (… rows=12 …) (actual … rows=184233.00 loops=1)
+        Index Cond: ((status = 'OPEN') AND (created_at &gt; '2026-06-01'))
+  -&gt;  Index Scan using customers_pkey on customers c  (… rows=1 …) (actual … rows=1.00 loops=184233)</code></pre>
+<p>(An illustrative plan, not from a real system.) Read it from the bottom: the orders scan was estimated at 12 rows and returned 184,233. For 12 outer rows a nested loop with 12 index lookups is perfect. For 184,233 it is 184,233 random lookups, where a hash join would have read <code>customers</code> once. The fixes, in order of preference:</p>
+<ol>
+  <li><strong>Fix the estimate.</strong> Run ANALYZE (statistics stale after a bulk load?). If <code>status</code> and <code>created_at</code> are correlated (old orders are closed, new ones open), add <code>CREATE STATISTICS … (dependencies, mcv)</code>. Raise the statistics target for skewed columns.</li>
+  <li><strong>Make the bad plan less bad.</strong> An index that lets the join's inner side be cheaper, or a query rewritten so the condition is not hidden in a function.</li>
+  <li><strong>Only for diagnosis:</strong> <code>SET enable_nestloop = off</code> in your session shows what the alternative plan costs. These switches do not forbid a method; they add a huge cost penalty. Do not ship them as a fix.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="mvcc">MVCC: why an UPDATE writes a new row</h2>
+<p><strong>The problem.</strong> A 30-second report reads <code>accounts</code> while transfers update balances. If the report saw some balances before a transfer and others after, its total would be wrong. The obvious fix, locking rows while reading, would make every writer wait for the report, and the report wait for every writer.</p>
+<p><strong>The idea: keep several versions of each row.</strong> In <dfn>multi-version concurrency control</dfn> (MVCC), an <code>UPDATE</code> never overwrites a row in place. It marks the current version as replaced and writes a new version. Every row version (a <dfn>tuple</dfn>) carries two transaction ids in its header:</p>
+<ul>
+  <li><strong><code>xmin</code></strong>: the transaction that created this version.</li>
+  <li><strong><code>xmax</code></strong>: the transaction that deleted or replaced it, or 0 if none.</li>
+</ul>
+<p>A reader takes a <dfn>snapshot</dfn>: the list of transactions that count as committed for it. A snapshot records the next transaction id not yet assigned (everything at or above it is in the future) and the ids still running at that moment. A version is visible if its xmin committed according to the snapshot (or is your own transaction), and its xmax did not. Readers never block writers and writers never block readers; only two writers of the same row wait for each other.</p>
+<figure class="viz" data-viz="p46-mvcc" data-title="Two transactions, one row, many versions" data-tag="try it" data-hint="BEGIN on T1 and T2. T1: +10 (do not commit). T2: SELECT still sees 100. T1: COMMIT, then T2: SELECT again under Read Committed and under Repeatable Read (Reset in between). Try +10 on both at once and ROLLBACK. Under Repeatable Read, run VACUUM while T2 is still open, then after it commits."></figure>
+<p>What the widget shows, in the order you are likely to find it:</p>
+<ul>
+  <li><strong>Read Committed</strong> (PostgreSQL's default) takes a new snapshot for every statement, so a second SELECT in the same transaction sees rows committed in between. <strong>Repeatable Read</strong> keeps the transaction's first snapshot until it ends.</li>
+  <li>A second writer of the same row waits for the first to finish. Under Read Committed it then updates the newest version. Under Repeatable Read it fails with <code>could not serialize access due to concurrent update</code>, and your code must retry the transaction (Spring's <code>@Retryable</code> or a retry loop around the <code>@Transactional</code> method).</li>
+  <li><code>ROLLBACK</code> changes nothing in the table. The commit log just records that the transaction aborted, and visibility checks treat its versions as never written.</li>
+  <li>A transaction gets its own xid only when it first writes. A read-only transaction holds a snapshot but no xid.</li>
+</ul>
+
+<h2 id="vacuum">Dead tuples, VACUUM and HOT updates</h2>
+<p>Old versions pile up. A version whose xmax committed is still needed while any running transaction's snapshot might see it. Once no snapshot can, it is a <dfn>dead tuple</dfn>: wasted space that every seq scan still reads. <code>VACUUM</code> removes dead tuples and their index entries, records the freed space so new rows can reuse it, and sets the visibility-map bits that index-only scans depend on. Plain VACUUM does not return space to the operating system (except for empty pages at the very end of the table); <code>VACUUM FULL</code> rewrites the whole table and holds an exclusive lock while doing it.</p>
+<p><strong>Autovacuum</strong> runs VACUUM on a table once its dead tuples exceed <code>autovacuum_vacuum_threshold</code> + <code>autovacuum_vacuum_scale_factor</code> × rows: 50 + 20% of the table by default (version 18 also caps the trigger at 100 million rows with <code>autovacuum_vacuum_max_threshold</code>). On a 500-million-row table, 20% is a lot of garbage, so large busy tables often get a lower per-table scale factor.</p>
+<p><strong>What stops VACUUM.</strong> VACUUM may remove only versions older than the oldest snapshot anyone still holds. One transaction left open for hours (an idle-in-transaction connection from a leaked Spring transaction, a long report, a replication slot or a standby with <code>hot_standby_feedback</code>) holds that horizon back for the entire database. Dead tuples then accumulate everywhere. Try it in the widget under Repeatable Read: VACUUM keeps the old version while T2's snapshot is open. (Under Read Committed a snapshot lasts one statement, so an idle reader without an xid does not hold the horizon; one that has written does.) This is the database's version of a garbage collector root that never goes away (<a href="41-memory-management.html#tracing">41 · Tracing collectors</a>); with replicas involved it meets the replication trade-offs of <a href="39-distributed-algorithms.html#postgres-sync">39 · Postgres synchronous replication</a>.</p>
+<p><strong>HOT updates.</strong> Each new version of a row normally needs a new entry in <em>every</em> index of the table, even indexes on columns that did not change. That is why an extra index slows down every UPDATE, not only inserts. A <dfn>heap-only tuple</dfn> (HOT) update avoids this when two conditions hold: no indexed column changed, and the page holding the old version has room for the new one. The new version is then chained from the old one inside the same page, the indexes are left alone, and the old versions in the chain can be cleaned up during normal page access without waiting for VACUUM. Leaving free space in each page (<code>ALTER TABLE … SET (fillfactor = 90)</code>; the default for tables is 100, completely packed) raises the share of HOT updates on frequently updated tables. <code>pg_stat_user_tables.n_tup_hot_upd</code> shows how many you get.</p>
+<p>The core visibility rule, as runnable Java (<code>MvccVisibility.java</code> tests snapshots, own writes, commits, aborts and VACUUM):</p>
+<pre class="code"><code>boolean committedFor(int xid, Snapshot s) {
+    if (xid &gt;= s.xmax() || s.xip().contains(xid)) return false;   // not started, or still running when s was taken
+    return clog.get(xid) == Status.COMMITTED;
+}
+
+boolean visible(Tuple t, Snapshot s, int me) {
+    boolean born = t.xmin() == me || committedFor(t.xmin(), s);
+    if (!born) return false;
+    if (t.xmax() == 0) return true;
+    boolean dead = t.xmax() == me || committedFor(t.xmax(), s);
+    return !dead;
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="spring">For the Spring developer: N+1, pagination, indexes for joins</h2>
+<h3>N+1 queries are a nested loop in your application</h3>
+<p>Load 100 orders, then touch <code>order.getCustomer().getName()</code> in a loop with a lazy association: Hibernate runs 1 query for the orders and 100 for the customers. That is exactly a nested-loop join with an index on the inner side, except the "loop" runs in your JVM and each iteration pays a network round trip, a parse or plan-cache lookup and an executor start. At 0.5 ms per round trip, the 100 lookups cost 50 ms where one joined query costs 2.</p>
+<ul>
+  <li><strong>Fix with a join:</strong> <code>JOIN FETCH</code> in JPQL or <code>@EntityGraph</code> on the repository method lets the database pick a hash or nested-loop join, which runs inside one query.</li>
+  <li><strong>Fix with batching:</strong> Hibernate's <code>@BatchSize</code> or <code>hibernate.default_batch_fetch_size</code> loads the customers with <code>WHERE id IN (…)</code>, a few round trips instead of 100.</li>
+  <li><strong>Find it:</strong> log SQL in tests and count statements per request, or watch <code>pg_stat_statements</code> for a cheap query with a huge call count.</li>
+</ul>
+<h3>Pagination: OFFSET vs keyset</h3>
+<p>Spring Data's <code>Pageable</code> turns page 5,000 into <code>LIMIT 20 OFFSET 99980</code>. The executor cannot jump to row 99,980: the Limit node pulls 100,000 rows through the plan and discards all but the last 20. Every later page is slower than the one before. <dfn>Keyset pagination</dfn> (also called seek pagination) remembers the last row's sort key and asks for the next rows after it, which an index answers with one descent:</p>
+<pre class="code"><code>-- needs an index on (created_at DESC, id DESC)
+SELECT id, created_at, title FROM posts
+WHERE (created_at, id) &lt; (:lastCreatedAt, :lastId)
+ORDER BY created_at DESC, id DESC
+LIMIT 20;</code></pre>
+<figure class="viz" data-viz="p46-paging" data-title="Rows read to show one page" data-tag="trade-off" data-hint="Drag the page number up. OFFSET reads every row before the page; keyset always reads one page."></figure>
+<p>The <code>id</code> in the key breaks ties, so no row is skipped or repeated when two rows share a timestamp. The cost: no "jump to page 4,000" and no total page count for free. Recent Spring Data versions (3.1 and later) support this directly through the <code>Window</code> and <code>ScrollPosition.keyset()</code> scrolling API.</p>
+<h3>Index design for joins</h3>
+<ul>
+  <li><strong>Index foreign keys you join or delete through.</strong> PostgreSQL indexes primary keys and unique constraints automatically, but <em>not</em> the referencing column of a foreign key. Without an index on <code>orders.customer_id</code>, "orders of this customer" is a seq scan, and deleting a customer scans <code>orders</code> to check the constraint.</li>
+  <li><strong>Equality columns first, then the range or sort column.</strong> For <code>WHERE customer_id = ? AND created_at &gt; ? ORDER BY created_at</code>, an index on <code>(customer_id, created_at)</code> serves the filter, the range and the order in one descent. The reverse order cannot.</li>
+  <li><strong>Covering indexes.</strong> <code>CREATE INDEX … ON orders (customer_id) INCLUDE (total, status)</code> lets the query be answered by an index-only scan, as long as VACUUM keeps the visibility map current.</li>
+  <li><strong>Every index has a price.</strong> Each index is updated on insert, on delete cleanup, and on every non-HOT update. A table with 12 indexes pays 12 index writes per new row version.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>PostgreSQL</span><span>MySQL InnoDB</span><span>SQL Server</span><span>Oracle</span><span>SQLite</span><span>DuckDB</span><span>Spark SQL</span><span>Trino / Presto</span><span>CockroachDB</span></div>
+<ul>
+  <li><strong>PostgreSQL</strong> implements everything on this page: the iterator executor, the four scans, nested loop (with Memoize since 14), hybrid hash join with batches and a skew table, merge join with mark and restore, quicksort / external merge / top-N heapsort, hash and group aggregation with spilling since 13, DP join ordering with GEQO, and MVCC with VACUUM.</li>
+  <li><strong>MySQL InnoDB</strong> also uses MVCC, but keeps the newest version in the table and older versions in an undo log, so it does not need VACUUM; a purge thread cleans the undo log instead. Its primary key is the clustered index (<a href="30-storage-engines.html#postgres">page 30</a>). MySQL added hash joins in version 8.0.</li>
+  <li><strong>Spark SQL</strong> picks between a broadcast hash join (ship the small table to every executor), a shuffle hash join and a sort-merge join: the same three ideas, with the network as the expensive resource instead of the disk.</li>
+  <li><strong>DuckDB and other analytical engines</strong> keep the plan shapes but execute in vectors of values per call instead of one row at a time, which makes in-memory analytics much faster.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>The plan flip.</strong> A table grows past a threshold, statistics are refreshed, and the planner switches from an index scan to a seq scan, or from a hash join to a nested loop. Latency changes overnight with no deploy. Keep EXPLAIN plans of critical queries and compare them; the <code>auto_explain</code> module can log plans of slow queries.</li>
+  <li><strong>Misestimate cascades.</strong> An estimate that is 100× too low at the bottom of a plan feeds every join above it. The planner then picks nested loops all the way up.</li>
+  <li><strong>Spills.</strong> A sort or hash that worked with 10,000 rows now spills to temp files with 10 million. Look for <code>Sort Method: external merge</code>, <code>Batches: 64</code> and <code>temp written</code>. <code>log_temp_files</code> logs every temp file above a size you choose.</li>
+  <li><strong>Generic plans for prepared statements.</strong> A JDBC prepared statement switches to a generic plan that is fine for most customers and terrible for the one with 2 million orders.</li>
+  <li><strong>Bloat.</strong> Long transactions or an autovacuum that cannot keep up leave a table several times larger than its live data. Seq scans slow down in proportion, and index-only scans stop skipping the heap.</li>
+  <li><strong>Index overhead.</strong> Indexes added for one report slow every write and stop HOT updates for the indexed columns.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>These come up in backend and database design rounds. A strong answer names the algorithm the database is running, the number it depends on, and how you would check it.</p>
+
+<details class="sol" id="q46-report-slower">
+  <summary><span class="badge medium">medium</span> A report query got 100 times slower after the data grew. Find the cause and fix it · system design</summary>
+  <div class="sol-body">
+    <p><strong>Get the facts.</strong> Run <code>EXPLAIN (ANALYZE, BUFFERS)</code> on the slow query with realistic parameters, inside a transaction you roll back if it writes. If you have an old plan from when it was fast (auto_explain, a ticket, a test log), compare the two side by side.</p>
+    <p><strong>Read it bottom-up and look for three things.</strong></p>
+    <ul>
+      <li><strong>Estimated vs actual rows.</strong> Find the lowest node where they differ by 10× or more. If a nested loop sits above it with <code>loops=</code> in the hundreds of thousands, you have found it: the plan was chosen for a small result.</li>
+      <li><strong>Spills.</strong> <code>Sort Method: external merge</code>, a Hash node with <code>Batches</code> above 1, or <code>temp read/written</code>. The data outgrew <code>work_mem</code>.</li>
+      <li><strong>Scans that read far more than they return.</strong> A large <code>Rows Removed by Filter</code>, or many <code>shared read</code> pages for a few rows: a missing index, or bloat.</li>
+    </ul>
+    <p><strong>Fix by cause.</strong> Stale statistics: ANALYZE, and check that autovacuum keeps up with the table's change rate. Correlated conditions: <code>CREATE STATISTICS (dependencies, mcv)</code>. Skewed column: raise its statistics target. Spills: raise <code>work_mem</code> for this query only with <code>SET LOCAL</code>. Missing index: add one that matches the filter and join keys, equality columns first. Bloat: find the long-running transaction that blocks VACUUM, then vacuum.</p>
+    <p><strong>Close the loop.</strong> Confirm with EXPLAIN ANALYZE that estimates now track actual rows, and keep the plan for next time. Mention that growth made the old plan wrong: the planner's choice is correct for the numbers it believed.</p>
+  </div>
+</details>
+
+<details class="sol" id="q46-feed-pagination">
+  <summary><span class="badge medium">medium</span> Design pagination for an infinite feed with 50 million posts · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> Newest first, pages of 20, users scroll deep, new posts arrive constantly, and no post may be skipped or shown twice while scrolling.</p>
+    <p><strong>Why not OFFSET.</strong> <code>LIMIT 20 OFFSET n</code> makes the executor produce and discard n rows, so page 5,000 reads 100,000 rows and the cost grows with depth. Worse, a new post arriving between two requests shifts every row by one, so the user sees a post twice.</p>
+    <p><strong>Keyset pagination.</strong> Sort by <code>(created_at DESC, id DESC)</code>; id breaks ties. The response carries a cursor holding the last row's <code>(created_at, id)</code>, encoded opaquely (base64 JSON, signed if you care). The next request runs <code>WHERE (created_at, id) &lt; (:c, :i) ORDER BY created_at DESC, id DESC LIMIT 20</code>.</p>
+    <p><strong>Index.</strong> <code>CREATE INDEX ON posts (created_at DESC, id DESC)</code>, or <code>(author_id, created_at DESC, id DESC)</code> for per-author feeds. The plan is an Index Scan with a row comparison as the index condition, under a Limit: it descends once and reads 20 entries, the same cost for page 1 and page 5,000. Add <code>INCLUDE</code> columns for an index-only scan if the page needs only a few columns.</p>
+    <p><strong>Trade-offs to state.</strong> No jumping to page n and no cheap total count (show "more" instead of page numbers, or an estimate from statistics). Deleted rows are simply absent. For a personalised feed assembled from many authors, the same cursor idea applies to a precomputed timeline per user (fan-out on write) instead of one big query.</p>
+  </div>
+</details>
+
+<details class="sol" id="q46-index-slows-writes">
+  <summary><span class="badge easy">easy</span> Why does adding an index make writes slower, and when is it worth it? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Inserts.</strong> Every new row adds one entry to every index: a B+ tree descent, a write to a leaf page, sometimes a page split, and WAL records for each. Three indexes mean roughly four page changes per insert instead of one.</p>
+    <p><strong>Updates in PostgreSQL.</strong> MVCC writes a new row version for every UPDATE. Unless the update qualifies as HOT, every index gets a new entry pointing to the new version, including indexes on columns that did not change. An update is HOT only if no indexed column changed and the page has room for the new version. So each new index can turn HOT updates into full updates, which also means more dead index entries for VACUUM to clean.</p>
+    <p><strong>Other costs.</strong> More pages competing for the cache, longer VACUUM runs, more WAL and therefore more replication traffic, more disk.</p>
+    <p><strong>When it is worth it.</strong> When the read it serves runs far more often, or is far more latency-critical, than the extra write cost. Check <code>pg_stat_user_indexes.idx_scan</code>: an index with zero scans over weeks is pure cost. Prefer one composite index that serves several queries to several single-column ones, and use <code>INCLUDE</code> for covering instead of a second index.</p>
+  </div>
+</details>
+
+<details class="sol" id="q46-misestimate">
+  <summary><span class="badge medium">medium</span> EXPLAIN shows rows=12 estimated and 184,233 actual under a nested loop. Explain and fix · system design</summary>
+  <div class="sol-body">
+    <p><strong>What happened.</strong> The planner estimated the outer side at 12 rows. For 12 rows, a nested loop with an index lookup on the inner table is the cheapest plan: 12 descents, no hash table to build. It actually ran the inner index scan 184,233 times (<code>loops=184233</code>), each a few random page reads. A hash join would have read the inner table once.</p>
+    <p><strong>Where 12 came from.</strong> The estimate is rows × selectivity. With two conditions, PostgreSQL multiplies their selectivities, assuming independence. <code>status = 'OPEN' AND created_at &gt; last week</code> are strongly correlated (recent orders are mostly open), so the product is far too small. Other usual causes: statistics older than a bulk load, a value missing from a too-short MCV list, a function around the column, or a generic plan for a prepared statement.</p>
+    <p><strong>Fixes.</strong> First ANALYZE and recheck. Then <code>CREATE STATISTICS s (dependencies, mcv) ON status, created_at FROM orders</code> or on a better-suited pair. Raise the statistics target on skewed columns. If the query is prepared, test with <code>plan_cache_mode = force_custom_plan</code>. Use <code>SET enable_nestloop = off</code> only to confirm that the alternative plan is faster, never as the fix.</p>
+    <p><strong>Point that earns credit.</strong> The join algorithm was not wrong for the numbers the planner had. Fix the numbers, not the algorithm.</p>
+  </div>
+</details>
+
+<details class="sol" id="q46-bulk-load">
+  <summary><span class="badge hard">hard</span> Bulk load 100 million rows into a PostgreSQL table that is also queried · system design</summary>
+  <div class="sol-body">
+    <p><strong>Clarify.</strong> Is the table new or live? How long a window? Must readers see the data all at once or as it arrives? Assume a live table and that the new data becomes visible in one step.</p>
+    <p><strong>Load path.</strong> Use <code>COPY</code> (in Java, <code>CopyManager</code> from the PostgreSQL JDBC driver), not row-by-row INSERTs: it skips per-statement parsing and planning. If INSERT is unavoidable, batch many rows per statement and commit every few thousand rows.</p>
+    <p><strong>Load into a staging table, then swap or attach.</strong> Create an unlogged or plain staging table <em>without</em> indexes, COPY into it, then build the indexes once (building a B+ tree from sorted data is far cheaper than 100 million single inserts; raise <code>maintenance_work_mem</code> for the build). Then either attach it as a partition of a partitioned table, or insert it into the target in one transaction. Partitioning by load period makes the final step a quick metadata change and lets old data be dropped whole later.</p>
+    <p><strong>Afterwards.</strong> Run <code>ANALYZE</code> immediately: until then the planner sees the old statistics and will pick plans for a table a fraction of the size. A <code>VACUUM</code> (or <code>COPY … FREEZE</code> into a table created in the same transaction) sets the visibility map, so index-only scans work and later anti-wraparound vacuums have less to do.</p>
+    <p><strong>Watch.</strong> WAL volume (replicas fall behind; checkpoints come more often), disk space for the table plus its indexes plus temp files during index builds, and locks: <code>CREATE INDEX CONCURRENTLY</code> on a live table avoids blocking writers at the cost of a slower build.</p>
+  </div>
+</details>
+
+<details class="sol" id="q46-hash-vs-merge">
+  <summary><span class="badge medium">medium</span> Join two tables of 500 million rows each on a key. Hash join or merge join, and what memory do you need? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Size it.</strong> At 100 bytes a row, each side is about 50 GB. Neither fits in memory.</p>
+    <p><strong>Hash join.</strong> Build on the smaller side. With 1 GB of hash memory it needs about 64 batches (a power of two above 50). Each side is read once, written to batch files once and read back once: about 3 passes over 100 GB. It is equality-only and sensitive to skew: if one key has more rows than fit in a batch, splitting cannot help.</p>
+    <p><strong>Merge join.</strong> If both sides are already sorted on the key (clustered by it, or read through indexes in key order with high correlation), the merge is one pass over each: the cheapest option. If not, two external sorts are needed. With a fan-in in the hundreds, each sort is pass 0 plus one merge pass, so about 2 reads and 2 writes per row before the merge reads them again.</p>
+    <p><strong>Answer.</strong> Unsorted inputs: hash join, because its I/O is lower than two full external sorts. Pre-sorted inputs or a required sorted output: merge join. In a distributed engine (Spark), first partition both sides by the key across machines (a shuffle), then run a local hash or sort-merge join per partition.</p>
+  </div>
+</details>
+
+<details class="sol" id="q46-long-transaction">
+  <summary><span class="badge hard">hard</span> Table size doubles every week although the row count is flat. Diagnose it · system design</summary>
+  <div class="sol-body">
+    <p><strong>Hypothesis.</strong> A flat row count with a growing table means dead tuples are not being reclaimed. Updates and deletes write new versions; VACUUM removes the old ones only when no snapshot can see them.</p>
+    <p><strong>Check.</strong> <code>pg_stat_user_tables</code>: <code>n_dead_tup</code> high and <code>last_autovacuum</code> recent means VACUUM runs but cannot remove anything. Then find what holds the horizon: <code>pg_stat_activity</code> for sessions with an old <code>backend_xmin</code> or state <code>idle in transaction</code>, <code>pg_replication_slots</code> for an inactive slot, <code>pg_prepared_xacts</code> for forgotten two-phase transactions, and standbys with <code>hot_standby_feedback</code> running long queries.</p>
+    <p><strong>Usual culprit in a Spring service.</strong> A <code>@Transactional</code> method that calls a slow external API, or a connection returned to the pool with a transaction still open. Set <code>idle_in_transaction_session_timeout</code> so such sessions are killed, and keep remote calls outside transactions.</p>
+    <p><strong>Recover.</strong> End the blocker, then VACUUM. The space becomes reusable but the file does not shrink; to give space back, rewrite the table (<code>VACUUM FULL</code> under an exclusive lock, or an online tool such as pg_repack). Then tune autovacuum per table for its churn rate.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Planner / executor</dt><dd>The planner chooses how to run a query by estimating costs; the executor runs the chosen plan tree.</dd>
+  <dt>Iterator (Volcano) model</dt><dd>Every plan node has open, next and close; a parent pulls one row at a time from its children.</dd>
+  <dt>Pipelined / blocking operator</dt><dd>A pipelined operator passes each row on at once; a blocking one (Sort, Hash, HashAggregate) must read all its input first.</dd>
+  <dt>Startup cost / total cost</dt><dd>Estimated work before the first row comes out, and to produce all rows.</dd>
+  <dt>TID</dt><dd>Tuple id: the page number and slot of a row version in the heap.</dd>
+  <dt>Seq scan / index scan / index-only scan / bitmap scan</dt><dd>Read all pages in order; follow index entries to the heap; answer from the index when pages are all-visible; collect matching pages in a bitmap and read them in page order.</dd>
+  <dt>Visibility map</dt><dd>One bit per heap page meaning every row on it is visible to every transaction.</dd>
+  <dt>Selectivity</dt><dd>The share of rows that pass a condition.</dd>
+  <dt>Correlation</dt><dd>How closely the physical row order follows the sorted order of a column, from −1 to 1.</dd>
+  <dt>Nested loop / hash / merge join</dt><dd>Compare each outer row with the inner side; build a hash table on one side and probe it with the other; walk two sorted inputs together.</dd>
+  <dt>Build / probe side</dt><dd>In a hash join, the input loaded into the hash table, and the input streamed through it.</dd>
+  <dt>Batch</dt><dd>One of the hash partitions a hash join or hash aggregate splits its input into when it does not fit in memory.</dd>
+  <dt>work_mem / hash_mem_multiplier</dt><dd>Memory one sort or hash may use before spilling (4 MB by default); hash operations may use that times the multiplier (2.0).</dd>
+  <dt>Run / fan-in</dt><dd>A sorted chunk written during an external sort; how many runs one merge step combines.</dd>
+  <dt>MCV list / histogram</dt><dd>The most common values of a column with their frequencies; equal-frequency bucket boundaries of the remaining values.</dd>
+  <dt>Extended statistics</dt><dd>Statistics on several columns together (CREATE STATISTICS), for correlated conditions.</dd>
+  <dt>GEQO</dt><dd>Genetic query optimizer: the planner's join-order search for 12 or more FROM items.</dd>
+  <dt>MVCC</dt><dd>Multi-version concurrency control: writers create new row versions, readers pick versions by snapshot.</dd>
+  <dt>xmin / xmax</dt><dd>The transaction that created a row version, and the one that deleted or replaced it.</dd>
+  <dt>Snapshot</dt><dd>A record of which transactions count as committed for a reader.</dd>
+  <dt>Dead tuple / VACUUM</dt><dd>A row version no snapshot can see any more; the process that removes them and updates the visibility map.</dd>
+  <dt>HOT update</dt><dd>Heap-only tuple update: a new version on the same page, with no new index entries, possible when no indexed column changed.</dd>
+  <dt>Keyset pagination</dt><dd>Fetching the next page with a condition on the last row's sort key instead of an OFFSET.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary><code>SELECT * FROM big ORDER BY created_at LIMIT 10</code> with no index on <code>created_at</code>: does PostgreSQL sort the whole table on disk?</summary><p>No. It still reads every row, because any row could be among the 10 smallest, but the sort switches to a top-N heapsort: a bounded heap of 10 rows, O(n log 10) time, no temp files. With an index on <code>created_at</code> it reads just 10 entries.</p></details>
+<details class="check"><summary>Why does a bitmap heap scan read fewer pages than an index scan for the same 1,000 matching rows?</summary><p>The index scan fetches rows in key order, jumping between heap pages and possibly reading the same page several times. The bitmap scan first records which pages hold matches, then reads each of those pages once in physical order.</p></details>
+<details class="check"><summary>An index-only scan shows <code>Heap Fetches: 48210</code>. Why, and what helps?</summary><p>The visibility-map bits for those pages are not set, so visibility had to be checked in the heap. The table changed since the last VACUUM. Running VACUUM (or tuning autovacuum to run more often on this table) sets the bits.</p></details>
+<details class="check"><summary>A hash join shows <code>Batches: 16</code>. What does it mean and roughly what does it cost?</summary><p>The build side did not fit in work_mem × hash_mem_multiplier, so both inputs were split into 16 hash partitions. Batch 0 stayed in memory; the rest of each input was written to temp files once and read back once.</p></details>
+<details class="check"><summary>With memory for 1,000 rows and a fan-in of 10, how many merge passes does sorting 1,000,000 rows need?</summary><p>Pass 0 makes 1,000 runs. Merging 10 at a time gives 100, then 10, then 1: three merge passes.</p></details>
+<details class="check"><summary>1% of rows have <code>city = 'Munich'</code> and 15% have <code>country = 'DE'</code>. What does the planner estimate for both conditions together, and what is the truth?</summary><p>It multiplies: 0.15%. Every Munich row is in Germany, so the truth is 1%, almost 7 times more. Extended statistics with <code>dependencies</code> or <code>mcv</code> fix it.</p></details>
+<details class="check"><summary>Transaction T1 updates a row and has not committed. T2, under Read Committed, selects it. What does T2 see, and does it wait?</summary><p>T2 sees the old version: T1's xid is still running in T2's snapshot, so the new version is invisible and the old one's xmax does not count. It does not wait; only a second writer of the same row waits.</p></details>
+<details class="check"><summary>Why can an idle transaction left open for six hours make every table in the database bigger?</summary><p>VACUUM may only remove versions that no running snapshot can see. The open transaction's snapshot is the oldest, so every version that became dead in those six hours, in any table, must be kept.</p></details>
+
+<div class="pager">
+  <a class="prev" href="41-memory-management.html"><div class="dir">← Previous</div><div class="name">41 · Memory management</div></a>
+  <a class="next" href="47-stream-processing.html"><div class="dir">Next →</div><div class="name">47 · Stream processing</div></a>
+</div>
+</div>
+</body>
+</html>
