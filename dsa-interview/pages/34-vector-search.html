@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>34 · Vector search — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/34-vector-search.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Vector search</h1>
+<p class="subtitle">How a system finds the stored items whose meaning is closest to a query, among millions, in a few milliseconds, by accepting an answer that is almost always right.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside pgvector, FAISS, Lucene, Elasticsearch, Milvus, Qdrant</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Turn each item into a list of numbers where near means similar, then use an index (clusters, compressed codes or a layered graph) to compare the query with a small fraction of the items and still find nearly all of the true nearest ones.</p>
+  <div class="facts">
+    <div class="fact"><b>n × d</b><span>work for one exact query: every vector, every number in it.</span></div>
+    <div class="fact"><b>recall@k</b><span>the yardstick: what share of the true top k the index returned.</span></div>
+    <div class="fact"><b>32×</b><span>smaller with product quantization: 3,072 bytes become 96.</span></div>
+    <div class="fact"><b>HNSW</b><span>the layered graph most databases use by default.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>This page uses three ideas from earlier pages. Each gets a one-line reminder.</p>
+<ul>
+  <li><strong>Heaps</strong> (<a href="12-heaps.html">12 · Heaps</a>). A heap keeps its smallest (or largest) item on top and takes O(log k) per insert. A max-heap of size k is the standard way to keep "the best k seen so far".</li>
+  <li><strong>Graphs</strong> (<a href="15-graphs-basics.html">15 · Graphs basics</a>). A graph is a set of nodes joined by links. A search walks from node to node along the links and remembers which nodes it has visited.</li>
+  <li><strong>Keyword search</strong> (<a href="33-search-engines.html">33 · Search engines</a>). An inverted index finds documents that contain the query's words, and BM25 scores them. Vector search is the other half: it finds documents that mean the same thing while sharing no words.</li>
+</ul>
+
+<h2 id="embeddings">Embeddings: meaning as a list of numbers</h2>
+<p><strong>The problem.</strong> A user types "puppy" into your help-centre search. The best article is titled "Dog training tips". It does not contain the word "puppy", so a keyword index does not find it.</p>
+<p><strong>The idea.</strong> Describe every text by a fixed-length list of numbers, chosen so that texts with similar meaning get similar numbers. That list is called a <dfn>vector</dfn>, and a vector made for this purpose is called an <dfn>embedding</dfn>. Each position in the list is one <dfn>dimension</dfn>. Searching by meaning then becomes a geometry question: which stored vectors are closest to the query's vector?</p>
+<p>Here is a hand-made example with 3 dimensions. Each number says how much the text is about animals, food and money.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Text</th><th>animals</th><th>food</th><th>money</th><th>Euclidean distance to "puppy"</th><th>Cosine similarity to "puppy"</th></tr>
+  <tr><td>kitten care guide</td><td>0.9</td><td>0.1</td><td>0.0</td><td><strong>0.07</strong></td><td><strong>0.999</strong></td></tr>
+  <tr><td>dog training tips</td><td>0.8</td><td>0.0</td><td>0.1</td><td>0.12</td><td>0.991</td></tr>
+  <tr><td>pet food prices</td><td>0.5</td><td>0.4</td><td>0.6</td><td>0.78</td><td>0.596</td></tr>
+  <tr><td>pasta recipe</td><td>0.0</td><td>0.9</td><td>0.1</td><td>1.21</td><td>0.058</td></tr>
+  <tr><td>stock market news</td><td>0.0</td><td>0.0</td><td>0.9</td><td>1.24</td><td>0.000</td></tr>
+  <tr><td><em>query: "puppy"</em></td><td>0.85</td><td>0.05</td><td>0.0</td><td></td><td></td></tr>
+</table>
+</div>
+<p>The two animal texts are closest, although neither contains the word "puppy". The last two columns are explained in the next section.</p>
+<p>Real embeddings differ from this toy in two ways. First, nobody chooses the dimensions by hand. An <dfn>embedding model</dfn> (a neural network trained on large amounts of text) produces the numbers, and a single dimension has no readable meaning. Second, there are many more of them: 384, 768, 1,024 and 1,536 are common sizes. Images, audio, products and users can be embedded the same way.</p>
+<div class="note"><strong>Every picture on this page is drawn in 2 dimensions</strong> so that you can see it. The algorithms are the same for 768 dimensions. Only the geometry gets stranger, and one section below shows how.</div>
+
+<h2 id="distance">Three ways to measure "close"</h2>
+<p>Take two vectors <code>a</code> and <code>b</code> with d numbers each.</p>
+<ul>
+  <li><strong>Euclidean distance</strong> (also written L2) is the straight-line distance. Subtract position by position, square each difference, add them up, take the square root. Smaller means more similar. For "puppy" and "kitten care guide": √(0.05² + 0.05² + 0²) = 0.07.</li>
+  <li><strong>Dot product</strong> (also called inner product) multiplies position by position and adds the results. Larger means more similar. It grows when the vectors point the same way, and also when either vector is long.</li>
+  <li><strong>Cosine similarity</strong> is the dot product divided by both lengths: <code>a · b / (|a| × |b|)</code>. The <dfn>length</dfn> of a vector, written <code>|a|</code>, is its distance from the all-zero vector. The result is the cosine of the angle between the two vectors: 1 for the same direction, 0 for a right angle. It compares direction only and ignores length. <dfn>Cosine distance</dfn> is 1 minus that, so that smaller means closer.</li>
+</ul>
+<p>The three can disagree. A long vector gets a large dot product with almost everything. Two vectors can point the same way (cosine similarity 1) and still be far apart in a straight line, because one is much longer.</p>
+<div class="why"><strong>When all three agree.</strong> A vector is <dfn>normalised</dfn> when it has been scaled to length 1. For two normalised vectors, the squared Euclidean distance equals 2 − 2 × (dot product), and the dot product equals the cosine similarity. A smaller distance therefore always means a larger dot product, and all three measures rank the neighbours in the same order. Many embedding models return normalised vectors. Then the dot product is the cheapest choice, because it needs no division.</div>
+<p>Which measure is correct is decided by how the embedding model was trained, not by you. The model's documentation states it. Using a different one gives worse results without any error message.</p>
+
+<h2 id="exact">Exact search: compare with everything</h2>
+<p>The <dfn>k nearest neighbours</dfn> of a query (kNN) are the k stored vectors with the smallest distance to it. The direct way to find them is called <dfn>brute force</dfn> or a flat search: compute the distance from the query to every stored vector and keep the k smallest.</p>
+
+<figure class="viz" data-viz="p34-knn" data-title="Exact nearest neighbours by brute force" data-tag="try it" data-hint="Click anywhere in the picture to place the query. Switch to Cosine to see how the neighbours change. Raise n and watch the work grow."></figure>
+
+<p>The cost is n × d, because each of the n vectors needs d subtractions and multiplications. Keeping the best k uses a max-heap of size k, which adds O(n log k) and is small next to the distances.</p>
+
+<pre class="code"><code>import java.util.Arrays;
+import java.util.Comparator;
+import java.util.PriorityQueue;
+import java.util.Random;
+
+/**
+ * Exact k-nearest-neighbour search: compare the query with every stored vector.
+ * Cost per query: n vectors x d numbers each. Always correct, and the yardstick for every index.
+ */
+public class BruteForceKnn {
+
+    /** A distance: smaller means more similar. */
+    public interface Distance { double between(float[] a, float[] b); }
+
+    /** Squared Euclidean distance. Skipping the square root does not change the ranking. */
+    public static double l2Squared(float[] a, float[] b) {
+        double sum = 0;
+        for (int i = 0; i &lt; a.length; i++) { double diff = a[i] - b[i]; sum += diff * diff; }
+        return sum;
+    }
+
+    public static double dot(float[] a, float[] b) {
+        double sum = 0;
+        for (int i = 0; i &lt; a.length; i++) sum += a[i] * b[i];
+        return sum;
+    }
+
+    /** A bigger dot product means more similar, so negate it to get "smaller is closer". */
+    public static double negativeDot(float[] a, float[] b) { return -dot(a, b); }
+
+    /** 1 - cos(angle). 0 = same direction, 1 = at right angles, 2 = opposite. */
+    public static double cosineDistance(float[] a, float[] b) {
+        return 1.0 - dot(a, b) / (Math.sqrt(dot(a, a)) * Math.sqrt(dot(b, b)));
+    }
+
+    /** Scale a vector to length 1, keeping its direction. */
+    public static float[] normalize(float[] v) {
+        double len = Math.sqrt(dot(v, v));
+        float[] out = new float[v.length];
+        for (int i = 0; i &lt; v.length; i++) out[i] = (float) (v[i] / len);
+        return out;
+    }
+
+    /** Ids of the k nearest vectors, nearest first. O(n * d) for distances + O(n log k) for the heap. */
+    public static int[] search(float[][] data, float[] query, int k, Distance dist) {
+        // Max-heap of the best k so far: the WORST of them is on top, ready to be thrown out.
+        PriorityQueue&lt;double[]&gt; best = new PriorityQueue&lt;&gt;(Comparator.comparingDouble((double[] e) -&gt; -e[0]));
+        for (int id = 0; id &lt; data.length; id++) {
+            double d = dist.between(query, data[id]);
+            if (best.size() &lt; k) best.add(new double[] { d, id });
+            else if (d &lt; best.peek()[0]) { best.poll(); best.add(new double[] { d, id }); }
+        }
+        int[] ids = new int[best.size()];
+        for (int i = ids.length - 1; i &gt;= 0; i--) ids[i] = (int) best.poll()[1];   // worst comes out first
+        return ids;
+    }
+}</code></pre>
+<p class="small muted">Full file with its self-check: <code>code/34-vector-search/BruteForceKnn.java</code>. It asserts that the heap returns the same top 10 as sorting all 2,000 distances, and that the three measures give the same ranking on normalised vectors.</p>
+
+<h3>When brute force is the right answer</h3>
+<p>Brute force is exact, needs no index to build or tune, and handles inserts and deletes for free. The loop is also the kind of code a CPU runs fastest: one pass over memory in order, with arithmetic that <dfn>SIMD</dfn> instructions (CPU instructions that process 8 or 16 numbers at once) speed up well.</p>
+<div class="decide">
+  <div><span>Up to roughly 100,000 vectors</span><span>→</span><span>brute force. A query takes milliseconds and is always correct.</span></div>
+  <div><span>A filter leaves only a few thousand rows ("this user's documents")</span><span>→</span><span>brute force over those rows.</span></div>
+  <div><span>You need a ground truth to measure an index against</span><span>→</span><span>brute force on a sample of queries.</span></div>
+  <div><span>Millions of vectors and many queries per second</span><span>→</span><span>an index, as described below.</span></div>
+</div>
+<p>The trouble starts at scale. Ten million vectors of 768 numbers need 7.68 billion multiply-and-add steps per query. That is on the order of a second on one CPU core, for a single user's single search.</p>
+
+<h2 id="curse">Why trees stop helping in high dimensions</h2>
+<p>For 2 or 3 dimensions there is a classic answer. A <dfn>KD-tree</dfn> is a binary tree that splits the points by one coordinate at each level: left of x = 0.5 or right of it, then below y = 0.3 or above it, and so on. A search walks down to the query's box, finds a candidate there, and then skips every box that lies farther away than that candidate. In 2 dimensions it skips nearly all of them and runs in about log n steps. PostGIS and game engines use trees like this for map and collision queries.</p>
+<p>With hundreds of dimensions the skipping stops working. The reason is a fact about geometry called <dfn>distance concentration</dfn>: as dimensions are added, the distances from a query to all the other points become nearly equal. This and related effects go by the name <dfn>curse of dimensionality</dfn>.</p>
+
+<figure class="viz" data-viz="p34-curse" data-title="Distances bunch together as dimensions grow" data-tag="trade-off" data-hint="Drag the dimensions slider from 2 to 1,024. The top chart is a histogram of 300 distances. Watch the gap between nearest and farthest close."></figure>
+
+<p>The widget draws 300 random points and one random query, and measures real distances. These are its numbers:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Dimensions</th><th>Nearest</th><th>Farthest</th><th>Farthest is this many times the nearest</th></tr>
+  <tr><td>2</td><td>0.01</td><td>1.00</td><td>195</td></tr>
+  <tr><td>8</td><td>0.54</td><td>1.65</td><td>3.1</td></tr>
+  <tr><td>32</td><td>1.58</td><td>2.84</td><td>1.8</td></tr>
+  <tr><td>128</td><td>3.94</td><td>5.06</td><td>1.3</td></tr>
+  <tr><td>1,024</td><td>12.73</td><td>13.85</td><td>1.1</td></tr>
+</table>
+</div>
+<p><strong>Why it happens.</strong> A distance is a sum of d separate squared differences. When d is large the sum averages out: no point is unusually near in every dimension at once, and none is unusually far in every dimension. All the sums land close to the same typical value.</p>
+<p><strong>Why it defeats a tree.</strong> The tree skips a box only when the box is surely farther than the best candidate so far. If the nearest point is at 12.7 and almost every box could hold a point at 13, hardly any box can be skipped. The search visits nearly all of them and is slower than a plain loop, because it also pays for walking the tree. A working rule: KD-trees help up to about 10 to 20 dimensions.</p>
+<div class="note"><strong>Why search is still possible.</strong> The widget uses random points, which is the worst case. Real embeddings are not random. Texts about one topic sit together, so the data has far fewer independent directions than its 768 stored numbers suggest. Every index below relies on that structure. None of them can prove that it found the true nearest point, so they stop trying to.</div>
+
+<h2 id="ann">Approximate search and how to judge it</h2>
+<p><dfn>Approximate nearest neighbour</dfn> search (ANN) returns k vectors that are probably the nearest, after looking at a small part of the data. A result list for a search box or a chatbot does not need to be perfect: if result number 9 of 10 is swapped for the true number 11, nobody notices. Giving up that last bit of accuracy buys a speed-up of 100 times or more.</p>
+<p>You judge an ANN index with three numbers together:</p>
+<ul>
+  <li><strong>Recall@k</strong>: of the true k nearest neighbours (found by brute force), the fraction the index returned. If it returned 9 of the true top 10, recall@10 is 0.9.</li>
+  <li><strong>Latency</strong>: time per query, usually the 95th or 99th percentile.</li>
+  <li><strong>Memory</strong>: bytes per vector, including the index's own overhead. Build time matters too when data changes often.</li>
+</ul>
+<p>Every index has a setting that trades recall for latency at query time. A claim such as "5 ms per query" means nothing without the recall it was measured at.</p>
+<div class="warn"><strong>Recall is invisible in production.</strong> A low-recall index does not fail. It returns k plausible results that are not the best ones. The only way to know is to run brute force on a sample of real queries and compare, and to keep doing so as the data grows.</div>
+
+<h2 id="lsh">Locality-sensitive hashing: buckets from random hyperplanes</h2>
+<p><strong>The idea.</strong> A normal hash function scatters similar inputs to unrelated buckets. A <dfn>locality-sensitive hash</dfn> (LSH) does the opposite on purpose: similar vectors get the same hash with high probability. Then a query only needs to be compared with the vectors in its own bucket.</p>
+<p>For cosine similarity the hash is built from random hyperplanes. A <dfn>hyperplane</dfn> is a flat boundary that cuts the space in two: a line in 2 dimensions, a plane in 3. Pick one at random through the origin. Every vector is on one side or the other, which gives one bit. Pick 12 hyperplanes and each vector gets a 12-bit code, which names one of 4,096 buckets.</p>
+
+<figure class="viz" data-viz="p34-lsh" data-title="Random hyperplanes cut the space into buckets" data-tag="try it" data-hint="Click to move the query. Add hyperplanes: the bucket shrinks, fewer points are compared, and more true neighbours fall outside."></figure>
+
+<p>In code, a hyperplane is stored as a random vector <code>r</code>, and the bit is whether the dot product <code>r · v</code> is positive. Two vectors get different bits only when the hyperplane passes between them. For an angle θ between them, that happens with probability θ / π. So one bit agrees with probability 1 − θ / π: a small angle means the bits almost always agree.</p>
+<p>Two settings pull against each other:</p>
+<ul>
+  <li><strong>More bits per code</strong> make buckets smaller. Fewer vectors are compared, and more true neighbours end up one bit away in a different bucket.</li>
+  <li><strong>More tables</strong>, each with its own random hyperplanes, give a neighbour several chances to share a bucket with the query. Each table costs memory.</li>
+</ul>
+
+<pre class="code"><code>import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+
+/**
+ * Locality-sensitive hashing for cosine similarity with random hyperplanes.
+ * Each hyperplane gives one bit: which side of it the vector lies on.
+ * Vectors at a small angle get the same bits with high probability, so they share a bucket.
+ */
+public class HyperplaneLsh {
+    private final float[][][] planes;                       // planes[table][bit] = a random direction
+    private final List&lt;Map&lt;Integer, List&lt;Integer&gt;&gt;&gt; tables; // per table: bucket code -&gt; ids
+    private final List&lt;float[]&gt; vectors = new ArrayList&lt;&gt;();
+
+    public HyperplaneLsh(int dims, int bitsPerTable, int tableCount, long seed) {
+        Random rnd = new Random(seed);
+        planes = new float[tableCount][bitsPerTable][dims];
+        tables = new ArrayList&lt;&gt;();
+        for (int t = 0; t &lt; tableCount; t++) {
+            tables.add(new HashMap&lt;&gt;());
+            for (float[] plane : planes[t]) for (int i = 0; i &lt; dims; i++) plane[i] = (float) rnd.nextGaussian();
+        }
+    }
+
+    /** Bit b is 1 when the vector is on the positive side of hyperplane b (dot product &gt;= 0). */
+    static int code(float[][] tablePlanes, float[] v) {
+        int code = 0;
+        for (int b = 0; b &lt; tablePlanes.length; b++) if (dot(tablePlanes[b], v) &gt;= 0) code |= 1 &lt;&lt; b;
+        return code;
+    }
+
+    public void add(float[] v) {
+        int id = vectors.size();
+        vectors.add(v);
+        for (int t = 0; t &lt; planes.length; t++)
+            tables.get(t).computeIfAbsent(code(planes[t], v), c -&gt; new ArrayList&lt;&gt;()).add(id);
+    }
+
+    /** Every id that shares a bucket with the query in at least one table. */
+    public Set&lt;Integer&gt; candidates(float[] q) {
+        Set&lt;Integer&gt; out = new HashSet&lt;&gt;();
+        for (int t = 0; t &lt; planes.length; t++) out.addAll(tables.get(t).getOrDefault(code(planes[t], q), List.of()));
+        return out;
+    }
+
+    /** Best candidate by exact cosine similarity, or -1 when every bucket was empty. */
+    public int nearest(float[] q) {
+        int best = -1;
+        double bestSim = -2;
+        for (int id : candidates(q)) {
+            double sim = cosine(q, vectors.get(id));
+            if (sim &gt; bestSim) { bestSim = sim; best = id; }
+        }
+        return best;
+    }
+
+    static double dot(float[] a, float[] b) {
+        double s = 0;
+        for (int i = 0; i &lt; a.length; i++) s += a[i] * b[i];
+        return s;
+    }
+    static double cosine(float[] a, float[] b) { return dot(a, b) / Math.sqrt(dot(a, a) * dot(b, b)); }
+}</code></pre>
+<p class="small muted">Full file: <code>code/34-vector-search/HyperplaneLsh.java</code>. It measures bit agreement over 20,000 hyperplanes (0.868 against the predicted 0.870). On 5,000 vectors with 12 bits, one table finds a planted neighbour 28% of the time and eight tables 94% of the time, while comparing 0.3% of the data.</p>
+<p>LSH has one property the other indexes lack: the hyperplanes are chosen without looking at the data, so there is nothing to train and nothing to retrain. For high recall it needs many tables, and graph indexes now beat it on most workloads. It remains useful for near-duplicate detection and as a cheap first filter. <a href="28-probabilistic-structures.html#minhash">MinHash</a> is the same idea for a different measure: it makes similar <em>sets</em> collide, where hyperplanes make similar <em>directions</em> collide.</p>
+
+<h2 id="ivf">IVF: cluster first, search a few clusters</h2>
+<p><strong>The idea.</strong> Group the vectors into clusters before any query arrives. At query time, find the few clusters nearest to the query and scan only those. This index is called <dfn>IVF</dfn>, for inverted file: like the inverted index of a search engine, it maps a key (here a cluster) to the list of items under it.</p>
+<p>The clusters come from <dfn>k-means</dfn>, an algorithm that finds a chosen number of centre points so that every vector is close to one of them. A centre point is called a <dfn>centroid</dfn>.</p>
+<ol class="steps">
+  <li><b>Start.</b> Pick <code>nlist</code> vectors at random as the first centroids. <code>nlist</code> is the number of clusters you want.</li>
+  <li><b>Assign.</b> Give every vector to its nearest centroid.</li>
+  <li><b>Move.</b> Move each centroid to the average of the vectors assigned to it.</li>
+  <li><b>Repeat</b> the last two steps 10 to 20 times. The centroids settle into the dense parts of the data.</li>
+  <li><b>Store</b> one list of vector ids per centroid.</li>
+</ol>
+<p>A query then takes two steps. Compare it with all <code>nlist</code> centroids. Scan the lists of the nearest <code>nprobe</code> of them with exact distances. <code>nprobe</code> is the number of clusters to look in, and it is the recall-for-latency setting of this index.</p>
+
+<figure class="viz" data-viz="p34-ivf" data-title="IVF: probe the nearest cells only" data-tag="trade-off" data-hint="The query starts near a cell border, where nprobe = 1 misses neighbours. Raise nprobe and watch recall and points scanned rise together."></figure>
+
+<h3>The edge-of-cell problem</h3>
+<p>Each centroid owns the region of space that is closer to it than to any other centroid. A query near the border of its region has true neighbours on the other side of the border, in a cluster that <code>nprobe = 1</code> never opens. The widget starts with such a query. This is the reason <code>nprobe</code> exists, and the reason IVF needs a higher <code>nprobe</code> as dimensions grow: in high dimensions most points are near some border.</p>
+<h3>Costs and sizing</h3>
+<p>A query costs <code>nlist</code> centroid comparisons plus about <code>nprobe × n / nlist</code> vector comparisons, because an average list holds n / nlist vectors. With n = 1 million, nlist = 1,000 and nprobe = 10 that is 1,000 + 10,000 comparisons in place of 1,000,000. A common starting point for <code>nlist</code> is near √n, which balances the two parts.</p>
+<p>The centroids are trained on the data that exists at build time. If the data later shifts to new topics, the old centroids fit it badly: some lists become huge and recall drops. IVF indexes need rebuilding from time to time.</p>
+
+<pre class="code"><code>import java.util.*;
+
+/**
+ * IVF (inverted file) index: group the vectors into nlist clusters with k-means,
+ * then answer a query by scanning only the nprobe clusters whose centres are nearest to it.
+ */
+public class IvfIndex {
+    private final float[][] data;
+    private final float[][] centroids;   // one centre per cluster
+    private final int[][] lists;         // lists[c] = ids of the vectors that belong to cluster c
+    public int scanned;                  // vectors compared by the last search, for the demo
+
+    public IvfIndex(float[][] data, int nlist, int iterations, long seed) {
+        this.data = data;
+        this.centroids = kMeans(data, nlist, iterations, seed);
+        List&lt;List&lt;Integer&gt;&gt; tmp = new ArrayList&lt;&gt;();
+        for (int c = 0; c &lt; nlist; c++) tmp.add(new ArrayList&lt;&gt;());
+        for (int id = 0; id &lt; data.length; id++) tmp.get(nearest(centroids, data[id])).add(id);
+        lists = new int[nlist][];
+        for (int c = 0; c &lt; nlist; c++) lists[c] = tmp.get(c).stream().mapToInt(Integer::intValue).toArray();
+    }
+
+    /** Lloyd's k-means: assign each point to its nearest centre, move each centre to the mean of its points, repeat. */
+    static float[][] kMeans(float[][] pts, int k, int iterations, long seed) {
+        Random rnd = new Random(seed);
+        int d = pts[0].length;
+        float[][] centres = new float[k][];
+        Set&lt;Integer&gt; picked = new HashSet&lt;&gt;();
+        while (picked.size() &lt; k) picked.add(rnd.nextInt(pts.length));      // start from k distinct data points
+        int ci = 0;
+        for (int id : picked) centres[ci++] = pts[id].clone();
+        for (int it = 0; it &lt; iterations; it++) {
+            double[][] sum = new double[k][d];
+            int[] count = new int[k];
+            for (float[] p : pts) {
+                int c = nearest(centres, p);
+                count[c]++;
+                for (int j = 0; j &lt; d; j++) sum[c][j] += p[j];
+            }
+            for (int c = 0; c &lt; k; c++) {
+                if (count[c] == 0) continue;                                // empty cluster: leave its centre where it is
+                for (int j = 0; j &lt; d; j++) centres[c][j] = (float) (sum[c][j] / count[c]);
+            }
+        }
+        return centres;
+    }
+
+    static int nearest(float[][] centres, float[] p) {
+        int best = 0;
+        double bestD = Double.MAX_VALUE;
+        for (int c = 0; c &lt; centres.length; c++) {
+            double d = l2(centres[c], p);
+            if (d &lt; bestD) { bestD = d; best = c; }
+        }
+        return best;
+    }
+
+    static double l2(float[] a, float[] b) {
+        double s = 0;
+        for (int i = 0; i &lt; a.length; i++) { double x = a[i] - b[i]; s += x * x; }
+        return s;
+    }
+
+    /** k nearest ids among the nprobe clusters closest to the query. */
+    public int[] search(float[] q, int k, int nprobe) {
+        Integer[] order = new Integer[centroids.length];
+        for (int c = 0; c &lt; order.length; c++) order[c] = c;
+        Arrays.sort(order, Comparator.comparingDouble(c -&gt; l2(centroids[c], q)));   // nlist comparisons
+        List&lt;Integer&gt; candidates = new ArrayList&lt;&gt;();
+        for (int p = 0; p &lt; Math.min(nprobe, order.length); p++)
+            for (int id : lists[order[p]]) candidates.add(id);
+        scanned = candidates.size();
+        candidates.sort(Comparator.comparingDouble(id -&gt; l2(data[id], q)));          // exact distance, but only for candidates
+        return candidates.stream().limit(k).mapToInt(Integer::intValue).toArray();
+    }
+}</code></pre>
+<p class="small muted">Full file: <code>code/34-vector-search/IvfIndex.java</code>. On 4,000 clustered vectors with 32 lists it measures recall@10 of 0.93 at nprobe = 1 (4% scanned), 0.99 at nprobe = 4 (14% scanned) and exactly 1.0 at nprobe = 32. It asserts that recall never falls as nprobe rises.</p>
+
+<h2 id="pq">Product quantization: shrinking the vectors</h2>
+<p><strong>The problem.</strong> IVF and graphs reduce how many vectors you compare. They do not reduce how much memory the vectors take. One 768-dimension vector of 4-byte floats is 3,072 bytes. One hundred million of them are 307 GB, which does not fit in the RAM of one ordinary server.</p>
+<p><strong>The idea.</strong> <dfn>Quantization</dfn> means replacing a precise value by the nearest entry of a short list, and storing only the entry's number. <dfn>Product quantization</dfn> (PQ) does this piece by piece: cut the vector into chunks, and replace each chunk by the id of the most similar chunk in a small learned list. That list is called a <dfn>codebook</dfn>.</p>
+
+<figure class="viz" data-viz="p34-pq" data-title="Product quantization: chunks snapped to codebook centres" data-tag="try it" data-hint="Click inside any square to move that chunk of the vector. Change the number of centres and compare the bits stored with the error."></figure>
+
+<ol class="steps">
+  <li><b>Split.</b> Cut every vector into <code>m</code> equal chunks. With 768 dimensions and m = 96, each chunk has 8 numbers.</li>
+  <li><b>Train.</b> For each chunk position, run k-means on that chunk of all training vectors to get 256 centroids. That is one codebook per position, 96 in total.</li>
+  <li><b>Encode.</b> For each chunk of a vector, find the nearest centroid in that position's codebook and store its id. An id from 0 to 255 fits in one byte.</li>
+</ol>
+<p><strong>The worked numbers.</strong> The vector was 768 × 4 = 3,072 bytes. Its code is 96 chunks × 1 byte = 96 bytes. That is 32 times smaller, and 100 million vectors now take 9.6 GB. The codebooks are a fixed extra: 96 × 256 centroids of 8 floats is about 786 KB in total.</p>
+<p><strong>Why chunks.</strong> One byte per chunk gives 256 choices per chunk, and the choices multiply: 256⁹⁶ different vectors can be represented. A single codebook with that many entries could never be stored or trained. This multiplying is the "product" in the name.</p>
+
+<h3>Comparing without decompressing</h3>
+<p>To estimate the distance from a query to a stored code, PQ does not rebuild the vector. Squared Euclidean distance is a sum over dimensions, so it is also a sum over chunks. That allows a shortcut:</p>
+<ol class="steps">
+  <li><b>Once per query,</b> compute the squared distance from each query chunk to each of that position's 256 centroids. This gives a table of 96 × 256 numbers.</li>
+  <li><b>Per stored vector,</b> read its 96 code bytes, look up one table entry for each, and add them. That is 96 lookups and additions in place of 768 subtractions and multiplications, and it reads 96 bytes of memory in place of 3,072.</li>
+</ol>
+<p>The query stays exact and only the stored side is approximated. This is called <dfn>asymmetric distance computation</dfn>.</p>
+
+<pre class="code"><code>import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Random;
+import java.util.Set;
+
+/**
+ * Product quantization: cut each vector into m chunks, and store for each chunk only the
+ * id (one byte) of the nearest of 256 learned centres. 32 floats (128 bytes) become 8 bytes.
+ * Distances are then estimated from a small lookup table, without rebuilding the vector.
+ */
+public class ProductQuantizer {
+    static final int KS = 256;            // centres per chunk: an id fits in one byte
+    private final int m, sub;             // m chunks of `sub` dimensions each
+    private final float[][][] codebooks;  // codebooks[chunk][centre id] = a centre of `sub` numbers
+
+    /** Learn one codebook per chunk by running k-means on that chunk of the training vectors. */
+    public ProductQuantizer(float[][] training, int m, int iterations, long seed) {
+        this.m = m;
+        this.sub = training[0].length / m;
+        this.codebooks = new float[m][][];
+        for (int j = 0; j &lt; m; j++) {
+            float[][] chunk = new float[training.length][];
+            for (int i = 0; i &lt; training.length; i++) chunk[i] = Arrays.copyOfRange(training[i], j * sub, (j + 1) * sub);
+            codebooks[j] = kMeans(chunk, KS, iterations, seed + j);
+        }
+    }
+
+    /** Compress: for each chunk, the id of its nearest centre. */
+    public byte[] encode(float[] v) {
+        byte[] code = new byte[m];
+        for (int j = 0; j &lt; m; j++) {
+            int best = 0;
+            double bestD = Double.MAX_VALUE;
+            for (int c = 0; c &lt; KS; c++) {
+                double d = l2(codebooks[j][c], 0, v, j * sub, sub);
+                if (d &lt; bestD) { bestD = d; best = c; }
+            }
+            code[j] = (byte) best;
+        }
+        return code;
+    }
+
+    /** Once per query: squared distance from each query chunk to each of that chunk's 256 centres. */
+    public double[][] distanceTable(float[] q) {
+        double[][] table = new double[m][KS];
+        for (int j = 0; j &lt; m; j++)
+            for (int c = 0; c &lt; KS; c++) table[j][c] = l2(codebooks[j][c], 0, q, j * sub, sub);
+        return table;
+    }
+
+    /** Estimated squared distance from the query to a stored code: m table lookups and m additions. */
+    public static double approxDistance(double[][] table, byte[] code) {
+        double sum = 0;
+        for (int j = 0; j &lt; code.length; j++) sum += table[j][code[j] &amp; 0xff];   // &amp; 0xff: a Java byte is signed
+        return sum;
+    }
+
+    static double l2(float[] a, int ao, float[] b, int bo, int len) {
+        double s = 0;
+        for (int i = 0; i &lt; len; i++) { double x = a[ao + i] - b[bo + i]; s += x * x; }
+        return s;
+    }
+
+    static float[][] kMeans(float[][] pts, int k, int iterations, long seed) {
+        Random rnd = new Random(seed);
+        int d = pts[0].length;
+        float[][] centres = new float[k][];
+        for (int c = 0; c &lt; k; c++) centres[c] = pts[rnd.nextInt(pts.length)].clone();
+        for (int it = 0; it &lt; iterations; it++) {
+            double[][] sum = new double[k][d];
+            int[] count = new int[k];
+            for (float[] p : pts) {
+                int best = 0;
+                double bestD = Double.MAX_VALUE;
+                for (int c = 0; c &lt; k; c++) { double dist = l2(centres[c], 0, p, 0, d); if (dist &lt; bestD) { bestD = dist; best = c; } }
+                count[best]++;
+                for (int i = 0; i &lt; d; i++) sum[best][i] += p[i];
+            }
+            for (int c = 0; c &lt; k; c++)
+                if (count[c] &gt; 0) for (int i = 0; i &lt; d; i++) centres[c][i] = (float) (sum[c][i] / count[c]);
+        }
+        return centres;
+    }
+}</code></pre>
+<p class="small muted">Full file: <code>code/34-vector-search/ProductQuantizer.java</code>. On 5,000 vectors of 32 floats cut into 8 chunks (16 times smaller), ranking by codes alone gives recall@10 of 0.59. Re-ranking the best 100 with full vectors gives 1.00. Both are asserted.</p>
+
+<h3>Re-ranking repairs the loss</h3>
+<p>That 0.59 shows what compression costs: estimated distances are off by a few percent, enough to shuffle close neighbours. The standard repair has two stages. Use the compressed codes to pick a shortlist, say the best 100. Then fetch the full vectors of those 100 only (from disk if they do not fit in RAM) and sort them by exact distance. This second stage is called <dfn>re-ranking</dfn> or rescoring. It costs 100 exact comparisons and restores almost all the recall.</p>
+<h3>Simpler quantizers</h3>
+<ul>
+  <li><strong>Scalar quantization</strong> stores each number as a 1-byte integer in place of a 4-byte float, by mapping the value range onto 0 to 255. Four times smaller, a small loss of recall, and no codebooks to train.</li>
+  <li><strong>Binary quantization</strong> keeps 1 bit per dimension: whether the number is positive. That is 32 times smaller, and distance becomes counting the differing bits (XOR, then a bit count), which is very fast. It loses the most detail, so it is always paired with re-ranking.</li>
+</ul>
+<p>IVF and PQ combine well, and the pair is called <dfn>IVF-PQ</dfn>: IVF chooses which lists to scan, and the lists hold PQ codes in place of full vectors. This is the usual design for a billion vectors.</p>
+
+<h2 id="hnsw">HNSW: a layered graph you walk towards the answer</h2>
+<p><strong>The idea, part 1: a graph of neighbours.</strong> Make each vector a node, and link it to a few of its nearest vectors. To search, start at any node, look at the nodes it links to, and move to the one closest to the query. Repeat until no linked node is closer. Always taking the best next step is called a <dfn>greedy</dfn> search. Each hop brings you nearer, so you never look at most of the data.</p>
+<p>Short links alone make this slow, because crossing the whole data set takes many small hops. A graph that also has a few long links can be crossed in a handful of hops. A graph with that property is called a <dfn>navigable small world</dfn>.</p>
+<p><strong>The idea, part 2: layers.</strong> <dfn>HNSW</dfn> (hierarchical navigable small world, by Malkov and Yashunin) arranges the long and short links in layers. Layer 0 holds every node, with short links. Each layer above holds a random fraction of the nodes of the layer below, so its links are longer. A search starts on the top layer, takes big steps to the right region, then drops down layer by layer for finer steps.</p>
+<div class="analogy"><div class="ico">🚆</div><div><div class="t">Express train, then local train, then walking</div><p>To cross a country you take the express between the few big cities, change to a local train for the nearest town, and walk the last streets. Each stage covers less ground with more precision. A <a href="30-storage-engines.html">skip list</a> does the same in one dimension with its express lanes over a sorted list. HNSW is that structure with a graph on every level.</p></div></div>
+
+<figure class="viz" data-viz="p34-hnsw" data-title="HNSW search: drop through the layers, then widen out" data-hint="Press Play. This query gets a wrong answer with ef = 1. Raise ef and play again. Click on any layer to place your own query."></figure>
+
+<h3>The search, step by step</h3>
+<ol class="steps">
+  <li><b>Enter at the top.</b> The index remembers one <dfn>entry point</dfn>: a node that exists on the highest layer.</li>
+  <li><b>Greedy descent.</b> On each layer above 0, hop to the closest linked node until no link is closer. Then drop to the same node one layer down.</li>
+  <li><b>Beam search on layer 0.</b> Keep a list of the <code>efSearch</code> closest nodes found so far. Repeatedly take the closest node that has not been expanded yet, measure all its links, and add the ones that are good enough for the list. A search that keeps several candidates alive like this is called a <dfn>beam search</dfn>.</li>
+  <li><b>Stop</b> when the closest unexpanded node is farther than the worst node in the list. Return the best k of the list.</li>
+</ol>
+<p><code>efSearch</code> is the recall-for-latency setting. With <code>efSearch = 1</code> layer 0 is also greedy, and a greedy walk can stop at a node whose links all lead away from the query although a closer node exists elsewhere. That is a <dfn>local minimum</dfn>. A wider list keeps other routes open and walks around it. <code>efSearch</code> must be at least k. Search time grows roughly in step with it.</p>
+
+<h3>Building the graph</h3>
+<p>Vectors are inserted one at a time, and each insert is a search followed by linking.</p>
+<ol class="steps">
+  <li><b>Draw a top layer for the new node.</b> The layer is <code>floor(−ln(u) × 1 / ln(M))</code> for a random u between 0 and 1. In words: most nodes stay on layer 0, about 1 in M also reach layer 1, about 1 in M² reach layer 2, and so on. The same coin-flipping builds a skip list.</li>
+  <li><b>Descend greedily</b> from the entry point to that layer.</li>
+  <li><b>On each layer from there down to 0,</b> run the beam search with width <code>efConstruction</code> to collect candidates, and link the new node to up to <code>M</code> of them, in both directions.</li>
+  <li><b>Trim.</b> If a neighbour now has too many links (more than M, or 2 × M on layer 0), keep its best ones.</li>
+</ol>
+<p>Choosing which candidates to link uses a rule that matters in practice: skip a candidate that is closer to an already chosen neighbour than to the new node. This spreads the links in different directions and keeps separate clusters connected. Taking the M nearest would put all links into one tight clump.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Setting</th><th>Meaning</th><th>Raising it</th><th>Typical</th></tr>
+  <tr><td><code>M</code></td><td>links per node per layer</td><td>higher recall, more memory, slower build</td><td>16 (range 8 to 64)</td></tr>
+  <tr><td><code>efConstruction</code></td><td>beam width while building</td><td>better graph, slower build, same memory</td><td>64 to 400</td></tr>
+  <tr><td><code>efSearch</code></td><td>beam width while searching</td><td>higher recall, slower query. Can be changed per query.</td><td>40 to 400</td></tr>
+</table>
+</div>
+
+<pre class="code"><code>import java.util.*;
+
+/**
+ * HNSW (hierarchical navigable small world): a graph where each vector links to a few near
+ * neighbours, stacked in layers. Upper layers hold few nodes with long links, for big jumps.
+ * Layer 0 holds every node. A search drops through the layers, then widens out on layer 0.
+ */
+public class Hnsw {
+    private final int m, efConstruction;
+    private final List&lt;float[]&gt; vectors = new ArrayList&lt;&gt;();
+    private final List&lt;List&lt;List&lt;Integer&gt;&gt;&gt; links = new ArrayList&lt;&gt;();   // links.get(node).get(layer) = neighbour ids
+    private final Random rnd;
+    private int entry = -1, topLayer = -1;
+    public long distanceCount;                                           // distance computations, for the demo
+
+    public Hnsw(int m, int efConstruction, long seed) { this.m = m; this.efConstruction = efConstruction; this.rnd = new Random(seed); }
+
+    private double dist(float[] q, int id) { distanceCount++; return l2(q, vectors.get(id)); }
+
+    static double l2(float[] a, float[] b) {
+        double s = 0;
+        for (int i = 0; i &lt; a.length; i++) { double x = a[i] - b[i]; s += x * x; }
+        return s;
+    }
+
+    /** One layer of the search: keep the best `ef` nodes found, always expanding the closest unexpanded one. */
+    private List&lt;Integer&gt; searchLayer(float[] q, List&lt;Integer&gt; entryPoints, int ef, int layer) {
+        Set&lt;Integer&gt; visited = new HashSet&lt;&gt;(entryPoints);
+        PriorityQueue&lt;double[]&gt; toExpand = new PriorityQueue&lt;&gt;(Comparator.comparingDouble((double[] e) -&gt; e[0]));   // closest first
+        PriorityQueue&lt;double[]&gt; best = new PriorityQueue&lt;&gt;(Comparator.comparingDouble((double[] e) -&gt; -e[0]));      // worst on top
+        for (int ep : entryPoints) { double[] e = { dist(q, ep), ep }; toExpand.add(e); best.add(e); }
+        while (!toExpand.isEmpty()) {
+            double[] cur = toExpand.poll();
+            if (cur[0] &gt; best.peek()[0]) break;                 // the closest open node is worse than all we hold: stop
+            for (int nb : links.get((int) cur[1]).get(layer)) {
+                if (!visited.add(nb)) continue;
+                double d = dist(q, nb);
+                if (best.size() &lt; ef || d &lt; best.peek()[0]) {
+                    double[] e = { d, nb };
+                    toExpand.add(e); best.add(e);
+                    if (best.size() &gt; ef) best.poll();          // drop the worst
+                }
+            }
+        }
+        List&lt;double[]&gt; sorted = new ArrayList&lt;&gt;(best);
+        sorted.sort(Comparator.comparingDouble(e -&gt; e[0]));
+        List&lt;Integer&gt; ids = new ArrayList&lt;&gt;();
+        for (double[] e : sorted) ids.add((int) e[1]);
+        return ids;                                             // nearest first
+    }
+
+    /** Pick up to `max` links for vector `base`: walk candidates nearest first, and skip one that is
+     *  closer to an already chosen link than to `base`. That keeps links pointing in different directions. */
+    private List&lt;Integer&gt; selectNeighbours(float[] base, List&lt;Integer&gt; candidatesNearestFirst, int max) {
+        List&lt;Integer&gt; chosen = new ArrayList&lt;&gt;();
+        for (int c : candidatesNearestFirst) {
+            if (chosen.size() == max) break;
+            double toBase = dist(base, c);
+            boolean keep = true;
+            for (int r : chosen) if (dist(vectors.get(c), r) &lt; toBase) { keep = false; break; }
+            if (keep) chosen.add(c);
+        }
+        return chosen;
+    }
+
+    public void add(float[] v) {
+        int id = vectors.size();
+        int layer = (int) (-Math.log(1 - rnd.nextDouble()) / Math.log(m));   // most nodes get 0, a share of 1/m get 1 or more, ...
+        vectors.add(v);
+        List&lt;List&lt;Integer&gt;&gt; mine = new ArrayList&lt;&gt;();
+        for (int l = 0; l &lt;= layer; l++) mine.add(new ArrayList&lt;&gt;());
+        links.add(mine);
+        if (entry &lt; 0) { entry = id; topLayer = layer; return; }
+
+        List&lt;Integer&gt; eps = List.of(entry);
+        for (int l = topLayer; l &gt; layer; l--) eps = searchLayer(v, eps, 1, l);            // greedy descent above my top layer
+        for (int l = Math.min(layer, topLayer); l &gt;= 0; l--) {
+            List&lt;Integer&gt; found = searchLayer(v, eps, efConstruction, l);
+            int maxLinks = l == 0 ? 2 * m : m;                                             // layer 0 is allowed twice as many
+            for (int nb : selectNeighbours(v, found, m)) {
+                mine.get(l).add(nb);
+                List&lt;Integer&gt; theirs = links.get(nb).get(l);
+                theirs.add(id);                                                            // links go both ways
+                if (theirs.size() &gt; maxLinks) {                                            // too many: re-select the best ones
+                    float[] nv = vectors.get(nb);
+                    theirs.sort(Comparator.comparingDouble(x -&gt; dist(nv, x)));
+                    List&lt;Integer&gt; kept = selectNeighbours(nv, new ArrayList&lt;&gt;(theirs), maxLinks);
+                    theirs.clear(); theirs.addAll(kept);
+                }
+            }
+            eps = found;
+        }
+        if (layer &gt; topLayer) { topLayer = layer; entry = id; }
+    }
+
+    /** k nearest ids, nearest first. efSearch &gt;= k is the width of the search on layer 0. */
+    public int[] search(float[] q, int k, int efSearch) {
+        List&lt;Integer&gt; eps = List.of(entry);
+        for (int l = topLayer; l &gt; 0; l--) eps = searchLayer(q, eps, 1, l);
+        return searchLayer(q, eps, Math.max(efSearch, k), 0).stream().limit(k).mapToInt(Integer::intValue).toArray();
+    }
+}</code></pre>
+<p class="small muted">Full file: <code>code/34-vector-search/Hnsw.java</code>. On 5,000 clustered vectors of 32 dimensions with M = 16 it measures recall@10 of 0.955 at efSearch = 10 using 165 distance computations per query, and 1.000 at efSearch = 40 using 291. Brute force uses 5,000. It asserts recall of at least 0.95 at efSearch = 40.</p>
+
+<h3>Costs</h3>
+<div class="cx">
+  <div class="good"><b>about log n</b><span>hops per query in practice, because each layer up has M times fewer nodes</span></div>
+  <div class="bad"><b>full vectors + links</b><span>memory: nothing is compressed unless you add quantization</span></div>
+  <div class="bad"><b>slow build</b><span>every insert runs a search of width efConstruction</span></div>
+</div>
+<p><strong>Memory with numbers.</strong> With M = 16, a node has up to 32 links on layer 0 at 4 bytes each: 128 bytes, plus a little for the upper layers. Next to a 3,072-byte vector that is small. The vectors themselves are the cost: 100 million of them still need over 300 GB of RAM, because the search jumps between random nodes and each jump would be a disk read if the vectors were on disk. The usual fix keeps quantized vectors in RAM for the walk and full vectors on disk for re-ranking. DiskANN is a graph index designed for this on-disk layout.</p>
+<h3>Deletes and updates are awkward</h3>
+<p>Removing a node removes the links that other nodes used as routes through it, and parts of the graph can become hard to reach. Most systems therefore do not remove anything at once. They mark the node as deleted (a <dfn>tombstone</dfn>), still walk through it, and leave it out of results. Updating a vector is a delete plus an insert. Tombstones pile up, slow the search and lower recall, until the index is rebuilt or cleaned (in Postgres, by <code>VACUUM</code>; in Lucene, when segments merge).</p>
+
+<h2 id="choose">Which index do I need?</h2>
+<div class="decide">
+  <div><span>Under about 100,000 vectors, or a filter that leaves few rows</span><span>→</span><span><a href="#exact">brute force</a></span></div>
+  <div><span>Millions of vectors that fit in RAM, high recall, low latency</span><span>→</span><span><a href="#hnsw">HNSW</a></span></div>
+  <div><span>Fast builds and small index matter more than top recall</span><span>→</span><span><a href="#ivf">IVF</a> with full vectors</span></div>
+  <div><span>Hundreds of millions or more, memory is the limit</span><span>→</span><span><a href="#pq">IVF-PQ</a>, or a graph over quantized vectors, with re-ranking</span></div>
+  <div><span>Near-duplicate detection, or no training step allowed</span><span>→</span><span><a href="#lsh">LSH</a></span></div>
+</div>
+<div class="versus">
+  <div><h4>HNSW</h4><ul><li>Best recall for a given latency on most data</li><li>Takes inserts at any time, no training</li><li>Memory: full vectors plus links</li><li>Slow to build, awkward deletes</li></ul><div class="pick">Pick when the data fits in RAM and queries must be fast.</div></div>
+  <div><h4>IVF-PQ</h4><ul><li>10 to 60 times less memory</li><li>Fast to build once trained</li><li>Lower recall unless you re-rank</li><li>Needs retraining when data drifts</li></ul><div class="pick">Pick when memory or cost is the limit.</div></div>
+</div>
+
+<h2 id="practical">Retrieval in a real system</h2>
+<h3>Combining a filter with vector search</h3>
+<p>Real queries are rarely "the nearest 10 of everything". They are "the nearest 10 <em>that this user may see</em>" or "<em>in English, from this year</em>". The filter and the index pull in different directions, and there are three ways to combine them.</p>
+<ul>
+  <li><strong>Post-filter.</strong> Ask the index for the top k, then drop rows that fail the filter. If 5% of rows pass, about 0.5 of the top 10 survive. The query returns too few results or none, with no error.</li>
+  <li><strong>Pre-filter.</strong> Apply the filter first with an ordinary index (a B-tree on <code>tenant_id</code>), then run brute force over the rows that pass. Exact, and fast when few rows pass. Too slow when millions pass.</li>
+  <li><strong>Filter during the search.</strong> Walk the graph as usual, but let only passing nodes into the result list. This works when a fair share passes. When very few pass, the walk must visit a large part of the graph to find k of them, and it can be slower than brute force.</li>
+</ul>
+<p>Filtered search is hard because no single method wins: the right one depends on <dfn>selectivity</dfn>, the fraction of rows that pass the filter. Good engines estimate it per query and switch method. Splitting the data helps too: one index per tenant or per language means the filter is already applied before the search starts.</p>
+
+<h3>Hybrid search: vectors and keywords together</h3>
+<p>Vector search is good at meaning and weak at exact tokens. A query for the error code <code>ORA-00942</code> or a product number should match those characters, and an embedding blurs them. <a href="33-search-engines.html">BM25</a> has the opposite strengths. <dfn>Hybrid search</dfn> runs both and merges the two result lists.</p>
+<p>The scores cannot be added, because a BM25 score of 14.2 and a cosine similarity of 0.83 are on unrelated scales. <dfn>Reciprocal rank fusion</dfn> (RRF) ignores the scores and uses positions only. Each list gives a document 1 / (60 + its rank in that list), and the document's final score is the sum over the lists. The 60 is a customary constant that stops rank 1 from dominating.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Document</th><th>Rank by BM25</th><th>Rank by vector</th><th>RRF score</th><th>Final</th></tr>
+  <tr><td>A</td><td>1</td><td>4</td><td>1/61 + 1/64 = 0.0320</td><td>1st</td></tr>
+  <tr><td>B</td><td>3</td><td>2</td><td>1/63 + 1/62 = 0.0320</td><td>2nd (0.03200 against A's 0.03202)</td></tr>
+  <tr><td>C</td><td>not found</td><td>1</td><td>1/61 = 0.0164</td><td>3rd</td></tr>
+  <tr><td>D</td><td>2</td><td>not found</td><td>1/62 = 0.0161</td><td>4th</td></tr>
+</table>
+</div>
+<p>Documents that both methods rate well rise to the top. A document that only one method found still appears, lower down.</p>
+
+<h3>A RAG pipeline in outline</h3>
+<p><dfn>Retrieval-augmented generation</dfn> (RAG) means fetching relevant text and placing it in a language model's prompt, so the model answers from your documents and not from memory. Vector search is the fetching step.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 250" role="img" aria-label="RAG pipeline: an ingest path that chunks, embeds and indexes documents, and a query path that embeds the question, retrieves, fuses, re-ranks and prompts the model">
+  <defs><marker id="p34a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-s" x="10" y="16" style="font-size:12px">Ingest, once per document</text>
+  <rect class="f-box" x="10" y="26" width="92" height="40" rx="8"/><text class="f-t" x="56" y="50" text-anchor="middle">document</text>
+  <rect class="f-box y" x="122" y="26" width="92" height="40" rx="8"/><text class="f-t" x="168" y="50" text-anchor="middle">chunks</text>
+  <rect class="f-box a" x="234" y="26" width="92" height="40" rx="8"/><text class="f-t" x="280" y="50" text-anchor="middle">embed</text>
+  <rect class="f-box g" x="346" y="26" width="84" height="40" rx="8"/><text class="f-t" x="388" y="50" text-anchor="middle">index</text>
+  <path class="f-line" d="M102,46 H120" marker-end="url(#p34a)"/><path class="f-line" d="M214,46 H232" marker-end="url(#p34a)"/><path class="f-line" d="M326,46 H344" marker-end="url(#p34a)"/>
+  <text class="f-s" x="10" y="102" style="font-size:12px">Query, every time</text>
+  <rect class="f-box" x="10" y="130" width="84" height="40" rx="8"/><text class="f-t" x="52" y="154" text-anchor="middle">question</text>
+  <rect class="f-box a" x="116" y="112" width="104" height="34" rx="8"/><text class="f-t" x="168" y="133" text-anchor="middle">vector top 50</text>
+  <rect class="f-box s" x="116" y="156" width="104" height="34" rx="8"/><text class="f-t" x="168" y="177" text-anchor="middle">BM25 top 50</text>
+  <rect class="f-box p" x="242" y="130" width="70" height="40" rx="8"/><text class="f-t" x="277" y="154" text-anchor="middle">fuse</text>
+  <rect class="f-box y" x="334" y="130" width="96" height="40" rx="8"/><text class="f-t" x="382" y="154" text-anchor="middle">re-rank</text>
+  <path class="f-line" d="M94,144 L114,131" marker-end="url(#p34a)"/><path class="f-line" d="M94,156 L114,171" marker-end="url(#p34a)"/>
+  <path class="f-line" d="M220,131 L240,144" marker-end="url(#p34a)"/><path class="f-line" d="M220,171 L240,156" marker-end="url(#p34a)"/>
+  <path class="f-line" d="M312,150 H332" marker-end="url(#p34a)"/>
+  <path class="f-line" d="M388,66 V92 H168 V110" marker-end="url(#p34a)"/>
+  <path class="f-line a" d="M382,170 V196" marker-end="url(#p34a)"/>
+  <rect class="f-box g" x="250" y="198" width="180" height="40" rx="8"/><text class="f-t" x="340" y="222" text-anchor="middle">best 5 chunks → the model</text>
+</svg>
+<figcaption>Two paths share one index. The ingest path runs once per document. The query path runs for every question.</figcaption>
+</figure>
+<ul>
+  <li><strong>Chunking.</strong> One embedding for a 40-page document averages every topic in it into one blurred vector. So documents are cut into <dfn>chunks</dfn> (pieces of a few hundred words), usually with some overlap so that a sentence on a boundary is whole in one of them. Chunks that are too small lose their context. Chunks that are too large match everything weakly.</li>
+  <li><strong>Same model on both sides.</strong> The question and the chunks must be embedded by the same model and version.</li>
+  <li><strong>Retrieve wide, then re-rank.</strong> The index returns a generous shortlist, such as 50 chunks. A <dfn>cross-encoder</dfn> (a slower model that reads the question and one chunk together and outputs one relevance score) re-scores those 50, and only the best few go into the prompt. This re-ranking is by a model. It is a different step from the exact-distance re-ranking after PQ, and many pipelines use both.</li>
+</ul>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>pgvector</span><span>FAISS</span><span>hnswlib</span><span>Lucene</span><span>Elasticsearch</span><span>OpenSearch</span><span>ScaNN</span><span>Milvus</span><span>Qdrant</span><span>Weaviate</span><span>Pinecone</span></div>
+<ul>
+  <li><strong>pgvector (PostgreSQL).</strong> The extension adds a <code>vector</code> column type and three distance operators: <code>&lt;-&gt;</code> is Euclidean distance, <code>&lt;#&gt;</code> is the <em>negative</em> inner product (negated so that smaller is closer, as <code>ORDER BY</code> expects), and <code>&lt;=&gt;</code> is cosine distance. It has two index types, <code>ivfflat</code> and <code>hnsw</code>. Without an index a query is an exact scan.
+<pre class="code"><code>CREATE TABLE chunk (id bigserial PRIMARY KEY, tenant_id bigint, body text, embedding vector(768));
+
+CREATE INDEX ON chunk USING hnsw (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);
+-- or: CREATE INDEX ON chunk USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1000);
+
+SET hnsw.ef_search = 100;          -- for ivfflat: SET ivfflat.probes = 10;
+SELECT id, body FROM chunk ORDER BY embedding &lt;=&gt; $1 LIMIT 10;</code></pre>
+  The operator class in the index (<code>vector_cosine_ops</code>) must match the operator in the query (<code>&lt;=&gt;</code>), or the planner does not use the index. Build an <code>ivfflat</code> index after loading data, because its centroids are trained on the rows present at that time. From Java, pass the vector as a parameter with the pgvector JDBC helper or as a text literal such as <code>'[0.1,0.2,…]'</code> cast to <code>vector</code>.</li>
+  <li><strong>FAISS.</strong> A library from Meta with the indexes on this page as building blocks that combine: flat, IVF, PQ, HNSW, and pairs such as IVF with PQ. It also runs on GPUs. Many vector databases are built on it or follow its designs.</li>
+  <li><strong>hnswlib.</strong> A small C++ library by the HNSW authors, with Python bindings. It is a common choice inside Python agents that need an in-process index.</li>
+  <li><strong>Lucene, Elasticsearch and OpenSearch.</strong> Lucene stores vectors in HNSW graphs, one graph per segment (segments are the immutable index files described on <a href="33-search-engines.html">33 · Search engines</a>). A query searches every segment's graph and merges the results. Merging segments rebuilds graphs, which is where deleted vectors finally go away. Elasticsearch and OpenSearch expose this as kNN search and can combine it with BM25 in one request.</li>
+  <li><strong>ScaNN.</strong> A library from Google built around quantization, with a variant that is tuned to keep inner-product rankings accurate.</li>
+  <li><strong>Dedicated vector databases.</strong> Milvus, Qdrant, Weaviate and Pinecone add what a library lacks: storage on disk, replication, metadata filters, and inserts while serving queries. Their core indexes are the ones on this page, most often HNSW, with quantization as an option.</li>
+  <li><strong>Your own Python agents.</strong> A RAG agent's "search the knowledge base" tool is this page end to end: chunk, embed, index, retrieve, re-rank. For a few thousand chunks, a NumPy matrix and one matrix multiplication is brute force, and it is enough.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Recall drops and nobody sees it.</strong> The index was tuned at 1 million vectors and now holds 20 million with the same <code>efSearch</code> or <code>nprobe</code>. Results look plausible and are worse. Keep a set of real queries with brute-force answers, measure recall@k on a schedule, and alert on it as you would on latency.</li>
+  <li><strong>Memory blows up.</strong> HNSW wants vectors and links in RAM. When the index outgrows RAM the operating system starts paging, and each hop becomes a disk read: latency goes from milliseconds to seconds. Plan bytes per vector (dimensions × 4, plus about M × 8 for links) before choosing the index, and move to quantization before the limit, not after.</li>
+  <li><strong>A filter empties the results.</strong> A post-filtered query returns 2 rows, or 0, although thousands match the filter. Check how your engine combines filters with the index. Raise the candidate count, use its filtered or iterative search mode (pgvector 0.8 added iterative index scans for this), or pre-filter and scan exactly when the filter is selective.</li>
+  <li><strong>Stale embeddings after a model change.</strong> Vectors from two models, or two versions of one model, live in unrelated spaces. Distances between them are meaningless, and the query still returns k rows. Store the model name and version beside every vector. To change model, embed everything again into a new index and switch over in one step.</li>
+  <li><strong>The wrong distance for the model.</strong> An index built for Euclidean distance over vectors from a model trained for dot product ranks by the wrong thing. So does an inner-product index over vectors that were supposed to be normalised and are not. Follow the model's documentation and assert the vector length at write time.</li>
+  <li><strong>IVF centroids go stale.</strong> New data lands in a few oversized lists, and those queries get slow while recall falls elsewhere. Monitor list sizes and rebuild.</li>
+  <li><strong>Deletes pile up in a graph.</strong> Tombstoned nodes still cost hops and can crowd live results out of the candidate list. Schedule the engine's clean-up (vacuum, compaction, segment merge) or periodic rebuilds.</li>
+  <li><strong>Building the index starves the service.</strong> An HNSW build over 50 million vectors takes hours of CPU. Build on a replica or with limited parallelism, and load data before creating the index when you can.</li>
+  <li><strong>Bad chunks.</strong> The index returns the true nearest chunk, and that chunk is a table of contents or half a sentence. No index setting fixes input that was cut badly.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>These come up in system-design rounds, more often each year. A good answer does the memory arithmetic, names the index with its settings, and says how recall will be measured.</p>
+
+<details class="sol" id="q34-semantic-100m">
+  <summary><span class="badge hard">hard</span> Design semantic search over 100 million documents · system design</summary>
+  <div class="sol-body">
+    <p><strong>Start with the arithmetic.</strong> Documents are chunked, so say 300 million chunks. At 768 dimensions, full vectors are 300M × 3,072 bytes = 920 GB. That does not fit in RAM on one machine, so the design must compress, split the data, or both.</p>
+    <p><strong>Index.</strong> Split the chunks into shards of about 30 million. On each shard, keep quantized vectors in RAM: product quantization at 96 bytes per vector is 2.9 GB per shard, and scalar quantization at 768 bytes is 23 GB. Search them with HNSW or IVF, and keep the full vectors on SSD. A query asks each shard for its top 100 by compressed distance, re-ranks those 100 with full vectors read from SSD, and a coordinator merges the shard results. A heap of size k does the merge.</p>
+    <p><strong>Ingest.</strong> A queue feeds workers that chunk, embed in batches on GPUs, and write to the shard chosen by hashing the document id. Store the model version with every vector. Deletes are tombstones, cleaned up by compaction.</p>
+    <p><strong>Quality.</strong> Add BM25 over the same chunks and fuse with reciprocal rank fusion, because users also search for names and codes. Re-rank the fused top 50 with a cross-encoder if the latency budget allows.</p>
+    <p><strong>Operations.</strong> Hold a set of a few thousand real queries with brute-force answers, and track recall@10 and p99 latency per release. Replicate each shard for availability. Say what happens on a model upgrade: build a second index beside the first, then switch.</p>
+  </div>
+</details>
+
+<details class="sol" id="q34-hnsw-vs-ivfpq">
+  <summary><span class="badge medium">medium</span> HNSW or IVF-PQ: how do you choose? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Decide by memory first.</strong> Compute n × d × 4 bytes. If that fits in RAM with room to spare, HNSW is the default: it gives the best recall for a given latency on most data, needs no training, and accepts inserts at any time.</p>
+    <p><strong>If it does not fit,</strong> you need compression. IVF-PQ stores tens of bytes per vector, so a billion vectors fit on one large machine. Its raw recall is lower, so plan for re-ranking with full vectors from disk.</p>
+    <p><strong>Then look at the workload.</strong></p>
+    <ul>
+      <li>Build time: IVF builds much faster than HNSW. If you rebuild every night, that matters.</li>
+      <li>Updates: HNSW takes inserts well and deletes badly. IVF takes both, and its centroids go stale when the data drifts.</li>
+      <li>Filters: IVF scans lists, so a filter is a cheap check per row. Graphs need filter-aware traversal.</li>
+      <li>Latency target: for single-digit milliseconds at recall above 0.95, HNSW in RAM is the usual answer.</li>
+    </ul>
+    <p><strong>The two are not exclusive.</strong> A graph over quantized vectors with re-ranking gets most of both. Under about 100,000 vectors the right answer is neither: use brute force.</p>
+  </div>
+</details>
+
+<details class="sol" id="q34-rag-irrelevant">
+  <summary><span class="badge medium">medium</span> Your RAG system returns irrelevant chunks: where do you look? · debugging</summary>
+  <div class="sol-body">
+    <p><strong>Split the problem in two first.</strong> For a handful of failing questions, run brute-force search and compare with what the index returned. This one test tells you which half is broken.</p>
+    <p><strong>If brute force returns good chunks and the index does not,</strong> it is an index problem: recall. Raise <code>efSearch</code> or <code>nprobe</code>, check for a filter applied after the search, check for many tombstones, and check for IVF centroids trained on old data.</p>
+    <p><strong>If brute force also returns bad chunks,</strong> the index is doing its job and the vectors are the problem. Check in this order:</p>
+    <ol>
+      <li>The same model and version for questions and chunks. A partial re-embedding leaves a mix.</li>
+      <li>The distance measure the model expects, and whether vectors are normalised.</li>
+      <li>Any required prefixes. Some models want the question and the passage marked differently.</li>
+      <li>Chunking. Read the returned chunks. Headers, boilerplate, fragments and chunks cut in mid-table all match many questions weakly.</li>
+      <li>Query shape. A three-word question has little meaning to embed. Rewriting the question, or adding keyword search, helps.</li>
+      <li>Exact tokens. If the failures involve ids, names or codes, add BM25 and fuse.</li>
+    </ol>
+    <p><strong>Then add a re-ranker</strong> on a wider shortlist, and build a small labelled set of questions with their correct chunks, so the next change is measured and not guessed.</p>
+  </div>
+</details>
+
+<details class="sol" id="q34-filter">
+  <summary><span class="badge medium">medium</span> How do you combine a WHERE filter with vector search? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Name the three options and the failure of each.</strong> Post-filtering returns too few rows when the filter is selective. Pre-filtering with an exact scan is too slow when many rows pass. Filtering during graph traversal slows down or loses recall when very few nodes pass.</p>
+    <p><strong>Choose by selectivity.</strong> Estimate how many rows pass the filter, as a database planner does.</p>
+    <ul>
+      <li>Few rows pass (thousands): use the B-tree on the filter column and compute exact distances over those rows. It is exact and fast.</li>
+      <li>Most rows pass: use the vector index, and fetch more candidates than k to make up for the ones dropped.</li>
+      <li>In between: use filter-aware traversal if the engine has it, or keep fetching candidates until k of them pass.</li>
+    </ul>
+    <p><strong>Design the filter away where you can.</strong> If every query is for one tenant, partition by tenant and build one index per partition. In Postgres, a partial index (<code>WHERE lang = 'en'</code>) does the same for a few fixed values.</p>
+    <p><strong>In pgvector specifically,</strong> an indexed query with a <code>WHERE</code> clause filters after the index scan, so it can return fewer than <code>LIMIT</code> rows. Raise <code>hnsw.ef_search</code>, enable iterative scans (version 0.8 and later), or let the planner use the B-tree and an exact sort when the filter is selective.</p>
+  </div>
+</details>
+
+<details class="sol" id="q34-recall">
+  <summary><span class="badge medium">medium</span> How do you measure and monitor the quality of an ANN index? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Ground truth.</strong> Sample a few thousand real queries. For each, compute the exact top k by brute force. This is slow, runs offline, and is done once per data snapshot.</p>
+    <p><strong>Metric.</strong> Recall@k is the average over queries of |returned ∩ true top k| / k. Report it together with p99 latency and memory, on a curve: one point per value of <code>efSearch</code> or <code>nprobe</code>. Pick the cheapest point that meets the recall target.</p>
+    <p><strong>Monitoring.</strong> Re-run the measurement on a schedule against the live index, because recall changes as data grows, as deletes pile up and as the data drifts from the trained centroids. Alert when it falls below the target.</p>
+    <p><strong>What recall does not tell you.</strong> It measures the index against exact search, not whether exact search returns useful documents. That second question needs labelled relevance data and ranking metrics, or user signals such as clicks. Say both, and keep them apart.</p>
+  </div>
+</details>
+
+<details class="sol" id="q34-memory">
+  <summary><span class="badge medium">medium</span> Estimate the memory for 50 million 1,536-dimension vectors and reduce it · estimation</summary>
+  <div class="sol-body">
+    <p><strong>Raw.</strong> 1,536 × 4 bytes = 6,144 bytes per vector. Times 50 million is 307 GB.</p>
+    <p><strong>HNSW links.</strong> With M = 16, about 32 links × 4 bytes = 128 bytes on layer 0, and roughly 140 bytes with the upper layers. That adds 7 GB. The vectors dominate, not the graph.</p>
+    <p><strong>Ways down, in order of effort.</strong></p>
+    <ul>
+      <li>Scalar quantization to 1 byte per dimension: 77 GB, a small loss of recall.</li>
+      <li>Fewer dimensions: some models are trained so that a prefix of the vector still works. Keeping 512 of 1,536 dimensions cuts everything by 3.</li>
+      <li>Product quantization with 192 one-byte codes: 9.6 GB, with re-ranking from full vectors on SSD.</li>
+      <li>Binary quantization: 192 bytes per vector, also 9.6 GB, with very fast comparisons and a larger shortlist to re-rank.</li>
+    </ul>
+    <p><strong>Close with the trade.</strong> Each step lowers recall before re-ranking, so each needs a larger shortlist and a recall measurement. Full vectors on disk add one SSD read per re-ranked candidate.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Embedding</dt><dd>A fixed-length list of numbers that represents an item, built so that similar items get nearby lists.</dd>
+  <dt>kNN / ANN</dt><dd>The k nearest neighbours of a query, found exactly (kNN) or approximately (ANN).</dd>
+  <dt>Recall@k</dt><dd>The fraction of the true top k that an approximate search returned.</dd>
+  <dt>Centroid</dt><dd>The centre of a cluster: the average of the vectors assigned to it.</dd>
+  <dt>nlist / nprobe</dt><dd>IVF settings: how many clusters exist, and how many of them a query scans.</dd>
+  <dt>Codebook</dt><dd>The list of centroids that a quantizer may replace a value with.</dd>
+  <dt>Re-ranking</dt><dd>Re-scoring a shortlist with something more exact: full vectors after quantization, or a cross-encoder model in RAG.</dd>
+  <dt>M / efConstruction / efSearch</dt><dd>HNSW settings: links per node, search width while building, and search width while querying.</dd>
+  <dt>Selectivity</dt><dd>The fraction of rows that pass a filter.</dd>
+  <dt>RRF</dt><dd>Reciprocal rank fusion: merge ranked lists by summing 1 / (60 + rank).</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Your vectors are normalised. Does it matter whether you index them for cosine, dot product or Euclidean distance?</summary><p>Not for the ranking. On length-1 vectors the squared Euclidean distance is 2 − 2 × the dot product, and the dot product equals the cosine similarity, so all three order the neighbours the same way. Dot product is the cheapest to compute.</p></details>
+<details class="check"><summary>A table has 20,000 vectors. Which index do you build?</summary><p>None. Brute force over 20,000 vectors takes a few milliseconds, is exact, and has nothing to tune or rebuild.</p></details>
+<details class="check"><summary>Why does a KD-tree work in 3 dimensions and fail in 768?</summary><p>It saves time by skipping regions that are surely farther than the best candidate. In high dimensions all points are at nearly the same distance from the query, so almost no region can be ruled out, and the search visits nearly all of them.</p></details>
+<details class="check"><summary>An IVF index has nlist = 1,000 over 1 million vectors. About how many distance computations does a query with nprobe = 20 need?</summary><p>1,000 for the centroids, plus 20 lists of about 1,000 vectors each: roughly 21,000. That is about 2% of brute force.</p></details>
+<details class="check"><summary>A 1,024-dimension float vector is product-quantized into 64 one-byte codes. What is the compression ratio?</summary><p>4,096 bytes become 64 bytes: 64 times smaller. Each chunk covers 16 dimensions.</p></details>
+<details class="check"><summary>In HNSW, what does raising efSearch change, and what does it leave alone?</summary><p>It widens the candidate list on layer 0, so recall and query time both go up. It does not change the graph, the memory or the build. It can be set per query.</p></details>
+<details class="check"><summary>A query with LIMIT 10 and a WHERE clause returns 3 rows, though 40,000 rows match the WHERE. What happened?</summary><p>The filter ran after the vector index. The index returned its nearest candidates, and only 3 of them passed the filter. Fetch more candidates, use a filtered or iterative scan, or filter first and scan exactly.</p></details>
+<details class="check"><summary>You switch to a newer embedding model for new documents only. What goes wrong?</summary><p>Old and new vectors are in unrelated spaces. A query embedded with the new model gets meaningless distances to the old vectors, and the search still returns results. Every document must be embedded again with the new model.</p></details>
+
+<div class="pager">
+  <a class="prev" href="33-search-engines.html"><div class="dir">← Previous</div><div class="name">33 · Search engines</div></a>
+  <a class="next" href="35-text-algorithms-production.html"><div class="dir">Next →</div><div class="name">35 · Text algorithms in production</div></a>
+</div>
+</div>
+</body>
+</html>
