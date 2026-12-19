@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>49 · Builds and dependencies — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/49-builds-dependencies.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Builds and dependencies: version resolution, incremental builds and build caches</h1>
+<p class="subtitle">How Maven, Gradle, npm, Cargo and uv choose one version of every library, why that choice can break your application at runtime, and how make, Gradle, Bazel and Docker avoid rebuilding what has not changed.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Maven, Gradle, Bazel, npm, Cargo, uv, Dart pub, dnf, Git and Docker</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A build is a graph of tasks that read files and write files; a dependency set is a graph of libraries that ask for versions of other libraries. Picking one version of each library so that every request is satisfied is a search problem as hard as SAT, so Maven and Gradle use fast rules that can pick a wrong version, and newer tools use real solvers. Rebuilding only what changed is a question of keys: a task's key is the hash of everything it reads, and equal keys mean equal outputs.</p>
+  <div class="facts">
+    <div class="fact"><b>nearest wins</b><span>Maven: the version closest to your project in the tree; ties go to the first declaration.</span></div>
+    <div class="fact"><b>highest wins</b><span>Gradle: every requested version counts, and the highest is selected.</span></div>
+    <div class="fact"><b>NP-complete</b><span>choosing one version per package to satisfy all ranges, in general (3-SAT reduces to it).</span></div>
+    <div class="fact"><b>key = H(inputs)</b><span>Gradle's build cache, Bazel's action cache, Git objects and Docker layers all use this idea.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>Topological order</strong> (<a href="16-graphs-advanced.html#topo">16 · Topological sort</a>). An order of the nodes of a directed graph in which every node comes after all the nodes it depends on. Every build tool computes one before it runs anything.</li>
+  <li><strong>Cycle detection</strong> (<a href="16-graphs-advanced.html#dfs-topo">16 · DFS with three colours</a>). A topological order exists only when the graph has no cycle. Maven and Gradle stop with an error when modules depend on each other in a circle.</li>
+  <li><strong>Critical path and DAG scheduling</strong> (<a href="48-scheduling-allocation.html#dag">48 · Scheduling a dependency graph</a>). With unlimited workers, a graph of tasks finishes when its longest chain finishes. That bounds every parallel build.</li>
+  <li><strong>Hash functions</strong> (<a href="29-hashing-at-scale.html#hashfn">29 · What makes a good hash function</a>). A function from any bytes to a short fixed-size value. Build caches use cryptographic hashes such as SHA-256, where finding two inputs with the same hash is not practical.</li>
+  <li><strong>Merkle trees</strong> (<a href="39-distributed-algorithms.html#merkle">39 · Merkle trees</a>). A tree in which each parent's hash is computed from its children's hashes, so one changed leaf changes every hash on its path to the root, and nothing else.</li>
+  <li><strong>Backtracking</strong> (<a href="10-recursion-backtracking.html">10 · Recursion and backtracking</a>). Try a choice, go deeper, undo it if it leads nowhere. Version solvers are backtracking searches with better ways to decide where to go back to.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">Why builds and dependencies need algorithms</h2>
+<p><strong>The concrete problem.</strong> Your Spring Boot service has 40 Maven modules and declares 35 libraries. Those libraries pull in their own libraries, and so on: <code>mvn dependency:tree</code> prints about 250 entries. Every CI run builds all 40 modules and takes 22 minutes. Last week you added one HTTP client library, all tests passed, and production failed on start-up with <code>java.lang.NoSuchMethodError: 'com.fasterxml.jackson.core.JsonParser ...'</code>.</p>
+<p><strong>The obvious way, and what goes wrong.</strong></p>
+<ol class="steps">
+  <li><b>"Take whatever each library asks for."</b> Two libraries ask for different versions of Jackson. The JVM loads one copy of each class from the classpath, so only one version can be there. Something must choose, and whichever version loses, the library that asked for it may call a method that does not exist in the winner.</li>
+  <li><b>"Rebuild everything, every time."</b> 40 modules, 22 minutes, for a one-line change in one module. 500 engineers pushing 10 times a day spend 1,800 machine-hours a day rebuilding the same bytes.</li>
+  <li><b>"Rebuild what has a newer file."</b> This is what <code>make</code> does. A fresh Git checkout gives every file a new time, so CI rebuilds everything anyway. Saving a file without changing it, or editing only a comment, rebuilds everything downstream.</li>
+</ol>
+<p><strong>The ideas that fix it.</strong> Treat dependency resolution as a search with explicit rules (and know which rule your tool uses). Treat a build as a graph of tasks whose results are stored under a <dfn>cache key</dfn> (a short value computed from everything a task reads, so that equal keys mean equal results). The rest of this page builds both ideas from small examples.</p>
+
+<!-- ============================================================ -->
+<h2 id="graph">A build is a graph of tasks</h2>
+<p>A <dfn>target</dfn> (or <dfn>task</dfn>) is one step of a build: compile a module, run its tests, package a jar, build an image. Each task has <dfn>inputs</dfn> (the files and settings it reads) and <dfn>outputs</dfn> (the files it writes). If task B reads a file that task A writes, B depends on A. The tasks and these "depends on" arrows form a <dfn>directed acyclic graph</dfn> (DAG: arrows have a direction, and following them never brings you back where you started).</p>
+<figure class="fig">
+<svg viewBox="0 0 440 196" role="img" aria-label="A small multi-module build graph: core is compiled, tested and packaged; web reads the core jar; bootJar packages both; image wraps bootJar">
+  <defs><marker id="p49f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box" x="6" y="10" width="100" height="40" rx="8"/><text class="f-m" x="56" y="35" text-anchor="middle">core/src</text>
+  <rect class="f-box" x="6" y="128" width="100" height="40" rx="8"/><text class="f-m" x="56" y="153" text-anchor="middle">web/src</text>
+  <rect class="f-box a" x="150" y="10" width="110" height="40" rx="8"/><text class="f-t" x="205" y="35" text-anchor="middle">compile core</text>
+  <rect class="f-box a" x="150" y="70" width="110" height="40" rx="8"/><text class="f-t" x="205" y="95" text-anchor="middle">jar core</text>
+  <rect class="f-box a" x="150" y="128" width="110" height="40" rx="8"/><text class="f-t" x="205" y="153" text-anchor="middle">compile web</text>
+  <rect class="f-box y" x="300" y="10" width="134" height="40" rx="8"/><text class="f-t" x="367" y="35" text-anchor="middle">test core</text>
+  <rect class="f-box g" x="300" y="99" width="134" height="40" rx="8"/><text class="f-t" x="367" y="124" text-anchor="middle">bootJar</text>
+  <rect class="f-box g" x="300" y="152" width="134" height="40" rx="8"/><text class="f-t" x="367" y="177" text-anchor="middle">image</text>
+  <path class="f-line" d="M106,30 H146" marker-end="url(#p49f1)"/>
+  <path class="f-line" d="M205,50 V66" marker-end="url(#p49f1)"/>
+  <path class="f-line" d="M205,110 V124" marker-end="url(#p49f1)"/>
+  <path class="f-line" d="M106,148 H146" marker-end="url(#p49f1)"/>
+  <path class="f-line" d="M260,30 H296" marker-end="url(#p49f1)"/>
+  <path class="f-line" d="M260,90 C280,90 280,112 296,114" marker-end="url(#p49f1)"/>
+  <path class="f-line" d="M260,148 C280,148 280,128 296,126" marker-end="url(#p49f1)"/>
+  <path class="f-line" d="M367,139 V148" marker-end="url(#p49f1)"/>
+</svg>
+<figcaption>Arrows point from a task to the tasks that read its output. A valid run order is any topological order: compile core, jar core, test core, compile web, bootJar, image.</figcaption>
+</figure>
+<p><strong>Order.</strong> The build tool computes a topological order with Kahn's algorithm or a depth-first search (<a href="16-graphs-advanced.html#topo">page 16</a>) in O(V + E) time, because each task and each arrow is looked at once. A cycle (module A needs B, B needs A) has no valid order, and the tool stops: Maven reports "The projects in the reactor contain a cyclic reference".</p>
+<p><strong>Parallel builds.</strong> Tasks with no path between them can run at the same time: test core and compile web above. <code>mvn -T 4</code> builds up to 4 modules at once, and Gradle runs tasks of different projects in parallel with <code>--parallel</code> (or <code>org.gradle.parallel=true</code>). Two numbers bound the result, as <a href="48-scheduling-allocation.html#dag">page 48</a> shows with a widget: the build can never be shorter than its <dfn>critical path</dfn> (the longest chain of tasks, by time), and never shorter than total work divided by the number of workers. If test core takes 6 minutes and sits on the critical path, 64 cores will not make the build faster than 6 minutes; splitting that test task will.</p>
+<div class="note"><p><strong>Two graphs, not one.</strong> Maven's <dfn>reactor</dfn> (the part that orders the modules of a multi-module build) sorts <em>modules</em>; inside each module, Maven runs a fixed list of lifecycle phases (compile, test, package, ...). Gradle and Bazel build one graph of <em>tasks</em> across all projects, which lets them start compile web as soon as jar core is ready, while test core is still running.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="resolution">Choosing versions is a search problem</h2>
+<p>Your project asks for libraries; each library's published metadata (a <code>pom.xml</code>, a <code>package.json</code>, a <code>Cargo.toml</code>) asks for more. A request names a package and a <dfn>version range</dfn> (a set of acceptable versions, such as "any 2.x from 2.12 up"). <dfn>Transitive dependencies</dfn> are the libraries you get through other libraries, not by declaring them yourself.</p>
+<p><strong>The rules of the game.</strong> Pick one version of each package so that (1) every request made by your project and by every chosen version is satisfied, (2) each package appears once, and (3) only packages someone actually needs are chosen. Rule 2 is the one that makes it hard: the JVM, Python and most operating system package managers can hold only one version of a package at a time.</p>
+<p><strong>Why it is hard.</strong> With 30 packages and 10 versions each, trying every combination means 10<sup>30</sup> candidates. A clever algorithm will not save you in the worst case either: the problem is <dfn>NP-complete</dfn> (no known algorithm solves every instance in time polynomial in its size, and a fast one would also solve thousands of other hard problems).</p>
+<h3 id="sat">The reduction from 3-SAT, in pictures</h3>
+<p><dfn>3-SAT</dfn> asks: given a formula like (x or y) and (not x or z) and (not y or not z), can you set each variable to true or false so every clause in brackets has at least one true part? It is the classic NP-complete problem. Any 3-SAT formula becomes a package registry:</p>
+<ul>
+  <li>Each variable x becomes a package <code>x</code> with two versions: <code>x 1</code> means false, <code>x 2</code> means true. Rule 2 forces exactly one.</li>
+  <li>Each clause becomes a package with one version per part. Clause (x or y) is package <code>c</code>: <code>c 1</code> depends on <code>x 2</code>, <code>c 2</code> depends on <code>y 2</code>.</li>
+  <li>The root depends on every clause package, with any version.</li>
+</ul>
+<p>A valid set of versions picks, for every clause, one part and makes it true: that is a satisfying assignment, and the other way round. So a fast general version solver would be a fast SAT solver. The third preset of the solver widget below is exactly this formula. The reduction also shows the way out: drop rule 2. npm may install two copies of a package side by side, and Cargo allows two versions of a crate if they differ in their semver-incompatible part (1.x and 2.x), so most conflicts disappear instead of being solved.</p>
+<div class="why"><p><strong>Why real resolvers still finish quickly.</strong> Real registries are not adversarial formulas. Ranges are intervals, most packages have no conflicts, and "highest version first" is usually right. Solvers are exponential only in the worst case, and good ones explain the conflict when they fail.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="maven">Maven: nearest wins</h2>
+<p><strong>The rule, from Maven's dependency guide.</strong> When the tree contains several versions of the same artifact, Maven picks the "nearest definition": the version closest to your project in the tree of dependencies. If two versions are at the same depth, the first declaration wins. Maven never compares the version numbers. This step is called <dfn>dependency mediation</dfn>.</p>
+<p>The guide's own example: A → B → C → D 2.0 and A → E → D 1.0. D 1.0 is two steps from A, D 2.0 is three, so A gets D 1.0, the older one. Declaring D 2.0 directly in A makes it one step away, and it wins.</p>
+<p><strong>How it is computed.</strong> A <dfn>breadth-first walk</dfn> from your project (all depth-1 dependencies in declaration order, then all depth-2 ones, and so on) meets the nearest occurrence of every artifact first, and among equal depths meets the earlier-declared one first. The first occurrence wins; later ones are "omitted for conflict". Only the winner's own dependencies are followed further. The cost is O(V + E) over the expanded tree.</p>
+<figure class="viz" data-viz="p49-mediate" data-title="Your dependency tree under Maven and Gradle rules" data-hint="Play Maven: jackson 2.12 at depth 2 beats 2.17 at depth 3, and core ends up with an older jackson and an older yaml than it asked for. Switch to Gradle: the highest wins, but sdk now runs with yaml 2.2, a new major version. Then try Maven + dependencyManagement. Edit the lines to make your own tree; swap the first two lines to see declaration order decide a tie."></figure>
+<p><strong>Why nearest wins breaks at runtime.</strong> Library <code>core 3.0</code> was compiled against Jackson 2.17 and calls a method added in 2.15. Maven puts Jackson 2.12 on the classpath because a shorter path asked for it. Compilation of <em>your</em> code still works, because your code does not call that method. At runtime, the first call from <code>core</code> into the missing method throws <code>NoSuchMethodError</code> (or <code>NoClassDefFoundError</code> for a missing class, or <code>AbstractMethodError</code> for a missing interface method). Nothing in the build warns you unless you ask.</p>
+<h3 id="maven-fix">The tools Maven gives you</h3>
+<ul>
+  <li><strong><code>mvn dependency:tree -Dverbose</code></strong> prints the tree with the losers marked "omitted for conflict with 2.12". <code>-Dincludes=com.fasterxml.jackson.core</code> filters it. This is the first thing to run when you see <code>NoSuchMethodError</code>.</li>
+  <li><strong><code>&lt;dependencyManagement&gt;</code></strong> fixes the version of an artifact wherever it appears in the tree. Maven's guide states that dependency management takes precedence over dependency mediation for transitive dependencies. It does not add a dependency; it only decides the version if one appears.</li>
+  <li><strong>BOMs.</strong> A <dfn>bill of materials</dfn> (BOM) is a POM that contains only a <code>&lt;dependencyManagement&gt;</code> list of versions that are known to work together. You import it with <code>&lt;type&gt;pom&lt;/type&gt;&lt;scope&gt;import&lt;/scope&gt;</code>. Spring Boot's <code>spring-boot-dependencies</code> is one: <code>spring-boot-starter-parent</code> inherits from it, and its managed versions are why you write Jackson or SnakeYAML dependencies without a version. If two imported BOMs manage the same artifact, the one declared first wins.</li>
+  <li><strong>Exclusions.</strong> <code>&lt;exclusions&gt;</code> on a dependency cuts one transitive artifact out of that branch, for example an old logging binding. Use it when you will provide the artifact yourself, not to hide a conflict you have not understood.</li>
+  <li><strong>The Enforcer plugin.</strong> The rule <code>dependencyConvergence</code> fails the build when two different versions of the same artifact appear in the tree; <code>requireUpperBoundDeps</code> fails when the resolved version is lower than a version some dependency asked for. The second one is exactly the "older than it asked for" warning in the widget.</li>
+</ul>
+<div class="warn"><p><strong>Order sensitivity.</strong> Swapping two lines in your <code>pom.xml</code> can change which version wins a tie, and upgrading a library can change the depth at which a transitive artifact appears. A "harmless" change to an unrelated dependency can then change your Jackson version. Gradle's documentation points at exactly this drawback of Maven's strategy. Pin the versions that matter with dependencyManagement or a BOM.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="gradle">Gradle: highest wins, plus constraints</h2>
+<p><strong>The rule, from Gradle's documentation.</strong> Gradle considers all requested versions, wherever they appear in the graph, and selects the highest one. When ranges are involved, it picks the highest existing version that fits them, and a <code>strictly</code> declaration below that version makes resolution fail instead of silently going lower.</p>
+<p>In the widget's tree Gradle picks Jackson 2.17 for everyone. That suits libraries that keep backward compatibility within a major version, which Jackson tries to do. It goes wrong when the highest request is a new major version: SnakeYAML 2.0 removed and changed public APIs from 1.x, so a library compiled against 1.33 can fail with 2.2. Highest wins avoids most <code>NoSuchMethodError</code>s from downgrades, and causes some from upgrades.</p>
+<div class="versus">
+  <div><h4>Maven: nearest wins</h4><ul><li>Depends on tree shape and declaration order</li><li>Can pick an older version than someone asked for</li><li>Fixed with dependencyManagement and BOMs</li></ul><div class="pick">Predictable once you read the tree; dangerous when you do not.</div></div>
+  <div><h4>Gradle: highest wins</h4><ul><li>Independent of order</li><li>Never older than any request (without <code>strictly</code>)</li><li>Can jump to a new major version</li></ul><div class="pick">Safer by default; still needs constraints for majors.</div></div>
+</div>
+<h3 id="gradle-tools">Gradle's tools</h3>
+<ul>
+  <li><strong>Constraints.</strong> A <code>constraints { }</code> block (first example below) takes part in resolution like a request, without adding a dependency. Because "highest wins" still applies, a constraint raises a version; it does not lower one that another library asks for.</li>
+  <li><strong>Rich versions.</strong> <code>require</code> (at least this, higher is fine), <code>prefer</code> (use this if nobody needs more), <code>strictly</code> (exactly this range; can downgrade, and fails if a higher request conflicts), and <code>reject</code> (never these versions).</li>
+  <li><strong>Platforms.</strong> <code>platform(...)</code> (second example below) imports a Maven BOM. Gradle treats its entries like constraints, so they take part in "highest wins": a transitive request for a higher version still wins. <code>enforcedPlatform(...)</code> makes the BOM's versions override everything, Maven style. Gradle warns that this is effectively transitive, so a published library should not use it.</li>
+  <li><strong><code>failOnVersionConflict()</code></strong> on <code>configurations.all { resolutionStrategy { ... } }</code> turns every conflict into a build failure, so you decide each one explicitly. The same <code>ResolutionStrategy</code> also has <code>failOnDynamicVersions()</code> and <code>failOnChangingVersions()</code>.</li>
+  <li><strong><code>gradle dependencyInsight --dependency jackson-databind</code></strong> explains why a version was selected: which requests existed and which rule won.</li>
+</ul>
+<pre class="code"><code>dependencies {
+    constraints {                                  // raises jackson-databind to at least 2.17.2
+        implementation("com.fasterxml.jackson.core:jackson-databind:2.17.2")
+    }
+    implementation(platform("org.springframework.boot:spring-boot-dependencies:3.3.4"))
+}
+configurations.all {
+    resolutionStrategy { failOnVersionConflict() } // every conflict must be decided by you
+}</code></pre>
+<div class="tip"><p><strong>Spring Boot with Gradle.</strong> The Spring Boot Gradle plugin, together with the <code>io.spring.dependency-management</code> plugin, applies the Boot BOM in a Maven-like way: managed versions win. With the plain <code>platform(...)</code> approach, Gradle's highest-wins rule applies to the BOM's versions instead. The two setups can give different classpaths for the same <code>build.gradle</code> dependencies.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="solvers">Real solvers: backtracking, SAT and PubGrub</h2>
+<p>Maven and Gradle do not search: they apply a rule and live with the result. Ecosystems with version ranges everywhere (Rust, Python, Dart, Ruby, Linux distributions) need to find a set of versions that satisfies every range, or say clearly that none exists. Three families of algorithms do this.</p>
+<div class="grid3">
+  <div class="card"><h4>Backtracking with heuristics</h4><p>Choose a package, try its highest allowed version, continue; on a dead end, undo the last choice. Cargo's resolver works this way: its source describes a depth-first search that activates the highest version first, and notes that the general problem is NP-hard.</p></div>
+  <div class="card"><h4>SAT solvers</h4><p>Encode every package version as a true/false variable and every rule as a clause, then hand it to a SAT solver. <code>libsolv</code>, used by dnf on Fedora and openSUSE's zypper, is "a free package dependency solver using a satisfiability algorithm". Eclipse's p2 installer uses the SAT4J library.</p></div>
+  <div class="card"><h4>PubGrub</h4><p>Conflict-driven learning adapted to version ranges, designed by Natalie Weizenbaum for Dart's <code>pub</code>. Implementations run in uv (through the Rust <code>pubgrub</code> crate), Poetry, Bundler and Swift Package Manager. Its selling point is the error message.</p></div>
+</div>
+<p><strong>Plain backtracking wastes work.</strong> Suppose you choose app 2, then log 1, then json 2, and then find that no version of http works with json 2. Chronological backtracking undoes json 2 and tries json 1; that fails because app 2 needs json ≥ 2; then it undoes log 1 and tries other log versions, which have nothing to do with the problem; and only then undoes app 2. With 20 unrelated choices between the cause and the failure, it retries all their combinations.</p>
+<p><strong>Conflict-driven learning.</strong> When a conflict happens, work out <em>which choices caused it</em> and write that down as a new rule, an <dfn>incompatibility</dfn> (a set of choices that can never all hold in a solution). "No http works with json 2, and app 2 needs http" becomes "app 2 and json 2 never together". Then jump straight back to the latest choice in that rule (<dfn>backjumping</dfn>), skipping unrelated choices. A later conflict combines learned rules into shorter ones ("app 2 never"), and if a rule ever depends on no choice at all, there is no solution, and the chain of learned rules is the explanation. This is the core of CDCL SAT solving (conflict-driven clause learning), and PubGrub is CDCL with version ranges as the unit.</p>
+<figure class="viz" data-viz="p49-solver" data-title="A version solver that learns from conflicts" data-hint="Play the first preset: after the conflict on http it learns 'app 2 and json 2 never together', then 'app 2 never', and jumps back over the unrelated log 1. Pick No solution: the learned facts become the error message. Edit a line, for example change app1 to need json=2, and play again."></figure>
+<p>The grid has one row per package and one column per version: ✓ chosen, · still allowed, × ruled out by a current choice or by a learned fact. The rule for choosing is the one PubGrub uses: decide the package with the fewest allowed versions first (a package with one allowed version is forced anyway, and a package with none is a conflict found early), and try its highest version.</p>
+<pre class="code"><code>Map&lt;String, Integer&gt; search(List&lt;Dep&gt; root, Map&lt;String, Integer&gt; chosen) {
+    String best = null; List&lt;Integer&gt; bestOk = null;
+    for (String p : needed(root, chosen)) {          // required by the root or a chosen version
+        if (chosen.containsKey(p)) continue;
+        List&lt;Integer&gt; ok = new ArrayList&lt;&gt;();
+        for (int v : versions.getOrDefault(p, List.of()))   // highest first
+            if (allowed(root, chosen, p, v)) ok.add(v);
+        if (best == null || ok.size() &lt; bestOk.size()) { best = p; bestOk = ok; }
+    }
+    if (best == null) return new TreeMap&lt;&gt;(chosen);  // nothing left to decide: solved
+    for (int v : bestOk) {                            // no versions left = a conflict: go back
+        chosen.put(best, v);
+        Map&lt;String, Integer&gt; r = search(root, chosen);
+        if (r != null) return r;
+        chosen.remove(best);
+    }
+    return null;
+}</code></pre>
+<p>This is the plain backtracking version, in <code>code/49-builds-dependencies/VersionSolver.java</code>, checked against a brute force over every assignment on 3,000 random registries. The widget adds learning and backjumping on top. Its worst case is still exponential, because the problem is NP-complete; the learned rules keep it from repeating the same failure.</p>
+<h3 id="explain">Error messages as proofs</h3>
+<p>A failed resolution should say why, in terms of your packages. PubGrub's design document shows output of this shape, and uv's messages read like it:</p>
+<pre class="code"><code>Because every version of app needs json >= 2
+  and every version of cli needs json 1,
+  app and cli cannot both be used.
+So, because root depends on app and cli, version solving failed.</code></pre>
+<p>Each line is one learned incompatibility, derived from two earlier ones. A plain backtracker can only say "no solution found", or report the last conflict it happened to hit, which is often not the real cause.</p>
+<h3 id="npm">npm: avoid the conflict instead of solving it</h3>
+<p>Node.js looks up a package by walking up the folder tree from the file that imports it, checking each <code>node_modules</code> folder. So two versions can live in one application: <code>b</code> gets <code>c@1.0.3</code> from its own nested <code>node_modules</code>, while <code>d</code> gets <code>c@1.0.10</code> from another place. npm drops rule 2, and with it most of the hard search. The price is duplication (large installs, and two copies of a library that keeps global state, such as two copies of a UI framework that each think they own the page).</p>
+<p><code>npm dedupe</code> moves packages up the tree so one copy can serve several dependents when one version satisfies all of their ranges. npm's documentation notes that a normal install favours newer versions even when that causes duplication, and that <code>--prefer-dedupe</code> reverses that preference.</p>
+
+<!-- ============================================================ -->
+<h2 id="lockfiles">Version ranges, semantic versioning and lockfiles</h2>
+<p><dfn>Semantic versioning</dfn> (semver) is a promise about version numbers MAJOR.MINOR.PATCH: a patch release fixes bugs, a minor release adds features without breaking anything, and a major release may break things. Version ranges are written with that promise in mind. The npm semver rules:</p>
+<div class="tablewrap"><table>
+  <tr><th>Range</th><th>Means</th><th>Reasoning</th></tr>
+  <tr><td><code>^1.2.3</code></td><td>≥ 1.2.3 and &lt; 2.0.0</td><td>any compatible release: same major</td></tr>
+  <tr><td><code>^0.2.3</code></td><td>≥ 0.2.3 and &lt; 0.3.0</td><td>before 1.0, the minor number counts as major</td></tr>
+  <tr><td><code>~1.2.3</code></td><td>≥ 1.2.3 and &lt; 1.3.0</td><td>patch releases only</td></tr>
+  <tr><td><code>1.2.3</code></td><td>exactly 1.2.3</td><td>no flexibility</td></tr>
+</table></div>
+<p>Cargo reads a bare <code>"1.2.3"</code> in <code>Cargo.toml</code> as <code>^1.2.3</code>. Maven's <code>&lt;version&gt;1.2.3&lt;/version&gt;</code> is a "soft" requirement that mediation may override; Maven range syntax (<code>[1.2,2.0)</code>) exists but is rare in practice.</p>
+<p><strong>Ranges make builds drift.</strong> <code>^1.2.3</code> today resolves to 1.4.0; next month, after a release, to 1.5.0. Your code did not change, but the build did. A <dfn>lockfile</dfn> records the exact result of resolution (every package and version, usually with a checksum), so the next install reproduces it instead of resolving again.</p>
+<ul>
+  <li><strong>npm</strong>: <code>package-lock.json</code> records each installed package's version, the URL it was <code>resolved</code> from, and an <code>integrity</code> hash (sha512 in Subresource Integrity format). <code>npm ci</code> installs exactly the lockfile and fails if it disagrees with <code>package.json</code>.</li>
+  <li><strong>Cargo</strong> writes <code>Cargo.lock</code>; <strong>uv</strong> writes <code>uv.lock</code>; <strong>Poetry</strong> writes <code>poetry.lock</code>.</li>
+  <li><strong>Gradle</strong> has opt-in <dfn>dependency locking</dfn>: <code>dependencyLocking { lockAllConfigurations() }</code>, then <code>gradle dependencies --write-locks</code> writes a <code>gradle.lockfile</code> per project. Gradle's documentation notes that locking only makes sense with dynamic versions (<code>1.+</code>, ranges); a fixed version is already locked.</li>
+  <li><strong>Maven</strong> has no built-in lockfile. In practice Maven builds are pinned by writing exact versions, managing transitive versions with a BOM, and avoiding ranges and <code>SNAPSHOT</code> dependencies in releases. Third-party plugins fill the gap, for example the <code>maven-lockfile</code> plugin from the CHAINS project, which records every resolved artifact with its checksum.</li>
+</ul>
+<div class="note"><p><strong>Applications lock, libraries do not.</strong> An application's lockfile is the exact set it ships with. A library's lockfile is ignored by its users, because their resolver combines the library's ranges with everyone else's. That is why library ranges should be wide and application versions should be locked.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="incremental">Incremental builds: timestamps or content hashes</h2>
+<p>An <dfn>incremental build</dfn> reruns only the tasks whose inputs changed. The question is how to tell that an input changed.</p>
+<p><strong>make: compare modification times.</strong> A target is rebuilt when any of its inputs has a newer modification time than its output file. This needs no storage beyond the file system, and it is fast: one <code>stat</code> call per file. It also gets three cases wrong:</p>
+<ul>
+  <li><b>Saving without a change</b> (or <code>touch</code>, or switching Git branches back and forth) moves the time, so the target rebuilds.</li>
+  <li><b>A change that does not matter</b>, such as a comment, rebuilds the target; the target writes a byte-identical file with a <em>new</em> time, so every target after it rebuilds too.</li>
+  <li><b>A fresh checkout</b> on CI has no outputs and all-new times: everything rebuilds, every time.</li>
+</ul>
+<p><strong>Content hashes.</strong> Hash the bytes of every input; the task's key is a hash of its own identity plus its inputs' hashes. If the key matches the last run (or is found in a cache), skip the task. Hash the outputs too: if a rebuilt task produces the same bytes as before, the tasks that read it see unchanged inputs and do not run. This is called <dfn>early cutoff</dfn>.</p>
+<figure class="viz" data-viz="p49-incr" data-title="Edit a file and see what rebuilds" data-hint="The first run shows a comment-only edit to User.java. Play it under content hashes: compile core runs, produces the same classes, and everything after it is skipped. Switch to make: all 7 tasks run. Then press Save unchanged, Undo last edit and Fresh CI checkout, and compare the two rules each time."></figure>
+<p><strong>What Gradle does.</strong> Gradle's incremental-build documentation describes a <dfn>fingerprint</dfn> of each task's inputs: the paths of the input files and a hash of the contents of each file. It takes a fingerprint of the outputs too. Before running a task, it compares new fingerprints with the stored ones and skips the task when nothing changed (<code>UP-TO-DATE</code> in the console). As a speed-up, it reuses a file's stored hash when the file's size and modification time have not changed, so it reads only files that look different. For a Java compile classpath it goes further: it normalizes jars (ignoring timestamps and entry order inside them), and Java <dfn>compile avoidance</dfn> means that downstream compilation reruns only when the <dfn>ABI</dfn> (the public classes, methods and fields other code can call) of a dependency changes, not its method bodies.</p>
+<p>The engine at the heart of this is short. From <code>code/49-builds-dependencies/IncrementalBuild.java</code>:</p>
+<pre class="code"><code>List&lt;String&gt; buildByHash() {
+    List&lt;String&gt; ran = new ArrayList&lt;&gt;();
+    for (Task t : tasks) {                          // tasks are in topological order
+        StringBuilder key = new StringBuilder(t.name());
+        for (String in : t.inputs())
+            key.append('|').append(in).append('=').append(sha256(read(in)));
+        String k = sha256(key.toString());
+        String cached = actionCache.get(k);
+        if (cached == null) {                       // never seen these exact inputs
+            cached = t.action().apply(t.inputs().stream().map(this::read).toList());
+            actionCache.put(k, cached);
+            ran.add(t.name());
+        }
+        outputs.put(t.name(), cached);              // a hit reuses the stored output
+    }
+    return ran;
+}</code></pre>
+<p>Each task costs one hash of its inputs, O(total input bytes), which is far cheaper than running a compiler or a test suite. Reverting a change is free: the old keys are still in the cache. The class's <code>main</code> asserts each case from the widget.</p>
+
+<!-- ============================================================ -->
+<h2 id="cache">Build caches and remote execution</h2>
+<p>If a task's key fully describes its inputs, its output does not depend on <em>whose</em> machine ran it. So keys and outputs can be shared: CI builds the main branch and uploads outputs to a <dfn>remote cache</dfn>, and your laptop downloads them instead of compiling.</p>
+<h3 id="gradle-cache">Gradle's build cache</h3>
+<p>Gradle's build cache documentation lists what goes into a task's <dfn>build cache key</dfn>: the task type and its classpath, the names of the output properties, the names and values of the declared input properties, the classpath of the Gradle distribution, buildSrc and plugins, and the content of the build script when it affects the task. The task's path is not part of the key, so two tasks in different projects can share an output. Turn it on with <code>--build-cache</code> or <code>org.gradle.caching=true</code>. The local cache stores outputs by default; a remote cache must be configured, and pushing to it is off by default (usually only CI pushes). Task types opt in with <code>@CacheableTask</code>.</p>
+<h3 id="bazel">Bazel: action keys, a content-addressed store, remote execution</h3>
+<p>Bazel and other tools that speak the open Remote Execution API describe each step as an <dfn>action</dfn>: a command line, environment variables, and an input tree. The API's <code>Action</code> message holds the digest (hash) of the <code>Command</code> and the digest of the input root <code>Directory</code>, plus a timeout and a few flags. The <code>Directory</code> messages form a Merkle tree, with entries sorted by name so that the same files always give the same digest. Two services hold everything:</p>
+<ul>
+  <li>The <dfn>content-addressable storage</dfn> (CAS) keeps blobs (files, directories, commands) under their own hash. <code>FindMissingBlobs</code> lets a client upload only what the server does not have yet.</li>
+  <li>The <dfn>action cache</dfn> maps an action's digest to its result (output digests, exit code). A hit means nothing runs anywhere.</li>
+</ul>
+<p>With <dfn>remote execution</dfn>, a miss is not run on your laptop either: the server picks a worker, the worker fetches the inputs from the CAS by hash, runs the command, and stores the outputs. A 2,000-action build can run on 200 workers at once, bounded again by the critical path.</p>
+<h3 id="hermetic">Hermeticity: why cache hits need it</h3>
+<p>A build step is <dfn>hermetic</dfn> when its output depends only on its declared inputs: not on the time, the machine's installed tools, environment variables, the network, or files it reads without declaring them. Hermeticity is what makes a cache key honest.</p>
+<ul>
+  <li><b>An undeclared input</b> (a test reading <code>~/.m2/settings.xml</code>, a code generator reading the system time) means two different results share one key: a wrong cache hit, the worst kind of bug, because the build "works" and ships stale output.</li>
+  <li><b>A volatile input that is declared</b> (a timestamp written into <code>build-info.properties</code>, an absolute path) changes the key every time: no hits at all. Gradle's input normalization can ignore such files; Bazel runs actions in a sandbox that sees only declared inputs.</li>
+</ul>
+<p>Measuring the hit rate is the first health check of a remote cache. A sudden drop usually means a new volatile input, not a slow server.</p>
+
+<!-- ============================================================ -->
+<h2 id="cas">Content-addressed storage and Merkle trees</h2>
+<p><dfn>Content-addressed storage</dfn> stores each object under the hash of its bytes. Equal content gets the same address, so storing it twice is free, and the address proves the content: if the bytes do not hash to the address, they were corrupted or tampered with. To store a whole directory, hash each file, then describe each folder as a sorted list of (name, hash) lines, and hash that list. The folder's hash now stands for everything beneath it: a <a href="39-distributed-algorithms.html#merkle">Merkle tree</a>.</p>
+<figure class="viz" data-viz="p49-merkle" data-title="Hash a source tree the way Git does" data-tag="try it" data-hint="Press Edit file: User.java, main/, src/ and the root get new hashes (highlighted); pom.xml, App.java and test/ keep theirs. Press Rename file: the file's hash stays (same bytes), its folders change. Add a test: only the test branch and the root change."></figure>
+<p><strong>Git is this.</strong> Git stores a file as a <dfn>blob</dfn> whose id is the hash of <code>"blob &lt;size&gt;\0"</code> followed by the bytes, a folder as a <dfn>tree</dfn> object listing names, modes and ids, and a commit as an object that names the root tree and the parent commits. Git uses SHA-1 by default and supports SHA-256 repositories. Two commits with one changed file share every unchanged blob and tree, which is why a repository with 10,000 commits is not 10,000 copies of the code. The widget uses SHA-256 and a text tree format; Git's real tree format is binary, but the structure is the same.</p>
+<p><strong>What it costs.</strong> Hashing a tree reads every byte once: O(total size). After one file changes, only the d folders on its path need new hashes, so an update costs O(file size + d × folder size). Comparing two trees costs time proportional to what differs, because equal hashes mean equal subtrees and can be skipped: the same trick <a href="39-distributed-algorithms.html#merkle">replicas use</a> to find differences.</p>
+<pre class="code"><code>static String hash(Node n, String path, Map&lt;String, String&gt; out) {
+    String h;
+    if (n instanceof File f) {
+        h = sha256("blob " + f.content().length() + "\0" + f.content());
+    } else {
+        StringBuilder listing = new StringBuilder();
+        for (var e : ((Dir) n).kids().entrySet()) {    // TreeMap: sorted by name
+            String kind = e.getValue() instanceof Dir ? "tree" : "blob";
+            listing.append(kind).append(' ')
+                   .append(hash(e.getValue(), path + "/" + e.getKey(), out))
+                   .append(' ').append(e.getKey()).append('\n');
+        }
+        h = sha256("tree " + listing.length() + "\0" + listing);
+    }
+    out.put(path, h);
+    return h;
+}</code></pre>
+<p>Sorting matters: without it, the same folder listed in a different order would get a different hash, and caches would miss for no reason. Bazel's Remote Execution API makes the same rule: entries in a <code>Directory</code> must be sorted by name.</p>
+
+<!-- ============================================================ -->
+<h2 id="docker">Docker layer caching</h2>
+<p>A Docker image is a stack of <dfn>layers</dfn>, one per instruction that changes the file system. When you rebuild, Docker's builder walks the Dockerfile from the top and, for each instruction, looks for a cached layer built from the same parent layer with the same instruction. Docker's documentation gives the rules:</p>
+<ul>
+  <li>Most instructions match on the instruction text alone. <code>RUN apt-get update</code> is a cache hit next week too, even if the package lists changed.</li>
+  <li>For <code>COPY</code> and <code>ADD</code>, the builder also computes a checksum over the copied files; if a file changed, the cache misses. Modification times are not part of that checksum.</li>
+  <li>Once one instruction misses, every instruction after it is rebuilt, because each layer sits on the one before it. So order lines from least often changed to most often changed.</li>
+</ul>
+<figure class="viz" data-viz="p49-docker" data-title="Reorder a Dockerfile, change a file, see which layers are reused" data-tag="try it" data-hint="With COPY . . first and a Java change, the 90-second dependency download reruns. Switch to pom.xml first: only the last copy and the compile rerun. Move a RUN above the COPY it needs to see the build fail. Then try the layered Spring Boot jar with a Java change."></figure>
+<p>A layer key is a hash chain: roughly H(parent layer key, instruction, checksum of the copied files). It is the same idea as a build task's key, with the parent layer as an extra input. That parent link is why the cache cannot skip one changed layer and reuse the ones after it.</p>
+<h3 id="layered">Spring Boot layered jars</h3>
+<p>A Spring Boot fat jar holds your classes and every dependency jar. Copied into an image as one file, it makes one layer, and a one-line change ships 80 MB again. Spring Boot's build plugins add a <code>layers.idx</code> file to the jar (by default, in current versions), which splits it into four layers: <code>dependencies</code>, <code>spring-boot-loader</code>, <code>snapshot-dependencies</code> and <code>application</code>. <code>java -Djarmode=tools -jar app.jar extract --layers</code> writes them as folders (older versions used <code>-Djarmode=layertools</code>), and one <code>COPY</code> per folder in that order gives an image where a code change rebuilds and pushes only the small application layer.</p>
+
+<!-- ============================================================ -->
+<h2 id="supply">Supply chain checks, at the algorithm level</h2>
+<p>A dependency is code from someone else that runs inside your process. Resolution decides <em>which</em> version; these checks decide whether the bytes you received are the bytes that were published, by the people you expect.</p>
+<ul>
+  <li><strong>Checksums.</strong> Repositories publish a hash next to each artifact (Maven Central serves a <code>.sha1</code> file next to each jar; npm stores an <code>integrity</code> hash in the lockfile). The client hashes what it downloaded and compares. A checksum catches corruption and a tampered mirror, but not a malicious release: the attacker publishes the matching hash too. Pinning the hash in your own lockfile (npm, Cargo, uv, Gradle's <code>verification-metadata.xml</code>) catches a release that was replaced after you first used it.</li>
+  <li><strong>Signatures.</strong> A signature proves that the holder of a private key approved these exact bytes (Maven Central requires PGP signatures on published artifacts; Sigstore signs with short-lived keys tied to an identity). The algorithms are on <a href="50-security-algorithms.html">page 50</a>. A signature is only as good as your list of trusted keys.</li>
+  <li><strong>Dependency confusion.</strong> Your build asks for <code>acme-payments</code>, an internal package, and searches the public registry as well as your private one. An attacker publishes <code>acme-payments</code> 99.0.0 publicly. A resolver that takes the highest version from any repository picks the attacker's. The fix is in the resolution rules, not in hashing: give internal names a scope or group that only your repository may serve (npm scopes, Gradle <code>exclusiveContent</code> repository filtering, a repository manager that routes each group to exactly one source).</li>
+  <li><strong>SBOMs.</strong> A <dfn>software bill of materials</dfn> (SBOM) is the resolved dependency list of a release, with versions and hashes, in a standard format (CycloneDX or SPDX). It is the lockfile published for others: when a vulnerability is announced in a library, you search your SBOMs instead of rebuilding every service to find out.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which technique for which problem</h2>
+<div class="decide">
+  <div><span>NoSuchMethodError after adding a library (Maven)</span><span>→</span><span><code>dependency:tree -Dverbose</code>, then pin with dependencyManagement or a BOM; add <code>requireUpperBoundDeps</code></span></div>
+  <div><span>Same on Gradle</span><span>→</span><span><code>dependencyInsight</code>; a constraint, a <code>strictly</code>, or <code>failOnVersionConflict()</code> to catch the next one</span></div>
+  <div><span>The build differs from yesterday with no code change</span><span>→</span><span>ranges or dynamic versions: lock them (lockfile, Gradle locking, exact Maven versions)</span></div>
+  <div><span>CI rebuilds everything on every push</span><span>→</span><span>content-hash keys plus a remote cache (Gradle build cache, Bazel remote cache)</span></div>
+  <div><span>Cache hit rate is low</span><span>→</span><span>find the volatile or undeclared input: timestamps, absolute paths, environment</span></div>
+  <div><span>Docker build downloads dependencies every time</span><span>→</span><span>copy the dependency manifest first; layered jars for Spring Boot</span></div>
+  <div><span>Resolution fails with a confusing message</span><span>→</span><span>a solver with explanations (uv, Poetry, Cargo's <code>cargo tree</code>), or read the chain of conflicts yourself</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Maven (nearest wins)</span><span>Gradle (highest wins, build cache)</span><span>Bazel (action cache, CAS, remote execution)</span><span>Cargo (backtracking resolver)</span><span>uv, Poetry, Dart pub, Bundler, SwiftPM (PubGrub)</span><span>dnf and zypper (libsolv, SAT)</span><span>Eclipse p2 (SAT4J)</span><span>npm (nested node_modules)</span><span>Git (content-addressed objects)</span><span>Docker BuildKit (layer cache)</span></div>
+<ul>
+  <li><strong>Maven</strong>: mediation in Maven's resolver (<code>maven-resolver</code>, formerly Aether), dependencyManagement and BOM import from Maven's dependency guide; the Enforcer plugin for convergence checks.</li>
+  <li><strong>Gradle</strong>: highest-version conflict resolution, rich versions, platforms and <code>enforcedPlatform</code>, dependency locking, task fingerprints and the build cache, as described in Gradle's user guide.</li>
+  <li><strong>Bazel</strong>: actions keyed by command and input-tree digests, shared through the Remote Execution API's CAS and action cache. Other tools (Buck2, Pants, and remote-cache servers such as BuildBuddy or bazel-remote) speak the same API.</li>
+  <li><strong>Cargo</strong>: depth-first search with highest-version-first and backtracking; allows two semver-incompatible versions of a crate in one build. The Rust <code>pubgrub</code> crate's README calls itself the designated replacement for Cargo's solver.</li>
+  <li><strong>PubGrub</strong>: Dart's <code>pub</code> (where it was designed, with a long design document), uv (through a fork of the Rust <code>pubgrub</code> crate), Poetry (its <code>mixology</code> module follows pub's design document), Bundler and Swift Package Manager.</li>
+  <li><strong>Docker</strong>: the build cache rules above are from Docker's "Build cache invalidation" page; Spring Boot's layer index from Spring Boot's "Efficient container images" page.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>A transitive downgrade.</strong> A new dependency brings an older Jackson, Guava or Netty to a shorter path, and nearest wins installs it. Symptom: <code>NoSuchMethodError</code>, <code>NoClassDefFoundError</code> or <code>AbstractMethodError</code> at runtime, often only on one code path. Fix: pin through a BOM or dependencyManagement, and add <code>requireUpperBoundDeps</code> to CI.</li>
+  <li><strong>A transitive major upgrade.</strong> Under highest wins, one library's request for SnakeYAML 2.x or Jakarta EE 10 upgrades everyone. Symptom: <code>NoClassDefFoundError: javax/...</code> after a library moved to <code>jakarta.*</code>. Fix: keep the major versions of shared libraries aligned on purpose, with a platform and <code>strictly</code> where needed.</li>
+  <li><strong>Duplicate classes under different coordinates.</strong> The same classes published under two group ids (an old and a new name) are not a version conflict to the resolver, so both land on the classpath and the JVM loads whichever comes first. Gradle's capabilities model can declare such pairs; on Maven, use exclusions, and a duplicate-class check such as <code>banDuplicateClasses</code> from the MojoHaus extra-enforcer-rules.</li>
+  <li><strong>Unlocked ranges.</strong> A library releases 1.5.0 with a bug, and every unlocked build picks it up the same day. Builds of an old commit no longer reproduce. Fix: lockfiles for applications, and dependency updates as reviewed pull requests (Dependabot, Renovate).</li>
+  <li><strong>Cache poisoning by an undeclared input.</strong> A task reads an environment variable that is not part of its key. One machine with a different value uploads a wrong output, and everyone downloads it. Fix: hermetic actions, only CI may push to the remote cache, and a salt or cache version to discard a poisoned cache at once.</li>
+  <li><strong>A cache that never hits.</strong> A build timestamp, a Git commit id or an absolute path in an input. Fix: normalize or remove volatile inputs; compare the cache keys of two builds of the same commit (Gradle build scans and Bazel's execution log show the inputs of each key).</li>
+  <li><strong>A slow critical path.</strong> 200 remote workers and the build still takes 15 minutes, because one integration-test task takes 14. Fix: split that task; parallelism cannot shorten the critical path (<a href="48-scheduling-allocation.html#dag">page 48</a>).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="problems">Interview problems</h2>
+<p>Build-order questions in coding interviews are topological sorts. The basic ones are worked on page 16: <a href="16-graphs-advanced.html#lc207">Course Schedule (LeetCode 207)</a> asks whether a cycle exists, <a href="16-graphs-advanced.html#lc210">Course Schedule II (LeetCode 210)</a> returns a build order, and <a href="16-graphs-advanced.html#lc269">Alien Dictionary (LeetCode 269)</a> builds the graph first. <a href="48-scheduling-allocation.html#lc2050">Parallel Courses III (LeetCode 2050)</a> on page 48 adds task times and the critical path. Two more that match this page:</p>
+
+<details class="sol" id="lc1203">
+  <summary><span class="badge hard">hard</span> Sort Items by Groups Respecting Dependencies — LeetCode 1203</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> n items, each in one of m groups or in none (<code>group[i] = -1</code>). <code>beforeItems[i]</code> lists items that must come before item i. Return an order of all items in which every "before" rule holds and the items of each group are next to each other; return an empty array if that is impossible.</p>
+    <p><strong>The idea.</strong> This is a multi-module build: order the modules (groups), then order the tasks inside each module (items). Give every lone item its own new group. Build two graphs: an item graph with every rule, and a group graph with an edge g(b) → g(i) for every rule that crosses groups. Topologically sort both. Then walk the groups in their order and, inside each, output its items in the item order. If either sort finds a cycle, there is no answer.</p>
+    <p><strong>Why it works.</strong> Every rule inside a group holds because items keep their item order. Every rule across groups holds because the whole group of b comes before the whole group of i. Cost O(n + m + E), two Kahn passes over the graphs.</p>
+<pre class="code"><code>public int[] sortItems(int n, int m, int[] group, List&lt;List&lt;Integer&gt;&gt; beforeItems) {
+    int[] g = group.clone();
+    int groups = m;
+    for (int i = 0; i &lt; n; i++) if (g[i] == -1) g[i] = groups++;   // a lone item is its own group
+    List&lt;List&lt;Integer&gt;&gt; itemNext = adj(n), groupNext = adj(groups);
+    int[] itemIn = new int[n], groupIn = new int[groups];
+    for (int i = 0; i &lt; n; i++)
+        for (int b : beforeItems.get(i)) {
+            itemNext.get(b).add(i); itemIn[i]++;
+            if (g[b] != g[i]) { groupNext.get(g[b]).add(g[i]); groupIn[g[i]]++; }
+        }
+    List&lt;Integer&gt; itemOrder = topo(itemNext, itemIn), groupOrder = topo(groupNext, groupIn);
+    if (itemOrder == null || groupOrder == null) return new int[0];
+    List&lt;List&lt;Integer&gt;&gt; inGroup = adj(groups);
+    for (int i : itemOrder) inGroup.get(g[i]).add(i);
+    int[] out = new int[n];
+    int k = 0;
+    for (int gr : groupOrder) for (int i : inGroup.get(gr)) out[k++] = i;
+    return out;
+}
+
+static List&lt;List&lt;Integer&gt;&gt; adj(int n) {
+    List&lt;List&lt;Integer&gt;&gt; a = new ArrayList&lt;&gt;();
+    for (int i = 0; i &lt; n; i++) a.add(new ArrayList&lt;&gt;());
+    return a;
+}
+
+static List&lt;Integer&gt; topo(List&lt;List&lt;Integer&gt;&gt; next, int[] indeg) {   // Kahn; null on a cycle
+    int[] in = indeg.clone();
+    Deque&lt;Integer&gt; q = new ArrayDeque&lt;&gt;();
+    for (int v = 0; v &lt; in.length; v++) if (in[v] == 0) q.add(v);
+    List&lt;Integer&gt; order = new ArrayList&lt;&gt;();
+    while (!q.isEmpty()) {
+        int v = q.poll(); order.add(v);
+        for (int w : next.get(v)) if (--in[w] == 0) q.add(w);
+    }
+    return order.size() == in.length ? order : null;
+}</code></pre>
+    <p><strong>Edge cases.</strong> A duplicate group edge (two rules between the same two groups) is harmless: it adds 1 to the in-degree twice and removes it twice. A rule inside one group must not create a group self-loop, which is why cross-group edges are added only when <code>g[b] != g[i]</code>. The mirror in <code>code/49-builds-dependencies/SortItemsByGroups.java</code> checks 1,500 random cases against a brute force over all orders.</p>
+  </div>
+</details>
+
+<details class="sol" id="lc2392">
+  <summary><span class="badge hard">hard</span> Build a Matrix With Conditions — LeetCode 2392</summary>
+  <div class="sol-body">
+    <p><strong>The problem.</strong> Place the numbers 1 to k in a k × k matrix (one per number, the rest 0) so that for every row condition [a, b], a is in a strictly higher row than b, and for every column condition [a, b], a is in a column strictly left of b. Return any such matrix, or an empty one.</p>
+    <p><strong>The idea.</strong> Rows and columns do not interact: the row conditions are one dependency graph, the column conditions another. A topological order of the row graph gives each number its row (its position in the order), and the same for columns. Two numbers never share a cell because each has its own row. A cycle in either graph means no answer. Cost O(k + number of conditions).</p>
+<pre class="code"><code>public int[][] buildMatrix(int k, int[][] rowConditions, int[][] colConditions) {
+    int[] row = order(k, rowConditions), col = order(k, colConditions);
+    if (row == null || col == null) return new int[0][0];
+    int[][] m = new int[k][k];
+    for (int v = 1; v &lt;= k; v++) m[row[v]][col[v]] = v;
+    return m;
+}
+
+static int[] order(int k, int[][] conds) {             // position of each number, null on a cycle
+    List&lt;List&lt;Integer&gt;&gt; next = new ArrayList&lt;&gt;();
+    for (int i = 0; i &lt;= k; i++) next.add(new ArrayList&lt;&gt;());
+    int[] in = new int[k + 1];
+    for (int[] c : conds) { next.get(c[0]).add(c[1]); in[c[1]]++; }
+    Deque&lt;Integer&gt; q = new ArrayDeque&lt;&gt;();
+    for (int v = 1; v &lt;= k; v++) if (in[v] == 0) q.add(v);
+    int[] pos = new int[k + 1];
+    int p = 0;
+    while (!q.isEmpty()) {
+        int v = q.poll(); pos[v] = p++;
+        for (int w : next.get(v)) if (--in[w] == 0) q.add(w);
+    }
+    return p == k ? pos : null;
+}</code></pre>
+    <p><strong>Edge cases.</strong> Repeated conditions are fine (in-degree counts them twice and Kahn removes them twice). A condition [a, a] is a self-loop and makes the answer empty. The mirror in <code>code/49-builds-dependencies/BuildMatrix.java</code> checks 3,000 random condition sets against a separate DFS cycle check.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+<p>System design questions where the answer is mostly a resolution rule, a cache key or a graph walk. Each answer names the algorithm, the data, the numbers and the failure cases.</p>
+
+<details class="sol" id="q49-remote-cache">
+  <summary><span class="badge hard">hard</span> Design a remote build cache for 500 engineers · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> 500 engineers and CI share build outputs for a Gradle or Bazel monorepo. A cache hit must be correct (never a stale output), fast (a download must beat a rebuild) and cheap. Assume 20,000 builds a day, each touching 3,000 tasks, outputs from 1 KB to 200 MB.</p>
+    <p><strong>Two stores.</strong> A content-addressed blob store (key = SHA-256 of the bytes) for outputs and inputs, and an action cache (key = hash of the task's identity and its inputs' hashes; value = the list of output digests and the exit code). This is the Remote Execution API's split, and Gradle's cache can be served by the same server. Clients compute keys locally; the server never needs to understand a build.</p>
+    <p><strong>Correctness first.</strong> Only CI writes to the shared cache, from clean, hermetic workers. Developer machines read only (Gradle's remote cache has push off by default for this reason). Every blob is verified by hashing it on upload and on download: content addressing makes corruption detectable. Include the toolchain (JDK version, compiler flags, OS and CPU architecture where outputs differ) in the key. Keep a global salt or cache version you can bump to discard everything after a poisoning bug.</p>
+    <p><strong>Storage and serving.</strong> Blobs in object storage (S3 or GCS) with a CDN or regional read-through caches near the offices and CI; the action cache in a key-value store (it is small: 20,000 builds × a few thousand new keys a day). Large outputs stream; small ones batch (a "FindMissingBlobs" call before upload avoids sending what exists).</p>
+    <p><strong>Eviction.</strong> LRU or "least recently accessed" by blob, with a size budget (a few TB). Never evict a blob that a live action-cache entry points to without also removing that entry, or clients get hits they cannot download. A simpler rule: action entries expire before the blobs they reference.</p>
+    <p><strong>Measure.</strong> Hit rate per task type, bytes downloaded vs build time saved (a 200 MB download over a slow VPN can be slower than compiling), and key churn between two CI builds of the same commit (should be zero: if not, an input is not hermetic).</p>
+  </div>
+</details>
+
+<details class="sol" id="q49-monorepo-ci">
+  <summary><span class="badge hard">hard</span> Monorepo CI that only builds and tests what a change affects · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> One repository, 300 services and libraries, 2,000 pull requests a day. Running every test takes 3 hours; a pull request should get results in 15 minutes, and nothing that could break may be skipped.</p>
+    <p><strong>The graph.</strong> A target graph from the build tool (Bazel query, Gradle's project graph, or Maven's reactor with module dependencies). For a pull request, map changed files to the targets that own them, then walk the reverse dependency edges (BFS from the changed targets over "who depends on me") to get the affected set. Cost O(V + E) per pull request, milliseconds for a few thousand targets.</p>
+    <p><strong>Be conservative where the graph is blind.</strong> A change to the build files, the toolchain, a shared BOM or a lockfile affects everything that resolves dependencies through it. Files the build does not declare (scripts, configuration read at runtime) need explicit ownership or they will be skipped wrongly. The safe default is "unknown file: run everything".</p>
+    <p><strong>Then let the cache do the rest.</strong> With hermetic, content-hashed tasks and a remote cache, "build everything" costs only the misses: unaffected targets have unchanged keys and are cache hits. Affected-target selection mostly saves test time, where outputs are not cached, or for tests that are not hermetic.</p>
+    <p><strong>Parallelism.</strong> Schedule the affected tasks on a worker pool by longest path first (<a href="48-scheduling-allocation.html#dag">page 48</a>); the critical path bounds the wall time. Shard the slowest test targets.</p>
+    <p><strong>Merges.</strong> Two pull requests can each pass and break together. A merge queue tests each change on top of the ones ahead of it, batching several and bisecting when a batch fails.</p>
+  </div>
+</details>
+
+<details class="sol" id="q49-nosuchmethod">
+  <summary><span class="badge medium">medium</span> A NoSuchMethodError appeared in production after adding one library. Find and fix it · system design</summary>
+  <div class="sol-body">
+    <p><strong>Read the error.</strong> The message names the class and the method signature, for example a Jackson method. The stack trace shows which library called it: that library was compiled against a version that has the method.</p>
+    <p><strong>Find which version is on the classpath and why.</strong> Maven: <code>mvn dependency:tree -Dverbose -Dincludes=com.fasterxml.jackson.core</code> shows every path to Jackson and which one won, with "omitted for conflict" on the losers. Gradle: <code>gradle dependencyInsight --dependency jackson-databind --configuration runtimeClasspath</code>. At runtime, print the jar a class came from:</p>
+<pre class="code"><code>System.out.println(JsonParser.class.getProtectionDomain().getCodeSource().getLocation());</code></pre>
+    <p><strong>The usual cause on Maven.</strong> The new library declared an older Jackson at a shorter path than the libraries that needed the newer one, so nearest wins picked the old one. On Gradle the reverse happens: a library dragged in a newer major version.</p>
+    <p><strong>Fix.</strong> Pin the version that every user is compatible with: in Maven's <code>dependencyManagement</code> or by importing the matching BOM (Jackson publishes <code>jackson-bom</code>; with Spring Boot, override Boot's version property for Jackson, listed in its reference documentation, instead of adding a second BOM). In Gradle, a constraint or a platform. If no single version satisfies everyone, the options are to upgrade or downgrade the new library, shade (relocate) one copy into a private package, or isolate it in a separate class loader.</p>
+    <p><strong>Prevent the next one.</strong> Enforcer <code>requireUpperBoundDeps</code> (Maven) or <code>failOnVersionConflict()</code> (Gradle) in CI, a test that starts the application context (it exercises much of the wiring), and dependency updates as small reviewed pull requests.</p>
+  </div>
+</details>
+
+<details class="sol" id="q49-reproducible">
+  <summary><span class="badge medium">medium</span> Make builds reproducible: the same commit gives the same artifact, next year too · system design</summary>
+  <div class="sol-body">
+    <p><strong>What "reproducible" means.</strong> Two builds of the same commit, on different machines and days, produce bit-identical artifacts. You can then verify a release by rebuilding it, and caches hit across machines.</p>
+    <p><strong>Pin the inputs.</strong> Exact dependency versions with a lockfile (npm <code>package-lock.json</code>, Gradle locking, uv or Cargo lock); on Maven, exact versions and BOMs, no ranges or <code>SNAPSHOT</code>s, and optionally a lockfile plugin that records checksums. Pin build plugins and the build tool itself (Maven and Gradle wrappers with a checksum). Pin the JDK (toolchains) and base images by digest, not by tag (<code>eclipse-temurin@sha256:...</code>).</p>
+    <p><strong>Remove the variation.</strong> Timestamps inside jars and zips (Maven's <code>project.build.outputTimestamp</code> property, Gradle's <code>preserveFileTimestamps = false</code> and <code>reproducibleFileOrder = true</code> on archive tasks), file order in archives, absolute paths, the build user and host name, and random values in generated code. For Docker images, a fixed <code>SOURCE_DATE_EPOCH</code>.</p>
+    <p><strong>Pin where bytes come from.</strong> A repository manager (Nexus, Artifactory) proxies public repositories and keeps every artifact you ever used, so a deleted upstream release cannot break an old build. Verify checksums against the lockfile.</p>
+    <p><strong>Prove it.</strong> A CI job that builds the same commit twice on different runners and compares the artifact hashes; any difference points at the input that varies.</p>
+  </div>
+</details>
+
+<details class="sol" id="q49-registry">
+  <summary><span class="badge hard">hard</span> Design the resolver for an internal package registry · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> An internal registry with 5,000 packages and 200,000 versions; clients ask "resolve these 40 top-level requirements" and want an answer in about a second, or a clear explanation of why none exists.</p>
+    <p><strong>Data.</strong> For each package, its versions sorted descending, and for each version its dependency list with ranges. Serve this metadata as immutable, cacheable documents per package (a new version appends; published versions never change), so clients can resolve locally with an HTTP cache, as Cargo's sparse index and npm's packuments do.</p>
+    <p><strong>Algorithm.</strong> PubGrub or CDCL with two heuristics: decide the package with the fewest allowed versions first, and try the highest (or the locked) version first. Learned incompatibilities make the search skip whole regions and become the error message. Fetch metadata lazily, only for packages the search reaches; prefetch the dependencies of the version just chosen.</p>
+    <p><strong>Prefer what is locked.</strong> On "add one package", start from the existing lockfile versions as preferences, so a small change does not upgrade 50 unrelated packages.</p>
+    <p><strong>Limits.</strong> The worst case is exponential, so cap the search (time or number of conflicts) and report the conflicts found so far. Most hard cases come from very wide or very narrow ranges; publish guidance (and lint rules) for ranges.</p>
+    <p><strong>Security.</strong> Internal names in a reserved namespace that the public proxy never serves (against dependency confusion); every version immutable once published; checksums in the metadata and lockfiles; signatures for releases.</p>
+  </div>
+</details>
+
+<details class="sol" id="q49-docker-ci">
+  <summary><span class="badge medium">medium</span> Docker image builds in CI take 9 minutes for a one-line change. Make them fast · system design</summary>
+  <div class="sol-body">
+    <p><strong>Find the first miss.</strong> The build log shows which steps were <code>CACHED</code>. Everything after the first miss reruns, so the cause is usually one early <code>COPY . .</code> before the dependency download.</p>
+    <p><strong>Order by change frequency.</strong> Copy the dependency manifest (<code>pom.xml</code>, the Gradle files, <code>package-lock.json</code>) first, download dependencies, then copy the source and build. A <code>.dockerignore</code> keeps <code>target/</code>, <code>.git</code> and IDE files out of the context, so they do not change the copy checksum.</p>
+    <p><strong>CI has no local cache.</strong> A fresh runner starts empty. Export and import the layer cache to a registry (BuildKit's registry cache), or use a BuildKit cache mount for the Maven or Gradle repository (<code>RUN --mount=type=cache,target=/root/.m2 ...</code>), which survives between builds without becoming an image layer.</p>
+    <p><strong>Split build and runtime.</strong> A multi-stage build compiles in a JDK stage and copies only the result into a JRE stage. With Spring Boot's layered jar, copy the four layer folders in order: a code change produces one small new layer, which also makes pushes and pulls (and node start-up) faster.</p>
+    <p><strong>Pin the base image by digest</strong> so a new upstream base image does not silently invalidate everything, and update it on purpose (and for security patches) on a schedule.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Target, task, action</dt><dd>One step of a build that reads inputs and writes outputs. Bazel calls the unit of execution an action.</dd>
+  <dt>Topological order</dt><dd>An order in which every task comes after the tasks it depends on. It exists only when there is no cycle.</dd>
+  <dt>Critical path</dt><dd>The longest chain of dependent tasks, by time. No amount of parallelism makes the build shorter.</dd>
+  <dt>Transitive dependency</dt><dd>A library you get because a library you declared needs it.</dd>
+  <dt>Version range</dt><dd>A set of acceptable versions, such as <code>^1.2.3</code> or <code>[1.2,2.0)</code>.</dd>
+  <dt>Dependency mediation</dt><dd>Maven's step that picks one version when several appear: nearest wins, then first declaration.</dd>
+  <dt>dependencyManagement, BOM</dt><dd>Maven's list of versions that override mediation; a POM that holds only such a list, for import by others.</dd>
+  <dt>Constraint, platform</dt><dd>Gradle's version requirement that does not add a dependency; a set of constraints, such as an imported BOM.</dd>
+  <dt>Rich versions</dt><dd>Gradle's <code>require</code>, <code>prefer</code>, <code>strictly</code> and <code>reject</code>.</dd>
+  <dt>NP-complete</dt><dd>A problem whose answers are easy to check but, as far as anyone knows, not fast to find in every case. SAT and version selection are examples.</dd>
+  <dt>Incompatibility</dt><dd>PubGrub's word for a set of choices that cannot all be true in any solution. Learned ones prune the search and explain failures.</dd>
+  <dt>Backjumping</dt><dd>Going back directly to the latest choice that caused a conflict, skipping choices in between.</dd>
+  <dt>CDCL</dt><dd>Conflict-driven clause learning: the SAT algorithm that learns a new clause from each conflict and backjumps.</dd>
+  <dt>Semantic versioning</dt><dd>MAJOR.MINOR.PATCH, where only a major release may break users.</dd>
+  <dt>Lockfile</dt><dd>The exact resolved versions (and usually checksums), stored so the next install repeats them.</dd>
+  <dt>Fingerprint</dt><dd>Gradle's record of a task's input or output files: paths and content hashes.</dd>
+  <dt>Early cutoff</dt><dd>Stopping a rebuild from spreading when a rerun task produces the same output bytes as before.</dd>
+  <dt>Compile avoidance, ABI</dt><dd>Recompiling dependents only when the public API (ABI) of a dependency changed.</dd>
+  <dt>Cache key, action cache</dt><dd>A hash of everything a task reads; a map from such keys to stored results.</dd>
+  <dt>Content-addressed storage (CAS)</dt><dd>A store where each object's address is the hash of its bytes.</dd>
+  <dt>Hermetic</dt><dd>A build step whose output depends only on its declared inputs.</dd>
+  <dt>Remote execution</dt><dd>Running cache misses on a shared pool of workers that fetch inputs from the CAS.</dd>
+  <dt>Blob, tree</dt><dd>Git's objects for a file's bytes and a folder's listing of names and hashes.</dd>
+  <dt>Layer</dt><dd>One file-system change in a container image, cached by parent layer, instruction and copied files.</dd>
+  <dt>Dependency confusion</dt><dd>An attack that publishes an internal package name to a public registry with a higher version.</dd>
+  <dt>SBOM</dt><dd>Software bill of materials: the published list of every component and version in a release.</dd>
+</dl>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Your POM declares <code>a</code> then <code>b</code>. <code>a</code> depends on <code>x 1.0</code>; <code>b</code> depends on <code>c</code>, which depends on <code>x 2.0</code>; and <code>b</code> also depends on <code>x 1.5</code>. Which x does Maven pick, and which does Gradle pick?</summary><p>Maven: x 1.0 and x 1.5 are both at depth 2; <code>a</code> is declared first, so x 1.0 wins (x 2.0 at depth 3 never had a chance). Gradle: the highest requested, x 2.0. Pinning x in dependencyManagement makes Maven's answer independent of order.</p></details>
+<details class="check"><summary>Why does adding a BOM entry for Jackson 2.17 change the result in Maven, but a Gradle <code>platform()</code> with Jackson 2.15 does not stop a library's request for 2.17?</summary><p>Maven's dependencyManagement takes precedence over mediation, so the managed version replaces whatever the tree says. A Gradle platform contributes constraints, and constraints take part in "highest wins": 2.17 from the library is higher than 2.15, so 2.17 is selected. <code>enforcedPlatform</code> or <code>strictly</code> would force 2.15.</p></details>
+<details class="check"><summary>Write the 3-SAT clause (not x or y or not z) as packages.</summary><p>A clause package <code>c</code> with three versions: <code>c 1</code> depends on <code>x 1</code> (x false), <code>c 2</code> on <code>y 2</code> (y true), <code>c 3</code> on <code>z 1</code> (z false). The root depends on <code>c</code> with any version. Choosing a version of c means choosing which part of the clause makes it true.</p></details>
+<details class="check"><summary>A solver chose app 2, then log 1, then json 2, then found no version of http works with json 2. What does conflict-driven learning record, and where does it jump?</summary><p>It records "app 2 and json 2 never together" (app 2 needs http, and every http needs json 1). It jumps back to just before json 2, the latest choice in that fact. If json 1 then fails too (app 2 needs json ≥ 2), it learns "app 2 never" and jumps over log 1 straight to undoing app 2.</p></details>
+<details class="check"><summary>You change only a comment in a core class. With make, what reruns? With content hashes and early cutoff?</summary><p>make: the compile (newer source), then everything after it, because each rerun writes a file with a newer time. Content hashes: the compile reruns (its input bytes changed) and produces identical class files (if the comment did not shift line numbers in the debug information), so every later task's key is unchanged and nothing else runs.</p></details>
+<details class="check"><summary>A Gradle task reads <code>System.getenv("REGION")</code> without declaring it as an input. What can go wrong with a remote cache?</summary><p>The key does not include REGION, so builds with different regions share one key. The first build to push wins, and others download its output: a wrong cache hit. Declare the value as an input, or remove the dependency on the environment.</p></details>
+<details class="check"><summary>A Dockerfile has <code>COPY . .</code> on line 3 and <code>RUN ./mvnw dependency:go-offline</code> on line 4. You change one Java file. What reruns, and how do you fix it?</summary><p>The COPY checksum changes, so line 3 misses, and every later line reruns, including the full dependency download. Copy <code>pom.xml</code> alone first, download dependencies, then copy <code>src</code>: a Java change now misses only from the source copy onward.</p></details>
+<details class="check"><summary>You edit one file three folders deep in a tree of 10,000 files. How many hashes change, and why does that make syncing cheap?</summary><p>Four: the file and its three ancestor folders (including the root), and nothing else. A sync compares root hashes, then descends only into children whose hashes differ, so it touches the changed path instead of all 10,000 files.</p></details>
+
+<div class="pager">
+  <a class="prev" href="48-scheduling-allocation.html"><div class="dir">← Previous</div><div class="name">48 · Scheduling and allocation</div></a>
+  <a class="next" href="50-security-algorithms.html"><div class="dir">Next →</div><div class="name">50 · Security algorithms</div></a>
+</div>
+</div>
+</body>
+</html>
