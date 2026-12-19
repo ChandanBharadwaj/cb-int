@@ -1,0 +1,712 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>36 · Compression and encoding — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/36-compression-encoding.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Compression and encoding</h1>
+<p class="subtitle">How systems store and send fewer bytes for the same information: entropy, Huffman codes, LZ77 and DEFLATE, the fast codecs (LZ4, Snappy, zstd), the integer tricks inside column stores and search indexes, Roaring bitmaps, and Gorilla time-series compression.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside gzip, zstd, Kafka, Postgres TOAST, HTTP, Parquet, ORC, Lucene, Prometheus</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Compression removes what is predictable: a symbol that is common gets a short code (Huffman), a stretch you have seen before becomes a pointer back to it (LZ77), and a column of numbers that changes slowly is stored as small differences packed into a few bits each.</p>
+  <div class="facts">
+    <div class="fact"><b>H bits</b><span>entropy: the average a symbol-by-symbol code cannot beat.</span></div>
+    <div class="fact"><b>LZ77 + Huffman</b><span>DEFLATE, inside gzip, zip, PNG and most HTTP responses.</span></div>
+    <div class="fact"><b>speed or ratio</b><span>LZ4 decompresses at several GB/s; xz shrinks more and runs tens of times slower.</span></div>
+    <div class="fact"><b>~1.4 B / point</b><span>Gorilla's average for a 16-byte (time, value) pair in Facebook's data.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>This page uses four earlier ideas. Each gets a one-line reminder.</p>
+<ul>
+  <li><strong>Bits and varints</strong> (<a href="22-bit-manipulation.html#realworld">22 · Bit manipulation</a>). A number is a row of bits. A <dfn>varint</dfn> (variable-length integer) writes 7 bits of a number per byte and uses the eighth bit to say "more bytes follow". Page 22 has a widget that builds one bit by bit; this page uses varints as a tool.</li>
+  <li><strong>Heaps</strong> (<a href="12-heaps.html">12 · Heaps</a>). A priority queue hands back the smallest item in O(log n). Huffman's algorithm is a loop around one.</li>
+  <li><strong>Hash tables</strong> (<a href="01-arrays-hashing.html">01 · Arrays and hashing</a>). LZ77 compressors find earlier copies of text through a hash table of short prefixes.</li>
+  <li><strong>Postings lists</strong> (<a href="33-search-engines.html#compress">33 · Search engines</a>). A search index stores, per word, a sorted list of document ids. Page 33 compresses them with gaps and varints. This page covers the wider family of integer encodings those tricks belong to.</li>
+</ul>
+
+<h2 id="why">Why compress at all</h2>
+<p>Bytes cost money three times: on disk, over the network, and in memory caches. Compression trades processor time for fewer bytes. At production scale the numbers are large enough that both sides of the trade matter.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>The data</th><th>Stored plainly</th><th>What compression uses</th><th>Typical gain</th></tr>
+  <tr><td>Web logs, 10 TB a day</td><td>10 TB of mostly repeated text</td><td>zstd or gzip on blocks of lines</td><td>often 5 to 10× on logs, because lines repeat</td></tr>
+  <tr><td>One metric sampled every 15 s for a year: 2.1 million (time, value) pairs</td><td>16 bytes each: 34 MB</td><td>Gorilla: delta of delta for times, XOR for values</td><td>Facebook reported 1.37 bytes per pair on average, about 12×</td></tr>
+  <tr><td>A table column of 1 billion order statuses</td><td>a string per row</td><td>dictionary: 5 distinct values, so 3 bits per row</td><td>tens of times smaller</td></tr>
+  <tr><td>The set of user ids who clicked an ad</td><td>4 bytes per id, or one bit per possible user</td><td>Roaring bitmap: per chunk, an array, a bitmap or runs</td><td>picks the smallest form for each part</td></tr>
+</table>
+</div>
+<p>Two families of tools appear on this page:</p>
+<ul>
+  <li><strong>General-purpose compressors</strong> (gzip, zstd, LZ4) see only bytes. They find repeated byte strings and give frequent bytes shorter codes. They work on anything, and know nothing about it.</li>
+  <li><strong>Encodings</strong> (delta, dictionary, bit packing, XOR) know the type of the data: sorted integers, timestamps, floats, a column with few distinct values. They are cheap and often shrink data more than a general compressor would. Column stores apply an encoding first and a general compressor after it.</li>
+</ul>
+<div class="note"><strong>Lossless only.</strong> Everything on this page is <dfn>lossless</dfn>: decompressing gives back exactly the original bytes. JPEG, MP3 and video codecs are <dfn>lossy</dfn>: they throw away detail a person will not notice. Databases, logs and indexes need lossless.</div>
+
+<h2 id="entropy">Entropy: how many bits a message really needs</h2>
+<p><strong>The problem.</strong> A text uses one byte, 8 bits, per character. The string <code>aaaaaaaaaaaaaaab</code> also takes 16 bytes, yet you could describe it as "15 a, then b". Some data carries less information than its size suggests. How little can you get away with?</p>
+<p><strong>The idea: surprise.</strong> Claude Shannon answered this in 1948. Measure how surprised you are by each symbol. If a symbol has probability p, seeing it carries log₂(1/p) bits of <dfn>information</dfn> (read: "how many times you halve 1 to get down to p"). A symbol that appears half the time is worth 1 bit. One that appears once in 16 characters is worth 4 bits. A symbol that always appears tells you nothing: 0 bits.</p>
+<p>The <dfn>entropy</dfn> H of a source is the average surprise per symbol:</p>
+<pre class="code"><code>H = Σ p(s) × log₂(1 / p(s))      over every symbol s</code></pre>
+<p>Read aloud: for each symbol, multiply how often it appears by how surprising it is, and add up. Shannon proved that no code which writes each symbol on its own can average fewer than H bits per symbol. Type into the widget and watch the meter.</p>
+
+<figure class="viz" data-viz="p36-entropy" data-title="Surprise per symbol, and the entropy of your text" data-tag="try it" data-hint="Type anything, or pick a preset. The meters update as you type."></figure>
+
+<p>Three things to try:</p>
+<ul>
+  <li><strong>One letter.</strong> Fifteen a's and one b: entropy is about 0.34 bits per character. The b is very surprising (4 bits), but it is rare, so the average is low.</li>
+  <li><strong>All different.</strong> Sixteen distinct letters, each once: entropy is exactly 4 bits, the same as a fixed-width 4-bit code. When every symbol is equally likely, there is nothing to exploit.</li>
+  <li><strong>DNA.</strong> Four bases used about equally: close to 2 bits per base. That is why genome tools pack bases 2 bits each, four per byte.</li>
+</ul>
+<div class="why"><strong>Why random data cannot be compressed.</strong> There are 2ⁿ different inputs of n bits, but fewer than 2ⁿ outputs shorter than n bits. So no lossless compressor can shrink every input: if it shrinks some, it must grow others. Compression works only because real data is not random. Already-compressed files, encrypted data and random keys have no pattern left, and compressing them again wastes processor time.</div>
+<p><strong>Beyond one symbol at a time.</strong> The widget's entropy counts letters with no context. Real text is far more predictable once you look at neighbours: after "q" comes "u", after "th" often "e". Shannon's experiments with people guessing the next letter put English at about 1 bit per letter, against about 4 bits for letters counted alone. Compressors capture context in two ways: LZ77 copies whole repeated strings, and stronger coders keep a separate set of probabilities per context.</p>
+
+<h2 id="huffman">Huffman coding: short codes for common symbols</h2>
+<p><strong>The problem.</strong> Morse code gives "e" a single dot and "q" four signals. You want the same for bytes: frequent symbols get short bit strings, rare ones long strings. The catch is reading the bits back. With codes a = <code>0</code> and b = <code>01</code>, the bits <code>01</code> could be "b" or "a" followed by something else.</p>
+<p><strong>The fix: a prefix code.</strong> Choose codes so that no code is the start of another. Then the decoder reads bits until they match a code, outputs that symbol and starts again, with no separators. Any prefix code is a binary tree: each symbol is a leaf, and its code is the path from the root, 0 for left and 1 for right. A code is the start of another only if one leaf sits above another, which a leaf cannot.</p>
+<p><strong>The idea.</strong> David Huffman, then a student at MIT, found in 1952 how to build the best such tree. Start with one single-node tree per symbol, weighted by its count. Repeatedly take the two lightest trees and join them under a new parent whose weight is their sum. When one tree is left, it is the code. Rare symbols are joined first, so they end up deepest, with the longest codes.</p>
+
+<figure class="viz" data-viz="p36-huffman" data-title="Huffman's algorithm: merge the two lightest trees until one is left" data-hint="Press Play. Then type your own text (up to 8 different characters) or pick a preset."></figure>
+
+<p>On <code>abracadabra</code> (five a, two b, two r, one c, one d) the tree gives "a" a 1-bit code and the others 3 bits. The text takes 23 bits, against 88 as bytes. The entropy floor is 22.4 bits, so Huffman is within one bit of the best possible.</p>
+<ol class="steps">
+  <li><b>Count</b> every symbol: one pass over the data.</li>
+  <li><b>Fill a min-heap</b> with one leaf per distinct symbol, keyed by count.</li>
+  <li><b>Merge</b>: poll the two smallest, push their parent. Repeat k − 1 times for k symbols.</li>
+  <li><b>Assign codes</b> by walking the tree: left adds 0, right adds 1.</li>
+  <li><b>Encode</b> by replacing each symbol with its code. Decode by walking the tree bit by bit and restarting at the root after each leaf.</li>
+</ol>
+
+<p class="code-title">Huffman.java · build, encode, decode (full file with tests: code/36-compression-encoding)</p>
+<pre class="code"><code>/** A leaf holds a symbol. An inner node holds two children. weight = how often it occurs. */
+private static final class Node {
+    final char symbol; final int weight; final int order; final Node left, right;
+    Node(char symbol, int weight, int order) { this.symbol = symbol; this.weight = weight; this.order = order; left = right = null; }
+    Node(Node left, Node right, int order) { symbol = 0; weight = left.weight + right.weight; this.order = order; this.left = left; this.right = right; }
+    boolean isLeaf() { return left == null; }
+}
+
+private final Node root;
+private final Map&lt;Character, String&gt; codes = new TreeMap&lt;&gt;();
+
+/** Build the code for the symbols of this text. */
+public Huffman(String text) {
+    if (text.isEmpty()) throw new IllegalArgumentException("nothing to encode");
+    Map&lt;Character, Integer&gt; count = new TreeMap&lt;&gt;();
+    for (char c : text.toCharArray()) count.merge(c, 1, Integer::sum);
+
+    // Smallest weight first. Ties: the node made earlier wins, so the result is repeatable.
+    PriorityQueue&lt;Node&gt; heap = new PriorityQueue&lt;&gt;((a, b) -&gt; a.weight != b.weight ? a.weight - b.weight : a.order - b.order);
+    int order = 0;
+    for (Map.Entry&lt;Character, Integer&gt; e : count.entrySet()) heap.add(new Node(e.getKey(), e.getValue(), order++));
+
+    while (heap.size() &gt; 1) {                 // n - 1 merges, each O(log n)
+        Node a = heap.poll(), b = heap.poll();  // the two rarest things left
+        heap.add(new Node(a, b, order++));      // become one node; its weight is their sum
+    }
+    root = heap.poll();
+    assign(root, "");
+}
+
+/** Walk the tree: going left appends 0, going right appends 1. A leaf's path is its code. */
+private void assign(Node n, String path) {
+    if (n.isLeaf()) { codes.put(n.symbol, path.isEmpty() ? "0" : path); return; }  // one-symbol text still needs 1 bit
+    assign(n.left, path + "0");
+    assign(n.right, path + "1");
+}
+
+public Map&lt;Character, String&gt; codes() { return codes; }
+
+public String encode(String text) {
+    StringBuilder bits = new StringBuilder();
+    for (char c : text.toCharArray()) bits.append(codes.get(c));
+    return bits.toString();
+}
+
+/** Start at the root, follow one bit at a time, and emit a symbol each time a leaf is reached. */
+public String decode(String bits) {
+    StringBuilder out = new StringBuilder();
+    Node n = root;
+    for (int i = 0; i &lt; bits.length(); i++) {
+        if (!n.isLeaf()) n = bits.charAt(i) == '0' ? n.left : n.right;
+        if (n.isLeaf()) { out.append(n.symbol); n = root; }
+    }
+    return out.toString();
+}</code></pre>
+<p class="small muted">The self-check verifies abracadabra in exactly 23 bits, that no code is a prefix of another, that the average length always lies between H and H + 1 on several texts, and the one-symbol case, where the code must still be 1 bit.</p>
+
+<div class="cx"><div class="good"><b>O(n + k log k)</b><span>count n symbols, then k − 1 heap merges of O(log k) each</span></div><div class="good"><b>H ≤ L &lt; H + 1</b><span>average code length L is within 1 bit of the entropy</span></div><div class="bad"><b>whole bits</b><span>a symbol of probability 0.9 still costs 1 bit, not 0.15</span></div></div>
+<p><strong>Why the greedy merge is optimal</strong>, in two steps. First, in some best tree the two rarest symbols are siblings at the deepest level: if a rarer symbol sat higher than a more common one, swapping them would shorten the average. Second, once those two are siblings, merging them into one symbol of their combined weight leaves a smaller problem of the same kind, and the cost of the whole tree is the cost of the smaller tree plus their combined weight. So solving the smaller problem well solves the big one.</p>
+<p><strong>What real formats do with it.</strong></p>
+<ul>
+  <li><strong>Canonical codes.</strong> Sending the tree itself is wasteful. DEFLATE sends only each symbol's code length. Both sides then assign codes in a fixed order (shorter codes first, ties alphabetically), so the lengths alone fix the codes. DEFLATE limits codes to 15 bits.</li>
+  <li><strong>The whole-bit limit.</strong> A Huffman code spends at least 1 bit per symbol. For skewed data (a symbol with probability 0.9 is worth 0.15 bits) that wastes a lot. <dfn>Arithmetic coding</dfn> and <dfn>asymmetric numeral systems</dfn> (ANS) spend fractions of a bit per symbol by coding a whole message as one number. Zstandard uses a table-driven ANS variant called Finite State Entropy for most of its output.</li>
+  <li><strong>Fast decoding.</strong> Walking the tree bit by bit costs a branch per bit. Real decoders peek at the next 9 to 12 bits, look them up in a table built from the code lengths, and get the symbol and its length in one step; rare longer codes use a second table.</li>
+  <li><strong>Where Huffman runs today.</strong> DEFLATE (gzip, zip, PNG), baseline JPEG, and HTTP/2 header compression (HPACK), which uses a fixed Huffman table built from typical header text.</li>
+</ul>
+
+<h2 id="lz77">LZ77: replace repeats with pointers back</h2>
+<p><strong>The problem.</strong> Huffman looks at one symbol at a time. A web log repeats whole lines: <code>GET /api/users 200</code> a thousand times. Each character of the thousandth copy is still coded as if it were new. The real redundancy is in repeated strings, not in letter frequencies.</p>
+<p><strong>The idea.</strong> Abraham Lempel and Jacob Ziv (1977): when the next few characters already appeared recently, write a pointer to the earlier copy instead. A pointer is a pair (distance, length): "go back <em>distance</em> characters and copy <em>length</em> characters". Anything that is not a repeat is written as a <dfn>literal</dfn>, the character itself. The compressor only looks back a limited distance, called the <dfn>window</dfn> (32 KB in DEFLATE), so memory stays bounded.</p>
+
+<figure class="viz" data-viz="p36-lz77" data-title="LZ77: a sliding window and back-references" data-hint="Press Play. Each arc points from an earlier copy to the place it is reused. Shrink the window below 13 and play again."></figure>
+
+<p>On "to be or not to be", the last five characters "to be" appeared 13 characters earlier, so they become the single pair (13, 5). With a window of 12, the earlier copy is out of reach and every character is a literal: the window size limits what the compressor can find.</p>
+<p><strong>Overlapping copies.</strong> Try "aaaaaaaaaaaa". It becomes the literal "a" and then (1, 11): go back 1, copy 11. The copy reads characters that it wrote a moment ago, so one pair writes a whole run. The decoder must copy one character at a time, front to back, for this to work.</p>
+
+<p class="code-title">Lz77.java · compress and decompress</p>
+<pre class="code"><code>static final int MIN_MATCH = 3;   // a shorter copy costs more than the literals it replaces
+
+/** distance == 0 means a literal. */
+record Token(int distance, int length, char literal) {
+    static Token literal(char c) { return new Token(0, 1, c); }
+    static Token match(int distance, int length) { return new Token(distance, length, '\0'); }
+    boolean isMatch() { return distance &gt; 0; }
+    @Override public String toString() { return isMatch() ? "&lt;" + distance + "," + length + "&gt;" : String.valueOf(literal); }
+}
+
+static List&lt;Token&gt; compress(String s, int window, int maxLength) {
+    List&lt;Token&gt; out = new ArrayList&lt;&gt;();
+    int pos = 0;
+    while (pos &lt; s.length()) {
+        int bestLen = 0, bestDist = 0;
+        for (int start = Math.max(0, pos - window); start &lt; pos; start++) {   // every place the copy could begin
+            int len = 0;
+            // start + len may run past pos: the copy is allowed to overlap what it is writing
+            while (len &lt; maxLength &amp;&amp; pos + len &lt; s.length() &amp;&amp; s.charAt(start + len) == s.charAt(pos + len)) len++;
+            if (len &gt;= bestLen &amp;&amp; len &gt; 0) { bestLen = len; bestDist = pos - start; }   // &gt;= prefers the nearest copy
+        }
+        if (bestLen &gt;= MIN_MATCH) { out.add(Token.match(bestDist, bestLen)); pos += bestLen; }
+        else { out.add(Token.literal(s.charAt(pos))); pos++; }
+    }
+    return out;
+}
+
+static String decompress(List&lt;Token&gt; tokens) {
+    StringBuilder out = new StringBuilder();
+    for (Token t : tokens) {
+        if (!t.isMatch()) { out.append(t.literal()); continue; }
+        int from = out.length() - t.distance();
+        // One character at a time, so a copy can read characters it wrote a moment ago.
+        for (int i = 0; i &lt; t.length(); i++) out.append(out.charAt(from + i));
+    }
+    return out.toString();
+}</code></pre>
+<p class="small muted">The tests check "to be or not to be" token by token, the overlapping runs, that a too-small window finds nothing, 200 random round trips with random window sizes, and that a 950-character repeated log line shrinks to 23 tokens.</p>
+
+<h3>Finding matches fast</h3>
+<p>The loop above tries every start in the window: O(window) work per position, far too slow for a 32 KB window. Real compressors keep a hash table keyed by the next 3 or 4 bytes. Each entry is the head of a chain of earlier positions with the same prefix. At each position the compressor hashes the next bytes, walks a bounded number of chain entries, and keeps the longest match. That bound is what a compression level mostly controls:</p>
+<ul>
+  <li><strong>Low levels</strong> check one or a few candidates and take the first decent match. Fast, and misses longer matches.</li>
+  <li><strong>High levels</strong> walk long chains and use <dfn>lazy matching</dfn>: before taking a match at position i, check whether position i + 1 has a longer one, and if so emit one literal and take that instead.</li>
+  <li><strong>Optimal parsing</strong> (zstd at high levels, xz) treats the choice of matches as a shortest-path problem over the input, with the cost of each token in bits as the edge weight.</li>
+</ul>
+<p>Decompression never searches. It reads a token and copies, so it is fast at every level. That asymmetry shapes how codecs are used: compress once with a slow level, decompress many times quickly.</p>
+
+<h2 id="deflate">DEFLATE: LZ77 then Huffman</h2>
+<p>LZ77 turns text into a stream of literals and (distance, length) pairs. Those tokens are still not evenly likely: spaces and "e" are common literals, short lengths are more common than long ones, and recent distances are more common than far ones. So a second stage gives them Huffman codes. This two-stage design, by Phil Katz for PKZIP 2 and written down as RFC 1951 in 1996, is <dfn>DEFLATE</dfn>.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 250" role="img" aria-label="DEFLATE pipeline: bytes, LZ77 tokens, two Huffman tables, bits, wrapped by gzip or zlib">
+<defs><marker id="p36-fa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+<rect class="f-box" x="10" y="10" width="420" height="40" rx="10"/>
+<text class="f-m" x="220" y="35" text-anchor="middle">to be or not to be</text>
+<path class="f-line" d="M220,50 V70" marker-end="url(#p36-fa)"/>
+<rect class="f-box a" x="10" y="72" width="420" height="44" rx="10"/>
+<text class="f-t" x="20" y="90">1 · LZ77 with a 32 KB window</text>
+<text class="f-m" x="20" y="108">t o ␣ b e ␣ o r ␣ n o t ␣ (13, 5)</text>
+<path class="f-line" d="M110,116 V136" marker-end="url(#p36-fa)"/>
+<path class="f-line" d="M330,116 V136" marker-end="url(#p36-fa)"/>
+<rect class="f-box g" x="10" y="138" width="200" height="54" rx="10"/>
+<text class="f-t" x="20" y="158">2a · literal / length code</text>
+<text class="f-s" x="20" y="178">0–255 bytes, 256 end, 257–285 lengths</text>
+<rect class="f-box y" x="230" y="138" width="200" height="54" rx="10"/>
+<text class="f-t" x="240" y="158">2b · distance code</text>
+<text class="f-s" x="240" y="178">30 codes + extra bits, 1–32,768</text>
+<path class="f-line" d="M110,192 V210" marker-end="url(#p36-fa)"/>
+<path class="f-line" d="M330,192 V210" marker-end="url(#p36-fa)"/>
+<rect class="f-box p" x="10" y="212" width="420" height="32" rx="10"/>
+<text class="f-t" x="220" y="233" text-anchor="middle">bits, in blocks · gzip adds header + CRC-32</text>
+</svg>
+<figcaption>DEFLATE in one picture. Lengths share a Huffman table with the literals, so one code tells the decoder whether a literal or a match comes next. Large values are coded as a bucket plus a few raw "extra bits".</figcaption>
+</figure>
+<ul>
+  <li><strong>Blocks.</strong> The output is a series of blocks. Each block is stored raw (for data that does not compress), uses a fixed built-in Huffman table (cheap for short data), or carries its own dynamic tables, which are themselves sent as Huffman-coded code lengths.</li>
+  <li><strong>Limits.</strong> Matches are 3 to 258 bytes long and reach back at most 32,768 bytes. A repeat further back than 32 KB is invisible to DEFLATE, which is the main reason newer codecs beat it.</li>
+  <li><strong>Wrappers.</strong> The same DEFLATE stream is wrapped three ways: <dfn>gzip</dfn> (RFC 1952) adds a header and a CRC-32 checksum, <dfn>zlib</dfn> (RFC 1950) adds a 2-byte header and an Adler-32 checksum, and zip files add their own directory. HTTP's <code>Content-Encoding: gzip</code> is the gzip form; PNG uses the zlib form.</li>
+</ul>
+<h3 id="java-zip">DEFLATE from Java, safely</h3>
+<p><code>java.util.zip.Deflater</code> and <code>Inflater</code> wrap the zlib library; <code>GZIPOutputStream</code> and <code>ZipOutputStream</code> are built on them. Two details matter in services. First, both hold native memory outside the Java heap, so call <code>end()</code> when done instead of waiting for garbage collection. Second, a small compressed input can expand enormously, so decompression of untrusted data needs a cap on the output.</p>
+<p class="code-title">DeflateCap.java · compress at a level, decompress with a size cap</p>
+<pre class="code"><code>static byte[] deflate(byte[] input, int level) {
+    Deflater d = new Deflater(level);              // 1 = fastest, 9 = smallest, 6 = zlib's default
+    try {
+        d.setInput(input);
+        d.finish();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        while (!d.finished()) out.write(buf, 0, d.deflate(buf));
+        return out.toByteArray();
+    } finally {
+        d.end();                                   // free native memory now, not at garbage collection
+    }
+}
+
+static byte[] inflate(byte[] input, int maxOut) throws DataFormatException {
+    Inflater inf = new Inflater();
+    try {
+        inf.setInput(input);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        while (!inf.finished()) {
+            int n = inf.inflate(buf);
+            if (n == 0 &amp;&amp; (inf.needsInput() || inf.needsDictionary())) throw new DataFormatException("truncated input");
+            out.write(buf, 0, n);
+            if (out.size() &gt; maxOut) throw new DataFormatException("output over " + maxOut + " bytes: refusing");
+        }
+        return out.toByteArray();
+    } finally {
+        inf.end();
+    }
+}</code></pre>
+<p class="small muted">The test compresses 2,000 log lines (70,598 bytes) to 6,972 bytes at level 1 and 3,609 at level 9, shows that random bytes grow slightly, and stops a 48,610-byte input that would expand to 50 MB of zeros once the output passes 1 MB.</p>
+<h3>The newer codecs keep the same two stages</h3>
+<p>Almost every general-purpose compressor in use is "an LZ77-style match finder, then an entropy coder". They differ in window size, how hard they search, and how they code the tokens.</p>
+<ul>
+  <li><strong>LZ4</strong> (Yann Collet, 2011) and <strong>Snappy</strong> (Google, released 2011) drop the entropy stage completely. Tokens are written in byte-aligned form, so the decoder is a tight loop of copies. LZ4's offsets are 16 bits, so its window is 64 KB.</li>
+  <li><strong>Zstandard</strong> (zstd, Yann Collet at Facebook, 2016, RFC 8878) uses windows of megabytes, Huffman for literals and Finite State Entropy for match lengths and distances. One format spans fast to strong: levels 1 to 19 normally, up to 22 with <code>--ultra</code>, and negative levels that trade ratio for more speed.</li>
+  <li><strong>Brotli</strong> (Google, 2015, RFC 7932) is DEFLATE-like with larger windows, context modelling, and a built-in dictionary of common words and HTML/CSS/JS fragments, which helps small web responses.</li>
+  <li><strong>xz / LZMA</strong> uses optimal parsing and a range coder, a form of arithmetic coding. It gives strong ratios with slow compression and moderate decompression speed.</li>
+</ul>
+
+<h3 id="bwt">A different route: Burrows-Wheeler (bzip2)</h3>
+<p>One family does not use LZ77 at all. The <dfn>Burrows-Wheeler transform</dfn> (BWT, 1994) rearranges a block of text so that equal characters cluster together, without losing anything. Write every rotation of the block, sort them, and keep the last column. For <code>banana$</code>, where <code>$</code> marks the end:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Sorted rotations</th><th>Last character</th></tr>
+  <tr><td><code>$banana</code></td><td><code>a</code></td></tr>
+  <tr><td><code>a$banan</code></td><td><code>n</code></td></tr>
+  <tr><td><code>ana$ban</code></td><td><code>n</code></td></tr>
+  <tr><td><code>anana$b</code></td><td><code>b</code></td></tr>
+  <tr><td><code>banana$</code></td><td><code>$</code></td></tr>
+  <tr><td><code>na$bana</code></td><td><code>a</code></td></tr>
+  <tr><td><code>nana$ba</code></td><td><code>a</code></td></tr>
+</table>
+</div>
+<p>The output <code>annb$aa</code> groups the n's and the a's. Rotations that start with the same context ("na…", "ana…") sort next to each other, so the characters just before that context end up side by side. In English text, the characters before "he " are mostly "t", so long runs of "t" appear. The transform can be reversed using only the last column, because sorting the last column gives the first column, and that is enough to rebuild each rotation one character at a time. bzip2 runs BWT on blocks of up to 900 KB, then move-to-front coding, run-length coding and Huffman. It compresses text better than gzip and runs several times slower. The sorting step is a suffix-array construction, covered on <a href="14-strings-advanced.html#suffix">page 14</a>.</p>
+
+<h2 id="codecs">Speed against ratio: picking a codec</h2>
+<p><strong>The trade.</strong> A codec that searches harder finds longer matches and codes them more tightly, so files get smaller and compression gets slower. Decompression speed depends mostly on the format, not the level. The picture shows the rough shape on mixed data such as the Silesia corpus (a standard benchmark set of text, binaries and images), on one core of a recent desktop processor.</p>
+<figure class="fig">
+<svg viewBox="0 0 440 292" role="img" aria-label="Compression ratio against compression speed for common codecs">
+<path class="f-line" d="M56,30 V250 H420"/>
+<path class="f-line f-dash" d="M56,213.3 H420 M56,140 H420 M56,66.7 H420" style="opacity:.35"/>
+<path class="f-line f-dash" d="M177.3,30 V250 M298.7,30 V250" style="opacity:.35"/>
+<text class="f-s" x="50" y="217" text-anchor="end">2×</text>
+<text class="f-s" x="50" y="144" text-anchor="end">3×</text>
+<text class="f-s" x="50" y="71" text-anchor="end">4×</text>
+<text class="f-s" x="12" y="20">ratio (bigger is smaller output)</text>
+<text class="f-s" x="56" y="266" text-anchor="middle">1</text>
+<text class="f-s" x="177.3" y="266" text-anchor="middle">10</text>
+<text class="f-s" x="298.7" y="266" text-anchor="middle">100</text>
+<text class="f-s" x="414" y="266" text-anchor="middle">1000</text>
+<text class="f-s" x="238" y="286" text-anchor="middle">compression speed, MB/s per core (log scale)</text>
+<rect class="f-box s" x="356.6" y="206" width="36.5" height="14.7" rx="4" style="opacity:.85"/>
+<rect class="f-box a" x="383.5" y="198.7" width="24.7" height="14.6" rx="4" style="opacity:.85"/>
+<text class="f-t" x="392" y="190" text-anchor="middle">LZ4</text>
+<text class="f-t" x="352" y="238" text-anchor="middle">Snappy</text>
+<path class="f-line a" d="M377.9,151 L347,132.7 L271.7,110.7 L140.8,85" style="stroke-width:3"/>
+<circle class="f-box a" cx="377.9" cy="151" r="4"/><circle class="f-box a" cx="347" cy="132.7" r="4"/><circle class="f-box a" cx="140.8" cy="85" r="4"/>
+<text class="f-t" x="392" y="132">zstd 1</text>
+<text class="f-s" x="330" y="122">3</text>
+<text class="f-t" x="138" y="76" text-anchor="middle">zstd 19</text>
+<path class="f-line" d="M296,158.3 L235.2,132.7 L177.3,129" style="stroke-width:3;stroke:var(--green)"/>
+<circle class="f-box g" cx="296" cy="158.3" r="4"/><circle class="f-box g" cx="235.2" cy="132.7" r="4"/><circle class="f-box g" cx="177.3" cy="129" r="4"/>
+<text class="f-t" x="300" y="180" text-anchor="middle">gzip 1</text>
+<text class="f-s" x="236" y="152" text-anchor="middle">6</text>
+<text class="f-s" x="177" y="150" text-anchor="middle">9</text>
+<rect class="f-box p" x="56" y="44.7" width="73" height="29.3" rx="6" style="opacity:.85"/>
+<text class="f-t" x="138" y="58">xz</text>
+</svg>
+<figcaption>Rough shape only. Boxes and lines show where each codec usually lands; the exact numbers move with the data, the processor and the level, sometimes by a factor of two or more. Measure on your own data before choosing.</figcaption>
+</figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Codec</th><th>Compress, per core</th><th>Decompress, per core</th><th>Ratio on mixed data</th><th>Typical use</th></tr>
+  <tr><td>LZ4</td><td>several hundred MB/s</td><td>several GB/s</td><td>about 2×</td><td>hot paths, in-memory pages, Kafka, Postgres TOAST</td></tr>
+  <tr><td>Snappy</td><td>a few hundred MB/s</td><td>about 1 to 2 GB/s</td><td>about 2×</td><td>Parquet and RPC defaults in many stacks</td></tr>
+  <tr><td>zstd 1 to 3</td><td>a few hundred MB/s</td><td>about 1 to 2 GB/s</td><td>about 2.8 to 3.2×</td><td>a good default almost everywhere</td></tr>
+  <tr><td>zstd 19</td><td>a few MB/s</td><td>still about 1 GB/s or more</td><td>about 3.5 to 4×</td><td>compress once, read many times</td></tr>
+  <tr><td>gzip 6</td><td>tens of MB/s</td><td>a few hundred MB/s</td><td>about 3×</td><td>HTTP, files that must open everywhere</td></tr>
+  <tr><td>Brotli 11</td><td>about 1 MB/s or less</td><td>a few hundred MB/s</td><td>above gzip, strongest on web text</td><td>static web assets, compressed at build time</td></tr>
+  <tr><td>xz</td><td>a few MB/s</td><td>around 100 MB/s</td><td>about 4×</td><td>software archives and packages</td></tr>
+</table>
+</div>
+<p>All figures are rough single-core ranges for mixed data. Text and logs compress far better than this; images, video and encrypted data hardly at all.</p>
+<div class="decide">
+  <div><span>Compressing on the request path, latency matters most</span><span>→</span><span>LZ4, or zstd at level 1 or a negative level</span></div>
+  <div><span>A balanced default for storage or messages</span><span>→</span><span>zstd at level 1 to 3</span></div>
+  <div><span>Written once, read many times (archives, static assets)</span><span>→</span><span>zstd 19, Brotli 11 or xz</span></div>
+  <div><span>Must be readable by any tool or browser</span><span>→</span><span>gzip</span></div>
+  <div><span>Many small messages of the same shape</span><span>→</span><span>zstd with a trained dictionary</span></div>
+</div>
+<div class="tip"><strong>Small messages need a dictionary.</strong> A 300-byte JSON message has few repeats inside it, so any codec gains little. zstd can train a <dfn>dictionary</dfn> from sample messages (<code>zstd --train</code>): the compressor and decompressor both start with those samples as if they had already been seen, so field names and common values become back-references from the first byte. Brotli's built-in dictionary does the same for web text.</div>
+
+<h2 id="integers">Encoding integers: small numbers, few bits</h2>
+<p><strong>The problem.</strong> A metrics database stores a timestamp per sample: 1700000000, 1700000010, 1700000020 and so on. As 8-byte longs, 1,000 of them take 8,000 bytes. A byte compressor helps a little. But the real pattern is simple: each value is the previous one plus 10. An encoding that knows these are integers can use that directly.</p>
+<p>The toolbox has a handful of tricks, and real formats stack two or three of them:</p>
+<ul>
+  <li><strong>Varint.</strong> 7 bits of the number per byte, plus a "more follows" bit. Small numbers take one byte. Protocol Buffers writes its integer fields this way. The bit-level details and a widget are on <a href="22-bit-manipulation.html#realworld">page 22</a>.</li>
+  <li><strong>Zigzag.</strong> A negative number has its top bits set, so a plain varint for −1 is 10 bytes in Protocol Buffers. Zigzag maps 0, −1, 1, −2, 2 … to 0, 1, 2, 3, 4 …, so small values of either sign become small unsigned numbers. Protobuf's <code>sint32</code> and <code>sint64</code> use it.</li>
+  <li><strong>Delta.</strong> Store each value minus the one before it. Sorted ids and timestamps become small gaps.</li>
+  <li><strong>Delta of delta.</strong> Store the change in the gap. For values on a regular interval this is almost always 0.</li>
+  <li><strong>Run-length encoding</strong> (RLE). Store each stretch of equal values as one (value, count) pair.</li>
+  <li><strong>Dictionary.</strong> Put the distinct values in a table and store a small index per row. A column of five order statuses needs 3 bits per row.</li>
+  <li><strong>Frame of reference and bit packing.</strong> Subtract the block's minimum, then store every value with exactly as many bits as the largest needs, packed back to back with no byte boundaries.</li>
+</ul>
+
+<figure class="viz" data-viz="p36-ints" data-title="One column, ten encodings: how many bytes each needs" data-tag="trade-off" data-hint="Pick a column type, or type your own integers. The green bar is the winner for that column."></figure>
+
+<p>Each preset has a different winner, and that is the lesson. Timestamps and sorted ids favour the delta encodings; on a real page of thousands of timestamps, delta of delta and delta plus frame of reference pull further ahead, because their headers are paid once. Status codes and prices, with only three or four distinct values, favour the dictionary. Small signed values favour zigzag. No single encoding wins everywhere, so column formats choose per column and often per page.</p>
+
+<p class="code-title">Varint.java · write, read, zigzag</p>
+<pre class="code"><code>/** Write value as an unsigned 64-bit number: 7 bits per byte, lowest group first. */
+static void write(long value, ByteArrayOutputStream out) {
+    while ((value &amp; ~0x7FL) != 0) {                 // more than 7 bits left
+        out.write((int) (value &amp; 0x7F) | 0x80);     // low 7 bits, top bit 1 = "more bytes follow"
+        value &gt;&gt;&gt;= 7;                               // unsigned shift: a negative long must still end
+    }
+    out.write((int) value);                         // last byte, top bit 0
+}
+
+/** Read one varint starting at pos[0], and move pos[0] past it. */
+static long read(byte[] in, int[] pos) {
+    long value = 0;
+    for (int shift = 0; shift &lt; 64; shift += 7) {
+        byte b = in[pos[0]++];
+        value |= (long) (b &amp; 0x7F) &lt;&lt; shift;        // put the 7 payload bits in place
+        if ((b &amp; 0x80) == 0) return value;          // top bit 0: this was the last byte
+    }
+    throw new IllegalArgumentException("varint longer than 10 bytes");
+}
+
+/** 0, -1, 1, -2, 2 ... becomes 0, 1, 2, 3, 4 ...: the sign moves to the lowest bit. */
+static long zigzag(long n) { return (n &lt;&lt; 1) ^ (n &gt;&gt; 63); }      // n &gt;&gt; 63 is 0 or all ones
+static long unzigzag(long z) { return (z &gt;&gt;&gt; 1) ^ -(z &amp; 1); }</code></pre>
+<p class="code-title">DeltaRle.java · frame of reference with bit packing</p>
+<pre class="code"><code>/** A packed block: every value is stored as (value - base) in exactly `width` bits. */
+record Packed(long base, int width, int count, long[] words) {
+    long sizeBits() { return 64 + 8 + (long) width * count; }   // base + width byte + payload
+}
+
+static Packed pack(long[] v) {
+    long min = Arrays.stream(v).min().orElse(0), max = Arrays.stream(v).max().orElse(0);
+    int width = 64 - Long.numberOfLeadingZeros(max - min);      // bits needed for the largest offset (0 if all equal)
+    long[] words = new long[(int) (((long) width * v.length + 63) / 64)];
+    for (int i = 0; i &lt; v.length; i++) {
+        long x = v[i] - min;
+        int bit = i * width, word = bit &gt;&gt;&gt; 6, off = bit &amp; 63;
+        if (width == 0) continue;
+        words[word] |= x &lt;&lt; off;
+        if (off + width &gt; 64) words[word + 1] |= x &gt;&gt;&gt; (64 - off);   // the value straddles two longs
+    }
+    return new Packed(min, width, v.length, words);
+}
+
+static long[] unpack(Packed p) {
+    long[] v = new long[p.count()];
+    long mask = p.width() == 64 ? -1L : (1L &lt;&lt; p.width()) - 1;
+    for (int i = 0; i &lt; v.length; i++) {
+        if (p.width() == 0) { v[i] = p.base(); continue; }
+        int bit = i * p.width(), word = bit &gt;&gt;&gt; 6, off = bit &amp; 63;
+        long x = p.words()[word] &gt;&gt;&gt; off;
+        if (off + p.width() &gt; 64) x |= p.words()[word + 1] &lt;&lt; (64 - off);
+        v[i] = (x &amp; mask) + p.base();
+    }
+    return v;
+}</code></pre>
+<p class="small muted">The DeltaRle file also has delta, run-length and their inverses. Its test packs 1,000 timestamps 10 s apart into 14 bits each (1,759 bytes against 8,000), turns them into 2 runs with delta plus RLE, and round-trips every bit width from 1 to 64, including values that straddle two longs.</p>
+<div class="cx"><div class="good"><b>O(n)</b><span>every encoding here is one pass with no search</span></div><div class="good"><b>no branches</b><span>bit-packed blocks decode with shifts and masks, which compilers turn into SIMD</span></div><div class="bad"><b>no random access</b><span>delta needs a running sum, so formats cut data into blocks and keep the first value of each</span></div></div>
+
+<h2 id="columnar">How Parquet, ORC and Lucene stack the encodings</h2>
+<p>A <dfn>column store</dfn> keeps each column of a table together on disk instead of each row. Values in one column have one type and often a narrow range, so the encodings above work well, and a query that reads 3 columns out of 100 reads only those 3.</p>
+<ol class="steps">
+  <li><b>Split</b> the column into pages of a few thousand values or a size limit.</li>
+  <li><b>Encode</b> each page with a type-aware encoding: dictionary for repetitive values, delta and bit packing for integers, and so on.</li>
+  <li><b>Compress</b> the encoded bytes with a general codec such as Snappy, zstd or gzip, which finds whatever pattern the encoding missed.</li>
+  <li><b>Record statistics</b> (minimum, maximum, null count) per page and per row group, so a query can skip pages that cannot match.</li>
+</ol>
+<ul>
+  <li><strong>Parquet.</strong> Dictionary encoding is the usual first choice; the writer falls back to plain values when a column's dictionary grows too large. Dictionary indexes and repetition levels use an <em>RLE / bit-packing hybrid</em>: runs of one repeated value are stored as runs, everything else as bit-packed groups of 8. <code>DELTA_BINARY_PACKED</code> cuts integers into blocks of 128 deltas (the usual default), subtracts each block's smallest delta (frame of reference), and bit-packs each mini-block of 32 at its own width. Pages are then compressed with Snappy, gzip, zstd, LZ4 or Brotli.</li>
+  <li><strong>ORC.</strong> Integer columns use run-length encoding version 2, which picks one of four forms per run: a short repeat, direct bit-packed values, a "patched base" form that stores a few outliers separately so they do not widen every value, and a delta form for steady sequences.</li>
+  <li><strong>Lucene.</strong> Postings lists store document-id gaps in blocks of 128, each block bit-packed at the width of its largest gap, with variable bytes for the short tail (<a href="33-search-engines.html#compress">page 33</a>). Stored fields are compressed in chunks with LZ4 in the default mode or DEFLATE in the high-compression mode.</li>
+</ul>
+<div class="warn"><strong>Outliers widen a whole block.</strong> Bit packing uses the width of the largest value. One gap of 1,000,000 in a block of gaps under 16 makes all 128 values take 20 bits instead of 4. That is why ORC has its patched-base form and why the PFOR family ("patched frame of reference") stores a few exceptions separately.</div>
+
+<h2 id="roaring">Roaring bitmaps: sets of integers</h2>
+<p><strong>The problem.</strong> An analytics system keeps, for each tag, the set of user ids that have it: "country = FR", "clicked ad 17". Queries combine sets: users who are in FR <em>and</em> clicked <em>and not</em> unsubscribed. Ids go up to 2³² − 1.</p>
+<p><strong>The two obvious ways.</strong></p>
+<ul>
+  <li>A sorted <code>int[]</code> of ids: 4 bytes per member. Fine for small sets. A set of 200 million users is 800 MB, and intersections walk both arrays.</li>
+  <li>A plain bitmap with one bit per possible id: 2³² bits = 512 MB per set, even for a set of 3 users.</li>
+</ul>
+<p><strong>The idea.</strong> Roaring (Chambi, Lemire, Kaser and Godin, 2016) splits the 32-bit id space into 65,536 chunks by the top 16 bits. Each non-empty chunk stores its low 16 bits in whichever of three <dfn>containers</dfn> is smallest for its contents:</p>
+<ul>
+  <li><strong>Array container:</strong> a sorted array of 16-bit values, 2 bytes each. Used for up to 4,096 values.</li>
+  <li><strong>Bitmap container:</strong> 65,536 bits, always 8,192 bytes. At 4,096 values the array also reaches 8,192 bytes, so that is where the switch happens.</li>
+  <li><strong>Run container:</strong> a list of (start, length) pairs, 4 bytes per run. Chosen when the values form long stretches of consecutive ids, which is common when ids are assigned in order.</li>
+</ul>
+
+<figure class="viz" data-viz="p36-roaring" data-title="Which container does one chunk choose?" data-tag="slider" data-hint="Drag the count past 4,096. Then try every 2nd value and three long runs, or type your own ranges."></figure>
+
+<p>Drag through 4,096 and 4,097: the array becomes a bitmap at exactly the point where it would grow larger than 8 KB. "Every 2nd value" is the worst case for runs (each run has length 1), so the bitmap wins. "Three long runs" of tens of thousands of values fit in 14 bytes.</p>
+<p class="code-title">MiniRoaring.java · adding a value to a container</p>
+<pre class="code"><code>void add(char low) {
+    if (runs != null) unrun();
+    if (bitmap != null) {
+        long bit = 1L &lt;&lt; (low &amp; 63);
+        if ((bitmap[low &gt;&gt;&gt; 6] &amp; bit) == 0) { bitmap[low &gt;&gt;&gt; 6] |= bit; size++; }
+        return;
+    }
+    int at = Arrays.binarySearch(array, 0, size, low);
+    if (at &gt;= 0) return;                                   // already present
+    if (size == ARRAY_MAX) {                               // the array would pass 8 KB: switch to bits
+        bitmap = new long[1024];
+        for (int i = 0; i &lt; size; i++) bitmap[array[i] &gt;&gt;&gt; 6] |= 1L &lt;&lt; (array[i] &amp; 63);
+        array = null;
+        add(low);
+        return;
+    }
+    at = -at - 1;                                          // insertion point keeps the array sorted
+    if (size == array.length) array = Arrays.copyOf(array, size * 2);
+    System.arraycopy(array, at, array, at + 1, size - at);
+    array[at] = low;
+    size++;
+}</code></pre>
+<p class="small muted">The full file adds run containers through <code>runOptimize</code>, and checks a mix of chunks against a plain <code>boolean[]</code> before and after: 83,769 values in 18,396 bytes, against 335,076 as an <code>int[]</code>.</p>
+<p><strong>Why it is fast as well as small.</strong> Set operations run chunk by chunk, and only for chunks present in both sets. The work per pair of containers depends on their kinds:</p>
+<ul>
+  <li><strong>Bitmap AND bitmap:</strong> 1,024 AND instructions on 64-bit words, with popcount (counting the 1 bits, <a href="22-bit-manipulation.html#popcount">page 22</a>) for the size.</li>
+  <li><strong>Array AND array:</strong> merge two sorted lists, or <dfn>gallop</dfn> (jump ahead by doubling steps) through the larger one when the sizes differ a lot.</li>
+  <li><strong>Array AND bitmap:</strong> test each array value's bit: one lookup per value.</li>
+</ul>
+<div class="usedin"><span class="k">Runs inside</span><span>Lucene (RoaringDocIdSet)</span><span>Apache Druid</span><span>Apache Spark</span><span>ClickHouse bitmap functions</span><span>Pilosa / FeatureBase</span></div>
+
+<h2 id="gorilla">Gorilla: compressing time series</h2>
+<p><strong>The problem.</strong> A monitoring system receives millions of samples per second. Each sample is a timestamp (8 bytes) and a float value (8 bytes). Facebook's monitoring needed recent data in memory for fast queries, and 16 bytes per sample was too much. Their 2015 paper on the Gorilla in-memory database describes the compression most metrics systems now use.</p>
+<p><strong>Timestamps: delta of delta.</strong> Samples arrive on a schedule, every 60 s say, with a little jitter. The gap between samples is nearly constant, so the change in the gap is usually 0. Gorilla writes it with a variable number of bits:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Delta of delta</th><th>Bits written</th></tr>
+  <tr><td>0</td><td><code>0</code>: 1 bit</td></tr>
+  <tr><td>−63 to 64</td><td><code>10</code> + 7 bits = 9 bits</td></tr>
+  <tr><td>−255 to 256</td><td><code>110</code> + 9 bits = 12 bits</td></tr>
+  <tr><td>−2,047 to 2,048</td><td><code>1110</code> + 12 bits = 16 bits</td></tr>
+  <tr><td>anything else</td><td><code>1111</code> + 32 bits = 36 bits</td></tr>
+</table>
+</div>
+<p><strong>Values: XOR with the previous value.</strong> A metric often repeats or moves a little: 12.0, 12.0, 12.5. Two nearby doubles share the sign, the exponent and the top of the fraction. <dfn>XOR</dfn> (exclusive or: 1 where the bits differ, <a href="22-bit-manipulation.html#xor">page 22</a>) of the two is then mostly zeros: zeros in front, a short block of meaningful bits, and zeros behind. Gorilla writes:</p>
+<ul>
+  <li><code>0</code> if the XOR is all zeros: the value repeated. One bit.</li>
+  <li><code>10</code> and then the meaningful bits, if they fit inside the window of leading and trailing zeros used for the previous value.</li>
+  <li><code>11</code>, then the number of leading zeros in 5 bits, the length of the meaningful part in 6 bits, then the bits themselves. Later values can reuse this window.</li>
+</ul>
+
+<figure class="viz" data-viz="p36-gorilla" data-title="Gorilla: XOR each value with the one before, keep only the changed bits" data-tag="try it" data-hint="Click a row to see what is written for it. Compare Temperature with Random."></figure>
+
+<p>On the temperature preset, a repeated value costs 1 bit. The first move to 12.5 costs 14 bits, because it must describe a new window; later moves that fit inside that window cost 4 bits. The random preset shows the limit: unrelated values share only some sign and exponent bits, so each costs 56 to 68 bits, sometimes more than the 64 it started with. Gorilla compresses well because real metrics change slowly, not because XOR is clever on its own.</p>
+<p class="code-title">Gorilla.java · encoding one (time, value) pair after the first</p>
+<pre class="code"><code>int prevLead = -1, prevTrail = 0;
+for (int i = 1; i &lt; pts.size(); i++) {
+    long delta = pts.get(i).t() - prevT, dod = delta - prevDelta;    // 0 when samples are evenly spaced
+    if (dod == 0) w.write(0, 1);
+    else if (dod &gt;= -63 &amp;&amp; dod &lt;= 64) { w.write(0b10, 2); w.write(dod, 7); }
+    else if (dod &gt;= -255 &amp;&amp; dod &lt;= 256) { w.write(0b110, 3); w.write(dod, 9); }
+    else if (dod &gt;= -2047 &amp;&amp; dod &lt;= 2048) { w.write(0b1110, 4); w.write(dod, 12); }
+    else { w.write(0b1111, 4); w.write(dod, 32); }
+    prevT = pts.get(i).t(); prevDelta = delta;
+
+    long bits = Double.doubleToRawLongBits(pts.get(i).v()), x = bits ^ prevBits;
+    prevBits = bits;
+    if (x == 0) { w.write(0, 1); continue; }                    // same value: one bit
+    int lead = Math.min(31, Long.numberOfLeadingZeros(x)), trail = Long.numberOfTrailingZeros(x);
+    if (prevLead &gt;= 0 &amp;&amp; lead &gt;= prevLead &amp;&amp; trail &gt;= prevTrail) {
+        w.write(0b10, 2);                                          // fits the previous window: reuse it
+        w.write(x &gt;&gt;&gt; prevTrail, 64 - prevLead - prevTrail);
+    } else {
+        int sig = 64 - lead - trail;
+        w.write(0b11, 2);                                          // new window: say where it is
+        w.write(lead, 5);
+        w.write(sig == 64 ? 0 : sig, 6);                           // 6 bits hold 0..63, so 64 is sent as 0
+        w.write(x &gt;&gt;&gt; trail, sig);
+        prevLead = lead; prevTrail = trail;
+    }
+}</code></pre>
+<p class="small muted">The full file writes the first point in full, decodes everything back, and checks that a 120-point gauge on a 15-second interval costs under 2 bytes per point (0.62 in the test), that NaN, infinities and −0.0 survive bit for bit, and that every timestamp bucket round-trips.</p>
+<div class="cx"><div class="good"><b>1.37 B</b><span>average per 16-byte pair in Facebook's production data, as reported in the paper</span></div><div class="good"><b>1 bit</b><span>for an on-schedule timestamp, and again for a repeated value</span></div><div class="bad"><b>sequential</b><span>to read point 100 you decode points 1 to 99, so data is cut into short chunks</span></div></div>
+<p><strong>Prometheus</strong> stores samples in chunks with the same two ideas: delta of delta for timestamps and XOR for values (its timestamp buckets differ slightly from the paper's). Its documentation gives an average of about 1 to 2 bytes per sample. Chunks are short, about 120 samples, so a query decodes only the chunks for its time range.</p>
+
+<h2 id="choose">Which technique do I need?</h2>
+<div class="decide">
+  <div><span>Bytes of unknown content: files, messages, pages</span><span>→</span><span>a general codec: LZ4, zstd or gzip, by the speed you can afford</span></div>
+  <div><span>Sorted integers: ids, postings, offsets</span><span>→</span><span>delta, then bit packing in blocks (or varint for short lists)</span></div>
+  <div><span>Timestamps on a schedule</span><span>→</span><span>delta of delta</span></div>
+  <div><span>Floats that change slowly</span><span>→</span><span>Gorilla XOR</span></div>
+  <div><span>A column with few distinct values</span><span>→</span><span>dictionary, then RLE or bit packing on the indexes</span></div>
+  <div><span>Long runs of the same value</span><span>→</span><span>run-length encoding</span></div>
+  <div><span>Sets of integer ids that you intersect and union</span><span>→</span><span>Roaring bitmaps</span></div>
+  <div><span>Signed values near zero in a wire format</span><span>→</span><span>zigzag, then varint</span></div>
+</div>
+
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Kafka</span><span>PostgreSQL</span><span>HTTP</span><span>Parquet</span><span>ORC</span><span>Lucene</span><span>Prometheus</span><span>Protocol Buffers</span><span>zip and PNG</span></div>
+<ul>
+  <li><strong>Kafka.</strong> The producer setting <code>compression.type</code> chooses none, gzip, snappy, lz4 or zstd (zstd since Kafka 2.1). The producer compresses a whole batch of records at once, so larger batches (raise <code>linger.ms</code> and <code>batch.size</code>) find more repeats and compress better. With the topic's default <code>compression.type=producer</code>, the broker stores the batch as it arrived and consumers decompress it, so the broker spends little processor time on compression.</li>
+  <li><strong>PostgreSQL TOAST.</strong> When a row grows past about 2 KB, Postgres first tries to compress its large values, and then moves them out of line into a separate TOAST table if the row is still too large. The default compressor is pglz, Postgres's own LZ-family codec. PostgreSQL 14 added LZ4: set <code>default_toast_compression = lz4</code> or <code>ALTER TABLE … ALTER COLUMN … SET COMPRESSION lz4</code> (the server must be built with LZ4 support).</li>
+  <li><strong>HTTP.</strong> The client lists what it accepts in <code>Accept-Encoding</code>; the server answers with <code>Content-Encoding: gzip</code>, <code>br</code> (Brotli) or, in recent browsers, <code>zstd</code>. Static files are often compressed ahead of time at a high level; dynamic responses use a fast level. Header fields are compressed separately, with HPACK in HTTP/2 and QPACK in HTTP/3.</li>
+  <li><strong>Parquet and ORC.</strong> Type-aware encodings per page, then a general codec per page, as described above. Snappy and zstd are the common choices.</li>
+  <li><strong>Lucene and Elasticsearch.</strong> Bit-packed postings blocks, LZ4 or DEFLATE for stored fields, and Roaring-style doc-id sets for cached filters.</li>
+  <li><strong>Prometheus and other time-series databases.</strong> Gorilla-style chunks in memory and on disk.</li>
+  <li><strong>Protocol Buffers.</strong> Varints for integer fields and zigzag for <code>sint</code> types, so small numbers take one or two bytes on the wire.</li>
+</ul>
+
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><strong>Compressing what is already compressed.</strong> JPEG, video, zip files and encrypted data have no patterns left. Compressing them again spends processor time and can add a few bytes. Skip compression by content type, or keep it only when it saves space, as TOAST and DEFLATE's stored blocks do.</li>
+  <li><strong>Encrypting before compressing.</strong> Encrypted bytes look random, so compression after encryption achieves nothing. Compress first, then encrypt.</li>
+  <li><strong>Leaking secrets through compression.</strong> If an attacker can put text into a response that also holds a secret, the compressed size shrinks when their guess matches part of the secret. The CRIME (2012) and BREACH (2013) attacks recovered session tokens this way over HTTPS. TLS compression was disabled as a result, and TLS 1.3 removed it. For HTTP compression, keep secrets out of compressed responses that reflect user input, or randomise them per response.</li>
+  <li><strong>Decompression bombs.</strong> A tiny file can expand to gigabytes: a run of zeros compresses about 1,000 to 1 with DEFLATE, and nested archives multiply that. Always cap the output size and the ratio when decompressing untrusted input, as <code>DeflateCap</code> above does.</li>
+  <li><strong>Batches too small to compress.</strong> Kafka producers that send one record per batch, or services that compress each 200-byte message alone, see ratios near 1. Batch more, or use a trained dictionary.</li>
+  <li><strong>The wrong level on the hot path.</strong> gzip 9 or zstd 19 on a busy write path can use more processor time than the request itself. Use fast levels online and recompress cold data in the background.</li>
+  <li><strong>One corrupt byte loses the rest of the block.</strong> With LZ77, later bytes refer to earlier ones, so damage spreads to the end of the block. Formats keep checksums (gzip's CRC-32, zstd's optional checksum) and compress in independent blocks or frames, so a reader can skip a bad one and readers can start in the middle.</li>
+  <li><strong>Dictionaries that stop fitting.</strong> A Parquet column whose distinct values grow past the dictionary limit falls back to plain encoding, and files grow suddenly. A zstd dictionary trained on last year's messages gives less as message shapes change; retrain and version it.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>These are design questions, so the answers are written the way you would talk them through: numbers first, then the pieces, then what breaks.</p>
+
+<details class="sol" id="q36-log-storage">
+  <summary><span class="badge medium">medium</span> Store 10 TB of application logs per day for 90 days, searchable · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 10 TB a day for 90 days is 900 TB raw. Logs are highly repetitive text, so expect 5 to 10× from a good codec, and more with structure-aware encoding. The target is under 150 TB stored.</p>
+    <p><strong>Hot tier, the last day or two.</strong> Ingest in batches of a few MB per stream, compress each batch with zstd at level 1 to 3 or LZ4, so compression keeps up with ingest on few cores. Keep an index of time range and service per batch, so queries read few blocks.</p>
+    <p><strong>Cold tier.</strong> A background job rewrites older data: parse lines into fields (timestamp, level, service, message template, variables) and store them as columns. Timestamps get delta of delta, level and service get dictionary encoding, message templates become dictionary ids. Then compress each column page with zstd at a high level. Columnar logs often compress several times better than compressed raw text.</p>
+    <p><strong>Search.</strong> For full-text search, build an inverted index on tokens per block (<a href="33-search-engines.html">page 33</a>) or keep Bloom filters per block so a search skips blocks that cannot contain the term.</p>
+    <p><strong>Trade-offs to state.</strong> Higher levels cost compute once and save storage for 90 days. Decompression speed matters for search, and zstd decompresses fast at every level. Keep blocks independent so one bad block loses minutes of logs, not a day.</p>
+  </div>
+</details>
+
+<details class="sol" id="q36-metrics">
+  <summary><span class="badge hard">hard</span> Design storage for 10 million metrics series sampled every 10 seconds · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers.</strong> 10 million series at one sample per 10 s is 1 million samples per second. At 16 bytes per sample that is 16 MB/s, about 1.4 TB a day. Keeping the last 2 hours in memory raw would take 115 GB.</p>
+    <p><strong>Encoding.</strong> Compress each series with Gorilla: delta of delta for timestamps (1 bit when on schedule) and XOR for values. Real metrics land around 1 to 2 bytes per sample, so the in-memory 2-hour window fits in about 7 to 15 GB.</p>
+    <p><strong>Chunks.</strong> Cut each series into chunks of about 120 samples (20 minutes here). A chunk is decoded from its start, so short chunks bound the work of a query over a short range. Store the chunk's first and last timestamp so queries skip chunks outside their range.</p>
+    <p><strong>Write path.</strong> Append to an in-memory open chunk per series, and write a write-ahead log for durability. Every couple of hours, flush closed chunks into an immutable block on disk with an index from series labels to chunk offsets.</p>
+    <p><strong>Long-term.</strong> Downsample old data (5-minute averages, minimum and maximum), and compress blocks further with a general codec if they go to object storage.</p>
+    <p><strong>Pitfalls.</strong> Values with noise in the low bits (random floats, high-precision gauges) defeat XOR; rounding to the precision you need before storing helps a lot. Late or out-of-order samples break delta of delta; buffer briefly or keep a separate out-of-order chunk.</p>
+  </div>
+</details>
+
+<details class="sol" id="q36-kafka">
+  <summary><span class="badge medium">medium</span> Our Kafka cluster's network is saturated. Should we turn on compression, and how? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Check first.</strong> Look at the producer's <code>compression.type</code>, the average batch size, and what the payload is. JSON or text events often shrink 3 to 5× or more; already-compressed images do not.</p>
+    <p><strong>Where to compress.</strong> On the producer. It compresses whole batches, the broker stores them as they are (with the topic setting <code>compression.type=producer</code>), replicas copy compressed bytes, and consumers decompress. Network, disk and replication all shrink, and the broker's processor time hardly changes.</p>
+    <p><strong>Which codec.</strong> zstd gives the best ratio for the processor time; LZ4 is the choice when producer processor time is tight. Avoid gzip on high-throughput producers because it is slow to compress.</p>
+    <p><strong>Batching.</strong> Compression works on a batch, so tiny batches compress badly. Raise <code>linger.ms</code> to a few milliseconds and <code>batch.size</code> so each batch holds many records, trading a little latency for ratio and throughput.</p>
+    <p><strong>Pitfalls.</strong> If the topic's <code>compression.type</code> names a different codec than the producer uses, the broker decompresses and recompresses every batch, which costs broker processor time. Old consumer clients may not support zstd. Measure processor use on producers and consumers after the change.</p>
+  </div>
+</details>
+
+<details class="sol" id="q36-segments">
+  <summary><span class="badge hard">hard</span> Audience targeting: count users matching tag combinations over 500 million users · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements.</strong> 500 million users, about 10,000 tags (country, interests, recent actions). Marketers ask "how many users are in FR and clicked shoes in the last week and not unsubscribed" and expect an answer in under a second.</p>
+    <p><strong>Data structure.</strong> One Roaring bitmap per tag over user ids. Country tags are dense, so most of their chunks are bitmap containers; rare interests are small arrays; tags like "signed up in March" cover consecutive ids and become run containers. Assign user ids densely (0, 1, 2 …), never hashed, so chunks fill and runs form.</p>
+    <p><strong>Query.</strong> AND, OR and AND NOT are chunk-by-chunk container operations, and the answer's size comes from popcount on the result. Combining a few bitmaps of hundreds of millions of members is a matter of milliseconds per core. Shard by user-id range across machines; each shard answers its count and a coordinator adds them up.</p>
+    <p><strong>Updates.</strong> Tags change all day. Keep the bitmaps immutable per hour and apply recent additions and removals as small delta bitmaps at query time, then merge them in the background.</p>
+    <p><strong>Memory estimate.</strong> A tag covering half the users costs at most one 8 KB bitmap per 65,536 ids: about 7,600 chunks, so about 60 MB. Rare tags cost 2 bytes per member. Measure the distribution of tag sizes to size the cluster.</p>
+  </div>
+</details>
+
+<details class="sol" id="q36-api">
+  <summary><span class="badge medium">medium</span> Cut the bandwidth of a mobile app's API responses · system design</summary>
+  <div class="sol-body">
+    <p><strong>Measure.</strong> Find the largest and most frequent responses and their content types. Many APIs send JSON with long, repeated field names.</p>
+    <p><strong>HTTP compression.</strong> Enable gzip or Brotli for JSON at the edge, with a fast level for dynamic responses. Precompress static files at a high level at build time. Do not compress images and video again.</p>
+    <p><strong>Smaller payloads.</strong> Switch hot endpoints to Protocol Buffers: field numbers replace names, and integers become varints, so ids and counts take one to three bytes. Use <code>sint</code> types (zigzag) for fields that can be negative.</p>
+    <p><strong>Small messages.</strong> For many small responses or a persistent connection, train a zstd dictionary on sample payloads and ship it with the app version; small messages then compress well from the first byte.</p>
+    <p><strong>Security.</strong> If a response contains a secret (a token) and also reflects user input, compression can leak the secret through its size (BREACH). Keep tokens out of such responses or mask them per response.</p>
+  </div>
+</details>
+
+<details class="sol" id="q36-column">
+  <summary><span class="badge hard">hard</span> Design the encoding layer of a columnar file format · system design</summary>
+  <div class="sol-body">
+    <p><strong>Layout.</strong> A file holds row groups of about 100 MB; each row group holds one chunk per column; each chunk is split into pages of about 1 MB. Each page records its encoding, its minimum and maximum, and its null count.</p>
+    <p><strong>Choose an encoding per page.</strong> Sample the page and try candidates: dictionary if distinct values are few, run-length for long runs, delta plus bit packing for integers that increase, delta of delta for timestamps, XOR for floats, plain otherwise. Keep the smallest, or the fastest within a few percent of the smallest.</p>
+    <p><strong>Bit packing in blocks.</strong> Pack blocks of 128 values at the width of their largest value after subtracting the block minimum. Store exceptions separately (patched frame of reference) so one outlier does not widen the whole block.</p>
+    <p><strong>General compression on top.</strong> After encoding, compress each page with zstd or LZ4. Encodings remove structure the codec cannot see; the codec removes byte patterns the encoding missed.</p>
+    <p><strong>Reading.</strong> Queries use page statistics to skip pages. Some operations run directly on encoded data: a filter on a dictionary column compares integer indexes, and a count of a run-length page reads only the counts.</p>
+    <p><strong>Pitfalls.</strong> Dictionaries that overflow mid-chunk, pages too small for the codec to find repeats, and encodings that make random access impossible without decoding a whole block.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Lossless / lossy</dt><dd>Lossless compression gives back the exact input. Lossy compression drops detail people will not notice.</dd>
+  <dt>Entropy</dt><dd>The average information per symbol, Σ p × log₂(1/p): the floor for any code that writes symbols one at a time.</dd>
+  <dt>Prefix code</dt><dd>A set of codes where no code is the start of another, so bits can be decoded without separators.</dd>
+  <dt>Huffman code</dt><dd>The best prefix code for known symbol counts, built by repeatedly merging the two lightest trees.</dd>
+  <dt>Canonical Huffman code</dt><dd>A Huffman code rebuilt from code lengths alone, so only the lengths need to be stored.</dd>
+  <dt>LZ77</dt><dd>Compression that replaces a repeated string with a (distance, length) pointer to its earlier copy.</dd>
+  <dt>Window</dt><dd>How far back an LZ77 compressor may look for a copy.</dd>
+  <dt>DEFLATE</dt><dd>LZ77 followed by Huffman coding of the tokens; the format inside gzip, zlib, zip and PNG.</dd>
+  <dt>Entropy coder</dt><dd>The stage that turns symbols into bits by probability: Huffman, arithmetic coding or ANS.</dd>
+  <dt>Varint</dt><dd>An integer written 7 bits per byte, with the top bit meaning "more bytes follow".</dd>
+  <dt>Zigzag</dt><dd>A mapping of 0, −1, 1, −2 … to 0, 1, 2, 3 … so small signed numbers become small unsigned ones.</dd>
+  <dt>Delta / delta of delta</dt><dd>Storing the difference from the previous value, or the difference between consecutive differences.</dd>
+  <dt>Run-length encoding</dt><dd>Storing each run of equal values as one (value, count) pair.</dd>
+  <dt>Dictionary encoding</dt><dd>Storing each distinct value once in a table and a small index per row.</dd>
+  <dt>Frame of reference</dt><dd>Subtracting a block's minimum so the remaining values need fewer bits.</dd>
+  <dt>Bit packing</dt><dd>Storing every value in a block with the same small number of bits, back to back.</dd>
+  <dt>Container</dt><dd>In Roaring, the storage for one chunk of 65,536 ids: an array, a bitmap or a list of runs.</dd>
+  <dt>XOR</dt><dd>Exclusive or: a 1 bit wherever two bit strings differ.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A source emits a with probability 1/2, b with 1/4, c and d with 1/8 each. What is its entropy, and what Huffman code reaches it?</summary><p>H = ½ × 1 + ¼ × 2 + 2 × ⅛ × 3 = 1.75 bits. Huffman gives a = 0, b = 10, c = 110, d = 111, which averages exactly 1.75 bits, because every probability is a power of ½.</p></details>
+<details class="check"><summary>Why can no compressor make every 1,000-byte file smaller?</summary><p>There are 2⁸⁰⁰⁰ files of 1,000 bytes but fewer shorter files in total. If every file shrank, two different inputs would share an output, and decompression could not tell them apart.</p></details>
+<details class="check"><summary>How does LZ77 store "abababababab" in three tokens?</summary><p>Literal a, literal b, then (2, 10): go back 2 and copy 10. The copy overlaps what it writes, so it repeats "ab" five more times.</p></details>
+<details class="check"><summary>Why does zstd at level 19 decompress about as fast as at level 1?</summary><p>The level controls how hard the compressor searches for matches. The decoder only reads tokens and copies bytes, so it does the same kind of work whatever level made the file.</p></details>
+<details class="check"><summary>Timestamps arrive every 60 s, with one sample 2 s late. What does Gorilla write for the late one and the one after it?</summary><p>The late sample's gap is 62, so the delta of delta is +2: <code>10</code> plus 7 bits. The next gap is 58, so the delta of delta is −4: another 9 bits. The gap after that is back to 60, a change of +2, so 9 bits once more. From then on each timestamp costs 1 bit.</p></details>
+<details class="check"><summary>A Roaring chunk holds 3,000 values in 2 runs. Which container does it use after runOptimize, and how big is it?</summary><p>A run container: 2 + 4 × 2 = 10 bytes, against 6,000 bytes as an array.</p></details>
+<details class="check"><summary>Why compress before encrypting, never after?</summary><p>Good encryption output looks random, and random data cannot be compressed. Compressing the plaintext first finds its patterns. (Mind the size leak described in the failures section.)</p></details>
+<details class="check"><summary>A block of 128 gaps has values under 16 except one of 70,000. How wide is each packed value, and what fixes it?</summary><p>70,000 needs 17 bits, so all 128 values take 17 bits instead of 4. Patched frame of reference stores the outlier separately as an exception and packs the rest at 4 bits.</p></details>
+
+<div class="pager">
+  <a class="prev" href="35-text-algorithms-production.html"><div class="dir">← Previous</div><div class="name">35 · Text algorithms in production</div></a>
+  <a class="next" href="37-graphs-at-scale.html"><div class="dir">Next →</div><div class="name">37 · Graphs at scale</div></a>
+</div>
+</div>
+</body>
+</html>
