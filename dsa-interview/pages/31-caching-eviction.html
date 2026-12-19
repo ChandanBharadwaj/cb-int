@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>31 · Caching and eviction — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/31-caching-eviction.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Caching and eviction</h1>
+<p class="subtitle">A cache keeps a small copy of slow data in fast memory. This page is about the one decision every full cache has to make: which entry to throw out.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Caffeine, Redis, PostgreSQL, Linux, memcached, CDNs</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Memory is limited, so a cache keeps the entries most likely to be asked for again. It guesses from how recently and how often each one was used, and the quality of that guess decides how much load reaches your database.</p>
+  <div class="facts">
+    <div class="fact"><b>99% → 98%</b><span>A one-point drop in hit rate doubles the requests that reach the database.</span></div>
+    <div class="fact"><b>O(1)</b><span>Every policy here does a fixed amount of work per request.</span></div>
+    <div class="fact"><b>one scan</b><span>is enough to empty a plain LRU cache of everything useful.</span></div>
+    <div class="fact"><b>admission</b><span>Modern caches also decide whether a new entry deserves to get in at all.</span></div>
+  </div>
+</div>
+
+<h2 id="before">Before you start</h2>
+<p>Three earlier ideas are used on this page. Each gets a one-line reminder.</p>
+<ul>
+  <li><strong>Hash map</strong> (<a href="01-arrays-hashing.html">01 · Arrays and hashing</a>). A <code>HashMap</code> finds the value for a key in O(1) on average, because the key's hash says which bucket to look in.</li>
+  <li><strong>Doubly linked list</strong> (<a href="08-linked-lists.html">08 · Linked lists</a>). Every node holds a reference to the node before it and the node after it. If you already hold a node, you can remove it by changing two references, without searching.</li>
+  <li><strong>LRU cache as a coding problem</strong> (<a href="24-advanced-structures.html#lc146">24 · Advanced structures</a>, LeetCode 146). That page builds the LRU cache once. This page rebuilds it in a picture, then spends most of its time on what production caches do instead.</li>
+</ul>
+<p>Two sections also link forward: the Count-Min Sketch on <a href="28-probabilistic-structures.html#cms">28 · Probabilistic structures</a> and the timing wheel on <a href="32-rate-limiting-scheduling.html">32 · Rate limiting and scheduling</a>.</p>
+
+<h2 id="why">What a cache is, and why the eviction choice matters</h2>
+<p><strong>The problem.</strong> A product page needs one row from Postgres. The query takes 20 ms. The same 5,000 products are requested again and again, 2,000 times a second. Running the query every time wastes the database on answers it has already given.</p>
+<p><strong>The idea.</strong> Keep recent answers in memory, in a map from key to value. A <dfn>cache</dfn> is that map: a small, fast copy of data whose real home is somewhere slower. A request that finds its key in the cache is a <dfn>hit</dfn>. A request that does not is a <dfn>miss</dfn>, and it has to go to the slow source.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 206" style="max-width:520px;margin:0 auto" role="img" aria-label="A request checks the cache first and goes to the database only on a miss">
+  <defs><marker id="p31a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box" x="110" y="6" width="120" height="40" rx="10"/><text class="f-t" x="170" y="23" text-anchor="middle">get(product 42)</text><text class="f-s" x="170" y="38" text-anchor="middle">a request arrives</text>
+  <path class="f-line" d="M170,46 V70" marker-end="url(#p31a)"/>
+  <rect class="f-box a" x="95" y="72" width="150" height="46" rx="10"/><text class="f-t" x="170" y="91" text-anchor="middle">cache</text><text class="f-s" x="170" y="107" text-anchor="middle">in memory, limited size</text>
+  <path class="f-line" d="M130,118 C120,136 96,138 86,156" marker-end="url(#p31a)"/>
+  <path class="f-line" d="M210,118 C220,136 244,138 254,156" marker-end="url(#p31a)"/>
+  <text class="f-s" x="66" y="138" text-anchor="middle">key found</text>
+  <text class="f-s" x="278" y="138" text-anchor="middle">key absent</text>
+  <rect class="f-box g" x="6" y="158" width="156" height="42" rx="10"/><text class="f-t" x="84" y="176" text-anchor="middle">hit: under 1 ms</text><text class="f-s" x="84" y="191" text-anchor="middle">return the copy</text>
+  <rect class="f-box y" x="178" y="158" width="156" height="42" rx="10"/><text class="f-t" x="256" y="176" text-anchor="middle">miss: 20 ms</text><text class="f-s" x="256" y="191" text-anchor="middle">query, then store a copy</text>
+</svg>
+<figcaption>The basic read path. The application checks the cache, and only a miss costs a database query.</figcaption>
+</figure>
+
+<h3>Hit rate is the number that matters</h3>
+<p>The <dfn>hit rate</dfn> is hits divided by all requests. With a 1 ms hit and a 20 ms miss, the average request costs:</p>
+<pre class="code"><code>average time  =  hit rate × 1 ms  +  (1 − hit rate) × 20 ms
+
+90% hits:   0.90 × 1 + 0.10 × 20  =  2.9 ms
+99% hits:   0.99 × 1 + 0.01 × 20  =  1.19 ms</code></pre>
+<p>In words: the misses dominate the bill. The database only sees the misses, so look at the miss rate instead. At 99% hits, 1 request in 100 reaches the database. At 98%, 2 in 100 do. A "small" drop from 99% to 98% doubles the database load.</p>
+
+<h3>Why a small cache can catch most requests</h3>
+<p>Real traffic is <dfn>skewed</dfn>: a few keys get most of the requests. A handful of products are on the front page, and thousands are looked at once a week. A common model is <dfn>Zipf's law</dfn>: the second most popular key is asked for half as often as the first, the third a third as often, and so on. Under that model, a cache holding the top 1% of keys answers about half of all requests or more.</p>
+<p>So the cache does not need to hold everything. It needs to hold the <strong>right</strong> few entries. And it does not know in advance which those are.</p>
+
+<h3>The eviction decision</h3>
+<p>When the cache is full and a new entry arrives, one old entry has to go. Removing it is called <dfn>eviction</dfn>, the removed entry is the <dfn>victim</dfn>, and the rule that picks the victim is the <dfn>eviction policy</dfn>.</p>
+<p>The best possible rule is known. <dfn>Bélády's optimal policy</dfn> (László Bélády, 1966) evicts the entry whose next request is furthest in the future. No policy can get more hits. It is also impossible to run, because it needs to know future requests. Its use is as a yardstick: replay a recorded stream of requests, compute the optimal hit rate, and see how close a real policy gets.</p>
+<p>Real policies guess the future from the past. They use two signals:</p>
+<div class="versus">
+  <div><h4>Recency</h4><ul><li>"Used a moment ago, so probably used again soon."</li><li>Reacts fast when popular keys change.</li><li>Fooled by a burst of keys that are each used once.</li></ul><div class="pick">LRU and CLOCK use recency only.</div></div>
+  <div><h4>Frequency</h4><ul><li>"Used many times, so probably used again."</li><li>Not fooled by one-off keys.</li><li>Slow to notice that an old favourite has gone quiet.</li></ul><div class="pick">LFU uses frequency only.</div></div>
+</div>
+
+<h2 id="race">The same requests through six policies</h2>
+<p>Before the details, watch the policies compete. The widget generates one stream of 3,000 requests over 400 keys and replays that same stream through six caches of the same size. Five are real policies, each explained in its own section below. The sixth is Bélády's optimum.</p>
+<ul>
+  <li><strong>FIFO</strong> evicts the entry that was added first.</li>
+  <li><strong>LRU</strong> evicts the entry that was used longest ago.</li>
+  <li><strong>CLOCK</strong> approximates LRU with one bit per entry.</li>
+  <li><strong>LFU</strong> evicts the entry with the fewest uses.</li>
+  <li><strong>W-TinyLFU</strong> lets a new entry in only if it has been asked for more often than the entry it would replace.</li>
+</ul>
+<figure class="viz" data-viz="p31-race" data-title="One request stream, six caches" data-tag="trade-off" data-hint="Pick a traffic pattern and drag the cache size. The bar is the hit rate over the whole stream. The small chart is the hit rate over time."></figure>
+<p>Three things to try. With <em>Skewed</em>, shrink the cache to 10 entries and then grow it to 120: every policy improves with memory, and the gap between policies is widest when memory is tight. With <em>Skewed + scan</em>, watch the LRU line during the shaded band. With <em>Shifting hot set</em>, watch LFU fall behind. On that pattern with a large cache, LRU also beats this small W-TinyLFU, whose entry window is a single slot. Caffeine widens its window when it sees traffic like this.</p>
+<div class="note"><strong>No policy wins every pattern.</strong> That is the reason there are so many of them. The rest of this page takes them in order of age, and each one exists to fix a failure of the one before.</div>
+
+<h2 id="fifo">FIFO: the queue that ignores hits</h2>
+<p><dfn>FIFO</dfn> (first in, first out) keeps entries in a queue in the order they were added, and evicts from the front. It needs no bookkeeping on a hit.</p>
+<p>That is also what is wrong with it. FIFO does not notice that an entry is being used. Your most popular product is evicted on schedule, exactly like a product nobody looked at twice, and the next request for it is a miss. In the race above, FIFO is at or near the bottom on skewed traffic.</p>
+
+<h2 id="lru">LRU: evict what was used longest ago</h2>
+<p><strong>The idea.</strong> <dfn>LRU</dfn> (least recently used) keeps entries in order of last use. A hit moves the entry to the front. Eviction takes from the back. A popular key keeps getting moved to the front, so it never reaches the back.</p>
+<p><strong>The obvious way and its cost.</strong> Store a timestamp with every entry, and on eviction scan for the oldest. That scan is O(n) for every miss: with a million entries, a million comparisons to make room for one.</p>
+<p><strong>The fix.</strong> Two structures that share the same nodes:</p>
+<ul>
+  <li>A <strong>doubly linked list</strong> keeps the order. Moving a node to the front is a few reference changes.</li>
+  <li>A <strong>hash map</strong> from key to node finds the node without walking the list.</li>
+</ul>
+<p>Type your own sequence of keys and step through it. Watch how a hit lifts a node out and re-links it at the head, and how the map lets you jump straight to any node.</p>
+<figure class="viz" data-viz="p31-lru" data-title="LRU: a hash map pointing into a linked list" data-hint="Edit the keys or the capacity, then press Play or step with the arrow keys."></figure>
+
+<p>The Java below builds the list by hand so that nothing is hidden. It uses two <dfn>sentinel</dfn> nodes: dummy nodes at each end that hold no data. With them, every real node always has a neighbour on both sides, so the code needs no checks for "is this the first node?".</p>
+<p class="code-title">LruCache.java · the core (full file with tests: code/31-caching-eviction)</p>
+<pre class="code"><code>public class LruCache&lt;K, V&gt; {
+    private static final class Node&lt;K, V&gt; {
+        K key; V value; Node&lt;K, V&gt; prev, next;
+        Node(K key, V value) { this.key = key; this.value = value; }
+    }
+
+    private final int capacity;
+    private final Map&lt;K, Node&lt;K, V&gt;&gt; map = new HashMap&lt;&gt;();
+    private final Node&lt;K, V&gt; head = new Node&lt;&gt;(null, null);   // sentinel before the newest node
+    private final Node&lt;K, V&gt; tail = new Node&lt;&gt;(null, null);   // sentinel after the oldest node
+    private long hits, misses;
+
+    public LruCache(int capacity) {
+        if (capacity &lt; 1) throw new IllegalArgumentException("capacity must be at least 1");
+        this.capacity = capacity;
+        head.next = tail; tail.prev = head;
+    }
+
+    /** Returns the value, or null on a miss. A hit moves the entry to the front. */
+    public V get(K key) {
+        Node&lt;K, V&gt; n = map.get(key);
+        if (n == null) { misses++; return null; }
+        hits++;
+        unlink(n); pushFront(n);
+        return n.value;
+    }
+
+    public void put(K key, V value) {
+        Node&lt;K, V&gt; n = map.get(key);
+        if (n != null) {                       // overwrite: also counts as a use
+            n.value = value;
+            unlink(n); pushFront(n);
+            return;
+        }
+        if (map.size() == capacity) {          // full: drop the node at the back
+            Node&lt;K, V&gt; oldest = tail.prev;
+            unlink(oldest);
+            map.remove(oldest.key);            // this is why a node stores its key
+        }
+        n = new Node&lt;&gt;(key, value);
+        map.put(key, n);
+        pushFront(n);
+    }
+
+    private void unlink(Node&lt;K, V&gt; n) {        // two pointer writes, no search
+        n.prev.next = n.next;
+        n.next.prev = n.prev;
+    }
+
+    private void pushFront(Node&lt;K, V&gt; n) {     // four pointer writes
+        n.next = head.next; n.prev = head;
+        head.next.prev = n; head.next = n;
+    }
+
+    public int size() { return map.size(); }
+    public boolean containsKey(K key) { return map.containsKey(key); }   // does not count as a use
+    public double hitRate() { return hits + misses == 0 ? 0 : (double) hits / (hits + misses); }
+
+    /** Keys from most to least recently used, for tests and debugging. */
+    public String order() {
+        StringBuilder sb = new StringBuilder();
+        for (Node&lt;K, V&gt; n = head.next; n != tail; n = n.next) sb.append(n.key).append(' ');
+        return sb.toString().trim();
+    }
+}</code></pre>
+<p>The test in the file checks the exact order after each operation. It then fills a 100-entry cache with 100 hot keys, reads 100 other keys once each, and asserts that not one hot key is left.</p>
+<div class="cx">
+  <div class="good"><b>O(1)</b><span>get and put: one hash lookup plus a fixed number of reference writes</span></div>
+  <div class="mid"><b>2 references</b><span>extra per entry (prev and next), 16 bytes or more on a 64-bit JVM</span></div>
+  <div class="bad"><b>a write per read</b><span>every hit changes the shared list, so threads must take a lock</span></div>
+  <div class="bad"><b>no scan resistance</b><span>one pass over cold keys evicts every hot key</span></div>
+</div>
+<div class="tip"><strong>In the JDK.</strong> <code>new LinkedHashMap&lt;&gt;(16, 0.75f, true)</code> with <code>removeEldestEntry</code> overridden is a complete LRU cache: the third argument asks for access order. It is not thread-safe. Python's <code>functools.lru_cache</code> is the same policy.</div>
+
+<h3 id="lru-scan">The weakness: one scan flushes the cache</h3>
+<p>A <dfn>scan</dfn> is a pass over many keys that are each read once: a nightly report, a backup, a crawler walking every product page. LRU treats each of those keys as the most valuable entry in the cache, because it is the most recent. After as many scan keys as the cache has slots, every popular entry is gone. The scan keys are never asked for again, so the cache is now full of dead weight, and real traffic misses until it has re-fetched everything.</p>
+<p>The second weakness is concurrency. A hit in LRU writes to the list. With 32 threads serving requests, they all compete for the lock that guards the list, even though they are only reading from the cache.</p>
+<p>The next sections fix these two problems. CLOCK and sampling fix the cost of a hit. LFU, 2Q, ARC and TinyLFU fix the scan.</p>
+
+<h2 id="clock">CLOCK: second chance with one bit</h2>
+<p><strong>The problem.</strong> An operating system caches disk pages in memory, and every memory access is a "hit". Re-linking a list on every memory access is far too slow.</p>
+<p><strong>The idea.</strong> Give up the exact order. Keep one bit per entry, called the <dfn>reference bit</dfn>, that means "used recently". A hit sets the bit and does nothing else. Arrange the entries in a circle with a pointer, the <dfn>hand</dfn>. To evict, sweep the hand:</p>
+<ol class="steps">
+  <li><b>Bit is 1.</b> The entry was used since the hand last passed. Clear the bit to 0 and move on. This is its second chance.</li>
+  <li><b>Bit is 0.</b> Nobody used the entry for a whole lap of the hand. Evict it, put the new entry in its slot, and step the hand past it.</li>
+</ol>
+<p>The sweep always ends: in the worst case it clears every bit and comes back to where it started. This policy is called <dfn>CLOCK</dfn>, or second chance. It dates from the Multics operating system in the late 1960s.</p>
+<figure class="viz" data-viz="p31-clock" data-title="CLOCK: reference bits and a sweeping hand" data-tag="try it" data-hint="Tap a key that is in the circle to set its bit. Tap one that is not (I to L) to make the hand sweep."></figure>
+<p class="code-title">ClockCache.java · the core</p>
+<pre class="code"><code>public class ClockCache&lt;K, V&gt; {
+    private final K[] keys;
+    private final V[] values;
+    private final boolean[] used;                      // the reference bit of each slot
+    private final Map&lt;K, Integer&gt; slotOf = new HashMap&lt;&gt;();
+    private int hand;                                  // next slot the sweep will look at
+    private int size;
+
+    @SuppressWarnings("unchecked")
+    public ClockCache(int capacity) {
+        if (capacity &lt; 1) throw new IllegalArgumentException("capacity must be at least 1");
+        keys = (K[]) new Object[capacity];
+        values = (V[]) new Object[capacity];
+        used = new boolean[capacity];
+    }
+
+    /** A hit writes one bit. Nothing moves, so readers do not fight over a list. */
+    public V get(K key) {
+        Integer slot = slotOf.get(key);
+        if (slot == null) return null;
+        used[slot] = true;
+        return values[slot];
+    }
+
+    public void put(K key, V value) {
+        Integer have = slotOf.get(key);
+        if (have != null) { values[have] = value; used[have] = true; return; }
+        int slot;
+        if (size &lt; keys.length) {
+            slot = size++;                             // still filling up
+        } else {
+            while (used[hand]) {                       // second chance: clear the bit, move on
+                used[hand] = false;
+                hand = (hand + 1) % keys.length;
+            }
+            slot = hand;                               // bit is clear: not used since the last sweep
+            slotOf.remove(keys[slot]);
+            hand = (hand + 1) % keys.length;
+        }
+        keys[slot] = key; values[slot] = value;
+        used[slot] = false;                            // a newcomer must be used again to earn its chance
+        slotOf.put(key, slot);
+    }
+
+    public boolean containsKey(K key) { return slotOf.containsKey(key); }
+}</code></pre>
+<p>The test replays 200,000 skewed requests through this class and through the JDK's exact LRU. It asserts that the two hit rates are within 3 points of each other. The measured values are 44.9% for CLOCK and 43.5% for LRU.</p>
+<div class="note"><strong>A choice in this code.</strong> A new entry starts with its bit at 0, so it has to be used once more to earn a second chance. Many textbooks start the bit at 1. Starting at 0 makes one-off keys leave sooner, which is why CLOCK comes out slightly ahead of LRU in the test.</div>
+<div class="cx">
+  <div class="good"><b>1 bit</b><span>per entry instead of two list references</span></div>
+  <div class="good"><b>no list write on a hit</b><span>setting a bit needs no lock, so readers do not block each other</span></div>
+  <div class="mid"><b>O(1) amortized</b><span>eviction: one sweep can be long, but each skipped entry was paid for by an earlier hit</span></div>
+  <div class="bad"><b>still recency only</b><span>a scan sets no bits on old entries, and still pushes them out over a few laps</span></div>
+</div>
+<p><dfn>Amortized</dfn> means averaged over a long run of operations: a single eviction may clear many bits, but a bit is cleared at most once for each time it was set.</p>
+<p><strong>A counter instead of a bit.</strong> PostgreSQL's buffer cache uses the same sweep with a small counter per page that goes up on each use (to a maximum of 5) and down each time the hand passes. A page that was used five times survives five passes. That adds a little frequency information to a recency policy.</p>
+
+<h3 id="sampled">Sampled LRU: what Redis does</h3>
+<p>Redis takes a different shortcut. It stores a small last-access timestamp in each object and keeps <strong>no order at all</strong>. When memory is full, it picks a few random keys (5 by default, set by <code>maxmemory-samples</code>) and evicts the one that has been idle longest. It also keeps a small pool of good candidates from earlier samples, which makes the pick better.</p>
+<p>This is not exact LRU. A key that is old but not in the sample survives this round. In practice the hit rate is close to exact LRU, and the cost is a few bits per key and no list. Raising the sample size to 10 gets closer still and uses more CPU per eviction.</p>
+
+<h2 id="lfu">LFU: evict what is used least often</h2>
+<p><strong>The idea.</strong> <dfn>LFU</dfn> (least frequently used) counts how many times each entry was used and evicts the one with the lowest count. A scan cannot hurt it: scan keys have a count of 1, and popular keys have counts in the hundreds.</p>
+<p><strong>The obvious way.</strong> Keep the entries in a min-heap ordered by count. Every hit then costs O(log n) to restore the heap, because the entry's count changed.</p>
+<p><strong>The O(1) way.</strong> Group the keys by count. Each group is a list in order of arrival. A hit moves a key from group f to group f + 1. Remember the lowest non-empty count in a variable, <code>minFreq</code>, and the victim is always the oldest key in that group.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 178" style="max-width:520px;margin:0 auto" role="img" aria-label="LFU frequency groups: keys grouped by use count">
+  <defs><marker id="p31b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-s" x="46" y="14" text-anchor="middle">use count</text><text class="f-s" x="200" y="14" text-anchor="middle">keys with that count, oldest first</text>
+  <rect class="f-box y" x="14" y="24" width="64" height="34" rx="8"/><text class="f-t" x="46" y="45" text-anchor="middle">1</text>
+  <rect class="f-box y" x="100" y="24" width="52" height="34" rx="8"/><text class="f-m" x="126" y="45" text-anchor="middle">K</text>
+  <rect class="f-box" x="162" y="24" width="52" height="34" rx="8"/><text class="f-m" x="188" y="45" text-anchor="middle">M</text>
+  <rect class="f-box" x="224" y="24" width="52" height="34" rx="8"/><text class="f-m" x="250" y="45" text-anchor="middle">P</text>
+  <rect class="f-box" x="14" y="70" width="64" height="34" rx="8"/><text class="f-t" x="46" y="91" text-anchor="middle">2</text>
+  <rect class="f-box" x="100" y="70" width="52" height="34" rx="8"/><text class="f-m" x="126" y="91" text-anchor="middle">D</text>
+  <rect class="f-box" x="14" y="116" width="64" height="34" rx="8"/><text class="f-t" x="46" y="137" text-anchor="middle">7</text>
+  <rect class="f-box g" x="100" y="116" width="52" height="34" rx="8"/><text class="f-m" x="126" y="137" text-anchor="middle">A</text>
+  <rect class="f-box g" x="162" y="116" width="52" height="34" rx="8"/><text class="f-m" x="188" y="137" text-anchor="middle">B</text>
+  <path class="f-line" d="M250,58 C250,82 200,84 160,87" marker-end="url(#p31b)"/>
+  <text class="f-s" x="274" y="82" text-anchor="middle">a hit on P moves</text><text class="f-s" x="274" y="96" text-anchor="middle">it to group 2</text>
+  <text class="f-s" x="170" y="170" text-anchor="middle">minFreq = 1, so the victim is K: lowest count, and oldest in its group.</text>
+</svg>
+<figcaption>O(1) LFU. Nothing is ever sorted. A key only ever moves to the next group up.</figcaption>
+</figure>
+<p>The code uses a <code>LinkedHashSet</code> per group: a hash set that also remembers insertion order, so it can remove any key in O(1) and hand back its oldest key in O(1).</p>
+<p class="code-title">LfuCache.java · the core</p>
+<pre class="code"><code>public class LfuCache&lt;K, V&gt; {
+    private final int capacity;
+    private final Map&lt;K, V&gt; values = new HashMap&lt;&gt;();
+    private final Map&lt;K, Integer&gt; freq = new HashMap&lt;&gt;();                  // key -&gt; use count
+    private final Map&lt;Integer, LinkedHashSet&lt;K&gt;&gt; groups = new HashMap&lt;&gt;(); // use count -&gt; keys, oldest first
+    private int minFreq;
+
+    public LfuCache(int capacity) {
+        if (capacity &lt; 1) throw new IllegalArgumentException("capacity must be at least 1");
+        this.capacity = capacity;
+    }
+
+    public V get(K key) {
+        if (!values.containsKey(key)) return null;
+        touch(key);
+        return values.get(key);
+    }
+
+    public void put(K key, V value) {
+        if (values.containsKey(key)) { values.put(key, value); touch(key); return; }
+        if (values.size() == capacity) {
+            K victim = groups.get(minFreq).iterator().next();   // lowest count; among those, the oldest
+            remove(victim, minFreq);
+            values.remove(victim); freq.remove(victim);
+        }
+        values.put(key, value);
+        freq.put(key, 1);
+        groups.computeIfAbsent(1, f -&gt; new LinkedHashSet&lt;&gt;()).add(key);
+        minFreq = 1;                                            // a new key always has the lowest count
+    }
+
+    /** Move a key from group f to group f + 1. */
+    private void touch(K key) {
+        int f = freq.get(key);
+        remove(key, f);
+        if (f == minFreq &amp;&amp; !groups.containsKey(f)) minFreq = f + 1;   // its old group emptied
+        freq.put(key, f + 1);
+        groups.computeIfAbsent(f + 1, x -&gt; new LinkedHashSet&lt;&gt;()).add(key);
+    }
+
+    private void remove(K key, int f) {
+        LinkedHashSet&lt;K&gt; g = groups.get(f);
+        g.remove(key);
+        if (g.isEmpty()) groups.remove(f);
+    }
+
+    /** Ageing: halve every count so that old popularity fades. O(n), so call it rarely. */
+    public void age() {
+        Map&lt;Integer, LinkedHashSet&lt;K&gt;&gt; fresh = new HashMap&lt;&gt;();
+        minFreq = Integer.MAX_VALUE;
+        for (int f : groups.keySet().stream().sorted().toList())       // keep oldest-first inside a group
+            for (K key : groups.get(f)) {
+                int h = Math.max(1, f / 2);
+                freq.put(key, h);
+                fresh.computeIfAbsent(h, x -&gt; new LinkedHashSet&lt;&gt;()).add(key);
+                minFreq = Math.min(minFreq, h);
+            }
+        groups.clear(); groups.putAll(fresh);
+    }
+
+    public boolean containsKey(K key) { return values.containsKey(key); }
+    public int frequency(K key) { return freq.getOrDefault(key, 0); }
+}</code></pre>
+<p>One line deserves a second look. In <code>touch</code>, when the group at <code>minFreq</code> becomes empty, <code>minFreq</code> goes up by exactly one. That is safe because the key that left the group has just landed in group <code>f + 1</code>, so that group is not empty. And every <code>put</code> of a new key resets <code>minFreq</code> to 1.</p>
+
+<h3 id="lfu-stale">The weakness: popular once, kept for ever</h3>
+<p>A news article gets 50,000 requests on Monday. On Tuesday nobody reads it. Its count is still 50,000, so plain LFU keeps it for weeks while today's articles, with counts of 20, are evicted. The cache slowly fills with yesterday's favourites. The <em>Shifting hot set</em> pattern in the race shows this.</p>
+<p>There is a second problem. A new key starts at count 1, which makes it the first candidate for eviction. A key that is about to become popular can be thrown out again and again before it builds up a count.</p>
+<p><strong>The fix is ageing.</strong> <dfn>Ageing</dfn> (also called decay) means making old counts shrink over time. The usual method: every so often, divide every count by 2. Recent requests then weigh more than old ones, and an idle key drops towards zero. The test in the file gives one key 101 uses, shows that 1,000 newer keys cannot evict it, then halves six times (101 → 50 → 25 → 12 → 6 → 3 → 1) and shows that it goes.</p>
+<p>Redis's LFU mode does both things in 8 bits per key. The counter grows with a probability that shrinks as the counter gets larger, so 8 bits can stand for millions of requests. It decays with idle time (<code>lfu-decay-time</code>, one minute by default). New keys start at 5, not 0, so they are not evicted at once.</p>
+
+<h2 id="arc">2Q and ARC: recency and frequency together</h2>
+<p>LRU adapts fast but falls to scans. LFU resists scans but adapts slowly. The next two policies combine the signals with a plain observation: <strong>a key that has been seen twice is worth far more than a key seen once</strong>.</p>
+<h3>2Q</h3>
+<p><dfn>2Q</dfn> (Johnson and Shasha, 1994) uses two queues. A new key goes into a small FIFO queue. If it is requested again, it moves to the main LRU list. If it reaches the end of the small queue without a second request, it is dropped. A scan only ever fills the small queue, and the main list is untouched.</p>
+<p>2Q adds one more piece: a <dfn>ghost list</dfn>. A ghost entry is the key of something recently evicted, kept without its value, so it costs a few bytes. If a key misses but is found in the ghost list, the cache knows it was evicted too early and puts it straight into the main list.</p>
+<h3>ARC</h3>
+<p><dfn>ARC</dfn> (adaptive replacement cache, Megiddo and Modha at IBM, 2003) starts from the same parts and removes the tuning. 2Q has a fixed split between its queues. ARC moves the split by itself.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 150" style="max-width:520px;margin:0 auto" role="img" aria-label="ARC: two real lists and two ghost lists">
+  <rect class="f-box" x="6" y="44" width="74" height="40" rx="8" stroke-dasharray="5 4"/><text class="f-t" x="43" y="61" text-anchor="middle">B1</text><text class="f-s" x="43" y="76" text-anchor="middle">ghosts</text>
+  <rect class="f-box a" x="84" y="44" width="84" height="40" rx="8"/><text class="f-t" x="126" y="61" text-anchor="middle">T1</text><text class="f-s" x="126" y="76" text-anchor="middle">seen once</text>
+  <rect class="f-box g" x="172" y="44" width="84" height="40" rx="8"/><text class="f-t" x="214" y="61" text-anchor="middle">T2</text><text class="f-s" x="214" y="76" text-anchor="middle">seen twice+</text>
+  <rect class="f-box" x="260" y="44" width="74" height="40" rx="8" stroke-dasharray="5 4"/><text class="f-t" x="297" y="61" text-anchor="middle">B2</text><text class="f-s" x="297" y="76" text-anchor="middle">ghosts</text>
+  <text class="f-s" x="170" y="18" text-anchor="middle">the cache itself: T1 + T2 share a fixed number of slots</text>
+  <path class="f-line" d="M84,30 H256"/><path class="f-line" d="M84,26 V34"/><path class="f-line" d="M256,26 V34"/>
+  <text class="f-s" x="85" y="106" text-anchor="middle">miss found in B1:</text><text class="f-s" x="85" y="121" text-anchor="middle">"recency was too small"</text><text class="f-s" x="85" y="136" text-anchor="middle">→ grow T1</text>
+  <text class="f-s" x="255" y="106" text-anchor="middle">miss found in B2:</text><text class="f-s" x="255" y="121" text-anchor="middle">"frequency was too small"</text><text class="f-s" x="255" y="136" text-anchor="middle">→ grow T2</text>
+</svg>
+<figcaption>ARC's four lists. Dashed boxes hold keys only. A hit in a ghost list is evidence about which side deserved more room.</figcaption>
+</figure>
+<ul>
+  <li><strong>T1</strong> holds entries seen once recently. <strong>T2</strong> holds entries seen at least twice. Both are LRU lists, and together they are the cache.</li>
+  <li><strong>B1</strong> remembers keys recently evicted from T1. <strong>B2</strong> remembers keys recently evicted from T2.</li>
+  <li>A miss that is found in B1 means "we evicted a recent key too early", so ARC shifts the target split to give T1 more slots. A miss found in B2 shifts it the other way.</li>
+</ul>
+<p>Under a scan, the scan keys flow through T1 and B1 and are never seen twice, so T2 keeps the popular entries. When the popular set changes, B1 hits grow T1 and the cache behaves more like LRU. ARC is used by the ZFS file system. It was patented by IBM, which led several open-source projects to choose other designs. PostgreSQL, for example, replaced ARC with the clock sweep it uses today.</p>
+
+<h2 id="tinylfu">W-TinyLFU: decide who gets in</h2>
+<p>Every policy so far admits each new key and then chooses a victim. <dfn>TinyLFU</dfn> (Einziger, Friedman and Manes, 2017) asks a question first: <strong>is the newcomer worth more than the entry it would push out?</strong> Refusing to store a new entry is called an <dfn>admission policy</dfn>. It is the design inside <a href="https://github.com/ben-manes/caffeine">Caffeine</a>, the standard in-process cache for Java.</p>
+<p><strong>The problem with doing this exactly.</strong> To compare the newcomer with the victim you need the request count of the newcomer, which is <em>not in the cache</em>. Keeping an exact count for every key ever seen would use more memory than the cache itself.</p>
+<p><strong>The idea.</strong> Keep approximate counts for all keys in a <dfn>Count-Min Sketch</dfn>. Reminder from <a href="28-probabilistic-structures.html#cms">page 28</a>: it is a few rows of counters. Each key hashes to one counter per row, a request adds 1 to each of those, and the estimate is the smallest of them. It can over-count when keys share counters. It never under-counts. Caffeine uses 4-bit counters, so a counter stops at 15, and the whole sketch costs a few bytes per cache entry.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 196" style="max-width:520px;margin:0 auto" role="img" aria-label="W-TinyLFU: window, admission duel, probation and protected segments">
+  <defs><marker id="p31c" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box y" x="6" y="26" width="76" height="48" rx="10"/><text class="f-t" x="44" y="46" text-anchor="middle">window</text><text class="f-s" x="44" y="62" text-anchor="middle">LRU, ~1%</text>
+  <text class="f-s" x="44" y="16" text-anchor="middle">every new key</text>
+  <path class="f-line" d="M82,50 H112" marker-end="url(#p31c)"/>
+  <rect class="f-box a" x="114" y="20" width="96" height="60" rx="10"/><text class="f-t" x="162" y="40" text-anchor="middle">admission</text><text class="f-s" x="162" y="56" text-anchor="middle">sketch count of</text><text class="f-s" x="162" y="70" text-anchor="middle">candidate &gt; victim?</text>
+  <path class="f-line" d="M210,50 H240" marker-end="url(#p31c)"/><text class="f-s" x="225" y="42" text-anchor="middle">yes</text>
+  <rect class="f-box" x="242" y="26" width="92" height="48" rx="10"/><text class="f-t" x="288" y="46" text-anchor="middle">probation</text><text class="f-s" x="288" y="62" text-anchor="middle">LRU, 20% of main</text>
+  <path class="f-line" d="M162,80 V108" marker-end="url(#p31c)"/><text class="f-s" x="176" y="98" text-anchor="start">no</text>
+  <text class="f-s" x="162" y="124" text-anchor="middle">candidate dropped</text>
+  <path class="f-line" d="M300,74 V112" marker-end="url(#p31c)"/><text class="f-s" x="296" y="96" text-anchor="end">used again</text>
+  <path class="f-line" d="M276,112 V76" marker-end="url(#p31c)"/>
+  <rect class="f-box g" x="242" y="114" width="92" height="48" rx="10"/><text class="f-t" x="288" y="134" text-anchor="middle">protected</text><text class="f-s" x="288" y="150" text-anchor="middle">LRU, 80% of main</text>
+  <text class="f-s" x="120" y="150" text-anchor="middle">overflow is demoted,</text><text class="f-s" x="120" y="164" text-anchor="middle">back to probation</text>
+  <text class="f-s" x="170" y="188" text-anchor="middle">The victim is always the oldest entry in probation.</text>
+</svg>
+<figcaption>W-TinyLFU as Caffeine arranges it. Sizes are Caffeine's starting values. It adjusts the window size while running.</figcaption>
+</figure>
+<ol class="steps">
+  <li><b>Count every request.</b> Hits and misses both add 1 to the key's counters in the sketch.</li>
+  <li><b>New keys enter the window.</b> The <dfn>window</dfn> is a small LRU cache (about 1% of the space) that admits everything. It gives a new key time to be requested a second time, and it handles short bursts that a pure frequency filter would reject.</li>
+  <li><b>The duel.</b> When the window overflows, its oldest entry becomes the candidate. The oldest entry of the main region is the victim. Compare their estimated counts. If the candidate's is higher, it replaces the victim. Otherwise the candidate is dropped.</li>
+  <li><b>The main region is a segmented LRU.</b> A <dfn>segmented LRU</dfn> is two LRU lists: admitted entries start in <em>probation</em>, and a second use promotes them to <em>protected</em>. Entries pushed out of protected go back to probation. Eviction only takes from probation.</li>
+  <li><b>Age the sketch.</b> After a fixed number of requests (10 times the cache size in Caffeine), halve every counter. This is the ageing step from LFU, done on the whole sketch in one pass.</li>
+</ol>
+<p>The widget below is a 5-entry version: a window of 1 and a main region of 4 (kept as one LRU list to stay small). Keys A to D have been requested several times. Then press the scan button and watch every one-off key lose.</p>
+<figure class="viz" data-viz="p31-duel" data-title="TinyLFU admission: newcomer against victim" data-tag="try it" data-hint="Tap a key several times to raise its counters, then see whether it wins a place. Halve the counters and try again."></figure>
+<p>Why this handles all three traffic patterns: a scan key has a count of 1 and loses to any entry that has been used twice. An old favourite loses half its count at every halving, so a new favourite overtakes it within a few rounds. And the counts cover keys that are not in the cache, so a key that keeps coming back is recognised even though it was dropped last time.</p>
+<p class="code-title">TinyLfuCache.java · the core</p>
+<pre class="code"><code>public class TinyLfuCache&lt;K, V&gt; {
+    private final int windowCap, protectedCap, mainCap;
+    // LinkedHashMap with accessOrder = true is the JDK's LRU list: iteration starts at the oldest.
+    private final LinkedHashMap&lt;K, V&gt; window = new LinkedHashMap&lt;&gt;(16, 0.75f, true);
+    private final LinkedHashMap&lt;K, V&gt; probation = new LinkedHashMap&lt;&gt;(16, 0.75f, true);
+    private final LinkedHashMap&lt;K, V&gt; protectedRegion = new LinkedHashMap&lt;&gt;(16, 0.75f, true);
+
+    // Frequency sketch: 4 rows of small counters (Count-Min), capped at 15, halved periodically.
+    private final byte[][] sketch;
+    private final int width, sampleSize;
+    private int additions;
+
+    public TinyLfuCache(int capacity) {
+        if (capacity &lt; 2) throw new IllegalArgumentException("capacity must be at least 2");
+        windowCap = Math.max(1, capacity / 100);              // 1% window
+        mainCap = capacity - windowCap;
+        protectedCap = Math.max(1, mainCap * 8 / 10);         // 80% of main
+        width = Integer.highestOneBit(Math.max(16, capacity * 8) - 1) &lt;&lt; 1;   // power of two, at least 8 x capacity
+        sketch = new byte[4][width];
+        sampleSize = capacity * 10;
+    }
+
+    public V get(K key) {
+        record(key);
+        V v = window.get(key);                                // get() also moves it to the newest end
+        if (v != null) return v;
+        v = protectedRegion.get(key);
+        if (v != null) return v;
+        v = probation.remove(key);
+        if (v == null) return null;
+        protectedRegion.put(key, v);                          // second use in main: promote
+        if (protectedRegion.size() &gt; protectedCap) {          // too many protected: demote the oldest
+            K old = oldest(protectedRegion);
+            probation.put(old, protectedRegion.remove(old));
+        }
+        return v;
+    }
+
+    public void put(K key, V value) {
+        if (protectedRegion.containsKey(key)) { protectedRegion.put(key, value); return; }
+        if (probation.containsKey(key)) { probation.put(key, value); return; }
+        window.put(key, value);
+        if (window.size() &lt;= windowCap) return;
+        K candidate = oldest(window);                         // pushed out of the window
+        V candidateValue = window.remove(candidate);
+        if (probation.size() + protectedRegion.size() &lt; mainCap) { probation.put(candidate, candidateValue); return; }
+        LinkedHashMap&lt;K, V&gt; from = probation.isEmpty() ? protectedRegion : probation;
+        K victim = oldest(from);
+        if (estimate(candidate) &gt; estimate(victim)) {         // the admission duel
+            from.remove(victim);
+            probation.put(candidate, candidateValue);
+        }                                                     // otherwise the candidate is dropped
+    }
+
+    private static &lt;K, V&gt; K oldest(LinkedHashMap&lt;K, V&gt; m) { return m.keySet().iterator().next(); }
+
+    private int slot(K key, int row) {
+        int h = key.hashCode() * 0x9E3779B1 + row * 0x85EBCA6B;
+        h ^= h &gt;&gt;&gt; 15; h *= 0x2C1B3C6D; h ^= h &gt;&gt;&gt; 12;
+        return h &amp; (width - 1);
+    }
+
+    private void record(K key) {
+        for (int row = 0; row &lt; 4; row++) { int i = slot(key, row); if (sketch[row][i] &lt; 15) sketch[row][i]++; }
+        if (++additions &lt; sampleSize) return;
+        additions = 0;                                        // ageing: halve every counter
+        for (byte[] row : sketch) for (int i = 0; i &lt; width; i++) row[i] &gt;&gt;= 1;
+    }
+
+    int estimate(K key) {
+        int min = 15;
+        for (int row = 0; row &lt; 4; row++) min = Math.min(min, sketch[row][slot(key, row)]);
+        return min;
+    }
+
+    public boolean containsKey(K key) { return window.containsKey(key) || probation.containsKey(key) || protectedRegion.containsKey(key); }
+    public int size() { return window.size() + probation.size() + protectedRegion.size(); }
+}</code></pre>
+<p>The three regions use the JDK's <code>LinkedHashMap</code> in access order as a ready-made LRU list, since you built that list by hand above. The test runs 300,000 skewed requests in which the last 1,000 of every 10,000 are a scan of keys never seen before. It asserts that this cache beats exact LRU by more than 5 points. Measured: 52.3% against 42.4%.</p>
+<div class="cx">
+  <div class="good"><b>O(1)</b><span>per request: 4 counter updates plus list moves</span></div>
+  <div class="good"><b>scan resistant</b><span>one-off keys never get past the window</span></div>
+  <div class="mid"><b>~8 counters</b><span>of 4 bits per cache entry for the sketch</span></div>
+  <div class="bad"><b>more moving parts</b><span>use a library; do not write this for production yourself</span></div>
+</div>
+
+<h2 id="expiry">Expiry: entries that go stale by time</h2>
+<p>Eviction removes entries because memory is full. <dfn>Expiry</dfn> removes them because they are too old to trust. The usual form is a <dfn>TTL</dfn> (time to live): each entry is stored with a deadline, such as "10 minutes after it was written", and is not served after that. A TTL bounds how wrong the cache can be: if the price in the database changes, the cached price is wrong for at most 10 minutes.</p>
+<p><strong>The problem.</strong> A cache has 10 million entries with different deadlines. Something must remove them when they expire. Checking all 10 million every second is O(n) per second for no result.</p>
+<ul>
+  <li><strong>Lazy expiry.</strong> Do nothing until a key is requested. On <code>get</code>, compare its deadline with the clock, and if it has passed, delete the entry and report a miss. This costs one comparison per read. Its flaw: a key that is never requested again is never deleted, and sits in memory for ever.</li>
+  <li><strong>Active expiry.</strong> A background task removes expired entries that nobody asked for. Redis does this by sampling: about 10 times a second it tests a small batch of random keys that have a TTL, deletes the expired ones, and repeats at once if a large share of the batch was expired. Memory used by dead keys stays bounded without ever scanning everything.</li>
+</ul>
+<p>Redis uses both together, and so does memcached, which has a background "LRU crawler" thread.</p>
+<p><strong>Exact expiry in O(1).</strong> If every entry has the same TTL, entries expire in the order they were written, so a plain queue is enough: look only at the front. If TTLs differ, the textbook answer is a min-heap by deadline, at O(log n) per write. Caffeine avoids the log with a <dfn>timing wheel</dfn>: an array of buckets where bucket <em>i</em> holds the entries that expire <em>i</em> ticks from now, like the slots of a clock face. Adding an entry is an array index, and each tick empties one bucket. Several wheels of growing tick size (seconds, minutes, hours) cover long deadlines. The structure is explained on <a href="32-rate-limiting-scheduling.html">32 · Rate limiting and scheduling</a>.</p>
+
+<h2 id="stampede">Stampedes: when a hot key expires</h2>
+<p><strong>The problem.</strong> Your home page query takes 200 ms and is cached for 60 seconds. It gets 30 requests a second. At the moment the entry expires, the next request misses and starts the query. So does the one after it, and the one after that. For 200 ms every request misses, and each starts <em>the same query</em>. The database gets 6 or more copies at once, which slows each copy down, which keeps the cache empty longer, which lets more requests in.</p>
+<p>This is a <dfn>cache stampede</dfn> (also called a thundering herd, or dog-piling). With a faster arrival rate and a slower query, it can take a database down.</p>
+<figure class="viz" data-viz="p31-stampede" data-title="A hot key expires: three ways it can go" data-tag="trade-off" data-hint="Each bar is one request, from arrival to answer. Raise the request rate and the query time under No protection, then switch modes."></figure>
+<h3>Fix 1: single flight</h3>
+<p>Let one request load the value, and make the others that miss on the same key wait for that one result. The name <dfn>single flight</dfn> comes from a Go library (<code>golang.org/x/sync/singleflight</code>). The core is a map from key to an in-progress load:</p>
+<p class="code-title">SingleFlight.java · the core</p>
+<pre class="code"><code>public class SingleFlight&lt;K, V&gt; {
+    private final ConcurrentHashMap&lt;K, CompletableFuture&lt;V&gt;&gt; inFlight = new ConcurrentHashMap&lt;&gt;();
+    private final AtomicInteger waiting = new AtomicInteger();
+
+    public V load(K key, Function&lt;K, V&gt; loader) {
+        CompletableFuture&lt;V&gt; mine = new CompletableFuture&lt;&gt;();
+        CompletableFuture&lt;V&gt; theirs = inFlight.putIfAbsent(key, mine);   // atomic: exactly one thread wins
+        if (theirs != null) {                      // someone is already loading this key
+            waiting.incrementAndGet();
+            try { return theirs.join(); }          // wait for their result (or their exception)
+            finally { waiting.decrementAndGet(); }
+        }
+        try {
+            V value = loader.apply(key);           // the one real call to the database
+            mine.complete(value);
+            return value;
+        } catch (RuntimeException e) {
+            mine.completeExceptionally(e);         // waiters fail too, instead of hanging
+            throw e;
+        } finally {
+            inFlight.remove(key, mine);            // the next miss starts a fresh load
+        }
+    }
+
+    public int waiting() { return waiting.get(); }
+}</code></pre>
+<p><code>putIfAbsent</code> is atomic (it happens as one indivisible step), so exactly one thread sees <code>null</code> and becomes the loader. A <code>CompletableFuture</code> is a holder for a result that will arrive later. <code>join()</code> blocks until it does. The test starts 8 threads on the same key, holds the loader until the other 7 are waiting, and asserts that the loader ran exactly once.</p>
+<p>In practice you rarely write this. Caffeine's <code>cache.get(key, loader)</code> runs the loader at most once per key at a time, and Spring's <code>@Cacheable(sync = true)</code> asks the cache for that behaviour. Both protect one JVM. Across 20 application servers you still get up to 20 loads, which is usually fine. If it is not, use a short lock in Redis (<code>SET key token NX PX 5000</code>) so that one server loads and the others retry or serve the old value.</p>
+<h3>Fix 2: refresh before expiry</h3>
+<p>Do not let the hot key expire at all. Two common ways:</p>
+<ul>
+  <li><strong>Refresh ahead.</strong> When an entry is older than, say, 50 seconds of its 60, the next read returns the current value and starts a reload in the background. Caffeine calls this <code>refreshAfterWrite</code>. HTTP caches call it <code>stale-while-revalidate</code>.</li>
+  <li><strong>Probabilistic early refresh.</strong> Each request rolls a die, and the closer the entry is to its deadline, the more likely the request is to refresh it early. One request refreshes a little ahead of time and the rest keep using the old value. This needs no lock and no coordination, so it suits a shared cache like Redis. The published version (called XFetch) also scales the head start by how long the value takes to compute.</li>
+</ul>
+<h3>Fix 3: jittered TTLs</h3>
+<p>A different stampede: you deploy, the cache starts empty, and 100,000 entries are loaded in the same minute with the same 10-minute TTL. Ten minutes later they all expire together. The fix is <dfn>jitter</dfn>: add a random amount to each TTL, for example 10 minutes plus or minus 1. The expiries then spread out over two minutes.</p>
+
+<h2 id="around">Other problems around a cache</h2>
+<h3 id="penetration">Requests for keys that do not exist</h3>
+<p>A request for <code>product 99999999</code>, which does not exist, misses the cache and queries the database. The database returns nothing, so there is nothing to cache, and the next request for it does the same. This is called <dfn>cache penetration</dfn>. A crawler or an attacker cycling through made-up ids sends every request to the database.</p>
+<ul>
+  <li><strong>Cache the "not found".</strong> Store a marker for the missing key with a short TTL. This is called <dfn>negative caching</dfn>. It stops repeats of the same id, but not a stream of different ids.</li>
+  <li><strong>Put a Bloom filter in front.</strong> A Bloom filter of all real ids answers "definitely not present" from memory, at about 10 bits per id (<a href="28-probabilistic-structures.html#bloom">page 28</a>). Requests for ids that fail the filter never touch the cache or the database.</li>
+</ul>
+<h3 id="invalidation">Stale data and invalidation</h3>
+<p>The cache is a copy, and the copy goes out of date when the original changes. Removing or replacing a cached entry because its source changed is called <dfn>invalidation</dfn>. The patterns differ in who writes to the cache and when:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Pattern</th><th>How it works</th><th>What to watch for</th></tr>
+  <tr><td><strong>Cache-aside</strong></td><td>The application reads the cache, loads from the database on a miss, and stores the result. On a write, it updates the database and then <em>deletes</em> the cache key.</td><td>The most common pattern. There is a short window after the database write where readers still see the old value.</td></tr>
+  <tr><td><strong>Read-through</strong></td><td>The same reads, but the cache library calls your loader itself.</td><td>This is what <code>@Cacheable</code> and Caffeine's <code>LoadingCache</code> give you.</td></tr>
+  <tr><td><strong>Write-through</strong></td><td>Every write goes to the cache and the database together, before the write returns.</td><td>Reads after a write are fresh. Writes are slower, and rarely read data fills the cache.</td></tr>
+  <tr><td><strong>Write-behind</strong></td><td>Writes go to the cache at once and are sent to the database later, in batches.</td><td>Fast writes. A crash before the batch is flushed loses those writes.</td></tr>
+</table>
+</div>
+<div class="warn"><strong>On a write, delete the key. Do not set it.</strong> If two requests update the same row and each then sets the cache, the cache writes can land in the opposite order from the database writes, and the cache keeps the older value until its TTL ends. Deleting has no such order problem: the next reader loads whatever the database holds. Keep a TTL as well, as a backstop for any invalidation that gets lost.</div>
+<p>With several application servers, a local cache on one server does not see writes made through another. Options: keep local TTLs short, publish invalidation messages (Redis pub/sub or Kafka), or use a shared cache for data that must be fresh.</p>
+
+<h2 id="choose">Which policy?</h2>
+<div class="decide">
+  <div><span>In-process cache in a Java service</span><span>→</span><span>Caffeine (<a href="#tinylfu">W-TinyLFU</a>). Do not write your own.</span></div>
+  <div><span>Shared cache in Redis, general traffic</span><span>→</span><span><code>allkeys-lru</code> (<a href="#sampled">sampled LRU</a>)</span></div>
+  <div><span>Redis, with scans or a stable set of very popular keys</span><span>→</span><span><code>allkeys-lfu</code> (<a href="#lfu-stale">LFU with decay</a>)</span></div>
+  <div><span>Hits must cost almost nothing, many threads</span><span>→</span><span><a href="#clock">CLOCK</a>, or sampling</span></div>
+  <div><span>Interview asks you to code a cache in 20 minutes</span><span>→</span><span><a href="#lru">LRU</a>: hash map plus doubly linked list</span></div>
+  <div><span>Data must not be older than N seconds</span><span>→</span><span>a <a href="#expiry">TTL</a>, on top of whichever eviction policy you use</span></div>
+  <div><span>A few keys are very expensive and very hot</span><span>→</span><span><a href="#stampede">single flight plus refresh ahead</a></span></div>
+</div>
+<div class="tablewrap">
+<table>
+  <tr><th>Policy</th><th>Signal</th><th>Work on a hit</th><th>Scan</th><th>Shift in popular keys</th></tr>
+  <tr><td>FIFO</td><td>age only</td><td>none</td><td>flushed</td><td>adapts, by accident</td></tr>
+  <tr><td>LRU</td><td>recency</td><td>re-link a list node</td><td>flushed</td><td>adapts fast</td></tr>
+  <tr><td>CLOCK</td><td>recency, 1 bit</td><td>set a bit</td><td>mostly flushed</td><td>adapts fast</td></tr>
+  <tr><td>LFU</td><td>frequency</td><td>move to next group</td><td>resists</td><td>slow without ageing</td></tr>
+  <tr><td>2Q / ARC</td><td>both</td><td>re-link a list node</td><td>resists</td><td>adapts (ARC tunes itself)</td></tr>
+  <tr><td>W-TinyLFU</td><td>both, plus admission</td><td>4 counters, re-link</td><td>resists</td><td>adapts through ageing and the window</td></tr>
+</table>
+</div>
+
+<h2 id="real">Where these run</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Caffeine</span><span>Spring Cache</span><span>Guava</span><span>Redis</span><span>memcached</span><span>PostgreSQL</span><span>MySQL InnoDB</span><span>Linux page cache</span><span>ZFS</span><span>CDNs</span></div>
+<ul>
+  <li><strong>Caffeine and Spring.</strong> Caffeine implements W-TinyLFU as described above. Spring Boot configures it as the cache behind <code>@Cacheable</code> when Caffeine is on the classpath, and the property <code>spring.cache.caffeine.spec</code> sets the size and TTL, for example <code>maximumSize=10000,</code> <code>expireAfterWrite=10m</code>. Without <code>maximumSize</code> the cache has no bound.</li>
+  <li><strong>Guava.</strong> Guava's <code>CacheBuilder</code> is the older Java cache, with LRU-style eviction. Its own documentation points new code to Caffeine.</li>
+  <li><strong>Redis.</strong> With <code>maxmemory</code> set, <code>maxmemory-policy</code> picks the rule. <code>noeviction</code> rejects writes when full. <code>allkeys-lru</code> and <code>allkeys-lfu</code> consider every key. <code>volatile-lru</code>, <code>volatile-lfu</code> and <code>volatile-ttl</code> consider only keys that have a TTL, and <code>volatile-ttl</code> evicts the key closest to expiring. All of them work by sampling. Expiry is lazy plus active, as described under <a href="#expiry">Expiry</a>.</li>
+  <li><strong>memcached.</strong> Modern memcached splits its LRU into segments (hot, warm and cold). An item has to be used again while in the cold segment to be moved to warm. That is the "seen twice" idea from 2Q.</li>
+  <li><strong>PostgreSQL.</strong> <code>shared_buffers</code> is a cache of 8 KB disk pages. A victim is found by a clock sweep over a usage count from 0 to 5, as described under <a href="#clock">CLOCK</a>. Large sequential scans read through a small private ring of buffers, so they do not flush the shared cache.</li>
+  <li><strong>MySQL InnoDB.</strong> The buffer pool is an LRU list with <dfn>midpoint insertion</dfn>: a newly read page enters about three-eighths of the way from the tail, not at the head. It moves to the head only if it is used again. A table scan therefore cycles through the tail end and leaves the head alone.</li>
+  <li><strong>Linux page cache.</strong> The kernel keeps file pages on two lists, inactive and active. A page read for the first time goes on the inactive list. A second access promotes it to active. Memory is reclaimed from the tail of the inactive list. Kernels from 6.1 can use a multi-generation variant of the same idea.</li>
+  <li><strong>CDNs and HTTP caches.</strong> The origin sets the TTL with <code>Cache-Control: max-age</code>. <code>stale-while-revalidate</code> is refresh ahead. nginx's <code>proxy_cache_lock</code> is single flight: one request per key goes to the origin and the others wait.</li>
+  <li><strong>Your own services and agents.</strong> A Spring service caches reference data and permission checks in Caffeine and sessions in Redis. A Python agent caches embeddings and tool results with <code>functools.lru_cache</code> or Redis, where a model call that costs seconds makes even a modest hit rate valuable.</li>
+</ul>
+
+<h2 id="failures">How caches fail in production</h2>
+<ul>
+  <li><strong>The cache has no size limit.</strong> A <code>ConcurrentHashMap</code> used as a cache, or a Caffeine cache without <code>maximumSize</code>, grows until the JVM runs out of heap. A cache without an eviction policy is a memory leak.</li>
+  <li><strong>A batch job flushes the cache.</strong> A nightly export reads every row through the same cache as user traffic. With LRU, the hot entries are gone by morning and the hit rate graph has a hole in it. Bypass the cache for scans, or use a policy with admission.</li>
+  <li><strong>A cold start after a deploy.</strong> A restarted service has an empty local cache and sends all of its traffic to the database at once. Restart servers a few at a time, and warm the most important keys before taking traffic.</li>
+  <li><strong>The database cannot survive without the cache.</strong> If the system only works at a 99% hit rate, then a Redis restart is an outage: the database gets 100 times its normal load. Know what load the database can take with the cache empty, and shed or queue the rest.</li>
+  <li><strong>Everything expires together.</strong> Entries loaded in one burst with the same TTL expire in one burst. Add jitter.</li>
+  <li><strong>A hot key expires.</strong> The stampede above. Use single flight and refresh ahead for the few keys that matter most.</li>
+  <li><strong>Errors get cached.</strong> A loader that returns an empty list on a timeout stores "no results" for 10 minutes. Throw on failure so nothing is stored, and give negative entries their own short TTL.</li>
+  <li><strong>Wrong Redis policy.</strong> The default is <code>noeviction</code>, so a full Redis used as a cache starts rejecting writes. And a <code>volatile-*</code> policy can only evict keys that have a TTL: if most keys have none, memory fills up with keys that cannot be removed.</li>
+  <li><strong>Huge values.</strong> Most policies count entries, not bytes. A thousand entries of 5 MB each do not fit where a thousand of 1 KB did. Limit by weight (Caffeine's <code>maximumWeight</code>) when sizes vary.</li>
+  <li><strong>Mutable cached objects.</strong> An in-process cache hands every caller the same object. One caller that modifies the list it received has changed the cached value for everyone. Cache immutable values.</li>
+  <li><strong>Stale after write.</strong> A user saves their profile and the next page shows the old one, because another server's local cache was not invalidated. Decide for each kind of data how stale it may be, and pick the cache location to match.</li>
+</ul>
+
+<h2 id="interviews">Asked in interviews</h2>
+<p>The coding versions ask for O(1) operations. The design versions ask what happens when traffic changes. Name the policy, say why, and say how it fails.</p>
+
+<details class="sol" id="q31-lru">
+  <summary><span class="badge medium">medium</span> Design an LRU cache with O(1) get and put · coding</summary>
+  <div class="sol-body">
+    <p><strong>Answer.</strong> A hash map from key to list node, plus a doubly linked list of nodes ordered by last use, with a sentinel at each end. <code>get</code>: look the node up, unlink it, link it at the head. <code>put</code> for a new key when full: take the node before the tail sentinel, unlink it, remove its key from the map, then add the new node at the head. The code is <a href="#lru">LruCache.java</a> on this page, and the LeetCode version is worked on <a href="24-advanced-structures.html#lc146">page 24</a>.</p>
+    <p><strong>Points interviewers look for.</strong> Why doubly linked: removing a node needs its predecessor, and a singly linked list would have to search for it. Why the node stores the key: on eviction you hold only the tail node and must delete its map entry. Why sentinels: no special cases for an empty list or for the first and last node.</p>
+    <p><strong>Follow-ups.</strong> Thread safety: one lock around both structures is correct and is the bottleneck, since every read writes to the list. Caffeine avoids it by recording hits in a buffer and applying them to the list in batches. Shortcut: <code>LinkedHashMap</code> in access order. Weakness: a scan flushes it.</p>
+  </div>
+</details>
+
+<details class="sol" id="q31-lfu">
+  <summary><span class="badge hard">hard</span> Design an LFU cache with O(1) operations · coding</summary>
+  <div class="sol-body">
+    <p><strong>Why the first idea fails.</strong> A min-heap keyed by count costs O(log n) per hit, because the entry's count changes and the heap must be repaired.</p>
+    <p><strong>Answer.</strong> Three maps and one integer. <code>values</code>: key to value. <code>freq</code>: key to use count. <code>groups</code>: use count to an insertion-ordered set of the keys with that count. <code>minFreq</code>: the smallest count that has any keys. A hit removes the key from group f and adds it to group f + 1. If group f was the minimum and is now empty, <code>minFreq</code> becomes f + 1. Inserting a new key puts it in group 1 and sets <code>minFreq</code> to 1. Eviction removes the oldest key of group <code>minFreq</code>. See <a href="#lfu">LfuCache.java</a>.</p>
+    <p><strong>Why minFreq never needs a search.</strong> It only changes in two ways: up by exactly one, when the key that emptied the minimum group has just moved to the next group, or back to 1 on an insert.</p>
+    <p><strong>Follow-ups.</strong> Ties: the insertion-ordered set evicts the key that reached this count first, which is LeetCode 460's rule. Stale favourites: halve the counts periodically. Capacity 0: return without storing. Memory: counts for millions of keys are expensive, which is the reason TinyLFU keeps them in a sketch.</p>
+  </div>
+</details>
+
+<details class="sol" id="q31-batch">
+  <summary><span class="badge medium">medium</span> Your cache hit rate dropped after a nightly batch job: why? · debugging</summary>
+  <div class="sol-body">
+    <p><strong>Diagnosis.</strong> The job read a large number of keys once each, through the same cache that serves users. With LRU (or FIFO, or CLOCK), every one of those reads was admitted as the newest entry and pushed out an entry that users need. When the job ended, the cache held only keys nobody will ask for again. The hit rate recovers only as fast as real traffic re-fetches its popular keys.</p>
+    <p><strong>How to confirm.</strong> The eviction count jumps when the job starts. The hit rate falls during the job and climbs back slowly afterwards. Database read load rises for the whole period.</p>
+    <p><strong>Fixes, in the order I would try them.</strong></p>
+    <ul>
+      <li>Make the job bypass the cache: read from the database (or a replica) directly and do not write what it reads into the cache.</li>
+      <li>Use a policy that resists scans: Caffeine in-process, or <code>allkeys-lfu</code> in Redis. Keys seen once then lose to keys seen many times.</li>
+      <li>If neither is possible, re-warm the known popular keys when the job finishes.</li>
+    </ul>
+    <p><strong>What to add.</strong> Databases solved the same problem for their own page caches: PostgreSQL gives big sequential scans a private buffer ring, and InnoDB inserts new pages in the middle of its LRU list.</p>
+  </div>
+</details>
+
+<details class="sol" id="q31-stampede">
+  <summary><span class="badge medium">medium</span> Prevent a cache stampede when a hot key expires · system design</summary>
+  <div class="sol-body">
+    <p><strong>State the failure first.</strong> The key expires. Until one request has reloaded it, every request misses and runs the same expensive query. The copies slow each other down, so the empty period gets longer.</p>
+    <p><strong>Answer in layers.</strong></p>
+    <ol>
+      <li><strong>Single flight inside each process.</strong> A map from key to an in-progress future. The first miss loads, and the others wait for its result. Caffeine's <code>get(key, loader)</code> and Spring's <code>@Cacheable(sync = true)</code> do this.</li>
+      <li><strong>Do not let hot keys expire under load.</strong> Refresh ahead: serve the current value and reload in the background once the entry passes most of its TTL. Or probabilistic early refresh, where one request refreshes slightly before the deadline.</li>
+      <li><strong>Across many servers.</strong> A short lock in Redis with <code>SET lock:key token NX PX 5000</code>. The winner loads. The others serve the previous value if they have one, or wait briefly and retry. The lock must have a timeout, so that a crashed loader does not block the key.</li>
+      <li><strong>Spread the expiries.</strong> Add random jitter to TTLs so that entries loaded together do not expire together.</li>
+    </ol>
+    <p><strong>Trade-off to say out loud.</strong> Serving the old value while refreshing trades a little staleness for availability. For a home page that is the right trade. For an account balance it is not, and that data should not sit behind a long TTL to begin with.</p>
+  </div>
+</details>
+
+<details class="sol" id="q31-product">
+  <summary><span class="badge hard">hard</span> Design the caching layer for a product catalogue API · system design</summary>
+  <div class="sol-body">
+    <p><strong>Numbers first.</strong> Say 10 million products, 20,000 reads a second, 50 writes a second, and a product read that costs 20 ms in Postgres. Reads are heavily skewed towards a few hundred thousand products.</p>
+    <p><strong>Two levels.</strong> A small Caffeine cache in every API server (for example 50,000 entries, TTL 30 seconds) answers the hottest keys with no network call. Behind it, a Redis cluster (TTL 10 minutes with jitter, <code>allkeys-lfu</code>) is shared by all servers. A request checks local, then Redis, then Postgres, and fills the levels on the way back.</p>
+    <p><strong>Writes.</strong> Cache-aside: commit to Postgres, then delete the Redis key, then publish the product id so that servers drop it from their local caches. The short local TTL bounds the damage if a message is lost.</p>
+    <p><strong>Protection.</strong> Single flight in each server for loads. Negative caching with a 30-second TTL for ids that do not exist, and a Bloom filter of valid ids if made-up ids become a problem. Refresh ahead for the top sellers.</p>
+    <p><strong>Failure plan.</strong> If Redis is down, servers fall back to local cache plus Postgres, with a limit on concurrent database loads so that Postgres is not flattened. After a deploy, roll servers gradually so that local caches do not all start cold together.</p>
+    <p><strong>What to measure.</strong> Hit rate per level, eviction rate, load time, and database queries per second. A falling hit rate with a rising eviction rate means the cache is too small or is being flushed.</p>
+  </div>
+</details>
+
+<details class="sol" id="q31-redis">
+  <summary><span class="badge medium">medium</span> How does Redis evict keys without keeping an LRU list? · concept</summary>
+  <div class="sol-body">
+    <p><strong>Answer.</strong> By sampling. Every object carries a 24-bit field. In LRU mode it holds a coarse timestamp of the last access. When a write needs memory and <code>maxmemory</code> is reached, Redis picks a few random keys (<code>maxmemory-samples</code>, default 5), adds them to a small pool of candidates sorted by idle time, and evicts the best candidate. It repeats until enough memory is free.</p>
+    <p><strong>Why not an exact list.</strong> Two references per key would cost 16 bytes on every one of millions of keys, and every read would have to update the list. Sampling costs 3 bytes per key and nothing on a read except writing the timestamp.</p>
+    <p><strong>How good it is.</strong> Not exact: an old key outside the sample survives. With 5 samples the result is already close to true LRU, and 10 is closer at more CPU per eviction.</p>
+    <p><strong>LFU mode.</strong> The same 24 bits are split: 16 bits for the time of the last decay and 8 bits for a counter. The counter is probabilistic. The larger it is, the less likely a hit is to increase it, so 255 can stand for millions of requests. It decays as the key sits idle.</p>
+    <p><strong>Expiry is separate.</strong> Keys with a TTL are removed lazily on access and by a background task that samples keys with a TTL.</p>
+  </div>
+</details>
+
+<details class="sol" id="q31-tinylfu">
+  <summary><span class="badge hard">hard</span> Why does Caffeine beat an LRU cache, and what does it cost? · concept</summary>
+  <div class="sol-body">
+    <p><strong>Answer.</strong> LRU admits every new key and judges entries by recency alone. Caffeine's W-TinyLFU adds two things. It estimates how often every key has been requested, including keys not in the cache, using a Count-Min Sketch of 4-bit counters. And it uses that estimate as an admission test: a key leaving the small entry window replaces the main region's victim only if its estimated count is higher.</p>
+    <p><strong>What each part is for.</strong> The sketch gives frequency without a counter per key. Halving the counters makes the frequency recent, which fixes LFU's stale favourites. The window lets new keys in without a test, which fixes LFU's habit of evicting new keys before they can build a count. The segmented main region separates "seen once since admission" from "seen again".</p>
+    <p><strong>Cost.</strong> A few extra bytes per entry for the sketch, four counter updates per request, and much more code. A key that will be popular but has not been yet can lose its first duel, so it may take one or two extra misses to get in.</p>
+    <p><strong>When LRU is still fine.</strong> When traffic is strongly recency-driven with no scans, the two score about the same, and LRU is easier to reason about.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Hit / miss</dt><dd>A request that finds its key in the cache, or does not.</dd>
+  <dt>Hit rate</dt><dd>Hits divided by all requests. The miss rate is one minus that, and it is what the database feels.</dd>
+  <dt>Eviction</dt><dd>Removing an entry because the cache is full. The removed entry is the victim.</dd>
+  <dt>Expiry / TTL</dt><dd>Removing an entry because it has reached its age limit.</dd>
+  <dt>Recency / frequency</dt><dd>How long ago an entry was last used, and how many times it has been used.</dd>
+  <dt>Scan</dt><dd>A pass over many keys that are each read once.</dd>
+  <dt>Reference bit</dt><dd>One bit per entry that a hit sets and the CLOCK hand clears.</dd>
+  <dt>Ageing (decay)</dt><dd>Shrinking old counts over time, usually by halving, so that recent use counts for more.</dd>
+  <dt>Ghost entry</dt><dd>The key of a recently evicted entry, kept without its value, to detect evictions that were a mistake.</dd>
+  <dt>Admission policy</dt><dd>A rule that decides whether a new entry is stored at all.</dd>
+  <dt>Segmented LRU</dt><dd>Two LRU lists, probation and protected. A second use promotes an entry from the first to the second.</dd>
+  <dt>Stampede</dt><dd>Many requests missing on the same key at once and all loading it.</dd>
+  <dt>Single flight</dt><dd>Letting one request load a key while the others wait for its result.</dd>
+  <dt>Cache penetration</dt><dd>Requests for keys that do not exist, which miss every time and always reach the database.</dd>
+  <dt>Invalidation</dt><dd>Removing or replacing a cached entry because the source data changed.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Your hit rate goes from 95% to 90%. What happens to database load?</summary><p>It doubles. The database sees the misses: 5 in 100 before, 10 in 100 after. Always reason about the miss rate.</p></details>
+<details class="check"><summary>Why does an LRU node store its key as well as its value?</summary><p>On eviction you start from the tail node, not from a key. To delete the matching entry from the hash map you need the key, and the node is the only place to get it.</p></details>
+<details class="check"><summary>In CLOCK, every entry has its bit set to 1 and a miss arrives. What happens?</summary><p>The hand goes all the way round, clearing every bit, and arrives back at its starting slot, which now has bit 0. That entry is evicted. The sweep always ends within one lap plus one step.</p></details>
+<details class="check"><summary>A plain LFU cache holds a key with a count of 50,000 that nobody has requested for a week. Why is it still there, and what fixes it?</summary><p>LFU evicts the lowest count, and 50,000 is far above any recent key. The count never goes down. Ageing fixes it: halve all counts periodically, and an idle key falls to the bottom within a few rounds.</p></details>
+<details class="check"><summary>In W-TinyLFU, a brand-new key is requested once. Where is it, and what must happen for it to stay in the cache?</summary><p>It is in the window. When it is pushed out of the window, its estimated count must be higher than the count of the main region's victim. With one request it loses to any entry that has been used twice, so it needs to be requested again while it is still in the window, or come back later with a higher count in the sketch.</p></details>
+<details class="check"><summary>Why can TinyLFU compare a newcomer's frequency with a cached entry's, when the newcomer has never been in the cache?</summary><p>The Count-Min Sketch counts every request for every key, cached or not. It stores no keys, only shared counters, so remembering keys outside the cache costs almost nothing.</p></details>
+<details class="check"><summary>With only lazy expiry, what goes wrong?</summary><p>A key is only checked when someone requests it. Keys that are never requested again are never removed, so memory fills with expired entries. Active expiry removes them in the background.</p></details>
+<details class="check"><summary>After a database write, why delete the cache key and not write the new value into it?</summary><p>Two concurrent writers can update the cache in the opposite order from the database, leaving the older value cached. A delete cannot leave a wrong value: the next read loads whatever the database holds now.</p></details>
+
+<div class="pager">
+  <a class="prev" href="30-storage-engines.html"><div class="dir">← Previous</div><div class="name">30 · Storage engines</div></a>
+  <a class="next" href="32-rate-limiting-scheduling.html"><div class="dir">Next →</div><div class="name">32 · Rate limiting and scheduling</div></a>
+</div>
+</div>
+</body>
+</html>
