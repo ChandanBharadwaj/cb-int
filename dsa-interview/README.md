@@ -53,6 +53,10 @@ Every worked solution and every Part 2 algorithm is mirrored in `code/` as a sta
 
 Each `main` refuses to run without `-ea`, so a check can never pass silently. Helper classes such as `ListNode` are copied into each file on purpose, so every class compiles and runs on its own.
 
+## Python versions
+
+Every Part 2 algorithm also has a standard-library Python 3.11+ version in [`code-py/`](code-py/), with the same self-checks as the Java. Run them all with `./tools/verify_python.sh`. The [`code-py/README.md`](code-py/README.md) notes where Python really differs for a Java developer: no CAS or volatile, the GIL, two different ThreadPoolExecutors, and no AES-GCM in the standard library.
+
 ## Tools for authors
 
 - `tools/AUTHORING.md`: the writing, visual and page-shape rules, plus the page map.
