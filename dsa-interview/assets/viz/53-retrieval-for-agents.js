@@ -341,7 +341,7 @@ function p53section(text, pos) {
 }
 
 DSA.viz('p53-chunker', function (body, k) {
-  var src = 'runbook', text = P53_SAMPLES.runbook, mode = 'recursive', size = 60, overlap = 10, win = 1, sel = 0;
+  var src = 'runbook', text = P53_SAMPLES.runbook, mode = 'recursive', size = 60, overlap = 10, win = 1, sel = 0;   // overlap 10 tokens and a ±1 sentence window: fixed
   var view = k.h('div', { class: 'p53-text', style: { overflow: 'auto' } });
   var tbl = k.h('div', { style: { overflowX: 'auto' } });
   var vars = k.vars();
@@ -411,8 +411,6 @@ DSA.viz('p53-chunker', function (body, k) {
     }[mode];
     out.innerHTML = msg + (sc ? ' Selected chunk ' + (sel + 1) + ': ' + st + ' tokens, chars ' + sc[0] + '\u2013' + sc[1] + ' (the offsets a citation points to).' : '');
     fSize.style.display = mode === 'sentence' ? 'none' : '';
-    fOv.style.display = mode === 'fixed' || mode === 'parent' ? '' : 'none';
-    fWin.style.display = mode === 'sentence' ? '' : 'none';
   }
   function pick(e) {
     var t = e.target.closest('[data-c]'); if (!t) return;
@@ -425,14 +423,16 @@ DSA.viz('p53-chunker', function (body, k) {
     if (v === 'own') { if (!ta.value) ta.value = P53_SAMPLES.runbook; text = ta.value.slice(0, 6000) || ' '; } else text = P53_SAMPLES[v];
     sel = 0; render();
   });
-  var sMode = k.seg([['fixed', 'Fixed + overlap'], ['recursive', 'Recursive'], ['sentence', 'Sentence window'], ['parent', 'Parent-child']], mode, function (v) { mode = v; sel = 0; render(); });
-  var fSize = k.slider({ label: 'Chunk size', min: 20, max: 200, step: 5, value: size, width: 140, fmt: function (v) { return v + ' tok'; }, on: function (v) { size = v; render(); } });
-  var fOv = k.slider({ label: 'Overlap', min: 0, max: 50, value: overlap, width: 140, fmt: function (v) { return v + ' tok'; }, on: function (v) { overlap = v; render(); } });
-  var fWin = k.slider({ label: 'Window', min: 0, max: 3, value: win, width: 140, fmt: function (v) { return '\u00b1' + v; }, on: function (v) { win = v; render(); } });
-  body.appendChild(k.tools(sSrc));
-  body.appendChild(taWrap);
+  var docBox = k.h('div', k.tools(sSrc), taWrap);
+  k.explain('Document', 'What gets chunked. The <b>Markdown runbook</b> has headings and a SQL block, which a good splitter keeps whole; <b>plain prose</b> has only paragraphs and sentences. <b>Your text</b> opens a box: paste up to 6,000 characters of your own.', docBox);
+  var sMode = k.seg([['fixed', 'Fixed + overlap'], ['recursive', 'Recursive'], ['sentence', 'Sentence window'], ['parent', 'Parent-child']], mode, function (v) { mode = v; sel = 0; render(); },
+    { name: 'Strategy', help: '<b>Fixed + overlap</b> cuts every N tokens, wherever that lands, and repeats 10 tokens across each cut (purple). <b>Recursive</b> cuts at headings, then blank lines, then sentence ends, so chunks end cleanly. <b>Sentence window</b> embeds single sentences and hands the model ±1 around a match. <b>Parent-child</b> searches small chunks but returns the larger parent.' });
+  var fSize = k.slider({ label: 'Chunk size', min: 20, max: 200, step: 5, value: size, width: 140, fmt: function (v) { return v + ' tok'; }, on: function (v) { size = v; render(); },
+    help: 'The most tokens one chunk may hold (parents in Parent-child hold 4 times as many). Smaller chunks match a question more sharply but carry less context, and more of them end mid-sentence in Fixed mode; larger ones keep whole sections together but dilute the match.' });
+  k.explain('Click a chunk', 'Selects a chunk in the text or the table: you see its token count and the character offsets a citation would point to. In Sentence window the green sentences around it are what the model gets; in Parent-child its parent is named.');
+  body.appendChild(docBox);
   body.appendChild(k.tools(sMode));
-  body.appendChild(k.tools(fSize, fOv, fWin));
+  body.appendChild(k.tools(fSize));
   body.appendChild(view);
   body.appendChild(p53legend(k, [['var(--accent-soft)', 'chunk'], ['var(--amber-soft)', 'next chunk'], ['var(--purple-soft)', 'overlap: in two chunks'], ['var(--green-soft)', 'window around the match']]));
   body.appendChild(vars.el);
@@ -454,18 +454,20 @@ function p53recall(list, rel, n) {
    2. Hybrid search lab
    ------------------------------------------------------------------ */
 DSA.viz('p53-hybrid', function (body, k) {
-  var preset = P53_PRESETS[0], q = preset.q, mode = 'rrf', K = 60, alpha = 0.5, DEPTH = 20;
+  var preset = P53_PRESETS[0], q = preset.q, mode = 'rrf', K = 60, alpha = 0.5, DEPTH = 20;   // RRF k = 60: fixed
   var lists = k.h('div', { class: 'p53-lists' });
   var tbl = k.h('div', { style: { overflowX: 'auto' } });
   var vars = k.vars();
   var out = k.h('div', { class: 'p53-out' });
-  var fQ = k.input({ label: 'Query', value: q, width: 220, on: function (v) { q = v.trim().slice(0, 120); preset = null; sP.set(null); render(); } });
+  var fQ = k.input({ label: 'Query', value: q, width: 220, on: function (v) { q = v.trim().slice(0, 120); preset = null; sP.set(null); render(); },
+    help: 'Type your own question against the 30 sample pages. Exact rare words (an error code, a setting name) favour BM25; a question in other words than the pages use favours the dense model. Your own query has no relevance marks, so recall is not shown.' });
   var sP = k.seg(P53_PRESETS.map(function (p) { return [p.id, p.label]; }), preset.id, function (v) {
     preset = P53_PRESETS.filter(function (p) { return p.id === v; })[0]; q = preset.q; fQ.input.value = q; render();
-  });
-  var sM = k.seg([['rrf', 'RRF'], ['mm', 'Weighted, min-max'], ['z', 'Weighted, z-score']], mode, function (v) { mode = v; render(); });
-  var fK = k.slider({ label: 'RRF k', min: 1, max: 120, value: K, width: 150, on: function (v) { K = v; render(); } });
-  var fA = k.slider({ label: 'Dense weight \u03b1', min: 0, max: 1, step: 0.05, value: alpha, width: 150, fmt: function (v) { return v.toFixed(2); }, on: function (v) { alpha = v; render(); } });
+  }, { name: 'Example queries', help: 'Queries with the relevant pages marked ✓. <b>Error code</b> needs an exact rare token, which the dense model blurs; <b>Paraphrase</b> uses none of the pages\' words, so BM25 finds only 1 of 4. Compare recall@5 of the three lists.' });
+  var sM = k.seg([['rrf', 'RRF'], ['mm', 'Weighted, min-max'], ['z', 'Weighted, z-score']], mode, function (v) { mode = v; render(); },
+    { name: 'Fusion', help: '<b>RRF</b> uses only ranks: each list adds 1 ÷ (60 + rank), so a page both lists rank fairly high wins. <b>Weighted</b> rescales each list\'s scores (min-max or z-score) and adds them with weight α, so it rewards how far ahead a page is, not just its place.' });
+  var fA = k.slider({ label: 'Dense weight \u03b1', name: 'Dense weight α', min: 0, max: 1, step: 0.05, value: alpha, width: 150, fmt: function (v) { return v.toFixed(2); }, on: function (v) { alpha = v; render(); },
+    help: 'Weighted fusion only: the share of the dense score, the rest is BM25. At 0 only BM25 counts, at 1 only dense. On Paraphrase with min-max, move it to 0.8: the top 3 are all relevant and recall@5 reaches 4/4.' });
   function li(r, rel, kind) {
     var d = P53_DOCS[r.i];
     return '<li>' + k.esc(p53short(d[1], 34)) + (rel && rel[r.id] ? ' <span class="p53-ok">\u2713</span>' : '') + '<span class="s">' + r.s.toFixed(kind === 'b' ? 2 : 3) + '</span></li>';
@@ -490,18 +492,17 @@ DSA.viz('p53-hybrid', function (body, k) {
     var rb = p53recall(B, rel, 5), rd = p53recall(D, rel, 5), rf = p53recall(F, rel, 5);
     vars.set(preset ? { 'recall@5 BM25': rb, 'recall@5 dense': rd, 'recall@5 fused': rf } : { 'BM25 matches': B.length, 'fused list': F.length });
     var msg = '';
-    if (mode === 'rrf') msg = 'Each list gives a document 1 \u00f7 (' + K + ' + rank). ' + (F[0] ? 'The top result gets ' + (F[0].ranks[0] ? '1/(' + K + '+' + F[0].ranks[0] + ')' : '0') + ' + ' + (F[0].ranks[1] ? '1/(' + K + '+' + F[0].ranks[1] + ')' : '0') + ' = ' + F[0].s.toFixed(4) + '. ' : '') + (K < 10 ? 'With a small k, rank 1 in either list counts far more than rank 5: one list can win on its own.' : 'With k = ' + K + ', ranks 1 and 5 differ by little, so a document that both lists rank fairly well beats one that only one list ranks first.');
+    if (mode === 'rrf') msg = 'Each list gives a document 1 \u00f7 (' + K + ' + rank). ' + (F[0] ? 'The top result gets ' + (F[0].ranks[0] ? '1/(' + K + '+' + F[0].ranks[0] + ')' : '0') + ' + ' + (F[0].ranks[1] ? '1/(' + K + '+' + F[0].ranks[1] + ')' : '0') + ' = ' + F[0].s.toFixed(4) + '. ' : '') + 'With k = ' + K + ', ranks 1 and 5 differ by little, so a document that both lists rank fairly well beats one that only one list ranks first.';
     else msg = 'Each list\u2019s raw scores are rescaled (' + (mode === 'z' ? 'z-score: minus the mean, divided by the standard deviation' : 'min-max: the best becomes 1, the worst in the list 0') + '), then fused = ' + (1 - alpha).toFixed(2) + ' \u00d7 BM25 + ' + alpha.toFixed(2) + ' \u00d7 dense. Raw BM25 here runs from 0 to about ' + (B[0] ? B[0].s.toFixed(1) : '0') + ' and cosine from 0 to ' + (D[0] ? D[0].s.toFixed(2) : '0') + ': added raw, BM25 would decide alone.';
     if (preset && preset.id === 'code') msg += ' <b>Error code:</b> BM25 puts both 53300 pages first because the rare term has a high idf; the toy dense model sees \u201csome code\u201d and ranks another error first.';
-    if (preset && preset.id === 'para') msg += ' <b>Paraphrase:</b> no page says \u201cturns away\u201d or \u201clogins\u201d, so BM25 finds only pages that share \u201cdatabase\u201d; dense maps the words to the same ideas and finds all three.' + (mode === 'rrf' ? ' Notice that RRF still lifts two BM25-only pages above them: try weighted fusion with \u03b1 = 0.8.' : '');
+    if (preset && preset.id === 'para') msg += ' <b>Paraphrase:</b> no page says \u201cturns away\u201d or \u201clogins\u201d, so BM25 finds only pages that share \u201cdatabase\u201d; dense maps the words to the same ideas and finds all three.' + (mode === 'rrf' ? ' Notice that RRF still puts BM25\u2019s top two pages, both irrelevant, at ranks 2 and 3: try weighted fusion with \u03b1 = 0.8.' : '');
     out.innerHTML = msg;
-    fK.style.display = mode === 'rrf' ? '' : 'none';
     fA.style.display = mode === 'rrf' ? 'none' : '';
   }
   body.appendChild(k.tools(sP));
   body.appendChild(k.tools(fQ));
   body.appendChild(k.tools(sM));
-  body.appendChild(k.tools(fK, fA));
+  body.appendChild(k.tools(fA));
   body.appendChild(lists);
   body.appendChild(tbl);
   body.appendChild(p53legend(k, [['var(--amber)', 'BM25 part'], ['var(--accent)', 'dense part'], ['var(--green)', '\u2713 judged relevant']]));
@@ -566,8 +567,10 @@ DSA.viz('p53-mmr', function (body, k) {
     if (i === frames.length - 1) txt += ' Relevance alone would have taken ' + relOrder.length + ' in the order ' + relOrder.map(function (id) { return P53_DOCS[P53_BYID[id]][1].split(/[,(]/)[0].trim(); }).join(', ') + '.';
     say(txt);
   }
-  var sQ = k.seg([['size', 'Query: pool size and max_connections'], ['exh', 'Query: pool exhausted']], qid, function (v) { qid = v; build(); });
-  var fL = k.slider({ label: '\u03bb (relevance weight)', min: 0, max: 1, step: 0.05, value: lambda, width: 170, fmt: function (v) { return v.toFixed(2); }, on: function (v) { lambda = v; build(); } });
+  var sQ = k.seg([['size', 'Query: pool size and max_connections'], ['exh', 'Query: pool exhausted']], qid, function (v) { qid = v; build(); },
+    { name: 'Query', help: 'Two questions over the same sample pages. Each brings back near-copies (a page and its archived or wiki copy) among its eight candidates, which is exactly what MMR is for.' });
+  var fL = k.slider({ label: '\u03bb (relevance weight)', name: 'λ', min: 0, max: 1, step: 0.05, value: lambda, width: 170, fmt: function (v) { return v.toFixed(2); }, on: function (v) { lambda = v; build(); },
+    help: 'How much relevance counts against redundancy. At 1 MMR is plain ranking by relevance, so both copies of a page take two of the five slots. Lower it and a candidate pays for being similar to what is already picked: copies drop back, other pages move up. Too low and barely relevant pages get in just for being different.' });
   body.appendChild(k.tools(sQ));
   body.appendChild(k.tools(fL));
   body.appendChild(tbl);
@@ -605,7 +608,7 @@ function p53edges(chosen) {
   return front.concat(back);
 }
 DSA.viz('p53-packer', function (body, k) {
-  var qid = 'hikari', budget = 300, how = 'greedy', order = 'score';
+  var qid = 'hikari', budget = 300, how = 'greedy', order = 'score';   // the pool-timeout query: fixed
   var bar = k.h('div', { class: 'p53-win', role: 'img', 'aria-label': 'the context window filled with chunks' });
   var tbl = k.h('div', { style: { overflowX: 'auto' } });
   var vars = k.vars();
@@ -638,11 +641,12 @@ DSA.viz('p53-packer', function (body, k) {
       (how !== 'dp' ? (gap > 0.005 ? ' <span class="bad">It reaches ' + val.toFixed(2) + ' where the best possible is ' + optV.toFixed(2) + '.</span>' : ' <span class="ok">Here it matches the best possible total, ' + optV.toFixed(2) + '.</span>') : '') +
       (order === 'edges' ? ' Order: the best chunk first, the second best last, the weakest in the middle (the green blocks are ranks 1 and 2).' : ' Order: by score, best first.');
   }
-  var sQ = k.seg([['hikari', 'Query: pool timeout'], ['para', 'Query: refuses logins']], qid, function (v) { qid = v; render(); });
-  var fB = k.slider({ label: 'Token budget', min: 100, max: 900, step: 10, value: budget, width: 170, fmt: function (v) { return v + ' tok'; }, on: function (v) { budget = v; render(); } });
-  var sH = k.seg([['greedy', 'Greedy by score'], ['density', 'Greedy by score per token'], ['dp', 'Exact (DP)']], how, function (v) { how = v; render(); });
-  var sO = k.seg([['score', 'Order by score'], ['edges', 'Best at both ends']], order, function (v) { order = v; render(); });
-  body.appendChild(k.tools(sQ));
+  var fB = k.slider({ label: 'Token budget', min: 100, max: 900, step: 10, value: budget, width: 170, fmt: function (v) { return v + ' tok'; }, on: function (v) { budget = v; render(); },
+    help: 'The tokens the prompt may use, including 60 for the instructions and the question. Each chunk has a score and a size, so this is a knapsack problem: at 300 tokens one long chunk can crowd out two short ones that together score more.' });
+  var sH = k.seg([['greedy', 'Greedy by score'], ['density', 'Greedy by score per token'], ['dp', 'Exact (DP)']], how, function (v) { how = v; render(); },
+    { name: 'Packing rule', help: '<b>Greedy by score</b> takes the best chunks first and stops caring about size. <b>Score per token</b> prefers small, useful chunks and usually comes close. <b>Exact (DP)</b> is the 0/1 knapsack: it finds the best total score that fits, which is cheap here because there are only a few chunks and a few hundred tokens.' });
+  var sO = k.seg([['score', 'Order by score'], ['edges', 'Best at both ends']], order, function (v) { order = v; render(); },
+    { name: 'Order', help: 'Where the chosen chunks go in the prompt. Models use the start and the end of a long context better than the middle, so <b>Best at both ends</b> puts rank 1 first, rank 2 last and the weakest in the middle. The chunks chosen do not change, only their places.' });
   body.appendChild(k.tools(fB));
   body.appendChild(k.tools(sH));
   body.appendChild(k.tools(sO));
@@ -658,7 +662,7 @@ DSA.viz('p53-packer', function (body, k) {
    5. Evaluation: recall@k, precision@k, MRR, nDCG
    ------------------------------------------------------------------ */
 DSA.viz('p53-eval', function (body, k) {
-  var qid = 'para', how = 'bm25', K = 5, grades = {};
+  var qid = 'para', how = 'bm25', K = 5, grades = {};   // metrics at k = 5: fixed
   var tbl = k.h('div', { style: { overflowX: 'auto' } });
   var form = k.h('div', { class: 'p53-out' });
   var vars = k.vars();
@@ -699,12 +703,14 @@ DSA.viz('p53-eval', function (body, k) {
     var tr = e.target.closest('tr[data-id]'); if (!tr) return;
     var id = tr.getAttribute('data-id'); grades[id] = ((grades[id] || 0) + 1) % 3; render();
   });
-  var sQ = k.seg(P53_PRESETS.map(function (p) { return [p.id, p.label]; }), qid, function (v) { qid = v; reset(); render(); });
-  var sH = k.seg([['bm25', 'BM25'], ['dense', 'Dense'], ['hybrid', 'Hybrid (RRF)']], how, function (v) { how = v; render(); });
-  var fK = k.slider({ label: 'k', min: 1, max: 10, value: K, width: 140, on: function (v) { K = v; render(); } });
-  var bR = k.button('Reset grades', function () { reset(); render(); });
+  var sQ = k.seg(P53_PRESETS.map(function (p) { return [p.id, p.label]; }), qid, function (v) { qid = v; reset(); render(); },
+    { name: 'Test query', help: 'Loads a query with its judged grades (2 = answers it, 1 = helps, 0 = no use). The metrics compare the retriever\'s top 5 against these grades, the way an evaluation set of real questions would.' });
+  var sH = k.seg([['bm25', 'BM25'], ['dense', 'Dense'], ['hybrid', 'Hybrid (RRF)']], how, function (v) { how = v; render(); },
+    { name: 'Retriever', help: 'Which ranked list is graded. Same query, same grades: only the order changes, and each metric reacts differently. Recall@5 counts how many relevant pages made the top 5; nDCG@5 also cares whether the best ones are near the top.' });
+  var bR = k.button('Reset', function () { reset(); render(); });
+  k.explain('Click a row', 'Changes that result\'s grade: 0, 1, 2, then back to 0. A grade-2 page at rank 1 adds 2/log₂2 = 2 to DCG, the same page at rank 4 only 2/log₂5 = 0.86, which is why nDCG rewards putting the best pages first.');
   body.appendChild(k.tools(sQ));
-  body.appendChild(k.tools(sH, fK, bR));
+  body.appendChild(k.tools(sH, bR));
   body.appendChild(tbl);
   body.appendChild(vars.el);
   body.appendChild(form);
@@ -727,8 +733,8 @@ function p53expMin(n, p, L) {
   return e + L * Math.max(0, 1 - cum);
 }
 DSA.viz('p53-filter', function (body, k) {
-  var NARROW = p53narrow(), W = NARROW ? 340 : 440, H = 230, XL = 40, XR = W - 12, YT = 14, YB = 180;
-  var sel = 2, ef = 40, LIM = 10, iter = true, ROWS = 1000000, MAXT = 20000;   // sel in percent
+  var NARROW = p53narrow(), W = NARROW ? 340 : 440, H = 230, XL = 40, XR = W - 12, YT = 34, YB = 180;
+  var sel = 2, ef = 40, LIM = 10, iter = true, ROWS = 1000000, MAXT = 20000;   // sel in percent; LIMIT 10: fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'rows returned against the share of rows that pass the filter' });
   var vars = k.vars();
   var out = k.h('div', { class: 'p53-out' });
@@ -753,7 +759,7 @@ DSA.viz('p53-filter', function (body, k) {
     var ro = rowsOff(sel), ri = rowsIter(sel);
     svg.appendChild(k.s('circle', { class: 'p53-dot ok', cx: sx(sel), cy: sy(ri), r: 5 }));
     svg.appendChild(k.s('circle', { class: 'p53-dot bad', cx: sx(sel), cy: sy(ro), r: 5 }));
-    svg.appendChild(p53lab(k, XL + 4, YT - 2, 'rows returned (LIMIT ' + LIM + ')', ''));
+    svg.appendChild(p53lab(k, XL + 4, 12, 'rows returned (LIMIT ' + LIM + ')', ''));
     var visited = Math.min(MAXT, Math.max(ef, Math.ceil(LIM / (sel / 100))));
     var exact = Math.round(ROWS * sel / 100);
     var shown = iter ? ri : ro;
@@ -764,12 +770,14 @@ DSA.viz('p53-filter', function (body, k) {
     if (sel <= 0.5) msg += ' At this selectivity an exact search is the better plan: a B-tree on the filter column finds the ' + exact.toLocaleString('en-US') + ' matching rows and computes ' + exact.toLocaleString('en-US') + ' distances.';
     out.innerHTML = msg;
   }
-  var fS = k.slider({ label: 'Rows passing the filter', min: -2, max: 2, step: 0.1, value: Math.log10(sel), width: 170, fmt: function (v) { var p = Math.pow(10, v); return (p < 0.1 ? p.toFixed(2) : p < 1 ? p.toFixed(1) : Math.round(p)) + '%'; }, on: function (v) { sel = Math.pow(10, v); render(); } });
-  var fE = k.slider({ label: 'hnsw.ef_search', min: 10, max: 400, step: 10, value: ef, width: 150, on: function (v) { ef = v; render(); } });
-  var fL = k.slider({ label: 'LIMIT', min: 5, max: 50, step: 5, value: LIM, width: 130, on: function (v) { LIM = v; render(); } });
-  var sI = k.seg([[false, 'One pass (iterative off)'], [true, 'Iterative scan']], iter, function (v) { iter = v; render(); });
+  var fS = k.slider({ label: 'Rows passing the filter', name: 'Rows passing', min: -2, max: 2, step: 0.1, value: Math.log10(sel), width: 170, fmt: function (v) { var p = Math.pow(10, v); return (p < 0.1 ? p.toFixed(2) : p < 1 ? p.toFixed(1) : Math.round(p)) + '%'; }, on: function (v) { sel = Math.pow(10, v); render(); },
+    help: 'The share of the 1 million rows that match the WHERE clause, on a log scale. The index does not know about the filter, so the more selective it is, the fewer of the nearest neighbours it finds survive. Below about 0.5% an exact search on a B-tree index is the better plan.' });
+  var fE = k.slider({ label: 'hnsw.ef_search', min: 10, max: 400, step: 10, value: ef, width: 150, on: function (v) { ef = v; render(); },
+    help: 'How many nearest candidates one index pass collects before the filter runs. In one pass only ef_search × (share passing) survive on average, so the red curve moves left as you raise it: more rows come back for a selective filter, at the cost of a slower search.' });
+  var sI = k.seg([[false, 'One pass (iterative off)'], [true, 'Iterative scan']], iter, function (v) { iter = v; render(); },
+    { name: 'Scan', help: '<b>One pass</b>: walk the index once, then filter; if too few rows pass you silently get fewer than 10. <b>Iterative scan</b>: keep walking until 10 rows pass or 20,000 tuples have been visited, so the green curve stays at 10 until the filter becomes very selective.' });
   body.appendChild(k.tools(fS));
-  body.appendChild(k.tools(fE, fL));
+  body.appendChild(k.tools(fE));
   body.appendChild(k.tools(sI));
   body.appendChild(k.stage(svg));
   body.appendChild(p53legend(k, [['var(--v-bad)', 'one pass: ef_search candidates, then filter'], ['var(--v-done)', 'iterative scan, capped at max_scan_tuples']]));

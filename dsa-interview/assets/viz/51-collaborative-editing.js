@@ -226,6 +226,7 @@ function p51textIn(k, value, label, on, o) {
   var f = k.h('label', { class: 'viz-field', style: { flex: '1 1 ' + (o.width || 200) + 'px' } }, o.html ? k.h('span', { html: o.html }) : label, inp);
   f.input = inp;
   f.bad = function (yes) { inp.style.borderColor = yes ? 'var(--red)' : ''; };
+  if (o.help) k.explain(o.name || label, o.help, f);
   return f;
 }
 function p51strip(k, doc, wrongSet) {
@@ -267,10 +268,13 @@ DSA.viz('p51-sync', function (body, k) {
 
   var fBase = p51textIn(k, '', 'Start text (both have it)', function (v) {
     base = v; aText = v; bText = v; aOps = []; bOps = []; uid = 0; fA.input.value = v; fB.input.value = v; run();
-  }, { width: 240, max: 24 });
-  var fA = p51textIn(k, '', 'Alice edits offline', function (v) { if (aOps.length > 80) { fA.input.value = aText; return; } typeA(v); run(); }, { width: 200, max: 30, html: '<span class="p51-who-a">Alice</span> edits, offline' });
-  var fB = p51textIn(k, '', 'Bob edits offline', function (v) { if (bOps.length > 80) { fB.input.value = bText; return; } typeB(v); run(); }, { width: 200, max: 30, html: '<span class="p51-who-b">Bob</span> edits, offline' });
-  var seg = k.seg([['team', 'Edits far apart'], ['same', 'Same spot'], ['fix', 'Fix and extend']], 'team', function (v) { load(PRESETS[v]); });
+  }, { width: 240, max: 24, name: 'Start text',
+    help: 'The text both people had before going offline, up to 24 characters. Typing here starts over: both copies become this text and the edit lists empty, so you can build your own case from scratch.' });
+  var EDITS = 'Each box is one person\'s offline copy; every keystroke is recorded as an insert or delete at an index (listed above the results). Type in both near the same spot and card 1 breaks: an index from one copy points at different text in the other. Cards 2 and 3 keep both copies equal and every typed character.';
+  var fA = p51textIn(k, '', 'Alice edits offline', function (v) { if (aOps.length > 80) { fA.input.value = aText; return; } typeA(v); run(); }, { width: 200, max: 30, html: '<span class="p51-who-a">Alice</span> edits, offline', name: 'Alice and Bob', help: EDITS });
+  var fB = p51textIn(k, '', 'Bob edits offline', function (v) { if (bOps.length > 80) { fB.input.value = bText; return; } typeB(v); run(); }, { width: 200, max: 30, html: '<span class="p51-who-b">Bob</span> edits, offline', name: 'Alice and Bob', help: EDITS });
+  var seg = k.seg([['team', 'Edits far apart'], ['same', 'Same spot'], ['fix', 'Fix and extend']], 'team', function (v) { load(PRESETS[v]); },
+    { name: 'Example', help: 'Loads a start text and two sets of edits. <b>Edits far apart</b>: one edit near each end. <b>Same spot</b>: both type at the end, so the order of the two insertions must be decided the same way on both copies. <b>Fix and extend</b>: one fixes a typo while the other appends.' });
   var log = k.h('div', { class: 'p51-log' });
   var res = k.h('div', { class: 'p51-res' });
   body.appendChild(k.tools(k.h('span', { class: 'viz-label', text: 'Example' }), seg));
@@ -359,12 +363,16 @@ DSA.viz('p51-merge', function (body, k) {
   var O0 = 'server.port=8081\ndb.url=jdbc:postgresql://db/app\ndb.pool=20\ncache.ttl=60\nlog.level=INFO';
   var T0 = 'server.port=8080\ndb.url=jdbc:postgresql://db/app\ndb.pool=15\ncache.ttl=60\nlog.level=DEBUG\nfeature.x=true';
   var style = 'diff3';
+  var FILES = 'The three versions of one config file, up to 40 lines each. A line changed on one side only is taken from that side; a line changed on both sides in different ways becomes a conflict hunk. Edit the same line differently in ours and theirs to add a conflict; make them equal and it disappears.';
   var fB = p51ta(k, B0, 'Base (the merge base)', run), fO = p51ta(k, O0, 'Ours (your branch)', run), fT = p51ta(k, T0, 'Theirs (their branch)', run);
-  var seg = k.seg([['diff3', 'conflictStyle = diff3'], ['merge', 'conflictStyle = merge']], style, function (v) { style = v; run(); });
+  var files = k.tools(fB, fO, fT);
+  k.explain('Base, ours, theirs', FILES, files);
+  var seg = k.seg([['diff3', 'conflictStyle = diff3'], ['merge', 'conflictStyle = merge']], style, function (v) { style = v; run(); },
+    { name: 'Conflict style', help: 'How Git writes a conflict. <b>merge</b> shows only ours and theirs. <b>diff3</b> adds the <code>|||||||</code> base section, so you can see what each side changed: if ours equals the base, only theirs really changed that line.' });
   var out = k.h('div', { class: 'p51-out' });
   var vars = k.vars();
   var note = k.h('div', { class: 'p51-small' });
-  body.appendChild(k.tools(fB, fO, fT));
+  body.appendChild(files);
   body.appendChild(k.tools(seg));
   body.appendChild(out);
   body.appendChild(vars.el);
@@ -436,7 +444,7 @@ function p51tp2Search(rnd, tries) {
 }
 DSA.viz('p51-ot', function (body, k) {
   var NARROW = p51narrow(), W = NARROW ? 340 : 440, H = 236;
-  var base = 'abcdef', A = { t: 'ins', p: 2, c: 'X', s: 1 }, B = { t: 'ins', p: 2, c: 'Y', s: 2 }, mode = 'ot', swap = false;
+  var base = 'abcdef', A = { t: 'ins', p: 2, c: 'X', s: 1 }, B = { t: 'ins', p: 2, c: 'Y', s: 2 }, mode = 'ot';
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'transform square: two paths from the start text to the merged text' });
   var bw = NARROW ? 124 : 150, xl = 4, xr = W - 4 - bw, yt = 6, yb = 150, bh = 40;
   function box(x, y, h) { var r = k.s('rect', { class: 'p51-box', x: x, y: y, width: bw, height: h, rx: 8 }); svg.appendChild(r); return r; }
@@ -460,35 +468,35 @@ DSA.viz('p51-ot', function (body, k) {
   function opControls(which) {
     var op = which === 'A' ? A : B;
     var kind = k.seg([['ins', 'insert'], ['del', 'delete']], op.t, function (v) { op.t = v; sync(); draw(); });
-    var pos = k.slider({ label: which === 'A' ? 'Alice: position' : 'Bob: position', min: 0, max: base.length, value: op.p, width: 140, on: function (v) { op.p = v; draw(); } });
-    var ch = p51textIn(k, op.c, which + ' char', function (v) { if (v.length === 1) { op.c = v; ch.bad(false); draw(); } else ch.bad(true); }, { width: 60, max: 1, html: (which === 'A' ? '<span class="p51-who-a">Alice</span>' : '<span class="p51-who-b">Bob</span>') + ' types' });
-    function sync() { var mx = op.t === 'ins' ? base.length : base.length - 1; pos.input.max = mx; if (op.p > mx) { op.p = mx; pos.set(mx); } ch.style.display = op.t === 'ins' ? '' : 'none'; }
-    return { el: k.tools(k.h('span', { class: 'viz-label', html: which === 'A' ? '<span class="p51-who-a">Alice</span>' : '<span class="p51-who-b">Bob</span>' }), kind, pos, ch), sync: sync };
+    var pos = k.slider({ label: 'position', min: 0, max: base.length, value: op.p, width: 140, on: function (v) { op.p = v; draw(); } });
+    function sync() { var mx = op.t === 'ins' ? base.length : base.length - 1; pos.input.max = mx; if (op.p > mx) { op.p = mx; pos.set(mx); } }
+    var row = k.tools(k.h('span', { class: 'viz-label', html: which === 'A' ? '<span class="p51-who-a">Alice</span>' : '<span class="p51-who-b">Bob</span>' }), kind, pos);
+    if (which === 'A') k.explain('Alice\'s edit', 'One edit on <code>abcdef</code>: insert <b>X</b> before the given index, or delete the character at it. Alice is site 1. Move it and watch the two labels on the right: B\u2032 is Bob\'s edit with its index shifted past Alice\'s.', row);
+    else k.explain('Bob\'s edit', 'The same for Bob, who inserts <b>Y</b> and is site 2. Put both inserts at the same index: that is a tie, and the lower site id (Alice) goes first on both paths. Make both delete the same index: the second delete becomes a no-op.', row);
+    return { el: row, sync: sync };
   }
   var cA = opControls('A'), cB = opControls('B');
-  var fBase = p51textIn(k, base, 'Start text', function (v) {
-    if (!/^[^\s]{1,10}$/.test(v)) { fBase.bad(true); return; }
-    fBase.bad(false); base = v; cA.sync(); cB.sync(); draw();
-  }, { width: 120, max: 10 });
-  var modeSeg = k.seg([['ot', 'Transform'], ['naive', 'Apply as is']], mode, function (v) { mode = v; draw(); });
-  var swapSeg = k.seg([['n', 'Alice = site 1'], ['y', 'Alice = site 2']], 'n', function (v) { swap = v === 'y'; draw(); });
-  body.appendChild(k.tools(fBase, modeSeg, swapSeg));
+  var modeSeg = k.seg([['ot', 'Transform'], ['naive', 'Apply as is']], mode, function (v) { mode = v; draw(); },
+    { name: 'Transform or not', help: '<b>Transform</b> shifts each incoming edit past the edit already applied, so both paths end at the same text (rule TP1). <b>Apply as is</b> uses the original indexes: as soon as one edit lands at or before the other\'s index, the bottom box turns red because the two copies disagree.' });
+  body.appendChild(k.tools(modeSeg));
   body.appendChild(cA.el);
   body.appendChild(cB.el);
   body.appendChild(k.stage(svg));
   body.appendChild(note);
-  body.appendChild(k.tools(k.button('Test TP1 on 2,000 random pairs', function () {
+  var tests = k.tools(k.button('Test TP1 on 2,000 random pairs', function () {
     var f = p51tp1Random(k.rng(Date.now() % 100000), 2000);
     test.innerHTML = '<b>' + (f ? f + ' failures' : 'All 2,000 pairs converged.') + '</b> Each pair: random start text, a random insert or delete for each person, both orders applied with the transform.';
   }), k.button('Search for a TP2 failure', function () {
     var r = p51tp2Search(k.rng(7 + Math.floor(Math.random() * 1000)), 200000);
     test.innerHTML = r ? 'Found one. Start <code>' + r.s + '</code>; three people make <code>' + p51opTxt(r.a) + '</code> (site 1), <code>' + p51opTxt(r.b) + '</code> (site 2) and <code>' + p51opTxt(r.c) + '</code> (site 3). Transforming the third op past the other two in one order gives <code>' + p51opTxt(r.c1) + '</code> and the text <b>' + r.r1 + '</b>; the other order gives <code>' + p51opTxt(r.c2) + '</code> and <b>' + r.r2 + '</b>. These simple functions satisfy TP1 but not TP2, so they need a central server that fixes one order.' : 'No failure found in this run; press again.';
-  })));
+  }));
+  k.explain('Test buttons', '<b>TP1</b> runs 2,000 random pairs of edits through the square and finds no failure: two people always converge. <b>TP2</b> searches with three people and finds a case where transforming the third edit in two different orders gives two different texts. That is why practical OT systems route every edit through one server that fixes the order.', tests);
+  body.appendChild(tests);
   body.appendChild(test);
   cA.sync(); cB.sync();
 
   function draw() {
-    var a = { t: A.t, p: A.p, c: A.c, s: swap ? 2 : 1, u: 'a' }, b = { t: B.t, p: B.p, c: B.c, s: swap ? 1 : 2, u: 'b' };
+    var a = { t: A.t, p: A.p, c: A.c, s: 1, u: 'a' }, b = { t: B.t, p: B.p, c: B.c, s: 2, u: 'b' };
     var ap = mode === 'ot' ? p51T(a, b) : a, bp = mode === 'ot' ? p51T(b, a) : b;
     var d0 = p51mkDoc(base), dA = p51mkDoc(base), dB = p51mkDoc(base), dAB = p51mkDoc(base), dBA = p51mkDoc(base);
     p51apply(dA, a); p51apply(dB, b);
@@ -633,11 +641,12 @@ DSA.viz('p51-server', function (body, k) {
   var gDots = k.s('g'); svg.appendChild(gDots);
   var vars = k.vars();
   var flight = k.h('div', { class: 'p51-log' });
-  var fBase = p51textIn(k, base, 'Start text', function (v) { if (/^[^\s]{1,6}$/.test(v)) { fBase.bad(false); base = v; rebuild(); } else fBase.bad(true); }, { width: 90, max: 6 });
-  var fA = p51textIn(k, wa, 'Alice types', function (v) { if (/^[^\s]{1,4}$/.test(v)) { fA.bad(false); wa = v; rebuild(); } else fA.bad(true); }, { width: 90, max: 4, html: '<span class="p51-who-a">Alice</span> types' });
-  var fB = p51textIn(k, wb, 'Bob types', function (v) { if (/^[^\s]{1,4}$/.test(v)) { fB.bad(false); wb = v; rebuild(); } else fB.bad(true); }, { width: 90, max: 4, html: '<span class="p51-who-b">Bob</span> types' });
-  var sl = k.slider({ label: 'latency (ticks)', min: 1, max: 6, value: lat, width: 140, on: function (v) { lat = v; rebuild(); } });
-  body.appendChild(k.tools(fBase, fA, fB, sl));
+  var TYPES = 'What each person types into <code>cat</code>, 1 to 4 characters, one per tick: Alice at the start, Bob at the end. A longer word means more keystrokes arrive while the first one is still waiting for its ack, so more of them pile up in the buffer.';
+  var fA = p51textIn(k, wa, 'Alice types', function (v) { if (/^[^\s]{1,4}$/.test(v)) { fA.bad(false); wa = v; rebuild(); } else fA.bad(true); }, { width: 90, max: 4, html: '<span class="p51-who-a">Alice</span> types', name: 'Alice types, Bob types', help: TYPES });
+  var fB = p51textIn(k, wb, 'Bob types', function (v) { if (/^[^\s]{1,4}$/.test(v)) { fB.bad(false); wb = v; rebuild(); } else fB.bad(true); }, { width: 90, max: 4, html: '<span class="p51-who-b">Bob</span> types', name: 'Alice types, Bob types', help: TYPES });
+  var sl = k.slider({ label: 'latency (ticks)', name: 'Latency', min: 1, max: 6, value: lat, width: 140, on: function (v) { lat = v; rebuild(); },
+    help: 'How many ticks each message takes to arrive. A client keeps only one op in flight, so while it waits for the ack its new keystrokes go into the buffer. At 1 tick Alice\'s buffer holds one op at most and she sends 3 messages for <b>big</b>; from 2 ticks on, <b>i</b> and <b>g</b> wait together and go as one message, so she sends 2.' });
+  body.appendChild(k.tools(fA, fB, sl));
   body.appendChild(k.stage(svg));
   body.appendChild(flight);
   body.appendChild(vars.el);
@@ -689,10 +698,9 @@ DSA.viz('p51-rga', function (body, k) {
       if (op) pend.push(op);
     });
   }
-  var fBase = p51textIn(k, base, 'Start text', function (v) { if (/^.{1,8}$/.test(v)) { fBase.bad(false); base = v; reset(); last = 'New start text: every character got an id from site S.'; paint(); } else fBase.bad(true); }, { width: 110, max: 8 });
-  var fA = p51textIn(k, base, 'Replica A', function (v) { if (v.length > 16) { fA.input.value = tA; return; } edit(rA, tA, v, pendA, 1); tA = v; view = 'A'; vSeg.set('A'); last = 'Alice edited replica A. ' + pendA.length + ' op' + (pendA.length === 1 ? '' : 's') + ' waiting to be sent.'; paint(); }, { width: 150, max: 16, html: '<span class="p51-who-a">Alice</span>\u2019s replica (A)' });
-  var fB = p51textIn(k, base, 'Replica B', function (v) { if (v.length > 16) { fB.input.value = tB; return; } edit(rB, tB, v, pendB, 2); tB = v; view = 'B'; vSeg.set('B'); last = 'Bob edited replica B. ' + pendB.length + ' op' + (pendB.length === 1 ? '' : 's') + ' waiting to be sent.'; paint(); }, { width: 150, max: 16, html: '<span class="p51-who-b">Bob</span>\u2019s replica (B)' });
-  var vSeg = k.seg([['A', 'Show replica A'], ['B', 'Show replica B']], view, function (v) { view = v; paint(); });
+  var REPL = 'Each person\'s own copy, up to 16 characters. Type in one and the lists below show that replica: every new character gets an id (A5, B6, …) and names the id to its left; a deleted one stays as a dashed tombstone. Nothing reaches the other replica until you press Sync.';
+  var fA = p51textIn(k, base, 'Replica A', function (v) { if (v.length > 16) { fA.input.value = tA; return; } edit(rA, tA, v, pendA, 1); tA = v; view = 'A'; last = 'Alice edited replica A. ' + pendA.length + ' op' + (pendA.length === 1 ? '' : 's') + ' waiting to be sent.'; paint(); }, { width: 150, max: 16, html: '<span class="p51-who-a">Alice</span>\u2019s replica (A)', name: 'Replicas A and B', help: REPL });
+  var fB = p51textIn(k, base, 'Replica B', function (v) { if (v.length > 16) { fB.input.value = tB; return; } edit(rB, tB, v, pendB, 2); tB = v; view = 'B'; last = 'Bob edited replica B. ' + pendB.length + ' op' + (pendB.length === 1 ? '' : 's') + ' waiting to be sent.'; paint(); }, { width: 150, max: 16, html: '<span class="p51-who-b">Bob</span>\u2019s replica (B)', name: 'Replicas A and B', help: REPL });
   function syncNow() {
     var msgs = [];
     hotKeys = {};
@@ -705,24 +713,25 @@ DSA.viz('p51-rga', function (body, k) {
     paint();
   }
   function preset() {
-    base = 'cat'; fBase.input.value = base; reset();
+    reset();
     edit(rA, tA, 'crat', pendA, 1); tA = 'crat'; fA.input.value = tA;
     edit(rB, tB, 'coat', pendB, 2); tB = 'coat'; fB.input.value = tB;
     syncNow();
     edit(rA, tA, 'corat!', pendA, 1); tA = 'corat!'; fA.input.value = tA;
     edit(rB, tB, 'crat', pendB, 2); tB = 'crat'; fB.input.value = tB;
     last = 'Round 1 (already synced): Alice typed r and Bob typed o, both right after c. Both name S1 as their reference; Bob\u2019s B4 beats Alice\u2019s A4, so both replicas read corat. Round 2: Alice adds ! and Bob deletes o. Press Sync.';
-    view = 'A'; vSeg.set('A');
+    view = 'A';
     paint();
   }
   var strip = k.h('div', { class: 'p51-ids' });
   var tree = k.h('div', { class: 'p51-tree' });
   var note = k.h('div', { class: 'p51-small' });
   var vars = k.vars();
-  body.appendChild(k.tools(fBase, fA, fB));
-  body.appendChild(k.tools(k.button('Sync both ways', syncNow, 'primary'), k.button('Same-spot example', preset), k.button('Reset', function () { reset(); last = 'Reset to the start text.'; paint(); }), vSeg));
+  var stripLabel = k.h('div', { class: 'viz-label' });
+  body.appendChild(k.tools(fA, fB));
+  body.appendChild(k.tools(k.button('Sync both ways', syncNow, 'primary', 'Delivers every waiting op to the other replica. Each one is placed after the id it names; when two inserts name the same id, the bigger id goes first on both sides, so the two texts come out equal without any server.'), k.button('Reset', preset)));
   body.appendChild(note);
-  body.appendChild(k.h('div', { class: 'viz-label', text: 'Characters in list order, with ids (deleted ones stay as tombstones)' }));
+  body.appendChild(stripLabel);
   body.appendChild(strip);
   body.appendChild(k.h('div', { class: 'viz-label', text: 'Insert-after tree, one row per run (read top to bottom for the text)' }));
   body.appendChild(tree);
@@ -731,6 +740,7 @@ DSA.viz('p51-rga', function (body, k) {
   function paint() {
     var r = view === 'A' ? rA : rB;
     note.innerHTML = last;
+    stripLabel.textContent = 'Replica ' + view + ': characters in list order, with ids (deleted ones stay as tombstones)';
     strip.textContent = '';
     r.nodes.forEach(function (n) {
       var key = p51key(n.id);
@@ -787,11 +797,13 @@ DSA.viz('p51-cursor', function (body, k) {
   var doc = k.h('div', { class: 'p51-doc', role: 'group', 'aria-label': 'the document; tap a character to put your cursor before it' });
   var note = k.h('div', { class: 'p51-small' });
   var vars = k.vars();
-  var sP = k.slider({ label: 'Bob edits at index', min: 0, max: START.length, value: pos, width: 150, on: function (v) { pos = v; } });
-  var sL = k.slider({ label: 'delete length', min: 1, max: 6, value: len, width: 130, on: function (v) { len = v; } });
-  var fW = p51textIn(k, word, 'Bob inserts', function (v) { if (v.length >= 1 && v.length <= 6) { fW.bad(false); word = v; } else fW.bad(true); }, { width: 90, max: 6, html: '<span class="p51-who-b">Bob</span> inserts' });
-  body.appendChild(k.tools(sP, fW, sL));
-  body.appendChild(k.tools(k.button('Bob inserts', bobInsert, 'primary'), k.button('Bob deletes', bobDelete), k.button('Reset', function () { reset(); paint(); })));
+  var sP = k.slider({ label: 'Bob edits at index', name: 'Bob\'s index', min: 0, max: START.length, value: pos, width: 150, on: function (v) { pos = v; },
+    help: 'Where Bob\'s next edit lands. Put it before your cursor and his edit shifts the text under you: the red plain index stays the same number and now points at a different character. Put it after your cursor and both bars stay put.' });
+  var bobRow = k.tools(k.button('Bob inserts', bobInsert, 'primary'), k.button('Bob deletes', bobDelete), k.button('Reset', function () { reset(); paint(); }));
+  k.explain('Bob inserts / Bob deletes', 'Bob inserts <b>big·</b> or deletes 3 characters at his index. The green bar follows the character it is tied to, so it stays before the same letter. If Bob deletes that very character, its tombstone still marks the spot, and the green bar lands where it was.', bobRow);
+  k.explain('Click a character', 'Puts your cursor before that character (or at the end). The plain index stores the number; the relative position stores that character\'s id, shown as the anchor.');
+  body.appendChild(k.tools(sP));
+  body.appendChild(bobRow);
   body.appendChild(doc);
   body.appendChild(note);
   body.appendChild(vars.el);

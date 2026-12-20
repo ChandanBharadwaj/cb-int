@@ -51,10 +51,10 @@ DSA.viz('ex-window', function (body, k) {
     code.line(fr.line);
   }
 
-  var inNums = k.input({ label: 'nums (2-10 numbers, 1-9)', value: nums.join(' '), width: 220, on: function (v) {
+  var inNums = k.input({ label: 'nums (2-10 numbers, 1-9)', name: 'Numbers', help: 'The array the window slides over. Put a big number in the middle and the window has to shrink past it, because the sum must stay under the limit.', value: nums.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: 1, max: 9, minLen: 2, maxLen: 10 }); inNums.bad(!a); if (a) { nums = a; player.set(build()); }
   } });
-  var inLimit = k.slider({ label: 'limit', min: 3, max: 20, value: limit, on: function (v) { limit = v; player.set(build()); } });
+  var inLimit = k.slider({ label: 'limit', name: 'Limit', help: 'The largest sum the window may hold. Raise it and the best window grows, because the left edge has to move less often.', min: 3, max: 20, value: limit, on: function (v) { limit = v; player.set(build()); } });
   body.appendChild(k.tools(inNums, inLimit));
   body.appendChild(k.split(k.stage(tape.el, vars.el), code.el));
   body.appendChild(k.legend([['active', 'inside the window'], ['bad', 'window over the limit'], ['done', 'new best']]));
@@ -188,14 +188,14 @@ DSA.viz('ex-lcs', function (body, k) {
       return null;
     } });
   }
-  function word(label, get, set) {
-    var f = k.input({ label: label, value: get(), width: 110, on: function (v) {
+  function word(label, get, set, help) {
+    var f = k.input({ label: label, help: help, value: get(), width: 110, on: function (v) {
       v = v.toUpperCase().replace(/[^A-Z]/g, ''); f.bad(v.length < 1 || v.length > 7);
       if (v.length >= 1 && v.length <= 7) { set(v); mk(); player.set(build()); }
     } });
     return f;
   }
-  body.appendChild(k.tools(word('first word (1-7 letters)', function () { return a; }, function (v) { a = v; }), word('second word', function () { return b; }, function (v) { b = v; })));
+  body.appendChild(k.tools(word('first word (1-7 letters)', function () { return a; }, function (v) { a = v; }, 'The word down the side of the table. Each letter adds a row.'), word('second word', function () { return b; }, function (v) { b = v; }, 'The word across the top. Matching letters take the diagonal + 1, so shared letters in the same order build the answer.')));
   mk();
   body.appendChild(k.stage(holder));
   body.appendChild(k.legend([['active', 'cell being filled'], ['compare', 'cells it reads']]));
@@ -245,12 +245,12 @@ DSA.viz('ex-bloom', function (body, k) {
     }
     lastProbe = { word: w, slots: sl, mode: mode }; render();
   }
-  var field = k.input({ label: 'word', value: 'flink', width: 140 });
+  var field = k.input({ label: 'word', name: 'Word', help: 'The word to add or ask about. Its k hash positions light up in the bit array.', value: 'flink', width: 140 });
   body.appendChild(k.tools(field,
-    k.button('Add', function () { probe('add'); }, 'primary'),
-    k.button('Might contain?', function () { probe('ask'); }),
-    k.slider({ label: 'bits m =', min: 8, max: 24, value: M, width: 120, on: function (v) { M = v; reset(); render(); } }),
-    k.slider({ label: 'hashes k =', min: 1, max: 5, value: K, width: 100, on: function (v) { K = v; reset(); render(); } })));
+    k.button('Add', function () { probe('add'); }, 'primary', 'Sets the word\'s k bits to 1. Bits are never cleared, so the array only fills up.'),
+    k.button('Might contain?', function () { probe('ask'); }, '', 'Checks the word\'s k bits. Any 0 means definitely not added; all 1 means maybe, because other words may have set those bits.'),
+    k.slider({ label: 'bits m =', name: 'Bits m', help: 'The size of the bit array. More bits means fewer shared bits between words, so fewer false maybes.', min: 8, max: 24, value: M, width: 120, on: function (v) { M = v; reset(); render(); } }),
+    k.slider({ label: 'hashes k =', name: 'Hashes k', help: 'How many bits each word sets. A few hashes make a false match less likely; too many fill a small array fast and make it more likely again.', min: 1, max: 5, value: K, width: 100, on: function (v) { K = v; reset(); render(); } })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(out);
@@ -287,10 +287,10 @@ DSA.viz('ex-bucket', function (body, k) {
     vars.set({ allowed: ok, rejected: no });
   }
   body.appendChild(k.tools(
-    k.button('Send 1 request', function () { send(1); paint(); }, 'primary'),
-    k.button('Burst of 6', function () { send(6); paint(); }),
-    k.slider({ label: 'refill per second', min: 1, max: 6, value: rate, on: function (v) { rate = v; } }),
-    k.slider({ label: 'bucket size', min: 2, max: 12, value: cap, on: function (v) { cap = v; tokens = Math.min(tokens, cap); } })));
+    k.button('Send 1 request', function () { send(1); paint(); }, 'primary', 'Takes one token if there is one; otherwise the request is rejected.'),
+    k.button('Burst of 6', function () { send(6); paint(); }, '', 'Six requests at once. A full bucket lets a burst through up to its size, then rejects the rest.'),
+    k.slider({ label: 'refill per second', name: 'Refill per second', help: 'The steady rate the bucket allows. Raise it and the bucket refills faster after a burst.', min: 1, max: 6, value: rate, on: function (v) { rate = v; } }),
+    k.slider({ label: 'bucket size', name: 'Bucket size', help: 'How big a burst can be. A bigger bucket lets more requests through at once without changing the long-run rate.', min: 2, max: 12, value: cap, on: function (v) { cap = v; tokens = Math.min(tokens, cap); } })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['done', 'allowed (took a token)'], ['bad', 'rejected (bucket empty)']]));
@@ -329,7 +329,7 @@ DSA.viz('ex-heap', function (body, k) {
     heap = frames[frames.length - 1].a; n++;
     if (n >= next.length) { heap = start.slice(); n = 0; }
     frames = build(heap, next[n]); player.set(frames); player.play();
-  });
+  }, '', 'Adds the next value at the bottom and plays it bubbling up: it swaps with its parent while it is smaller, so the smallest value stays on top.');
   body.appendChild(k.tools(btn));
   body.appendChild(k.stage(holder));
   body.appendChild(arr.el);

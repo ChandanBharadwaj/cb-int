@@ -149,8 +149,10 @@ DSA.viz('p50-avalanche', function (body, k) {
     var r = k.s('rect', { class: 'p50-bit b0', x: gx + (i % COLS) * cell, y: 4 + Math.floor(i / COLS) * cell, width: cell, height: cell, rx: 2 });
     rects.push(r); svg.appendChild(r);
   }
-  var fa = k.input({ label: 'Message A', value: 'Pay Alice 100 EUR', width: 200, on: run });
-  var fb = k.input({ label: 'Message B', value: 'Pay Alice 900 EUR', width: 200, on: run });
+  var fa = k.input({ label: 'Message A', value: 'Pay Alice 100 EUR', width: 200, on: run,
+    help: 'The first message, up to 200 characters. Change it and both of its fingerprints change: the SHA-256 digest and Java\'s 32-bit <code>String.hashCode</code>.' });
+  var fb = k.input({ label: 'Message B', value: 'Pay Alice 900 EUR', width: 200, on: run,
+    help: 'The message compared with A. Change a single character and about half of the 256 squares turn red, wherever the change is, because every output bit of a cryptographic hash depends on every input bit. Make it equal to A and no square is red: a hash is a pure function.' });
   var vars = k.vars();
   var hexA = k.h('div', { class: 'p50-hex' }), hexB = k.h('div', { class: 'p50-hex' });
   var note = k.h('div', { class: 'viz-note' }, k.h('div'));
@@ -161,9 +163,7 @@ DSA.viz('p50-avalanche', function (body, k) {
       var a = fa.input.value || 'a', p = Math.floor(rnd() * a.length), ch = a.charCodeAt(p);
       var nc = ch >= 33 && ch < 126 ? ch + 1 : 97;
       fb.input.value = a.slice(0, p) + String.fromCharCode(nc) + a.slice(p + 1); run();
-    }),
-    k.button('Add a space to A', function () { fb.input.value = fa.input.value + ' '; run(); }),
-    k.button('Same as A', function () { fb.input.value = fa.input.value; run(); })));
+    }, '', 'Copies A into B with one character, at a random place, moved up by one. Press it a few times: the red count stays near 128 of 256 every time, while <code>String.hashCode</code> moves by a multiple of a power of 31 that tells you where the change was.')));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['', 'bit is 0 in both'], ['', 'bit is 1 in both'], ['bad', 'bit differs']]));
   body.appendChild(hexA); body.appendChild(hexB);
@@ -204,14 +204,13 @@ DSA.viz('p50-avalanche', function (body, k) {
 DSA.viz('p50-timing', function (body, k) {
   var NARROW = p50narrow(), W = NARROW ? 340 : 440, H = 200, HEX = '0123456789abcdef';
   var mode = 'early', noise = 20, samples = 100, secret = 'c0ffee';
-  var fs = k.input({ label: 'Secret token (hex, 4 to 8 characters)', value: secret, width: 170, on: function (v) {
-    v = String(v).trim().toLowerCase();
-    var ok = /^[0-9a-f]{4,8}$/.test(v); fs.bad(!ok); if (ok) { secret = v; rebuild(); }
-  } });
-  var seg = k.seg([['early', 'early-exit compare'], ['ct', 'constant-time compare']], mode, function (v) { mode = v; rebuild(); });
-  var sn = k.slider({ label: 'Noise (ns)', min: 0, max: 200, step: 5, value: noise, width: 140, on: function (v) { noise = v; rebuild(); } });
-  var ss = k.slider({ label: 'Samples per guess', min: 1, max: 1000, value: samples, width: 140, on: function (v) { samples = v; rebuild(); } });
-  body.appendChild(k.tools(fs, seg));
+  var seg = k.seg([['early', 'early-exit compare'], ['ct', 'constant-time compare']], mode, function (v) { mode = v; rebuild(); },
+    { name: 'Compare', help: 'How the server compares the guess with the secret <code>c0ffee</code>. <b>Early-exit</b> stops at the first wrong character, so each correct leading character adds 10 ns and the right bar stands out. <b>Constant-time</b> always checks every character, so all 16 bars differ only by noise and the attacker is left guessing.' });
+  var sn = k.slider({ label: 'Noise (ns)', name: 'Noise', min: 0, max: 200, step: 5, value: noise, width: 140, on: function (v) { noise = v; rebuild(); },
+    help: 'Random jitter added to every response, like a real network. At 60 ns with 100 samples the attacker gets only about half the characters (red bars), because the 10 ns signal drowns in the jitter.' });
+  var ss = k.slider({ label: 'Samples per guess', name: 'Samples', min: 1, max: 1000, value: samples, width: 140, on: function (v) { samples = v; rebuild(); },
+    help: 'How many times the attacker sends each candidate and averages the times. Averaging n samples shrinks the noise by √n: at 60 ns of noise, 1,000 samples recover all 6 characters again. Noise makes the attack cost more requests; it does not stop it.' });
+  body.appendChild(k.tools(seg));
   body.appendChild(k.tools(sn, ss));
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'Average response time for each candidate character' });
   var x0 = 30, bw = (W - x0 - 6) / 16, base = 160, bars = [], labs = [];
@@ -301,13 +300,13 @@ DSA.viz('p50-crack', function (body, k) {
   var seg = k.seg([['sha', 'SHA-256'], ['pbkdf2', 'PBKDF2'], ['bcrypt', 'bcrypt'], ['argon', 'Argon2id']], algo, function (v) {
     algo = v; var s = SPEC[v];
     ps.input.min = s.min; ps.input.max = s.max; ps.input.step = s.step; ps.set(param[v]); ps.input.disabled = v === 'sha'; draw();
-  });
-  var ps = k.slider({ label: 'Work factor', min: 4, max: 16, value: 10, width: 170, fmt: function (v) { return SPEC[algo].fmt(v); }, on: function (v) { param[algo] = v; draw(); } });
-  var gs = k.slider({ label: 'Attacker GPUs', min: 1, max: 1000, value: gpus, width: 140, on: function (v) { gpus = v; draw(); } });
-  var us = k.slider({ label: 'Users in the leak (millions)', min: 1, max: 100, value: users, width: 150, on: function (v) { users = v; draw(); } });
-  var saltSeg = k.seg([['on', 'salted'], ['off', 'no salt']], 'on', function (v) { salted = v === 'on'; draw(); });
+  }, { name: 'Hash', help: 'How the stored passwords were hashed. <b>SHA-256</b> is built to be fast, so 8 GPUs try billions of guesses a second and the bars stay short. <b>PBKDF2</b>, <b>bcrypt</b> and <b>Argon2id</b> repeat work on purpose (Argon2id also needs memory per guess), so every bar grows by the same large factor.' });
+  var ps = k.slider({ label: 'Work factor', min: 4, max: 16, value: 10, width: 170, fmt: function (v) { return SPEC[algo].fmt(v); }, on: function (v) { param[algo] = v; draw(); },
+    help: 'How much work one hash costs: iterations for PBKDF2, the cost for bcrypt (each +1 doubles it), MiB of memory for Argon2id. Raise it and every bar moves right, but "your login cost" climbs by the same factor: you pay it on every login.' });
+  var saltSeg = k.seg([['on', 'salted'], ['off', 'no salt']], 'on', function (v) { salted = v === 'on'; draw(); },
+    { name: 'Salt', help: '<b>Salted</b>: each of the 10 million users has a random salt, so the attacker must run each list once per user and every time is 10 million times longer. <b>No salt</b>: one pass over a list tests every user at once.' });
   body.appendChild(k.tools(seg, saltSeg));
-  body.appendChild(k.tools(ps, gs, us));
+  body.appendChild(k.tools(ps));
   var DICTS = [
     ['10,000 most common passwords', 1e4],
     ['14 million leaked passwords', 1.4e7],
@@ -423,12 +422,14 @@ DSA.viz('p50-ecb', function (body, k) {
   svg.addEventListener('pointerdown', function (e) { painting = true; paintAt(e); });
   svg.addEventListener('pointermove', function (e) { if (painting) paintAt(e); });
   window.addEventListener('pointerup', function () { painting = false; });
-  var bseg = k.seg([[0, 'eraser'], [1, 'blue'], [2, 'ink'], [3, 'amber']], 1, function (v) { brush = v; });
+  var bseg = k.seg([[0, 'eraser'], [1, 'blue'], [2, 'ink'], [3, 'amber']], 1, function (v) { brush = v; },
+    { name: 'Colour', help: 'The colour you paint with; eraser paints the background. Whatever you draw, ECB turns each kind of 2 × 2 block into one fixed ciphertext colour, so the shape stays readable.' });
   body.appendChild(k.tools(bseg,
-    k.button('Smiley', function () { preset(SMILE); draw(); }),
+    k.button('Reset', function () { preset(SMILE); key = 'k1'; draw(); }),
     k.button('Clear', function () { img = img.map(function () { return 0; }); draw(); }),
-    k.button('New key', function () { key = 'k' + Math.floor(Math.random() * 1e6); draw(); }),
-    k.button('New nonce', function () { nonce = (nonce + 97) & 255; draw(); })));
+    k.button('New key', function () { key = 'k' + Math.floor(Math.random() * 1e6); draw(); }, '',
+      'Encrypts with a fresh random key. The ECB colours change, but your shape is still there, because equal blocks still give equal ciphertext under the new key. The CTR panel stays noise.')));
+  k.explain('Draw on your picture', 'Press and drag on your picture to paint pixels. Every block you change is encrypted again at once, so you can watch a new shape appear in ECB and nowhere in CTR.');
   body.appendChild(k.stage(svg));
   var vars = k.vars();
   var note = k.h('div', { class: 'viz-note' }, k.h('div'));
@@ -465,17 +466,20 @@ function p50modpow(b, e, m) {            // Numbers only; safe while m < 2^26
 function p50isPrime(n) { if (n < 2 || n !== Math.floor(n)) return false; for (var d = 2; d * d <= n; d++) if (n % d === 0) return false; return true; }
 DSA.viz('p50-dh', function (body, k) {
   var p = 23, g = 5, a = 6, b = 15;
-  function num(label, v, w, set) {
-    var f = k.input({ label: label, value: v, width: w || 70, on: function (t) { var x = /^\d{1,5}$/.test(String(t).trim()) ? +t : NaN; set(x); run(); } });
+  function num(label, name, v, w, set, help) {
+    var f = k.input({ label: label, name: name, value: v, width: w || 70, help: help, on: function (t) { var x = /^\d{1,5}$/.test(String(t).trim()) ? +t : NaN; set(x); run(); } });
     return f;
   }
-  var fp = num('prime p', p, 80, function (x) { p = x; }), fg = num('base g', g, 70, function (x) { g = x; });
-  var fa = num('Alice secret a', a, 90, function (x) { a = x; }), fb = num('Bob secret b', b, 90, function (x) { b = x; });
+  var fp = num('prime p', 'Prime p', p, 80, function (x) { p = x; },
+    'The public prime, from 5 to 50,000; every result is taken mod p. A bigger p lets the secrets be bigger, and Eve must try exponents one by one: with p = 7919, g = 7 and a = 5000 she needs 5,000 tries, while Alice and Bob still do one modular power each.');
+  var fg = num('base g', 'Base g', g, 70, function (x) { g = x; },
+    'The public base, 2 ≤ g &lt; p. A good g produces all p − 1 values; a weak one, like g = 2 with p = 23, produces only 11, so the key falls into a smaller set and Eve\'s search gets shorter.');
+  var SECRETS = 'Alice\'s and Bob\'s private exponents, from 1 to p − 2; neither is ever sent. Change either one: A or B changes, yet both cards still end with the same key, because (g<sup>b</sup>)<sup>a</sup> = (g<sup>a</sup>)<sup>b</sup> mod p. Eve\'s tries grow with a.';
+  var fa = num('Alice secret a', 'Secrets a and b', a, 90, function (x) { a = x; }, SECRETS);
+  var fb = num('Bob secret b', 'Secrets a and b', b, 90, function (x) { b = x; }, SECRETS);
   body.appendChild(k.tools(fp, fg, fa, fb));
   body.appendChild(k.tools(
-    k.button('Random secrets', function () { a = 2 + Math.floor(Math.random() * (p - 3)); b = 2 + Math.floor(Math.random() * (p - 3)); fa.input.value = a; fb.input.value = b; run(); }),
-    k.button('Bigger prime: 7919', function () { p = 7919; g = 7; fp.input.value = p; fg.input.value = g; run(); }),
-    k.button('Back to 23', function () { p = 23; g = 5; a = 6; b = 15; fp.input.value = 23; fg.input.value = 5; fa.input.value = 6; fb.input.value = 15; run(); })));
+    k.button('Reset', function () { p = 23; g = 5; a = 6; b = 15; fp.input.value = 23; fg.input.value = 5; fa.input.value = 6; fb.input.value = 15; run(); })));
   var alice = k.h('div', { class: 'p50-card' }), wire = k.h('div', { class: 'p50-card eve' }), bob = k.h('div', { class: 'p50-card' });
   body.appendChild(k.h('div', { class: 'p50-cols' }, alice, wire, bob));
   var note = k.h('div', { class: 'viz-note' }, k.h('div'));
@@ -506,13 +510,16 @@ DSA.viz('p50-dh', function (body, k) {
 function p50gcd(a, b) { while (b) { var t = a % b; a = b; b = t; } return a; }
 DSA.viz('p50-rsa', function (body, k) {
   var P = 61, Q = 53, E = 17, M = 65, mode = 'enc';
-  function num(label, v, w, set) {
-    return k.input({ label: label, value: v, width: w, on: function (t) { set(/^\d{1,4}$/.test(String(t).trim()) ? +t : NaN); rebuild(); } });
+  function num(label, v, w, set, help) {
+    return k.input({ label: label, name: label === 'public e' ? 'Public e' : 'Primes p and q', value: v, width: w, help: help, on: function (t) { set(/^\d{1,4}$/.test(String(t).trim()) ? +t : NaN); rebuild(); } });
   }
-  var fp = num('prime p', P, 70, function (x) { P = x; }), fq = num('prime q', Q, 70, function (x) { Q = x; });
-  var fe = num('public e', E, 70, function (x) { E = x; }), fm = num('message m', M, 80, function (x) { M = x; });
-  var seg = k.seg([['enc', 'encrypt'], ['sign', 'sign']], mode, function (v) { mode = v; rebuild(); });
-  body.appendChild(k.tools(fp, fq, fe, fm));
+  var PQ = 'The two secret primes, from 3 to 997, whose product is above the message 65. Change them and n, φ and the whole Euclid table change, and so does d: d can only be computed from φ, which needs p and q. Try 101 and 113.';
+  var fp = num('prime p', P, 70, function (x) { P = x; }, PQ), fq = num('prime q', Q, 70, function (x) { Q = x; }, PQ);
+  var fe = num('public e', E, 70, function (x) { E = x; },
+    'The public exponent. It must share no factor with φ, or no d exists and the box turns red. A small e such as 3 makes encryption cheap; the table shows how d is then found from it.');
+  var seg = k.seg([['enc', 'encrypt'], ['sign', 'sign']], mode, function (v) { mode = v; rebuild(); },
+    { name: 'Encrypt or sign', help: 'The last three steps for the message m = 65. <b>Encrypt</b> uses the public e and only d undoes it. <b>Sign</b> runs the other way: only d makes s, and anyone checks it with e. Each ends with the attack that breaks textbook RSA without padding.' });
+  body.appendChild(k.tools(fp, fq, fe));
   body.appendChild(k.tools(seg));
   var gridBox = k.h('div'), vars = k.vars(), grid = null;
   body.appendChild(k.stage(gridBox)); body.appendChild(vars.el);
@@ -536,10 +543,9 @@ DSA.viz('p50-rsa', function (body, k) {
     fp.bad(!okP); fq.bad(!okQ);
     if (!okP || !okQ) return bad('Pick two different primes p and q between 3 and 997 (try 61 and 53, or 101 and 113).');
     var n = P * Q, phi = (P - 1) * (Q - 1);
+    if (n <= M) { fp.bad(true); fq.bad(true); return bad('n = p × q = ' + n + ' must be bigger than the message m = ' + M + ': RSA works on numbers from 0 to n − 1. Pick bigger primes.'); }
     var okE = E >= 3 && E < phi && p50gcd(E, phi) === 1; fe.bad(!okE);
     if (!okE) return bad('e must be between 3 and φ = ' + phi + ' and share no factor with it (gcd(e, φ) = 1). With p = ' + P + ', q = ' + Q + ' try e = ' + [3, 5, 7, 11, 13, 17, 19, 23, 65537].filter(function (x) { return x < phi && p50gcd(x, phi) === 1; }).slice(0, 3).join(', ') + '.');
-    var okM = M >= 0 && M < n; fm.bad(!okM);
-    if (!okM) return bad('The message must be a number from 0 to n − 1 = ' + (n - 1) + '. Real RSA encodes bytes as a number this way, after padding.');
     // extended Euclid on (phi, E): rows [r, quotient, t]
     var rows = [[phi, '', 0], [E, '', 1]];
     while (rows[rows.length - 1][0] > 1) {
@@ -635,7 +641,8 @@ DSA.viz('p50-tls', function (body, k) {
         'The fix: a server that receives a non-idempotent request as early data answers 425 Too Early (RFC 8470) instead of running it. A real client then retries after the handshake; a replayed copy does nothing. Other defences: servers can accept each ticket only once or remember recent ClientHellos (both hard across many machines); applications should allow 0-RTT only for <dfn>idempotent</dfn> requests (safe to run twice, like GET).']
     ]
   };
-  var seg = k.seg([['full', 'full handshake (1-RTT)'], ['zero', 'resumption with 0-RTT'], ['replay', '0-RTT replay']], mode, function (v) { mode = v; rebuild(); });
+  var seg = k.seg([['full', 'full handshake (1-RTT)'], ['zero', 'resumption with 0-RTT'], ['replay', '0-RTT replay']], mode, function (v) { mode = v; rebuild(); },
+    { name: 'Scenario', help: '<b>Full handshake</b>: a first visit, with a fresh key exchange and the certificate, one round trip before the request. <b>0-RTT</b>: a returning client sends its request in the first message, using a key from last time, so it saves that round trip. <b>Replay</b>: why that saving costs safety: a recorded 0-RTT request can be run twice.' });
   body.appendChild(k.tools(seg));
   var RH = 32, TOP = 40, svg = k.s('svg', { role: 'img', 'aria-label': 'TLS 1.3 handshake messages between client and server' });
   var mid = 'p50tlsar' + Math.floor(Math.random() * 1e6);
@@ -742,17 +749,16 @@ DSA.viz('p50-jwt', function (body, k) {
   var ta = k.h('textarea', { class: 'p50-ta', spellcheck: 'false', 'aria-label': 'JWT', rows: 4 });
   ta.addEventListener('input', function () { run(); });
   ta.addEventListener('keydown', function (e) { e.stopPropagation(); });
-  var presetSeg = k.seg(PRESETS.map(function (p, i) { return [i, p[0]]; }), 0, function (i) { load(i); });
-  var algSeg = k.seg([['HS256', 'HS256 server'], ['RS256', 'RS256 server']], cfg.alg, function (v) { cfg.alg = v; run(); });
-  var modeSeg = k.seg([['strict', 'strict verifier'], ['naive', 'naive verifier']], cfg.mode, function (v) { cfg.mode = v; run(); });
-  var fIss = k.input({ label: 'Expected issuer', value: cfg.iss, width: 190, on: function (v) { cfg.iss = v; run(); } });
-  var fAud = k.input({ label: 'Expected audience', value: cfg.aud, width: 120, on: function (v) { cfg.aud = v; run(); } });
-  var sMin = k.slider({ label: 'Clock: minutes after issue', min: -10, max: 60, value: cfg.mins, width: 150, on: function (v) { cfg.mins = v; run(); } });
+  var presetSeg = k.seg(PRESETS.map(function (p, i) { return [i, p[0]]; }), 0, function (i) { load(i); },
+    { name: 'Demo tokens', help: 'Loads a token and sets the server up for it: an HS256 server with a shared secret, or an RS256 server with only the issuer\'s public key. The server expects issuer <code>https://auth.shop.example</code> and audience <code>orders-api</code>, and the clock reads 5 minutes after issue (40 for <b>Expired</b>; tokens live 15 minutes). The two Valid tokens pass; each other one trips a different check below.' });
+  var modeSeg = k.seg([['strict', 'strict verifier'], ['naive', 'naive verifier']], cfg.mode, function (v) { cfg.mode = v; run(); },
+    { name: 'Verifier', help: '<b>Strict</b> pins the algorithm in its configuration and checks exp, iss and aud. <b>Naive</b> takes the algorithm from the token\'s own header and skips the claims. Four demo tokens turn from rejected to accepted: <b>Wrong audience</b> and <b>Expired</b> because nothing reads the claims, and <b>alg: none</b> and <b>RS256 → HS256 confusion</b> because the attacker chose how their own token is checked.' });
+  var taField = k.h('label', { class: 'viz-field', style: { display: 'block' } }, 'Token (paste your own demo token; it never leaves the page)', ta);
+  k.explain('Token', 'The raw token: header.payload.signature, each part Base64url. Change one character of the middle part and the token is rejected: either the payload no longer decodes, or it decodes to different claims and the signature check fails, because the signature covers the exact bytes. The <b>Edited payload</b> demo shows the second case.', taField);
   body.appendChild(k.label('Demo tokens'));
   body.appendChild(k.tools(presetSeg));
-  body.appendChild(k.h('label', { class: 'viz-field', style: { display: 'block' } }, 'Token (paste your own demo token; it never leaves the page)', ta));
-  body.appendChild(k.tools(algSeg, modeSeg));
-  body.appendChild(k.tools(fIss, fAud, sMin));
+  body.appendChild(taField);
+  body.appendChild(k.tools(modeSeg));
   var tok = k.h('div', { class: 'p50-tok' }), hdr = k.h('pre', { class: 'p50-json' }), pay = k.h('pre', { class: 'p50-json' });
   var checks = k.h('ul', { class: 'p50-checks' }), verdict = k.h('div', { class: 'p50-verdict' });
   body.appendChild(tok);
@@ -762,7 +768,7 @@ DSA.viz('p50-jwt', function (body, k) {
   body.appendChild(note);
   function load(i) {
     var p = PRESETS[i]; ta.value = p[1]();
-    cfg.alg = p[2].alg; algSeg.set(cfg.alg); cfg.mins = p[2].mins; sMin.set(cfg.mins);
+    cfg.alg = p[2].alg; cfg.mins = p[2].mins;
     run();
   }
   function parseJson(b) { if (!b) return null; try { var o = JSON.parse(new TextDecoder().decode(b)); return o && typeof o === 'object' && !Array.isArray(o) ? o : null; } catch (e) { return null; } }
@@ -839,12 +845,15 @@ DSA.viz('p50-merkle', function (body, k) {
     var kk = split(hi - lo), l = build(lo, lo + kk, depth + 1, data), r = build(lo + kk, hi, depth + 1, data);
     return { id: 'N' + lo + '_' + hi, h: nodeH(l.h, r.h), kids: [l, r], lo: lo, hi: hi, depth: depth };
   }
-  var fin = k.input({ label: 'Certificates in the log (2 to 8, comma separated)', value: names.join(', '), width: 260, on: function (v) {
+  var fin = k.input({ label: 'Certificates in the log (2 to 8, comma separated)', name: 'Certificates in the log', value: names.join(', '), width: 260,
+    help: 'The log entries, 2 to 8 names. With 3, 5 or 6 the tree is not a perfect binary tree: RFC 6962 splits at the largest power of two below the count, so leaves on the short side get a proof one hash shorter. A proof never needs more than about log₂ n hashes.', on: function (v) {
     var a = String(v).split(',').map(function (x) { return x.trim(); }).filter(Boolean);
     var ok = a.length >= 2 && a.length <= 8 && a.every(function (x) { return x.length <= 24; }); fin.bad(!ok);
     if (ok) { names = a; sel = Math.min(sel, a.length - 1); setup(); }
   } });
-  var tb = k.button('Tamper with the selected certificate', function () { tamper = !tamper; tb.textContent = tamper ? 'Undo tampering' : 'Tamper with the selected certificate'; draw(); });
+  var tb = k.button('Tamper with the selected certificate', function () { tamper = !tamper; tb.textContent = tamper ? 'Undo tampering' : 'Tamper with the selected certificate'; draw(); }, '',
+    'Adds " (forged)" to the selected certificate\'s name. Its leaf hash changes, every hash you recompute on the way up changes, and the root turns red: one changed byte anywhere is caught at the top.');
+  k.explain('Click a leaf', 'Picks the certificate to prove. The amber nodes are the proof the log sends you, one sibling per level, and the path to the root is what you recompute.');
   body.appendChild(k.tools(fin)); body.appendChild(k.tools(tb));
   var stage = k.stage(), out = k.h('div', { class: 'p50-out' }), note = k.h('div', { class: 'viz-note' }, k.h('div'));
   body.appendChild(stage);

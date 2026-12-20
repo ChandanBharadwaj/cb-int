@@ -103,12 +103,16 @@ DSA.viz('p54-dist', function (body, k) {
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'latency histogram with mean and percentiles' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' });
   var sl = {
-    logn: k.slider({ label: 'Spread (sigma)', min: 0.2, max: 1.4, step: 0.1, value: sig, width: 150, fmt: function (v) { return v.toFixed(1); }, on: function (v) { sig = v; render(); } }),
-    bimodal: k.slider({ label: 'Slow path share', min: 1, max: 30, value: share, width: 150, fmt: function (v) { return v + '%'; }, on: function (v) { share = v; render(); } }),
-    pareto: k.slider({ label: 'Tail index alpha', min: 1.1, max: 3, step: 0.1, value: alpha, width: 150, fmt: function (v) { return v.toFixed(1); }, on: function (v) { alpha = v; render(); } })
+    logn: k.slider({ label: 'Spread (sigma)', name: 'Spread (Lognormal)', min: 0.2, max: 1.4, step: 0.1, value: sig, width: 150, fmt: function (v) { return v.toFixed(1); }, on: function (v) { sig = v; render(); },
+      help: 'How wide the hump is. Raise it and the mean and the p99 run away from the median, because a few slow requests pull the mean up while most requests stay fast.' }),
+    bimodal: k.slider({ label: 'Slow path share', name: 'Slow path share', min: 1, max: 30, value: share, width: 150, fmt: function (v) { return v + '%'; }, on: function (v) { share = v; render(); },
+      help: 'The share of requests that take the slow path (a cache miss, say). Move it from 1% to 5%: the median does not move, but the p99 jumps onto the second hump, because now more than 1% of requests are slow.' }),
+    pareto: k.slider({ label: 'Tail index alpha', name: 'Tail index α (Long tail)', min: 1.1, max: 3, step: 0.1, value: alpha, width: 150, fmt: function (v) { return v.toFixed(1); }, on: function (v) { alpha = v; render(); },
+      help: 'How heavy the tail is: smaller α means more huge values. Near 1.1 the mean is dragged up by a handful of 60-second requests and stops describing any real request.' })
   };
   var slot = k.h('div', { style: { display: 'contents' } }, sl.logn);
-  var seg = k.seg([['logn', 'Lognormal'], ['bimodal', 'Slow path'], ['pareto', 'Long tail']], shape, function (v) { shape = v; slot.textContent = ''; slot.appendChild(sl[v]); render(); });
+  var seg = k.seg([['logn', 'Lognormal'], ['bimodal', 'Slow path'], ['pareto', 'Long tail']], shape, function (v) { shape = v; slot.textContent = ''; slot.appendChild(sl[v]); render(); },
+    { name: 'Shape', help: 'Three latency shapes seen in real services. <b>Lognormal</b>: one hump with a right tail. <b>Slow path</b>: two humps, fast and slow. <b>Long tail</b>: rare, huge outliers. The slider next to it changes with the shape. In all three the mean and the median disagree, which is why you alert on percentiles.' });
   body.appendChild(k.tools(p54grp(k, 'Shape', seg), slot));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el); body.appendChild(out);
@@ -172,8 +176,10 @@ DSA.viz('p54-pods', function (body, k) {
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'p99 per pod with the average and the true merged p99' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' });
   body.appendChild(k.tools(
-    k.slider({ label: 'Traffic to pod 1', min: 1, max: 85, step: 1, value: share, width: 140, fmt: function (v) { return v + '%'; }, on: function (v) { share = v; render(); } }),
-    k.slider({ label: 'Pod 1 slowdown', min: 1, max: 6, step: 0.5, value: slow, width: 140, fmt: function (v) { return v + '\u00d7'; }, on: function (v) { slow = v; render(); } })));
+    k.slider({ label: 'Traffic to pod 1', min: 1, max: 85, step: 1, value: share, width: 140, fmt: function (v) { return v + '%'; }, on: function (v) { share = v; render(); },
+      help: 'The share of all requests that go to the slow pod; the other three split the rest. The average of four p99s weighs every pod the same, whatever its traffic: with pod 1 at 70% it is far below the true p99, at 1% far above.' }),
+    k.slider({ label: 'Pod 1 slowdown', min: 1, max: 6, step: 0.5, value: slow, width: 140, fmt: function (v) { return v + '\u00d7'; }, on: function (v) { slow = v; render(); },
+      help: 'How much slower pod 1 is than the others. At 1× every pod is alike and the average of p99s happens to equal the true p99; the further you raise it, the bigger the gap between the two lines.' })));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['bad', 'true p99 of all requests'], ['compare', 'average of the 4 pod p99s'], ['active', 'p99 of each pod']]));
   body.appendChild(vars.el); body.appendChild(out);
@@ -225,15 +231,17 @@ DSA.viz('p54-pods', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p54-buckets', function (body, k) {
   var NARROW = p54narrow(), W = NARROW ? 340 : 440, H = 250, XL = 12, XR = W - 12, YT = 46, YB = 204;
-  var layout = 'def', factor = 2, med = 120, slo = false, N = 20000, Q = 0.99;
+  var layout = 'def', factor = 2, med = 120, slo = false, N = 20000, Q = 0.99;   // exponential factor 2: fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'histogram buckets with true and estimated p99' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' });
-  var fF = k.slider({ label: 'Exponential factor', min: 1.1, max: 4, step: 0.1, value: factor, width: 140, fmt: function (v) { return v.toFixed(1); }, on: function (v) { factor = v; if (layout !== 'exp') { layout = 'exp'; segL.set('exp'); } render(); } });
-  var segL = k.seg([['def', 'Prometheus default'], ['lin', 'Linear 100 ms'], ['exp', 'Exponential'], ['mm', 'Micrometer']], layout, function (v) { layout = v; render(); });
-  var segS = k.seg([[false, 'No'], [true, 'Yes']], slo, function (v) { slo = v; render(); });
+  var segL = k.seg([['def', 'Prometheus default'], ['lin', 'Linear 100 ms'], ['exp', 'Exponential ×2'], ['mm', 'Micrometer']], layout, function (v) { layout = v; render(); },
+    { name: 'Buckets', help: 'Where the bucket bounds sit. <code>histogram_quantile</code> only knows how many requests fell in each bucket, so it guesses inside the bucket that holds the p99: the wider that bucket, the bigger the error. <b>Prometheus default</b> has 11 bounds, <b>Exponential ×2</b> doubles each time, <b>Micrometer</b> has 66 close bounds, <b>Linear 100 ms</b> stops at 1 s.' });
+  var segS = k.seg([[false, 'No'], [true, 'Yes']], slo, function (v) { slo = v; render(); },
+    { name: 'Bound at 300 ms', help: 'Adds a bucket bound exactly at the 300 ms SLO. Then "requests under 300 ms" is read straight from a bucket count instead of being guessed, so the SLO share becomes exact whatever the other bounds are.' });
   body.appendChild(k.tools(p54grp(k, 'Buckets', segL)));
-  body.appendChild(k.tools(fF,
-    k.slider({ label: 'Median latency', min: 20, max: 400, step: 10, value: med, width: 140, fmt: function (v) { return v + ' ms'; }, on: function (v) { med = v; render(); } }),
+  body.appendChild(k.tools(
+    k.slider({ label: 'Median latency', min: 20, max: 400, step: 10, value: med, width: 140, fmt: function (v) { return v + ' ms'; }, on: function (v) { med = v; render(); },
+      help: 'Shifts the whole latency distribution. As the true p99 slides across a wide bucket the estimate jumps and the error swings, because the estimate does not know where inside the bucket the requests are.' }),
     p54grp(k, 'Bound at 300 ms', segS)));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['bad', 'true p99'], ['active', 'histogram_quantile estimate'], ['frontier', 'bucket holding the p99'], ['done', '300 ms SLO line']]));
@@ -307,14 +315,14 @@ DSA.viz('p54-buckets', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p54-rate', function (body, k) {
   var NARROW = p54narrow(), W = NARROW ? 340 : 440, XL = 44, XR = W - 10;
-  var T = 600, every = 15, range = 60, evalT = 300, restart = true, RESET = 330, OFF = 4;
+  var T = 600, every = 15, range = 60, evalT = 300, RESET = 330, OFF = 4;   // the pod restarts at 330 s
   // requests per second: 10/s with jitter, a burst of 40/s from 200 s to 230 s
   var rnd = k.rng(54), perSec = [], cum = [0];
   for (var s0 = 0; s0 < T; s0++) {
     var r0 = (s0 >= 200 && s0 < 230 ? 40 : 10) + Math.round((rnd() - 0.5) * 6);
     perSec.push(r0); cum.push(cum[s0] + r0);
   }
-  function counterAt(t) { var v = cum[Math.floor(t)]; return restart && t >= RESET ? v - cum[RESET] : v; }
+  function counterAt(t) { var v = cum[Math.floor(t)]; return t >= RESET ? v - cum[RESET] : v; }
   function scrapes() { var out = []; for (var t = OFF; t <= T; t += every) out.push({ t: t, v: counterAt(t) }); return out; }
   function inWin(ss, end, rg) { return ss.filter(function (p) { return p.t > end - rg && p.t <= end; }); }
   /* promql extrapolatedRate (float counter, no start timestamps) */
@@ -340,11 +348,14 @@ DSA.viz('p54-rate', function (body, k) {
   var svgA = k.s('svg', { viewBox: '0 0 ' + W + ' 196', role: 'img', 'aria-label': 'counter value with scrapes and the rate window' });
   var svgB = k.s('svg', { viewBox: '0 0 ' + W + ' 160', role: 'img', 'aria-label': 'rate and irate over time' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' });
-  var tF = k.slider({ label: 'Evaluate at', min: 30, max: 600, step: 1, value: evalT, width: 200, fmt: function (v) { return v + ' s'; }, on: function (v) { evalT = v; render(); } });
+  var tF = k.slider({ label: 'Evaluate at', min: 30, max: 600, step: 1, value: evalT, width: 200, fmt: function (v) { return v + ' s'; }, on: function (v) { evalT = v; render(); },
+    help: 'The moment the query runs; the shaded window ends here. Drag it across 330 s, where the pod restarts and the counter drops to 0: rate() spots the drop and adds the lost value back, but the requests served after the last scrape before the crash are never counted, so the rate dips.' });
   body.appendChild(k.tools(
-    p54grp(k, 'Scrape every', k.seg([[5, '5 s'], [15, '15 s'], [30, '30 s'], [60, '60 s']], every, function (v) { every = v; render(); })),
-    p54grp(k, 'Range', k.seg([[30, '[30s]'], [60, '[1m]'], [120, '[2m]'], [300, '[5m]']], range, function (v) { range = v; render(); }))));
-  body.appendChild(k.tools(tF, p54grp(k, 'Pod restart at 330 s', k.seg([[true, 'Yes'], [false, 'No']], restart, function (v) { restart = v; render(); }))));
+    p54grp(k, 'Scrape every', k.seg([[5, '5 s'], [15, '15 s'], [30, '30 s'], [60, '60 s']], every, function (v) { every = v; render(); },
+      { name: 'Scrape every', help: 'How often Prometheus reads the counter. rate() needs at least two samples inside the range, so a slow scrape with a short range returns no value at all; the usual rule is a range of at least 4 scrape intervals.' })),
+    p54grp(k, 'Range', k.seg([[30, '[30s]'], [60, '[1m]'], [120, '[2m]'], [300, '[5m]']], range, function (v) { range = v; render(); },
+      { name: 'Range', help: 'The window in <code>rate(x[1m])</code>. A long range averages more: at [5m] the 30-second burst at 200 s becomes a low bump. <b>irate</b> (amber) uses only the last two samples, so it shows the burst, and every bit of noise too.' }))));
+  body.appendChild(k.tools(tF));
   body.appendChild(k.stage(svgA, svgB));
   body.appendChild(k.legend([['active', 'rate(), the window and its samples'], ['compare', 'irate()'], ['idle', 'true average over the range']]));
   body.appendChild(vars.el); body.appendChild(out);
@@ -358,12 +369,12 @@ DSA.viz('p54-rate', function (body, k) {
     svgA.textContent = '';
     [0, 0.5, 1].forEach(function (f) { var v = Math.round(vmax * f / 100) * 100; svgA.appendChild(k.s('line', { class: 'p54-grid', x1: XL, x2: XR, y1: sy(v), y2: sy(v) })); svgA.appendChild(p54lab(k, XL - 5, sy(v), v >= 1000 ? (v / 1000).toFixed(1) + 'k' : v + '', 'end')); });
     svgA.appendChild(k.s('rect', { class: 'p54-win', x: sx(Math.max(0, evalT - range)), y: YT, width: sx(evalT) - sx(Math.max(0, evalT - range)), height: YB - YT }));
-    var pts = []; for (var t = 0; t <= T; t += 2) { if (restart && t === RESET) pts.push([sx(t), sy(counterAt(t - 0.01))]); pts.push([sx(t), sy(counterAt(t))]); }
+    var pts = []; for (var t = 0; t <= T; t += 2) { if (t === RESET) pts.push([sx(t), sy(counterAt(t - 0.01))]); pts.push([sx(t), sy(counterAt(t))]); }
     svgA.appendChild(k.s('path', { class: 'p54-line soft', d: p54path(pts) }));
     var inW = R ? R.w : inWin(ss, evalT, range);
     ss.forEach(function (p) { var on = inW.indexOf(p) >= 0; svgA.appendChild(k.s('circle', { class: 'p54-dot' + (on ? '' : ' dim'), cx: sx(p.t), cy: sy(p.v), r: on ? 4 : 2.6 })); });
     [0, 200, 400, 600].forEach(function (t2) { svgA.appendChild(p54lab(k, sx(t2), YB + 14, t2 + ' s', t2 === 0 ? '' : t2 === 600 ? 'end' : 'mid')); });
-    if (restart) svgA.appendChild(p54lab(k, sx(RESET) + 4, YT + 8, 'restart', 'bad'));
+    svgA.appendChild(p54lab(k, sx(RESET) + 4, YT + 8, 'restart', 'bad'));
     // coverage bar: sampled span solid, extrapolation dashed
     var yc = 168;
     svgA.appendChild(k.s('rect', { class: 'p54-lane', x: sx(Math.max(0, evalT - range)), y: yc - 6, width: sx(evalT) - sx(Math.max(0, evalT - range)), height: 12, rx: 3 }));
@@ -414,7 +425,7 @@ DSA.viz('p54-rate', function (body, k) {
 DSA.viz('p54-card', function (body, k) {
   var NARROW = p54narrow(), W = NARROW ? 340 : 440, LW = NARROW ? 116 : 140;
   var labels = [['method', 4], ['uri', 30], ['status', 6], ['instance', 12]];
-  var user = 0, kind = 'classic', kb = 4;
+  var user = 0, kind = 'classic', kb = 4;   // 4 KB of memory per series: fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' 200', role: 'img', 'aria-label': 'series count growing with each label' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' });
   var MM = p54micrometer(1, 30000).length;
@@ -425,10 +436,13 @@ DSA.viz('p54-card', function (body, k) {
       fields[i].bad(!n); if (n) { labels[i][1] = n[0]; render(); }
     } });
   });
-  body.appendChild(k.tools.apply(null, fields));
-  body.appendChild(k.tools(p54grp(k, 'Add user_id', k.seg([[0, 'No'], [1000, '1,000 users'], [100000, '100,000']], user, function (v) { user = v; render(); }))));
-  body.appendChild(k.tools(p54grp(k, 'Metric type', k.seg([['counter', 'Counter'], ['classic', 'Histogram'], ['mm', 'Micrometer histogram'], ['native', 'Native histogram']], kind, function (v) { kind = v; render(); })),
-    k.slider({ label: 'Assumed memory per series', min: 1, max: 10, value: kb, width: 140, fmt: function (v) { return v + ' KB'; }, on: function (v) { kb = v; render(); } })));
+  var labelRow = k.tools.apply(null, fields);
+  k.explain('Label values', 'How many different values each label takes: 4 HTTP methods, 30 route templates, 6 status codes, 12 pods. Every combination is its own series, so the counts multiply: type 300 for <code>uri</code>, as when raw paths like <code>/orders/8812</code> leak in, and the total grows tenfold.', labelRow);
+  body.appendChild(labelRow);
+  body.appendChild(k.tools(p54grp(k, 'Add user_id', k.seg([[0, 'No'], [1000, '1,000 users'], [100000, '100,000']], user, function (v) { user = v; render(); },
+    { name: 'Add user_id', help: 'Adds a label with one value per user. It multiplies the whole product: with 100,000 users one histogram needs over a billion series (the red bar), far beyond what one Prometheus can hold at about 4 KB each.' }))));
+  body.appendChild(k.tools(p54grp(k, 'Metric type', k.seg([['counter', 'Counter'], ['classic', 'Histogram'], ['mm', 'Micrometer histogram'], ['native', 'Native histogram']], kind, function (v) { kind = v; render(); },
+    { name: 'Metric type', help: 'How many series one label set needs (the last bar). A <b>counter</b> needs 1. A classic <b>histogram</b> needs one per bucket plus _sum and _count: 14. Micrometer\'s percentile histogram needs ' + (MM + 4) + '. A <b>native histogram</b> keeps all buckets inside one series, so it costs 1 again.' }))));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el); body.appendChild(out);
   function render() {
@@ -467,20 +481,21 @@ DSA.viz('p54-budget', function (body, k) {
   var RULES = [['page 1h + 5m', 60, 5, 14.4, 'bad'], ['page 6h + 30m', 360, 30, 6, 'bad'], ['ticket 1d + 2h', 1440, 120, 3, 'amb'], ['ticket 3d + 6h', 4320, 360, 1, 'amb']];
   var ERR = [0.05, 0.1, 0.2, 0.3, 0.5, 1, 2, 5, 10, 20, 50, 100];
   var DUR = [[5, '5 min'], [15, '15 min'], [30, '30 min'], [60, '1 h'], [120, '2 h'], [240, '4 h'], [480, '8 h'], [720, '12 h'], [1440, '1 day'], [2880, '2 days'], [5760, '4 days'], [10080, '7 days']];
-  var slo = 99.9, ei = 11, di = 2, startDay = 8, view = 'zoom';
+  var slo = 99.9, ei = 11, di = 2, startDay = 8;   // the incident starts on day 8
   var svgA = k.s('svg', { viewBox: '0 0 ' + W + ' 158', role: 'img', 'aria-label': 'error budget remaining over 30 days' });
   var svgB = k.s('svg', { viewBox: '0 0 ' + W + ' 176', role: 'img', 'aria-label': 'when each burn-rate alert fires' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' }), tbl = k.h('table', { class: 'p54-tbl' });
-  var eF = k.slider({ label: 'Errors during incident', min: 0, max: ERR.length - 1, value: ei, width: 150, fmt: function (v) { return ERR[v] + '%'; }, on: function (v) { ei = v; render(); } });
-  var dF = k.slider({ label: 'Duration', min: 0, max: DUR.length - 1, value: di, width: 150, fmt: function (v) { return DUR[v][1]; }, on: function (v) { di = v; render(); } });
+  var eF = k.slider({ label: 'Errors during incident', name: 'Errors', min: 0, max: ERR.length - 1, value: ei, width: 150, fmt: function (v) { return ERR[v] + '%'; }, on: function (v) { ei = v; render(); },
+    help: 'The share of requests that fail while the incident lasts. Divided by the error share the SLO allows, it gives the <b>burn rate</b>: 100% errors against a 99.9% SLO burns the budget 1,000 times too fast, so the 1 h page fires within a minute.' });
+  var dF = k.slider({ label: 'Duration', min: 0, max: DUR.length - 1, value: di, width: 150, fmt: function (v) { return DUR[v][1]; }, on: function (v) { di = v; render(); },
+    help: 'How long the incident lasts. The budget spent is errors × duration, so a long, mild incident can cost as much as a short outage; it just trips the slower ticket alerts instead of the pages.' });
   var segP = k.seg([['out', 'Outage'], ['deploy', 'Bad deploy'], ['slow', 'Slow burn']], 'out', function (v) {
     if (v === 'out') { ei = 11; di = 2; } else if (v === 'deploy') { ei = 7; di = 4; } else { ei = 2; di = 11; }
     eF.set(ei); dF.set(di); render();
-  });
-  body.appendChild(k.tools(p54grp(k, 'SLO', k.seg([[99, '99%'], [99.5, '99.5%'], [99.9, '99.9%'], [99.95, '99.95%']], slo, function (v) { slo = v; render(); })), p54grp(k, 'Preset', segP)));
+  }, { name: 'Preset', help: 'Sets the two sliders to a typical incident. <b>Outage</b>: 100% errors for 30 min. <b>Bad deploy</b>: 5% for 2 h. <b>Slow burn</b>: 0.2% for 7 days. Each one is caught by a different alert window in the lanes below.' });
+  body.appendChild(k.tools(p54grp(k, 'SLO', k.seg([[99, '99%'], [99.5, '99.5%'], [99.9, '99.9%'], [99.95, '99.95%']], slo, function (v) { slo = v; render(); },
+    { name: 'SLO', help: 'The target share of good requests over 30 days. 99.9% allows 0.1% errors, about 43 minutes of full outage a month; 99.95% halves that. A stricter SLO makes the same incident burn more of the budget and fire alerts sooner.' })), p54grp(k, 'Preset', segP)));
   body.appendChild(k.tools(eF, dF));
-  body.appendChild(k.tools(k.slider({ label: 'Starts on day', min: 1, max: 25, value: startDay, width: 140, on: function (v) { startDay = v; render(); } }),
-    p54grp(k, 'View', k.seg([['zoom', 'Around the incident'], ['all', '30 days']], view, function (v) { view = v; render(); }))));
   body.appendChild(k.stage(svgA, svgB));
   body.appendChild(k.legend([['active', 'budget left'], ['bad', 'page firing'], ['compare', 'ticket firing'], ['frontier', 'incident']]));
   body.appendChild(vars.el); body.appendChild(k.h('div', { style: { overflowX: 'auto' } }, tbl)); body.appendChild(out);
@@ -500,8 +515,7 @@ DSA.viz('p54-budget', function (body, k) {
       if (on >= 0) iv.push([on, N]);
       return iv;
     });
-    var v0 = 0, v1 = N;
-    if (view === 'zoom') { v0 = Math.max(0, start - 120); v1 = Math.min(N, Math.max(end + 360, start + Math.max(dur * 1.6, 600))); }
+    var v0 = Math.max(0, start - 120), v1 = Math.min(N, Math.max(end + 360, start + Math.max(dur * 1.6, 600)));   // the view around the incident
     function sx(t2) { return XL + (XR - XL) * (t2 - v0) / (v1 - v0); }
     // chart A: budget left (with total traffic of the period known)
     var YT = 26, YB = 128, lo = Math.min(0, 1 - pre[N] / (budget * N));
@@ -513,12 +527,12 @@ DSA.viz('p54-budget', function (body, k) {
     var pts = [], stepM = Math.max(1, Math.floor((v1 - v0) / 400));
     for (t = v0; t <= v1; t += stepM) pts.push([sx(t), sy(1 - pre[Math.min(N, t)] / (budget * N))]);
     svgA.appendChild(k.s('path', { class: 'p54-line acc', d: p54path(pts) }));
-    function tick(t2) { return view === 'all' ? 'day ' + Math.round(t2 / DAY) : (function () { var m = t2 - start; return (m >= 0 ? '+' : '\u2212') + fmtDur(Math.abs(m)); })(); }
-    var ticks = view === 'all' ? [0, 10 * DAY, 20 * DAY, 30 * DAY] : [start, v0 + (v1 - v0) * 0.62, v1];
+    function tick(t2) { var m = t2 - start; return (m >= 0 ? '+' : '\u2212') + fmtDur(Math.abs(m)); }
+    var ticks = [start, v0 + (v1 - v0) * 0.62, v1];
     function tickLab(svgX, y) {
       ticks.forEach(function (t2, i) {
         var first = i === 0, last = i === ticks.length - 1;
-        svgX.appendChild(p54lab(k, sx(t2), y, view !== 'all' && first ? 'start' : tick(t2), view === 'all' && first ? '' : last ? 'end' : 'mid'));
+        svgX.appendChild(p54lab(k, sx(t2), y, first ? 'start' : tick(t2), last ? 'end' : 'mid'));
       });
     }
     tickLab(svgA, YB + 14);
@@ -562,13 +576,16 @@ DSA.viz('p54-anomaly', function (body, k) {
   var det = 'season', thrStatic = 400, kz = 4, inc = 'drop', DAYS = 28, SHOW = 7;
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'hourly traffic, a detection band and alerts' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' });
-  var thrF = k.slider({ label: 'Threshold', min: 2, max: 6, step: 0.5, value: kz, width: 150, fmt: function (v) { return det === 'static' ? v + ' req/s' : v + '\u03c3'; }, on: function (v) { if (det === 'static') thrStatic = v; else kz = v; render(); } });
+  var thrF = k.slider({ label: 'Threshold', min: 2, max: 6, step: 0.5, value: kz, width: 150, fmt: function (v) { return det === 'static' ? v + ' req/s' : v + '\u03c3'; }, on: function (v) { if (det === 'static') thrStatic = v; else kz = v; render(); },
+    help: 'How far off normal traffic must be before an alert fires: a fixed req/s floor for the static line, a number of standard deviations (σ) for the others. Lower it and the band narrows, so more red alerts appear, false ones included; raise it and real incidents slip through.' });
   function retune() {
     if (det === 'static') { thrF.input.min = 100; thrF.input.max = 900; thrF.input.step = 50; thrF.set(thrStatic); thrF.firstChild.firstChild.textContent = 'Page below '; }
     else { thrF.input.min = 2; thrF.input.max = 6; thrF.input.step = 0.5; thrF.set(kz); thrF.firstChild.firstChild.textContent = 'Alert beyond '; }
   }
-  body.appendChild(k.tools(p54grp(k, 'Detector', k.seg([['static', 'Static line'], ['roll', 'Rolling z (24 h)'], ['ewma', 'EWMA z'], ['season', 'Same hour last week']], det, function (v) { det = v; retune(); render(); }))));
-  body.appendChild(k.tools(p54grp(k, 'Incident', k.seg([['drop', 'Afternoon drop'], ['spike', 'Night spike'], ['none', 'None']], inc, function (v) { inc = v; render(); })), thrF));
+  body.appendChild(k.tools(p54grp(k, 'Detector', k.seg([['static', 'Static line'], ['roll', 'Rolling z (24 h)'], ['ewma', 'EWMA z'], ['season', 'Same hour last week']], det, function (v) { det = v; retune(); render(); },
+    { name: 'Detector', help: 'What "normal" means. <b>Static line</b>: one fixed floor, so every quiet night looks like an outage. <b>Rolling z</b> and <b>EWMA z</b>: the recent mean and spread, which include the daily swing and so make the band very wide. <b>Same hour last week</b> compares with the same hour 7 days ago, so it follows the daily and weekly pattern.' }))));
+  body.appendChild(k.tools(p54grp(k, 'Incident', k.seg([['drop', 'Afternoon drop'], ['spike', 'Night spike'], ['none', 'None']], inc, function (v) { inc = v; render(); },
+    { name: 'Incident', help: 'The real problem hidden in the data (marked in the chart). <b>Afternoon drop</b>: traffic falls on day 25, which is still above the night-time level. <b>Night spike</b>: 3.5 times normal at 03:00, still below a normal afternoon. <b>None</b> shows which alerts are false.' })), thrF));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['idle', 'requests/s, hourly'], ['frontier', 'expected band'], ['bad', 'alert'], ['path', 'the real incident']]));
   body.appendChild(vars.el); body.appendChild(out);
@@ -645,13 +662,14 @@ DSA.viz('p54-anomaly', function (body, k) {
 DSA.viz('p54-sample', function (body, k) {
   var NARROW = p54narrow(), W = NARROW ? 340 : 440, H = 196, XL = 46, XR = W - 10, YT = 12, YB = 160;
   var RATE = [0.1, 0.5, 1, 5, 10, 50, 100], TRAF = [100, 1000, 10000, 100000], ERRS = [0.1, 0.5, 1, 2, 5];
-  var ri = 2, ti = 1, ei = 2, M = 30;
+  var ri = 2, ti = 1, ei = 2, M = 30;   // true error rate ERRS[2] = 1%: fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'estimated error ratio per minute with error bars' });
   var vars = k.vars({ flash: false }), out = k.h('div', { class: 'p54-out' });
   body.appendChild(k.tools(
-    k.slider({ label: 'Sampling rate', min: 0, max: RATE.length - 1, value: ri, width: 130, fmt: function (v) { return RATE[v] + '%'; }, on: function (v) { ri = v; render(); } }),
-    k.slider({ label: 'Requests per minute', min: 0, max: TRAF.length - 1, value: ti, width: 130, fmt: function (v) { return p54num(TRAF[v]); }, on: function (v) { ti = v; render(); } }),
-    k.slider({ label: 'True error rate', min: 0, max: ERRS.length - 1, value: ei, width: 130, fmt: function (v) { return ERRS[v] + '%'; }, on: function (v) { ei = v; render(); } })));
+    k.slider({ label: 'Sampling rate', min: 0, max: RATE.length - 1, value: ri, width: 130, fmt: function (v) { return RATE[v] + '%'; }, on: function (v) { ri = v; render(); },
+      help: 'The share of requests whose traces are kept. Each kept one stands for 1/p requests. The error bars shrink with the square root of the number kept, so going from 1% to 100% narrows them about 10 times.' }),
+    k.slider({ label: 'Requests per minute', name: 'Traffic', min: 0, max: TRAF.length - 1, value: ti, width: 130, fmt: function (v) { return p54num(TRAF[v]); }, on: function (v) { ti = v; render(); },
+      help: 'Total traffic. At the same sampling rate more traffic means more kept requests per minute, so the dots settle near the dashed true 1%. What matters is the sampled count, not the rate.' })));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['idle', 'true error rate'], ['active', 'estimate from the sample, \u00b195%']]));
   body.appendChild(vars.el); body.appendChild(out);

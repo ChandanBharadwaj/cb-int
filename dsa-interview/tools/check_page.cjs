@@ -13,10 +13,8 @@
    Exits 1 if any page has a problem. */
 const fs = require('fs');
 /* Control rules: every reader-facing control needs a help text (shown in "What the controls do")
-   and a widget keeps at most MAX_CONTROLS of them. Pages listed in CONTROLS_DONE are enforced;
-   CONTROLS=1 enforces every page. */
+   and a widget keeps at most MAX_CONTROLS of them (tools/AUTHORING.md, "Few controls, each explained"). */
 const MAX_CONTROLS = 5;
-const CONTROLS_DONE = /^(0\d|1\d|2[0-689]|3\d|4[0-9])-/;
 const path = require('path');
 const { chromium } = require('playwright');
 
@@ -123,7 +121,7 @@ function staticChecks(file, html) {
         if (info.wide) errs.push(`viz "${id}" is wider than the page at ${width}px`);
         if (info.spill) errs.push(`viz "${id}" has ${info.spill} element(s) spilling outside the figure at ${width}px`);
         if (info.empty) errs.push(`viz "${id}" rendered nothing`);
-        if (width === 1280 && (process.env.CONTROLS || CONTROLS_DONE.test(name))) {
+        if (width === 1280) {
           const c = await figs[i].evaluate((f) => {
             const all = [...f.querySelectorAll('.viz-body input[type=range], .viz-body input[type=text], .viz-body textarea, .viz-body select, .viz-body .viz-seg, .viz-body .viz-tools .viz-btn')]
               .filter((e) => !e.closest('.viz-bar') && !(e.classList.contains('viz-btn') && e.closest('.viz-seg')) && !(e.classList.contains('viz-btn') && /^(reset|clear|random|shuffle|new random( input)?|restart)$/i.test(e.textContent.trim())));

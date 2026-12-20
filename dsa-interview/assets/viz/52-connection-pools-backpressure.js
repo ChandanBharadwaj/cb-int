@@ -42,15 +42,12 @@
     '.p52-work{fill:var(--amber);opacity:.8}' +
     '.p52-out{font:500 .84rem var(--sans);color:var(--text-soft);margin:8px 2px 0;line-height:1.55}' +
     '.p52-out b{color:var(--text)}.p52-out .bad{color:var(--red);font-weight:600}.p52-out .ok{color:var(--green);font-weight:600}' +
-    '.p52-out code{font-size:.8rem}' +
-    '.p52-grp{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px}' +
-    '.p52-grp>span{font:600 .72rem var(--sans);letter-spacing:.04em;text-transform:uppercase;color:var(--text-soft)}';
+    '.p52-out code{font-size:.8rem}';
   document.head.appendChild(st);
 })();
 
 function p52narrow() { return (window.innerWidth || 1000) < 560; }
 function p52lab(k, x, y, txt, cls) { return k.s('text', { class: 'p52-lab' + (cls ? ' ' + cls : ''), x: x, y: y, text: txt }); }
-function p52grp(k, label, ctl) { return k.h('div', { class: 'p52-grp' }, k.h('span', { text: label }), ctl); }
 function p52fmtMs(v) { return v >= 10000 ? (v / 1000).toFixed(0) + ' s' : v >= 1000 ? (v / 1000).toFixed(1) + ' s' : Math.round(v) + ' ms'; }
 function p52path(pts) { return pts.map(function (p, i) { return (i ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1); }).join(' '); }
 
@@ -97,7 +94,7 @@ function p52mmcSim(c, lamPerMs, S, n, rnd) {
    ------------------------------------------------------------------ */
 DSA.viz('p52-queue', function (body, k) {
   var NARROW = p52narrow(), W = NARROW ? 340 : 440, H = 236, XL = 40, XR = W - 10, YT = 12, YB = 196;
-  var c = 10, S = 20, lam = 400;           // servers, mean service time (ms), arrivals per second
+  var c = 10, S = 20, lam = 400;           // servers, mean service time (fixed at 20 ms), arrivals per second
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'response time against utilisation' });
   var vars = k.vars({ flash: false });
   var out = k.h('div', { class: 'p52-out' });
@@ -161,11 +158,11 @@ DSA.viz('p52-queue', function (body, k) {
   }
   var lamF;
   function retarget() { lamF.input.max = Math.ceil(cap() * 1.15 / 10) * 10; if (lam > +lamF.input.max) { lam = +lamF.input.max; } lamF.set(lam); }
-  var cF = k.slider({ label: 'Servers c', min: 1, max: 40, value: c, width: 130, on: function (v) { c = v; retarget(); buildCurve(); render(); } });
-  var sF = k.slider({ label: 'Service time', min: 5, max: 100, step: 5, value: S, width: 130, fmt: function (v) { return v + ' ms'; }, on: function (v) { S = v; retarget(); buildCurve(); render(); } });
-  lamF = k.slider({ label: 'Arrivals', min: 10, max: 600, step: 10, value: lam, width: 150, fmt: function (v) { return v + '/s'; }, on: function (v) { lam = v; render(); } });
-  body.appendChild(k.tools(cF, sF));
-  body.appendChild(k.tools(lamF));
+  var cF = k.slider({ label: 'Servers c', name: 'Servers', min: 1, max: 40, value: c, width: 130, on: function (v) { c = v; retarget(); buildCurve(); render(); },
+    help: 'How many requests can be served at once: connections in a pool, or threads. Each takes 20 ms on average, so capacity is c × 50 req/s. At the same utilisation, fewer servers wait far longer: 1 server at 80% has a mean of 100 ms, 10 servers at 80% only 24 ms, because a big pool rarely has every server busy.' });
+  lamF = k.slider({ label: 'Arrivals', min: 10, max: 600, step: 10, value: lam, width: 150, fmt: function (v) { return v + '/s'; }, on: function (v) { lam = v; render(); },
+    help: 'Requests per second, which moves the dot along the curve (utilisation = arrivals ÷ capacity). The curve bends upward near 100%: from 400 to 480/s with 10 servers the red p99 dot rises much more than the mean. Past capacity there is no curve at all: the queue just grows.' });
+  body.appendChild(k.tools(cF, lamF));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['active', 'mean (Erlang C, exact)'], ['frontier', 'p50 to p99 band (simulated)'], ['bad', 'p99 at your load']]));
   body.appendChild(vars.el);
@@ -178,7 +175,7 @@ DSA.viz('p52-queue', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p52-pool', function (body, k) {
   var NARROW = p52narrow(), W = NARROW ? 340 : 440, H = 270;
-  var P = 10, lam = 150, q = 40, T = 200, tmo = 2000, nested = false, slowUntil = -1;
+  var P = 10, lam = 150, q = 40, T = 200, tmo = 2000, nested = false, slowUntil = -1;   // query 40 ms, 200 Tomcat threads, connectionTimeout 2 s: fixed
   var rnd, now, nextArr, slots, reqs, accQ, hist, bucket, waitsMs, timeouts, done, refused, seq;
   function reset() {
     rnd = k.rng(52); now = 0; nextArr = 0; slowUntil = -1; slots = []; for (var i = 0; i < P; i++) slots.push(null);
@@ -281,18 +278,16 @@ DSA.viz('p52-pool', function (body, k) {
   }
   var acc = 0;
   k.loop(function (dt) { step(dt); acc += dt; if (acc > 90) { acc = 0; draw(); } });
-  function sl(label, min, max, stp, val, fmt, on) { return k.slider({ label: label, min: min, max: max, step: stp, value: val, width: 130, fmt: fmt, on: on }); }
-  var fL = sl('Requests', 20, 400, 10, lam, function (v) { return v + '/s'; }, function (v) { lam = v; });
-  var fP = sl('Pool size', 2, 30, 1, P, null, function (v) { P = v; while (slots.length < P) slots.push(null); });
-  var fQ = sl('Query time', 5, 200, 5, q, function (v) { return v + ' ms'; }, function (v) { q = v; });
-  var fT = sl('Request threads', 10, 400, 10, T, null, function (v) { T = v; });
-  var fO = sl('connectionTimeout', 500, 5000, 250, tmo, p52fmtMs, function (v) { tmo = v; });
-  var segN = k.seg([[false, 'One per request'], [true, 'Nested: two at once']], nested, function (v) { nested = v; });
-  var bSlow = k.button('Slow queries (10\u00d7) for 5 s', function () { slowUntil = now + 5000; });
+  var fL = k.slider({ label: 'Requests', min: 20, max: 400, step: 10, value: lam, width: 130, fmt: function (v) { return v + '/s'; }, on: function (v) { lam = v; },
+    help: 'Arrivals per second. By Little\'s law the connections busy on average are requests/s × query time: 150/s × 40 ms = 6. Push it past 250/s and the need is more than the 10 connections: the waiting row fills up and the p99 wait climbs towards the 2 s timeout.' });
+  var fP = k.slider({ label: 'Pool size', min: 2, max: 30, value: P, width: 130, on: function (v) { P = v; while (slots.length < P) slots.push(null); },
+    help: 'Hikari\'s maximumPoolSize. Raise it above the need and the waiting row drains: at 300/s (need 12) a pool of 16 leaves nobody waiting. This model assumes the database has spare cores; on a real one a huge pool just moves the queue into PostgreSQL.' });
+  var segN = k.seg([[false, 'One per request'], [true, 'Nested: two at once']], nested, function (v) { nested = v; },
+    { name: 'Connections per request', help: '<b>One per request</b>: each request holds one connection for its query. <b>Nested</b>: halfway through, it asks for a second connection while still holding the first (for example a <code>REQUIRES_NEW</code> call). Under load every connection ends up held by a thread waiting for another: amber boxes, a pool deadlock that only the 2 s timeout breaks.' });
+  var bSlow = k.button('Slow queries (10\u00d7) for 5 s', function () { slowUntil = now + 5000; }, '',
+    'Makes every query 10 times slower (400 ms) for 5 seconds, like a lock or a bad plan. The need jumps to 60 connections against 10, so nearly all 200 request threads pile up waiting, and the ones that wait 2 s fail with a timeout.');
   var bReset = k.button('Reset', function () { reset(); lastNote = ''; draw(); });
-  body.appendChild(k.tools(fL, fQ));
-  body.appendChild(k.tools(fP, fT));
-  body.appendChild(k.tools(fO));
+  body.appendChild(k.tools(fL, fP));
   body.appendChild(k.tools(segN));
   body.appendChild(k.tools(bSlow, bReset));
   body.appendChild(k.stage(svg));
@@ -309,7 +304,7 @@ DSA.viz('p52-pool', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p52-fleet', function (body, k) {
   var NARROW = p52narrow(), W = NARROW ? 340 : 440, H = 196;
-  var pods = 20, pool = 10, maxConn = 100, cores = 8, bouncer = false, surge = true;
+  var pods = 20, pool = 10, maxConn = 100, cores = 8, bouncer = false, surge = true;   // max_connections 100, 8 cores, rolling deploy: fixed
   var BOUNCER_POOL = 20, BOUNCER_CLIENTS = 100, RESERVED = 3;
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'connections asked for against what PostgreSQL allows' });
   var out = k.h('div', { class: 'p52-out' });
@@ -347,15 +342,14 @@ DSA.viz('p52-fleet', function (body, k) {
     else msg = '<span class="ok">Fits.</span> ' + clientConns + ' backends within ' + allowed + ', and close to what ' + cores + ' cores can run.';
     out.innerHTML = msg;
   }
-  var fPods = k.slider({ label: 'Pods', min: 1, max: 60, value: pods, width: 130, on: function (v) { pods = v; render(); } });
-  var fPool = k.slider({ label: 'maximumPoolSize', min: 1, max: 40, value: pool, width: 130, on: function (v) { pool = v; render(); } });
-  var fMax = k.slider({ label: 'max_connections', min: 50, max: 500, step: 10, value: maxConn, width: 130, on: function (v) { maxConn = v; render(); } });
-  var fCores = k.slider({ label: 'DB cores', min: 2, max: 64, value: cores, width: 130, on: function (v) { cores = v; render(); } });
-  var sB = k.seg([[false, 'Direct'], [true, 'Via PgBouncer']], bouncer, function (v) { bouncer = v; render(); });
-  var sS = k.seg([[true, 'During a rolling deploy (+25%)'], [false, 'Steady']], surge, function (v) { surge = v; render(); });
+  var fPods = k.slider({ label: 'Pods', min: 1, max: 60, value: pods, width: 130, on: function (v) { pods = v; render(); },
+    help: 'Replicas of your Spring Boot service. During a rolling deploy old and new pods overlap, so the widget counts 25% more. Every pod opens its own full pool, so the top bar grows by a whole pool per pod while the database limit stays put.' });
+  var fPool = k.slider({ label: 'maximumPoolSize', name: 'Pool size', min: 1, max: 40, value: pool, width: 130, on: function (v) { pool = v; render(); },
+    help: 'Hikari\'s connections per pod (10 by default). Total connections are pods × pool size. Lower it until the bar fits under the 97 allowed; even then, 8 database cores run only about 16 queries at once, so a much bigger total adds idle backends, not speed.' });
+  var sB = k.seg([[false, 'Direct'], [true, 'Via PgBouncer']], bouncer, function (v) { bouncer = v; render(); },
+    { name: 'Direct or PgBouncer', help: '<b>Direct</b>: every pool connection is a PostgreSQL backend. <b>Via PgBouncer</b> (transaction mode): pods connect to PgBouncer, which shares 20 real backends between them, so PostgreSQL stays small however many pods you run. Its own <code>max_client_conn</code> of 100 becomes the limit to watch.' });
   body.appendChild(k.tools(fPods, fPool));
-  body.appendChild(k.tools(fMax, fCores));
-  body.appendChild(k.tools(sB, sS));
+  body.appendChild(k.tools(sB));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(out);
@@ -450,7 +444,7 @@ function p52storm(o, rnd) {
 
 DSA.viz('p52-storm', function (body, k) {
   var NARROW = p52narrow(), W = NARROW ? 340 : 440, H = 224, XL = 40, XR = W - 8, YT = 12, YB = 190;
-  var o = { load: 80, outage: 4, retries: 3, backoff: 'none', budget: false, breaker: false, skip: false };
+  var o = { load: 80, outage: 4, retries: 3, backoff: 'none', budget: false, breaker: false, skip: false };   // load 80% and a 4 s outage: fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'load sent and goodput over one minute' });
   var vars = k.vars();
   var out = k.h('div', { class: 'p52-out' });
@@ -473,23 +467,20 @@ DSA.viz('p52-storm', function (body, k) {
     svg.appendChild(p52lab(k, XL + 4, YT + 4, 'requests per second', ''));
     vars.set({ 'served in time': Math.round(r.success * 100) + '%', 'peak sent': (r.amp).toFixed(1) + '\u00d7 normal', 'back to normal': r.recovered == null ? 'never' : r.recovered.toFixed(1) + ' s after', 'failed fast': Math.round(r.failFast) });
     var msg;
-    if (o.outage === 0) msg = 'No outage: the load stays under capacity, nothing times out, and retries never start. Give it an outage of a few seconds.';
-    else if (r.recovered == null) msg = '<span class="bad">Metastable failure.</span> The outage lasted ' + o.outage + ' s, but the service never recovers: the queue built during the outage makes every request wait over the 1 s client timeout, each timeout sends ' + (o.retries ? 'a retry' : 'nothing') + ', and the load sent stays above the 1,000 req/s the server can do. ' + (o.skip ? '' : 'The server also spends its capacity on requests whose callers have already given up (wasted work). ') + 'Try the retry budget or the circuit breaker.';
+    if (r.recovered == null) msg = '<span class="bad">Metastable failure.</span> The outage lasted ' + o.outage + ' s, but the service never recovers: the queue built during the outage makes every request wait over the 1 s client timeout, each timeout sends ' + (o.retries ? 'a retry' : 'nothing') + ', and the load sent stays above the 1,000 req/s the server can do. ' + (o.skip ? '' : 'The server also spends its capacity on requests whose callers have already given up (wasted work). ') + 'Try the retry budget or the circuit breaker.';
     else if (r.recovered > 5) msg = 'Recovers ' + r.recovered.toFixed(1) + ' s after the outage ends. Look at the blue line: the extra load from retries' + (o.backoff === 'exp' ? ' arrives in synchronized waves (no jitter)' : '') + ' keeps the queue long.';
     else msg = '<span class="ok">Recovers within ' + r.recovered.toFixed(1) + ' s</span> of the outage ending. ' + (o.budget ? 'The budget held retries to about 10% of the traffic, so the server could drain its queue.' : o.breaker ? 'The breaker stopped sending while the server could not answer, then probed with 10% of traffic.' : o.retries === 0 ? 'No retries: the requests that timed out are simply failed.' : '');
     out.innerHTML = msg;
   }
-  var fR = k.slider({ label: 'Retries per request', min: 0, max: 5, value: o.retries, width: 130, on: function (v) { o.retries = v; render(); } });
-  var fO = k.slider({ label: 'Outage at 10 s', min: 0, max: 10, value: o.outage, width: 130, fmt: function (v) { return v + ' s'; }, on: function (v) { o.outage = v; render(); } });
-  var fL = k.slider({ label: 'Normal load', min: 40, max: 95, step: 5, value: o.load, width: 130, fmt: function (v) { return v + '% of capacity'; }, on: function (v) { o.load = v; render(); } });
-  var sB = k.seg([['none', 'Retry at once'], ['exp', 'Exponential backoff'], ['jitter', 'Backoff + jitter']], o.backoff, function (v) { o.backoff = v; render(); });
-  var sBud = k.seg([[false, 'off'], [true, '10%']], false, function (v) { o.budget = v; render(); });
-  var sBr = k.seg([[false, 'off'], [true, 'on']], false, function (v) { o.breaker = v; render(); });
-  var sSk = k.seg([[false, 'off'], [true, 'on']], false, function (v) { o.skip = v; render(); });
-  body.appendChild(k.tools(fR, fO));
-  body.appendChild(k.tools(fL));
+  var fR = k.slider({ label: 'Retries per request', name: 'Retries', min: 0, max: 5, value: o.retries, width: 130, on: function (v) { o.retries = v; render(); },
+    help: 'How many times a client resends a request that timed out after 1 s. Each retry adds load exactly when the server is already behind: with 3 retries the blue line peaks near 4× normal and the service never recovers; with 0 it recovers, slowly.' });
+  var sB = k.seg([['none', 'Retry at once'], ['exp', 'Exponential backoff'], ['jitter', 'Backoff + jitter']], o.backoff, function (v) { o.backoff = v; render(); },
+    { name: 'Backoff', help: 'When a retry is sent. <b>At once</b>: right after the timeout. <b>Exponential backoff</b>: after 0.1, 0.2, 0.4 s…, which spreads the retries out in time but sends just as many. <b>+ jitter</b> also randomises each wait, so clients do not retry in lockstep waves. None of the three ends this storm alone: the same retries still arrive, only later.' });
+  var sD = k.seg([['none', 'None'], ['budget', 'Retry budget 10%'], ['breaker', 'Circuit breaker'], ['skip', 'Server drops expired']], 'none', function (v) { o.budget = v === 'budget'; o.breaker = v === 'breaker'; o.skip = v === 'skip'; render(); },
+    { name: 'Defence', help: 'One protection at a time. <b>Retry budget</b>: retries may add at most 10% to normal traffic. <b>Circuit breaker</b>: when most calls fail, stop calling and fail at once, then probe with a few. <b>Server drops expired</b>: the server skips requests whose 1 s deadline has passed, so it stops working for callers who left. Each one ends the storm: the budget and the breaker cap the extra load, and dropping expired requests stops the server wasting its capacity on it.' });
+  body.appendChild(k.tools(fR));
   body.appendChild(k.tools(sB));
-  body.appendChild(k.tools(p52grp(k, 'Retry budget', sBud), p52grp(k, 'Circuit breaker', sBr), p52grp(k, 'Server drops expired', sSk)));
+  body.appendChild(k.tools(sD));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['active', 'sent (originals + retries)'], ['done', 'answered within the 1 s timeout'], [null, 'capacity (dashed)'], ['bad', 'outage']]));
   body.appendChild(vars.el);
@@ -524,7 +515,7 @@ function p52aimdRun(alg, slowK) {
 
 DSA.viz('p52-aimd', function (body, k) {
   var NARROW = p52narrow(), W = NARROW ? 340 : 440, H = 246, XL = 34, XR = W - 8;
-  var alg = 'aimd', slowK = 12;
+  var alg = 'aimd', slowK = 12;   // capacity while slow: fixed at 12 calls
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'concurrency limit and latency per round' });
   var vars = k.vars();
   var frames = p52aimdRun(alg, slowK);
@@ -549,10 +540,9 @@ DSA.viz('p52-aimd', function (body, k) {
     [0, 30, 60, 89].forEach(function (r) { svg.appendChild(p52lab(k, sx(r), H - 8, String(r === 89 ? 90 : r), r === 0 ? '' : r === 89 ? 'end' : 'mid')); });
     vars.set({ round: f.r, capacity: f.K, limit: f.limit, 'in flight': f.inflight, latency: f.rtt + ' ms', rejected: f.shed });
   }
-  var segA = k.seg([['aimd', 'AIMD'], ['gradient', 'Gradient'], ['fixed', 'Fixed limit 60']], alg, function (v) { alg = v; pl.set(p52aimdRun(alg, slowK)); });
-  var fK = k.slider({ label: 'Capacity while slow', min: 5, max: 35, value: slowK, width: 140, fmt: function (v) { return v + ' calls'; }, on: function (v) { slowK = v; var at = pl.i; pl.set(p52aimdRun(alg, slowK)); pl.go(at); } });
+  var segA = k.seg([['aimd', 'AIMD'], ['gradient', 'Gradient'], ['fixed', 'Fixed limit 60']], alg, function (v) { alg = v; pl.set(p52aimdRun(alg, slowK)); },
+    { name: 'Limit rule', help: 'How the client sets its concurrency limit each round. From round 30 to 60 the dependency can handle only 12 calls at once instead of 40. <b>AIMD</b> adds 1 while latency is fine and cuts 10% when it is over 30 ms, so it falls to just under the new capacity. <b>Gradient</b> scales the limit by healthy ÷ current latency. <b>Fixed limit 60</b> never moves, so latency stays high for all 30 slow rounds.' });
   body.appendChild(k.tools(segA));
-  body.appendChild(k.tools(fK));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['active', 'concurrency limit'], [null, 'capacity \u00d7 1.5 (dashed)'], ['bad', 'latency']]));
   body.appendChild(vars.el);
@@ -568,13 +558,12 @@ DSA.viz('p52-timeouts', function (body, k) {
     { id: 'gw', name: 'Gateway timeout', v: 10 },
     { id: 'pool', name: 'connectionTimeout', v: 30 },
     { id: 'http', name: 'HTTP client read timeout', v: 0 },
-    { id: 'stmt', name: 'statement_timeout', v: 0 },
-    { id: 'idle', name: 'idle_in_transaction_session_timeout', short: 'idle in transaction timeout', v: 0 }
+    { id: 'stmt', name: 'statement_timeout', v: 0 }
   ];
   var SC = {
     pool: { work: 45, uses: ['gw', 'pool'], what: 'Every connection is busy for 45 s' },
     query: { work: 40, uses: ['gw', 'stmt'], what: 'One query runs for 40 s' },
-    http: { work: Infinity, uses: ['gw', 'http', 'idle'], what: 'A partner API hangs inside @Transactional' }
+    http: { work: Infinity, uses: ['gw', 'http'], what: 'A partner API hangs inside @Transactional' }
   };
   var sc = 'pool';
   var ROW = 36, H = 30 + (layers.length + 1) * ROW + 22;
@@ -593,7 +582,7 @@ DSA.viz('p52-timeouts', function (body, k) {
     layers.forEach(function (l, i) {
       var yy = y + (i + 1) * ROW, applies = S.uses.indexOf(l.id) >= 0;
       var cls = !applies ? 'na' : l.v === 0 ? 'off' : first === l ? 'fire' : (l.id !== 'gw' && first && first.id === 'gw') ? 'late' : '';
-      svg.appendChild(k.s('text', { class: 'p52-lab' + (applies ? ' ink' : ''), x: XL, y: yy + 4, text: (NARROW && l.short ? l.short : l.name) + ': ' + (!applies ? 'not involved' : l.v === 0 ? 'off' : l.v + ' s') }));
+      svg.appendChild(k.s('text', { class: 'p52-lab' + (applies ? ' ink' : ''), x: XL, y: yy + 4, text: l.name + ': ' + (!applies ? 'not involved' : l.v === 0 ? 'off' : l.v + ' s') }));
       svg.appendChild(k.s('rect', { class: 'p52-tbar ' + cls, x: XL, y: yy + 14, width: (l.v === 0 ? sx(MAX) : sx(l.v)) - XL, height: 12, rx: 3 }));
     });
     var yAxis = y + (layers.length + 1) * ROW + 6;
@@ -610,19 +599,23 @@ DSA.viz('p52-timeouts', function (body, k) {
     } else if (first.id === 'pool') msg += '<span class="ok">The pool gives up first, at ' + first.v + ' s:</span> Hikari throws <code>SQLTransientConnectionException</code> ("Connection is not available, request timed out after ' + first.v * 1000 + 'ms"). Map it to a 503 with <code>Retry-After</code>, before the gateway\u2019s ' + gw.v + ' s.';
     else if (first.id === 'stmt') msg += '<span class="ok">PostgreSQL cancels the query at ' + first.v + ' s</span> ("canceling statement due to statement timeout"). The transaction rolls back, the connection goes back to the pool clean, and you answer before the gateway does.';
     else if (first.id === 'http') msg += '<span class="ok">The HTTP client gives up at ' + first.v + ' s.</span> The exception rolls the transaction back and returns the connection. Better still: make the call outside the transaction, so no connection is held while you wait.';
-    else if (first.id === 'idle') msg += 'PostgreSQL ends the idle-in-transaction session at ' + first.v + ' s, releasing its locks. ' + (layers[2].v ? '' : '<span class="bad">But your thread is still stuck in the HTTP call</span> (no read timeout), and will find a dead connection when it returns. ') + 'A guard on the database, not a fix for the application.';
     var bad = gw.v > 0 && inner.some(function (l) { return l.v >= gw.v; });
     if (bad && first && first.id !== 'gw') msg += ' Some inner timeouts are still longer than the gateway\u2019s.';
     out.innerHTML = msg;
   }
-  var sSc = k.seg([['pool', 'Pool exhausted'], ['query', 'Slow query'], ['http', 'Remote call hangs']], sc, function (v) { sc = v; render(); });
+  var sSc = k.seg([['pool', 'Pool exhausted'], ['query', 'Slow query'], ['http', 'Remote call hangs']], sc, function (v) { sc = v; render(); },
+    { name: 'Scenario', help: 'What goes wrong behind a gateway that gives up after 10 s. <b>Pool exhausted</b>: every connection is busy for 45 s. <b>Slow query</b>: one query runs 40 s. <b>Remote call hangs</b>: a partner API never answers inside a transaction. Each one is stopped only by its own timeout; the others are greyed out.' });
   body.appendChild(k.tools(sSc));
-  var row = [];
-  layers.forEach(function (l, i) {
-    var f = k.slider({ label: l.id === 'idle' ? 'idle in transaction' : l.name, min: 0, max: 60, value: l.v, width: 130, fmt: function (v) { return v ? v + ' s' : 'off'; }, on: function (v) { l.v = v; render(); } });
-    row.push(f);
-    if (row.length === 2 || i === layers.length - 1) { body.appendChild(k.tools.apply(null, row)); row = []; }
+  var HELP = {
+    pool: 'How long a thread waits for a free Hikari connection (default 30 s). Set it below the gateway\'s 10 s, say 2 s, and in <b>Pool exhausted</b> the pool fails fast with an error you can turn into a 503, instead of the user getting a 504 while your thread keeps waiting.',
+    http: 'How long your HTTP client waits for a reply (off = forever, a common default). Only this one frees the thread in <b>Remote call hangs</b>; with it off the user gets a 504 at 10 s, but your thread and its connection stay stuck for good.',
+    stmt: 'PostgreSQL cancels any query that runs longer (off by default). In <b>Slow query</b> nothing else stops the 40 s query: set it under 10 s and the database answers before the gateway does.'
+  };
+  var sliders = layers.filter(function (l) { return l.id !== 'gw'; }).map(function (l) {
+    return k.slider({ label: l.name, min: 0, max: 60, value: l.v, width: 130, fmt: function (v) { return v ? v + ' s' : 'off'; }, on: function (v) { l.v = v; render(); }, help: HELP[l.id] });
   });
+  body.appendChild(k.tools(sliders[0], sliders[1]));
+  body.appendChild(k.tools(sliders[2]));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['compare', 'the work'], ['done', 'fires first'], ['active', 'set'], ['bad', 'longer than the gateway']]));
   body.appendChild(out);
