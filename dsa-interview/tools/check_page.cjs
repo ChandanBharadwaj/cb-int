@@ -16,7 +16,7 @@ const fs = require('fs');
    and a widget keeps at most MAX_CONTROLS of them. Pages listed in CONTROLS_DONE are enforced;
    CONTROLS=1 enforces every page. */
 const MAX_CONTROLS = 5;
-const CONTROLS_DONE = /^(0\d|1\d|2[0-689]|3[0-8]|46)-/;
+const CONTROLS_DONE = /^(0\d|1\d|2[0-689]|3\d|4[0-3]|46)-/;
 const path = require('path');
 const { chromium } = require('playwright');
 

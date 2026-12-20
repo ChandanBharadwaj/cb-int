@@ -72,13 +72,12 @@ DSA.viz('p42-wl', function (body, k) {
     var Ls = []; fr.lab.forEach(function (x, i) { if (x === 'L') Ls.push(i); });
     vars.set({ 'allowed moves': moves.join(', '), 'L so far': Ls.join(' ') });
   }
-  var inMoves = k.input({ label: 'stones you may take (1-4 numbers, 1-9)', value: moves.join(' '), width: 200, on: function (v) {
+  var inMoves = k.input({ label: 'stones you may take (1-4 numbers, 1-9)', name: 'Allowed moves', value: moves.join(' '), width: 200, on: function (v) {
     var a = k.ints(v, { min: 1, max: 9, minLen: 1, maxLen: 4 });
     inMoves.bad(!a);
     if (a) { moves = a.filter(function (x, i) { return a.indexOf(x) === i; }).sort(function (x, y) { return x - y; }); player.set(build()); }
-  } });
-  var sl = k.slider({ label: 'positions up to', min: 5, max: 11, value: N, width: 140, on: function (v) { N = v; player.set(build()); } });
-  body.appendChild(k.tools(inMoves, sl));
+  }, help: 'How many stones one move may take. The labels for 0 to 11 stones are worked out again from 0 upward. With 1 2 3 every multiple of 4 is L; with <code>1 3 4</code> the L positions fall at 0, 2, 7, 9, because the pattern depends only on which moves exist.' });
+  body.appendChild(k.tools(inMoves));
   body.appendChild(k.stage(tape.el, vars.el));
   body.appendChild(k.legend([['active', 'position being labelled'], ['compare', 'positions it can reach'], ['path', 'a reachable L: the winning move'], ['done', 'W: mover wins'], ['bad', 'L: mover loses']]));
   var player = k.player({ frames: build(), draw: draw, interval: 1200 });
@@ -218,18 +217,28 @@ function p42Tree(defaultMode) {
       leaves = sortT(tree); inLeaves.input.value = leaves.join(' '); inLeaves.bad(false); rebuild();
     }
     function rebuild() { make(); player.set(build()); }
-    var seg = k.seg([['mm', 'plain minimax'], ['ab', 'alpha-beta']], mode, function (v) { mode = v; player.set(build()); });
-    var shapeSeg = k.seg([['3x3', '3 × 3'], ['2x2x2', '2 × 2 × 2']], shape, function (v) { shape = v; leaves = SHAPES[v].leaves.slice(); inLeaves.input.value = leaves.join(' '); inLeaves.bad(false); rebuild(); });
-    var inLeaves = k.input({ label: 'leaf scores, left to right', value: leaves.join(' '), width: 200, on: function (v) {
+    var AB = defaultMode === 'ab';   // the minimax figure offers tree shapes; the alpha-beta figure offers the mode and move order
+    var seg = AB && k.seg([['mm', 'plain minimax'], ['ab', 'alpha-beta']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Search',
+      help: 'The same tree searched two ways. <b>Plain minimax</b> scores all 9 leaves. <b>Alpha-beta</b> stops looking at a branch once it cannot change the answer, so some leaves are never scored (red dashed edges). Both give the same value at the root.' });
+    var shapeSeg = !AB && k.seg([['3x3', '3 × 3'], ['2x2x2', '2 × 2 × 2']], shape, function (v) { shape = v; leaves = SHAPES[v].leaves.slice(); inLeaves.input.value = leaves.join(' '); inLeaves.bad(false); rebuild(); }, { name: 'Tree shape',
+      help: '<b>3 × 3</b>: MAX picks one of 3 moves, then MIN picks one of 3. <b>2 × 2 × 2</b> adds a third level, so MAX moves again at the bottom. The rule is the same at every level: MAX takes the largest child value, MIN the smallest.' });
+    var inLeaves = k.input({ label: 'leaf scores, left to right', name: 'Leaf scores', value: leaves.join(' '), width: 200, on: function (v) {
       var n = Math.pow(SHAPES[shape].b, SHAPES[shape].d), a = k.ints(v, { min: -99, max: 99, minLen: n, maxLen: n });
       inLeaves.bad(!a); if (a) { leaves = a; rebuild(); }
-    } });
+    }, help: AB ? 'The 9 final scores, from MAX\'s point of view, left to right. The values decide what alpha-beta can skip: a branch is cut only once it is already worse than a choice found earlier, so changing the scores moves the cuts and the "leaves evaluated" count.'
+      : 'The final scores, from MAX\'s point of view, left to right: 9 numbers for 3 × 3, 8 for 2 × 2 × 2. Change a leaf and only the nodes whose choice it changes get a new value: raising a leaf that is not the smallest under a MIN node changes nothing above it.' });
     var rnd = k.rng(42);
-    body.appendChild(k.tools(seg, shapeSeg));
-    body.appendChild(k.tools(inLeaves,
-      k.button('Random', function () { leaves = k.randInts(leaves.length, 0, 20, rnd); inLeaves.input.value = leaves.join(' '); inLeaves.bad(false); rebuild(); }),
-      k.button('Best move first', function () { reorder(true); }),
-      k.button('Worst move first', function () { reorder(false); })));
+    var bRand = k.button('Random', function () { leaves = k.randInts(leaves.length, 0, 20, rnd); inLeaves.input.value = leaves.join(' '); inLeaves.bad(false); rebuild(); });
+    if (AB) {
+      var order = k.tools(inLeaves, bRand, k.button('Best move first', function () { reorder(true); }), k.button('Worst move first', function () { reorder(false); }));
+      k.explain('Best move first, Worst move first', 'Reorder the same leaves so each node\'s best child comes first, or last. Best first lets alpha-beta cut the most, because the first answer it finds is already the one that rules out the rest. Worst first leaves it nothing to cut: it scores all 9 leaves, like plain minimax.');
+      [].forEach.call(order.querySelectorAll('.viz-btn'), function (b) { if (/move first/.test(b.textContent)) b.setAttribute('data-help', ''); });
+      body.appendChild(k.tools(seg));
+      body.appendChild(order);
+    } else {
+      body.appendChild(k.tools(shapeSeg));
+      body.appendChild(k.tools(inLeaves, bRand));
+    }
     make();
     body.appendChild(k.stage(holder, vars.el));
     body.appendChild(k.legend([['active', 'node being worked on'], ['compare', 'leaf just scored'], ['done', 'value known'], ['bad', 'cut branch'], ['path', 'expected line of play']]));
@@ -307,10 +316,10 @@ DSA.viz('p42-interval', function (body, k) {
     if (fr.play) vars.set({ 'player 1': fr.tot[0], 'player 2': fr.tot[1] });
     else vars.set({ range: fr.at ? fr.at[0] + '..' + fr.at[1] : 'single numbers', 'player 1 lead': fr.fin ? neg(fr.dp[0][n - 1]) : '?' });
   }
-  var inNums = k.input({ label: 'numbers in a row (2-7, 0-20)', value: nums.join(' '), width: 200, on: function (v) {
+  var inNums = k.input({ label: 'numbers in a row (2-7, 0-20)', name: 'Numbers', value: nums.join(' '), width: 200, on: function (v) {
     var a = k.ints(v, { min: 0, max: 20, minLen: 2, maxLen: 7 }); inNums.bad(!a);
     if (a) { nums = a; mk(); player.set(build()); }
-  } });
+  }, help: 'The row the two players take from, one end per turn. The table is rebuilt for every range l..r. Try <code>1 5 20 7</code>: player 1 takes 1, and whichever end player 2 takes, 20 is then free for player 1, so taking the smaller end first wins.' });
   body.appendChild(k.tools(inNums));
   mk();
   body.appendChild(k.stage(tape.el, holder, vars.el));
@@ -320,7 +329,7 @@ DSA.viz('p42-interval', function (body, k) {
 
 /* ---------- 5. Nim against a perfect computer ---------- */
 DSA.viz('p42-nim', function (body, k) {
-  var start = [3, 4, 5], piles, turn, last, over, first = 'you', busy = null;
+  var start = [3, 4, 5], piles, turn, last, over, busy = null;   // the reader always moves first
   var NAMES = 'ABCD';
   var svg = k.s('svg', { viewBox: '0 0 440 250', role: 'img', 'aria-label': 'Nim piles' });
   var holder = k.h('div'), grid = null, gridN = -1;
@@ -394,22 +403,21 @@ DSA.viz('p42-nim', function (body, k) {
   }
   function reset() {
     if (busy) { clearTimeout(busy); busy = null; }
-    piles = start.slice(); last = null; over = false; turn = first === 'you' ? 'you' : 'cpu';
+    piles = start.slice(); last = null; over = false; turn = 'you';
     render();
     var x = xor(piles);
-    if (turn === 'you') say('Your move. Tap a stone to take it and every stone above it. The XOR of the piles is <b>' + x + '</b>: ' + (x ? 'not 0, so a winning move exists. Make the XOR 0.' : '0, so the computer will win if it plays well. Try anyway.'));
-    else { say('The computer moves first.'); busy = setTimeout(cpu, k.reduced ? 50 : 900); }
+    say('Your move. Tap a stone to take it and every stone above it. The XOR of the piles is <b>' + x + '</b>: ' + (x ? 'not 0, so a winning move exists. Make the XOR 0.' : '0, so the computer will win if it plays well. Try anyway.'));
   }
-  var inP = k.input({ label: 'piles (1-4 numbers, 1-7)', value: start.join(' '), width: 150, on: function (v) {
+  var inP = k.input({ label: 'piles (1-4 numbers, 1-7)', name: 'Piles', value: start.join(' '), width: 150, on: function (v) {
     var a = k.ints(v, { min: 1, max: 7, minLen: 1, maxLen: 4 }); inP.bad(!a); if (a) { start = a; reset(); }
-  } });
-  var who = k.seg([['you', 'you first'], ['cpu', 'computer first']], first, function (v) { first = v; reset(); });
-  body.appendChild(k.tools(inP, who, k.button('New game', reset, 'primary'), k.button('Hint', function () {
+  }, help: 'The starting pile sizes; you always move first. If their XOR is not 0 you can win; try <code>1 2 3</code>, whose XOR is 0, and the computer wins whatever you do, because every move you make leaves a non-zero XOR for it to fix.' });
+  k.explain('Tap a stone', 'Takes that stone and every stone above it from the pile. Watch the XOR row of the table: a winning move makes every XOR bit 0, and the computer then answers by making it 0 again whenever you do not.');
+  body.appendChild(k.tools(inP, k.button('Restart', reset, 'primary'), k.button('Hint', function () {
     if (over || turn !== 'you') return;
     var m = bestMove(piles), x = xor(piles);
     say(x ? 'Hint: the XOR is ' + x + '. Pile ' + NAMES[m.i] + ' has ' + piles[m.i] + ', and ' + piles[m.i] + ' XOR ' + x + ' = ' + m.to + ' is smaller. Cut pile ' + NAMES[m.i] + ' to <b>' + m.to + '</b>.'
       : 'Hint: the XOR is already 0, so no move keeps it 0. Take one stone and hope the computer slips (it will not).');
-  })));
+  }, null, 'Names the winning move: XOR the pile sizes, and cut the pile whose size XOR that value is smaller, down to that smaller size. The XOR is then 0.')));
   body.appendChild(k.row(k.stage(svg), k.stage(holder)));
   body.appendChild(vars.el);
   body.appendChild(out);
@@ -484,13 +492,13 @@ DSA.viz('p42-grundy', function (body, k) {
     }
     sumOut.innerHTML = '<b>Several piles at once.</b> ' + html;
   }
-  var inMoves = k.input({ label: 'stones you may take (1-4 numbers, 1-9)', value: moves.join(' '), width: 200, on: function (v) {
+  var inMoves = k.input({ label: 'stones you may take (1-4 numbers, 1-9)', name: 'Allowed moves', value: moves.join(' '), width: 200, on: function (v) {
     var a = k.ints(v, { min: 1, max: 9, minLen: 1, maxLen: 4 }); inMoves.bad(!a);
     if (a) { moves = a.filter(function (x, i) { return a.indexOf(x) === i; }).sort(function (x, y) { return x - y; }); player.set(build()); sums(); }
-  } });
-  var inPiles = k.input({ label: 'piles to add up (1-4 numbers, 0-11)', value: piles.join(' '), width: 180, on: function (v) {
+  }, help: 'The moves allowed in every pile. The Grundy numbers g(0) to g(11) are recomputed by mex: each is the smallest value not found one move away. With <code>1 2 3</code> they cycle 0 1 2 3, which is plain Nim with piles cut to size mod 4.' });
+  var inPiles = k.input({ label: 'piles to add up (1-4 numbers, 0-11)', name: 'Piles', value: piles.join(' '), width: 180, on: function (v) {
     var a = k.ints(v, { min: 0, max: 11, minLen: 1, maxLen: 4 }); inPiles.bad(!a); if (a) { piles = a; sums(); }
-  } });
+  }, help: 'Several piles played at once, a move in one pile per turn. The line below XORs their Grundy numbers: 0 means the player to move loses, anything else wins, and it names a move that makes the XOR 0.' });
   body.appendChild(k.tools(inMoves));
   body.appendChild(k.stage(tape.el, mexSvg, vars.el));
   body.appendChild(k.legend([['active', 'pile size being worked out'], ['compare', 'one move away, and the values found there'], ['done', 'mex: the first value not found'], ['bad', 'g = 0: losing']]));

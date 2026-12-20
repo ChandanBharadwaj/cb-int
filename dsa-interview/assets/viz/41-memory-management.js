@@ -9,13 +9,13 @@
                a cycle leaks; weak back reference; a cycle collector pass (hands-on)
    p41-trace   tracing GC on an editable object graph with its heap underneath: mark-sweep, mark-compact (LISP2)
                and Cheney copying between two semispaces (played, own input)
-   p41-gen     a generational heap running live: eden, two survivor spaces, old; allocation rate, eden size and
+   p41-gen     a generational heap running live: eden, two survivor spaces, old; 200 MB/s allocation; eden size and
                survival rate sliders; pause timeline (simulation, trade-off)
    p41-tri     tri-colour concurrent marking stepped by hand, a mutator store that hides a white object,
                and the insertion and SATB barriers that prevent the loss (hands-on)
    p41-g1      G1's region heap: eden, survivor, old and humongous regions; young and mixed collections that pick
                the regions with the most garbage; humongous allocation failing on fragmentation (hands-on)
-   p41-budget  a container memory budget: heap percentage, threads, direct memory and metaspace against the
+   p41-budget  a container memory budget: heap percentage and threads, with fixed direct memory and metaspace, against the
                container limit (trade-off sliders) */
 (function () {
   'use strict';
@@ -130,12 +130,16 @@
     var preset = 'node', mode = 'def', fields = PRESETS.node.f.slice(), custom = 0;
     var svg = k.s('svg', { viewBox: '0 0 440 200', role: 'img', 'aria-label': 'Bytes of one object, 8 per row: header, fields and padding' });
     var vars = k.vars(), out = note(k);
-    var pSeg = k.seg([['object', 'Object'], ['integer', 'Integer'], ['long', 'Long'], ['node', 'ListNode'], ['hmnode', 'HashMap.Node'], ['string', 'String']], preset, function (v) { preset = v; fields = PRESETS[v].f.slice(); custom = 0; draw(); });
-    var mSeg = k.seg([['def', 'Heap < 32 GB'], ['big', 'Heap ≥ 32 GB'], ['compact', 'Compact headers']], mode, function (v) { mode = v; draw(); });
+    var pSeg = k.seg([['object', 'Object'], ['integer', 'Integer'], ['long', 'Long'], ['node', 'ListNode'], ['hmnode', 'HashMap.Node'], ['string', 'String']], preset, function (v) { preset = v; fields = PRESETS[v].f.slice(); custom = 0; draw(); }, { name: 'Class',
+      help: 'Loads the fields of a real JDK class. Compare the "object size" chip with the "field data" chip: an <code>Integer</code> holds 4 bytes of data in a 16-byte object, because every object pays for a header and is rounded up to a multiple of 8.' });
+    var mSeg = k.seg([['def', 'Heap < 32 GB'], ['big', 'Heap ≥ 32 GB'], ['compact', 'Compact headers']], mode, function (v) { mode = v; draw(); }, { name: 'Heap setting',
+      help: 'Changes the sizes the JVM uses. Below 32 GB references are compressed to 4 bytes; at 32 GB or more they take 8, so <code>HashMap.Node</code> grows from 32 to 40 bytes. <b>Compact headers</b> (Java 25, opt-in) shrink the header from 12 to 8 bytes: <code>Long</code>, <code>ListNode</code> and <code>HashMap.Node</code> each drop by 8 bytes, while <code>Integer</code> stays at 16 because of the rounding.' });
     function add(type) { return function () { if (fields.length >= 6) { out.firstChild.innerHTML = 'Six fields is the most this drawing shows. Press Clear to start again.'; return; } custom++; pSeg.set(null); preset = null; fields.push(['f' + (fields.length + 1), type]); draw(); }; }
     body.appendChild(k.tools(pSeg));
     body.appendChild(k.tools(mSeg));
-    body.appendChild(k.tools(k.button('+ long', add('long')), k.button('+ int', add('int')), k.button('+ reference', add('ref')), k.button('+ byte', add('byte')), k.button('Clear fields', function () { fields = []; pSeg.set(null); preset = null; draw(); })));
+    var fRow = k.tools(k.button('+ long', add('long')), k.button('+ int', add('int')), k.button('+ reference', add('ref')), k.button('+ byte', add('byte')), k.button('Clear fields', function () { fields = []; pSeg.set(null); preset = null; draw(); }));
+    k.explain('Field buttons', 'Build your own class, up to 6 fields; <b>Clear fields</b> starts from an empty one. The JVM places big fields first, so a <code>byte</code> added after a <code>long</code> can slip into a gap instead of growing the object. Watch the padding chip: one more <code>int</code> can cost 0 bytes or 8.', fRow);
+    body.appendChild(fRow);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -207,10 +211,13 @@
     var svg = k.s('svg', { viewBox: '0 0 440 128', role: 'img', 'aria-label': 'A strip of 24 memory units split into used and free blocks' });
     var out = note(k), listEl = k.h('div', { class: 'p41-chips' });
     var mFrag = meter(k, 'external fragmentation'), mUse = meter(k, 'memory in use');
-    var size = k.slider({ label: 'request size', min: 1, max: 9, value: want, width: 140, on: function (v) { want = v; } });
-    var seg = k.seg([['first', 'First fit'], ['next', 'Next fit'], ['best', 'Best fit']], policy, function (v) { policy = v; describe('Policy is now <b>' + label(v) + '</b>. ' + explain(v)); });
+    var size = k.slider({ label: 'request size', name: 'Request size', min: 1, max: 9, value: want, width: 140, on: function (v) { want = v; },
+      help: 'How many units the next Allocate asks for. Set 9 at the start: 14 units are free, but the biggest hole is 5, so the request fails. That gap between free total and largest hole is external fragmentation.' });
+    var seg = k.seg([['first', 'First fit'], ['next', 'Next fit'], ['best', 'Best fit']], policy, function (v) { policy = v; describe('Policy is now <b>' + label(v) + '</b>. ' + explain(v)); }, { name: 'Policy',
+      help: 'Which hole a request takes. <b>First fit</b>: the first big enough hole from address 0. <b>Next fit</b>: the first one after the last allocation (the arrow). <b>Best fit</b>: the smallest hole that fits, which leaves the big holes whole for longer. Press Reset after switching to compare them from the same start.' });
+    k.explain('Tap a block', 'Frees that block. If a neighbour is already a hole, the two merge into one (coalescing), and the fragmentation meter drops; free the block between two holes and all three join.');
     body.appendChild(k.tools(seg));
-    body.appendChild(k.tools(size, k.button('Allocate', function () { alloc(want, true); }, 'primary'), k.button('Random churn', churn), k.button('Reset', reset)));
+    body.appendChild(k.tools(size, k.button('Allocate', function () { alloc(want, true); }, 'primary', 'Asks the allocator for the request size, using the chosen policy. The note says which hole it chose and how many it looked at; any leftover stays on the free list as a smaller hole.'), k.button('Reset', reset)));
     body.appendChild(k.stage(svg));
     body.appendChild(listEl);
     body.appendChild(k.h('div', { class: 'p41-meters' }, mUse.el, mFrag.el));
@@ -265,17 +272,6 @@
       hot = null; last = null;
       if (talk) { render(); return merged; }
       return merged;
-    }
-    function churn() {
-      var rnd = Math.random;
-      for (var t = 0; t < 14; t++) {
-        var used = blocks.filter(function (b) { return b.name; });
-        if (used.length && (rnd() < 0.45 || !holes().length)) free(used[Math.floor(rnd() * used.length)], false);
-        else alloc(1 + Math.floor(rnd() * 5), false);
-      }
-      hot = null; last = null; render();
-      var hs = holes(), tot = hs.reduce(function (s, h) { return s + h.size; }, 0), big = hs.reduce(function (m, h) { return Math.max(m, h.size); }, 0);
-      describe('Fourteen random allocations and frees of 1 to 5 units with ' + label(policy) + '. Now ' + tot + ' units are free in ' + hs.length + ' hole' + (hs.length === 1 ? '' : 's') + ', the largest of ' + big + '. Long-running programs drift toward many small holes like this.');
     }
     function render() {
       svg.textContent = '';
@@ -406,9 +402,9 @@
       }
       vars.set({ 'units asked for': fr.asked, 'units handed out': fr.given, 'wasted inside blocks': fr.given - fr.asked });
     }
-    var inp = k.input({ label: 'allocate sizes, free with -A', value: script, width: 240, on: function (v) {
+    var inp = k.input({ label: 'allocate sizes, free with -A', name: 'Script', value: script, width: 240, on: function (v) {
       var ops = parse(v); inp.bad(!ops); if (ops) player.set(build(ops));
-    } });
+    }, help: 'A list of steps: a number allocates that many units (rounded up to a power of two, named A, B, C… in order), and <code>-B</code> frees block B. Try <code>3 3 3 -A -B</code>: A and B are buddies, so freeing both merges them back into one block of 8. <code>33 33</code> fails, because 33 rounds up to 64.' });
     body.appendChild(k.tools(inp));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -476,8 +472,10 @@
     var out = note(k), vars = k.vars();
     var G = objGraph(k, { nodes: NODES, edges: EDGES, onEdge: function (key) { if (!busy) cutEdge(key); } });
     svg.appendChild(G.el);
-    var seg = k.seg([['strong', 'G → E is strong'], ['weak', 'G → E is weak']], 'strong', function (v) { weakBack = v === 'weak'; reset(); });
-    body.appendChild(k.tools(seg, k.button('Run cycle collector', cycleCollect), k.button('Reset', reset)));
+    var seg = k.seg([['strong', 'G → E is strong'], ['weak', 'G → E is weak']], 'strong', function (v) { weakBack = v === 'weak'; reset(); }, { name: 'Back reference',
+      help: 'The kind of the arrow from G back to E. <b>Strong</b> counts toward E, so cutting static → E leaves E, F and G holding each other at count 1: a leak. <b>Weak</b> does not count, so the same cut drops E to 0 and the whole cycle is freed in a cascade.' });
+    k.explain('Tap an arrow', 'Removes that reference and lowers the target\'s count by 1. An object that reaches 0 is freed at once and its own arrows are removed too, so frees can cascade along a chain.');
+    body.appendChild(k.tools(seg, k.button('Run cycle collector', cycleCollect, null, 'A separate pass, like CPython\'s <code>gc</code> module, that finds objects no root can reach although their counts are above 0, and frees them. It only has work to do after you cut static → E with a strong back reference.'), k.button('Reset', reset)));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -581,8 +579,10 @@
     svg.appendChild(G.el);
     var rows = k.s('g'); svg.appendChild(rows);
     var chips = k.h('div', { class: 'p41-chips' }), vars = k.vars();
-    var seg = k.seg([['ms', 'Mark-sweep'], ['mc', 'Mark-compact'], ['cp', 'Copying']], mode, function (v) { mode = v; player.set(build()); });
-    body.appendChild(k.tools(seg, k.button('Restore references', function () { cut = {}; player.set(build()); })));
+    var seg = k.seg([['ms', 'Mark-sweep'], ['mc', 'Mark-compact'], ['cp', 'Copying']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Collector',
+      help: 'All three first find the objects reachable from the roots; they differ in what happens to memory. <b>Mark-sweep</b> frees the garbage in place and leaves holes. <b>Mark-compact</b> slides the live objects to the front. <b>Copying</b> copies them into the other half of memory, which leaves no holes but needs twice the space.' });
+    k.explain('Tap an arrow', 'Cuts that reference, including those from the stack and static roots, and replays the collection. Everything that is now unreachable is marked garbage, however many references it still has, because tracing only asks what the roots can reach.');
+    body.appendChild(k.tools(seg, k.button('Restore references', function () { cut = {}; player.set(build()); }, null, 'Puts back every arrow you cut, so you can try another cut on the full graph.')));
     body.appendChild(k.stage(svg));
     body.appendChild(chips);
     body.appendChild(vars.el);
@@ -767,15 +767,16 @@
      ================================================================== */
   DSA.viz('p41-gen', function (body, k) {
     css();
-    var rate = 200, edenCap = 256, surv = 5, T = 6, OLDCAP = 1024, BASE = 300;
+    var RATE = 200, edenCap = 256, surv = 5, T = 6, OLDCAP = 1024, BASE = 300;   // the app allocates 200 MB/s
     var S = { t: 0, eden: 0, ages: [], act: 0, oldExtra: 0, minor: 0, full: 0, paused: 0, promoted: [], events: [], last: null };
     for (var i = 0; i <= T; i++) S.ages.push(0);
     var svg = k.s('svg', { viewBox: '0 0 440 236', role: 'img', 'aria-label': 'Eden, two survivor spaces and the old generation filling over time, with a timeline of pauses' });
     var mProm = meter(k, 'promoted to old'), mPause = meter(k, 'time spent paused'), mOld = meter(k, 'old generation'), mMinor = meter(k, 'young GCs');
     body.appendChild(k.tools(
-      k.slider({ label: 'allocation MB/s', min: 20, max: 600, step: 20, value: rate, width: 140, on: function (v) { rate = v; } }),
-      k.slider({ label: 'eden MB', min: 64, max: 512, step: 32, value: edenCap, width: 140, on: function (v) { edenCap = v; S.eden = Math.min(S.eden, v); } }),
-      k.slider({ label: 'survive a GC %', min: 2, max: 40, value: surv, width: 140, on: function (v) { surv = v; } })));
+      k.slider({ label: 'eden MB', name: 'Eden size', min: 64, max: 512, step: 32, value: edenCap, width: 140, on: function (v) { edenCap = v; S.eden = Math.min(S.eden, v); },
+        help: 'The size of eden; each survivor space is 1/8 of it. A bigger eden fills less often, so young GCs are rarer, and objects get more time to die before they are copied. It also gives survivors more room, so fewer are promoted early.' }),
+      k.slider({ label: 'survive a GC %', name: 'Survive a GC', min: 2, max: 40, value: surv, width: 140, on: function (v) { surv = v; },
+        help: 'The share of eden still alive at a young GC. At a few percent the survivors fit in a survivor space and old stays flat. Raise it to 30% and they overflow, objects are promoted early, old fills and full GCs (red bars) appear, because young collection only pays off when most objects die young.' })));
     body.appendChild(k.tools(k.button('Reset', function () { S.t = 0; S.eden = 0; S.ages = S.ages.map(function () { return 0; }); S.oldExtra = 0; S.minor = 0; S.full = 0; S.paused = 0; S.promoted = []; S.events = []; S.last = null; })));
     var lastEl = k.h('div', { class: 'p41-last' });
     body.appendChild(k.stage(svg));
@@ -783,7 +784,7 @@
     body.appendChild(k.h('div', { class: 'p41-meters' }, mMinor.el, mPause.el, mProm.el, mOld.el));
     var out = note(k); body.appendChild(out);
     body.appendChild(k.legend([['frontier', 'eden (new objects)'], ['compare', 'survivors, aging'], ['done', 'old: long-lived'], ['path', 'old: promoted, may be dead'], ['bad', 'full GC pause']]));
-    out.firstChild.innerHTML = 'Eden fills at the allocation rate. When it is full, a <b>young GC</b> copies the few live objects into the empty survivor space and empties eden. An object that survives ' + T + ' young GCs (in this model) is promoted to the old generation. Push the survival rate up and watch promotion, and then full GCs, appear.';
+    out.firstChild.innerHTML = 'Eden fills at 200 MB/s, the app\'s allocation rate. When it is full, a <b>young GC</b> copies the few live objects into the empty survivor space and empties eden. An object that survives ' + T + ' young GCs (in this model) is promoted to the old generation. Push the survival rate up and watch promotion, and then full GCs, appear.';
 
     var el = {};
     function rect(x, y, w, h, c) { var r = k.s('rect', { x: x, y: y, width: w, height: h, rx: 5, class: c }); svg.appendChild(r); return r; }
@@ -823,7 +824,7 @@
     var nextPaint = 0;
     k.loop(function (dt) {
       S.t += dt;
-      S.eden += rate * dt / 1000;
+      S.eden += RATE * dt / 1000;
       if (S.eden >= edenCap) minorGC();
       if (S.t < nextPaint) return;
       nextPaint = S.t + 50;
@@ -866,10 +867,13 @@
     var G = objGraph(k, { nodes: NODES, edges: EDGES });
     svg.appendChild(G.el);
     var out = note(k), chips = k.h('div', { class: 'p41-chips' });
-    var seg = k.seg([['none', 'No barrier'], ['ins', 'Insertion barrier'], ['satb', 'SATB barrier']], barrier, function (v) { barrier = v; reset(); });
+    var seg = k.seg([['none', 'No barrier'], ['ins', 'Insertion barrier'], ['satb', 'SATB barrier']], barrier, function (v) { barrier = v; reset(); }, { name: 'Barrier',
+      help: 'Code the JVM runs on every reference store while marking is on. With <b>No barrier</b> the mutator\'s move hides C and the sweep frees it while A still uses it. The <b>insertion barrier</b> shades C grey when A stores it; the <b>SATB barrier</b> shades C grey when B\'s reference to it is overwritten. Either way C survives.' });
     var bStep = k.button('Mark one step', step, 'primary'), bMove = k.button('Mutator: A takes C, B drops it', move), bFin = k.button('Finish and sweep', finish);
+    var acts = k.tools(bStep, bMove, bFin, k.button('Reset', reset));
+    k.explain('Mark, Mutator, Finish', '<b>Mark one step</b> scans the next grey object and turns it black. <b>Mutator</b> runs the program\'s store: A now points at C and B no longer does. <b>Finish and sweep</b> marks the rest and frees every white object. Press them in that order, once each, to see an object lost or saved.', acts);
     body.appendChild(k.tools(seg));
-    body.appendChild(k.tools(bStep, bMove, bFin, k.button('Reset', reset)));
+    body.appendChild(acts);
     body.appendChild(k.stage(svg));
     body.appendChild(chips);
     body.appendChild(out);
@@ -944,15 +948,14 @@
      ================================================================== */
   DSA.viz('p41-g1', function (body, k) {
     css();
-    var COLS = 8, NR = 48, RMB = 2, YOUNG = 8, budget = 4, R, rnd, lastPause = 0, gcs = 0;
+    var COLS = 8, NR = 48, RMB = 2, YOUNG = 8, BUDGET = 4, R, rnd, lastPause = 0, gcs = 0;
     var svg = k.s('svg', { viewBox: '0 0 440 330', role: 'img', 'aria-label': 'A G1 heap of 48 regions, each eden, survivor, old, humongous or free' });
     var out = note(k), vars = k.vars();
     body.appendChild(k.tools(
-      k.button('Run the app', allocate, 'primary'),
-      k.button('Allocate a 5 MB array', humongous),
-      k.button('Mark, then mixed GC', mixed),
+      k.button('Run the app', allocate, 'primary', 'Allocates into up to 3 more eden regions. When eden reaches 8 regions a young GC runs: it copies the few live objects into survivor regions and frees all of eden at once.'),
+      k.button('Allocate a 5 MB array', humongous, null, 'An array bigger than half a 2 MB region is humongous: it needs 3 free regions in a row. Press it 6 times from the start: the sixth fails with 15 regions still free, because no 3 of them are next to each other.'),
+      k.button('Mark, then mixed GC', mixed, null, 'Marking measures the live data in each old region (the % label). The mixed GC then collects the 4 old regions with the least live data, garbage first, and packs their survivors into fewer regions.'),
       k.button('Reset', reset)));
-    body.appendChild(k.tools(k.slider({ label: 'old regions per mixed GC', min: 1, max: 8, value: budget, width: 150, on: function (v) { budget = v; } })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -998,7 +1001,7 @@
       R.forEach(function (r, i) { if (r.t === 'O') olds.push(i); });
       if (!olds.length) { out.firstChild.innerHTML = 'There are no old regions to collect.'; return; }
       olds.sort(function (a, b) { return R[a].live - R[b].live; });
-      var pick = olds.slice(0, budget), hot = {}, live = 0;
+      var pick = olds.slice(0, BUDGET), hot = {}, live = 0;
       pick.forEach(function (i) { hot[i] = 1; live += R[i].live; });
       draw(hot);
       out.firstChild.innerHTML = '<b>Concurrent marking</b> ran while the app kept going and measured how much live data each old region holds. Sort old regions by garbage and take the ' + pick.length + ' with the most (live ' + pick.map(function (i) { return Math.round(R[i].live) + '%'; }).join(', ') + '): <dfn>garbage first</dfn>, which gives G1 its name.';
@@ -1008,7 +1011,7 @@
         for (var j = 0; j < need; j++) take('O', Math.round(live / need));
         gcs++; lastPause = Math.round(2 + live * 0.08 * RMB);
         draw();
-        out.firstChild.innerHTML += ' Their live data, ' + Math.round(live / 100 * RMB * 10) / 10 + ' MB, now fits in ' + need + ' region' + (need === 1 ? '' : 's') + ', so ' + (pick.length - need) + ' region' + (pick.length - need === 1 ? ' was' : 's were') + ' freed. A bigger budget frees more per pause but makes that pause longer; G1 picks the number from its pause goal (<code>-XX:MaxGCPauseMillis</code>, 200 ms by default).';
+        out.firstChild.innerHTML += ' Their live data, ' + Math.round(live / 100 * RMB * 10) / 10 + ' MB, now fits in ' + need + ' region' + (need === 1 ? '' : 's') + ', so ' + (pick.length - need) + ' region' + (pick.length - need === 1 ? ' was' : 's were') + ' freed. This model always takes 4. A bigger number frees more per pause but makes that pause longer; G1 picks the number from its pause goal (<code>-XX:MaxGCPauseMillis</code>, 200 ms by default).';
       }, k.reduced ? 0 : 900);
     }
     function humongous() {
@@ -1049,24 +1052,24 @@
      ================================================================== */
   DSA.viz('p41-budget', function (body, k) {
     css();
-    var lim = 2048, pct = 60, threads = 200, direct = 64, meta = 128;
+    var lim = 2048, pct = 60, threads = 200, DIRECT = 64, META = 128;   // 64 MB of direct buffers, 128 MB of metaspace
     var svg = k.s('svg', { viewBox: '0 0 440 140', role: 'img', 'aria-label': 'A stacked bar of JVM memory parts against the container limit' });
     var out = note(k), vars = k.vars();
     var mb = function (v) { return v >= 1024 ? (v / 1024).toFixed(v % 1024 ? 1 : 0) + ' GB' : v + ' MB'; };
     body.appendChild(k.tools(
-      k.slider({ label: 'container limit', min: 512, max: 8192, step: 256, value: lim, fmt: mb, width: 150, on: function (v) { lim = v; draw(); } }),
-      k.slider({ label: 'MaxRAMPercentage', min: 25, max: 95, step: 5, value: pct, fmt: function (v) { return v + '%'; }, width: 150, on: function (v) { pct = v; draw(); } })));
-    body.appendChild(k.tools(
-      k.slider({ label: 'threads', min: 50, max: 1000, step: 50, value: threads, width: 130, on: function (v) { threads = v; draw(); } }),
-      k.slider({ label: 'direct buffers', min: 0, max: 1024, step: 64, value: direct, fmt: mb, width: 130, on: function (v) { direct = v; draw(); } }),
-      k.slider({ label: 'metaspace', min: 64, max: 512, step: 32, value: meta, fmt: mb, width: 130, on: function (v) { meta = v; draw(); } })));
+      k.slider({ label: 'container limit', name: 'Container limit', min: 512, max: 8192, step: 256, value: lim, fmt: mb, width: 150, on: function (v) { lim = v; draw(); },
+        help: 'The memory the container may use before the kernel kills it. The heap grows with it, but most of the rest does not, so a small container like 1 GB has little headroom left at the same percentage.' }),
+      k.slider({ label: 'MaxRAMPercentage', min: 25, max: 95, step: 5, value: pct, fmt: function (v) { return v + '%'; }, width: 150, on: function (v) { pct = v; draw(); },
+        help: 'The share of the limit the JVM uses as maximum heap (-Xmx). Raise it and the heap bar grows while the other parts stay the same size, so headroom shrinks and then goes negative: the process is over the limit with a heap that is not even full.' }),
+      k.slider({ label: 'threads', name: 'Threads', min: 50, max: 1000, step: 50, value: threads, width: 130, on: function (v) { threads = v; draw(); },
+        help: 'Platform threads, each with up to 1 MB of stack outside the heap. Raise it to 800 and the stacks bar alone takes 800 MB, so a heap size that fitted before no longer does.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['frontier', 'heap'], ['compare', 'GC data'], ['done', 'metaspace, code'], ['path', 'thread stacks'], ['active', 'direct buffers'], [null, 'other native']]));
     body.appendChild(vars.el);
     body.appendChild(out);
     function draw() {
       var heap = Math.floor(lim * pct / 100), gc = Math.round(heap * 0.05), code = 64, stacks = threads, other = 60;
-      var parts = [['heap', heap, 'frontier'], ['GC data', gc, 'compare'], ['metaspace', meta, 'done'], ['code', code, 'done'], ['stacks', stacks, 'path'], ['direct', direct, 'active'], ['other', other, null]];
+      var parts = [['heap', heap, 'frontier'], ['GC data', gc, 'compare'], ['metaspace', META, 'done'], ['code', code, 'done'], ['stacks', stacks, 'path'], ['direct', DIRECT, 'active'], ['other', other, null]];
       var total = parts.reduce(function (s, p) { return s + p[1]; }, 0), scale = 416 / Math.max(lim, total) , x = 12;
       svg.textContent = '';
       svg.appendChild(k.s('text', { class: 'p41-t b', x: 12, y: 16, text: 'what the JVM process uses, left to right' }));

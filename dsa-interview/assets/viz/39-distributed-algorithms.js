@@ -1,15 +1,15 @@
 /* Widgets for pages/39-distributed-algorithms.html
    p39-clocks     space-time diagram: tap lanes to add local events and messages; Lamport and vector clocks update;
                   tap an event to see what happened before it, after it, and what is concurrent (hands-on)
-   p39-gossip     push gossip on a cluster, round by round; node count, fanout and message-loss sliders;
+   p39-gossip     push gossip on a cluster, round by round; node count and fanout sliders (no message loss);
                   infected-per-round chart against log2 n, plus the average over 200 runs (played, trade-off)
-   p39-quorum     N, R, W sliders; write and read sets drawn on replicas; worst-case reads; strict against
+   p39-quorum     N = 3 replicas, R and W sliders; write and read sets drawn on replicas; worst-case reads; strict against
                   sloppy quorums with hinted handoff; tap a replica to take it down (hands-on, trade-off)
    p39-merkle     two replicas' Merkle trees; tap a leaf to change it, then play the top-down comparison (hands-on + played)
    p39-raft       a live 5-node Raft cluster: elections with randomized timeouts and terms, log replication and
-                  commit; tap a node to stop or restart it, split and heal the network, send client writes (live simulation)
-   p39-crdt       two replicas of a G-counter, PN-counter or OR-set; act on each, then merge (hands-on)
-   p39-snowflake  a Snowflake id generator: 64 bits split into timestamp, machine and sequence; clock steps and
+                  commit; tap a node to stop or restart it, split and heal the network, send client writes, pause (live simulation)
+   p39-crdt       two replicas of a G-counter, PN-counter or OR-set (of milk); act on each, then sync both ways (hands-on)
+   p39-snowflake  a Snowflake id generator (machine 37): 64 bits split into timestamp, machine and sequence; clock steps and
                   a backwards clock jump (hands-on) */
 (function () {
   'use strict';
@@ -39,7 +39,6 @@
       '.p39-dot.s-active{fill:var(--v-active);stroke:var(--v-active)}',
       '.p39-gl{stroke:var(--v-active);stroke-width:1.6;opacity:.75}',
       '.p39-gl.faint{stroke:var(--svg-stroke);opacity:.28}',
-      '.p39-gl.lost{stroke:var(--v-bad);stroke-dasharray:3 3;opacity:.8}',
       '.p39-axis{stroke:var(--border-strong);stroke-width:1}',
       '.p39-bar{fill:var(--v-done)}',
       '.p39-bar.now{fill:var(--v-active)}',
@@ -120,15 +119,14 @@
     var LX = [70, 220, 370], ROW0 = 58, DY = 30, MAXE = 16, NAMES = ['A', 'B', 'C'];
     var EX = [{ t: 'local', p: 0 }, { t: 'send', p: 0, q: 1 }, { t: 'local', p: 2 }, { t: 'local', p: 1 },
       { t: 'send', p: 1, q: 2 }, { t: 'send', p: 2, q: 0 }, { t: 'local', p: 1 }];
-    var ops = EX.slice(), mode = 'local', show = 'both', pending = null, sel = null, full = false;
+    var ops = EX.slice(), mode = 'local', pending = null, sel = null, full = false;
     var svg = k.s('svg', { class: 'p39-tap', role: 'img', 'aria-label': 'Three processes drawn as vertical lines, time running down; dots are events and arrows are messages' });
     var vars = k.vars(), out = note(k);
-    var modeSeg = k.seg([['local', 'Local event'], ['send', 'Send message']], mode, function (v) { mode = v; pending = null; draw(); });
-    var showSeg = k.seg([['lamport', 'Lamport'], ['vector', 'Vector'], ['both', 'Both']], show, function (v) { show = v; draw(); });
-    body.appendChild(k.tools(modeSeg, showSeg));
-    body.appendChild(k.tools(
-      k.button('Example', function () { ops = EX.slice(); pending = null; sel = null; draw(); }),
-      k.button('Undo', function () { ops.pop(); pending = null; sel = null; draw(); }),
+    var modeSeg = k.seg([['local', 'Local event'], ['send', 'Send message']], mode, function (v) { mode = v; pending = null; draw(); }, { name: 'Event type',
+      help: 'What a tap on a lane adds. <b>Local event</b> adds one dot, and only that process\'s own counter goes up by 1. <b>Send message</b> takes two taps, sender then receiver: the receiver jumps to the larger of its own and the message\'s stamps, which is how knowledge of earlier events travels.' });
+    k.explain('Tap the diagram', 'Tap a lane to add an event there. Tap a dot to select it: the other dots take the legend\'s colours for happened before it, after it, or concurrent with it. Concurrent means no chain of messages links the two, and only the vector stamps can show it.');
+    body.appendChild(k.tools(modeSeg,
+      k.button('Reset', function () { ops = EX.slice(); pending = null; sel = null; draw(); }),
       k.button('Clear', function () { ops = []; pending = null; sel = null; draw(); })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -212,9 +210,9 @@
         svg.appendChild(g);
         var right = e.p !== 2, tx = LX[e.p] + (right ? 19 : -19);
         var t = k.s('text', { x: tx, y: Y(i), class: 'p39-mono', 'text-anchor': right ? 'start' : 'end' });
-        if (show !== 'vector') t.appendChild(k.s('tspan', { class: 'l', text: String(e.L) }));
-        if (show === 'both') t.appendChild(k.s('tspan', { text: ' ' }));
-        if (show !== 'lamport') t.appendChild(k.s('tspan', { class: 'v', text: vec(e.V) }));
+        t.appendChild(k.s('tspan', { class: 'l', text: String(e.L) }));
+        t.appendChild(k.s('tspan', { text: ' ' }));
+        t.appendChild(k.s('tspan', { class: 'v', text: vec(e.V) }));
         svg.appendChild(t);
       });
       bg.onclick = null;
@@ -226,7 +224,7 @@
       // state chips and the note
       if (S) vars.set({ event: S.name, Lamport: S.L, vector: vec(S.V) }); else vars.set({ event: 'none yet' });
       var html;
-      if (full) { html = 'The diagram is full. Press <b>Undo</b> or <b>Clear</b> to make room.'; full = false; }
+      if (full) { html = 'The diagram is full. Press <b>Clear</b> or <b>Reset</b> to make room.'; full = false; }
       else if (pending != null) html = 'P' + (pending + 1) + ' will send a message. Now tap the lane of the process that receives it (tap P' + (pending + 1) + ' again to cancel).';
       else if (!S) html = 'Tap a lane to add an event there. Switch to <b>Send message</b>, then tap the sender\'s lane and the receiver\'s lane.';
       else {
@@ -253,18 +251,19 @@
      ================================================================== */
   DSA.viz('p39-gossip', function (body, k) {
     css();
-    var SIZES = [8, 16, 32, 64, 128, 256], si = 2, fan = 1, loss = 0, seed = 7;
+    var SIZES = [8, 16, 32, 64, 128, 256], si = 2, fan = 1, seed = 7;   // no message is lost in this widget
     var svg = k.s('svg', { role: 'img', 'aria-label': 'A cluster of nodes; informed nodes are coloured; a chart below counts informed nodes per round' });
     var vars = k.vars();
-    var sN = k.slider({ label: 'nodes', min: 0, max: SIZES.length - 1, value: si, width: 110, fmt: function (v) { return SIZES[v]; }, on: function (v) { si = v; rebuild(); } });
-    var sF = k.slider({ label: 'fanout', min: 1, max: 4, value: fan, width: 100, on: function (v) { fan = v; rebuild(); } });
-    var sL = k.slider({ label: 'messages lost', min: 0, max: 50, step: 10, value: loss, width: 110, fmt: function (v) { return v + '%'; }, on: function (v) { loss = v; rebuild(); } });
-    body.appendChild(k.tools(sN, sF, sL, k.button('New run', function () { seed++; rebuild(); })));
+    var sN = k.slider({ label: 'nodes', name: 'Nodes', min: 0, max: SIZES.length - 1, value: si, width: 110, fmt: function (v) { return SIZES[v]; }, on: function (v) { si = v; rebuild(); },
+      help: 'The cluster size; each step doubles it. Each doubling adds only about 2 rounds or fewer to the "avg rounds" chip, not twice the rounds, because the informed group also roughly doubles every round.' });
+    var sF = k.slider({ label: 'fanout', name: 'Fanout', min: 1, max: 4, value: fan, width: 100, on: function (v) { fan = v; rebuild(); },
+      help: 'How many random peers each informed node tells per round. Raise it and the news arrives in fewer rounds, because the group multiplies by about 1 + fanout each round, but every round sends more messages, and more of them reach nodes that already knew.' });
+    body.appendChild(k.tools(sN, sF));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
-    body.appendChild(k.legend([['done', 'already informed'], ['active', 'informed this round'], [null, 'not yet'], ['bad', 'lost message']]));
+    body.appendChild(k.legend([['done', 'already informed'], ['active', 'informed this round'], [null, 'not yet']]));
 
-    function simulate(n, f, lossP, rnd, frames) {
+    function simulate(n, f, rnd, frames) {
       var inf = new Uint8Array(n), count = 1, round = 0, total = 0;
       inf[0] = 1;
       if (frames) frames.push({ round: 0, inf: Array.from(inf), fresh: [], sends: [], count: 1, total: 0 });
@@ -279,9 +278,9 @@
             if (picked.indexOf(b) === -1) picked.push(b);
           }
           picked.forEach(function (b) {
-            var lost = rnd() < lossP, isNew = !lost && !inf[b] && !mark[b];
+            var isNew = !inf[b] && !mark[b];
             if (isNew) { mark[b] = 1; fresh.push(b); }
-            sends.push({ a: a, b: b, lost: lost, fresh: isNew });
+            sends.push({ a: a, b: b, fresh: isNew });
           });
         });
         total += sends.length;
@@ -304,15 +303,15 @@
       n = SIZES[si];
       layout();
       frames = [];
-      simulate(n, fan, loss / 100, k.rng(seed * 1000 + n * 7 + fan * 3 + loss), frames);
-      var sum = 0, worst = 0, rr = k.rng(99 + n + fan * 11 + loss), runs = 200, fails = 0;
-      for (var t = 0; t < runs; t++) { var r = simulate(n, fan, loss / 100, rr, null); if (!r.done) { fails++; continue; } sum += r.rounds; worst = Math.max(worst, r.rounds); }
+      simulate(n, fan, k.rng(seed * 1000 + n * 7 + fan * 3), frames);
+      var sum = 0, worst = 0, rr = k.rng(99 + n + fan * 11), runs = 200, fails = 0;
+      for (var t = 0; t < runs; t++) { var r = simulate(n, fan, rr, null); if (!r.done) { fails++; continue; } sum += r.rounds; worst = Math.max(worst, r.rounds); }
       stats = { avg: sum / Math.max(1, runs - fails), worst: worst };
       var last = frames[frames.length - 1], lg = Math.log2(n);
       frames.forEach(function (f, i) {
         if (i === 0) { f.note = 'Node 0 has a new piece of news (say, "node 17 left the cluster"). Each round, every node that knows it tells <b>' + fan + '</b> random other node' + (fan > 1 ? 's' : '') + '. Press Play.'; return; }
-        var useful = f.fresh.length, lost = f.sends.filter(function (s) { return s.lost; }).length, wasted = f.sends.length - useful - lost;
-        f.note = 'Round ' + f.round + ': ' + f.informedBefore + ' informed node' + (f.informedBefore > 1 ? 's' : '') + ' sent ' + f.sends.length + ' message' + (f.sends.length > 1 ? 's' : '') + '. <b>' + useful + '</b> reached someone new, ' + wasted + ' reached nodes that already knew' + (loss ? ', ' + lost + ' were lost' : '') + '. Informed: ' + f.count + ' of ' + n + '.';
+        var useful = f.fresh.length, wasted = f.sends.length - useful;
+        f.note = 'Round ' + f.round + ': ' + f.informedBefore + ' informed node' + (f.informedBefore > 1 ? 's' : '') + ' sent ' + f.sends.length + ' message' + (f.sends.length > 1 ? 's' : '') + '. <b>' + useful + '</b> reached someone new, ' + wasted + ' reached nodes that already knew. Informed: ' + f.count + ' of ' + n + '.';
         if (i === frames.length - 1) f.note += ' <b>Everyone knows after ' + f.round + ' rounds.</b> log₂ ' + n + ' = ' + lg.toFixed(0) + '. Over 200 runs the average was ' + stats.avg.toFixed(1) + ' rounds (worst ' + stats.worst + '): the count roughly doubles each round at first, then the last few nodes are found by luck.';
         else if (f.count > n / 2 && frames[i - 1].count <= n / 2) f.note += ' More than half know now, so most messages land on nodes that already know: growth slows down.';
       });
@@ -325,10 +324,9 @@
       svg.textContent = '';
       var lines = k.s('g'); svg.appendChild(lines);
       f.sends.forEach(function (s) {
-        if (n > 64 && !s.fresh && !s.lost) return;
+        if (n > 64 && !s.fresh) return;
         var A = pos[s.a], B = pos[s.b];
-        if (s.lost) { B = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 }; }
-        lines.appendChild(k.s('line', { x1: A.x, y1: A.y, x2: B.x, y2: B.y, class: 'p39-gl' + (s.lost ? ' lost' : s.fresh ? '' : ' faint') }));
+        lines.appendChild(k.s('line', { x1: A.x, y1: A.y, x2: B.x, y2: B.y, class: 'p39-gl' + (s.fresh ? '' : ' faint') }));
       });
       var fr = {}; f.fresh.forEach(function (b) { fr[b] = 1; });
       for (var i = 0; i < n; i++) {
@@ -361,19 +359,22 @@
      ================================================================== */
   DSA.viz('p39-quorum', function (body, k) {
     css();
-    var N = 3, W = 2, R = 2, mode = 'strict', pick = 'worst', rnd = k.rng(39);
+    var N = 3, W = 2, R = 2, mode = 'strict', rnd = k.rng(39);   // N = 3 replicas; reads always pick the stalest replicas first
     var ver, down, fb, latest, lastW, lastR, readMiss, msg;
     var svg = k.s('svg', { viewBox: '0 0 440 196', class: 'p39-tap', role: 'img', 'aria-label': 'Replicas of one key; W marks the replicas that took the last write, R the replicas the last read asked' });
     var vars = k.vars(), out = note(k);
-    var sN = k.slider({ label: 'N replicas', min: 1, max: 7, value: N, width: 130, on: function (v) { N = v; if (W > N) { W = N; sW.set(W); } if (R > N) { R = N; sR.set(R); } sW.input.max = N; sR.input.max = N; reset(); } });
-    var sW = k.slider({ label: 'W', min: 1, max: 3, value: W, width: 130, on: function (v) { W = v; lastW = lastR = null; msg = null; draw(); } });
-    var sR = k.slider({ label: 'R', min: 1, max: 3, value: R, width: 130, on: function (v) { R = v; lastR = null; msg = null; draw(); } });
-    var modeSeg = k.seg([['strict', 'Strict quorum'], ['sloppy', 'Sloppy + hints']], mode, function (v) { mode = v; reset(); });
-    var pickSeg = k.seg([['worst', 'Read: unluckiest'], ['random', 'Read: random']], pick, function (v) { pick = v; });
+    var sW = k.slider({ label: 'W', name: 'W (write acknowledgements)', min: 1, max: 3, value: W, width: 130, on: function (v) { W = v; lastW = lastR = null; msg = null; draw(); },
+      help: 'How many of the 3 replicas must confirm a write. Raise it and more boxes get the newest value, so reads find it more easily, but "writes survive" drops: at W = 3 a single down replica blocks every write.' });
+    var sR = k.slider({ label: 'R', name: 'R (replicas a read asks)', min: 1, max: 3, value: R, width: 130, on: function (v) { R = v; lastR = null; msg = null; draw(); },
+      help: 'How many replicas a read asks; it keeps the highest version. Once R + W &gt; 3, every read set shares a replica with the last write set, so the R tags can never all be red. At R + W ≤ 3 a read can miss the write completely.' });
+    var modeSeg = k.seg([['strict', 'Strict quorum'], ['sloppy', 'Sloppy + hints']], mode, function (v) { mode = v; reset(); }, { name: 'Quorum type',
+      help: '<b>Strict</b> counts only the 3 home replicas, so with too few of them up a write is rejected. <b>Sloppy</b> adds 2 fallback nodes that take the write with a hint when home replicas are down. Writes keep working, but a read of the home replicas can now miss the newest value even with R + W &gt; 3.' });
     var bHint = k.button('Deliver hints', deliver);
-    body.appendChild(k.tools(sN, sW, sR));
-    body.appendChild(k.tools(modeSeg, pickSeg));
-    body.appendChild(k.tools(k.button('Write new value', write, 'primary'), k.button('Read', read, 'primary'), bHint, k.button('Reset', reset)));
+    var ops = k.tools(k.button('Write new value', write, 'primary'), k.button('Read', read, 'primary'), bHint, k.button('Reset', reset));
+    k.explain('Write, Read, Deliver hints', '<b>Write new value</b> stores the next version on W live replicas (W tags). <b>Read</b> asks R replicas, choosing the stalest ones first on purpose, the worst case a quorum must survive; a red R tag holds an old value. <b>Deliver hints</b> (Sloppy only) sends fallback copies home to replicas that are back up.', ops);
+    k.explain('Tap a replica', 'Takes that replica down, or brings it back. Down replicas cannot take writes or answer reads, so you can see how many failures W and R tolerate, and in Sloppy mode make the fallbacks step in.');
+    body.appendChild(k.tools(sW, sR, modeSeg));
+    body.appendChild(ops);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['done', 'has the newest value'], [null, 'older value'], ['bad', 'down (tap to toggle)'], ['compare', 'fallback node holding a hint']]));
@@ -411,12 +412,12 @@
       if (mode === 'sloppy' && cand.length < R) fb.forEach(function (f, j) { if (f.hint != null) names.push('F' + j); });
       if (names.length < R) { lastR = null; msg = 'Read <b>rejected</b>: only ' + names.length + ' replica' + (names.length === 1 ? ' is' : 's are') + ' reachable and R = ' + R + '.'; draw(); return; }
       function v(x) { return typeof x === 'string' ? fb[+x.slice(1)].ver : ver[x]; }
-      if (pick === 'worst') names.sort(function (a, b) { return v(a) - v(b); }); else shuffle(names, rnd);
+      names.sort(function (a, b) { return v(a) - v(b); });     // worst case: stale replicas first
       lastR = names.slice(0, R);
       var got = Math.max.apply(null, lastR.map(v));
       readMiss = got < latest;
       var minOv = Math.max(0, R + W - N);
-      msg = 'Read asked ' + R + ' replica' + (R > 1 ? 's' : '') + (pick === 'worst' ? ', picking stale replicas first on purpose' : ' at random') + ', and returned the highest version it saw: <b>v' + got + '</b>. ';
+      msg = 'Read asked ' + R + ' replica' + (R > 1 ? 's' : '') + ', picking stale replicas first on purpose, and returned the highest version it saw: <b>v' + got + '</b>. ';
       if (!readMiss) msg += (R + W > N && mode === 'strict' ? 'Fresh, as promised: R + W = ' + (R + W) + ' &gt; N = ' + N + ', so at least ' + minOv + ' of the replicas it asked took the last write.' : 'Fresh this time.');
       else if (mode === 'sloppy' && R + W > N) msg += '<b>Stale</b>, even though R + W &gt; N. Part of the write sits on fallback nodes outside the home set, so the read and write sets need not overlap until the hints are delivered.';
       else msg += '<b>Stale</b>: R + W = ' + (R + W) + ' ≤ N = ' + N + ', so a read set can miss every replica that took the write.';
@@ -467,7 +468,7 @@
       svg.appendChild(k.s('text', { x: VW / 2, y: 182, class: 'p39-lab', text: 'R + W = ' + (R + W) + (ok ? ' > ' : ' ≤ ') + 'N = ' + N + (ok ? ': overlap ≥ ' + ov : ': can miss the write') }));
       bHint.disabled = mode !== 'sloppy';
       vars.set({ 'newest value': 'v' + latest, 'replicas up': up().length + ' / ' + N, 'writes survive': (N - W) + ' down', 'reads survive': (N - R) + ' down' });
-      out.firstChild.innerHTML = msg || ('N = ' + N + ' copies of the key, writes wait for W = ' + W + ' acknowledgements, reads ask R = ' + R + ' replicas. ' + (ok ? 'Because R + W &gt; N, every possible read set shares at least ' + ov + ' replica' + (ov > 1 ? 's' : '') + ' with every write set. Press Write, then Read.' : 'Because R + W ≤ N, a read set and a write set can be disjoint. Press Write, then Read with "unluckiest".'));
+      out.firstChild.innerHTML = msg || ('N = ' + N + ' copies of the key, writes wait for W = ' + W + ' acknowledgements, reads ask R = ' + R + ' replicas. ' + (ok ? 'Because R + W &gt; N, every possible read set shares at least ' + ov + ' replica' + (ov > 1 ? 's' : '') + ' with every write set. Press Write, then Read.' : 'Because R + W ≤ N, a read set and a write set can be disjoint. Press Write, then Read.'));
     }
     reset();
   });
@@ -481,8 +482,8 @@
     B[5] = 2;
     var svg = k.s('svg', { viewBox: '0 0 440 420', class: 'p39-tap', role: 'img', 'aria-label': 'Two Merkle trees over eight key ranges, replica A above and replica B below' });
     var vars = k.vars();
+    k.explain('Tap a leaf', 'Adds 1 to that replica\'s value for that key range. The leaf hash changes, and so does every hash on its path up to the root. Play again: the comparison now walks down that path too, while matching subtrees are skipped. Make both trees equal and one root comparison is enough.');
     body.appendChild(k.tools(
-      k.button('Repair the differences', function () { for (var i = 0; i < 8; i++) { var m = Math.max(A[i], B[i]); A[i] = B[i] = m; } rebuild(); }),
       k.button('Reset', function () { A = [1, 1, 1, 1, 1, 1, 1, 1]; B = A.slice(); B[5] = 2; rebuild(); })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -558,7 +559,7 @@
   DSA.viz('p39-raft', function (body, k) {
     css();
     var NN = 5, HB = 110, ET0 = 320, ET1 = 620, LAT0 = 45, LAT1 = 85, MAXLOG = 40, COLS = 8;
-    var speeds = { slow: 0.16, normal: 0.4 }, speed = 'normal', running = true;
+    var SPEED = 0.4, running = true;   // simulated ms per real ms
     var rnd, now, nodes, msgs, part, events, elections, writes;
     var POS = [];
     for (var i = 0; i < NN; i++) { var a = -Math.PI / 2 + i * 2 * Math.PI / NN; POS.push({ x: 220 + 112 * Math.cos(a), y: 140 + 104 * Math.sin(a) }); }
@@ -566,11 +567,14 @@
     var gIsland = k.s('g'), gMsg = k.s('g'), gNodes = k.s('g');
     svg.appendChild(gIsland); svg.appendChild(gMsg); svg.appendChild(gNodes);
     var vars = k.vars(), out = note(k);
-    var bWrite = k.button('Client write', function () { clientWrite(); }, 'primary');
-    var bSplit = k.button('Split network', function () { togglePart(); });
-    var bRun = k.button('Pause', function () { running = !running; bRun.textContent = running ? 'Pause' : 'Run'; });
-    var spSeg = k.seg([['slow', 'Slow'], ['normal', 'Normal']], speed, function (v) { speed = v; });
-    body.appendChild(k.tools(bWrite, bSplit, bRun, k.button('Reset', function () { reset(); }), spSeg));
+    var bWrite = k.button('Client write', function () { clientWrite(); }, 'primary',
+      'Sends one write to the leader. Watch the new log column: it shows as not yet committed until 3 of the 5 servers store it, then turns committed, because a majority copy is what makes an entry safe from any future election.');
+    var bSplit = k.button('Split network', function () { togglePart(); }, null,
+      'Cuts two servers off from the other three (press again to heal). Only the side with 3 servers can elect a leader or commit. A write sent to a leader on the 2-server side stays uncommitted and is thrown away when the network heals.');
+    var bRun = k.button('Pause', function () { running = !running; bRun.textContent = running ? 'Pause' : 'Run'; }, null,
+      'Freezes the simulation so you can read the timers, the messages in flight and the logs. Press Run to continue.');
+    k.explain('Tap a server', 'Stops that server, or restarts it. Stop the leader and its heartbeats end: the follower whose ring (election timer) empties first becomes a candidate in a higher term. Stop three servers and no leader can be elected at all.');
+    body.appendChild(k.tools(bWrite, bSplit, bRun, k.button('Reset', function () { reset(); })));
     body.appendChild(k.stage(svg));
     var grid = k.grid({ rows: NN, cols: COLS, rowHead: ['S1', 'S2', 'S3', 'S4', 'S5'], colHead: [1, 2, 3, 4, 5, 6, 7, 8], corner: 'log' });
     var logBox = k.h('div', { class: 'p39-raftlog' }, k.label('Each server\'s log (number = term of the entry)'), grid.el);
@@ -763,7 +767,7 @@
     var acc = 0;
     k.loop(function (dt) {
       if (!running) { render(); return; }
-      var sim = dt * speeds[speed];
+      var sim = dt * SPEED;
       while (sim > 0) { var s = Math.min(8, sim); step(s); sim -= s; }
       acc += dt;
       render();
@@ -775,14 +779,16 @@
      ================================================================== */
   DSA.viz('p39-crdt', function (body, k) {
     css();
-    var type = 'g', item = 'milk', reps, naive, out = note(k);
-    var typeSeg = k.seg([['g', 'G-counter'], ['pn', 'PN-counter'], ['or', 'OR-set']], type, function (v) { type = v; reset(); });
-    var itemSeg = k.seg([['milk', 'milk'], ['eggs', 'eggs'], ['tea', 'tea']], item, function (v) { item = v; });
-    var itemWrap = k.h('div', { style: { display: 'none' } }, itemSeg);
-    body.appendChild(k.tools(typeSeg, itemWrap));
+    var type = 'g', item = 'milk', reps, naive, out = note(k);   // the OR-set works on one item, milk
+    var typeSeg = k.seg([['g', 'G-counter'], ['pn', 'PN-counter'], ['or', 'OR-set']], type, function (v) { type = v; reset(); }, { name: 'CRDT type',
+      help: '<b>G-counter</b> only counts up: one slot per replica. <b>PN-counter</b> adds a second set of slots for decrements, so it can go down. <b>OR-set</b> is a set of items where each add gets a unique tag. All three merge the same way, by keeping the larger or the union, so the order of syncs never matters.' });
+    var REP_HELP = 'Each card\'s buttons change only that replica, as if the network between A and B were down: <b>+1</b> and <b>−1</b> raise that replica\'s own slot in P or in N, <b>Add milk</b> and <b>Remove milk</b> add a new tag or mark the seen tags removed. Act on both sides before syncing to create concurrent updates.';
+    k.explain('Replica buttons', REP_HELP);
+    body.appendChild(k.tools(typeSeg));
     var cards = k.h('div', { class: 'p39-reps' });
     body.appendChild(k.stage(cards,
-      k.tools(k.button('Sync A → B', function () { merge(1, 0); }), k.button('Sync B → A', function () { merge(0, 1); }), k.button('Sync both ways', function () { merge(1, 0, true); merge(0, 1); }, 'primary'), k.button('Reset', reset)),
+      k.tools(k.button('Sync both ways', sync, 'primary',
+        'Each replica merges the other\'s state: the larger number in every slot, or the union of tags and removed tags. Both cards then show the same value, and no update from either side is lost. The line below compares this with a plain number synced by "keep the larger".'), k.button('Reset', reset)),
       k.h('div', { class: 'p39-naive' })));
     body.appendChild(out);
     var naiveEl = body.querySelector('.p39-naive');
@@ -791,10 +797,9 @@
     function fresh(i) { return { P: [0, 0], Nn: [0, 0], adds: [], rem: {}, ctr: 0, id: i }; }
     function reset() {
       reps = [fresh(0), fresh(1)]; naive = [0, 0];
-      itemWrap.style.display = type === 'or' ? '' : 'none';
       out.firstChild.innerHTML = type === 'g' ? 'A <dfn>G-counter</dfn> (grow-only counter) keeps one number per replica. A replica only increases its own number. The value is the sum. Add on both sides, then sync.'
         : type === 'pn' ? 'A <dfn>PN-counter</dfn> is two G-counters: P counts increments, N counts decrements, and the value is P − N.'
-        : 'An <dfn>OR-set</dfn> (observed-remove set) tags every add with a unique id. A remove deletes only the tags that replica has seen. Try: add milk on A, sync, then remove milk on A while B adds milk again. Sync both ways.';
+        : 'An <dfn>OR-set</dfn> (observed-remove set) tags every add with a unique id. A remove deletes only the tags that replica has seen. Try: add milk on A, sync, then remove milk on A while B adds milk again. Sync again.';
       paint();
     }
     function value(r) {
@@ -814,17 +819,17 @@
       }
       paint();
     }
-    function merge(to, from, quiet) {
+    function merge(to, from) {
       var a = reps[to], b = reps[from];
       for (var i = 0; i < 2; i++) { a.P[i] = Math.max(a.P[i], b.P[i]); a.Nn[i] = Math.max(a.Nn[i], b.Nn[i]); }
       var have = {}; a.adds.forEach(function (x) { have[x.tag] = 1; });
       b.adds.forEach(function (x) { if (!have[x.tag]) a.adds.push({ e: x.e, tag: x.tag }); });
       Object.keys(b.rem).forEach(function (t) { a.rem[t] = 1; });
       naive[to] = Math.max(naive[to], naive[from]);
-      if (!quiet) {
-        var v0 = value(reps[0]), v1 = value(reps[1]), same = JSON.stringify(v0) === JSON.stringify(v1);
-        out.firstChild.innerHTML = 'Replica ' + NAMES[to] + ' merged ' + NAMES[from] + '\'s state: ' + (type === 'or' ? 'the union of both tag lists and both removed lists' : 'the larger number in every slot') + '. ' + (same ? 'Both replicas now show the same value, whatever order the syncs happened in.' : 'Sync the other way too, and both will agree.');
-      }
+    }
+    function sync() {
+      merge(1, 0); merge(0, 1);
+      out.firstChild.innerHTML = 'Each replica merged the other\'s state: ' + (type === 'or' ? 'the union of both tag lists and both removed lists' : 'the larger number in every slot') + '. Both replicas now show the same value, whatever order the updates happened in.';
       paint();
     }
     function stateHtml(r) {
@@ -839,10 +844,12 @@
         var v = value(r);
         var btns = type === 'g' ? [k.button('+1', function () { act(i, 'inc'); })]
           : type === 'pn' ? [k.button('+1', function () { act(i, 'inc'); }), k.button('−1', function () { act(i, 'dec'); })]
-          : [k.button('Add item', function () { act(i, 'add'); }), k.button('Remove item', function () { act(i, 'rem'); })];
+          : [k.button('Add milk', function () { act(i, 'add'); }), k.button('Remove milk', function () { act(i, 'rem'); })];
         var st = k.h('div', { class: 'st' }); st.innerHTML = stateHtml(r);
+        var row = k.tools.apply(null, btns);
+        k.explain('Replica buttons', REP_HELP, row);
         cards.appendChild(k.h('div', { class: 'p39-rep' }, k.h('h5', { text: 'Replica ' + NAMES[i] }),
-          k.h('div', { class: 'big', text: type === 'or' ? '{' + v.join(', ') + '}' : String(v) }), st, k.tools.apply(null, btns)));
+          k.h('div', { class: 'big', text: type === 'or' ? '{' + v.join(', ') + '}' : String(v) }), st, row));
       });
       if (type === 'or') naiveEl.innerHTML = 'Rule: an item is in the set if it has at least one tag that is not removed. When an add and a remove of the same item happen concurrently, the add\'s new tag survives: <b>add wins</b>.';
       else {
@@ -860,14 +867,17 @@
     css();
     var EPOCH = 1288834974657n;                 // Twitter's epoch: 4 Nov 2010, 01:42:54.657 UTC
     var START = 1797638400000;                  // 2026-12-19 00:00:00 UTC, the clock this widget starts from
-    var clock, lastTs, seq, machine = 37, onBack = 'refuse', ids;
+    var clock, lastTs, seq, machine = 37, onBack = 'refuse', ids;   // this generator is machine 37
     var svg = k.s('svg', { viewBox: '0 0 440 176', role: 'img', 'aria-label': 'The 64 bits of the newest id in four rows of sixteen, coloured by field' });
     var vars = k.vars(), out = note(k), list = k.h('div', { class: 'p39-ids' });
-    var sM = k.slider({ label: 'machine id', min: 0, max: 1023, value: machine, width: 150, on: function (v) { machine = v; } });
-    var seg = k.seg([['refuse', 'Clock back: refuse'], ['wait', 'Clock back: wait']], onBack, function (v) { onBack = v; });
-    body.appendChild(k.tools(k.button('Next id', function () { gen(1); }, 'primary'), k.button('5 in the same ms', function () { gen(5); }),
-      k.button('Clock +1 ms', function () { clock += 1; say('The clock moved forward 1 ms. The next id starts a new millisecond, so its sequence goes back to 0.'); })));
-    body.appendChild(k.tools(k.button('Clock jumps back 3 ms', function () { clock -= 3; say('An NTP correction moved the clock <b>back 3 ms</b>. Ids made now would carry an older timestamp than ids already issued. Press Next id.'); }), seg, sM));
+    var bNext = k.button('Next id', function () { gen(); }, 'primary', 'Makes one id from the current clock. Press it again without moving the clock and only the 12-bit sequence (the last bits) goes up by 1, because both ids fall in the same millisecond.');
+    var seg = k.seg([['refuse', 'Clock back: refuse'], ['wait', 'Clock back: wait']], onBack, function (v) { onBack = v; }, { name: 'Clock goes back',
+      help: 'What the generator does when the clock reads earlier than its last id. <b>Refuse</b> throws an error and makes no id. <b>Wait</b> holds until the clock reaches the last timestamp again, then goes on. Both avoid issuing an id that could repeat one already given out.' });
+    var clk = k.tools(k.button('Clock +1 ms', function () { clock += 1; say('The clock moved forward 1 ms. The next id starts a new millisecond, so its sequence goes back to 0.'); }),
+      k.button('Clock jumps back 3 ms', function () { clock -= 3; say('An NTP correction moved the clock <b>back 3 ms</b>. Ids made now would carry an older timestamp than ids already issued. Press Next id.'); }));
+    k.explain('Clock buttons', 'The widget\'s clock only moves when you press these. <b>+1 ms</b> starts a new millisecond, so the next id\'s sequence is back at 0. <b>Jumps back 3 ms</b> imitates an NTP correction; the next id then hits the "Clock goes back" rule.', clk);
+    body.appendChild(k.tools(bNext, seg));
+    body.appendChild(clk);
     body.appendChild(k.stage(svg, list));
     body.appendChild(vars.el);
     body.appendChild(k.legend([[null, 'sign bit (always 0)'], ['frontier', '41-bit timestamp'], ['compare', '10-bit machine'], ['done', '12-bit sequence']]));
@@ -890,18 +900,15 @@
       var id = (BigInt(ts) - EPOCH) << 22n | BigInt(machine) << 12n | BigInt(seq);
       return { id: id, ts: ts, seq: seq, m: machine, pre: w || '' };
     }
-    function gen(n) {
-      var r, msgs = [];
-      for (var i = 0; i < n; i++) {
-        r = make();
-        if (r.err) { ids.unshift({ bad: true, text: 'error: clock moved backwards' }); msgs = [r.err]; break; }
+    function gen() {
+      var r = make(), msg;
+      if (r.err) { ids.unshift({ bad: true, text: 'error: clock moved backwards' }); msg = r.err; }
+      else {
         ids.unshift({ id: r.id, text: r.id.toString() + '  (seq ' + r.seq + ')' });
+        msg = (r.pre || '') + 'New id: timestamp ' + (BigInt(r.ts) - EPOCH) + ' ms since the epoch, machine ' + r.m + ', sequence ' + r.seq + '.' + (r.seq > 0 ? ' Same millisecond as the id before, so only the sequence went up (12 bits allow 4,096 ids per ms).' : '') + ' Each id is larger than the one before, so they sort by creation time.';
       }
       ids.length = Math.min(ids.length, 6);
-      if (!r.err) {
-        msgs = [(r.pre || '') + (n > 1 ? 'Made ' + n + ' ids within one millisecond: the timestamp and machine bits are equal, so the 12-bit sequence tells them apart (up to 4,096 per ms).' : 'New id: timestamp ' + (BigInt(r.ts) - EPOCH) + ' ms since the epoch, machine ' + r.m + ', sequence ' + r.seq + '.') + ' Each id is larger than the one before, so they sort by creation time.'];
-      }
-      say(msgs.join(' '));
+      say(msg);
     }
     function paint() {
       svg.textContent = '';
@@ -923,7 +930,7 @@
       ids.forEach(function (x, i) { list.appendChild(k.h('span', { class: x.bad ? 'bad' : i === 0 ? 'new' : '', text: x.text })); });
     }
     reset();
-    gen(1);
+    gen();
     out.firstChild.innerHTML = 'Press <b>Next id</b>. Bits 62 to 22 hold milliseconds since a chosen epoch, bits 21 to 12 the machine, bits 11 to 0 a counter within the millisecond.';
   });
 })();

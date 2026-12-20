@@ -1,10 +1,10 @@
 /* Widgets for pages/43-randomized-algorithms.html
-   p43-pivot     quicksort run 200 times: pivot rule x input order, histogram of comparison counts
-   p43-qselect   quickselect played step by step on the reader's array, with random pivots
+   p43-pivot     quicksort of 100 values run 200 times: pivot rule x input order, histogram of comparison counts
+   p43-qselect   quickselect for the 4th smallest, played step by step on the reader's array, with random pivots
    p43-fy        Fisher-Yates shuffle played on a tape, with the code marker
-   p43-bias      naive swap-with-any shuffle vs Fisher-Yates, thousands of runs, one bar per order
+   p43-bias      naive swap-with-any shuffle vs Fisher-Yates on 3 items, thousands of runs, one bar per order
    p43-rand10    rand10 from rand7: a 7 x 7 grid of two rolls, rejected cells, a tally of outputs
-   p43-birthday  collision chance for n random ids of b bits, with a real simulation for small b
+   p43-birthday  collision chance for n random ids of b bits
    p43-treap     treap insert: BST walk, then rotations until the random priorities form a heap
    p43-pi        Monte Carlo estimate of pi: random points, the error shrinking like 1 / sqrt(n) */
 
@@ -21,7 +21,6 @@
     '.p43-ref{stroke:var(--v-path);stroke-width:2;stroke-dasharray:6 5;fill:none}' +
     '.p43-ref.bad{stroke:var(--v-bad)}' +
     '.p43-ref.ok{stroke:var(--v-done)}' +
-    '.p43-tick{stroke:var(--v-compare);stroke-width:3;fill:none}' +
     '.p43-exact{stroke:var(--text);stroke-width:3;fill:none}' +
     '.p43-curve{stroke:var(--accent);stroke-width:2.6;fill:none}' +
     '.p43-dot{fill:var(--v-active);stroke:var(--v-stage);stroke-width:2}' +
@@ -42,7 +41,7 @@ function p43fmt(x) {
 
 /* ---------- 1. Quicksort comparisons: pivot rule vs input ---------- */
 DSA.viz('p43-pivot', function (body, k) {
-  var n = 100, input = 'sorted', rule = 'first', scale = 'full', RUNS = 200, counts = [];
+  var n = 100, input = 'sorted', rule = 'first', RUNS = 200, counts = [];   // 200 sorts of 100 values; the x-axis runs up to the worst case
   var W = p43narrow() ? 340 : 440, H = 210, X0 = 14, X1 = W - 14, Y0 = 30, Y1 = 170, BINS = 20;
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'histogram of comparison counts' });
   var vars = k.vars({ flash: false });
@@ -80,7 +79,6 @@ DSA.viz('p43-pivot', function (body, k) {
     var worst = n * (n - 1) / 2, est = 2 * (n + 1) * harmonic(n) - 4 * n;
     var mn = Math.min.apply(null, counts), mx = Math.max.apply(null, counts), avg = counts.reduce(function (s, x) { return s + x; }, 0) / counts.length;
     var lo = 0, hi = worst;
-    if (scale === 'zoom') { lo = Math.floor(Math.min(mn, est) * 0.9); hi = Math.ceil(Math.max(mx, est) * 1.1) + 1; }
     var bw = (hi - lo) / BINS, bins = new Array(BINS).fill(0);
     counts.forEach(function (c) { bins[Math.max(0, Math.min(BINS - 1, Math.floor((c - lo) / bw)))]++; });
     var top = Math.max.apply(null, bins), cw = (X1 - X0) / BINS;
@@ -95,10 +93,8 @@ DSA.viz('p43-pivot', function (body, k) {
     var ex = xOf(est);
     svg.appendChild(k.s('path', { class: 'p43-ref', d: 'M' + ex + ',' + (Y0 - 6) + ' V' + Y1 }));
     svg.appendChild(k.s('text', { class: 'p43-lab' + (ex > W / 2 ? ' end' : ''), x: ex + (ex > W / 2 ? -6 : 6), y: Y0 - 12, text: '2n ln n ≈ ' + p43fmt(est) }));
-    if (scale === 'full') {
-      svg.appendChild(k.s('path', { class: 'p43-ref bad', d: 'M' + X1 + ',' + (Y0 + 18) + ' V' + Y1 }));
-      svg.appendChild(k.s('text', { class: 'p43-lab end', x: X1 - cw - 6, y: Y0 + 30, text: 'worst: ' + p43fmt(worst) }));
-    }
+    svg.appendChild(k.s('path', { class: 'p43-ref bad', d: 'M' + X1 + ',' + (Y0 + 18) + ' V' + Y1 }));
+    svg.appendChild(k.s('text', { class: 'p43-lab end', x: X1 - cw - 6, y: Y0 + 30, text: 'worst: ' + p43fmt(worst) }));
     svg.appendChild(k.s('text', { class: 'p43-lab', x: X0, y: Y1 + 20, text: p43fmt(lo) }));
     svg.appendChild(k.s('text', { class: 'p43-lab end', x: X1, y: Y1 + 20, text: p43fmt(hi) }));
     svg.appendChild(k.s('text', { class: 'p43-lab mid', x: (X0 + X1) / 2, y: Y1 + 36, text: 'comparisons per sort' }));
@@ -113,12 +109,10 @@ DSA.viz('p43-pivot', function (body, k) {
   function harmonic(m) { var s = 0; for (var i = 1; i <= m; i++) s += 1 / i; return s; }
 
   body.appendChild(k.tools(
-    k.h('div', k.label('input order'), k.seg([['sorted', 'sorted'], ['random', 'shuffled'], ['equal', 'all equal']], input, function (v) { input = v; run(); })),
-    k.h('div', k.label('pivot rule'), k.seg([['first', 'first item'], ['random', 'random'], ['median3', 'median of 3']], rule, function (v) { rule = v; run(); }))));
-  body.appendChild(k.tools(
-    k.slider({ label: 'n =', min: 20, max: 300, step: 10, value: n, width: 150, on: function (v) { n = v; run(); } }),
-    k.h('div', k.label('x-axis'), k.seg([['full', 'up to worst case'], ['zoom', 'zoom to runs']], scale, function (v) { scale = v; render(); })),
-    k.button('Run 200 more sorts', run, 'primary')));
+    k.h('div', k.label('input order'), k.seg([['sorted', 'sorted'], ['random', 'shuffled'], ['equal', 'all equal']], input, function (v) { input = v; run(); }, { name: 'Input order',
+      help: 'The array each of the 200 sorts gets. <b>Sorted</b> is the input that breaks the first-item rule. <b>Shuffled</b> is a fresh random order every run. <b>All equal</b> is slow for every pivot rule, because no value is ever smaller than the pivot.' })),
+    k.h('div', k.label('pivot rule'), k.seg([['first', 'first item'], ['random', 'random'], ['median3', 'median of 3']], rule, function (v) { rule = v; run(); }, { name: 'Pivot rule',
+      help: 'How each partition picks its pivot. With sorted input, <b>first item</b> puts every run at the worst-case line on the right; <b>random</b> moves them all to about 2n ln n, far to the left, because a bad pivot now needs bad luck, not a bad input.' }))));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(note);
@@ -128,7 +122,7 @@ DSA.viz('p43-pivot', function (body, k) {
 
 /* ---------- 2. Quickselect with random pivots ---------- */
 DSA.viz('p43-qselect', function (body, k) {
-  var nums = [42, 17, 93, 8, 61, 25, 77, 34, 50, 12], K = 4, seed = 3;
+  var nums = [42, 17, 93, 8, 61, 25, 77, 34, 50, 12], K = 4, seed = 3;   // find the 4th smallest (the largest, for 3 values)
   var bars = k.bars({ ptrRows: 2 });
   var vars = k.vars();
   function build() {
@@ -177,12 +171,12 @@ DSA.viz('p43-qselect', function (body, k) {
     bars.set({ items: fr.a, cls: cls, ptrs: ptrs, win: fr.fin != null ? null : [fr.lo, fr.hi] });
     vars.set({ k: K, 'range kept': fr.lo + '..' + fr.hi, comparisons: fr.comps, rounds: fr.rounds });
   }
-  var inNums = k.input({ label: 'values (3-10 numbers, 1-99)', value: nums.join(' '), width: 220, on: function (v) {
+  var inNums = k.input({ label: 'values (3-10 numbers, 1-99)', name: 'Values', value: nums.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: 1, max: 99, minLen: 3, maxLen: 10 }); inNums.bad(!a);
-    if (a) { nums = a; K = Math.min(K, a.length); kSl.input.max = a.length; kSl.set(K); player.set(build()); }
-  } });
-  var kSl = k.slider({ label: 'k (k-th smallest) =', min: 1, max: nums.length, value: K, width: 140, on: function (v) { K = v; player.set(build()); } });
-  body.appendChild(k.tools(inNums, kSl, k.button('New random pivots', function () { seed++; player.set(build()); })));
+    if (a) { nums = a; K = Math.min(4, a.length); player.set(build()); }
+  }, help: 'The array to search; the widget always looks for the 4th smallest. Each round throws away the side of the pivot that cannot hold it, so the range shrinks quickly and the array is never fully sorted.' });
+  body.appendChild(k.tools(inNums, k.button('New random pivots', function () { seed++; player.set(build()); }, null,
+    'Runs the search again with different coin flips. The pivots, the rounds and the comparison count change, but the answer never does: the randomness only affects how long it takes.')));
   body.appendChild(k.stage(bars.el, vars.el));
   body.appendChild(k.legend([['active', 'pivot'], ['compare', 'being compared'], ['frontier', 'smaller than the pivot'], ['path', 'pivot in its final place'], ['dim', 'thrown away']]));
   var player = k.player({ frames: build(), draw: draw, interval: 900 });
@@ -228,10 +222,11 @@ DSA.viz('p43-fy', function (body, k) {
     vars.set({ i: fr.i < n ? fr.i : '–', j: fr.j == null ? '–' : fr.j, 'outcomes so far': fr.ways });
     code.line(fr.line);
   }
-  var inV = k.input({ label: 'items (3-10 numbers)', value: vals.join(' '), width: 200, on: function (v) {
+  var inV = k.input({ label: 'items (3-10 numbers)', name: 'Items', value: vals.join(' '), width: 200, on: function (v) {
     var a = k.ints(v, { min: -99, max: 99, minLen: 3, maxLen: 10 }); inV.bad(!a); if (a) { vals = a; player.set(build()); }
-  } });
-  body.appendChild(k.tools(inV, k.button('New random draws', function () { seed += 7; player.set(build()); })));
+  }, help: 'The items to shuffle. With n items the count of outcomes ends at n × (n − 1) × … × 1 = n!, one for every possible order, which is why each order is equally likely.' });
+  body.appendChild(k.tools(inV, k.button('New random draws', function () { seed += 7; player.set(build()); }, null,
+    'Shuffles the same items again with new random draws. The final order changes; the number of choices at each step, i + 1, does not.')));
   body.appendChild(k.split(k.stage(tape.el, vars.el), code.el));
   body.appendChild(k.legend([['active', 'cell being filled'], ['compare', 'item drawn'], ['done', 'final']]));
   var player = k.player({ frames: build(), draw: draw, interval: 1000 });
@@ -239,7 +234,7 @@ DSA.viz('p43-fy', function (body, k) {
 
 /* ---------- 4. Shuffle bias: naive vs Fisher-Yates ---------- */
 DSA.viz('p43-bias', function (body, k) {
-  var n = 3, algo = 'naive', counts = {}, total = 0, BATCH = 6000;
+  var n = 3, algo = 'naive', counts = {}, total = 0, BATCH = 6000;   // 3 items: 6 orders
   var W = p43narrow() ? 340 : 440, H = 200, X0 = 10, X1 = W - 10, Y0 = 26, Y1 = 160;
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'how often each order came out' });
   var vars = k.vars({ flash: false });
@@ -283,23 +278,22 @@ DSA.viz('p43-bias', function (body, k) {
         var e = total * ex.c[p] / ex.tot;
         svg.appendChild(k.s('path', { class: 'p43-exact', d: 'M' + (x + 1) + ',' + yOf(e) + ' H' + (x + cw - 1) }));
       }
-      if (n === 3) svg.appendChild(k.s('text', { class: 'p43-lab mid', x: x + cw / 2, y: Y1 + 18, text: p }));
+      svg.appendChild(k.s('text', { class: 'p43-lab mid', x: x + cw / 2, y: Y1 + 18, text: p }));
     });
     var fy = yOf(fair);
     svg.appendChild(k.s('path', { class: 'p43-ref ok', d: 'M' + X0 + ',' + fy + ' H' + X1 }));
     svg.appendChild(k.s('text', { class: 'p43-lab end', x: X1, y: Y0 - 10, text: 'dashed: fair share ' + p43fmt(fair) }));
-    if (n === 4) svg.appendChild(k.s('text', { class: 'p43-lab mid', x: (X0 + X1) / 2, y: Y1 + 20, text: '24 orders, ABCD … DCBA' }));
     var vals = P.map(function (p) { return counts[p] || 0; }), cmin = Math.min.apply(null, vals), cmax = Math.max.apply(null, vals);
     vars.set({ shuffles: p43fmt(total), 'orders': P.length, 'rarest': cmin, 'commonest': cmax, 'commonest ÷ rarest': (cmax / Math.max(1, cmin)).toFixed(2) });
     var emin = Infinity, emax = 0; Object.keys(ex.c).forEach(function (q) { emin = Math.min(emin, ex.c[q]); emax = Math.max(emax, ex.c[q]); });
     note.firstChild.innerHTML = algo === 'naive'
       ? 'The naive shuffle makes ' + n + ' draws of ' + n + ' choices: ' + ex.tot + ' equally likely draw sequences. ' + ex.tot + ' does not divide evenly into ' + P.length + ' orders, so some orders get ' + emax + ' sequences and some only ' + emin + '. The solid ticks show those exact shares; the bars follow them, not the fair line.'
-      : 'Fisher-Yates makes draws of ' + (n === 3 ? '3, 2 and 1' : '4, 3, 2 and 1') + ' choices: exactly ' + P.length + ' sequences, one per order. The bars only wobble around the fair line by chance, and the wobble shrinks as you add shuffles.';
+      : 'Fisher-Yates makes draws of 3, 2 and 1 choices: exactly ' + P.length + ' sequences, one per order. The bars only wobble around the fair line by chance, and the wobble shrinks as you add shuffles.';
   }
   body.appendChild(k.tools(
-    k.h('div', k.label('algorithm'), k.seg([['naive', 'swap with any (biased)'], ['fy', 'Fisher-Yates']], algo, function (v) { algo = v; reset(); })),
-    k.h('div', k.label('items'), k.seg([[3, '3'], [4, '4']], n, function (v) { n = v; reset(); })),
-    k.button('Shuffle 6,000 more times', more, 'primary')));
+    k.h('div', k.label('algorithm'), k.seg([['naive', 'swap with any (biased)'], ['fy', 'Fisher-Yates']], algo, function (v) { algo = v; reset(); }, { name: 'Algorithm',
+      help: '<b>Swap with any</b> swaps each position with any of the 3 positions: 27 equally likely draw sequences for 6 orders, which cannot divide evenly, so 3 orders come out more often. <b>Fisher-Yates</b> draws from 3, then 2, then 1 position: 6 sequences, one per order, so every bar stays near the dashed fair line.' })),
+    k.button('Shuffle 6,000 more times', more, 'primary', 'Adds 6,000 more shuffles to the bars. The more you add, the closer each bar gets to its exact share: the solid ticks for the naive shuffle, the dashed fair line for Fisher-Yates. Bias does not average out; chance does.')));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(note);
@@ -348,7 +342,8 @@ DSA.viz('p43-rand10', function (body, k) {
     last = null; render();
     note.firstChild.innerHTML = 'After ' + produced + ' results, each value 1..10 sits near ' + Math.round(produced / 10) + '. Each pair lands in the first 40 cells with chance 40/49, so a result needs 49/40 pairs, or 2 × 49/40 = <b>2.45</b> calls to rand7 on average.';
   }
-  body.appendChild(k.tools(k.button('Roll once', once, 'primary'), k.button('Roll 1,000 results', many),
+  body.appendChild(k.tools(k.button('Roll once', once, 'primary', 'Makes one rand10 result. Two rand7 rolls pick a cell; the cell turns green if it is one of the first 40 and red if it is 41 to 49, which means both dice are rolled again.'),
+    k.button('Roll 1,000 results', many, null, 'Makes 1,000 more results. The tally bars even out, and "calls per result" settles near 2.45, because 9 of the 49 cells force a reroll.'),
     k.button('Reset', function () { outs.fill(0); calls = produced = rejected = 0; last = null; render(); note.firstChild.innerHTML = 'Cleared.'; })));
   body.appendChild(k.row(k.stage(grid.el), k.h('div', tally.el, vars.el)));
   body.appendChild(note);
@@ -361,7 +356,7 @@ DSA.viz('p43-rand10', function (body, k) {
 
 /* ---------- 6. Birthday collisions ---------- */
 DSA.viz('p43-birthday', function (body, k) {
-  var bits = 64, lgN = 9, sim = null;
+  var bits = 64, lgN = 9;
   var W = p43narrow() ? 340 : 440, H = 220, X0 = 38, X1 = W - 14, Y0 = 20, Y1 = 170, A = 0, B = 20;
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'chance of at least one collision' });
   var vars = k.vars({ flash: false });
@@ -388,34 +383,21 @@ DSA.viz('p43-birthday', function (body, k) {
     for (var l = A; l <= B + 1e-9; l += (B - A) / 200) d += (d ? ' L' : 'M') + xOf(l).toFixed(1) + ',' + yOf(prob(Math.pow(10, l), bits)).toFixed(1);
     svg.appendChild(k.s('path', { class: 'p43-curve', d: d }));
     svg.appendChild(k.s('path', { class: 'p43-ref', d: 'M' + xOf(c) + ',' + Y0 + ' V' + Y1 }));
-    if (sim && sim.bits === bits) svg.appendChild(k.s('path', { class: 'p43-tick', d: 'M' + xOf(Math.log10(sim.median)) + ',' + (yOf(0.5) - 14) + ' V' + (yOf(0.5) + 14) }));
     var n = Math.pow(10, lgN), p = prob(n, bits);
     svg.appendChild(k.s('circle', { class: 'p43-dot', cx: xOf(lgN), cy: yOf(p), r: 7 }));
     vars.set({ 'id size': bits + ' bits', ids: sci(n), 'chance of a repeat': pct(p), '50% at about': sci(1.1774 * Math.pow(2, bits / 2)) });
     var msg = 'With ' + bits + '-bit ids there are 2^' + bits + ' possible values. The chance of at least one repeat among n ids is about 1 − e^(−n²/2^' + (bits + 1) + '). It reaches 50% near 1.18 × 2^' + (bits / 2) + ' ≈ ' + sci(1.1774 * Math.pow(2, bits / 2)) + ' ids (dashed line): the square root of the space, not its size. The curve has the same shape for every id size; only the axis moves.';
-    if (sim && sim.bits === bits) msg += ' Simulated: <b>' + sim.runs + '</b> runs drew random ' + sim.bits + '-bit ids until the first repeat. Median: <b>' + p43fmt(sim.median) + '</b> ids (orange tick), predicted ' + p43fmt(1.1774 * Math.pow(2, sim.bits / 2)) + '.';
     note.firstChild.innerHTML = msg;
   }
-  function simulate() {
-    if (bits > 28) { sim = null; render(); note.firstChild.innerHTML = 'The simulation runs for ids of 28 bits or fewer, so that it finishes quickly in your browser. Move the bits slider down and press Simulate again.'; return; }
-    var N = Math.pow(2, bits), runs = bits <= 20 ? 200 : 40, firsts = [];
-    for (var r = 0; r < runs; r++) {
-      var seen = new Set(), cnt = 0;
-      while (true) { var id = Math.floor(Math.random() * N); cnt++; if (seen.has(id)) break; seen.add(id); }
-      firsts.push(cnt);
-    }
-    firsts.sort(function (x, y) { return x - y; });
-    sim = { bits: bits, runs: runs, median: firsts[runs >> 1] };
-    render();
-  }
   body.appendChild(k.tools(
-    k.slider({ label: 'id size, bits =', min: 16, max: 128, step: 4, value: bits, width: 150, on: function (v) { bits = v; render(); } }),
-    k.slider({ label: 'ids = 10^', min: 1, max: 20, step: 0.5, value: lgN, width: 150, on: function (v) { lgN = v; render(); } }),
-    k.button('Simulate (bits ≤ 28)', simulate, 'primary')));
+    k.slider({ label: 'id size, bits =', name: 'Id size', min: 16, max: 128, step: 4, value: bits, width: 150, on: function (v) { bits = v; render(); },
+      help: 'How many random bits each id has. Each step adds 4 bits, 16 times as many possible ids, yet the 50% point (dashed line) moves right by only a factor of 4, because a repeat becomes likely near the square root of the number of possible ids.' }),
+    k.slider({ label: 'ids = 10^', name: 'Number of ids', min: 1, max: 20, step: 0.5, value: lgN, width: 150, on: function (v) { lgN = v; render(); },
+      help: 'How many ids you create (log scale): 10^9 is a billion. The dot slides along the curve: the chance of a repeat stays near 0, then climbs from almost nothing to almost certain in less than two powers of ten.' })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(note);
-  body.appendChild(k.legend([['active', 'your number of ids'], ['path', '50% point, about 1.18 √(2^bits)'], ['compare', 'simulated median']]));
+  body.appendChild(k.legend([['active', 'your number of ids'], ['path', '50% point, about 1.18 √(2^bits)']]));
   render();
 });
 
@@ -475,7 +457,8 @@ DSA.viz('p43-treap', function (body, k) {
     keys.forEach(function (x) { f = f.concat(insert(x)); });
     return f;
   }
-  var field = k.input({ label: 'key (1-99)', value: '42', width: 90, grow: false });
+  var field = k.input({ label: 'key (1-99)', name: 'Key', value: '42', width: 90, grow: false,
+    help: 'The key that Insert adds. After each insert a new random key is filled in, so you can keep pressing Insert.' });
   function doInsert() {
     var a = k.ints(field.input.value, { min: 1, max: 99, minLen: 1, maxLen: 1 }); field.bad(!a);
     if (!a) return;
@@ -486,9 +469,9 @@ DSA.viz('p43-treap', function (body, k) {
     if (full) frames[0].note = 'The drawing is full, so the treap starts again from empty. ' + frames[0].note;
     player.set(frames); player.play();
   }
-  body.appendChild(k.tools(field, k.button('Insert', doInsert, 'primary'),
-    k.button('Insert 1..' + SORTN + ' in sorted order', function () { var ks = []; for (var q = 1; q <= SORTN; q++) ks.push(q); root = null; frames = addKeys(ks); player.set(frames); player.go(frames.length - 1); }),
-    k.button('New priorities', function () { rnd = k.rng(Math.floor(Math.random() * 1e9)); root = null; frames = addKeys([50, 30, 70, 20, 40]); player.set(frames); })));
+  body.appendChild(k.tools(field, k.button('Insert', doInsert, 'primary', 'Adds the key as a new leaf with a random priority, then rotates it up while its priority beats its parent\'s. Watch the badges: after the rotations, priorities only go down from parent to child.'),
+    k.button('Insert 1..' + SORTN + ' in sorted order', function () { var ks = []; for (var q = 1; q <= SORTN; q++) ks.push(q); root = null; frames = addKeys(ks); player.set(frames); player.go(frames.length - 1); }, null,
+      'Starts over and inserts the keys in increasing order, the input that turns a plain search tree into a chain of depth ' + SORTN + '. The random priorities keep the treap much shallower (compare the depth chip with log₂(keys + 1)), because the expected depth is O(log n) whatever the insert order.')));
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['compare', 'search path'], ['active', 'new key'], ['bad', 'heap rule broken'], ['frontier', 'rotated down'], ['done', 'rule holds']]));
@@ -499,7 +482,7 @@ DSA.viz('p43-treap', function (body, k) {
 
 /* ---------- 8. Monte Carlo estimate of pi ---------- */
 DSA.viz('p43-pi', function (body, k) {
-  var S = 240, total = 0, inside = 0, running = false, speed = 20, drawn = 0, MAXDRAW = 2500;
+  var S = 240, total = 0, inside = 0, running = false, SPEED = 20, drawn = 0, MAXDRAW = 2500;   // 20 points per frame while running
   var svg = k.s('svg', { viewBox: '0 0 ' + (S + 20) + ' ' + (S + 20), role: 'img', 'aria-label': 'random points in a square' });
   var dots = k.s('g');
   svg.appendChild(k.s('rect', { class: 'p43-sq', x: 10, y: 10, width: S, height: S }));
@@ -518,10 +501,10 @@ DSA.viz('p43-pi', function (body, k) {
     var est = 4 * inside / Math.max(1, total);
     vars.set({ points: total.toLocaleString('en-US'), inside: inside.toLocaleString('en-US'), 'π ≈ 4 × inside / points': est.toFixed(4), error: Math.abs(est - Math.PI).toFixed(4), 'typical error 1.64/√n': (1.64 / Math.sqrt(Math.max(1, total))).toFixed(4) });
   }
-  var bRun = k.button('Start', function () { running = !running; bRun.textContent = running ? 'Pause' : 'Start'; }, 'primary');
+  var bRun = k.button('Start', function () { running = !running; bRun.textContent = running ? 'Pause' : 'Start'; }, 'primary',
+    'Drops random points continuously (press again to pause). The estimate wanders at first and then settles, and the error shrinks roughly like the "typical error" chip, 1.64/√n.');
   body.appendChild(k.tools(bRun,
-    k.button('Add 10,000 at once', function () { add(10000); paint(); }),
-    k.slider({ label: 'points per frame', min: 1, max: 200, value: speed, width: 140, on: function (v) { speed = v; } }),
+    k.button('Add 10,000 at once', function () { add(10000); paint(); }, null, 'Adds 10,000 points in one go. Each press makes the typical error smaller, but by less every time: 100 times as many points buy only one more correct digit.'),
     k.button('Reset', function () { total = inside = drawn = 0; dots.textContent = ''; paint(); })));
   body.appendChild(k.h('div', { class: 'p43-pi' }, k.stage(svg)));
   body.appendChild(vars.el);
@@ -529,5 +512,5 @@ DSA.viz('p43-pi', function (body, k) {
   body.appendChild(k.legend([['done', 'inside the quarter circle'], ['bad', 'outside']]));
   note.firstChild.innerHTML = 'A point dropped at random in the unit square lands inside the quarter circle with chance π/4 (its area). Count the hits, multiply by 4. To get one more correct digit you need about 100 times as many points, because the error shrinks like 1/√n.';
   add(300); paint();
-  k.loop(function () { if (!running) return; add(speed); paint(); });
+  k.loop(function () { if (!running) return; add(SPEED); paint(); });
 });

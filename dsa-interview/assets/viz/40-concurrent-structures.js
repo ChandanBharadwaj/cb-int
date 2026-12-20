@@ -1,14 +1,14 @@
 /* Widgets for pages/40-concurrent-structures.html
    p40-race     two threads running count++ step by step: plain, synchronized and AtomicInteger (CAS retry);
                 the reader picks which thread moves; "every order" enumerates all interleavings (hands-on)
-   p40-contend  a live simulation of 1 to 16 threads incrementing one counter: synchronized, AtomicLong (CAS loop)
+   p40-contend  a live simulation of 1 to 16 threads (1 tick of other work each) incrementing one counter: synchronized, AtomicLong (CAS loop)
                 and LongAdder (striped cells that grow under contention); throughput and wasted-work meters (trade-off)
    p40-aba      the ABA problem on a Treiber stack, replayed: reused node, fresh node (Java GC), stamped reference (played)
    p40-msq      Michael-Scott queue: two producers and a consumer under a schedule; tail lag and helping (played)
    p40-chm      ConcurrentHashMap on the reader's keys: CAS into empty bins, lock on bin heads, resize with
                 forwarding nodes from the top bin down, a second thread helping (played, own input)
-   p40-pool     ThreadPoolExecutor: core, max and queue type; submit tasks and watch threads start, queue and reject (live)
-   p40-ring     a Disruptor-style ring buffer with producer and consumer sequences; rates, size, back-pressure (live)
+   p40-pool     ThreadPoolExecutor with core 2, max 4 and a choice of queue; submit tasks and watch threads start, queue and reject (live)
+   p40-ring     a Disruptor-style ring buffer of 16 slots with producer and consumer sequences; rates, back-pressure (live)
    p40-steal    work stealing: fork/join split of a range over 2 to 4 workers' deques; thieves take from the bottom (played) */
 (function () {
   'use strict';
@@ -89,11 +89,14 @@
     var mode = 'plain', S, log, msg;
     var svg = k.s('svg', { viewBox: '0 0 440 196', role: 'img', 'aria-label': 'Two threads, each with its own register, and one shared counter in memory between them' });
     var vars = k.vars(), out = note(k), logEl = k.h('div', { class: 'p40-log' });
+    var seg = k.seg([['plain', 'count++'], ['sync', 'synchronized'], ['atomic', 'AtomicInteger']], mode, function (v) { mode = v; reset(); }, { name: 'Code',
+      help: 'The code both threads run. <b>count++</b> is read, add, write with nothing in between, so an unlucky order loses an increment. <b>synchronized</b> blocks the second thread at <code>lock</code>. <b>AtomicInteger</b> lets the steps interleave, but its compare-and-set fails and retries when memory changed under it.' });
     var b0 = k.button('Step T1', function () { step(0); }, 'primary');
     var b1 = k.button('Step T2', function () { step(1); }, 'primary');
-    var seg = k.seg([['plain', 'count++'], ['sync', 'synchronized'], ['atomic', 'AtomicInteger']], mode, function (v) { mode = v; reset(); });
+    var STEP_HELP = 'Each press runs one line of that thread: you are the scheduler. Press T1, T2, T1, T2, T1, T2 with <b>count++</b> and count ends at 1, because both threads read 0 before either wrote.';
+    k.explain('Step T1, Step T2', STEP_HELP, b0); k.explain('Step T1, Step T2', STEP_HELP, b1);
     body.appendChild(k.tools(seg));
-    body.appendChild(k.tools(b0, b1, k.button('Random order', randomRun), k.button('Every order', every), k.button('Reset', reset)));
+    body.appendChild(k.tools(b0, b1, k.button('Every order', every, null, 'Tries every order a scheduler could pick for the current code and counts how many end with count = 2. For <b>count++</b> only 2 of 20 orders are right; the other two codes are right in every order.'), k.button('Reset', reset)));
     body.appendChild(k.stage(svg));
     body.appendChild(logEl);
     body.appendChild(vars.el);
@@ -149,15 +152,6 @@
       draw();
     }
     function runnable(s, t) { var th = s.th[t]; return !th.done && !(PROG[mode][th.pc] === 'lock' && s.lock !== -1 && s.lock !== t); }
-    function randomRun() {
-      var guard = 0;
-      while ((!S.th[0].done || !S.th[1].done) && guard++ < 40) {
-        var c = [0, 1].filter(function (t) { return runnable(S, t); });
-        step(c[Math.floor(Math.random() * c.length)]);
-      }
-      msg = 'Ran the rest in a random order. ' + resultText();
-      draw();
-    }
     function every() {
       var total = 0, right = 0;
       (function dfs(s) {
@@ -206,7 +200,7 @@
       logEl.textContent = '';
       log.slice(-12).forEach(function (e) { logEl.appendChild(k.h('span', { class: 't' + e.t + (e.bad ? ' bad' : ''), text: name(e.t) + ' ' + e.s })); });
       vars.set({ count: S.count, 'T1 retries': S.th[0].retries, 'T2 retries': S.th[1].retries });
-      out.firstChild.innerHTML = msg ? msg + (resultText() && msg.indexOf('Ran the rest') < 0 && msg.indexOf('different orders') < 0 ? ' ' + resultText() : '') :
+      out.firstChild.innerHTML = msg ? msg + (resultText() && msg.indexOf('different orders') < 0 ? ' ' + resultText() : '') :
         (mode === 'plain' ? '<code>count++</code> is three separate steps: read, add, write. Try <b>Step T1</b>, <b>Step T2</b>, <b>Step T1</b>, <b>Step T2</b> … and watch one increment vanish.' :
           mode === 'sync' ? 'The same three steps inside <code>synchronized</code>. Try to interleave them: the second thread is blocked at <code>lock</code> until the first one leaves.' :
             '<code>AtomicInteger</code> as a compare-and-set loop: read, compute, then swap only if memory still holds what you read. Interleave the threads and see one CAS fail and retry.');
@@ -220,17 +214,17 @@
   DSA.viz('p40-contend', function (body, k) {
     css();
     var NCPU = 8, WIN = 40;
-    var mode = 'atomic', n = 4, think = 1, speed = 'slow', rnd = k.rng(40);
+    var mode = 'atomic', n = 4, THINK = 1, TICK = 300, rnd = k.rng(40);   // 1 tick of other work per loop; one tick every 300 ms
     var T, cells, cellVer, lock, queue, tick, hist, total, lastEvent;
     var svg = k.s('svg', { viewBox: '0 0 440 206', role: 'img', 'aria-label': 'Threads at the top, counter cells at the bottom; lines show which cell each thread is working on' });
     var out = note(k), vars = k.vars();
     var mT = meter(k, 'Increments per tick'), mW = meter(k, 'Failed CAS per tick'), mB = meter(k, 'Threads waiting'), totEl = k.h('b'), tickEl = k.h('b');
-    var seg = k.seg([['sync', 'synchronized'], ['atomic', 'AtomicLong'], ['adder', 'LongAdder']], mode, function (v) { mode = v; reset(); });
-    var sN = k.slider({ label: 'Threads', min: 1, max: 16, value: n, width: 140, on: function (v) { n = v; reset(); } });
-    var sK = k.slider({ label: 'Other work per loop', min: 0, max: 8, value: think, width: 150, fmt: function (v) { return v + ' ticks'; }, on: function (v) { think = v; } });
-    var spSeg = k.seg([['slow', 'Slow'], ['fast', 'Fast']], speed, function (v) { speed = v; });
-    body.appendChild(k.tools(seg, spSeg));
-    body.appendChild(k.tools(sN, sK, k.button('Reset', reset)));
+    var seg = k.seg([['sync', 'synchronized'], ['atomic', 'AtomicLong'], ['adder', 'LongAdder']], mode, function (v) { mode = v; reset(); }, { name: 'Counter',
+      help: '<b>synchronized</b>: one lock, the others queue up (the "threads waiting" meter). <b>AtomicLong</b>: everyone CASes the same value and only one wins per tick (the "failed CAS" meter). <b>LongAdder</b>: after the first collision the threads spread over extra cells, so most CAS operations succeed and increments per tick keep growing with threads.' });
+    var sN = k.slider({ label: 'Threads', min: 1, max: 16, value: n, width: 140, on: function (v) { n = v; reset(); },
+      help: 'How many threads increment the counter, on 8 simulated CPUs. Raise it and the first two counters stay flat at one increment per tick or less while waiting or failed CAS climbs; LongAdder\'s increments per tick keep rising, because its threads no longer share one memory location.' });
+    body.appendChild(k.tools(seg));
+    body.appendChild(k.tools(sN, k.button('Reset', reset)));
     body.appendChild(k.stage(svg));
     body.appendChild(k.h('div', { class: 'p40-meters' }, mT.el, mW.el, mB.el, k.h('div', k.h('span', 'Total counted '), totEl, k.h('span', ' after '), tickEl, k.h('span', ' ticks'))));
     body.appendChild(vars.el);
@@ -238,7 +232,7 @@
     body.appendChild(out);
 
     function reset() {
-      T = []; for (var i = 0; i < n; i++) T.push({ ph: 'think', left: Math.floor(rnd() * (think + 1)), cell: 0, seen: 0, flash: null, probe: 1 + Math.floor(rnd() * 1e6), fails: 0 });
+      T = []; for (var i = 0; i < n; i++) T.push({ ph: 'think', left: Math.floor(rnd() * (THINK + 1)), cell: 0, seen: 0, flash: null, probe: 1 + Math.floor(rnd() * 1e6), fails: 0 });
       cells = [0]; cellVer = [0]; lock = { owner: -1, left: 0, wake: -1 }; queue = []; tick = 0; hist = []; total = 0; lastEvent = null;
       draw();
     }
@@ -257,7 +251,7 @@
       T.forEach(function (t) { t.flash = null; });
       if (mode === 'sync') {
         if (lock.owner >= 0 && --lock.left === 0) {               // the holder writes and releases
-          var h = T[lock.owner]; cells[0]++; total++; ok++; h.flash = 'done'; h.ph = 'think'; h.left = think; lock.owner = -1;
+          var h = T[lock.owner]; cells[0]++; total++; ok++; h.flash = 'done'; h.ph = 'think'; h.left = THINK; lock.owner = -1;
           if (queue.length) { lock.wake = queue.shift(); }       // the next waiter must be woken up: costs a tick
         } else if (lock.owner < 0 && lock.wake >= 0) {
           lock.owner = lock.wake; lock.wake = -1; lock.left = 2; T[lock.owner].ph = 'hold';
@@ -279,7 +273,7 @@
           var win = fresh.length ? fresh[Math.floor(rnd() * fresh.length)] : -1;
           byCell[c].forEach(function (i) {
             var t = T[i];
-            if (i === win) { cells[c]++; cellVer[c]++; total++; ok++; t.flash = 'done'; t.ph = 'think'; t.left = think; t.fails = 0; return; }
+            if (i === win) { cells[c]++; cellVer[c]++; total++; ok++; t.flash = 'done'; t.ph = 'think'; t.left = THINK; t.fails = 0; return; }
             bad++; t.flash = 'bad'; t.ph = 'read'; t.fails++;
             if (mode === 'adder') {
               if (c === 0) { if (cellCount() === 0) grow(); }
@@ -298,7 +292,7 @@
       if (total > 99999) { total = 0; cells = cells.map(function () { return 0; }); }
     }
     var acc = 0;
-    k.loop(function (dt) { acc += dt; var iv = speed === 'slow' ? 520 : 140; if (acc >= iv) { acc = 0; step(); draw(); } });
+    k.loop(function (dt) { acc += dt; if (acc >= TICK) { acc = 0; step(); draw(); } });
 
     function draw() {
       svg.textContent = '';
@@ -363,7 +357,8 @@
     var mode = 'reuse', mid = 'p40ar' + Math.floor(Math.random() * 1e6);
     var svg = k.s('svg', { viewBox: '0 0 336 214', role: 'img', 'aria-label': 'A linked stack: top points at the first node; nodes popped off the stack are drawn in the lower row' });
     var vars = k.vars(), stage = k.stage(svg), codeWrap = k.h('div'), code;
-    var seg = k.seg([['reuse', 'Node reused'], ['fresh', 'Fresh node (GC)'], ['stamped', 'Stamped']], mode, function (v) { mode = v; build(); });
+    var seg = k.seg([['reuse', 'Node reused'], ['fresh', 'Fresh node (GC)'], ['stamped', 'Stamped']], mode, function (v) { mode = v; build(); }, { name: 'Scenario',
+      help: 'The same schedule three ways. <b>Node reused</b>: T2 pushes the very node A back, so T1\'s CAS sees A on top, succeeds, and the stack goes wrong. <b>Fresh node</b>: T2 pushes a new object, the reference differs, so T1\'s CAS fails and T1 retries correctly. <b>Stamped</b>: a version number changes on every update, so even the reused A fails the CAS and T1 retries.' });
     body.appendChild(k.tools(seg));
     body.appendChild(k.split(stage, codeWrap));
     body.appendChild(vars.el);
@@ -462,11 +457,12 @@
      ================================================================== */
   DSA.viz('p40-msq', function (body, k) {
     css();
-    var sched = 'pause', seed = 7, mid = 'p40mq' + Math.floor(Math.random() * 1e6);
+    var sched = 'pause', SEED = 7, mid = 'p40mq' + Math.floor(Math.random() * 1e6);
     var svg = k.s('svg', { viewBox: '0 0 360 220', role: 'img', 'aria-label': 'Queue nodes in a row with head and tail pointers above them, and the three threads with their local variables below' });
     var vars = k.vars();
-    var seg = k.seg([['pause', 'P1 pauses'], ['race', 'Both link at once'], ['random', 'Random order']], sched, function (v) { sched = v; build(); });
-    body.appendChild(k.tools(seg, k.button('New random order', function () { seed++; sched = 'random'; seg.set('random'); build(); })));
+    var seg = k.seg([['pause', 'P1 pauses'], ['race', 'Both link at once'], ['random', 'Random order']], sched, function (v) { sched = v; build(); }, { name: 'Schedule',
+      help: 'Which interleaving of the two producers and the consumer you watch. <b>P1 pauses</b> stops P1 after it links its node but before it moves tail, so the tail lags and P2 moves it forward for P1. <b>Both link at once</b> makes P1 and P2 race for the same next pointer; one CAS wins and the loser retries. <b>Random order</b> runs the same code in one random interleaving.' });
+    body.appendChild(k.tools(seg));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'node or pointer just changed'], ['frontier', 'tail lags behind'], ['dim', 'old dummy, now garbage']]));
@@ -525,7 +521,7 @@
       function lab(id) { return id === 'D' ? 'dummy' : id; }
       var plans = { pause: [0, 0, 1, 1, 1, 1, 1, 2, 2, 0], race: [0, 1, 0, 1, 1, 1, 0, 1, 1, 1, 2, 2] };
       snap(-1, 'An empty Michael-Scott queue: one <dfn>dummy</dfn> node, with head and tail both pointing at it. P1 will enqueue x, P2 will enqueue y, and consumer C will dequeue once (after P1 has started).');
-      var plan = plans[sched], rnd = k.rng(seed), guard = 0;
+      var plan = plans[sched], rnd = k.rng(SEED), guard = 0;
       function alive(i) { return th[i].pc !== 9; }
       if (plan) plan.forEach(function (i) { if (alive(i)) snap(i, stepT(i)); });
       while ((alive(0) || alive(1) || alive(2)) && guard++ < 60) {
@@ -580,8 +576,9 @@
     var DEF = '5 13 21 2 10 7 15 18';
     var svg = k.s('svg', { viewBox: '0 0 440 220', role: 'img', 'aria-label': 'The bins of a ConcurrentHashMap drawn as rows; during a resize the old table is on the left and the new table on the right' });
     var vars = k.vars();
-    var field = k.input({ label: 'Keys to put (0 to 99)', value: DEF, width: 220, on: function (v) { build(v); } });
-    body.appendChild(k.tools(field, k.button('Example', function () { field.input.value = DEF; build(DEF); }), k.button('Same bin', function () { field.input.value = '1 5 9 13 17 21 25 29'; build(field.input.value); })));
+    var field = k.input({ label: 'Keys to put (0 to 99)', name: 'Keys', value: DEF, width: 220, on: function (v) { build(v); },
+      help: 'The keys put into the map, up to 10, in order. A key going into an empty bin needs only a CAS; a key landing in a bin that already has nodes takes that bin\'s lock. Try <code>1 5 9 13 17 21 25 29</code>: they all start in bin 1 and keep sharing bins after each resize, so every put after the first takes a bin lock.' });
+    body.appendChild(k.tools(field, k.button('Reset', function () { field.input.value = DEF; build(DEF); })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'bin being written'], ['compare', 'bin locked'], ['frontier', 'forwarding node'], ['done', 'moved to the new table']]));
@@ -687,16 +684,16 @@
      ================================================================== */
   DSA.viz('p40-pool', function (body, k) {
     css();
-    var core = 2, max = 4, qtype = 'abq', CAP = 4, TASK = 4000, KEEP = 5000;
+    var core = 2, max = 4, qtype = 'abq', CAP = 4, TASK = 4000, KEEP = 5000;   // core 2, max 4 threads
     var threads, queue, rejected, done, nextId, nextT, msg, created;
     var svg = k.s('svg', { viewBox: '0 0 440 204', role: 'img', 'aria-label': 'The work queue at the top and the pool threads below; each thread shows its task and a progress bar' });
     var out = note(k), vars = k.vars();
-    var sC = k.slider({ label: 'Core threads', min: 1, max: 4, value: core, width: 140, on: function (v) { core = v; if (max < core) { max = core; sM.set(max); } reset(); } });
-    var sM = k.slider({ label: 'Max threads', min: 1, max: 8, value: max, width: 140, on: function (v) { max = Math.max(v, core); sM.set(max); reset(); } });
-    var seg = k.seg([['abq', 'ArrayBlockingQueue(4)'], ['lbq', 'LinkedBlockingQueue'], ['sq', 'SynchronousQueue']], qtype, function (v) { qtype = v; reset(); });
+    var seg = k.seg([['abq', 'ArrayBlockingQueue(4)'], ['lbq', 'LinkedBlockingQueue'], ['sq', 'SynchronousQueue']], qtype, function (v) { qtype = v; reset(); }, { name: 'Queue type',
+      help: 'The pool\'s work queue; core is 2 threads and max is 4. With <b>ArrayBlockingQueue(4)</b> a first burst of 6 starts 2 core threads and fills the 4 queue slots; a second burst starts 2 extra threads and the rest are rejected. <b>LinkedBlockingQueue</b> never fills, so the pool never grows past 2 threads. <b>SynchronousQueue</b> holds nothing, so each task needs a thread at once and the pool hits 4 and rejects quickly.' });
+    var sub = k.tools(k.button('Submit 1 task', function () { submit(1); }, 'primary'), k.button('Submit 6 at once', function () { submit(6); }, 'primary'), k.button('Reset', reset));
+    k.explain('Submit buttons', 'Hand the pool 1 task or a burst of 6 (each runs 4 s). The note lists the decision for each task in order: new core thread, queue, extra thread, or reject. An extra thread that then sits idle for 5 s times out, and the pool shrinks back to 2.', sub);
     body.appendChild(k.tools(seg));
-    body.appendChild(k.tools(sC, sM));
-    body.appendChild(k.tools(k.button('Submit 1 task', function () { submit(1); }, 'primary'), k.button('Submit 6 at once', function () { submit(6); }, 'primary'), k.button('Reset', reset)));
+    body.appendChild(sub);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'running a task'], [null, 'idle thread'], ['frontier', 'task waiting in the queue'], ['bad', 'rejected']]));
@@ -768,7 +765,7 @@
       vars.set({ 'queued': queue.length, 'threads': threads.length, 'threads ever started': created });
       out.firstChild.innerHTML = msg || (qtype === 'lbq' ? 'With an unbounded queue the pool never grows past corePoolSize: the queue always accepts, so maximumPoolSize is never used. This is how <code>Executors.newFixedThreadPool</code> works. Submit 6 at once and watch the queue grow instead.' :
         qtype === 'sq' ? 'With a SynchronousQueue every task needs a thread right now, so the pool grows to maximumPoolSize quickly and then rejects. <code>Executors.newCachedThreadPool</code> uses this with an unlimited maximum.' :
-          'The order of decisions: start a core thread, else queue the task, else start an extra thread up to the maximum, else reject. Submit 6 at once to see all four.');
+          'The order of decisions: start a core thread, else queue the task, else start an extra thread up to the maximum, else reject. Submit 6 at once twice to see all four.');
     }
     reset();
   });
@@ -778,16 +775,15 @@
      ================================================================== */
   DSA.viz('p40-ring', function (body, k) {
     css();
-    var size = 16, pRate = 4, cRate = 3, paused = false;
+    var size = 16, pRate = 4, cRate = 3;   // a ring of 16 slots
     var slots, cursor, consumed, waits, pAcc, cAcc, lastEv, waitingFor;
     var svg = k.s('svg', { viewBox: '0 0 440 236', role: 'img', 'aria-label': 'A ring of slots; the producer cursor P runs ahead and the consumer C follows; each slot shows the sequence number written into it' });
     var vars = k.vars(), out = note(k);
-    var sP = k.slider({ label: 'Producer rate', min: 1, max: 12, value: pRate, width: 140, fmt: function (v) { return v + '/s'; }, on: function (v) { pRate = v; } });
-    var sCn = k.slider({ label: 'Consumer rate', min: 1, max: 12, value: cRate, width: 140, fmt: function (v) { return v + '/s'; }, on: function (v) { cRate = v; } });
-    var szSeg = k.seg([[8, '8 slots'], [16, '16 slots']], size, function (v) { size = v; reset(); });
-    var bPause = k.button('Pause consumer', function () { paused = !paused; bPause.textContent = paused ? 'Resume consumer' : 'Pause consumer'; });
-    body.appendChild(k.tools(sP, sCn));
-    body.appendChild(k.tools(szSeg, bPause, k.button('Reset', reset)));
+    var sP = k.slider({ label: 'Producer rate', min: 1, max: 12, value: pRate, width: 140, fmt: function (v) { return v + '/s'; }, on: function (v) { pRate = v; },
+      help: 'Events written per second. Set it above the consumer rate and the gap between P and C grows until all 16 slots hold unread events; then the producer has to wait, and "events that had to wait" starts counting.' });
+    var sCn = k.slider({ label: 'Consumer rate', min: 1, max: 12, value: cRate, width: 140, fmt: function (v) { return v + '/s'; }, on: function (v) { cRate = v; },
+      help: 'Events read per second. Set it at or above the producer rate and C stays right behind P, so the ring never fills. A ring only absorbs short bursts; it cannot make up for a consumer that is slower on average.' });
+    body.appendChild(k.tools(sP, sCn, k.button('Reset', reset)));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['frontier', 'published, not yet consumed'], ['active', 'just written'], ['compare', 'consumer reads next'], ['bad', 'producer must wait']]));
@@ -796,7 +792,7 @@
     function reset() { slots = []; for (var i = 0; i < size; i++) slots.push(null); cursor = -1; consumed = -1; waits = 0; pAcc = 0; cAcc = 0; lastEv = null; waitingFor = -1; draw(); }
     k.loop(function (dt) {
       if (!slots) return;
-      pAcc += dt * pRate / 1000; if (!paused) cAcc += dt * cRate / 1000;
+      pAcc += dt * pRate / 1000; cAcc += dt * cRate / 1000;
       var ch = false;
       while (pAcc >= 1) {
         var next = cursor + 1;
@@ -845,7 +841,7 @@
       svg.appendChild(k.s('text', { x: L[5][0], y: L[5][1], class: 'p40-t' + (full ? ' b' : ''), text: full ? 'full: producer waits' : 'producer may write' }));
       vars.set({ 'events that had to wait for a free slot': waits });
       out.firstChild.innerHTML = full ? 'The next sequence, ' + (cursor + 1) + ', maps to slot ' + ((cursor + 1) & (size - 1)) + ', which still holds ' + slots[(cursor + 1) & (size - 1)] + ', not yet consumed. The producer must not lap the consumer, so it waits (spins, yields or parks, depending on the wait strategy). This is back-pressure with no lock.' :
-        'Both sides only ever count up. The producer writes sequence s into slot s &amp; ' + (size - 1) + ' and then publishes its cursor; the consumer reads every sequence up to the cursor. Neither writes the other’s counter, so no CAS is needed with one producer. Make the producer faster than the consumer, or pause the consumer, and watch the ring fill.';
+        'Both sides only ever count up. The producer writes sequence s into slot s &amp; ' + (size - 1) + ' and then publishes its cursor; the consumer reads every sequence up to the cursor. Neither writes the other’s counter, so no CAS is needed with one producer. Make the producer faster than the consumer and watch the ring fill.';
     }
     reset();
   });
@@ -855,12 +851,14 @@
      ================================================================== */
   DSA.viz('p40-steal', function (body, k) {
     css();
-    var W = 3, LEAF = 8, TOTAL = 64, seed = 3, mid = 'p40ws' + Math.floor(Math.random() * 1e6);
+    var W = 3, LEAF = 8, TOTAL = 64, SEED = 3, mid = 'p40ws' + Math.floor(Math.random() * 1e6);
     var svg = k.s('svg', { viewBox: '0 0 440 236', role: 'img', 'aria-label': 'One column per worker: its current task on top and its deque below; thieves take from the bottom of another worker’s deque' });
     var vars = k.vars();
-    var wSeg = k.seg([[2, '2 workers'], [3, '3 workers'], [4, '4 workers']], W, function (v) { W = v; build(); });
-    var lSeg = k.seg([[4, 'leaf 4'], [8, 'leaf 8'], [16, 'leaf 16']], LEAF, function (v) { LEAF = v; build(); });
-    body.appendChild(k.tools(wSeg, lSeg, k.button('New random thefts', function () { seed++; build(); })));
+    var wSeg = k.seg([[2, '2 workers'], [3, '3 workers'], [4, '4 workers']], W, function (v) { W = v; build(); }, { name: 'Workers',
+      help: 'How many workers share the job. Each extra worker starts idle and gets its first task by stealing. More workers finish the same 64 numbers in fewer rounds, as long as there are enough tasks to share.' });
+    var lSeg = k.seg([[4, 'leaf 4'], [8, 'leaf 8'], [16, 'leaf 16']], LEAF, function (v) { LEAF = v; build(); }, { name: 'Leaf size',
+      help: 'The largest range a worker sums directly instead of splitting it. A smaller leaf gives more splits and more tasks to share out. At leaf 16 there are only 4 leaves, so 3 workers finish no sooner than 2: the third finds little left to steal.' });
+    body.appendChild(k.tools(wSeg, lSeg));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'task being run'], ['frontier', 'task waiting in a deque'], ['path', 'just stolen'], ['done', 'leaf finished']]));
@@ -868,7 +866,7 @@
 
     function lab(r) { return r[0] + '–' + (r[1] - 1); }
     function build() {
-      var rnd = k.rng(seed * 31 + W * 7 + LEAF), ws = [], frames = [], steals = 0, leaves = [], tasks = 0;
+      var rnd = k.rng(SEED * 31 + W * 7 + LEAF), ws = [], frames = [], steals = 0, leaves = [], tasks = 0;
       for (var i = 0; i < W; i++) ws.push({ cur: null, work: 0, dq: [] });
       ws[0].cur = [0, TOTAL];
       function snap(txt, ev) { frames.push({ ws: k.clone(ws), leaves: leaves.slice(), steals: steals, tasks: tasks, ev: ev || { stole: [] }, note: txt }); }
