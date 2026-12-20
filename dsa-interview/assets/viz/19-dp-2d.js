@@ -68,8 +68,7 @@
   DSA.viz('p19-grid', function (body, k) {
     var R = 5, C = 6, CW = 66, CH = 52, X0 = 22, Y0 = 8;
     var mode = 'ways', walls = { '1,2': 1, '3,3': 1 }, rnd = k.rng(19), cost = [], frames = [], player = null;
-    function newCosts() { cost = []; for (var r = 0; r < R; r++) cost.push(k.randInts(C, 1, 9, rnd)); }
-    newCosts();
+    for (var rr = 0; rr < R; rr++) cost.push(k.randInts(C, 1, 9, rnd));
     function binom(n, r) { var x = 1; for (var i = 1; i <= r; i++) x = x * (n - r + i) / i; return Math.round(x); }
 
     var svg = k.s('svg', { viewBox: '0 0 440 ' + (Y0 * 2 + R * CH), role: 'img', 'aria-label': 'a grid of cells; tap a cell to block or unblock it' });
@@ -181,12 +180,11 @@
     }
     function refresh(toEnd) { frames = build(); player.set(frames); if (toEnd) player.go(frames.length - 1); }
 
-    var bCost = k.button('New costs', function () { newCosts(); refresh(true); });
-    bCost.style.display = 'none';
     body.appendChild(k.tools(
-      k.seg([['ways', 'Count the routes'], ['cost', 'Find the cheapest route']], mode, function (v) { mode = v; bCost.style.display = v === 'cost' ? '' : 'none'; refresh(false); }),
-      bCost,
-      k.button('Clear blocked cells', function () { walls = {}; refresh(true); })));
+      k.seg([['ways', 'Count the routes'], ['cost', 'Find the cheapest route']], mode, function (v) { mode = v; refresh(false); }, { name: 'Question',
+        help: '<b>Count the routes</b>: each cell adds the cell above and the cell on the left, because the last step came from one of the two. <b>Find the cheapest route</b>: each cell keeps the cheaper of those two and adds its own cost (the small number). A walk back from the corner then shows the route.' }),
+      k.button('Clear blocked cells', function () { walls = {}; refresh(true); }, null, 'Opens every blocked cell. When counting routes, the corner then shows 126, the same number the formula C(9, 4) gives for an empty 5 × 6 grid.')));
+    k.explain('Click a cell', 'Blocks the cell, or opens it again, and jumps to the filled table. A blocked cell holds 0 routes (or ∞ cost), and the same rule fills every other cell. With the two starting blocks the corner reads 33 routes.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'cell being filled'], ['compare', 'cells it reads'], ['path', 'route found by walking back'], ['done', 'answer']]));
@@ -196,7 +194,7 @@
 
   /* ---------- 2. LCS: fill the table, then walk back from the corner and spell the answer ---------- */
   DSA.viz('p19-lcs', function (body, k) {
-    var a = 'ABCBDAB', b = 'BDCAB', mode = 'seq', grid = null, holder = k.h('div'), traceAt = 0, player = null;
+    var a = 'ABCBDAB', b = 'BDCAB', mode = 'seq', grid = null, holder = k.h('div'), player = null;
     var strip = k.s('svg', { viewBox: '0 0 440 104', role: 'img', 'aria-label': 'the two words, with matched letters joined' });
     var vars = k.vars();
 
@@ -223,7 +221,6 @@
         }
         f.push({ upto: (i - 1) * m + j, at: [i, j], reads: reads, la: i - 1, lb: j - 1, pi: i, pj: j, note: note });
       }
-      traceAt = f.length;
       var all = n * m, path = [], pairs = [], out = '';
       if (seq) {
         i = n; j = m;
@@ -306,18 +303,18 @@
       else if (fr.pi) vars.set({ 'this cell compares': q(a.slice(0, fr.pi)) + ' with ' + q(b.slice(0, fr.pj)) });
       else vars.set({ 'this cell compares': 'a prefix of word 1 with a prefix of word 2' });
     }
-    function word(label, get, set) {
-      var f = k.input({ label: label, value: get(), width: 120, on: function (v) {
+    function word(label, name, help, get, set) {
+      var f = k.input({ label: label, name: name, help: help, value: get(), width: 120, on: function (v) {
         v = v.toUpperCase().replace(/[^A-Z]/g, ''); var ok = v.length >= 1 && v.length <= 7; f.bad(!ok);
         if (ok) { f.input.value = v; set(v); mk(); player.set(build()); }
       } });
       return f;
     }
     body.appendChild(k.tools(
-      word('word 1 (1 to 7 letters)', function () { return a; }, function (v) { a = v; }),
-      word('word 2 (1 to 7 letters)', function () { return b; }, function (v) { b = v; }),
-      k.seg([['seq', 'Subsequence (gaps allowed)'], ['sub', 'Substring (no gaps)']], mode, function (v) { mode = v; player.set(build()); }),
-      k.button('Skip to the walk back', function () { player.go(traceAt); })));
+      word('word 1 (1 to 7 letters)', 'Word 1', 'The first word: one row per letter. Every cell is filled once, so the work is rows × columns, whatever the letters are.', function () { return a; }, function (v) { a = v; }),
+      word('word 2 (1 to 7 letters)', 'Word 2', 'The second word: one column per letter. Type a word with no letter in common with word 1 and every cell stays 0, so the answer is empty.', function () { return b; }, function (v) { b = v; }),
+      k.seg([['seq', 'Subsequence (gaps allowed)'], ['sub', 'Substring (no gaps)']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Answer type',
+        help: '<b>Subsequence</b> may skip letters: on a mismatch a cell copies the larger of above and left, and the answer is the corner (BCAB here). <b>Substring</b> must be one unbroken run: a mismatch writes 0, and the answer is the largest cell anywhere (AB here).' })));
     mk();
     body.appendChild(k.stage(strip, holder));
     body.appendChild(vars.el);
@@ -438,16 +435,17 @@
       vars.set({ 'distance (corner cell)': dp[a.length][b.length], 'edits found so far': fr.ops.filter(function (o) { return o.t !== 'keep'; }).length });
     }
     function draw(fr) { cur = fr; inspect = null; paint(); }
-    function word(label, get, set) {
-      var f = k.input({ label: label, value: get(), width: 120, on: function (v) {
+    function word(label, name, help, get, set) {
+      var f = k.input({ label: label, name: name, help: help, value: get(), width: 120, on: function (v) {
         v = v.toLowerCase().replace(/[^a-z]/g, ''); var ok = v.length >= 1 && v.length <= 7; f.bad(!ok);
         if (ok) { f.input.value = v; set(v); var fr = build(); mk(); player.set(fr); }
       } });
       return f;
     }
     body.appendChild(k.tools(
-      word('turn this word (1 to 7 letters)', function () { return a; }, function (v) { a = v; }),
-      word('into this word (1 to 7 letters)', function () { return b; }, function (v) { b = v; })));
+      word('turn this word (1 to 7 letters)', 'Start word', 'The word you start from: one row per letter. Type the same word in both boxes and the distance is 0: the walk back is all keeps, straight along the diagonal.', function () { return a; }, function (v) { a = v; }),
+      word('into this word (1 to 7 letters)', 'Target word', 'The word you want to end with: one column per letter. Change one of its letters and the distance changes by at most 1, because one more replace always repairs it.', function () { return b; }, function (v) { b = v; })));
+    k.explain('Click a cell', 'Shows that cell and its three neighbours in the small drawing: the diagonal means keep or replace, the cell above means delete, the cell on the left means insert. The coloured arrow marks the neighbour the cell was built from: the cheapest of the three, plus 1 unless the letters match.');
     var first = build(); mk();
     body.appendChild(k.row(k.stage(holder), k.h('div', cap, k.stage(insp))));
     body.appendChild(k.label('the two words lined up (top: the word you start from, bottom: the word you want)'));
@@ -550,11 +548,13 @@
       bagLabel.textContent = 'the bag: capacity ' + W + ', each block is as wide as the item is heavy';
       vars.set({ capacity: W, 'best value': fr.upto >= items.length * (W + 1) ? fr.dp[items.length][W] : '…' });
     }
-    var inItems = k.input({ label: 'items as weight:value (1 to 5 items, weight 1-7, value 1-20)', value: itemText(items), width: 260, on: function (v) {
+    var inItems = k.input({ label: 'items as weight:value (1 to 5 items, weight 1-7, value 1-20)', name: 'Items', value: itemText(items), width: 260,
+      help: 'Your own items, one row each. Every cell in a row asks one question: skip this item (the cell above), or take it and add its value to the row above at the capacity that is left.', on: function (v) {
       var p = parseItems(v, { maxLen: 5, minW: 1, maxW: 7, maxV: 20 }); inItems.bad(!p);
       if (p) { items = p; mk(); player.set(build()); }
     } });
-    body.appendChild(k.tools(inItems, k.slider({ label: 'capacity =', min: 1, max: 7, value: W, on: function (v) { W = v; mk(); player.set(build()); } })));
+    body.appendChild(k.tools(inItems, k.slider({ label: 'capacity =', name: 'Capacity', min: 1, max: 7, value: W,
+      help: 'The bag size: the last column, where the walk back starts. At 7 the best bag is B and C (value 9). At 6 it is A and D (value 8): one unit less room changes the whole set, which is why a greedy pick fails.', on: function (v) { W = v; mk(); player.set(build()); } })));
     mk();
     body.appendChild(chips);
     body.appendChild(k.stage(holder));
@@ -640,14 +640,15 @@
       code.line(fr.line);
       vars.set({ 'loop direction': dir === 'down' ? 'downward' : 'upward', 'item in this pass': fr.item ? fr.item.id + ' (weight ' + fr.item.w + ', value ' + fr.item.v + ')' : '–', 'dp[W]': fr.dp[W] });
     }
-    var inItems = k.input({ label: 'items as weight:value (1 to 3 items, weight 2-7)', value: itemText(items), width: 220, on: function (v) {
+    var inItems = k.input({ label: 'items as weight:value (1 to 3 items, weight 2-7)', name: 'Items', value: itemText(items), width: 220,
+      help: 'Your own items, for a bag of capacity 7. A light item such as 2:3 fits in again and again on the upward loop. Items too heavy to fit twice, such as 4:5 5:6, give the same answer both ways.', on: function (v) {
       var p = parseItems(v, OPT); inItems.bad(!p);
       if (p) { items = p; player.set(build()); }
     } });
     body.appendChild(k.tools(
-      k.seg([['down', 'Capacity downward'], ['up', 'Capacity upward']], dir, function (v) { dir = v; mkCode(); player.set(build()); }),
-      inItems,
-      k.slider({ label: 'capacity W =', min: 4, max: 7, value: W, width: 120, on: function (v) { W = v; player.set(build()); } })));
+      k.seg([['down', 'Capacity downward'], ['up', 'Capacity upward']], dir, function (v) { dir = v; mkCode(); player.set(build()); }, { name: 'Loop direction',
+        help: '<b>Downward</b> reads dp[w − weight] before this pass has changed it, so it still means "without this item": each item is used once, and dp[7] = 7. <b>Upward</b> reads cells this pass already rewrote (red), so an item goes in again: dp[7] = 10, the answer to the unbounded knapsack.' }),
+      inItems));
     mkCode();
     body.appendChild(k.split(k.stage(tape.el, inside.el), codeHolder));
     body.appendChild(vars.el);

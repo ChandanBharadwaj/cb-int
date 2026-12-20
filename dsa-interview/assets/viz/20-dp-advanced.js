@@ -195,13 +195,13 @@
     }
 
     function redo() { mk(); player.set(build()); }
-    var inP = k.input({ label: 'prices (2-10 days, each 0-20)', value: prices.join(' '), width: 200, on: function (v) {
+    var inP = k.input({ label: 'prices (2-10 days, each 0-20)', name: 'Prices', value: prices.join(' '), width: 200,
+      help: 'Your own prices, one per day. Each day every circle is worked out from yesterday\'s circles only, so the work is days × circles. Type a falling run such as 9 7 5 3 and every rule ends at 0: the best plan is not to trade.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 20, minLen: 2, maxLen: 10 }); inP.bad(!a); if (a) { prices = a; redo(); }
     } });
-    var feeS = k.slider({ label: 'fee per sale', min: 1, max: 5, value: fee, width: 120, on: function (v) { fee = v; redo(); } });
-    feeS.style.display = 'none';
-    var seg = k.seg([['cool', 'Cooldown'], ['fee', 'Fee'], ['plain', 'No rule']], mode, function (v) { mode = v; feeS.style.display = v === 'fee' ? '' : 'none'; redo(); });
-    body.appendChild(k.tools(inP, seg, feeS));
+    var seg = k.seg([['cool', 'Cooldown'], ['fee', 'Fee'], ['plain', 'No rule']], mode, function (v) { mode = v; redo(); }, { name: 'Rule',
+      help: 'Each rule changes the circles and arrows, not the method. <b>No rule</b>: two circles, and the default prices earn 4. <b>Cooldown</b>: after a sale you must wait one day, so a third circle appears and the best drops to 3. <b>Fee</b>: every sale pays 1, so the sell arrow earns price − 1 and two trades end at 2.' });
+    body.appendChild(k.tools(inP, seg));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['frontier', 'best cash in that situation'], ['active', 'today, and the move that won'], ['done', 'the answer'], ['path', 'days the best plan holds a share']]));
@@ -307,16 +307,19 @@
     }
 
     function redo() { mk(); player.set(build()); }
-    var inB = k.input({ label: 'balloons (1-5 numbers, each 1-9)', value: raw.burst.join(' '), width: 200, on: function (v) {
+    var inB = k.input({ label: 'balloons (1-5 numbers, each 1-9)', name: 'Balloons', value: raw.burst.join(' '), width: 200,
+      help: 'Your own balloons. A box tries each balloon in its gap as the <b>last</b> one to burst, because only then are its neighbours known: the two walls of the gap. Each extra balloon adds one row to the pyramid.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 9, minLen: 1, maxLen: 5 }); inB.bad(!a); if (a) { raw.burst = a; redo(); }
     } });
-    var inC = k.input({ label: 'dimensions (3-7 numbers, each 1-9)', value: raw.chain.join(' '), width: 200, on: function (v) {
+    var inC = k.input({ label: 'dimensions (3-7 numbers, each 1-9)', name: 'Dimensions', value: raw.chain.join(' '), width: 200,
+      help: 'Matrix sizes: n numbers describe n − 1 matrices, and matrix i is (number i) × (number i + 1). A box tries each place to make the last multiplication and keeps the cheapest.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 9, minLen: 3, maxLen: 7 }); inC.bad(!a); if (a) { raw.chain = a; redo(); }
     } });
     inC.style.display = 'none';
     var seg = k.seg([['burst', 'Burst balloons (max)'], ['chain', 'Matrix chain (min)']], mode, function (v) {
       mode = v; inB.style.display = v === 'burst' ? '' : 'none'; inC.style.display = v === 'chain' ? '' : 'none'; redo();
-    });
+    }, { name: 'Problem',
+      help: 'Two problems, one pyramid: a box per gap, shortest gaps first, and each box reads two smaller boxes from the rows above it. <b>Burst balloons</b> keeps the largest total (167 coins here). <b>Matrix chain</b> keeps the smallest count of multiplications (114 here). Each switch also swaps the input box.' });
     body.appendChild(k.tools(seg, inB, inC));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -438,8 +441,8 @@
 
     function redo() { mk(); player.set(build()); }
     body.appendChild(k.tools(
-      k.slider({ label: 'cities n =', min: 3, max: 6, value: n, width: 130, on: function (v) { n = v; redo(); } }),
-      k.button('New map', function () { seed++; redo(); })));
+      k.slider({ label: 'cities n =', name: 'Cities n', min: 3, max: 6, value: n, width: 130,
+        help: 'How many cities. Each extra city doubles the number of visited sets, so the states filled grow roughly like 2ⁿ × n: 12, 32 and 80 for 4, 5 and 6 cities. The orders to try one by one grow faster: 6, 24, then 120.', on: function (v) { n = v; redo(); } })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['frontier', 'visited (bit is 1)'], ['active', 'the city you stand at'], ['compare', 'stops tried as the one before (dashed)'], ['path', 'cheapest route for this state']]));
@@ -479,7 +482,8 @@
           ? 'At n = ' + n + ' the table needs ' + big(t) + ' steps, left of the marker. Trying every order needs ' + big(f) + (f > 1e8 ? ', far to the right of it.' : '.')
           : 'At n = ' + n + ' even the table is past the marker (' + big(t) + ' steps) and holds ' + bytes(mem * 4) + '. This is why bitmask problems cap n at about 20. Trying every order would take ' + big(f) + ' steps.';
     }
-    body.appendChild(k.tools(k.slider({ label: 'items n =', min: 3, max: 22, value: n, width: 220, on: function (v) { n = v; paint(); } })));
+    body.appendChild(k.tools(k.slider({ label: 'items n =', name: 'Items n', min: 3, max: 22, value: n, width: 220,
+      help: 'The number of items (or cities). Below 8, n! is still the smaller number. From 8 on the table wins, and by 12 it is 812 times faster. Near 20 even the table passes the one-second marker and needs 80 MB.', on: function (v) { n = v; paint(); } })));
     body.appendChild(k.stage(h('div', { class: 'p20-g' }, r1.el, r2.el, r3.el, h('div', { class: 'cap' }, h('span', { text: '▲ 10⁸ steps: a common rule of thumb for about one second' })))));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -601,11 +605,15 @@
       vars.set(o);
     }
 
-    var inT = k.input({ label: 'tree, level by level (x = no child)', value: text, width: 230, on: function (v) {
+    var inT = k.input({ label: 'tree, level by level (x = no child)', name: 'Tree', value: text, width: 230,
+      help: 'Your own tree, read row by row from the top, x for a missing child. Every house is visited once, after its children, so the work grows with the number of houses.', on: function (v) {
       var r = parse(v); inT.bad(!r); if (r) { root = r; mk(); player.set(build()); }
     } });
     function preset(label, str) { return k.button(label, function () { inT.input.value = str; inT.bad(false); root = parse(str); mk(); player.set(build()); }); }
-    body.appendChild(k.tools(inT, preset('Two skips in a row', '1 9 2 x x 8 3'), preset('A chain', '4 1 x 1 x 4'), preset('Bigger', '3 4 5 1 3 x 1 6 x x 7')));
+    var exRow = k.tools(preset('Two skips in a row', '1 9 2 x x 8 3'), preset('A chain', '4 1 x 1 x 4'));
+    k.explain('Example trees', '<b>Two skips in a row</b>: the best plan skips the root 1 and its child 2, and takes 9, 8 and 3 for 20. Robbing both children of every skipped house would miss it. <b>A chain</b> is a plain street of houses 4, 1, 1, 4, as in House Robber: the tree method gives the same answer, 8.', exRow);
+    body.appendChild(k.tools(inT));
+    body.appendChild(exRow);
     body.appendChild(k.stage(svg));
     body.appendChild(k.h('div', { class: 'p20-key' }, k.h('span', k.h('b', k.h('i', { text: 'take' }), k.h('i', { text: 'skip' })), 'the two boxes under every house')));
     body.appendChild(vars.el);

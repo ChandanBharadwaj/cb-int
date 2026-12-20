@@ -198,8 +198,10 @@
       return build(N, mode).frames;
     }
     body.appendChild(k.tools(
-      k.seg([['plain', 'Plain recursion'], ['memo', 'With a memo'], ['table', 'Bottom-up table'], ['two', 'Two variables']], mode, function (v) { mode = v; player.set(reset()); }),
-      k.slider({ label: 'stairs n =', min: 3, max: 9, value: N, width: 130, on: function (v) { N = v; mk(); player.set(reset()); } })));
+      k.seg([['plain', 'Plain recursion'], ['memo', 'With a memo'], ['table', 'Bottom-up table'], ['two', 'Two variables']], mode, function (v) { mode = v; player.set(reset()); }, { name: 'Method',
+        help: '<b>Plain recursion</b> works out the same stair again and again, so red dots pile up on the low stairs. <b>With a memo</b> writes each answer down the first time; a repeat becomes a ring, read from the table. <b>Bottom-up table</b> fills stairs 1 to n in order with no calls. <b>Two variables</b> does the same pass but keeps only the last two answers.' }),
+      k.slider({ label: 'stairs n =', name: 'Stairs n', min: 3, max: 9, value: N, width: 130,
+        help: 'How many stairs to climb. Each extra stair makes plain recursion do about 1.6 times as much work, but adds only one or two requests to the others. At n = 9 the meters read 67 requests against 15 with a memo and 9 for the table.', on: function (v) { N = v; mk(); player.set(reset()); } })));
     mk();
     var side = k.h('div', codeHolder, k.h('div', { class: 'viz-label p18-gap', text: 'Work for this n (requests for a sub-problem)' }),
       meters.plain.el, meters.memo.el, meters.table.el, meters.two.el);
@@ -212,7 +214,6 @@
   DSA.viz('p18-pick', function (body, k) {
     var vals = [2, 7, 9, 3, 1], picked = {}, reveal = false, hs = [];
     var holder = k.h('div'), vars = k.vars(), out = k.h('div', { class: 'viz-note' }, k.h('div'));
-    var rnd = k.rng(18);
     function best(a) {
       var dp = [], i, take = {};
       for (i = 0; i < a.length; i++) dp.push(Math.max(i > 0 ? dp[i - 1] : 0, (i > 1 ? dp[i - 2] : 0) + a[i]));
@@ -248,13 +249,15 @@
         : 'Your plan: ' + list.join(' + ') + ' = <b>' + sum + '</b>. ' + (!reveal ? 'Is there a better one? Reveal the best when you think you have it.'
           : sum === b.total ? 'That is the best possible total.' : 'The best possible is <b>' + b.total + '</b>. The outlined houses show one way to get it.');
     }
-    var inVals = k.input({ label: 'money per house (2-8 values, 0-99)', value: vals.join(' '), width: 220, on: function (v) {
+    var inVals = k.input({ label: 'money per house (2-8 values, 0-99)', name: 'Money per house', value: vals.join(' '), width: 220,
+      help: 'Builds your own street, one number per house. Add houses and the count of legal plans grows quickly (8 houses already allow 55), which is why guessing stops working.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 2, maxLen: 8 }); inVals.bad(!a);
       if (a) { vals = a; picked = {}; reveal = false; btn.textContent = 'Reveal the best'; mk(); render(); }
     } });
-    var btn = k.button('Reveal the best', function () { reveal = !reveal; btn.textContent = reveal ? 'Hide the best' : 'Reveal the best'; render(); }, 'primary');
+    var btn = k.button('Reveal the best', function () { reveal = !reveal; btn.textContent = reveal ? 'Hide the best' : 'Reveal the best'; render(); }, 'primary',
+      'Outlines the houses of the best plan and shows its total, so you can compare it with yours. Press it again to hide it.');
+    k.explain('Click a house', 'Robs that house, or gives it back if it is already robbed. Two robbed houses side by side turn red, because neighbours set off the alarm. Your total updates at once.');
     body.appendChild(k.tools(inVals, btn,
-      k.button('New street', function () { vals = k.randInts(5 + Math.floor(rnd() * 4), 1, 20, rnd); inVals.input.value = vals.join(' '); inVals.bad(false); picked = {}; reveal = false; btn.textContent = 'Reveal the best'; mk(); render(); }),
       k.button('Clear', function () { picked = {}; render(); })));
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
@@ -348,11 +351,13 @@
       var got = Object.keys(fr.take).map(Number).sort(function (a, b) { return a - b; });
       vars.set({ 'dp so far': '[' + fr.dp.filter(function (v) { return v != null; }).join(', ') + ']', 'houses traced back': got.length ? got.join(', ') : 'none yet' });
     }
-    var inVals = k.input({ label: 'money per house (2-8 values, 0-99)', value: vals.join(' '), width: 230, on: function (v) {
+    var inVals = k.input({ label: 'money per house (2-8 values, 0-99)', name: 'Money per house', value: vals.join(' '), width: 230,
+      help: 'Your own street, one number per house. The row is rebuilt from it: one rob-or-skip comparison per house, then the walk back. Put one big number among small ones and watch the walk back skip both of its neighbours.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 2, maxLen: 8 }); inVals.bad(!a);
       if (a) { vals = a; mk(); player.set(build()); }
     } });
-    body.appendChild(k.tools(inVals, k.button('Try 2 1 1 2', function () { vals = [2, 1, 1, 2]; inVals.input.value = '2 1 1 2'; inVals.bad(false); mk(); player.set(build()); })));
+    body.appendChild(k.tools(inVals, k.button('Try 2 1 1 2', function () { vals = [2, 1, 1, 2]; inVals.input.value = '2 1 1 2'; inVals.bad(false); mk(); player.set(build()); }, null,
+      'Loads a street where the best plan is houses 0 and 3, skipping two houses in a row. Taking every other house gives only 3, not 4. That is why skip keeps dp[i − 1], which may itself have skipped.')));
     body.appendChild(k.label('Top: money in each house. Bottom: dp[i], the best total from houses 0 to i.'));
     mk();
     body.appendChild(k.stage(holder));
@@ -438,16 +443,21 @@
     function setAll(cs, t) {
       coins = cs; T = t; inCoins.input.value = cs.join(' '); inCoins.bad(false); sl.set(t); mk(); player.set(build());
     }
-    var inCoins = k.input({ label: 'coins (1-4 values, 1-12)', value: coins.join(' '), width: 150, on: function (v) {
+    var inCoins = k.input({ label: 'coins (1-4 values, 1-12)', name: 'Coins', value: coins.join(' '), width: 150,
+      help: 'The coin values you may use, as many of each as you like. Each amount tries every coin as its last coin, so more coins means more cells read, as the work bound shows.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 12, minLen: 1, maxLen: 4 }); inCoins.bad(!a);
       if (a) { coins = a.filter(function (x, i) { return a.indexOf(x) === i; }).sort(function (x, y) { return x - y; }); mk(); player.set(build()); }
     } });
-    var sl = k.slider({ label: 'target amount', min: 1, max: 11, value: T, width: 130, on: function (v) { T = v; mk(); player.set(build()); } });
-    body.appendChild(k.tools(inCoins, sl,
+    var sl = k.slider({ label: 'target amount', name: 'Target amount', min: 1, max: 11, value: T, width: 130,
+      help: 'The amount to pay, which is also the last cell of the table. The table always solves every smaller amount on the way, so raising it by one adds one column. With coins 1 3 4, greedy needs too many coins at 6 but is fine at 7.', on: function (v) { T = v; mk(); player.set(build()); } });
+    var exRow = k.tools(
       k.button('1 3 4 → 6', function () { setAll([1, 3, 4], 6); }),
       k.button('1 5 10 → 11', function () { setAll([1, 5, 10], 11); }),
       k.button('3 4 → 6', function () { setAll([3, 4], 6); }),
-      k.button('5 7 → 11', function () { setAll([5, 7], 11); })));
+      k.button('5 7 → 11', function () { setAll([5, 7], 11); }));
+    k.explain('Example coin sets', '<b>1 3 4 → 6</b>: greedy takes 4 + 1 + 1, the table finds 3 + 3. <b>1 5 10 → 11</b>: everyday coins, where greedy happens to be right. <b>3 4 → 6</b>: greedy takes 4 and is stuck with 2 left. <b>5 7 → 11</b>: no answer exists, so the table ends with ∞ and returns −1.', exRow);
+    body.appendChild(k.tools(inCoins, sl));
+    body.appendChild(exRow);
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
@@ -527,11 +537,13 @@
       vars.set({ 'comparisons': fr.cmp, 'best length so far': fr.best });
     }
     function frames() { return mode === 'table' ? buildTable() : buildTails(); }
-    var inNums = k.input({ label: 'nums (2-9 values, −99 to 99)', value: nums.join(' '), width: 220, on: function (v) {
+    var inNums = k.input({ label: 'nums (2-9 values, −99 to 99)', name: 'Nums', value: nums.join(' '), width: 220,
+      help: 'Your own numbers. Type 9 values in rising order: the table needs 36 comparisons, tails needs 16, because the table always compares every pair while tails does one binary search per value.', on: function (v) {
       var a = k.ints(v, { min: -99, max: 99, minLen: 2, maxLen: 9 }); inNums.bad(!a);
       if (a) { nums = a; mk(); player.set(frames()); }
     } });
-    body.appendChild(k.tools(k.seg([['table', 'O(n²) table'], ['tails', 'Tails + binary search']], mode, function (v) { mode = v; mk(); player.set(frames()); }), inNums));
+    body.appendChild(k.tools(k.seg([['table', 'O(n²) table'], ['tails', 'Tails + binary search']], mode, function (v) { mode = v; mk(); player.set(frames()); }, { name: 'Method',
+      help: 'The <b>table</b> compares each value with every value before it: 21 comparisons for these 7 numbers. <b>Tails</b> keeps the smallest possible end for each length and binary-searches it, so the same input takes 11. Both find length 5.' }), inNums));
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
@@ -614,19 +626,24 @@
       }
       vars.set({ 'dictionary lookups': fr.checks, 'reachable cuts': fr.dp.filter(function (v) { return v === true; }).length, 'dp[n]': fr.fin ? String(fr.dp[n]) : 'not known yet' });
     }
-    var inStr = k.input({ label: 'string (1-12 letters)', value: str, width: 150, on: function (v) {
+    var inStr = k.input({ label: 'string (1-12 letters)', name: 'String', value: str, width: 150,
+      help: 'The text to cut into words. Each new position looks back only at cuts already marked reachable, so the work grows with the length, not with the number of ways to cut it.', on: function (v) {
       v = v.trim().toLowerCase(); var ok = /^[a-z]{1,12}$/.test(v); inStr.bad(!ok);
       if (ok) { str = v; mk(); player.set(build()); }
     } });
-    var inDict = k.input({ label: 'dictionary (1-6 words)', value: dict.join(' '), width: 220, on: function (v) {
+    var inDict = k.input({ label: 'dictionary (1-6 words)', name: 'Dictionary', value: dict.join(' '), width: 220,
+      help: 'The allowed words. Remove one the answer needs, such as <code>dog</code>, and the last circle turns to ✗. The longest word also sets how far back each position looks.', on: function (v) {
       var ws = v.toLowerCase().split(/[\s,]+/).filter(Boolean);
       var ok = ws.length >= 1 && ws.length <= 6 && ws.every(function (w) { return /^[a-z]{1,12}$/.test(w); }); inDict.bad(!ok);
       if (ok) { dict = ws; player.set(build()); }
     } });
     function preset(s2, d2) { str = s2; dict = d2; inStr.input.value = s2; inDict.input.value = d2.join(' '); inStr.bad(false); inDict.bad(false); mk(); player.set(build()); }
-    body.appendChild(k.tools(inStr, inDict,
+    var exRow = k.tools(
       k.button('catsandog (fails)', function () { preset('catsandog', ['cats', 'dog', 'sand', 'and', 'cat']); }),
-      k.button('aaaaab', function () { preset('aaaaab', ['a', 'aa', 'aaa']); })));
+      k.button('aaaaab', function () { preset('aaaaab', ['a', 'aa', 'aaa']); }));
+    k.explain('Example strings', '<b>catsandog</b>: both "cats" and "cat sand" reach position 7, but "og" is not a word, so the end stays ✗. <b>aaaaab</b>: plain recursion would try every way to cut the a\'s; here 8 lookups prove that the final b fits nothing.', exRow);
+    body.appendChild(k.tools(inStr, inDict));
+    body.appendChild(exRow);
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);

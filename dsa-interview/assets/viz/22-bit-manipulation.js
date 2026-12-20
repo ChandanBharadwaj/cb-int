@@ -125,10 +125,11 @@ DSA.viz('p22-twos', function (body, k) {
     note.say(msg ? msg + ' ' + base : base);
   }
   function act(fn) { return function () { var before = u; msg = fn(before); render(); }; }
-  var field = k.input({ label: 'x (−128 to 127)', value: 5, width: 110, on: function (v) {
+  var field = k.input({ label: 'x (−128 to 127)', name: 'x', value: 5, width: 110,
+    help: 'Type a signed value and see its 8 bits. Type −1 and every bit is 1; type −128 and only the top bit is.', on: function (v) {
     var x = P22.one(k, v, -128, 127); field.bad(x == null); if (x == null) return; u = x & 255; msg = null; render();
   } });
-  body.appendChild(k.tools(field,
+  var opRow = k.tools(
     k.button('Flip every bit (~x)', act(function (b) {
       u = (~b) & 255;
       return 'Flipped: ' + bin(b) + ' became ' + bin(u) + ', so ' + neg(s8(b)) + ' became ' + neg(s8(u)) + '. A number plus its flip is always 11111111, which is −1. So <code>~x</code> is always −x − 1.';
@@ -139,17 +140,15 @@ DSA.viz('p22-twos', function (body, k) {
       if (b === 255) return '11111111 + 1 carries through every bit and the last carry falls off the left end. −1 + 1 = 0 came out of plain binary addition, with no rule for negatives.';
       return neg(s8(b)) + ' + 1 = ' + neg(s8(u)) + ', by plain binary addition.';
     })),
-    k.button('Subtract 1', act(function (b) {
-      u = (b + 255) & 255;
-      if (b === 128) return '10000000 − 1 gives 01111111: −128 − 1 wrapped round to 127. Overflow again, in the other direction.';
-      if (b === 0) return '0 − 1 has to borrow from every bit, so 00000000 becomes 11111111. That pattern is −1.';
-      return neg(s8(b)) + ' − 1 = ' + neg(s8(u)) + '.';
-    })),
     k.button('Negate (−x)', act(function (b) {
       var f = (~b) & 255; u = (f + 1) & 255;
       if (b === 128) return 'Flip 10000000 to get 01111111, add 1, and you are back at 10000000. −128 has no positive partner in 8 bits (the largest is 127), so negating it returns −128. <code>Integer.MIN_VALUE</code> does the same with 32 bits.';
       return 'Negate in two moves. Flip every bit: ' + bin(b) + ' → ' + bin(f) + ' (' + neg(s8(f)) + '). Add 1: ' + bin(u) + ' (' + neg(s8(u)) + ').';
-    }), 'primary')));
+    }), 'primary'));
+  k.explain('Operation buttons', '<b>Flip every bit</b> turns 5 into −6, because x plus its flip is always all ones, which is −1. <b>Add 1</b> is plain binary addition; on 127 it carries into the top bit and gives −128 (overflow). <b>Negate</b> is flip then add 1; on −128 it gives −128 back, because +128 does not fit in 8 bits.', opRow);
+  k.explain('Tap a bit', 'Flips that one bit. The top bit is worth −128, not +128, so turning it on makes the number negative; every other bit adds its positive worth.');
+  body.appendChild(k.tools(field));
+  body.appendChild(opRow);
   body.appendChild(k.stage(R.el, vars.el));
   body.appendChild(k.legend([['active', 'a 1 with positive worth'], ['compare', 'the sign bit: worth −128']]));
   body.appendChild(note);
@@ -181,10 +180,9 @@ DSA.viz('p22-shift', function (body, k) {
       '<b>&gt;&gt;&gt; ' + n + '</b> fills with zeros: ' + neg(s8(lg)) + '. ' +
       (sign ? 'x is negative, so the two right shifts disagree: the zero fill gives a positive number that is not a division of x.' : 'x is not negative, so both right shifts give the same answer.'));
   }
-  var field = k.input({ label: 'x (−128 to 127)', value: s8(u), width: 110, on: function (v) {
-    var x = P22.one(k, v, -128, 127); field.bad(x == null); if (x == null) return; u = x & 255; render();
-  } });
-  body.appendChild(k.tools(field, k.slider({ label: 'shift amount n =', min: 0, max: 7, value: n, width: 170, on: function (v) { n = v; render(); } })));
+  body.appendChild(k.tools(k.slider({ label: 'shift amount n =', name: 'Shift amount n', min: 0, max: 7, value: n, width: 170,
+    help: 'How many places every bit moves. Each step of <code>&lt;&lt;</code> doubles x and each step of <code>&gt;&gt;</code> halves it, rounded down. Bits pushed past the edge are lost, so with 8 bits a big left shift wraps to a wrong value.', on: function (v) { n = v; render(); } })));
+  k.explain('Tap a bit of x', 'Flips that bit of x; the three rows below follow. Turn bit 7 on and x is negative: <code>&gt;&gt;</code> copies that 1 in from the left and stays a division, while <code>&gt;&gt;&gt;</code> brings in zeros and gives a positive number.');
   body.appendChild(k.stage(R.el));
   body.appendChild(k.legend([['active', 'a 1 that came from x'], ['compare', 'copy of the sign bit'], ['frontier', 'zero shifted in']]));
   body.appendChild(note);
@@ -226,12 +224,9 @@ DSA.viz('p22-tricks', function (body, k) {
         'Above it, every bit of −x is still the opposite of x. So the two rows share exactly one 1, and AND keeps only that: <b>' + bin(res) + '</b> = ' + res + '.');
     }
   }
-  var field = k.input({ label: 'x (0 to 255)', value: u, width: 100, on: function (v) {
-    var x = P22.one(k, v, 0, 255); field.bad(x == null); if (x == null) return; u = x; render();
-  } });
-  function sync() { field.input.value = u; field.bad(false); }
-  var oldRender = render; render = function () { oldRender(); sync(); };
-  body.appendChild(k.tools(k.seg([['clear', 'x & (x − 1): clear the lowest 1'], ['iso', 'x & −x: keep only the lowest 1']], mode, function (v) { mode = v; render(); }), field));
+  body.appendChild(k.tools(k.seg([['clear', 'x & (x − 1): clear the lowest 1'], ['iso', 'x & −x: keep only the lowest 1']], mode, function (v) { mode = v; render(); }, { name: 'Trick',
+    help: 'Both tricks AND x with a second row that differs from x only from the lowest 1 down. <b>x &amp; (x − 1)</b> removes the lowest 1; if nothing is left, x was a power of two. <b>x &amp; −x</b> keeps only the lowest 1, so 180 (10110100) gives 4.' })));
+  k.explain('Tap a bit of x', 'Flips that bit of x. Turn on a bit below the amber one and it becomes the new lowest 1: the blue zone below it shrinks, and the result moves with it.');
   body.appendChild(k.stage(R.el, vars.el));
   body.appendChild(k.legend([['compare', 'the lowest 1 of x'], ['frontier', 'the positions below it'], ['active', 'higher 1s'], ['done', 'a 1 in the result']]));
   body.appendChild(note);
@@ -278,12 +273,11 @@ DSA.viz('p22-kern', function (body, k) {
     vars.set({ count: fr.count, n: fr.n, '1s still in n': P22.pop(fr.n) });
     code.line(fr.line);
   }
-  var field = k.input({ label: 'n (0 to 255)', value: start, width: 110, on: function (v) {
+  var field = k.input({ label: 'n (0 to 255)', name: 'n', value: start, width: 110,
+    help: 'The number whose 1 bits are counted. The loop runs once per 1 bit, not once per position: 64 (a single 1) takes 1 pass, 255 (all ones) takes 8, and 0 takes none.', on: function (v) {
     var x = P22.one(k, v, 0, 255); field.bad(x == null); if (x == null) return; start = x; player.set(build());
   } });
-  body.appendChild(k.tools(field,
-    k.button('Only one 1', function () { start = 64; field.input.value = 64; field.bad(false); player.set(build()); }),
-    k.button('All ones', function () { start = 255; field.input.value = 255; field.bad(false); player.set(build()); })));
+  body.appendChild(k.tools(field));
   body.appendChild(k.split(k.stage(R.el, vars.el), code.el));
   body.appendChild(k.legend([['compare', 'the lowest 1'], ['frontier', 'positions below it'], ['done', 'what survives the AND']]));
   var player = k.player({ frames: build(), draw: draw, interval: 1500 });
@@ -329,17 +323,13 @@ DSA.viz('p22-xor', function (body, k) {
     }
     note.say(msg);
   }
-  var field = k.input({ label: 'numbers (2 to 9 of them, 0 to 255)', value: nums.join(' '), width: 220, on: function (v) {
+  var field = k.input({ label: 'numbers (2 to 9 of them, 0 to 255)', name: 'Numbers', value: nums.join(' '), width: 220,
+    help: 'Your own list. Values that appear twice cancel, so acc ends as the XOR of the values that appear an odd number of times. Give every value a partner but one, and acc ends as that lonely value.', on: function (v) {
     var a = k.ints(v, { min: 0, max: 255, minLen: 2, maxLen: 9 }); field.bad(!a); if (a) { nums = a; reset(); render(); }
   } });
-  var rnd = k.rng(22);
   body.appendChild(k.tools(field,
-    k.button('Fold in the rest', function () { nums.forEach(function (_, i) { fold(i); }); render(); }, 'primary'),
-    k.button('Start again', function () { reset(); render(); }),
-    k.button('Shuffle', function () {
-      for (var i = nums.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)), t = nums[i]; nums[i] = nums[j]; nums[j] = t; }
-      field.input.value = nums.join(' '); reset(); render();
-    })));
+    k.button('Start again', function () { reset(); render(); }, null, 'Sets acc back to 0 and makes every number tappable again, so you can fold them in a different order. The final acc is always the same, because XOR does not care about order.')));
+  k.explain('Tap a number', 'Folds it in: <code>acc ^= number</code>. Only the columns where the number has a 1 flip (ringed). Fold in a second copy of the same value and those same columns flip back, which is why pairs cancel.');
   body.appendChild(picks);
   body.appendChild(k.stage(R.el, vars.el));
   body.appendChild(k.legend([['compare', 'a 1 in the number: flips that column'], ['active', 'column holds a 1 (odd count)'], ['done', 'even count: cancelled']]));
@@ -394,13 +384,15 @@ DSA.viz('p22-adder', function (body, k) {
     vars.set({ round: fr.round, a: neg(s8(fr.a)), b: neg(s8(fr.b)) });
     code.line(fr.line);
   }
-  function num(label, get, set) {
-    var f = k.input({ label: label, value: get(), width: 100, on: function (v) {
+  function num(label, name, help, get, set) {
+    var f = k.input({ label: label, name: name, help: help, value: get(), width: 100, on: function (v) {
       var x = P22.one(k, v, -128, 127); f.bad(x == null); if (x == null) return; set(x); player.set(build());
     } });
     return f;
   }
-  body.appendChild(k.tools(num('a (−128 to 127)', function () { return A; }, function (v) { A = v; }), num('b (−128 to 127)', function () { return B; }, function (v) { B = v; })));
+  body.appendChild(k.tools(
+    num('a (−128 to 127)', 'a', 'The first number. Each round XOR adds every column and drops the carries; the rounds go on until no carry is left.', function () { return A; }, function (v) { A = v; }),
+    num('b (−128 to 127)', 'b', 'The second number. Make it negative, such as 5 and −3: the same rounds give 2 with no special case, because negatives are stored in two\'s complement. 127 and 1 wrap to −128, like Java <code>int</code> overflow.', function () { return B; }, function (v) { B = v; })));
   body.appendChild(k.split(k.stage(R.el, vars.el), code.el));
   body.appendChild(k.legend([['compare', 'both have a 1: makes a carry'], ['frontier', 'sum without carries'], ['done', 'final answer']]));
   var player = k.player({ frames: build(), draw: draw, interval: 1700 });
@@ -453,6 +445,7 @@ DSA.viz('p22-subsets', function (body, k) {
     vars.set({ 'subsets visited': fr.seen.length + ' / ' + fr.total });
     code.line(fr.line);
   }
+  k.explain('Tap a mask bit', 'Adds that item to the mask or removes it, and restarts the loop. Each item in the mask doubles the number of subsets: 3 items give 8, 4 give 16. Items outside the mask never appear, because the AND removes them (red).');
   body.appendChild(k.split(k.stage(R.el, vars.el, chips), code.el));
   body.appendChild(k.legend([['frontier', 'item is in mask'], ['active', 'item is in the current subset'], ['bad', 'bit outside mask, removed by the AND'], ['done', 'subset already visited']]));
   var player = k.player({ frames: build(), draw: draw, interval: 1300 });
@@ -474,11 +467,14 @@ DSA.viz('p22-perm', function (body, k) {
     note.say(msg || 'Nine yes/no answers stored in one number. Each octal digit is one group of three bits: read = 4, write = 2, execute = 1, so <b>' + oct(mode) + '</b> reads as ' + str(mode) + '. Click a cell, or run one of the four mask operations above.');
   }
   function op(label, fn) { return k.button(label, function () { msg = fn(); render(); }); }
-  body.appendChild(k.tools(
+  var opRow = k.tools(
     op('Set: mode | 0020', function () { var b = mode; mode |= 16; hot = 4; return '<b>OR</b> turns a bit on and leaves the rest alone. ' + oct(b) + ' | 0020 = <b>' + oct(mode) + '</b>: the group can now write.' + (b === mode ? ' It already could, and OR is safe to repeat.' : ''); }),
     op('Clear: mode & ~0004', function () { var b = mode; mode &= ~4; hot = 2; return '<b>AND with the flipped mask</b> turns a bit off. ~0004 has a 0 only at that position, so ' + oct(b) + ' & ~0004 = <b>' + oct(mode) + '</b>: others can no longer read.'; }),
     op('Toggle: mode ^ 0100', function () { var b = mode; mode ^= 64; hot = 6; return '<b>XOR</b> flips a bit. ' + oct(b) + ' ^ 0100 = <b>' + oct(mode) + '</b>: owner execute is now ' + ((mode & 64) ? 'on' : 'off') + '. Press again and it flips back.'; }),
-    op('Test: (mode & 0002) != 0', function () { hot = 1; var v = mode & 2; return '<b>AND</b> with a one-bit mask keeps only that bit. ' + oct(mode) + ' & 0002 = ' + v + ', which is ' + (v ? 'not 0, so others <b>can</b> write. Note that the value is 2, not 1.' : '0, so others <b>cannot</b> write.'); })));
+    op('Test: (mode & 0002) != 0', function () { hot = 1; var v = mode & 2; return '<b>AND</b> with a one-bit mask keeps only that bit. ' + oct(mode) + ' & 0002 = ' + v + ', which is ' + (v ? 'not 0, so others <b>can</b> write. Note that the value is 2, not 1.' : '0, so others <b>cannot</b> write.'); }));
+  k.explain('Mask operations', 'Each changes or reads one bit and leaves the other eight alone. <b>Set</b> (OR) turns group write on. <b>Clear</b> (AND with the flipped mask) turns others read off. <b>Toggle</b> (XOR) flips owner execute each press. <b>Test</b> (AND) reads others write: the answer is 2 or 0, so compare with 0, not with 1.', opRow);
+  k.explain('Tap a cell', 'Flips that one permission. The octal number and the <code>ls -l</code> string change together, because each octal digit is one group of three bits.');
+  body.appendChild(opRow);
   body.appendChild(k.stage(R.el, vars.el));
   body.appendChild(note);
   render();
@@ -509,9 +505,10 @@ DSA.viz('p22-cidr', function (body, k) {
     note.say('/' + P + ' means the first <b>' + P + '</b> bit' + (P === 1 ? '' : 's') + ' (purple) name the network and the other ' + (32 - P) + ' name a machine inside it. The mask is ' + P + ' ones followed by ' + (32 - P) + ' zeros. ' +
       'Test ' + dot(t) + ': ' + dot(t) + ' & ' + dot(mask) + ' = ' + dot(tn) + ', which ' + (inside ? 'equals' : 'is not') + ' ' + dot(net) + '. So it is <b>' + (inside ? 'inside' : 'outside') + '</b> the block. One AND and one compare.');
   }
-  var fIp = k.input({ label: 'address', value: ip.join('.'), width: 150, on: function (v) { var o = parse(v); fIp.bad(!o); if (o) { ip = o; render(); } } });
-  var fT = k.input({ label: 'address to test', value: test.join('.'), width: 150, on: function (v) { var o = parse(v); fT.bad(!o); if (o) { test = o; render(); } } });
-  body.appendChild(k.tools(fIp, k.slider({ label: 'prefix length /', min: 0, max: 32, value: P, width: 170, on: function (v) { P = v; render(); } }), fT));
+  var fT = k.input({ label: 'address to test', name: 'Address to test', value: test.join('.'), width: 150,
+    help: 'Any address. It is inside the block when its first bits, the ones the mask keeps, equal the network\'s. Try 192.168.4.1 (inside at /22) and 192.168.8.1 (outside).', on: function (v) { var o = parse(v); fT.bad(!o); if (o) { test = o; render(); } } });
+  body.appendChild(k.tools(k.slider({ label: 'prefix length /', name: 'Prefix length', min: 0, max: 32, value: P, width: 170,
+    help: 'How many leading bits of 192.168.5.130 name the network. Each step down doubles the block. At /22 192.168.7.9 is inside; at /24 it is outside, because its third octet (7) differs from 5.', on: function (v) { P = v; render(); } }), fT));
   body.appendChild(k.stage(R.el, vars.el));
   body.appendChild(k.legend([['active', 'network bits (kept by the mask)'], ['', 'host bits (zeroed by the mask)']]));
   body.appendChild(note);
@@ -541,15 +538,19 @@ DSA.viz('p22-varint', function (body, k) {
       (bytes.length > 1 ? 'Every byte except the last has its top bit set (amber), which means "more follows". The last byte has it clear (green).' : 'It fits in one group, so the single byte has its top bit clear (green): nothing follows.') +
       (val < 0 && zig !== 'zig' ? ' Five bytes for −' + (-val) + ': worse than a fixed 4. Switch on zigzag.' : ''));
   }
-  var field = k.input({ label: 'number', value: val, width: 140, on: function (v) { apply(v); } });
+  var field = k.input({ label: 'number', name: 'Number', value: val, width: 140,
+    help: 'Any 32-bit integer. Every 7 bits of the value cost one byte: up to 127 fits in 1 byte, 128 needs 2, and 300 needs 2.', on: function (v) { apply(v); } });
   function apply(v) {
     var ok = /^\s*-?\d{1,10}\s*$/.test(v), x = ok ? +v : NaN;
     if (!ok || x < -2147483648 || x > (zig === 'zig' ? 2147483647 : 4294967295)) { field.bad(true); return; }
     field.bad(false); val = x; render();
   }
   function quick(x) { return k.button(String(x), function () { field.input.value = x; apply(String(x)); }); }
-  body.appendChild(k.tools(field, k.seg([['plain', 'plain varint'], ['zig', 'zigzag, then varint']], zig, function (v) { zig = v; if (zig === 'zig' && val > 2147483647) field.input.value = 2147483647; apply(field.input.value); })));
-  body.appendChild(k.h('div', { class: 'p22-pick' }, quick(1), quick(127), quick(128), quick(300), quick(-1), quick(2147483647)));
+  body.appendChild(k.tools(field, k.seg([['plain', 'plain varint'], ['zig', 'zigzag, then varint']], zig, function (v) { zig = v; if (zig === 'zig' && val > 2147483647) field.input.value = 2147483647; apply(field.input.value); }, { name: 'Encoding',
+    help: '<b>Plain varint</b> encodes the 32-bit pattern as it is, so −1 (all 32 bits set) costs 5 bytes. <b>Zigzag</b> first maps 0, −1, 1, −2 to 0, 1, 2, 3, so small negative numbers stay small: −1 becomes 1 and fits in 1 byte.' })));
+  var exRow = k.h('div', { class: 'p22-pick' }, quick(1), quick(127), quick(128), quick(300), quick(-1), quick(2147483647));
+  k.explain('Example numbers', '<b>127</b> and <b>128</b> sit on each side of the 1-byte limit. <b>300</b> is the classic example: bytes AC 02. <b>−1</b> shows the 5-byte cost without zigzag. <b>2147483647</b>, the largest <code>int</code>, needs 5 bytes either way.', exRow);
+  body.appendChild(exRow);
   body.appendChild(k.stage(R.el, vars.el));
   body.appendChild(k.legend([['compare', 'continuation bit = 1: more bytes follow'], ['done', 'continuation bit = 0: last byte'], ['active', 'a 1 of the number itself']]));
   body.appendChild(note);

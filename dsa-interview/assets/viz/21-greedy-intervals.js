@@ -155,14 +155,19 @@
         (lose ? 'But these coins fool greedy on ' + lose + ' of the ' + MAXT + ' amounts (red). Tap a red square.' : 'With these coins greedy is right for every amount up to ' + MAXT + '.');
       note.firstChild.innerHTML = msg;
     }
-    var field = k.input({ label: 'coin values (1 to 6 coins, each 1 to 30)', value: coins.join(' '), width: 230, on: function (v) {
+    var field = k.input({ label: 'coin values (1 to 6 coins, each 1 to 30)', name: 'Coin values', value: coins.join(' '), width: 230,
+      help: 'Your own coin set. The strip below is redrawn for every amount from 1 to 30, so you see at once whether greedy is safe for these coins. Add a 2 to 1 3 4 and the red squares disappear.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 30, minLen: 1, maxLen: 6 }); field.bad(!a);
       if (a) { coins = a.filter(function (c, i) { return a.indexOf(c) === i; }).sort(function (p, q) { return p - q; }); render(); }
     } });
-    var slider = k.slider({ label: 'amount to pay', min: 1, max: MAXT, value: target, width: 170, on: function (v) { target = v; render(); } });
+    var slider = k.slider({ label: 'amount to pay', name: 'Amount to pay', min: 1, max: MAXT, value: target, width: 170,
+      help: 'The amount shown in the two coin rows. Slide onto a red amount and greedy\'s first, biggest coin is the mistake: the fewest-coins row starts with a smaller coin.', on: function (v) { target = v; render(); } });
     function preset(list, t) { return k.button(list.join(', '), function () { coins = list.slice(); target = t; field.input.value = list.join(' '); field.bad(false); slider.set(t); render(); }); }
     body.appendChild(k.tools(field, slider));
-    body.appendChild(k.tools(preset([1, 3, 4], 6), preset([1, 5, 10, 25], 30), preset([1, 7, 10], 14), preset([3, 5], 9)));
+    var exRow = k.tools(preset([1, 3, 4], 6), preset([1, 5, 10, 25], 30), preset([3, 5], 9));
+    k.explain('Example coin sets', '<b>1, 3, 4</b>: greedy pays 6 as 4 + 1 + 1, the best is 3 + 3, and 7 of the 30 amounts are red. <b>1, 5, 10, 25</b>: everyday coins, where greedy is right for every amount. <b>3, 5</b>: no coin 1, so greedy can get stuck: for 9 it takes 5 + 3 and has 1 left, yet 3 + 3 + 3 works.', exRow);
+    k.explain('Tap an amount', 'Tap a square in the strip to pay that amount; the slider follows. Green: greedy uses as few coins as possible. Red: greedy uses more coins or gets stuck. Grey: no mix of these coins makes it.');
+    body.appendChild(exRow);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(note);
@@ -251,17 +256,18 @@
       }
       return out;
     }
-    var seg = k.seg(RULES, rule, function (v) { rule = v; reload(); });
-    var field = k.input({ label: 'your meetings as start-end (up to 11, times 0 to 18)', value: fmtSet(set), width: 260, on: function (v) {
+    var seg = k.seg(RULES, rule, function (v) { rule = v; reload(); }, { name: 'Rule',
+      help: 'What the room books next among the meetings that still fit. <b>Earliest start</b>, <b>Shortest</b> and <b>Fewest clashes</b> each look sensible and each can lose. <b>Earliest end</b> always books the most, because finishing first leaves the most time for the rest. On this set earliest start books 3 and the others 4.' });
+    var field = k.input({ label: 'your meetings as start-end (up to 11, times 0 to 18)', name: 'Your meetings', value: fmtSet(set), width: 260,
+      help: 'Your own meetings, such as 0-15 1-3. The chips under the timeline count what each rule books on them, so you can hunt for a set that fools a rule.', on: function (v) {
       var a = parseIv(v, 11, 18); field.bad(!a); if (a) { set = a; prefix = ''; mk(); player.set(build()); }
     } });
     body.appendChild(k.tools(seg));
     body.appendChild(k.tools(field,
-      k.button('New random set', function () { set = randomSet(); reload(); }),
       k.button('Break this rule', function () {
         if (BREAK[rule]) { set = parseIv(BREAK[rule], 11, 18); reload('This set was built to defeat the rule. '); }
         else { set = randomSet(); reload('No set can break this rule, so here is a random one. '); }
-      }, 'primary')));
+      }, 'primary', 'Loads a set made to beat the chosen rule. Earliest start is fooled by one long early meeting (1 of 4), shortest by short meetings that each overlap two longer ones. For earliest end no such set exists, so you get a random set and it still books the most.')));
     body.appendChild(k.stage(svg));
     body.appendChild(k.label('meetings booked by each rule on this set'));
     body.appendChild(vars.el);
@@ -330,10 +336,12 @@
       if (fr.cur) { guide.style.opacity = 1; guide.style.transform = 'translateX(' + X(fr.cur.e) + 'px)'; } else guide.style.opacity = 0;
       vars.set({ 'open block': fr.cur ? iv(fr.cur) : 'none', 'closed blocks': fr.out.length ? fr.out.map(iv).join(' ') : 'none' });
     }
-    var field = k.input({ label: 'intervals as start-end (1 to 8, times 0 to 20)', value: fmtSet(set), width: 250, on: function (v) {
+    var field = k.input({ label: 'intervals as start-end (1 to 8, times 0 to 20)', name: 'Intervals', value: fmtSet(set), width: 250,
+      help: 'Your own ranges, in any order. They are sorted by start first, so a nested range such as 2-3 inside 1-9 is simply absorbed: the block\'s end stays at 9.', on: function (v) {
       var a = parseIv(v, 8, 20); field.bad(!a); if (a) { set = a; mk(); player.set(build()); }
     } });
-    var seg = k.seg([[true, '[1,4] and [4,6] merge'], [false, 'they stay apart']], touch, function (v) { touch = v; player.set(build()); });
+    var seg = k.seg([[true, '[1,4] and [4,6] merge'], [false, 'they stay apart']], touch, function (v) { touch = v; player.set(build()); }, { name: 'Touching ends',
+      help: 'Whether two ranges that only touch count as overlapping. The code changes only <code>≤</code> to <code>&lt;</code>. Type 1-4 4-6: one block [1,6] when they merge, two blocks when they stay apart. The default set has no touching ends, so it gives the same answer both ways.' });
     body.appendChild(k.tools(field, seg));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -425,10 +433,12 @@
       vars.set({ time: now == null ? 'start' : fr.fin ? 'end' : now, 'rooms opened (heap size)': fr.rooms, 'peak in use so far': peak });
     }
     function reload() { mk(); player.set(plan.frames); }
-    var field = k.input({ label: 'meetings as start-end (1 to 8, times 0 to 20)', value: fmtSet(set), width: 250, on: function (v) {
+    var field = k.input({ label: 'meetings as start-end (1 to 8, times 0 to 20)', name: 'Meetings', value: fmtSet(set), width: 250,
+      help: 'Your own meetings. The rooms needed always equal the peak of the chart under the axis, the most meetings in progress at one moment. Make all meetings overlap and you need one room each.', on: function (v) {
       var a = parseIv(v, 8, 20); field.bad(!a); if (a) { set = a; reload(); }
     } });
-    var seg = k.seg([[true, 'end 4 and start 4 can share'], [false, 'they need two rooms']], share, function (v) { share = v; reload(); });
+    var seg = k.seg([[true, 'end 4 and start 4 can share'], [false, 'they need two rooms']], share, function (v) { share = v; reload(); }, { name: 'Back-to-back meetings',
+      help: 'Whether a meeting may take a room at the very moment another leaves it. When they can share, the room at the top of the heap is reused if its end time is ≤ the new start; when not, it must be strictly smaller. Here that changes the answer from 3 rooms to 4.' });
     body.appendChild(k.tools(field, seg));
     body.appendChild(k.stage(svg));
     body.appendChild(heapTape.el);
@@ -508,13 +518,16 @@
     }
     function mkCode() { code = k.code(CODE[mode].join('\n')); codeHolder.textContent = ''; codeHolder.appendChild(code.el); }
     function reload() { mkCode(); player.set(mode === 'reach' ? buildReach() : buildJumps()); }
-    var field = k.input({ label: 'nums (2 to 10 numbers, each 0 to 9)', value: nums.join(' '), width: 220, on: function (v) {
+    var field = k.input({ label: 'nums (2 to 10 numbers, each 0 to 9)', name: 'Nums', value: nums.join(' '), width: 220,
+      help: 'Your own array: each number is the longest jump allowed from that cell. A 0 is only a trap if no earlier cell can jump past it.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 9, minLen: 2, maxLen: 10 }); field.bad(!a); if (a) { nums = a; reload(); }
     } });
-    function preset(label, list) { return k.button(label, function () { nums = list.slice(); field.input.value = list.join(' '); field.bad(false); reload(); }); }
-    var seg = k.seg([['reach', 'Can I reach the end?'], ['jumps', 'Fewest jumps']], mode, function (v) { mode = v; reload(); });
+    function preset(label, list) { return k.button(label, function () { nums = list.slice(); field.input.value = list.join(' '); field.bad(false); reload(); }, null,
+      'Loads 3 2 1 0 4. Every cell before index 3 can reach index 3 at most, and index 3 holds 0, so far stops at 3 and index 4 is never reached.'); }
+    var seg = k.seg([['reach', 'Can I reach the end?'], ['jumps', 'Fewest jumps']], mode, function (v) { mode = v; reload(); }, { name: 'Question',
+      help: '<b>Can I reach the end?</b> keeps one number, far, and stops as soon as far covers the last index. <b>Fewest jumps</b> runs the same scan with a second marker, right: each time i reaches right, one more jump is counted and right moves to far.' });
     body.appendChild(k.tools(seg));
-    body.appendChild(k.tools(field, preset('A trap at index 3', [3, 2, 1, 0, 4]), preset('Long jumps', [4, 1, 1, 3, 1, 1, 1, 2, 1])));
+    body.appendChild(k.tools(field, preset('A trap at index 3', [3, 2, 1, 0, 4])));
     mkCode();
     body.appendChild(k.split(k.h('div', k.stage(svg), vars.el), codeHolder));
     body.appendChild(k.legend([['active', 'cell being read'], ['frontier', 'reachable so far'], ['', 'not reachable yet'], ['bad', 'cannot be reached'], ['done', 'goal reached']]));
