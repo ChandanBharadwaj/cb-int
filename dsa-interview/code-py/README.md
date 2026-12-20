@@ -70,3 +70,4 @@ if not __debug__:
 | 49 Builds and dependencies | `build_matrix.py`, `incremental_build.py`, `maven_mediation.py`, `merkle_dir.py`, `sort_items_by_groups.py`, `version_solver.py` |
 | 50 Security algorithms | `aes_gcm_demo.py`, `hmac_from_scratch.py`, `jwt_hs256.py`, `length_extension.py`, `merkle_proof.py`, `pbkdf2_demo.py`, `toy_rsa_dh.py` |
 | 51 Collaborative editing | `ot_transform.py`, `relative_cursor.py`, `rga_list.py`, `three_way_merge.py` |
+| 52 Connection pools and backpressure | `aimd_limiter.py`, `bounded_pool.py`, `deadline_propagation.py`, `mmc_simulator.py`, `retry_budget.py` |

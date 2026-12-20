@@ -69,7 +69,7 @@ function staticChecks(file, html) {
     const [p, frag] = u.split('#');
     if (!p) { if (frag && !ids.has(frag)) out.push(`broken anchor #${frag}`); continue; }
     const target = path.resolve(dir, p);
-    if (!fs.existsSync(target)) { if (/^(2[89]|3\d|4\d|5[01])-[a-z-]+\.html$/.test(p) && !process.env.STRICT) continue; /* Part 2 page not written yet */ out.push(`broken link ${u}`); continue; }
+    if (!fs.existsSync(target)) { if (/^(2[89]|3\d|4\d|5\d)-[a-z-]+\.html$/.test(p) && !process.env.STRICT) continue; /* Part 2 page not written yet */ out.push(`broken link ${u}`); continue; }
     if (frag && target.endsWith('.html')) {
       const t = fs.readFileSync(target, 'utf8');
       if (!new RegExp('\\sid="' + frag.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '"').test(t)) out.push(`broken anchor ${u}`);

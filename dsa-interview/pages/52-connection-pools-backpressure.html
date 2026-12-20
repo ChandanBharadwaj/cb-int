@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>52 · Connection pools and backpressure — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/52-connection-pools-backpressure.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Connection pools and backpressure: queues, timeouts and retries under load</h1>
+<p class="subtitle">Why a Spring Boot service with ten database connections falls over when PostgreSQL slows down for a minute, and the queueing maths, pool settings, limits, timeouts and retry rules that keep it standing.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside HikariCP, PgBouncer, Tomcat, Resilience4j, Netflix concurrency-limits, gRPC and every load balancer</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Every scarce resource (a database connection, a thread, a slot at a partner API) is a queue. When work arrives faster than it leaves, waits do not grow a little: they grow without bound, and timeouts and retries then add more work on top. Keep pools small and sized by Little's law, bound every queue, say no early (load shedding, adaptive limits, retry budgets, circuit breakers), and give every wait a timeout that is shorter than the timeout of whoever is waiting for you.</p>
+  <div class="facts">
+    <div class="fact"><b>L = λ × W</b><span>Little's law: items in flight = arrival rate × time each one stays.</span></div>
+    <div class="fact"><b>S ÷ (1 − ρ)</b><span>mean latency of one server at utilisation ρ: double at 50% busy, ten times at 90%.</span></div>
+    <div class="fact"><b>30,000 ms</b><span>HikariCP's default <code>connectionTimeout</code>: how long a thread waits for a connection before failing.</span></div>
+    <div class="fact"><b>cores × 2 + spindles</b><span>the PostgreSQL rule of thumb for active connections, a starting point for pool size.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>Thread pools and Little's law</strong> (<a href="48-scheduling-allocation.html#pools">48 · ThreadPoolExecutor</a>, <a href="48-scheduling-allocation.html#little">48 · Little's law</a>). A Java pool runs core threads, then queues, then grows to max, then rejects. Little's law turns "requests per second" and "seconds each" into "how many at once".</li>
+  <li><strong>Concurrency primitives</strong> (<a href="40-concurrent-structures.html#blocking">40 · BlockingQueue</a>, <a href="40-concurrent-structures.html#vthreads">40 · Virtual threads</a>). A <code>BlockingQueue</code> or a <code>Semaphore</code> makes a thread wait for space or a permit. Virtual threads make waiting cheap, which moves the limit somewhere else.</li>
+  <li><strong>Token bucket, backoff, circuit breaker, load balancing</strong> (<a href="32-rate-limiting-scheduling.html#token-bucket">32 · Token bucket</a>, <a href="32-rate-limiting-scheduling.html#backoff">32 · Backoff, jitter and circuit breakers</a>, <a href="32-rate-limiting-scheduling.html#balancing">32 · Choosing a server</a>). A token bucket allows a rate with bursts. Backoff with jitter spreads retries out. A circuit breaker stops calling a service that keeps failing. This page uses all three and does not repeat them.</li>
+  <li><strong>How PostgreSQL runs a query</strong> (<a href="46-query-execution.html#explain">46 · EXPLAIN</a>, <a href="46-query-execution.html#vacuum">46 · VACUUM</a>). A slow plan is often why a pool runs dry; a long-open transaction also stops VACUUM from cleaning up.</li>
+  <li><strong>Backpressure in streams</strong> (<a href="47-stream-processing.html#backpressure">47 · Backpressure</a>). A consumer tells the producer how much it can take (Reactive Streams <code>request(n)</code>, Flink credits). Here the same idea is applied to request-response services.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">One slow query, one minute, and the whole service is down</h2>
+<p><strong>The concrete problem.</strong> Your Spring Boot order service runs on Tomcat with its default 200 request threads and HikariCP's default 10 connections. It receives 300 requests a second, and each holds a connection for about 10 ms. Then a missing index (or a lock held by a migration) makes one common query take 500 ms instead of 10 ms.</p>
+<ol class="steps">
+  <li><b>The pool runs dry.</b> 300 requests a second × 0.5 s each = 150 connections needed at once. The pool has 10. The other threads wait inside <code>getConnection()</code>.</li>
+  <li><b>Threads run out.</b> Within a second all 200 Tomcat threads are waiting for a connection. New requests queue in Tomcat's accept queue, then the operating system's.</li>
+  <li><b>Timeouts fire.</b> After 30 seconds each waiting thread gets <code>SQLTransientConnectionException: HikariPool-1 - Connection is not available, request timed out after 30000ms</code> (recent versions add <code>total=10, active=10, idle=0, waiting=190</code>).</li>
+  <li><b>Retries pile on.</b> The gateway, the mobile app and an upstream service all retry. Every retry is another request in the same queue. CPU goes to 100%, mostly spent creating exceptions, logging stack traces and serialising error responses.</li>
+  <li><b>It does not come back.</b> The index is added and the query is fast again, yet the service stays down: the queues are so long that every request times out before it is served, and each timeout produces another retry.</li>
+</ol>
+<p>Nothing here is a bug in HikariCP, Tomcat or PostgreSQL. Each did what it was configured to do. The failure is in the numbers: how big each queue may grow, how long each wait may last, and how much extra work failures create. This page teaches those numbers, starting with the maths of queues, then pools, then the ways a service can say "no" early enough to stay alive.</p>
+
+<!-- ============================================================ -->
+<h2 id="queues">Queues in numbers: Little's law, utilisation and the hockey stick</h2>
+<p>Three quantities describe any place where work waits:</p>
+<ul>
+  <li><b>λ</b> (lambda), the <dfn>arrival rate</dfn>: requests per second.</li>
+  <li><b>S</b>, the <dfn>service time</dfn>: how long one request needs the resource when nobody is in its way (for a connection: the time between borrowing and returning it).</li>
+  <li><b>c</b>, the number of <dfn>servers</dfn>: things that can work in parallel (connections in the pool, threads, CPU cores).</li>
+</ul>
+<p>Two results follow.</p>
+<p><dfn>Little's law</dfn> (items in flight equal arrival rate times time in the system, in any stable system): <b>L = λ × W</b>. Read it as "how many are inside = how many arrive per second × how long each stays". 300 req/s × 10 ms = 3 connections in use on average. At 500 ms per query, 150. Little's law needs no assumption about the shape of the traffic, which is why it is the first tool for sizing anything.</p>
+<p><dfn>Utilisation</dfn> (the fraction of time the servers are busy) is <b>ρ = λ × S ÷ c</b>. With 10 connections and 10 ms per query, capacity is 10 ÷ 0.010 = 1,000 queries a second, so 300 req/s is ρ = 30%. If ρ reaches 100% there is no steady state: the queue grows for as long as the overload lasts.</p>
+<h3 id="mm1">Why latency explodes before 100%</h3>
+<p>Take the simplest model, <dfn>M/M/1</dfn> (random arrivals, random service times, one server). Its mean time in the system is</p>
+<p class="formula" style="text-align:center"><b>W = 1 ÷ (μ − λ) = S ÷ (1 − ρ)</b></p>
+<p>where μ = 1 ÷ S is how many requests the server finishes per second. In words: latency is the service time divided by the idle fraction. With S = 10 ms:</p>
+<div class="tablewrap"><table>
+  <tr><th>Utilisation ρ</th><th>50%</th><th>80%</th><th>90%</th><th>95%</th><th>99%</th></tr>
+  <tr><td>Mean latency W</td><td>20 ms</td><td>50 ms</td><td>100 ms</td><td>200 ms</td><td>1,000 ms</td></tr>
+  <tr><td>p99 latency (4.6 × W)</td><td>92 ms</td><td>230 ms</td><td>460 ms</td><td>921 ms</td><td>4.6 s</td></tr>
+</table></div>
+<p>Going from 90% to 99% busy is 10% more traffic and ten times the latency. That bend is the <dfn>hockey stick</dfn>. The p99 row uses the fact that M/M/1 response times are exponentially distributed, so the 99th percentile is ln(100) ≈ 4.6 times the mean.</p>
+<p>Real pools have many servers. The <dfn>M/M/c</dfn> model (c servers sharing one queue) has an exact answer, the <dfn>Erlang C formula</dfn>, for the chance that an arrival finds all c servers busy. With a = λ × S (the offered load, in "servers' worth of work"):</p>
+<p class="formula" style="text-align:center"><b>P(wait) = [a<sup>c</sup> ÷ c! × c ÷ (c − a)] ÷ [Σ<sub>k&lt;c</sub> a<sup>k</sup> ÷ k! + a<sup>c</sup> ÷ c! × c ÷ (c − a)]</b>, and mean queueing time W<sub>q</sub> = P(wait) ÷ (c ÷ S − λ)</p>
+<p>In words: P(wait) is the share of "all c busy" states, and a waiter leaves the queue at the rate the c servers have spare. Move the sliders. The solid line is the exact Erlang C mean; the band is from a simulation of 16,000 requests per point, from the median (p50) up to p99.</p>
+
+<figure class="viz" data-viz="p52-queue" data-title="Latency against utilisation for c servers" data-tag="trade-off" data-hint="Start at 10 servers, 20 ms, 400/s (80% busy): the mean is 24 ms. Push arrivals to 480/s: the red p99 dot climbs much faster than the mean. Then set servers to 1 and arrivals to 40/s: the same 80% busy, but the mean is now 100 ms. Then go past 100%."></figure>
+
+<p>Three lessons from the widget:</p>
+<ul>
+  <li><b>Sharing one queue helps.</b> At 80% busy with 20 ms of work, one server with its own queue averages 100 ms (80 ms of it waiting). Ten servers sharing one queue average 24 ms, because a request only waits when all ten are busy at once. One shared pool of 10 beats ten separate pools of 1.</li>
+  <li><b>Tails move first.</b> The p99 leaves the service time long before the mean does. Users and timeouts feel the p99.</li>
+  <li><b>Plan for about 70% to 80% at peak.</b> That is where the curve is still flat enough that a 10% burst does not double latency.</li>
+</ul>
+<div class="why"><p><strong>Variability makes it worse.</strong> M/M/c assumes random but "well-behaved" traffic. Kingman's approximation for one server says the queueing time is roughly ρ ÷ (1 − ρ) × (c<sub>a</sub>² + c<sub>s</sub>²) ÷ 2 × S. Here c<sub>a</sub> and c<sub>s</sub> measure how bursty arrivals and service times are (1 for the random case). A batch job that sends 500 requests at once, or a query that is fast for most customers and slow for one big tenant, raises those factors and moves the hockey stick to the left.</p></div>
+<p><code>MmcSimulator.java</code> runs an event-driven M/M/c simulation and checks it against the formula: mean waits within 8% of Erlang C for 10 and 40 servers, the M/M/1 p99 within 6% of ln(100) ÷ (μ − λ), and Little's law to 1%:</p>
+<pre class="code"><code>static double erlangC(int c, double a) {          // a = lambda x S, needs a &lt; c
+    double b = 1.0;                               // Erlang B by its stable recurrence
+    for (int k = 1; k &lt;= c; k++) b = a * b / (k + a * b);
+    double rho = a / c;
+    return b / (1 - rho + rho * b);
+}
+static double meanWait(int c, double lambda, double mu) {
+    return erlangC(c, lambda / mu) / (c * mu - lambda);
+}</code></pre>
+<p>The recurrence computes Erlang B (the loss formula) one server at a time, which avoids the huge factorials of the textbook form, and then converts it to Erlang C. Cost: O(c).</p>
+
+<h3 id="tail">Tail latency and fan-out</h3>
+<p>The <dfn>tail</dfn> is the slow end of the latency distribution: p99 (1 request in 100 is slower) and p99.9. Tails matter more than they seem because of <dfn>fan-out</dfn> (one user request calling many backends and waiting for all of them). If a page needs 100 backend calls and each has a 1% chance of hitting its p99, the chance that the page sees at least one is 1 − 0.99<sup>100</sup> ≈ 63%. Your users live in your backends' tails. Dean and Barroso's paper "The Tail at Scale" (2013) describes one way to cut that tail at a small cost in extra load: <dfn>hedged requests</dfn>. If the first copy of a request has not answered by about the p95, send a second copy to another replica and use whichever answers first.</p>
+
+<h3 id="omission">Coordinated omission: why your load test lied</h3>
+<p>A common load test runs 50 threads, each sending a request and waiting for the answer before sending the next. Suppose the server freezes for 10 seconds. Each thread records one slow request of 10 s, then carries on. The real users, who keep arriving at 300 a second whatever happens, would have produced 3,000 slow requests in those 10 seconds. The test sent none of them, because its threads were waiting. The p99 it reports looks fine.</p>
+<p>Gil Tene named this <dfn>coordinated omission</dfn>: the load generator coordinates with the system under test and stops measuring exactly when it is slowest. Two fixes: generate load <b>open loop</b> (requests start on a fixed schedule whether or not earlier ones finished, as wrk2 and Gatling's constant-rate injection do), or correct the recording (HdrHistogram's <code>recordValueWithExpectedInterval</code> back-fills the samples that should have been sent). When you size a pool from a load test, check which kind of test it was.</p>
+
+<!-- ============================================================ -->
+<h2 id="pooling">Why pool database connections at all</h2>
+<p><strong>The obvious way.</strong> Open a JDBC connection for each request and close it at the end. For PostgreSQL that means, every time:</p>
+<ol class="steps">
+  <li>A TCP handshake (one network round trip), then a TLS handshake (at least one more).</li>
+  <li>Authentication, for example SCRAM-SHA-256: more round trips and a deliberately slow password hash.</li>
+  <li>A new operating system process. PostgreSQL uses a "process per user" model: its supervisor process, the <code>postmaster</code>, starts a new <dfn>backend process</dfn> for every connection (PostgreSQL documentation, "How Connections Are Established").</li>
+  <li>The new backend starts with empty caches of table and index metadata and fills them on its first queries.</li>
+</ol>
+<p>Inside one data centre this adds a few milliseconds to every request, more across regions or with a cloud proxy in between. Worse, every open connection is a whole process holding memory on the database server, and <code>max_connections</code> (the default is typically 100) caps how many can exist.</p>
+<p><strong>The idea.</strong> Open a small, fixed set of connections once, keep them open, and lend them to request threads for the length of a transaction. That is a <dfn>connection pool</dfn>. Borrowing an idle connection costs a tiny fraction of opening one. The price: the pool is a queue with c servers, and everything in the previous section applies to it.</p>
+
+<!-- ============================================================ -->
+<h2 id="hikari">Inside HikariCP: borrowing, returning, and the settings</h2>
+<p>HikariCP is Spring Boot's default pool. Its core is a structure called <code>ConcurrentBag</code>. From its source, a borrow tries three places in order:</p>
+<figure class="fig">
+<svg viewBox="0 0 340 300" role="img" aria-label="HikariCP borrow path: thread-local list, shared list, hand-off queue">
+  <defs><marker id="p52f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box a" x="10" y="8" width="320" height="58" rx="8"/>
+  <text class="f-t" x="20" y="30">1. This thread's own list</text>
+  <text class="f-s" x="20" y="52">connections it returned before; no lock</text>
+  <rect class="f-box s" x="10" y="100" width="320" height="58" rx="8"/>
+  <text class="f-t" x="20" y="122">2. Scan the shared list</text>
+  <text class="f-s" x="20" y="144">claim an idle one with compare-and-set</text>
+  <rect class="f-box y" x="10" y="192" width="320" height="58" rx="8"/>
+  <text class="f-t" x="20" y="214">3. Wait on the hand-off queue</text>
+  <text class="f-s" x="20" y="236">a returning thread passes one directly</text>
+  <path class="f-line" d="M170,66 V96" marker-end="url(#p52f1)"/>
+  <path class="f-line" d="M170,158 V188" marker-end="url(#p52f1)"/>
+  <path class="f-line" d="M170,250 V280" marker-end="url(#p52f1)"/>
+  <text class="f-s" x="180" y="86">none free</text>
+  <text class="f-s" x="180" y="178">none free</text>
+  <text class="f-s" x="180" y="272">after connectionTimeout</text>
+  <text class="f-m" x="20" y="294">SQLTransientConnectionException</text>
+</svg>
+<figcaption>The borrow path of HikariCP's <code>ConcurrentBag</code>. Each connection has a state (in use or not) changed with compare-and-set (<a href="40-concurrent-structures.html#cas">page 40</a>), so two threads never get the same one. While other threads are waiting, a returning thread offers its connection to the hand-off queue; otherwise it also remembers it in its own small thread-local list for next time.</figcaption>
+</figure>
+<p>The thread-local list is why HikariCP is fast under normal load: a thread that returns a connection usually gets the same one back next time, with no shared lock touched. The <dfn>hand-off queue</dfn> (a <code>SynchronousQueue</code>, which holds nothing and passes an item straight from one thread to another) is what a thread waits on when the pool is empty. A borrowed connection is not removed from any list; only its state changes, which is why a connection that is never returned is a leak, not something the garbage collector can recover.</p>
+<p>The settings that matter, with defaults from the HikariCP README. In Spring Boot each is <code>spring.datasource.hikari.&lt;kebab-case-name&gt;</code>, for example <code>spring.datasource.hikari.maximum-pool-size</code>.</p>
+<div class="tablewrap"><table>
+  <tr><th>Setting</th><th>Default</th><th>What it does, and advice</th></tr>
+  <tr><td><code>maximumPoolSize</code></td><td>10</td><td>The most connections the pool will open. The one number that matters most; see <a href="#sizing">sizing</a>.</td></tr>
+  <tr><td><code>minimumIdle</code></td><td>same as max</td><td>The README recommends leaving it unset, so the pool is fixed-size and never has to open a connection during a spike.</td></tr>
+  <tr><td><code>connectionTimeout</code></td><td>30,000 ms</td><td>How long <code>getConnection()</code> waits before throwing. Lowest allowed: 250 ms. Usually far too long for a web request; see <a href="#timeouts">timeouts</a>.</td></tr>
+  <tr><td><code>idleTimeout</code></td><td>600,000 ms</td><td>Retires idle connections, but only when <code>minimumIdle</code> is below the maximum.</td></tr>
+  <tr><td><code>maxLifetime</code></td><td>1,800,000 ms</td><td>Retires a connection after 30 minutes (never while it is in use), with a small random variation so they do not all close at once. Set it a few seconds shorter than any limit a firewall, proxy or database imposes.</td></tr>
+  <tr><td><code>keepaliveTime</code></td><td>120,000 ms in recent versions</td><td>Pings idle connections so that network devices do not drop them silently.</td></tr>
+  <tr><td><code>leakDetectionThreshold</code></td><td>0 (off)</td><td>Logs a warning with the borrower's stack trace when a connection has been out longer than this (minimum 2,000 ms). Turn it on in test and staging at a value above your slowest legitimate transaction.</td></tr>
+  <tr><td><code>validationTimeout</code></td><td>5,000 ms</td><td>How long a liveness check may take; must be less than <code>connectionTimeout</code>.</td></tr>
+</table></div>
+<p>A minimal pool with the same contract, from <code>BoundedPool.java</code>: wait up to a timeout, fail with HikariCP's message, and remember who borrowed what and when so leaks can be reported.</p>
+<pre class="code"><code>public Lease acquire(long timeoutMs) throws TimeoutException, InterruptedException {
+    long start = System.nanoTime(), left = TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+    lock.lock();                                   // a fair ReentrantLock
+    try {
+        while (idle.isEmpty()) {
+            if (left &lt;= 0) throw new TimeoutException(
+                "Connection is not available, request timed out after "
+                + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start) + "ms");
+            left = available.awaitNanos(left);     // woken by release(), or the time runs out
+        }
+        Lease l = new Lease(idle.pop(), clockMillis.getAsLong());  // records thread + stack
+        out.add(l);
+        return l;
+    } finally { lock.unlock(); }
+}
+
+public List&lt;Lease&gt; leaks(long thresholdMs) {     // what leakDetectionThreshold logs
+    long now = clockMillis.getAsLong();
+    return out.stream().filter(l -&gt; now - l.borrowedAt &gt; thresholdMs).toList();
+}</code></pre>
+<p>Watch the pool in production through Micrometer, which Spring Boot wires up for HikariCP: <code>hikaricp.connections.active</code>, <code>.idle</code> and <code>.pending</code> (threads waiting), the timer <code>hikaricp.connections.acquire</code> (time to get a connection), <code>hikaricp.connections.usage</code> (time each was held) and the counter <code>hikaricp.connections.timeout</code>. Pending above zero for long stretches, or acquire time approaching the query time, means the pool is the bottleneck.</p>
+
+<!-- ============================================================ -->
+<h2 id="sizing">Sizing the pool: small, and why bigger gets slower</h2>
+<p><strong>The obvious way.</strong> "Threads are waiting for connections, so add connections." Raise <code>maximumPoolSize</code> to 200 to match Tomcat's threads.</p>
+<p><strong>What goes wrong.</strong> The database has, say, 8 CPU cores and one set of disks. It cannot run more than about 8 queries at the same instant; 200 connections only means 200 backends taking turns. Each extra active backend adds context switches, competition for locks and buffers, and memory (each backend has its own <code>work_mem</code> for sorts and hashes). Throughput stays flat or falls, and every query gets slower. HikariCP's wiki page "About Pool Sizing" says it as an axiom: you want a small pool, saturated with threads waiting for connections.</p>
+<p><strong>The starting point.</strong> The same page quotes a PostgreSQL rule of thumb:</p>
+<p class="formula" style="text-align:center"><b>connections = (core_count × 2) + effective_spindle_count</b></p>
+<p>Count physical cores, not hyper-threads. The <dfn>effective spindle count</dfn> is the number of disks that can seek in parallel; it is zero when the working set fits in memory. A 4-core database with everything cached gives 8; the wiki rounds its own example to 10. Treat it as a first guess to load-test around, not an answer: the formula predates SSDs and its authors say so.</p>
+<p><strong>Check it from the other side with Little's law.</strong> Peak traffic × connection hold time = connections in use on average. 600 req/s × 8 ms = 4.8, so a pool of 10 runs at about 50% and absorbs bursts. If the answer from Little's law is far above the database's useful concurrency, a bigger pool will not help: the queries must get shorter, fewer or cheaper (<a href="46-query-execution.html#explain">page 46</a>), or the reads must move to a replica or a cache.</p>
+<h3 id="fleet">Pods × pool size against max_connections</h3>
+<p>The pool is per JVM. Twenty pods with HikariCP's default of 10 is 200 connections to one PostgreSQL, whose <code>max_connections</code> is typically 100, of which <code>superuser_reserved_connections</code> (default 3) are kept for administrators. During a rolling deploy, Kubernetes' default <code>maxSurge</code> of 25% runs old and new pods side by side, so the count briefly goes up by a quarter. Autoscaling adds more. Then pods fail at start-up with <code>FATAL: sorry, too many clients already</code>.</p>
+<figure class="viz" data-viz="p52-fleet" data-title="Pods × pool size against what PostgreSQL allows" data-tag="try it" data-hint="20 pods become 25 during a rolling deploy, and 25 × 10 = 250 connections against 97 allowed. Lower the pool to 3: it fits, and 75 backends is still far above 2 × 8 cores. Switch to Via PgBouncer: PostgreSQL sees 20 backends, but PgBouncer's own max_client_conn of 100 is now the limit."></figure>
+<p>Divide the database's useful concurrency by the number of pods: 8 cores × 2 = 16 useful connections across 20 pods is less than one each. That is the sign that the fleet needs a shared pool in front of the database instead of more connections behind it.</p>
+
+<!-- ============================================================ -->
+<h2 id="pgbouncer">PgBouncer: a pool shared by every pod</h2>
+<p>PgBouncer is a small proxy that speaks the PostgreSQL protocol. Pods connect to PgBouncer (cheap: its features page says about 2 kB of memory per client connection by default), and PgBouncer lends a few real server connections to them. Its <code>pool_mode</code> decides when a server connection goes back to its pool:</p>
+<div class="tablewrap"><table>
+  <tr><th>Mode</th><th>Server connection returned when</th><th>Trade-off</th></tr>
+  <tr><td><code>session</code> (the default)</td><td>The client disconnects.</td><td>Every PostgreSQL feature works, but it saves nothing for apps that hold their connections open, as Hikari does.</td></tr>
+  <tr><td><code>transaction</code></td><td>The transaction ends.</td><td>1,000 client connections can share 20 server connections. Session state does not survive between transactions.</td></tr>
+  <tr><td><code>statement</code></td><td>Each statement ends.</td><td>Multi-statement transactions are refused. Rarely used.</td></tr>
+</table></div>
+<p>Transaction mode is what you want behind a fleet of Spring Boot pods, and it breaks anything that relies on the session staying the same across transactions. From PgBouncer's feature table:</p>
+<div class="tablewrap"><table>
+  <tr><th>Feature</th><th>In transaction mode</th><th>What to do instead</th></tr>
+  <tr><td><code>SET</code> / <code>RESET</code> (session settings such as <code>search_path</code>, <code>statement_timeout</code>)</td><td>Never works</td><td><code>SET LOCAL</code> inside the transaction, or settings per role or database, or connection startup parameters.</td></tr>
+  <tr><td><code>LISTEN</code></td><td>Never works</td><td>A separate direct connection for listeners.</td></tr>
+  <tr><td>Session-level advisory locks (<code>pg_advisory_lock</code>)</td><td>Never works</td><td>Transaction-level <code>pg_advisory_xact_lock</code>, released at commit.</td></tr>
+  <tr><td>SQL <code>PREPARE</code> / <code>DEALLOCATE</code></td><td>Never works</td><td>Protocol-level prepared statements (what JDBC uses).</td></tr>
+  <tr><td>Protocol-level prepared statements</td><td>Works with <code>max_prepared_statements</code> set</td><td>Added in PgBouncer 1.21, on by default since 1.24 (current default 200). On older versions set <code>prepareThreshold=0</code> in the pgjdbc URL; pgjdbc otherwise switches to named server-side statements on the 5th execution.</td></tr>
+  <tr><td><code>WITH HOLD</code> cursors, temp tables kept across transactions</td><td>Never works</td><td>Keep them inside one transaction.</td></tr>
+</table></div>
+<p>Other defaults worth knowing: <code>default_pool_size</code> 20 (server connections per database and user pair), <code>max_client_conn</code> 100 (raise it: client connections are cheap) and <code>query_wait_timeout</code> 120 seconds (how long a client may wait for a server connection before PgBouncer disconnects it). With PgBouncer in front, keep a small Hikari pool in each pod as well: it avoids reconnecting to PgBouncer and still bounds how many transactions one pod can start at once.</p>
+
+<!-- ============================================================ -->
+<h2 id="starvation">When the pool runs dry: waits, deadlocks and starvation</h2>
+<p>Here is a live pool. Requests arrive at random; each takes a connection, runs its query and gives it back. The boxes are the connections, the dots are request threads waiting for one, and the chart shows the last 20 seconds.</p>
+<figure class="viz" data-viz="p52-pool" data-title="A connection pool under load" data-tag="live" data-hint="Healthy start: 150/s × 40 ms = 6 of 10 connections busy, with Spring Boot's 200 request threads. Press Slow queries: the need jumps to 60, up to 190 threads wait, and timeouts (red bars) appear after the connectionTimeout. Reset, then switch to Nested and raise requests to 300/s: every box turns amber, nothing finishes, and all waiters fail together at the timeout."></figure>
+<p>The lab shows the four ways a pool goes wrong.</p>
+<h3 id="nested">1. One thread, two connections: the pool deadlock</h3>
+<p>A method holds a connection and, before giving it back, asks for another. In Spring this happens with <code>@Transactional(propagation = REQUIRES_NEW)</code> called from inside a transaction (the outer transaction keeps its connection while the inner one takes a second), or with a second <code>DataSource</code> call on a different code path. With 10 connections and 10 threads that each hold one and wait for a second, nobody can proceed: a <dfn>pool deadlock</dfn> (a cycle of threads each waiting for a resource another one holds). It lasts until <code>connectionTimeout</code> fails them all.</p>
+<p>HikariCP's wiki gives the minimum pool that makes this impossible: <b>pool size = T<sub>n</sub> × (C<sub>m</sub> − 1) + 1</b>, where T<sub>n</sub> is the most threads that can be active and C<sub>m</sub> the most connections one thread holds at once. In words: give every thread all but one of what it needs, and one connection more lets at least one thread finish. With 200 Tomcat threads and 2 connections each, that is 201, a pool nobody wants. The real fix is to not nest: finish the first transaction before starting the second, or make the inner work part of the outer transaction. <code>BoundedPool.java</code> checks both numbers: 4 threads that each want 2 connections all time out with a pool of 4, and none do with a pool of 5.</p>
+<h3 id="mismatch">2. Many threads, few connections</h3>
+<p>200 request threads and 10 connections is not a mistake in itself; the wiki's advice is exactly that. It becomes one when the wait is unbounded in practice. With a 30-second <code>connectionTimeout</code>, 190 threads can sit waiting for half a minute, every one holding request memory and a client that has long since given up. Keep the mismatch, but make the wait short (a few hundred milliseconds to a couple of seconds) and fail fast with a 503.</p>
+<h3 id="longtx">3. Long transactions</h3>
+<p>Little's law says the hold time matters as much as the arrival rate. A transaction that loads a page of orders, renders a PDF and sends an email holds its connection for all of it. Long transactions also hurt PostgreSQL itself: an open transaction keeps VACUUM from removing row versions it might still need to see, so tables bloat (<a href="46-query-execution.html#vacuum">page 46</a>). Set <code>idle_in_transaction_session_timeout</code> so a forgotten open transaction is ended by the server.</p>
+<h3 id="tx-http">4. The @Transactional + remote call pattern</h3>
+<p>With <code>DataSourceTransactionManager</code>, and with <code>JpaTransactionManager</code> in its usual setup, Spring takes a connection from the pool when a <code>@Transactional</code> method starts and returns it when the transaction commits. Everything inside the method runs while a connection is held:</p>
+<pre class="code"><code>@Transactional                                       // connection borrowed here
+public Receipt checkout(Cart cart) {
+    Order order = orders.save(Order.from(cart));     // 2 ms of SQL
+    Payment p = paymentClient.charge(order);         // 800 ms HTTP call: connection idle but held
+    order.markPaid(p.id());
+    return Receipt.of(order);
+}                                                    // ...returned here, 802 ms later</code></pre>
+<p>At 50 checkouts a second, Little's law gives 50 × 0.802 ≈ 40 connections held, almost all of them doing nothing. If the payment provider slows to 5 seconds, it is 250, and the pool (and every other endpoint that shares it) is gone. Split the work so no connection is held across the network call:</p>
+<pre class="code"><code>public Receipt checkout(Cart cart) {
+    Order order = tx.execute(s -&gt; orders.save(Order.pending(cart)));     // short transaction 1
+    Payment p = paymentClient.charge(order);                               // no connection held
+    return tx.execute(s -&gt; Receipt.of(orders.markPaid(order.id(), p.id())));   // short transaction 2
+}</code></pre>
+<p>Here <code>tx</code> is a <code>TransactionTemplate</code>. The order now exists in a "pending" state between the two transactions, so you need a way to finish or cancel orders whose payment result never arrived (a scheduled job, or the outbox pattern). That is the honest cost of not holding a connection across a remote call. A related trap: Spring Boot enables <code>spring.jpa.open-in-view</code> by default, which keeps a JPA <code>EntityManager</code> open for the whole web request so that lazy loading works in views. Set it to <code>false</code> in services that do not render server-side views, so data access happens inside clear transaction boundaries.</p>
+
+<!-- ============================================================ -->
+<h2 id="backpressure">Backpressure: bounded queues and saying no</h2>
+<p><dfn>Backpressure</dfn> is any way a busy part of a system makes the parts sending to it slow down or stop. Without it, the queue in front of the slowest part absorbs the difference, and from the <a href="#mm1">hockey stick</a> you know what that does to latency. The tools, from the inside out:</p>
+<ol class="steps">
+  <li><b>Bound every queue.</b> An unbounded queue (a <code>LinkedBlockingQueue</code> with no capacity, a <code>ThreadPoolExecutor</code> built by <code>Executors.newFixedThreadPool</code>) turns overload into latency and then into an <code>OutOfMemoryError</code>. A bounded one turns it into a decision you control. Size the bound by time, not memory: a queue of 200 in front of 20 workers that each take 50 ms means up to 500 ms of waiting, which is the number to compare with your timeout.</li>
+  <li><b>Decide what happens when it is full.</b> <i>Block</i> the sender (true backpressure: the producer slows to the consumer's pace, as <code>CallerRunsPolicy</code> and a full <code>BlockingQueue.put</code> do). <i>Reject the newest</i> (return 503 or <code>RESOURCE_EXHAUSTED</code> at once, so the caller can go elsewhere). <i>Drop the oldest</i> (right when only fresh data has value, such as a price feed).</li>
+  <li><b>Serve newest first under overload.</b> In a FIFO queue that is too long, every request waits behind requests whose callers have already given up. Serving LIFO when the queue is long means the requests that are served are the ones still being waited for. Facebook described this as <dfn>adaptive LIFO</dfn> combined with CoDel-style queue timeouts (drop requests that have been queued longer than a short target once the queue has stayed non-empty for a while) in "Fail at Scale" (ACM Queue, 2015).</li>
+  <li><b>Admission control.</b> Decide at the front door, before any work is done, whether a request may enter: by a rate (<a href="32-rate-limiting-scheduling.html#token-bucket">token bucket</a>), by a concurrency limit (next section), and by priority. Under overload, shed "sheddable" traffic (prefetches, analytics, batch) before "critical" traffic (checkout, login). Mark the priority in a header at the edge.</li>
+</ol>
+<p>You already use libraries built this way. A <code>KafkaProducer</code> buffers unsent records in <code>buffer.memory</code> (32 MiB by default); when that is full, <code>send()</code> blocks for up to <code>max.block.ms</code> (60 seconds by default) and then throws. Tomcat queues up to <code>server.tomcat.accept-count</code> connections (100 in Spring Boot) when all request threads are busy, and the operating system refuses beyond that. Reactive Streams goes further and makes the consumer ask for items, <code>request(n)</code>, so a producer never sends more than was requested (<a href="47-stream-processing.html#backpressure">page 47</a>).</p>
+<div class="warn"><p><strong>A queue in front of a pool is still a queue.</strong> 190 threads blocked in <code>getConnection()</code> are an unbounded queue with a 30-second timeout. Bound it in time with a short <code>connectionTimeout</code>, or in size with a <a href="#bulkheads">bulkhead</a> in front of the database calls.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="limits">Adaptive concurrency limits</h2>
+<p><strong>The problem with a fixed limit.</strong> "At most 60 calls in flight to the pricing service" is right on the day you measured it. When pricing runs on half its usual nodes, or its database is slow, its real capacity drops to 15, and 60 in flight means 45 of them queue inside pricing, each four times slower. When it scales up, 60 is too low. Requests per second has the same problem: the right number moves with the other side's health.</p>
+<p><strong>The idea.</strong> Treat the limit like TCP treats its congestion window: probe upwards while responses stay fast, back off when they get slow or fail. The quantity limited is <dfn>concurrency</dfn> (requests in flight), because by Little's law it ties rate and latency together: when latency rises at a fixed rate, concurrency rises with it, and capping concurrency automatically caps the rate that a slow dependency receives.</p>
+<p>Netflix's open-source <code>concurrency-limits</code> library offers several rules. Two of them, simplified:</p>
+<ul>
+  <li><b>AIMD</b> (<dfn>additive increase, multiplicative decrease</dfn>). If a sample was dropped or slower than a threshold, multiply the limit by 0.9. Otherwise, if at least half of the limit is in use, add 1. Slow up, fast down: the same shape as TCP congestion control.</li>
+  <li><b>Gradient</b> (and Vegas). Compare the best latency seen with the current one. The ratio, the <dfn>gradient</dfn>, is 1 when there is no queueing and falls as a queue forms. New limit ≈ limit × gradient + a small allowance for queueing (√limit in the library's gradient rule), smoothed over time. It reacts to latency before anything fails.</li>
+</ul>
+<p>Step through a dependency that drops from 40 calls of capacity to the number you choose for 30 rounds, then recovers. "Too slow" is 1.5 × the healthy 20 ms.</p>
+<figure class="viz" data-viz="p52-aimd" data-title="An adaptive concurrency limit following a slow dependency" data-hint="Play AIMD: the limit climbs one per round to about 60 (the dashed line), then saws just under it. At round 30 capacity falls to 12: about ten 10% cuts bring the limit down to 18, and latency falls back with it. Switch to Fixed limit 60: latency stays at 100 ms for all 30 slow rounds. Try Gradient: it settles a little above the line on purpose, keeping a small queue."></figure>
+<p>The rule itself, from <code>AimdLimiter.java</code>, plus the gauge that enforces it:</p>
+<pre class="code"><code>void onSample(long rttMs, int inflight, boolean dropped) {
+    if (dropped || rttMs &gt; tooSlowMs) limit = Math.max(min, (int) (limit * backoff));  // x 0.9
+    else if (inflight * 2 &gt;= limit) limit = Math.min(max, limit + 1);                  // + 1
+}
+
+synchronized boolean tryAcquire() {
+    if (inflight &gt;= limit.limit) return false;     // shed now instead of queueing
+    inflight++;
+    return true;
+}</code></pre>
+<p>The test drives it against a simulated server. With capacity 40 the limit saws around 59 (where latency crosses 15 ms). When capacity drops to 10, it is under 16 within 10 rounds and latency stays near healthy. After recovery it takes tens of rounds to climb back. That slow climb is the price of AIMD's caution. Use a delay-based rule (gradient, Vegas) on servers, where you want to react before errors, and a loss-based rule (AIMD) on clients, as the library's own README suggests.</p>
+
+<!-- ============================================================ -->
+<h2 id="retries">Retries: how a blip becomes an outage</h2>
+<p>A retry is extra load sent at the moment the receiver is least able to take it. Three effects make that dangerous:</p>
+<ul>
+  <li><b>Amplification.</b> A client that retries 3 times sends 4 times the load to a server that is failing everything. Retries also multiply across layers: if the browser, the gateway, your service and its database client each make up to 3 retries, one click can become 4 × 4 × 4 × 4 = 256 queries.</li>
+  <li><b>Wasted work.</b> A request that times out on the client side is usually still in the server's queue. The server does the work anyway, for nobody, and that work delays the requests that could still succeed.</li>
+  <li><b>Synchronisation.</b> After an outage, every client times out at about the same moment and retries at about the same moment. Without jitter, the retries arrive as waves.</li>
+</ul>
+<p>Together they cause a <dfn>metastable failure</dfn>: a state where the system stays broken after the trigger is gone, because the load the failure creates (retries, wasted work) is itself enough to keep it failing. The only ways out are less incoming work or more capacity than normal. Try it: normal load is 80% of capacity, the server stops for a few seconds at 10 s, clients time out after 1 second.</p>
+<figure class="viz" data-viz="p52-storm" data-title="A retry storm after a short outage" data-tag="trade-off" data-hint="Defaults: a 4-second outage and 3 retries, and the service never recovers (the blue line stays at 4×). Set retries to 0: it recovers, slowly. Back to 3 and turn on the retry budget, then instead the circuit breaker, then Server drops expired. Compare Retry at once with Exponential backoff: backoff alone does not reduce the total."></figure>
+<p>What each protection does:</p>
+<ul>
+  <li><b>Retry budget.</b> Allow retries only up to a fixed share of normal traffic, for example 10%, plus a small floor so a quiet client can still retry. Healthy traffic with a few random errors never notices it; a server that fails everything receives at most 1.1 × the normal load. The Google SRE book's chapter on handling overload describes the same two rules: a cap of three attempts per request and a per-client budget of retries at 10% of requests. gRPC's retry throttling and Linkerd's retry budgets are the same idea built into the client.</li>
+  <li><b>Circuit breaker</b> (<a href="32-rate-limiting-scheduling.html#backoff">page 32</a>). When most recent calls fail, stop calling for a while and fail at once; then let a few probe requests through. It removes the load entirely during the outage, so the server can drain its queue.</li>
+  <li><b>Drop expired work on the server.</b> If each request carries its deadline (<a href="#deadlines">below</a>), the server skips queued requests whose caller has already given up. Capacity goes to requests that can still succeed.</li>
+  <li><b>Backoff and jitter</b> (<a href="32-rate-limiting-scheduling.html#backoff">page 32</a>). Spreading retries in time removes the waves, but each request still retries the same number of times. Backoff is necessary; it is not a cap on load.</li>
+</ul>
+<p>The budget from <code>RetryBudget.java</code>: every original request deposits 0.1 of a retry; a retry withdraws 1; a token bucket (<a href="32-rate-limiting-scheduling.html#token-bucket">page 32</a>) of 10 per second is the floor.</p>
+<pre class="code"><code>void onRequest() { balance = Math.min(maxBalance, balance + ratio); }   // ratio = 0.1
+
+boolean tryRetry(long nowMs) {
+    if (balance &gt;= 1) { balance -= 1; return true; }
+    return floor.tryTake(nowMs);                     // a few retries per second, always
+}</code></pre>
+<p>Its test sends 1,000 requests a second for 10 seconds to a server that fails everything: without the budget, 3 retries give exactly 4.00 × the load; with it, 1.11 ×. With 2% random failures instead, every failure is still retried away.</p>
+<div class="tip"><p><strong>Only retry what is safe to repeat.</strong> A retried <code>POST /payments</code> whose first attempt actually succeeded charges twice. Send an <dfn>idempotency key</dfn> (a unique id per logical operation that the server stores with the result, returning the stored result for a repeat) and retry only idempotent calls or calls that carry one. Retry only errors that can change: timeouts, 503, connection refused; never 400 or 404.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="bulkheads">Bulkheads, and what virtual threads change</h2>
+<p>A ship's <dfn>bulkheads</dfn> are walls that keep one flooded compartment from sinking the ship. In a service, a bulkhead is a separate limit per dependency, so that a slow partner API can use up its own 20 slots but never the threads and connections the rest of the service needs. Resilience4j has two kinds: <code>SemaphoreBulkhead</code> (a permit count around calls on the caller's thread; defaults 25 concurrent calls, 0 ms maximum wait) and <code>ThreadPoolBulkhead</code> (a separate bounded pool and queue). Its README warns against sharing one bulkhead between services, which would defeat the point.</p>
+<p><strong>Virtual threads.</strong> With <code>spring.threads.virtual.enabled=true</code> (Java 21+), Tomcat runs each request on a virtual thread, and the Spring Boot docs say <code>server.tomcat.threads.max</code> then has no effect. That old cap of 200 was quietly your concurrency limit. Now 5,000 requests can be in flight at once, and every one of them reaches the next real limit: the Hikari pool, which gets 4,990 waiters with a 30-second timeout, or a downstream service, which gets 5,000 concurrent calls. The cheap thread did not create capacity; it moved the queue.</p>
+<p>The fix is an explicit limit in front of each scarce resource, with a short wait:</p>
+<pre class="code"><code>private final Semaphore dbPermits = new Semaphore(20);   // about pool size + a little
+
+&lt;T&gt; T withDb(Supplier&lt;T&gt; work) {
+    boolean ok;
+    try { ok = dbPermits.tryAcquire(200, TimeUnit.MILLISECONDS); }
+    catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new ServiceBusy(); }
+    if (!ok) throw new ServiceBusy();                     // mapped to 503 + Retry-After
+    try { return work.get(); } finally { dbPermits.release(); }
+}</code></pre>
+<p>A Resilience4j <code>@Bulkhead</code> with <code>max-concurrent-calls</code> and a small <code>max-wait-duration</code> does the same declaratively. One more virtual-thread trap: in Java 21, a virtual thread that blocks inside a <code>synchronized</code> block <dfn>pins</dfn> its carrier (the platform thread under it cannot run other virtual threads meanwhile). JDK 24 removed that limitation for <code>synchronized</code> (JEP 491); on Java 21, prefer libraries and drivers that use <code>java.util.concurrent</code> locks on their blocking paths.</p>
+
+<!-- ============================================================ -->
+<h2 id="timeouts">Timeouts in layers</h2>
+<p>A timeout is how long one party is willing to wait. A request crosses many parties, and each has its own clock:</p>
+<div class="tablewrap"><table>
+  <tr><th>Timeout</th><th>Bounds</th><th>Where you set it (default)</th></tr>
+  <tr><td>Connect timeout</td><td>Establishing a TCP connection</td><td>pgjdbc <code>connectTimeout</code> (10 s); HTTP clients: <code>spring.http.client.connect-timeout</code> in Boot 3.4 and 3.5, <code>spring.http.clients.connect-timeout</code> in Boot 4</td></tr>
+  <tr><td>Read (socket) timeout</td><td>Waiting for the next bytes of a response</td><td>pgjdbc <code>socketTimeout</code> (0 = forever); <code>spring.http.client(s).read-timeout</code>; Reactor Netty <code>responseTimeout</code> for WebClient</td></tr>
+  <tr><td>Pool acquire</td><td>Waiting for a free connection</td><td>Hikari <code>connectionTimeout</code> (30 s)</td></tr>
+  <tr><td>Statement timeout</td><td>One SQL statement, enforced by PostgreSQL, which cancels it</td><td><code>statement_timeout</code> (0 = off); per transaction with <code>SET LOCAL</code></td></tr>
+  <tr><td>Lock timeout</td><td>Waiting for a row or table lock</td><td><code>lock_timeout</code> (0 = off)</td></tr>
+  <tr><td>Idle in transaction</td><td>A session sitting in an open transaction without sending anything</td><td><code>idle_in_transaction_session_timeout</code> (0 = off)</td></tr>
+  <tr><td>Transaction</td><td>A whole transaction</td><td><code>transaction_timeout</code> (PostgreSQL 17+, 0 = off); Spring <code>@Transactional(timeout = …)</code></td></tr>
+  <tr><td>Request</td><td>The whole call, seen from the caller</td><td>Gateway or load balancer; the client app</td></tr>
+</table></div>
+<p>A read timeout on the client side does not stop the server: when pgjdbc's <code>socketTimeout</code> fires, the query keeps running in its backend. <code>statement_timeout</code> is enforced by PostgreSQL itself, which is why it is the one that actually frees the database. Spring applies <code>@Transactional(timeout)</code> by giving the JDBC statements it manages the time left in the transaction as their query timeout, so it cannot interrupt a remote call made inside the transaction.</p>
+<p><strong>The rule.</strong> Each inner timeout must be shorter than the outer one that waits for it. The outer one must also leave room for the inner retries: if your service may try a call twice with a 300 ms timeout and a 100 ms backoff, its own callers need at least 700 ms. When the outer timeout fires first, the user gets an error and your server keeps working for nobody, holding a thread and a connection. Set each layer and see which fires first:</p>
+<figure class="viz" data-viz="p52-timeouts" data-title="Which timeout fires first?" data-tag="try it" data-hint="Pool exhausted with the defaults: the gateway fires at 10 s, the pool waits until 30 s. Set connectionTimeout to 2 s. Switch to Slow query: nothing stops it until you set statement_timeout. Then Remote call hangs: only an HTTP read timeout frees the thread; idle_in_transaction only frees the database."></figure>
+
+<h3 id="deadlines">Deadline propagation</h3>
+<p>Fixed timeouts per hop do not add up. Your service has 1,000 ms. It calls B with an 800 ms timeout, and B takes 700 ms. It then calls C with C's usual 800 ms timeout, but only 300 ms are left: if C is slow, the answer arrives after your own caller has gone. A <dfn>deadline</dfn> is an absolute "give up at" time for the whole request; <dfn>deadline propagation</dfn> passes what is left of it to every hop, so each call gets min(its own timeout, time left).</p>
+<pre class="code"><code>long timeoutFor(long ownTimeoutMs, long reserveMs) {
+    return Math.max(0, Math.min(ownTimeoutMs, leftMs() - reserveMs));
+}
+String statementTimeoutSql(long reserveMs) {        // the database gets the rest
+    return "SET LOCAL statement_timeout = '" + Math.max(1, leftMs() - reserveMs) + "ms'";
+}</code></pre>
+<p>gRPC does this for you: a client deadline travels in the <code>grpc-timeout</code> header as time remaining (relative, so clock differences between machines do not matter), and servers can pass it on to their own calls. Over HTTP you send your own header with the milliseconds left. <code>DeadlinePropagation.java</code> checks the example above (C gets 280 ms, not 800) and refuses to start a call when less than a useful minimum is left. It also shows a server dropping a request whose deadline passed while it sat in a queue: the expired-work skip from the retry-storm widget.</p>
+<p><strong>Adaptive timeouts.</strong> A timeout set far above the real latency is no protection; one set at the median fails half the calls. A common rule is a small multiple of the dependency's recent p99, recomputed from metrics, with a floor and a ceiling. Hedged requests (<a href="#tail">above</a>) are the other half of the same idea: instead of waiting longer, ask again elsewhere.</p>
+
+<!-- ============================================================ -->
+<h2 id="spring">For the Spring developer: the settings in one place</h2>
+<p>A starting configuration for a service that serves web requests from PostgreSQL and calls one partner API. The numbers are illustrations; derive yours from Little's law and a load test.</p>
+<pre class="code"><code>spring:
+  datasource:
+    url: jdbc:postgresql://db:5432/shop?connectTimeout=3&amp;socketTimeout=30
+    hikari:
+      maximum-pool-size: 10          # (cores x 2) / pods, checked with Little's law
+      connection-timeout: 1000       # ms: fail fast with a 503 instead of waiting 30 s
+      max-lifetime: 1500000          # below any proxy or firewall limit
+      leak-detection-threshold: 20000
+      connection-init-sql: SET statement_timeout = '5s'   # direct connections only, not via PgBouncer transaction mode
+  jpa:
+    open-in-view: false
+  threads:
+    virtual:
+      enabled: true                  # then guard the database and partners with explicit limits
+  http:
+    client:                          # Boot 3.4 / 3.5; in Boot 4 the prefix is spring.http.clients
+      connect-timeout: 1s
+      read-timeout: 2s
+server:
+  tomcat:
+    threads:
+      max: 200                       # ignored once virtual threads are enabled
+    accept-count: 100
+
+resilience4j:
+  bulkhead:
+    instances:
+      partner:
+        max-concurrent-calls: 20
+        max-wait-duration: 50ms
+  circuitbreaker:
+    instances:
+      partner:
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+  retry:
+    instances:
+      partner:
+        max-attempts: 2              # counts the first call: one retry
+        wait-duration: 200ms</code></pre>
+<p>Through PgBouncer in transaction mode, set <code>statement_timeout</code> per role (<code>ALTER ROLE shop SET statement_timeout = '5s'</code>) or with <code>SET LOCAL</code> inside each transaction instead of <code>connection-init-sql</code>, because a session <code>SET</code> does not stay with your client. The Resilience4j properties above come from its Spring Boot starter (<code>resilience4j-spring-boot3</code> for Boot 3); the annotations are <code>@Bulkhead(name = "partner")</code>, <code>@CircuitBreaker(name = "partner", fallbackMethod = "…")</code> and <code>@Retry(name = "partner")</code>. Its retry defaults are 3 attempts (the first call included) with 500 ms between them. Map pool timeouts, bulkhead rejections (<code>BulkheadFullException</code>) and open circuits (<code>CallNotPermittedException</code>) to 503 with a <code>Retry-After</code> header in a <code>@RestControllerAdvice</code>, so callers can tell "busy" from "broken".</p>
+
+<!-- ============================================================ -->
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>HikariCP (<code>ConcurrentBag</code>)</span><span>PgBouncer</span><span>Tomcat thread pool and accept queue</span><span>Resilience4j bulkhead, breaker and retry</span><span>Netflix concurrency-limits</span><span>gRPC deadlines and retry throttling</span><span>Kafka producer buffer</span><span>Reactive Streams <code>request(n)</code></span></div>
+<ul>
+  <li><b>PostgreSQL</b> enforces <code>max_connections</code>, keeps <code>superuser_reserved_connections</code> for administrators, and offers four server-side timeouts (statement, lock, idle in transaction and, from version 17, transaction).</li>
+  <li><b>Service meshes and proxies</b> (Envoy, Linkerd) implement per-cluster connection and request limits, retry budgets and outlier ejection outside the application, so every language gets the same protection.</li>
+  <li><b>Load balancers</b> spread work by in-flight count rather than round robin (least outstanding requests, power of two choices on <a href="32-rate-limiting-scheduling.html#balancing">page 32</a>), which is a concurrency signal, the same one a limiter uses.</li>
+  <li><b>Load testing tools</b> such as wrk2 and Gatling's open injection profiles generate load at a fixed arrival rate to avoid coordinated omission; HdrHistogram records latencies with the correction built in.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><b>"Connection is not available, request timed out after 30000ms".</b> The pool is exhausted. Look at <code>hikaricp.connections.usage</code> (are connections held longer than before?) before <code>maximumPoolSize</code>. The usual causes are a slow query, a remote call inside a transaction, or a leak.</li>
+  <li><b>Raising the pool makes it worse.</b> More backends competing for the same cores and locks: database CPU rises, each query slows, and the pool is exhausted again at a higher number.</li>
+  <li><b>"too many clients already" after a deploy or scale-out.</b> Pods × pool size, plus the deploy surge, exceeds <code>max_connections</code>. Shrink per-pod pools or add PgBouncer.</li>
+  <li><b>Retry storm and metastable failure.</b> The trigger is long gone and the service is still down. Shed load at the edge (or drain traffic) until queues empty; then add retry budgets so it cannot repeat.</li>
+  <li><b>Timeouts in the wrong order.</b> The gateway gives up at 10 s, the pool waits 30 s, queries have no limit: the server does work nobody will read, and the next wave of requests finds every connection busy with it.</li>
+  <li><b>An unbounded queue hides the problem.</b> No errors, just a latency graph climbing for an hour and then an <code>OutOfMemoryError</code>. Every queue needs a bound and a metric.</li>
+  <li><b>A leak.</b> A code path that borrows a connection outside try-with-resources and throws before closing it. <code>leakDetectionThreshold</code> logs the stack of the borrower.</li>
+  <li><b>PgBouncer transaction mode breaks session features.</b> A <code>SET search_path</code> that "sometimes" applies, an advisory lock that is never released, <code>prepared statement "S_1" does not exist</code> on an old PgBouncer.</li>
+  <li><b>Virtual threads remove the cap.</b> Thousands of concurrent requests reach the pool or a partner at once. Add semaphores or bulkheads per resource.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+
+<details class="sol" id="q52-pool-size">
+  <summary><span class="badge medium">medium</span> Size the database connection pools for 20 pods that share one PostgreSQL · system design</summary>
+  <div class="sol-body">
+    <p><strong>Gather the numbers.</strong> Peak requests per second across the fleet, database work per request (number of queries and the time a connection is held, from <code>hikaricp.connections.usage</code>), the database's cores and whether the working set is cached, and its <code>max_connections</code>. Say the peak is 2,000 req/s, each request holds a connection for 6 ms, and the database has 16 cores.</p>
+    <p><strong>Demand (Little's law).</strong> 2,000 × 0.006 = 12 connections in use on average across the fleet. With headroom for bursts and a plan to stay under about 70% utilisation, about 18 to 20 busy connections at peak.</p>
+    <p><strong>Supply.</strong> Useful concurrency ≈ cores × 2 + effective spindles = 32 for a cached working set. Demand fits, so the database is not the bottleneck; the job is not to drown it.</p>
+    <p><strong>Split across pods.</strong> 20 pods × 10 (Hikari's default) = 200 backends, too many for 32 useful and possibly more than <code>max_connections</code>, especially with a 25% deploy surge and autoscaling to 30 pods. Options: per-pod pools of 2 to 3 (fine for steady traffic, but one pod's burst cannot borrow another pod's idle connections), or PgBouncer in transaction mode with <code>default_pool_size</code> around 30, letting each pod keep a pool of 5 to 10 client connections to PgBouncer.</p>
+    <p><strong>Settings.</strong> Fixed-size pools (<code>minimumIdle</code> unset), <code>connectionTimeout</code> about 1 s with a 503 on failure, <code>maxLifetime</code> below any proxy limit, <code>statement_timeout</code> per role. Check with an open-loop load test at peak plus 30%, watching acquire time and database CPU, and re-check when the pod count or query mix changes.</p>
+  </div>
+</details>
+
+<details class="sol" id="q52-slow-downstream">
+  <summary><span class="badge medium">medium</span> A downstream got slow and our whole service fell over. Explain why and redesign it · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why.</strong> The partner API went from 100 ms to 5 s. At 200 req/s, Little's law says in-flight calls went from 20 to 1,000. Each in-flight call held a Tomcat thread, and because the call was made inside <code>@Transactional</code>, a database connection too. The 200 threads and 10 connections were used up by calls to the slow partner, so endpoints that never call the partner (health checks, product pages) also stopped answering. Kubernetes saw failing liveness probes and restarted pods, which made the remaining pods busier.</p>
+    <p><strong>Redesign.</strong> (1) Move the remote call outside the transaction. (2) A bulkhead per dependency: at most 20 concurrent partner calls, rejected at once beyond that, so the rest of the service keeps its threads. (3) A read timeout derived from the partner's normal p99 (for example 500 ms) and the caller's deadline. (4) A circuit breaker that opens when most calls fail or time out, with a fallback (cached result, "payment pending" state, or a clear 503). (5) A retry budget, or no retries at all for non-idempotent calls. (6) Liveness probes that do not depend on downstreams, so an overloaded pod is not killed and its work dumped on its neighbours; use readiness to take it out of rotation instead.</p>
+    <p><strong>Verify.</strong> Fault-injection test: make the partner slow in staging and check that unrelated endpoints keep their latency and that the partner endpoint degrades to fast failures.</p>
+  </div>
+</details>
+
+<details class="sol" id="q52-retry-storm">
+  <summary><span class="badge hard">hard</span> Protect an API from a retry storm after a short outage · system design</summary>
+  <div class="sol-body">
+    <p><strong>The mechanism.</strong> During an outage, queues grow. Once the queueing time passes the clients' timeout, every served request is wasted, and every timeout creates a retry, so the offered load becomes several times the normal load. If that exceeds capacity, the system stays down after the cause is fixed: a metastable failure.</p>
+    <p><strong>Client side.</strong> Retry budgets (retries at most about 10% of requests per client, plus a small floor) and a cap of 2 or 3 attempts per request. Exponential backoff with full jitter, and a circuit breaker. Retries at one layer only: usually the one closest to the user, or the one that knows the call is idempotent. Respect <code>Retry-After</code>.</p>
+    <p><strong>Server side.</strong> Admission control at the front door: a concurrency limit (adaptive, such as gradient) that rejects quickly instead of queueing. Bounded queues, served LIFO when long or with a short queue timeout. Deadlines carried on each request, and expired requests dropped before any work is done. Priorities so that critical traffic is kept while sheddable traffic is rejected first. Cheap rejections: a 503 should cost microseconds, not a stack trace in the log.</p>
+    <p><strong>Recovery playbook.</strong> If it happens anyway, cut incoming load below capacity (shed at the load balancer, or scale out well beyond normal) until queues drain, then restore traffic gradually. Alert on the ratio of retries to requests, which rises before the outage becomes visible.</p>
+  </div>
+</details>
+
+<details class="sol" id="q52-virtual-threads">
+  <summary><span class="badge medium">medium</span> We enabled virtual threads and the database fell over. What happened? · system design</summary>
+  <div class="sol-body">
+    <p><strong>What changed.</strong> Before, Tomcat's 200 platform threads were an implicit concurrency limit: at most 200 requests in progress per pod. With <code>spring.threads.virtual.enabled=true</code>, each request gets a virtual thread and <code>server.tomcat.threads.max</code> no longer applies, so a burst of 3,000 requests is 3,000 in progress at once.</p>
+    <p><strong>Why the database suffered.</strong> Perhaps the team raised <code>maximumPoolSize</code> to "match" the new concurrency: hundreds of connections per pod, times many pods, gives thousands of backends competing for a few cores. Or a second unpooled path (a reporting query, a job runner opening its own connections) now ran thousands at once. With a small pool, the symptom is different but just as bad: thousands of waiters on Hikari with a 30-second timeout and a large heap of pending requests.</p>
+    <p><strong>Fix.</strong> Keep the pool small (cores × 2 across the fleet, or PgBouncer). Put an explicit limit in front of each scarce resource: a <code>Semaphore</code> or Resilience4j bulkhead with a short wait, an adaptive concurrency limit at the edge, and a short <code>connectionTimeout</code>. Check for pinning on Java 21 (blocking inside <code>synchronized</code>, visible with <code>-Djdk.tracePinnedThreads</code> on releases that support it) and prefer Java 24+ or drivers that use <code>ReentrantLock</code>. Virtual threads make waiting cheap; they do not make the database bigger.</p>
+  </div>
+</details>
+
+<details class="sol" id="q52-checkout-shedding">
+  <summary><span class="badge hard">hard</span> Design load shedding for a checkout service on a sale day · system design</summary>
+  <div class="sol-body">
+    <p><strong>Goals.</strong> Under overload, keep completed checkouts as high as possible and fail the rest quickly and honestly, rather than serve everyone slowly.</p>
+    <p><strong>Classify.</strong> Tag each request at the edge: critical (place order, payment callback), important (cart updates), sheddable (recommendations, price-history widgets, analytics beacons). Shed from the bottom: sheddable at 70% of the limit, important at 90%, critical only at 100%.</p>
+    <p><strong>Limit.</strong> An adaptive concurrency limit per pod (gradient on latency), with a separate partition for critical traffic (as concurrency-limits' partitioned limiter does), so a flood of cart updates cannot take all the slots. A per-user token bucket stops bots from taking a disproportionate share.</p>
+    <p><strong>Queue discipline.</strong> Small bounded queues with a deadline per request; drop expired entries; serve LIFO when the queue has been non-empty for longer than a short target. A checkout that has already waited 8 seconds has probably been abandoned.</p>
+    <p><strong>Protect the database.</strong> Short transactions (reserve stock and write the order in one; charge the card outside it), Hikari pool sized from Little's law with a 500 ms acquire timeout, <code>statement_timeout</code> per role. Inventory hot spots (one popular item) as a separate concern: a counter in Redis or a queue per item.</p>
+    <p><strong>User experience.</strong> A rejected critical request returns 503 with <code>Retry-After</code>; the client shows "high demand, retrying in a few seconds" and retries with jitter within a budget. A waiting room (a virtual queue at the edge that admits users at the rate checkout can serve) turns overload into a visible wait instead of errors.</p>
+    <p><strong>Prove it.</strong> Load test open-loop to 2 × expected peak and check that critical goodput stays flat while sheddable requests fail fast.</p>
+  </div>
+</details>
+
+<details class="sol" id="q52-pgbouncer">
+  <summary><span class="badge medium">medium</span> Put PgBouncer in transaction mode in front of an existing Spring Boot fleet. What can break? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Inventory session state.</strong> Search the code and the libraries for session <code>SET</code> (search_path, time zone, statement_timeout set at connect time), <code>LISTEN</code>, session advisory locks (some schema migration tools and job schedulers use them), SQL-level <code>PREPARE</code>, temporary tables kept across transactions, and <code>WITH HOLD</code> cursors. Each needs a transaction-scoped replacement or a separate direct connection.</p>
+    <p><strong>Prepared statements.</strong> pgjdbc switches to named server-side statements after 5 executions. On PgBouncer 1.21+ with <code>max_prepared_statements</code> set (the default since 1.24), this works; on older versions, set <code>prepareThreshold=0</code>.</p>
+    <p><strong>Migrations.</strong> Run Flyway or Liquibase against the database directly (or through a session-mode pool), since they may take session locks and run long DDL.</p>
+    <p><strong>Sizing.</strong> Raise <code>max_client_conn</code> above pods × pool (with surge); set <code>default_pool_size</code> near the database's useful concurrency; keep Hikari pools small; set <code>query_wait_timeout</code> below your request timeout so clients fail before the gateway does. Run at least two PgBouncer instances, since it is now on every query's path.</p>
+    <p><strong>Rollout.</strong> Move one service at a time, with a canary, and watch for errors that mention prepared statements or settings that seem to apply only sometimes.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Arrival rate (λ)</dt><dd>Requests arriving per second.</dd>
+  <dt>Service time (S)</dt><dd>How long one request uses a resource when nothing is in its way.</dd>
+  <dt>Utilisation (ρ)</dt><dd>The share of time servers are busy: λ × S ÷ c.</dd>
+  <dt>Little's law</dt><dd>Items in a system = arrival rate × time each spends there (L = λW).</dd>
+  <dt>M/M/1, M/M/c</dt><dd>Queue models with random arrivals and random service times, and 1 or c servers sharing one queue.</dd>
+  <dt>Erlang C</dt><dd>The exact chance that an arrival must wait in an M/M/c queue.</dd>
+  <dt>Tail latency</dt><dd>The slow end of the latency distribution, such as p99 or p99.9.</dd>
+  <dt>Coordinated omission</dt><dd>A load test that stops sending while the system is slow, and so under-reports slow requests.</dd>
+  <dt>Connection pool</dt><dd>A fixed set of open database connections lent to threads and given back.</dd>
+  <dt>Backend process</dt><dd>The PostgreSQL server process that serves one client connection.</dd>
+  <dt>Pool deadlock</dt><dd>Threads that each hold a pooled connection and wait for another, so none can finish.</dd>
+  <dt>Transaction pooling</dt><dd>PgBouncer's mode that lends a server connection only for one transaction.</dd>
+  <dt>Backpressure</dt><dd>A busy component making its senders slow down or stop.</dd>
+  <dt>Load shedding</dt><dd>Rejecting some work on purpose so the rest succeeds.</dd>
+  <dt>Admission control</dt><dd>Deciding at the entrance whether a request may start.</dd>
+  <dt>Concurrency limit</dt><dd>The most requests allowed in flight at once.</dd>
+  <dt>AIMD</dt><dd>Additive increase, multiplicative decrease: +1 when healthy, × a factor below 1 on trouble.</dd>
+  <dt>Retry budget</dt><dd>A cap on retries as a share of normal requests.</dd>
+  <dt>Metastable failure</dt><dd>An outage that sustains itself through the load it creates, after the trigger is gone.</dd>
+  <dt>Bulkhead</dt><dd>A separate limit per dependency, so one cannot use up everything.</dd>
+  <dt>Deadline propagation</dt><dd>Passing the time left for a request to every call it makes.</dd>
+  <dt>Idempotency key</dt><dd>A unique id that lets a server recognise and safely ignore a repeated request.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A service handles 400 req/s and each request holds a database connection for 15 ms. How many connections are busy on average, and what happens if queries slow to 150 ms?</summary><p>400 × 0.015 = 6. At 150 ms it is 60. A pool of 10 then runs at 600% of its capacity: the wait grows without limit until requests time out.</p></details>
+<details class="check"><summary>One server is 90% busy with a 10 ms service time. Roughly what are the mean and p99 latency in the M/M/1 model, and what if load rises to 95%?</summary><p>Mean = 10 ÷ (1 − 0.9) = 100 ms, p99 ≈ 4.6 × 100 = 460 ms. At 95%: 200 ms and about 920 ms. Five per cent more load doubled the latency.</p></details>
+<details class="check"><summary>Why is a pool of 10 connections to an 8-core PostgreSQL often faster than a pool of 100?</summary><p>The database can only run about 8 to 16 queries truly at once. With 100 connections, the extra backends compete for CPU, locks and memory and add context switches, so each query takes longer and throughput does not rise. Threads waiting for one of 10 connections cost the database nothing.</p></details>
+<details class="check"><summary>16 threads may each hold up to 3 connections at once. What pool size guarantees no pool deadlock?</summary><p>T<sub>n</sub> × (C<sub>m</sub> − 1) + 1 = 16 × 2 + 1 = 33. Better: restructure the code so no thread holds more than one.</p></details>
+<details class="check"><summary>Which of these break behind PgBouncer in transaction mode: <code>SET search_path</code>, <code>SET LOCAL search_path</code>, <code>pg_advisory_lock</code>, <code>pg_advisory_xact_lock</code>, <code>NOTIFY</code>?</summary><p><code>SET search_path</code> and <code>pg_advisory_lock</code> break: both belong to the session, and the next transaction may get a different server connection. <code>SET LOCAL</code>, <code>pg_advisory_xact_lock</code> and <code>NOTIFY</code> are scoped to the transaction and work.</p></details>
+<details class="check"><summary>The gateway times out at 10 s, Hikari's <code>connectionTimeout</code> is 30 s, and there is no <code>statement_timeout</code>. What goes wrong when the database slows down?</summary><p>Users get 504s after 10 s while the server keeps threads waiting up to 30 s for connections, and queries with no limit keep connections busy indefinitely. All of that is work for callers who have left. Order the timeouts from the inside out: statement and acquire timeouts well below the gateway's.</p></details>
+<details class="check"><summary>A client retries up to 3 times with exponential backoff and jitter. The server is completely down. How much load does it send compared with normal, and what would cap it?</summary><p>4 times: backoff and jitter change when the retries arrive, not how many there are. A retry budget (for example 10% of requests) caps it at about 1.1 times; a circuit breaker cuts it to almost nothing while open.</p></details>
+<details class="check"><summary>Why does a concurrency limit protect a service better than a requests-per-second limit when a dependency slows down?</summary><p>By Little's law, in-flight = rate × latency. When latency rises, the same rate means more requests in flight, more threads and connections held. A concurrency limit caps exactly that, and so automatically lowers the accepted rate as latency rises; a fixed rate limit keeps admitting the same rate into a system that can no longer serve it.</p></details>
+
+<div class="pager">
+  <a class="prev" href="51-collaborative-editing.html"><div class="dir">← Previous</div><div class="name">51 · Collaborative editing</div></a>
+  <a class="next" href="53-retrieval-for-agents.html"><div class="dir">Next →</div><div class="name">53 · Retrieval for AI agents</div></a>
+</div>
+</div>
+</body>
+</html>
