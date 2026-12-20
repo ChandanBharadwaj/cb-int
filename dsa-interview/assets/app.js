@@ -4,6 +4,7 @@
    2. Page chrome: theme toggle, reading bar, side contents, copy buttons
    3. Minimum on-screen size for SVG diagram text on small screens
    4. Progress: mark pages done, resume reading, review queue (localStorage only)
+   5. Mock interview: random problem from the map, a timer that follows you, a result log
    No external dependencies.
    ============================================================ */
 
@@ -374,5 +375,139 @@
     if (panel) { onIndex(panel); return; }
     var m = /\/pages\/(\d\d-[a-z0-9-]+)\.html$/.exec(location.pathname);
     if (m && m[1] !== '27-problem-map') onTopicPage(m[1]);
+  });
+})();
+
+/* ---------- 5. Mock interview ----------
+   On the problem map (#mock-panel): pick a level and scope, get a random problem, and a timer starts.
+   While a mock is running, a small timer chip shows on every page; when you are done, record
+   Solved / Partly / Missed. Stored in the same localStorage key as progress, under "mock". */
+(function () {
+  var P = window.DSAProgress;
+  if (!P) return;
+  function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
+  function escH(t) { return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+  function mm(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + ('0' + sec % 60).slice(-2); }
+  function state() { var o = P.load(); o.mock = o.mock || { hist: [] }; o.mock.hist = o.mock.hist || []; return o; }
+  var LABEL = { solved: 'Solved', partly: 'Partly', missed: 'Missed' };
+
+  function finish(result) {
+    var o = state(), a = o.mock.active; if (!a) return;
+    if (result) o.mock.hist.unshift({ t: Date.now(), key: a.key, href: a.href, title: a.title, level: a.level, kind: a.kind, secs: Math.round((Date.now() - a.start) / 1000), limit: a.mins * 60, result: result });
+    o.mock.hist = o.mock.hist.slice(0, 200);
+    delete o.mock.active; P.save(o);
+  }
+
+  /* the chip shown on every page while a mock runs */
+  function chip() {
+    var a = state().mock.active; if (!a) return;
+    var c = el('div', 'mock-chip'); c.setAttribute('role', 'timer');
+    document.body.appendChild(c);
+    var open = false;
+    function paint() {
+      var cur = state().mock.active;
+      if (!cur) { c.remove(); clearInterval(tick); return; }
+      var left = cur.start + cur.mins * 60e3 - Date.now(), over = left <= 0;
+      c.classList.toggle('over', over);
+      c.innerHTML = '<button type="button" class="mock-face" aria-expanded="' + open + '"><span class="dot"></span>' +
+        (over ? 'Time is up · ' + mm(-left / 1000) + ' over' : mm(left / 1000) + ' left') + '</button>' +
+        (open ? '<div class="mock-menu"><div class="t">' + escH(cur.title) + '</div>' +
+          (location.href.indexOf(cur.href.replace(/^pages\//, '')) < 0 ? '<a href="' + (/\/pages\//.test(location.pathname) ? cur.href.replace(/^pages\//, '') : cur.href) + '">Go to the problem</a>' : '') +
+          '<div class="small">How did it go?</div><div class="row">' +
+          '<button type="button" class="viz-btn" data-r="solved">Solved</button><button type="button" class="viz-btn" data-r="partly">Partly</button>' +
+          '<button type="button" class="viz-btn" data-r="missed">Missed</button></div><button type="button" class="linklike" data-r="">Cancel this mock</button></div>' : '');
+    }
+    c.addEventListener('click', function (e) {
+      if (e.target.closest('.mock-face')) { open = !open; paint(); return; }
+      var b = e.target.closest('[data-r]'); if (!b) return;
+      finish(b.getAttribute('data-r')); paint();
+      var panel = document.getElementById('mock-panel'); if (panel) renderPanel(panel);
+    });
+    var tick = setInterval(paint, 1000); paint();
+  }
+
+  function rowsOf(scope, level) {
+    var p2 = document.getElementById('part2'), out = [];
+    [].forEach.call(document.querySelectorAll('tr[data-k]'), function (tr) {
+      var a = tr.querySelector('td a'), badge = tr.querySelector('.badge'); if (!a || !badge) return;
+      var isP2 = p2 && (p2.compareDocumentPosition(tr) & Node.DOCUMENT_POSITION_FOLLOWING);
+      var lv = badge.textContent.trim(), kind = isP2 ? 'design' : 'problem';
+      if (isP2 && /interview problem/.test(tr.textContent)) kind = 'problem';
+      if (scope !== 'any' && scope !== kind) return;
+      if (level !== 'any' && lv !== level) return;
+      var sec = tr.closest('.map-sec'), h = sec && sec.querySelector('h3');
+      out.push({ key: a.getAttribute('href'), href: 'pages/' + a.getAttribute('href'), title: a.textContent.trim(), level: lv, kind: kind, page: h ? h.textContent.trim() : '' });
+    });
+    return out;
+  }
+
+  function renderPanel(panel) {
+    var o = state(), m = o.mock, a = m.active, html = '';
+    if (a) {
+      html += '<div class="mock-now"><span class="k">In progress</span> <a href="' + a.href.replace(/^pages\//, '') + '">' + escH(a.title) + '</a> · ' + escH(a.level) +
+        '<p class="small muted">Use the timer chip at the bottom right to record the result or cancel.</p></div>';
+    } else {
+      html += '<div class="mock-form">' +
+        '<label>What<select id="mock-scope"><option value="problem">Coding problem</option><option value="design">System design question</option><option value="any">Either</option></select></label>' +
+        '<label>Level<select id="mock-level"><option value="any">Any</option><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="hard">Hard</option></select></label>' +
+        '<label>Minutes<select id="mock-mins"><option>15</option><option selected>25</option><option>35</option><option>45</option></select></label>' +
+        '<button type="button" class="viz-btn primary" id="mock-go">Start</button></div>' +
+        '<p class="small muted" id="mock-hint">Coding: 25 minutes is about one interview problem. Design: try 35 to 45 and sketch the answer first.</p>';
+    }
+    var h = m.hist;
+    if (h.length) {
+      var by = {}; h.forEach(function (x) { var k = x.level; by[k] = by[k] || { n: 0, s: 0 }; by[k].n++; if (x.result === 'solved') by[k].s++; });
+      html += '<div class="mock-stats">' + Object.keys(by).map(function (k) { return '<span class="var">' + escH(k) + ' <b>' + by[k].s + ' / ' + by[k].n + '</b></span>'; }).join('') + '</div>' +
+        '<div class="k">Recent attempts</div><ol class="mock-hist">' + h.slice(0, 8).map(function (x) {
+          return '<li class="r-' + x.result + '"><a href="' + x.href.replace(/^pages\//, '') + '">' + escH(x.title) + '</a> <span class="badge ' + (/^(easy|medium|hard)$/.test(x.level) ? x.level : 'medium') + '">' + escH(x.level) + '</span>' +
+            '<span class="from">' + LABEL[x.result] + ' in ' + mm(x.secs) + (x.secs > x.limit ? ' (over time)' : '') + ' · ' + new Date(x.t).toLocaleDateString() + '</span></li>';
+        }).join('') + '</ol>';
+      var missed = h.filter(function (x) { return x.result !== 'solved'; });
+      if (missed.length) html += '<p class="small">Redo the ones you missed in two days: they are the most useful practice you have.</p>';
+    }
+    panel.innerHTML = html;
+    var go = document.getElementById('mock-go');
+    if (go) go.addEventListener('click', function () {
+      var scope = document.getElementById('mock-scope').value, level = document.getElementById('mock-level').value, mins = +document.getElementById('mock-mins').value;
+      var rows = rowsOf(scope, level);
+      if (!rows.length) { document.getElementById('mock-hint').textContent = 'Nothing matches that choice. Try another level.'; return; }
+      var recent = {}; state().mock.hist.slice(0, 30).forEach(function (x) { recent[x.key] = 1; });
+      var fresh = rows.filter(function (r) { return !recent[r.key]; }), pool = fresh.length ? fresh : rows;
+      var pick = pool[Math.floor(Math.random() * pool.length)];
+      var s = state(); s.mock.active = { key: pick.key, href: pick.href, title: pick.title, level: pick.level, kind: pick.kind, mins: mins, start: Date.now() }; P.save(s);
+      location.href = pick.key;
+    });
+  }
+
+  /* On the problem's own page: show the statement above the closed solution, so the reader
+     can work without opening the answer. Statement = the leading "The problem / Example /
+     Requirements" paragraphs; a design question is fully stated in its title. */
+  function brief() {
+    var a = state().mock.active; if (!a) return;
+    var id = a.key.split('#')[1], d = id && document.getElementById(id);
+    if (!d || !d.classList.contains('sol') || location.pathname.indexOf(a.key.split('#')[0]) < 0) return;
+    d.open = false;
+    var parts = [], body = d.querySelector('.sol-body');
+    if (body) for (var n = body.firstElementChild; n && n.tagName === 'P'; n = n.nextElementSibling) {
+      var lab = n.querySelector('strong'), t = lab ? lab.textContent : '';
+      if (!/^(The problem|Problem|Example|Examples|Constraints|Requirements|What is being asked)/i.test(t)) break;
+      parts.push(n.outerHTML);
+    }
+    var sum = d.querySelector('summary'); if (sum) { sum = sum.cloneNode(true); [].forEach.call(sum.querySelectorAll('.badge'), function (b) { b.remove(); }); }
+    var q = sum ? sum.textContent.replace(/\s*·\s*system design\s*$/, '').trim() : a.title;
+    var card = el('div', 'mock-brief', '<div class="k">Your mock ' + (a.kind === 'design' ? 'question' : 'problem') + ' · ' + a.mins + ' minutes</div>' +
+      '<p class="q">' + escH(q) + '</p>' + parts.join('') +
+      '<p class="small muted">The worked answer below stays closed. Work it out first, then open it and record the result with the timer chip.</p>');
+    card.id = 'mock-brief';
+    d.parentNode.insertBefore(card, d);
+    // point the address at the brief, so the anchor fix-up after load aligns to it, not to the answer
+    if (history.replaceState) history.replaceState(null, '', '#mock-brief');
+  }
+
+  document.addEventListener('DOMContentLoaded', function () {
+    var panel = document.getElementById('mock-panel');
+    if (panel) renderPanel(panel);
+    brief();
+    chip();
   });
 })();

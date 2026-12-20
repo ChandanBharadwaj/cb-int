@@ -484,6 +484,11 @@ HEAD = """<!DOCTYPE html>
   <li><strong>Open the solution.</strong> Each row links to the full worked answer on its topic page.</li>
 </ol>
 
+<h2 id="mock">Mock interview</h2>
+<p>Practise under time pressure: get a random problem, solve it on paper or in your IDE before the timer runs out, then open the solution and record how it went.
+The timer follows you onto the problem's page. Your history stays in this browser.</p>
+<section id="mock-panel" class="mock-panel" aria-label="Mock interview"><p class="small muted">Loading…</p></section>
+
 <div class="map-filter">
   <input id="map-q" type="search" placeholder="Filter problems, for example: window, 146, cache" aria-label="Filter problems">
   <span id="map-n" class="muted small"></span>
