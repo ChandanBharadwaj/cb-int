@@ -58,13 +58,14 @@
 })();
 
 function p49narrow() { return (window.innerWidth || 1000) < 560; }
-function p49textarea(k, value, label, on, rows) {
+function p49textarea(k, value, label, on, rows, name, help) {
   var ta = k.h('textarea', { class: 'p49-ta', spellcheck: 'false', 'aria-label': label, rows: rows || 8 });
   ta.value = value;
   var t = null;
   ta.addEventListener('input', function () { clearTimeout(t); t = setTimeout(function () { on(ta.value); }, 350); });
   ta.addEventListener('keydown', function (e) { e.stopPropagation(); });
   var f = k.h('label', { class: 'viz-field', style: { flex: '1 1 240px' } }, label, ta);
+  k.explain(name || label, help, f);
   f.ta = ta;
   f.bad = function (yes) { ta.style.borderColor = yes ? 'var(--red)' : ''; };
   return f;
@@ -198,21 +199,16 @@ function p49mediate(G, mode, managed) {
 
 DSA.viz('p49-mediate', function (body, k) {
   var text = 'app > sdk 1.4\napp > client 3.0\nsdk > jackson 2.12\nsdk > yaml 1.33\nclient > core 3.0\ncore > jackson 2.17\ncore > yaml 2.2';
-  var mode = 'maven', managed = { jackson: '2.17' }, res = null, G = null;
+  var mode = 'maven', managed = { jackson: '2.17' }, res = null, G = null;   // the managed pin is fixed
   var tree = k.h('div', { class: 'p49-tree', role: 'img', 'aria-label': 'dependency tree' });
   var out = k.h('div', { class: 'p49-out' });
   var ta = p49textarea(k, text, 'Dependencies: "parent > child version", one per line', function (v) {
     var g = p49parseEdges(v); ta.bad(!g); if (g) { G = g; refresh(); }
-  }, 7);
-  var inM = k.input({ label: 'dependencyManagement (3rd mode)', value: 'jackson 2.17', width: 170, on: function (v) {
-    var parts = v.split(',').map(function (s) { return s.trim(); }).filter(Boolean), m = {}, ok = true;
-    parts.forEach(function (p) { var x = /^([a-z][\w-]{0,13})\s+(\d{1,3}(?:\.\d{1,3}){0,2})$/i.exec(p); if (x) m[x[1]] = x[2]; else ok = false; });
-    inM.bad(!ok); if (ok) { managed = m; refresh(); }
-  } });
-  var seg = k.seg([['maven', 'Maven: nearest wins'], ['gradle', 'Gradle: highest wins'], ['managed', 'Maven + dependencyManagement']], mode, function (v) { mode = v; refresh(); });
+  }, 7, 'Dependencies', 'Your own tree: each line says that one library asks for a version of another. Where two paths ask for different versions of the same library, the rule below picks one. Under Maven a tie in depth goes to the one declared first: change <code>core > jackson 2.17</code> to <code>client > jackson 2.17</code>, then swap the first two lines, and the winner flips from 2.12 to 2.17.');
+  var seg = k.seg([['maven', 'Maven: nearest wins'], ['gradle', 'Gradle: highest wins'], ['managed', 'Maven + dependencyManagement']], mode, function (v) { mode = v; refresh(); },
+    { name: 'Resolution rule', help: '<b>Maven</b> keeps the version closest to your project, even an older one, so a deeper library can run against a version older than it was built for (red). <b>Gradle</b> keeps the highest version, which can be a new major version a library never tested. <b>dependencyManagement</b> pins jackson to 2.17 for the whole tree, whatever the depth.' });
   body.appendChild(k.tools(ta));
   body.appendChild(k.tools(seg));
-  body.appendChild(k.tools(inM));
   body.appendChild(tree);
   body.appendChild(out);
   body.appendChild(k.legend([['active', 'being looked at'], ['done', 'version that wins'], ['dim', 'omitted / overridden'], ['bad', 'runs with an older version than it was built for']]));
@@ -431,10 +427,10 @@ DSA.viz('p49-solver', function (body, k) {
   var vars = k.vars();
   var ta = p49textarea(k, text, 'Packages: "name version: dependency ranges"', function (v) {
     var p = p49parseProblem(v); ta.bad(!p); if (p) { P = p; refresh(); }
-  }, 9);
+  }, 9, 'Packages', 'Each line is one version of a package and the ranges it needs. The solver picks a version per package, newest first; when a choice leaves some package with no allowed version, it learns a fact that rules that combination out for good.');
   var seg = k.seg([['jump', 'Needs a jump back'], ['fail', 'No solution'], ['sat', '3-SAT in disguise']], 'jump', function (v) {
     ta.ta.value = P49_PRESETS[v]; P = p49parseProblem(P49_PRESETS[v]); ta.bad(false); refresh();
-  });
+  }, { name: 'Example', help: 'Loads a problem into the box. <b>Needs a jump back</b>: the learned fact blames an earlier choice, so the solver jumps back past an unrelated one. <b>No solution</b>: the learned facts add up to the error message. <b>3-SAT in disguise</b>: version picking can encode any logic puzzle, which is why it is NP-complete in general.' });
   body.appendChild(k.tools(seg));
   body.appendChild(k.tools(ta));
   body.appendChild(k.h('p', { class: 'p49-out', html: 'Ranges: <b>json*</b> any, <b>json=1</b> or <b>json1</b> exactly, <b>json&gt;=2</b>, <b>json&lt;3</b>, <b>json1-2</b>. Versions are whole numbers 1 to 9; at most 8 packages.' }));
@@ -561,7 +557,7 @@ DSA.viz('p49-incr', function (body, k) {
   var NARROW = p49narrow(), W = NARROW ? 340 : 440, H = 330;
   var rule = 'hash', file = 'user', last = { make: null, hash: null };
   var state = {
-    files: {}, clock: 0, make: {}, hash: { cache: {}, lastKey: {} }, lastOut: { make: {}, hash: {} }, history: []
+    files: {}, clock: 0, make: {}, hash: { cache: {}, lastKey: {} }, lastOut: { make: {}, hash: {} }
   };
   P49_SRC.forEach(function (s) { state.files[s.id] = { code: s.code, comment: 'v1', mtime: 0 }; });
   // layout: three columns, inputs above the tasks that read them
@@ -588,7 +584,7 @@ DSA.viz('p49-incr', function (body, k) {
   P49_SRC.forEach(function (s) {
     var p = pos[s.id];
     var g = k.s('g', { class: 'p49-n click' }, k.s('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: 7 }), k.s('text', { x: p.x + p.w / 2, y: p.y + p.h / 2, text: s.label }));
-    g.addEventListener('click', function () { file = s.id; fileSeg.set(s.id); paint(); });
+    g.addEventListener('click', function () { file = s.id; paint(); });
     gN.appendChild(g); nodes[s.id] = g;
   });
   P49_TGT.forEach(function (t) {
@@ -598,20 +594,14 @@ DSA.viz('p49-incr', function (body, k) {
   });
   var vars = k.vars();
   var cmp = k.h('div', { class: 'p49-out' });
-  var fileSeg = k.seg(P49_SRC.map(function (s) { return [s.id, s.label]; }), file, function (v) { file = v; paint(); });
-  var ruleSeg = k.seg([['make', 'make: timestamps'], ['hash', 'Content hashes + cache']], rule, function (v) { rule = v; show(); });
+  var ruleSeg = k.seg([['make', 'make: timestamps'], ['hash', 'Content hashes + cache']], rule, function (v) { rule = v; show(); },
+    { name: 'Rebuild rule', help: 'Replays the same edit under each rule. <b>make</b> reruns a task when an input file is newer than its output, so a new time alone triggers work. <b>Content hashes</b> key each task by the bytes it reads and stop as soon as an output comes out identical; a key seen before is fetched from the cache.' });
   function act(kind) {
     var f = state.files[file], label = P49_SRC.filter(function (s) { return s.id === file; })[0].label, title;
-    state.history.push({ id: file, code: f.code, comment: f.comment });
     if (kind === 'code') { f.code += ' +x'; f.mtime = ++state.clock; title = 'You changed the code in <b>' + label + '</b>.'; }
     else if (kind === 'comment') { f.comment = f.comment === 'v1' ? 'v2' : 'v1'; f.mtime = ++state.clock; title = 'You edited only a comment in <b>' + label + '</b>. The compiler will produce the same classes.'; }
     else if (kind === 'touch') { f.mtime = ++state.clock; title = 'You saved <b>' + label + '</b> without changing it: only its modification time moved.'; }
-    else if (kind === 'undo') {
-      var h = state.history.pop(); h = state.history.pop();
-      if (!h) { title = 'Nothing to undo; the build runs anyway.'; }
-      else { var g = state.files[h.id]; g.code = h.code; g.comment = h.comment; g.mtime = ++state.clock; title = 'You undid the last edit to <b>' + P49_SRC.filter(function (s) { return s.id === h.id; })[0].label + '</b>: the bytes are back to an earlier version.'; }
-    } else if (kind === 'ci') {
-      state.history.pop();
+    else if (kind === 'ci') {
       Object.keys(state.files).forEach(function (id) { state.files[id].mtime = ++state.clock; });
       state.make = {}; state.lastOut.make = {}; state.hash.lastKey = {};
       title = 'A fresh CI checkout: no outputs on disk and every file has a new time. The hash rule still has the shared (remote) cache.';
@@ -641,8 +631,10 @@ DSA.viz('p49-incr', function (body, k) {
     vars.set({ rule: rule === 'make' ? 'timestamps' : 'hashes', 'tasks run': ran, clock: state.clock });
   }
   var cur = null;
-  body.appendChild(k.tools(k.h('span', { class: 'viz-label', text: 'File to edit' }), fileSeg));
-  body.appendChild(k.tools(k.button('Change code', function () { act('code'); }, 'primary'), k.button('Edit a comment', function () { act('comment'); }), k.button('Save unchanged', function () { act('touch'); }), k.button('Undo last edit', function () { act('undo'); }), k.button('Fresh CI checkout', function () { act('ci'); })));
+  var acts = k.tools(k.button('Change code', function () { act('code'); }, 'primary'), k.button('Edit a comment', function () { act('comment'); }), k.button('Save unchanged', function () { act('touch'); }), k.button('Fresh CI checkout', function () { act('ci'); }));
+  k.explain('Edit buttons', 'Each does one thing to the selected file and rebuilds under both rules; the line under the graph compares them. <b>Change code</b> changes the classes, so both rules rebuild. <b>Edit a comment</b> and <b>Save unchanged</b> leave the classes the same, so hashes stop early while make reruns. <b>Fresh CI checkout</b> gives every file a new time and wipes local outputs: make rebuilds all 7 tasks, hashes take them from the shared cache.', acts);
+  k.explain('Tap a source file', 'Selects the file the edit buttons change (ringed). app.yml feeds only bootJar, so a code change there reruns just bootJar and the image.');
+  body.appendChild(acts);
   body.appendChild(k.tools(ruleSeg));
   body.appendChild(k.stage(svg));
   body.appendChild(cmp);
@@ -651,7 +643,6 @@ DSA.viz('p49-incr', function (body, k) {
   var player = k.player({ frames: [], draw: function (f) { paint(f); }, interval: 1200 });
   // the first build fills the outputs and the cache; then show a comment-only edit, the case where the rules differ most
   run('First build.');
-  state.history = [];
   act('comment');
 });
 
@@ -717,7 +708,7 @@ DSA.viz('p49-merkle', function (body, k) {
       var hx = W - 74;
       var hg = k.s('g', { class: 'p49-hash' + (chg ? ' chg' : '') }, k.s('rect', { x: hx, y: y + 3, width: 68, height: RH - 8, rx: 6 }), k.s('text', { x: hx + 34, y: y + RH / 2 - 1, text: r.hash.slice(0, 7) }));
       g.appendChild(hg);
-      if (r.file) g.addEventListener('click', function () { sel = r.path.replace(/^project\//, ''); fileSeg.set(sel); render(); });
+      if (r.file) g.addEventListener('click', function () { sel = r.path.replace(/^project\//, ''); render(); });
       svg.appendChild(g);
     });
     rows.forEach(function (r) { seen[r.hash] = 1; });
@@ -725,8 +716,6 @@ DSA.viz('p49-merkle', function (body, k) {
     vars.set({ 'root hash': rows[0].hash.slice(0, 12), objects: rows.length });
   }
   var vars = k.vars();
-  var files = ['pom.xml', 'src/main/App.java', 'src/main/User.java', 'src/test/UserTest.java'];
-  var fileSeg = k.seg(files.map(function (f) { return [f, f.split('/').pop()]; }), sel, function (v) { sel = v; render(); });
   function step(fn) { prevRows = p49merkle(tree); var msg = fn(); render(msg); }
   var bEdit = k.button('Edit file', function () {
     step(function () { var f = find(sel); if (!f) return 'That file is gone.'; edits[sel] = (edits[sel] || 0) + 1; f.n.content += ' // edit ' + edits[sel]; return 'Edited <b>' + f.n.name + '</b>.'; });
@@ -735,8 +724,7 @@ DSA.viz('p49-merkle', function (body, k) {
     step(function () {
       var f = find(sel); if (!f) return 'That file is gone.';
       var nn = /^Renamed/.test(f.n.name) ? f.n.name.replace(/^Renamed/, '') : 'Renamed' + f.n.name;
-      f.n.name = nn; var parts = sel.split('/'); parts[parts.length - 1] = nn; files[files.indexOf(sel)] = parts.join('/'); sel = parts.join('/');
-      fileSeg.remove(); fileSeg = k.seg(files.map(function (x) { return [x, x.split('/').pop()]; }), sel, function (v) { sel = v; render(); }); segRow.insertBefore(fileSeg, segRow.firstChild.nextSibling);
+      f.n.name = nn; var parts = sel.split('/'); parts[parts.length - 1] = nn; sel = parts.join('/');
       return 'Renamed to <b>' + nn + '</b>: the bytes did not change, so its blob hash stays the same; only the folders above it change, because a folder lists names.';
     });
   });
@@ -747,10 +735,11 @@ DSA.viz('p49-merkle', function (body, k) {
       return 'Added <b>Test' + n + '.java</b> to src/test.';
     });
   });
-  var bReset = k.button('Reset', function () { tree = fresh(); files = ['pom.xml', 'src/main/App.java', 'src/main/User.java', 'src/test/UserTest.java']; sel = 'src/main/User.java'; edits = {}; seen = {}; prevRows = null; fileSeg.remove(); fileSeg = k.seg(files.map(function (x) { return [x, x.split('/').pop()]; }), sel, function (v) { sel = v; render(); }); segRow.insertBefore(fileSeg, segRow.firstChild.nextSibling); render(); });
-  var segRow = k.tools(k.h('span', { class: 'viz-label', text: 'File' }), fileSeg);
-  body.appendChild(segRow);
-  body.appendChild(k.tools(bEdit, bRen, bAdd, bReset));
+  var bReset = k.button('Reset', function () { tree = fresh(); sel = 'src/main/User.java'; edits = {}; seen = {}; prevRows = null; render(); });
+  var acts = k.tools(bEdit, bRen, bAdd, bReset);
+  k.explain('Edit, Rename, Add', '<b>Edit file</b> changes the selected file\'s bytes: its hash and every folder above it change, nothing else. <b>Rename file</b> keeps the bytes, so the file\'s hash stays and only its folders change, because a folder lists names. <b>Add a test</b> changes only src/test and the folders above it.', acts);
+  k.explain('Tap a file', 'Selects the file that Edit and Rename work on (highlighted row).');
+  body.appendChild(acts);
   body.appendChild(k.stage(svg));
   body.appendChild(out);
   body.appendChild(vars.el);
@@ -811,8 +800,11 @@ DSA.viz('p49-docker', function (body, k) {
   var list = k.h('div', { class: 'p49-dock' });
   var meter = k.h('div', { class: 'p49-meter' });
   var out = k.h('div', { class: 'p49-out' });
-  var segP = k.seg([['all', 'COPY . . first'], ['pom', 'pom.xml first'], ['layers', 'Layered Spring Boot jar']], preset, function (v) { preset = v; lines = P49_DOCKER[v].slice(); render(); });
-  var segC = k.seg([['src', 'Java source'], ['pom', 'pom.xml'], ['none', 'Nothing'], ['base', 'Base image']], change, function (v) { change = v; render(); });
+  var segP = k.seg([['all', 'COPY . . first'], ['pom', 'pom.xml first'], ['layers', 'Layered Spring Boot jar']], preset, function (v) { preset = v; lines = P49_DOCKER[v].slice(); render(); },
+    { name: 'Dockerfile', help: 'Three ways to write the same image. <b>COPY . . first</b> copies everything before the dependency download, so any change reruns it. <b>pom.xml first</b> downloads dependencies before copying the source, so a Java change keeps that 90 s layer. The <b>layered jar</b> splits the app into layers by how often they change; the meter then counts MB to push.' });
+  var segC = k.seg([['src', 'Java source'], ['pom', 'pom.xml'], ['none', 'Nothing'], ['base', 'Base image']], change, function (v) { change = v; render(); },
+    { name: 'What changed', help: 'What differs since the last build. The first layer whose inputs changed is rebuilt, and so is every layer after it, because each layer sits on the one before. A new <b>base image</b> rebuilds everything; <b>Nothing</b> reuses every layer.' });
+  k.explain('↑ ↓ arrows', 'Move a line up or down. Put rarely changing steps first to keep more layers cached; move a RUN above the COPY it needs and the build fails.');
   function move(i, d) { var j = i + d; if (j < 0 || j >= lines.length) return; var t = lines[i]; lines[i] = lines[j]; lines[j] = t; render(); }
   function render() {
     var R = p49docker(lines, change), worst = 0;

@@ -58,7 +58,7 @@ function p45pairs(str, n, maxQ) {
 /* ---------- 1. Square-root decomposition: blocks, partial cells, block tags ---------- */
 DSA.viz('p45-sqrt', function (body, k) {
   var W = p45narrow() ? 340 : 440, H = 136;
-  var typed = [5, 2, 7, 1, 3, 8, 4, 6, 2, 9, 1, 5], B = 3, mode = 'sum', ql = 2, qr = 10, V = 3;
+  var typed = [5, 2, 7, 1, 3, 8, 4, 6, 2, 9, 1, 5], B = 3, mode = 'sum', ql = 2, qr = 10, V = 3;   // range add always adds 3
   var S;                                    // committed state { a, tag }
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'array split into blocks' });
   var vars = k.vars();
@@ -172,25 +172,19 @@ DSA.viz('p45-sqrt', function (body, k) {
     player.set(F);
   }
 
-  var inA = k.input({ label: 'array (4-12 numbers, 0-99)', value: typed.join(' '), width: 220, on: function (v) {
-    var a = k.ints(v, { min: 0, max: 99, minLen: 4, maxLen: 12 }); inA.bad(!a);
-    if (!a) return;
-    typed = a; B = Math.min(B, a.length); slB.input.max = a.length; slB.set(B);
-    reset(); layout(); run(false);
-  } });
-  var slB = k.slider({ label: 'block size B =', min: 2, max: typed.length, value: B, width: 140, on: function (v) { reblock(v); layout(); run(false); } });
-  var inQ = k.input({ label: 'range l r', value: ql + ' ' + qr, width: 90, on: function (v) {
+  var slB = k.slider({ label: 'block size B =', name: 'Block size B', min: 2, max: typed.length, value: B, width: 140, on: function (v) { reblock(v); layout(); run(false); },
+    help: 'How many cells share one stored total. The sum of 2 to 10 takes 5 steps at B = 3, 6 at B = 2 or 4, and 9 at B = 6 or 12, where every covered cell is an edge cell. Small B means many totals to add, large B means long edges, so the best is near √12 ≈ 3.' });
+  var inQ = k.input({ label: 'range l r', name: 'Range', value: ql + ' ' + qr, width: 90, help: 'The first and last cell, 0 to 11. Only the partly covered blocks at the two ends are read cell by cell; every block in between costs one step. In range add mode a new range is applied at once.', on: function (v) {
     var p = k.ints(v, { min: 0, max: 99, minLen: 2, maxLen: 2 });
     var ok = p && Math.min(p[0], p[1]) >= 0 && Math.max(p[0], p[1]) < S.a.length;
     inQ.bad(!ok); if (!ok) return;
     ql = Math.min(p[0], p[1]); qr = Math.max(p[0], p[1]); run(mode === 'add');
   } });
-  var seg = k.seg([['sum', 'range sum'], ['add', 'range add']], mode, function (v) { mode = v; run(false); });
-  var slV = k.slider({ label: 'add v =', min: -9, max: 9, value: V, width: 130, on: function (v) { V = v; } });
-  body.appendChild(k.tools(inA, slB));
-  body.appendChild(k.tools(seg, inQ, slV,
-    k.button('Run', function () { run(true); player.play(); }, 'primary'),
-    k.button('Reset values', function () { reset(); run(false); })));
+  var seg = k.seg([['sum', 'range sum'], ['add', 'range add']], mode, function (v) { mode = v; run(false); },
+    { name: 'Operation', help: '<b>range sum</b> adds up the cells from l to r. <b>range add</b> adds 3 to each of them: edge cells change one by one, but a fully covered block only gets +3 on its <b>tag</b>, so the update is as cheap as a query.' });
+  body.appendChild(k.tools(slB, seg, inQ,
+    k.button('Run', function () { run(true); player.play(); }, 'primary', 'Plays the operation. A range add is kept, so switch back to range sum afterwards: the sum now reads the tags too. Run the add twice and a tag reaches +6.'),
+    k.button('Reset', function () { reset(); run(false); })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['active', 'this step'], ['done', 'already counted'], ['frontier', 'covered by a block total'], ['dim', 'outside the range']]));
@@ -201,7 +195,7 @@ DSA.viz('p45-sqrt', function (body, k) {
 /* ---------- 2. Block size against cost, log-log ---------- */
 DSA.viz('p45-cost', function (body, k) {
   var W = p45narrow() ? 340 : 440, H = 230, X0 = 44, X1 = W - 12, Y0 = 14, Y1 = 190;
-  var e = 6, p = 50, design = 'sum';
+  var e = 6, p = 50, design = 'sum';   // n = 10^6, fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'cost against block size' });
   var vars = k.vars({ flash: false });
   var note = k.h('div', { class: 'viz-note' }, k.h('div'));
@@ -253,9 +247,10 @@ DSA.viz('p45-cost', function (body, k) {
       ? 'Each block keeps only its total. A query costs up to 2(B − 1) edge cells plus n/B block totals, so tiny blocks mean many totals and huge blocks mean long edges. The sum is smallest near B = √n, where a query costs about ' + fmt(3 * Math.sqrt(n)) + ' steps instead of the ' + fmt(plain) + ' of a plain loop.'
       : 'Each block keeps a sorted copy, to answer "how many values ≤ x" with one binary search per block. Queries now pay log₂ B per block and an update pays up to B to keep its block sorted, so the best block size moves away from √n (best here: B ≈ ' + fmt(best) + ').';
   }
-  var slN = k.slider({ label: 'array size n =', min: 2, max: 7, step: 0.5, value: e, width: 140, fmt: function (v) { return Math.round(Math.pow(10, v)).toLocaleString('en-US'); }, on: function (v) { e = v; slB.set(p); render(); } });
-  var slB = k.slider({ label: 'block size B =', min: 0, max: 100, value: p, width: 140, fmt: function () { return curB().toLocaleString('en-US'); }, on: function (v) { p = v; slB.set(v); render(); } });
-  body.appendChild(k.tools(slN, slB, k.seg([['sum', 'block totals'], ['sorted', 'sorted copy per block']], design, function (v) { design = v; render(); })));
+  var slB = k.slider({ label: 'block size B =', name: 'Block size B', min: 0, max: 100, value: p, width: 140, fmt: function () { return curB().toLocaleString('en-US'); }, on: function (v) { p = v; render(); },
+    help: 'Moves the dashed line along the curves. Slide it left and the query cost climbs, because there are n/B block totals to add; slide it right and it climbs again, because the two edge blocks hold up to 2(B − 1) cells. With block totals and n = 1,000,000 the low point is near √n: about 700, a little below 1,000 because there are two edge blocks.' });
+  body.appendChild(k.tools(slB, k.seg([['sum', 'block totals'], ['sorted', 'sorted copy per block']], design, function (v) { design = v; render(); },
+    { name: 'What a block stores', help: '<b>block totals</b>: a full block costs 1 step and an update 1. <b>sorted copy per block</b>: a full block costs a binary search, log₂ B steps, and an update must re-sort its block, up to B steps. The green dot, the cheapest B for one query plus one update, moves right, from about 700 to about 1,750, because fewer blocks now means fewer binary searches.' })));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['active', 'one query'], ['frontier', 'one update'], ['path', 'query + update'], ['done', 'cheapest B']]));
   body.appendChild(vars.el);
@@ -360,18 +355,13 @@ DSA.viz('p45-mo', function (body, k) {
     var b = Math.floor(Math.sqrt(n)), f = function (v) { return (v / 1e6).toFixed(1) + ' million'; };
     big.innerHTML = 'Same three orders on random data, n = 20,000 and 20,000 queries (computed in your browser): as given <b>' + f(p45moMoves(Q, b, 'given')) + '</b> moves, Mo <b>' + f(p45moMoves(Q, b, 'mo')) + '</b>, Mo with odd-even <b>' + f(p45moMoves(Q, b, 'oddeven')) + '</b>.';
   }
-  var inA = k.input({ label: 'array (4-12 numbers, 1-9)', value: a.join(' '), width: 200, on: function (v) {
-    var x = k.ints(v, { min: 1, max: 9, minLen: 4, maxLen: 12 }); inA.bad(!x); if (!x) return;
-    a = x;
-    var ok = qs.every(function (q) { return q[1] < a.length; });
-    if (!ok) { qs = qs.map(function (q) { return [Math.min(q[0], a.length - 1), Math.min(q[1], a.length - 1)]; }); inQ.input.value = qs.map(function (q) { return q[0] + '-' + q[1]; }).join(' '); }
-    player.set(build());
-  } });
-  var inQ = k.input({ label: 'queries l-r (up to 8)', value: qs.map(function (q) { return q[0] + '-' + q[1]; }).join(' '), width: 220, on: function (v) {
+  var inQ = k.input({ label: 'queries l-r (up to 8)', name: 'Queries', value: qs.map(function (q) { return q[0] + '-' + q[1]; }).join(' '), width: 220,
+    help: 'Each pair is one range of the 12 cells, from 0 to 11. Each query is a dot in the lower picture; the line joins them in the order they are answered, and every unit of its length is pointer moves.', on: function (v) {
     var p = p45pairs(v, a.length, 8); inQ.bad(!p); if (!p) return; qs = p; player.set(build());
   } });
-  body.appendChild(k.tools(inA, inQ));
-  body.appendChild(k.tools(k.seg([['given', 'as given'], ['mo', 'Mo order'], ['oddeven', 'Mo + odd-even']], how, function (v) { how = v; player.set(build()); })));
+  body.appendChild(k.tools(inQ));
+  body.appendChild(k.tools(k.seg([['given', 'as given'], ['mo', 'Mo order'], ['oddeven', 'Mo + odd-even']], how, function (v) { how = v; player.set(build()); },
+    { name: 'Query order', help: '<b>as given</b> answers in typed order, so the window can jump across the array between queries. <b>Mo order</b> groups queries by the block of l, then sorts by r, so R mostly moves forward. <b>odd-even</b> runs r downward in every other block, so R does not jump back to the start. Compare "moves so far" at the end: 103 as given, 27 in Mo order. Odd-even gains nothing on these 8 queries; the line under the figure shows it on a large input.' })));
   body.appendChild(k.stage(tape.el));
   body.appendChild(vars.el);
   body.appendChild(k.stage(plane));
@@ -424,16 +414,11 @@ DSA.viz('p45-offline', function (body, k) {
     qs.forEach(function (q, i) { o['#' + (i + 1) + ' [' + q[0] + ',' + q[1] + ']'] = i in f.ans ? f.ans[i] : '·'; });
     answers.set(o);
   }
-  var inA = k.input({ label: 'array (4-12 numbers, 1-9)', value: a.join(' '), width: 200, on: function (v) {
-    var x = k.ints(v, { min: 1, max: 9, minLen: 4, maxLen: 12 }); inA.bad(!x); if (!x) return;
-    a = x; qs = qs.map(function (q) { return [Math.min(q[0], a.length - 1), Math.min(q[1], a.length - 1)]; });
-    inQ.input.value = qs.map(function (q) { return q[0] + '-' + q[1]; }).join(' ');
-    player.set(build());
-  } });
-  var inQ = k.input({ label: 'queries l-r (up to 6)', value: qs.map(function (q) { return q[0] + '-' + q[1]; }).join(' '), width: 200, on: function (v) {
+  var inQ = k.input({ label: 'queries l-r (up to 6)', name: 'Queries', value: qs.map(function (q) { return q[0] + '-' + q[1]; }).join(' '), width: 200,
+    help: 'Each pair is one range of the 12 cells, from 0 to 11. The sweep answers them sorted by right end, whatever order you type, and a query is read off the moment r reaches its end. Try <code>0-11</code>: 5 distinct values, the 1s left in marks at the end.', on: function (v) {
     var p = p45pairs(v, a.length, 6); inQ.bad(!p); if (!p) return; qs = p; player.set(build());
   } });
-  body.appendChild(k.tools(inA, inQ));
+  body.appendChild(k.tools(inQ));
   body.appendChild(k.stage(tA.el, tM.el));
   body.appendChild(vars.el);
   body.appendChild(answers.el);
@@ -501,13 +486,16 @@ DSA.viz('p45-compress', function (body, k) {
       ? 'Sorted, duplicates dropped: ' + right.length + ' distinct values get ranks 0 to ' + (right.length - 1) + '. Equal values share a rank and the order is kept, so an array of size ' + right.length + ' can now stand in for values as large as ' + Math.max.apply(null, vals.map(Math.abs)).toLocaleString('en-US') + '. <b>lowerBound(' + probe + ') = ' + pr + '</b>: ' + pr + ' distinct value' + (pr === 1 ? ' is' : 's are') + ' smaller than ' + probe + (right.indexOf(probe) >= 0 ? ', and ' + probe + ' itself has rank ' + pr + '.' : '. ' + probe + ' is not in the list, so <code>Arrays.binarySearch</code> would return a negative number here; lowerBound still gives the right place.')
       : (nClash ? '<b>Bug:</b> ' + nClash + ' equal values got different numbers (red). A Fenwick tree counting "values smaller than x" would now count a copy of x as smaller than x. Sort, then drop duplicates, then look up.' : 'No duplicates in this input, so numbering the sorted list happens to work. Type a value twice to see it break.');
   }
-  var inV = k.input({ label: 'values (2-8 ints, any size)', value: vals.join(' '), width: 230, on: function (v) {
+  var inV = k.input({ label: 'values (2-8 ints, any size)', name: 'Values', value: vals.join(' '), width: 230,
+    help: 'Any whole numbers that fit in an int, negative too. However far apart they are, the ranks are always 0 to (distinct − 1), so an array that small can index them. Repeats share one rank.', on: function (v) {
     var p = parse(v); inV.bad(!p); err.textContent = p ? '' : 'Type 2 to 8 whole numbers that fit in an int.'; if (p) { vals = p; render(); }
   } });
-  var inP = k.input({ label: 'look up x', value: String(probe), width: 90, on: function (v) {
+  var inP = k.input({ label: 'look up x', name: 'Look up x', value: String(probe), width: 90,
+    help: 'Runs lowerBound(x) on the ranks: the number of distinct values smaller than x. For a value in the list that is its rank; for 8, which is missing, it is 2, the place 8 would go, where <code>Arrays.binarySearch</code> returns a negative number.', on: function (v) {
     var ok = /^-?\d{1,10}$/.test(v.trim()); inP.bad(!ok); if (ok) { probe = +v.trim(); render(); }
   } });
-  body.appendChild(k.tools(inV, inP, k.seg([['dedup', 'sort + drop duplicates'], ['bug', 'sort only (bug)']], mode, function (v) { mode = v; render(); })));
+  body.appendChild(k.tools(inV, inP, k.seg([['dedup', 'sort + drop duplicates'], ['bug', 'sort only (bug)']], mode, function (v) { mode = v; render(); },
+    { name: 'Compression', help: '<b>sort + drop duplicates</b> gives equal values one shared rank. <b>sort only</b> numbers every item by its place in the sorted list, so the two 42s get different numbers (red): a structure indexed by rank would then count one 42 as smaller than the other.' })));
   body.appendChild(err);
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
@@ -629,21 +617,17 @@ DSA.viz('p45-pst', function (body, k) {
     g.set({ node: ns, label: lb, badge: bd, edge: es });
   }
   function refresh() { player.set(mode === 'build' ? buildFrames() : queryFrames()); }
-  var inA = k.input({ label: 'array (2-8 numbers, 0-99)', value: a.join(' '), width: 190, on: function (v) {
-    var x = k.ints(v, { min: 0, max: 99, minLen: 2, maxLen: 8 }); inA.bad(!x); if (!x) return;
-    a = x; QL = Math.min(QL, a.length - 1); QR = Math.min(Math.max(QR, QL), a.length - 1); QK = Math.min(QK, QR - QL + 1);
-    inQ.input.value = QL + ' ' + QR + ' ' + QK;
-    prepare(); refresh();
-  } });
-  var inQ = k.input({ label: 'query l r k', value: QL + ' ' + QR + ' ' + QK, width: 110, on: function (v) {
+  var inQ = k.input({ label: 'query l r k', name: 'Query l r k', value: QL + ' ' + QR + ' ' + QK, width: 110,
+    help: 'The k-th smallest value in a[l..r] of the array 3 1 4 1 5 9 2 6 (positions 0 to 7). The walk uses versions r + 1 and l and goes left when the left child holds at least k values, so it takes one step per level whatever the range. Try <code>0 7 8</code>: the largest, 9.', on: function (v) {
     var x = k.ints(v, { min: 0, max: 99, minLen: 3, maxLen: 3 });
     var ok = x && x[0] <= x[1] && x[1] < a.length && x[2] >= 1 && x[2] <= x[1] - x[0] + 1;
     inQ.bad(!ok); err.textContent = ok ? '' : 'Need 0 ≤ l ≤ r < ' + a.length + ' and 1 ≤ k ≤ r − l + 1.';
     if (!ok) return;
     QL = x[0]; QR = x[1]; QK = x[2]; mode = 'query'; seg.set('query'); refresh();
   } });
-  var seg = k.seg([['build', 'build versions'], ['query', 'k-th smallest']], mode, function (v) { mode = v; refresh(); });
-  body.appendChild(k.tools(inA, inQ, seg));
+  var seg = k.seg([['build', 'build versions'], ['query', 'k-th smallest']], mode, function (v) { mode = v; refresh(); },
+    { name: 'View', help: '<b>build versions</b> plays the 8 inserts: each copies only the nodes on one root-to-leaf path (4 here) and shares the rest, shown by the v-badges. <b>k-th smallest</b> plays your query on the difference of two versions.' });
+  body.appendChild(k.tools(inQ, seg));
   body.appendChild(err);
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);

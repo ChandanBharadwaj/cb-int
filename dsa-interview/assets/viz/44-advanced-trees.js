@@ -84,7 +84,8 @@ function p44layout(T, W, o) {
 /* the typed-or-random tree control shared by every widget */
 function p44treeTools(k, o) {
   var err = k.h('div', { class: 'p44-err' });
-  var field = k.input({ label: 'parent of node 1, 2, 3, …', value: o.value, width: 210, on: apply });
+  var field = k.input({ label: 'parent of node 1, 2, 3, …', name: 'Parent list', value: o.value, width: 210, on: apply,
+    help: 'The k-th number is the parent of node k; node 0 is the root, and each parent must be a smaller number, so the list is always a tree (up to ' + o.maxN + ' nodes). ' + o.help });
   function show(T) {
     field.input.value = T.par.slice(1).join(' ');
     field.bad(false); err.textContent = '';
@@ -95,7 +96,7 @@ function p44treeTools(k, o) {
     if (r.err) { field.bad(true); err.textContent = r.err; return; }
     show(r.T);
   }
-  var bRand = k.button('Random tree', function () {
+  var bRand = k.button('Random', function () {
     show(p44random(o.randN || o.maxN, Math.random, o.maxLeaves, o.chainy || 0.3, o.maxH));
   });
   var el = k.h('div', k.tools(field, bRand), err);
@@ -109,7 +110,7 @@ DSA.viz('p44-lift', function (body, k) {
   var W = p44narrow() ? 340 : 440, LOG = 4, T, up, mode = 'lca', U = 9, V = 11, K = 9, tapNext = 'u';
   var g = null, holder = k.h('div'), gridHolder = k.h('div'), grid = null, L = null, frames = [];
   var vars = k.vars();
-  var tools = p44treeTools(k, { value: '0 1 2 3 4 5 6 7 8 1 10 3 12 5 14', maxN: 16, maxLeaves: p44narrow() ? 9 : 12, maxH: 10, chainy: 0.65, on: function (t) { build(t); rerun(); } });
+  var tools = p44treeTools(k, { value: '0 1 2 3 4 5 6 7 8 1 10 3 12 5 14', maxN: 16, maxLeaves: p44narrow() ? 9 : 12, maxH: 10, chainy: 0.65, help: 'Type <code>0 1 2 3 4 5 6 7 8 9</code>, a chain 10 deep: the table still has only the columns ↑1, ↑2, ↑4, ↑8, because any climb of up to 15 levels is a sum of those jumps.', on: function (t) { build(t); rerun(); } });
 
   function build(t) {
     T = t; up = [];
@@ -219,11 +220,13 @@ DSA.viz('p44-lift', function (body, k) {
     vars.set(o);
   }
 
-  var kSlider = k.slider({ label: 'k', min: 0, max: 15, value: K, width: 140, on: function (x) { K = x; if (mode === 'kth') rerun(); } });
+  var kSlider = k.slider({ label: 'k', name: 'k (steps up)', min: 0, max: 15, value: K, width: 140, on: function (x) { K = x; if (mode === 'kth') rerun(); },
+    help: 'Shown in k-th ancestor mode: how far up to climb from u. The number of jumps is the number of 1 bits in k, so k = 15 takes 4 jumps and k = 8 takes 1. Set k above u\'s depth and a jump leaves the tree: the answer is −1.' });
   kSlider.style.display = 'none';
   var seg = k.seg([['lca', 'LCA of two nodes'], ['kth', 'k-th ancestor']], mode, function (m) {
     mode = m; kSlider.style.display = m === 'kth' ? '' : 'none'; rerun();
-  });
+  }, { name: 'Query', help: '<b>LCA of two nodes</b> first lifts the deeper node to the same depth, then jumps both up together only while they would land on different nodes, so they stop just below the answer. <b>k-th ancestor</b> climbs from u alone, one table jump per 1 bit of k.' });
+  k.explain('Tap a node', 'In LCA mode taps alternate between u and v; in k-th ancestor mode a tap sets u. The table cell each jump reads lights up: every jump is one lookup.');
   body.appendChild(tools.el);
   body.appendChild(k.tools(seg, kSlider));
   body.appendChild(k.split(k.stage(holder), k.h('div', k.h('div', { class: 'viz-label', html: 'jump table <code>up[k][v]</code> = the <code>2^k</code>-th ancestor' }), gridHolder)));
@@ -239,7 +242,7 @@ DSA.viz('p44-euler', function (body, k) {
   var W = p44narrow() ? 340 : 440, T, g = null, holder = k.h('div'), frames = [], selA = 1, selB = 8, tapNext = 'a';
   var tape = k.tape({ name: 'node with entry time t (t = position)', ptrRows: 2 });
   var vars = k.vars();
-  var tools = p44treeTools(k, { value: '0 0 1 1 2 2 4 4 5 6 6', maxN: 12, maxLeaves: p44narrow() ? 7 : 9, maxH: 6, on: function (t) { build(t); run(); } });
+  var tools = p44treeTools(k, { value: '0 0 1 1 2 2 4 4 5 6 6', maxN: 12, maxLeaves: p44narrow() ? 7 : 9, maxH: 6, help: 'The DFS replays on your tree. Whatever its shape, each subtree still ends up as one unbroken block of the array, because the DFS finishes a subtree before it leaves it.', on: function (t) { build(t); run(); } });
 
   function build(t) {
     T = t;
@@ -319,6 +322,7 @@ DSA.viz('p44-euler', function (body, k) {
   body.appendChild(k.stage(holder));
   body.appendChild(tape.el);
   body.appendChild(vars.el);
+  k.explain('Tap a node', 'Taps alternate. The first picks A and jumps to the end of the DFS: A\'s subtree lights up as the positions tin[A] to tout[A]. The second picks B and runs the ancestor test tin[A] ≤ tin[B] ≤ tout[A], two comparisons with no walking.');
   body.appendChild(k.legend([['active', 'current node'], ['frontier', 'on the stack'], ['done', 'finished'], ['path', 'inside the chosen subtree'], ['compare', 'second node']]));
   build(tools.T);
   var player = k.player({ frames: [], draw: draw, interval: 1000 });
@@ -330,7 +334,7 @@ DSA.viz('p44-hld', function (body, k) {
   var narrow = p44narrow(), W = narrow ? 340 : 440, T, A = 12, B = 14, tapNext = 'a', frames = [];
   var heavy, head, pos, size, chainOf, chains, svgHolder = k.h('div'), g = null, strip = null, cells = [], TH = 0;
   var vars = k.vars();
-  var tools = p44treeTools(k, { value: '0 0 1 1 2 3 3 4 5 6 6 7 8 9 10', maxN: 16, maxLeaves: narrow ? 9 : 12, maxH: 7, chainy: 0.45, on: function (t) { build(t); run(); } });
+  var tools = p44treeTools(k, { value: '0 0 1 1 2 3 3 4 5 6 6 7 8 9 10', maxN: 16, maxLeaves: narrow ? 9 : 12, maxH: 7, chainy: 0.45, help: 'The chains are rebuilt on your tree. Watch "most chains on any root path": it stays small, near log₂ n, because every light edge leads into a subtree at most half the size.', on: function (t) { build(t); run(); } });
 
   function decompose() {
     var n = T.n; heavy = []; head = []; pos = []; size = []; chainOf = []; chains = [];
@@ -427,6 +431,7 @@ DSA.viz('p44-hld', function (body, k) {
   body.appendChild(tools.el);
   body.appendChild(k.stage(svgHolder));
   body.appendChild(vars.el);
+  k.explain('Tap a node', 'Taps alternate between the path ends a and b, and the query replays. Each chain the path touches is one block of the array, so "range queries" counts the chains the path touches.');
   body.appendChild(k.legend([['frontier', 'heavy edge'], ['active', 'range being queried'], ['path', 'ranges done'], ['compare', 'light edge crossed']]));
   build(tools.T);
   var player = k.player({ frames: [], draw: draw, interval: 1600 });
@@ -437,7 +442,7 @@ DSA.viz('p44-hld', function (body, k) {
 DSA.viz('p44-reroot', function (body, k) {
   var W = p44narrow() ? 340 : 440, T, g = null, holder = k.h('div'), frames = [], check = -1;
   var vars = k.vars();
-  var tools = p44treeTools(k, { value: '0 0 1 1 2 2 2 4 6 6', maxN: 12, maxLeaves: p44narrow() ? 8 : 10, maxH: 6, on: function (t) { build(t); run(); } });
+  var tools = p44treeTools(k, { value: '0 0 1 1 2 2 2 4 6 6', maxN: 12, maxLeaves: p44narrow() ? 8 : 10, maxH: 6, help: 'Both passes rerun on your tree. Together they find every node\'s answer in O(n), instead of one BFS per node.', on: function (t) { build(t); run(); } });
   function build(t) {
     T = t;
     var L = p44layout(T, W, { dy: 58, top: 40, bottom: 22, maxDx: 64 });
@@ -507,6 +512,7 @@ DSA.viz('p44-reroot', function (body, k) {
   body.appendChild(tools.el);
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);
+  k.explain('Tap a node', 'Jumps to the end and checks that node: a real BFS from it adds up its distances, and the sum matches the answer rerooting found by sliding across edges.');
   body.appendChild(k.legend([['active', 'new root / current node'], ['done', 'one edge closer'], ['frontier', 'one edge farther'], ['compare', 'children read in pass 1'], ['path', 'all answers known']]));
   build(tools.T);
   var player = k.player({ frames: [], draw: draw, interval: 1500 });
@@ -517,7 +523,7 @@ DSA.viz('p44-reroot', function (body, k) {
 DSA.viz('p44-diam', function (body, k) {
   var W = p44narrow() ? 340 : 440, T, g = null, holder = k.h('div'), frames = [], S = 3;
   var vars = k.vars();
-  var tools = p44treeTools(k, { value: '0 0 1 1 3 3 2 6 7 4 5 9 0 13', maxN: 16, maxLeaves: p44narrow() ? 9 : 12, maxH: 7, on: function (t) { build(t); run(); } });
+  var tools = p44treeTools(k, { value: '0 0 1 1 3 3 2 6 7 4 5 9 0 13', maxN: 16, maxLeaves: p44narrow() ? 9 : 12, maxH: 7, help: 'Both BFS rounds rerun on your tree. A chain such as <code>0 1 2 3 4</code> is its own diameter: 6 nodes, length 5, and two centres, because an odd length has no single middle node.', on: function (t) { build(t); run(); } });
   function build(t) {
     T = t;
     if (S >= T.n) S = 0;
@@ -573,6 +579,7 @@ DSA.viz('p44-diam', function (body, k) {
   body.appendChild(tools.el);
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);
+  k.explain('Tap a node', 'Starts round 1 there. Round 1 may end at a different far node, but round 2 from it always finds a path of the same length: the diameter does not depend on where you start.');
   body.appendChild(k.legend([['compare', 'BFS start'], ['frontier', 'newest layer'], ['done', 'reached'], ['active', 'farthest node'], ['path', 'diameter'], ['bad', 'centre']]));
   build(tools.T);
   var player = k.player({ frames: [], draw: draw, interval: 1100 });
@@ -583,7 +590,7 @@ DSA.viz('p44-diam', function (body, k) {
 DSA.viz('p44-centroid', function (body, k) {
   var W = p44narrow() ? 340 : 440, T, g = null, holder = k.h('div'), frames = [];
   var vars = k.vars();
-  var tools = p44treeTools(k, { value: '0 1 2 3 4 5 6 3 8 1 10 5 12 13 7', maxN: 16, maxLeaves: p44narrow() ? 9 : 12, maxH: 8, chainy: 0.6, on: function (t) { build(t); run(); } });
+  var tools = p44treeTools(k, { value: '0 1 2 3 4 5 6 3 8 1 10 5 12 13 7', maxN: 16, maxLeaves: p44narrow() ? 9 : 12, maxH: 8, chainy: 0.6, help: 'The decomposition reruns on your tree. Type the chain <code>0 1 2 3 4 5 6 7</code>: it is 8 deep but needs only 4 centroid levels, because each cut leaves pieces of at most half the size.', on: function (t) { build(t); run(); } });
   function build(t) {
     T = t;
     var L = p44layout(T, W, { dy: 44, top: 36, bottom: 22, maxDx: 60 });

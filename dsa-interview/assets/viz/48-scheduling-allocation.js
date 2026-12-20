@@ -142,7 +142,7 @@ function p48cpuMetrics(jobs, r) {
 DSA.viz('p48-cpu', function (body, k) {
   var NARROW = p48narrow(), W = NARROW ? 340 : 440, XL = 26, XR = W - 8;
   var arr = [0, 1, 2, 3, 6], len = [8, 4, 2, 1, 3], pri = [3, 1, 2, 1, 2];
-  var policy = 'fcfs', quantum = 2, aging = 0;
+  var policy = 'fcfs', quantum = 2, aging = 0;   // arrivals and priorities are fixed; aging off
   var NAMES = { fcfs: 'FCFS', sjf: 'SJF', srpt: 'SRPT', rr: 'RR', prio: 'Priority', mlfq: 'MLFQ' };
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' 200', role: 'img', 'aria-label': 'Gantt chart: one row per job, coloured where the job has the CPU' });
   var vars = k.vars();
@@ -202,30 +202,20 @@ DSA.viz('p48-cpu', function (body, k) {
     player.set(fr);
     table();
     qS.style.display = policy === 'rr' ? '' : 'none';
-    agS.style.display = policy === 'prio' ? '' : 'none';
   }
 
-  function field(label, val, lo, hi, set) {
-    var f = k.input({ label: label, value: val.join(' '), width: 120, on: function (v) {
-      var a = k.ints(v, { min: lo, max: hi, maxLen: 6 });
-      var ok = a && a.length === arr.length || (a && set === 'arr');
-      f.bad(!a); if (!a) return;
-      if (set === 'arr') { arr = a; while (len.length < a.length) len.push(2); while (pri.length < a.length) pri.push(2); len = len.slice(0, a.length); pri = pri.slice(0, a.length); fLen.input.value = len.join(' '); fPri.input.value = pri.join(' '); }
-      else if (a.length !== arr.length) { f.bad(true); return; }
-      else if (set === 'len') len = a; else pri = a;
-      fLen.bad(false); fPri.bad(false);
-      refresh();
+  var fLen = k.input({ label: 'Lengths of A to E', name: 'Lengths', value: len.join(' '), width: 140,
+    help: 'Five numbers, 1 to 9: how long each job runs. The jobs arrive at t = 0, 1, 2, 3 and 6. Make A short, as in <code>1 4 2 1 3</code>, and the FCFS average wait falls from 7.4 to 1.8, close to SRPT\'s 1.2, because no short job is stuck behind a long one any more.', on: function (v) {
+      var a = k.ints(v, { min: 1, max: 9, minLen: 5, maxLen: 5 });
+      fLen.bad(!a); if (!a) return;
+      len = a; refresh();
     } });
-    return f;
-  }
-  var fArr = field('Arrival times (A B C …)', arr, 0, 20, 'arr');
-  var fLen = field('Lengths', len, 1, 9, 'len');
-  var fPri = field('Priorities (1 = high)', pri, 1, 5, 'pri');
-  var seg = k.seg([['fcfs', 'FCFS'], ['sjf', 'SJF'], ['srpt', 'SRPT'], ['rr', 'RR'], ['prio', 'Priority'], ['mlfq', 'MLFQ']], policy, function (v) { policy = v; refresh(); });
-  var qS = k.slider({ label: 'Quantum', min: 1, max: 5, value: quantum, width: 140, on: function (v) { quantum = v; refresh(); } });
-  var agS = k.slider({ label: 'Aging every', min: 0, max: 8, value: aging, width: 140, fmt: function (v) { return v ? v + ' ticks' : 'off'; }, on: function (v) { aging = v; refresh(); } });
-  body.appendChild(k.tools(fArr, fLen, fPri));
-  body.appendChild(k.tools(seg, qS, agS));
+  var seg = k.seg([['fcfs', 'FCFS'], ['sjf', 'SJF'], ['srpt', 'SRPT'], ['rr', 'RR'], ['prio', 'Priority'], ['mlfq', 'MLFQ']], policy, function (v) { policy = v; refresh(); },
+    { name: 'Policy', help: 'Which waiting job gets the CPU. <b>FCFS</b> by arrival, <b>SJF</b> the shortest, <b>SRPT</b> the least work left (and it preempts), <b>RR</b> takes turns, <b>Priority</b> uses the fixed priorities 3 1 2 1 2 (1 = most important), <b>MLFQ</b> demotes jobs that use a whole slice. The table below scores all six on the same jobs; the best value in each column is green.' });
+  var qS = k.slider({ label: 'Quantum', min: 1, max: 5, value: quantum, width: 140, on: function (v) { quantum = v; refresh(); },
+    help: 'RR only: how many ticks a job runs before it goes to the back of the queue. Quantum 1 gives RR its best response time, because every job gets a turn quickly; raise it to 5 and RR behaves more and more like FCFS.' });
+  body.appendChild(k.tools(fLen));
+  body.appendChild(k.tools(seg, qS));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   var player = k.player({ frames: [], draw: draw, interval: 700 });
@@ -238,7 +228,7 @@ DSA.viz('p48-cpu', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p48-pool', function (body, k) {
   var NARROW = p48narrow(), W = NARROW ? 340 : 440;
-  var core = 2, max = 4, qkind = 'bounded', QCAP = 3, policy = 'abort', taskLen = 3, KEEP = 2;
+  var core = 2, max = 4, qkind = 'bounded', QCAP = 3, policy = 'abort', taskLen = 3, KEEP = 2;   // core, task time and arrivals are fixed
   var arrivals = [3, 3, 3, 2, 0, 0, 0, 0, 0, 0];
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' 200', role: 'img', 'aria-label': 'worker threads, the task queue and the caller' });
   var vars = k.vars();
@@ -272,7 +262,7 @@ DSA.viz('p48-pool', function (body, k) {
       }
       c.callerRan++; log.push('#' + id + ': <b>the caller runs it itself</b> (CallerRunsPolicy) and cannot submit more for ' + taskLen + ' ticks'); return 'caller';
     }
-    snap('Tasks arrive at the pool each tick (your list), each takes ' + taskLen + ' ticks. Core ' + core + ', max ' + max + ', ' + (qkind === 'unbounded' ? 'unbounded LinkedBlockingQueue' : qkind === 'bounded' ? 'ArrayBlockingQueue(' + QCAP + ')' : 'SynchronousQueue') + '. Press Play.');
+    snap('Tasks arrive at the pool: 3, 3, 3 and 2 in the first four ticks; each takes ' + taskLen + ' ticks. Core ' + core + ', max ' + max + ', ' + (qkind === 'unbounded' ? 'unbounded LinkedBlockingQueue' : qkind === 'bounded' ? 'ArrayBlockingQueue(' + QCAP + ')' : 'SynchronousQueue') + '. Press Play.');
     var horizon = arrivals.length + 14;
     for (t = 0; t < horizon; t++) {
       for (var a = 0; a < (arrivals[t] || 0); a++) outside.push(nextId++);
@@ -331,16 +321,13 @@ DSA.viz('p48-pool', function (body, k) {
     vars.set({ t: f.t < 0 ? '–' : f.t, threads: f.workers.length, queued: f.queue.length, done: f.c.done, rejected: f.c.rejected, dropped: f.c.discarded, 'caller ran': f.c.callerRan });
   }
 
-  var inp = k.input({ label: 'Tasks arriving per tick', value: arrivals.join(' '), width: 170, on: function (v) {
-    var a = k.ints(v, { min: 0, max: 6, maxLen: 12 }); inp.bad(!a); if (!a) return; arrivals = a; refresh();
-  } });
-  var sCore = k.slider({ label: 'Core', min: 1, max: 4, value: core, width: 130, on: function (v) { core = v; if (max < core) { max = core; sMax.set(max); } refresh(); } });
-  var sMax = k.slider({ label: 'Max', min: 1, max: 6, value: max, width: 130, on: function (v) { max = Math.max(v, core); sMax.set(max); refresh(); } });
-  var sLen = k.slider({ label: 'Task time', min: 1, max: 6, value: taskLen, width: 130, fmt: function (v) { return v + ' ticks'; }, on: function (v) { taskLen = v; refresh(); } });
-  var segQ = k.seg([['unbounded', 'Unbounded queue'], ['bounded', 'Bounded (3)'], ['sync', 'SynchronousQueue']], qkind, function (v) { qkind = v; refresh(); });
-  var segP = k.seg([['abort', 'Abort'], ['caller', 'CallerRuns'], ['discard', 'Discard'], ['oldest', 'DiscardOldest']], policy, function (v) { policy = v; refresh(); });
-  body.appendChild(k.tools(inp, sLen));
-  body.appendChild(k.tools(sCore, sMax));
+  var sMax = k.slider({ label: 'Max threads', min: 2, max: 6, value: max, width: 130, on: function (v) { max = v; refresh(); },
+    help: 'The most threads the pool may run (core is 2). Extra threads start only when the queue refuses a task, so with a bounded queue a higher max means fewer rejections. With the unbounded queue it changes nothing: the queue never refuses, so only the 2 core threads ever run.' });
+  var segQ = k.seg([['unbounded', 'Unbounded queue'], ['bounded', 'Bounded (3)'], ['sync', 'SynchronousQueue']], qkind, function (v) { qkind = v; refresh(); },
+    { name: 'Queue', help: 'Where a task waits once the 2 core threads are busy. <b>Unbounded</b>: it always queues, so the queue grows and no extra thread starts. <b>Bounded (3)</b>: 3 wait, then extra threads start, then tasks are rejected. <b>SynchronousQueue</b> holds nothing: every task needs an idle or a new thread at once.' });
+  var segP = k.seg([['abort', 'Abort'], ['caller', 'CallerRuns'], ['discard', 'Discard'], ['oldest', 'DiscardOldest']], policy, function (v) { policy = v; refresh(); },
+    { name: 'Rejection policy', help: 'What happens to a task when the queue is full and max threads are busy. <b>Abort</b> throws <code>RejectedExecutionException</code>. <b>CallerRuns</b> runs it on the submitting thread, which then cannot submit more: natural backpressure. <b>Discard</b> drops the new task silently; <b>DiscardOldest</b> drops the oldest queued one instead.' });
+  body.appendChild(k.tools(sMax));
   body.appendChild(k.tools(segQ));
   body.appendChild(k.tools(segP));
   body.appendChild(k.stage(svg));
@@ -355,7 +342,7 @@ DSA.viz('p48-pool', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p48-pinv', function (body, k) {
   var NARROW = p48narrow(), W = NARROW ? 340 : 440, XL = 70, XR = W - 8;
-  var proto = 'none', mLen = 6, hArr = 2;
+  var proto = 'none', mLen = 6, hArr = 2;   // H always arrives at t = 2
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' 150', role: 'img', 'aria-label': 'timeline of three tasks sharing one lock' });
   var vars = k.vars();
   var NAMES = ['H (high)', 'M (medium)', 'L (low)'], PRIO = [3, 2, 1];
@@ -423,11 +410,12 @@ DSA.viz('p48-pinv', function (body, k) {
     vars.set({ t: f.t, 'lock held by': f.holder < 0 ? 'nobody' : 'HML'[f.holder], 'H blocked': f.blockedH + ' ticks', 'H done at': f.fin[0] < 0 ? '–' : f.fin[0] });
   }
 
-  var seg = k.seg([['none', 'No protocol'], ['inherit', 'Priority inheritance'], ['ceiling', 'Priority ceiling']], proto, function (v) { proto = v; refresh(); });
-  var sM = k.slider({ label: 'M\u2019s work', min: 0, max: 12, value: mLen, width: 140, fmt: function (v) { return v + ' ticks'; }, on: function (v) { mLen = v; refresh(); } });
-  var sH = k.slider({ label: 'H arrives at', min: 1, max: 3, value: hArr, width: 130, on: function (v) { hArr = v; refresh(); } });
+  var seg = k.seg([['none', 'No protocol'], ['inherit', 'Priority inheritance'], ['ceiling', 'Priority ceiling']], proto, function (v) { proto = v; refresh(); },
+    { name: 'Lock protocol', help: '<b>No protocol</b>: L holds the lock at low priority, so M preempts it and H waits for M too. <b>Priority inheritance</b>: once H blocks on the lock, L runs at H\'s priority until it releases it. <b>Priority ceiling</b>: L runs at H\'s priority from the moment it takes the lock, so M never gets in.' });
+  var sM = k.slider({ label: 'M\u2019s work', name: 'M\u2019s work', min: 0, max: 12, value: mLen, width: 140, fmt: function (v) { return v + ' ticks'; }, on: function (v) { mLen = v; refresh(); },
+    help: 'How long the medium task runs. M never touches the lock, yet with no protocol "H blocked" grows by one tick for each tick of M: the inversion is unbounded. With inheritance or ceiling the slider no longer changes H\'s wait.' });
   body.appendChild(k.tools(seg));
-  body.appendChild(k.tools(sM, sH));
+  body.appendChild(k.tools(sM));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([[null, 'running (framed = holding the lock)'], ['bad', 'blocked on the lock']]));
   body.appendChild(vars.el);
@@ -555,11 +543,14 @@ DSA.viz('p48-pack', function (body, k) {
     vars.set({ placed: pods.length - pend.length - wait.length, pending: pend.length, 'free CPU (all nodes)': tc, 'free GB (all nodes)': tm });
   }
 
-  var inp = k.input({ label: 'Pods as cpu/memGB', value: '2/4 2/4 2/4 1/2 1/2 1/2 6/12', width: 220, on: function (v) {
+  var inp = k.input({ label: 'Pods as cpu/memGB', name: 'Pods', value: '2/4 2/4 2/4 1/2 1/2 1/2 6/12', width: 220,
+    help: 'Each pod as CPU/GB, placed in the order typed. A pod fits on a node only if both its CPU and its memory fit, so a node can be full on memory with CPU to spare.', on: function (v) {
     var a = p48parsePods(v); inp.bad(!a); if (!a) return; pods = a; refresh();
   } });
-  var sN = k.slider({ label: 'Nodes (8 CPU, 16 GB)', min: 1, max: 4, value: nodes, width: 150, on: function (v) { nodes = v; refresh(); } });
-  var seg = k.seg([['ff', 'First fit'], ['ffd', 'FFD'], ['best', 'Best (MostAllocated)'], ['worst', 'Worst (LeastAllocated)']], rule, function (v) { rule = v; refresh(); });
+  var sN = k.slider({ label: 'Nodes (8 CPU, 16 GB)', name: 'Nodes', min: 1, max: 4, value: nodes, width: 150, on: function (v) { nodes = v; refresh(); },
+    help: 'How many identical nodes there are. With fewer nodes the placement rule matters more: a bad rule leaves a pod Pending while the free space, split across nodes, would hold it.' });
+  var seg = k.seg([['ff', 'First fit'], ['ffd', 'FFD'], ['best', 'Best (MostAllocated)'], ['worst', 'Worst (LeastAllocated)']], rule, function (v) { rule = v; refresh(); },
+    { name: 'Placement rule', help: '<b>First fit</b>: the first node with room. <b>FFD</b>: the same, after sorting pods biggest first. <b>Best (MostAllocated)</b>: the fullest node that fits, which keeps other nodes empty for big pods. <b>Worst (LeastAllocated)</b>: the emptiest node, which spreads load but leaves every node half full.' });
   body.appendChild(k.tools(inp, sN));
   body.appendChild(k.tools(seg));
   body.appendChild(k.stage(svg));
@@ -575,7 +566,7 @@ DSA.viz('p48-pack', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p48-drf', function (body, k) {
   var NARROW = p48narrow(), W = NARROW ? 340 : 440;
-  var cap = [9, 18], users = [[1, 4], [3, 1], null];
+  var cap = [9, 18], users = [[1, 4], [3, 1], null];   // the paper's cluster; no third user
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' 200', role: 'img', 'aria-label': 'cluster CPU and memory bars split between users, and each user\u2019s dominant share' });
   var vars = k.vars();
 
@@ -638,9 +629,8 @@ DSA.viz('p48-drf', function (body, k) {
     vars.set(v);
   }
 
-  function vec(label, i, val) {
-    var f = k.input({ label: label, value: val, width: 110, on: function (v) {
-      if (i === 2 && !v.trim()) { users[2] = null; f.bad(false); refresh(); return; }
+  function vec(label, i, val, help) {
+    var f = k.input({ label: label, name: 'User ' + 'AB'[i] + ' task', value: val, width: 110, help: help, on: function (v) {
       var m = /^\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(v);
       var ok = m && +m[1] >= 1 && +m[1] <= 8 && +m[2] >= 1 && +m[2] <= 16;
       f.bad(!ok); if (!ok) return;
@@ -648,10 +638,9 @@ DSA.viz('p48-drf', function (body, k) {
     } });
     return f;
   }
-  var sC = k.slider({ label: 'Cluster CPU', min: 2, max: 24, value: cap[0], width: 140, on: function (v) { cap[0] = v; refresh(); } });
-  var sM = k.slider({ label: 'Cluster GB', min: 2, max: 36, value: cap[1], width: 140, on: function (v) { cap[1] = v; refresh(); } });
-  body.appendChild(k.tools(vec('User A task cpu/GB', 0, '1/4'), vec('User B task', 1, '3/1'), vec('User C (blank = none)', 2, '')));
-  body.appendChild(k.tools(sC, sM));
+  body.appendChild(k.tools(
+    vec('User A task cpu/GB', 0, '1/4', 'What one of A\'s tasks needs, as CPU/GB (1 to 8 CPU, 1 to 16 GB), on a cluster of 9 CPU and 18 GB. Its dominant resource is the one it takes the larger share of: 1/4 is 11% of the CPU but 22% of the memory, so A is memory-heavy.'),
+    vec('User B task', 1, '3/1', 'What one of B\'s tasks needs. Make B the same as A, say <code>1/4</code>, and DRF alternates between them and splits the cluster evenly; make it different and each ends with the same share of its own dominant resource.')));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   var player = k.player({ frames: [], draw: draw, interval: 1300 });
@@ -751,11 +740,14 @@ DSA.viz('p48-dag', function (body, k) {
     gantt.appendChild(k.s('line', { class: 'p48-cur', x1: sx(f.t), x2: sx(f.t), y1: 0, y2: m * RH + 6 }));
     vars.set({ t: f.t, ready: f.ready.map(function (x) { return P48L[x]; }).join(' ') || '–', 'critical path': res.cp, workers: m });
   }
-  var inp = k.input({ label: 'Lengths of A to H', value: dur.join(' '), width: 170, on: function (v) {
+  var inp = k.input({ label: 'Lengths of A to H', name: 'Lengths', value: dur.join(' '), width: 170,
+    help: 'Eight numbers, 1 to 9: how long each step takes. The critical path (the longest dependent chain) is recomputed, and no schedule can finish before it. Make A 9 long, as in <code>9 2 2 4 6 1 2 2</code>, and the critical path grows from 13 to 19, because A starts the longest chain.', on: function (v) {
     var a = k.ints(v, { min: 1, max: 9, minLen: 8, maxLen: 8 }); inp.bad(!a); if (!a) return; dur = a; refresh();
   } });
-  var sM = k.slider({ label: 'Workers', min: 1, max: 4, value: m, width: 130, on: function (v) { m = v; refresh(); } });
-  var seg = k.seg([['cp', 'Longest path first'], ['spt', 'Shortest task first'], ['abc', 'Alphabetical']], rule, function (v) { rule = v; refresh(); });
+  var sM = k.slider({ label: 'Workers', min: 1, max: 4, value: m, width: 130, on: function (v) { m = v; refresh(); },
+    help: 'How many build agents run steps in parallel. The end time can never beat the larger of two bounds: the critical path (13) and total work / workers. 1 worker takes the total work, 22; from 2 workers on, the critical path is the limit.' });
+  var seg = k.seg([['cp', 'Longest path first'], ['spt', 'Shortest task first'], ['abc', 'Alphabetical']], rule, function (v) { rule = v; refresh(); },
+    { name: 'Priority rule', help: 'Which ready step a free worker takes. <b>Longest path first</b> starts the steps with the most work still behind them, so the critical path never waits. <b>Shortest task first</b> clears quick steps but can start the critical chain late. <b>Alphabetical</b> ignores the graph: a baseline.' });
   key.innerHTML = TASKS.map(function (t, i) { return '<b>' + P48L[i] + '</b> ' + t; }).join(' \u00b7 ');
   body.appendChild(k.tools(inp, sM));
   body.appendChild(k.tools(seg));
@@ -804,7 +796,7 @@ function p48hpaSim(load, o) {
 
 DSA.viz('p48-hpa', function (body, k) {
   var NARROW = p48narrow(), W = NARROW ? 340 : 440, H = 230, XL = 30, XR = W - 8, YT = 14, YB = 194;
-  var shape = 'spike', target = 60, tol = 0.1, stab = 300, startup = 60, countStarting = true, CAP = 100, STEPS = 240;
+  var shape = 'spike', target = 60, tol = 0.1, stab = 300, startup = 60, countStarting = true, CAP = 100, STEPS = 240;   // target 60% and a 60 s pod startup are fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'replicas over one hour against the load' });
   var vars = k.vars({ flash: false });
   var out = k.h('div', { class: 'p48-out' });
@@ -850,15 +842,16 @@ DSA.viz('p48-hpa', function (body, k) {
     out.innerHTML = 'Each pod serves ' + CAP + ' req/s at 100% CPU; the target keeps it at ' + target + '%. Every 15 s: desired = ceil(current \u00d7 utilization / ' + target + '%), skipped within \u00b1' + Math.round(tol * 100) + '%. ' +
       (r.events > 40 ? '<span class="bad">The replica count is flapping: ' + r.events + ' changes in an hour.</span>' : r.overSec > 300 ? '<span class="bad">Load exceeded ready capacity for ' + (r.overSec / 60).toFixed(1) + ' minutes (red bands): requests queue and p99 latency climbs.</span>' : '<span class="ok">Stable: ' + r.events + ' changes, ' + (r.overSec / 60).toFixed(1) + ' minutes overloaded.</span>');
   }
-  var segL = k.seg([['spike', 'Spike'], ['noisy', 'Noisy steady'], ['wave', 'Slow wave']], shape, function (v) { shape = v; render(); });
-  var segC = k.seg([[true, 'Starting pods count as idle (HPA)'], [false, 'Ignore starting pods (naive)']], countStarting, function (v) { countStarting = v; render(); });
-  var sT = k.slider({ label: 'Target CPU', min: 40, max: 90, step: 5, value: target, width: 140, fmt: function (v) { return v + '%'; }, on: function (v) { target = v; render(); } });
-  var sTol = k.slider({ label: 'Tolerance', min: 0, max: 0.3, step: 0.05, value: tol, width: 140, fmt: function (v) { return '\u00b1' + Math.round(v * 100) + '%'; }, on: function (v) { tol = v; render(); } });
-  var sS = k.slider({ label: 'Scale-down window', min: 0, max: 600, step: 30, value: stab, width: 140, fmt: function (v) { return v + ' s'; }, on: function (v) { stab = v; render(); } });
-  var sU = k.slider({ label: 'Pod startup', min: 0, max: 180, step: 15, value: startup, width: 140, fmt: function (v) { return v + ' s'; }, on: function (v) { startup = v; render(); } });
+  var segL = k.seg([['spike', 'Spike'], ['noisy', 'Noisy steady'], ['wave', 'Slow wave']], shape, function (v) { shape = v; render(); },
+    { name: 'Load', help: 'The traffic over the hour. <b>Spike</b>: a jump from 400 to 1,500 req/s for 15 minutes, which tests delay. <b>Noisy steady</b>: 900 req/s with ±15% noise, which tests flapping. <b>Slow wave</b>: a smooth rise and fall that a good loop just follows.' });
+  var segC = k.seg([[true, 'Starting pods count as idle (HPA)'], [false, 'Ignore starting pods (naive)']], countStarting, function (v) { countStarting = v; render(); },
+    { name: 'Starting pods', help: 'A new pod takes 60 s to start. The <b>HPA</b> counts starting pods as idle when it scales up, so it does not ask again for pods that are already coming. The <b>naive</b> loop sees only the busy ready pods for that minute, keeps adding, and on the Spike overshoots to the maximum of 40.' });
+  var sTol = k.slider({ label: 'Tolerance', min: 0, max: 0.3, step: 0.05, value: tol, width: 140, fmt: function (v) { return '\u00b1' + Math.round(v * 100) + '%'; }, on: function (v) { tol = v; render(); },
+    help: 'The loop skips any change while CPU is within this band of the 60% target. Set it to 0 on Noisy steady and "scaling changes" jumps from 5 to 15, because every wobble now counts.' });
+  var sS = k.slider({ label: 'Scale-down window', min: 0, max: 600, step: 30, value: stab, width: 140, fmt: function (v) { return v + ' s'; }, on: function (v) { stab = v; render(); },
+    help: 'Before removing pods the loop uses the highest recommendation of this many past seconds. A long window keeps pods after a spike (more pod-hours); 0 lets every dip remove pods at once, so on Noisy steady the count flaps nearly every 15 s.' });
   body.appendChild(k.tools(segL));
-  body.appendChild(k.tools(sT, sTol));
-  body.appendChild(k.tools(sS, sU));
+  body.appendChild(k.tools(sTol, sS));
   body.appendChild(k.tools(segC));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['active', 'replicas'], ['done', 'ready pods'], [null, 'pods needed at target (dashed)'], ['bad', 'overloaded']]));

@@ -56,7 +56,7 @@ function p47lab(k, x, y, txt, cls, extra) {
    ------------------------------------------------------------------ */
 DSA.viz('p47-windows', function (body, k) {
   var NARROW = p47narrow(), W = NARROW ? 340 : 440, X0 = 14, X1 = W - 14, TMAX = 60;
-  var mode = 'tumbling', size = 10, adv = 5, gap = 5, every = 4;
+  var mode = 'tumbling', size = 10, adv = 5, gap = 5, every = 4;   // hopping advance and the global count trigger are fixed
   var times = [3, 8, 7, 14, 22, 26, 27, 41, 44, 52, 58];
   function sx(t) { return X0 + (X1 - X0) * k.clamp(t, 0, TMAX) / TMAX; }
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' 200', role: 'img', 'aria-label': 'events on a time axis and the windows they fall into' });
@@ -156,28 +156,28 @@ DSA.viz('p47-windows', function (body, k) {
       : 'Counts per window: ' + (f.list.length ? f.list.slice().sort(function (a, b) { return a.s - b.s || a.e - b.e; }).map(function (w) { return wname(w) + '=<b>' + w.n + '</b>'; }).join('  ') : 'none yet');
   }
 
-  var inp = k.input({ label: 'Event times in arrival order (0 to 59)', value: times.join(' '), width: 220, on: function (v, el) {
+  var inp = k.input({ label: 'Event times in arrival order (0 to 59)', name: 'Event times', value: times.join(' '), width: 220,
+    help: 'Up to 12 event times in seconds, in the order they arrive. Tumbling and hopping windows depend only on each time, so the order changes nothing there; session windows can change, because a late event can join two sessions.', on: function (v, el) {
     var a = k.ints(v, { min: 0, max: 59, maxLen: 12 });
     inp.bad(!a); if (!a) return;
     times = a; refresh();
   } });
-  var seg = k.seg([['tumbling', 'Tumbling'], ['hopping', 'Hopping'], ['session', 'Session'], ['global', 'Global']], mode, function (v) { mode = v; refresh(); });
-  var sSize = k.slider({ label: 'Size', min: 5, max: 30, step: 5, value: size, width: 130, fmt: function (v) { return v + ' s'; }, on: function (v) { size = v; if (adv > size) { adv = size; sAdv.set(adv); } refresh(); } });
-  var sAdv = k.slider({ label: 'Advance', min: 5, max: 30, step: 5, value: adv, width: 130, fmt: function (v) { return v + ' s'; }, on: function (v) { adv = Math.min(v, size); sAdv.set(adv); refresh(); } });
-  var sGap = k.slider({ label: 'Gap', min: 1, max: 12, value: gap, width: 130, fmt: function (v) { return v + ' s'; }, on: function (v) { gap = v; refresh(); } });
-  var sEvery = k.slider({ label: 'Fire every', min: 2, max: 6, value: every, width: 130, fmt: function (v) { return v + ' events'; }, on: function (v) { every = v; refresh(); } });
+  var seg = k.seg([['tumbling', 'Tumbling'], ['hopping', 'Hopping'], ['session', 'Session'], ['global', 'Global']], mode, function (v) { mode = v; refresh(); },
+    { name: 'Window kind', help: '<b>Tumbling</b>: back-to-back windows, so each event is in exactly one. <b>Hopping</b>: a new window every 5 s, so windows overlap and an event lands in size / 5 of them. <b>Session</b>: a window per burst of activity, closed by a quiet gap. <b>Global</b>: one endless window that emits only when a trigger fires, here every 4 events.' });
+  var sSize = k.slider({ label: 'Size', min: 5, max: 30, step: 5, value: size, width: 130, fmt: function (v) { return v + ' s'; }, on: function (v) { size = v; refresh(); },
+    name: 'Size', help: 'Tumbling and hopping only: the length of each window. In hopping mode a window starts every 5 s, so size 20 puts each event in 4 windows and size 5 in 1: then hopping is the same as tumbling.' });
+  var sGap = k.slider({ label: 'Gap', min: 1, max: 12, value: gap, width: 130, fmt: function (v) { return v + ' s'; }, on: function (v) { gap = v; refresh(); },
+    help: 'Session only: how long a session waits for the next event before it closes. Raise it and sessions merge into fewer, longer ones; lower it and one burst splits into several.' });
   body.appendChild(k.tools(inp));
   body.appendChild(k.tools(seg));
-  body.appendChild(k.tools(sSize, sAdv, sGap, sEvery));
+  body.appendChild(k.tools(sSize, sGap));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(out);
   var player = k.player({ frames: [], draw: draw, interval: 1200 });
   function refresh() {
     sSize.style.display = mode === 'tumbling' || mode === 'hopping' ? '' : 'none';
-    sAdv.style.display = mode === 'hopping' ? '' : 'none';
     sGap.style.display = mode === 'session' ? '' : 'none';
-    sEvery.style.display = mode === 'global' ? '' : 'none';
     player.set(build());
   }
   refresh();
@@ -189,7 +189,7 @@ DSA.viz('p47-windows', function (body, k) {
 DSA.viz('p47-watermark', function (body, k) {
   var NARROW = p47narrow(), W = NARROW ? 340 : 440, H = 236, XL = 34, XR = W - 10, YT = 22, YB = 200, TMAX = 40, SIZE = 10;
   var ev = [1, 4, 3, 8, 12, 6, 15, 11, 19, 23, 9, 26, 21, 29, 33, 38];
-  var delay = 3, lateness = 0, policy = 'side';
+  var delay = 3, lateness = 0;
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'event time against arrival order with a watermark line' });
   var vars = k.vars();
   var out = k.h('div', { class: 'p47-out' });
@@ -207,7 +207,7 @@ DSA.viz('p47-watermark', function (body, k) {
       var before = wm;
       if (e0 + lateness <= wm) {
         st[i] = 'bad'; side.push(t);
-        note = 'Event at <b>' + t + ' s</b> arrives, but the watermark is already ' + wm + ', past the end of its window [' + s0 + ',' + e0 + ')' + (lateness ? ' plus the allowed lateness ' + lateness : '') + '. The window\'s state is gone: the event is ' + (policy === 'side' ? 'sent to the <b>side output</b> for separate handling.' : '<b>dropped</b>.');
+        note = 'Event at <b>' + t + ' s</b> arrives, but the watermark is already ' + wm + ', past the end of its window [' + s0 + ',' + e0 + ')' + (lateness ? ' plus the allowed lateness ' + lateness : '') + '. The window\'s state is gone: the event is sent to the <b>side output</b> for separate handling.';
       } else if (e0 <= wm) {
         st[i] = 'compare'; w.n++; w.result = w.n;
         log.push('[' + s0 + ',' + e0 + ') late firing: <b>' + w.n + '</b>');
@@ -260,20 +260,21 @@ DSA.viz('p47-watermark', function (body, k) {
       var ly = yt(Math.max(0, f.wm)); ly = f.wm > 34 ? ly + 12 : ly - 10;
       svg.appendChild(p47lab(k, right ? lx - 8 : lx + 8, ly - 3, 'watermark ' + f.wm, (right ? 'end ' : '') + 'acc'));
     }
-    vars.set({ 'event time': f.i >= 0 ? ev[f.i] + ' s' : '–', watermark: f.wm === -Infinity ? '–∞' : f.wm, late: f.st.filter(function (x) { return x === 'bad' || x === 'compare'; }).length, [policy === 'side' ? 'side output' : 'dropped']: f.side.length ? f.side.join(', ') : 'none' });
+    vars.set({ 'event time': f.i >= 0 ? ev[f.i] + ' s' : '–', watermark: f.wm === -Infinity ? '–∞' : f.wm, late: f.st.filter(function (x) { return x === 'bad' || x === 'compare'; }).length, 'side output': f.side.length ? f.side.join(', ') : 'none' });
     out.innerHTML = f.log.length ? f.log.join(' · ') : 'No window has fired yet. A window [s,e) fires when the watermark reaches e.';
   }
 
-  var inp = k.input({ label: 'Event times in arrival order (0 to 39)', value: ev.join(' '), width: 240, on: function (v) {
+  var inp = k.input({ label: 'Event times in arrival order (0 to 39)', name: 'Event times', value: ev.join(' '), width: 240,
+    help: '2 to 16 event times in seconds, in arrival order; windows are 10 s long. Put a small time after large ones, such as <code>1 25 30 2</code>: the 2 arrives after the watermark passed 10, so it is too late.', on: function (v) {
     var a = k.ints(v, { min: 0, max: 39, minLen: 2, maxLen: 16 });
     inp.bad(!a); if (!a) return; ev = a; refresh();
   } });
-  var sD = k.slider({ label: 'Watermark delay', min: 0, max: 16, value: delay, width: 140, fmt: function (v) { return v + ' s'; }, on: function (v) { delay = v; refresh(); } });
-  var sL = k.slider({ label: 'Allowed lateness', min: 0, max: 10, step: 5, value: lateness, width: 140, fmt: function (v) { return v + ' s'; }, on: function (v) { lateness = v; refresh(); } });
-  var seg = k.seg([['side', 'Too late: side output'], ['drop', 'Too late: drop']], policy, function (v) { policy = v; refresh(); });
+  var sD = k.slider({ label: 'Watermark delay', min: 0, max: 16, value: delay, width: 140, fmt: function (v) { return v + ' s'; }, on: function (v) { delay = v; refresh(); },
+    help: 'The watermark trails the largest event time seen by this much. Raise it and fewer events are late, but every window fires later, because it waits for the watermark to reach its end. That is the trade-off between completeness and latency.' });
+  var sL = k.slider({ label: 'Allowed lateness', min: 0, max: 10, step: 5, value: lateness, width: 140, fmt: function (v) { return v + ' s'; }, on: function (v) { lateness = v; refresh(); },
+    help: 'How long a window keeps its state after it fires. A late event inside this time is still counted and the window fires again with a corrected result (orange); only events later than that go to the side output (red).' });
   body.appendChild(k.tools(inp));
   body.appendChild(k.tools(sD, sL));
-  body.appendChild(k.tools(seg));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['done', 'on time'], ['compare', 'late, still counted'], ['bad', 'too late']]));
   body.appendChild(vars.el);
@@ -354,12 +355,15 @@ DSA.viz('p47-idle', function (body, k) {
     vars.set({ clock: S.clock + ' s', 'P0 wm': pwm(0), 'P1 wm': S.p[1].max > -Infinity ? pwm(1) : '−∞', 'P1': idle(1) ? 'idle' : 'active', 'operator wm': S.wm === -Infinity ? '−∞' : S.wm });
     note.innerHTML = msg;
   }
-  var seg = k.seg([[0, 'No idle timeout'], [5, 'Idle after 5 s']], 0, function (v) { idleTimeout = v; recompute(); say(v ? 'Idle timeout on: a partition with no events for 5 s of processing time stops counting toward the minimum.' : 'Idle timeout off: every partition counts, however long it is silent.'); draw(); });
-  body.appendChild(k.tools(
+  var seg = k.seg([[0, 'No idle timeout'], [5, 'Idle after 5 s']], 0, function (v) { idleTimeout = v; recompute(); say(v ? 'Idle timeout on: a partition with no events for 5 s of processing time stops counting toward the minimum.' : 'Idle timeout off: every partition counts, however long it is silent.'); draw(); },
+    { name: 'Idle timeout', help: 'The operator watermark is the minimum of the partition watermarks. <b>No idle timeout</b>: a silent P1 holds that minimum back forever, so no window fires. <b>Idle after 5 s</b>: P1 is ignored once it has been silent for 5 s, and the watermark follows P0.' });
+  var acts = k.tools(
     k.button('Event on P0', function () { act(0); }, 'primary'),
     k.button('Event on P1', function () { act(1); }),
     k.button('Wait 3 s', function () { act(null); }),
-    k.button('Reset', function () { reset(); draw(); })));
+    k.button('Reset', function () { reset(); draw(); }));
+  k.explain('Event and Wait buttons', '<b>Event on P0</b> or <b>P1</b> sends one event to that partition and moves the clock 1 s; its watermark is its largest event time minus 2. <b>Wait 3 s</b> moves the clock with no events, which is how a partition becomes idle.', acts);
+  body.appendChild(acts);
   body.appendChild(k.tools(seg));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
@@ -371,7 +375,7 @@ DSA.viz('p47-idle', function (body, k) {
    4. Delivery guarantees: consume, produce, commit, and a crash
    ------------------------------------------------------------------ */
 DSA.viz('p47-eos', function (body, k) {
-  var N = 5, mode = 'least', crash = 'between', crashAt = 2, ackLost = false, idem = true;
+  var N = 5, mode = 'least', crash = 'between', crashAt = 2, ackLost = false, idem = true;   // the crash always hits record 2
   var CODE = {
     most: 'while (true) {\n  rec = poll();      // offset n\n  commit(n + 1);     // step 1\n  send(out(rec));    // step 2\n}',
     least: 'while (true) {\n  rec = poll();      // offset n\n  send(out(rec));    // step 1\n  commit(n + 1);     // step 2\n}',
@@ -385,7 +389,7 @@ DSA.viz('p47-eos', function (body, k) {
   var code;
 
   function build() {
-    var F = [], out = [], committed = 0, pid = 1, seq = 0, txn = 0, txState = {}, crashed = false, lastSeq = {};
+    var F = [], out = [], committed = 0, pid = 1, seq = 0, txn = 0, txState = {}, crashed = false, lastSeq = {}, lostAck = false;
     var LINE = mode === 'exact' ? { poll: 2, s1: 4, s2: 6, begin: 3 } : { poll: 2, s1: 3, s2: 4 };
     function visible() {
       return out.filter(function (m) {
@@ -428,7 +432,8 @@ DSA.viz('p47-eos', function (body, k) {
         } else {
           var ok = append(off, myTxn, s);
           snap(off, step ? LINE.s2 : LINE.s1, 'send(): the broker stores output <b>' + off + '</b>' + (myTxn ? ' inside the open transaction (not yet visible to read_committed readers).' : '.'));
-          if (hit && ackLost) {
+          if (ackLost && off === crashAt && !lostAck) {
+            lostAck = true;
             var dup = append(off, myTxn, s);
             snap(off, step ? LINE.s2 : LINE.s1, 'The broker\'s acknowledgement is lost, so the producer retries the same batch. ' + (dup ? 'Without idempotence the broker stores it <b>again</b>: a duplicate.' : 'The idempotent producer sends the same producer id ' + pid + ' and sequence number ' + s + ', so the broker recognises the batch and does not store it twice.'));
           }
@@ -461,14 +466,15 @@ DSA.viz('p47-eos', function (body, k) {
     vars.set({ 'committed offset': f.committed, 'producer id': f.pid, 'read so far': f.seen.length, duplicates: dup, missing: fi === all.length - 1 ? lost : '…' });
   }
   var frames = [];
-  var segMode = k.seg([['most', 'At most once'], ['least', 'At least once'], ['exact', 'Exactly once']], mode, function (v) { mode = v; refresh(); });
-  var segCrash = k.seg([['none', 'No crash'], ['before', 'Crash before step 1'], ['between', 'Crash between'], ['after', 'Crash after step 2']], crash, function (v) { crash = v; refresh(); });
-  var sAt = k.slider({ label: 'Crash on record', min: 0, max: N - 1, value: crashAt, width: 130, on: function (v) { crashAt = v; refresh(); } });
-  var segAck = k.seg([[false, 'Acks arrive'], [true, 'Ack lost, retry']], ackLost, function (v) { ackLost = v; refresh(); });
-  var segIdem = k.seg([[true, 'Idempotent producer'], [false, 'Not idempotent']], idem, function (v) { idem = v; refresh(); });
+  var segMode = k.seg([['most', 'At most once'], ['least', 'At least once'], ['exact', 'Exactly once']], mode, function (v) { mode = v; refresh(); },
+    { name: 'Guarantee', help: 'The order of the two steps in the loop (see the code). <b>At most once</b> commits the offset first, so a crash after it loses the record. <b>At least once</b> sends first, so a crash before the commit sends it again. <b>Exactly once</b> puts the send and the offset in one transaction: both happen or neither.' });
+  var segCrash = k.seg([['none', 'No crash'], ['before', 'Crash before step 1'], ['between', 'Crash between'], ['after', 'Crash after step 2']], crash, function (v) { crash = v; refresh(); },
+    { name: 'Crash', help: 'Where the process dies while handling record 2. The new instance restarts from the committed offset, so only a crash <b>between</b> the steps shows the difference between the guarantees: before step 1 and after step 2 nothing is half done.' });
+  var segAck = k.seg([['ok', 'Acks arrive'], ['idem', 'Ack lost, idempotent'], ['plain', 'Ack lost, not idempotent']], 'ok', function (v) { ackLost = v !== 'ok'; idem = v !== 'plain'; refresh(); },
+    { name: 'Network', help: 'What happens to the broker\'s reply for record 2\'s send. <b>Ack lost</b>: the producer retries the same batch. An <b>idempotent</b> producer tags it with its producer id and sequence number, so the broker stores it once; <b>not idempotent</b>, it is stored twice, even with no crash.' });
   body.appendChild(k.tools(segMode));
   body.appendChild(k.tools(segCrash));
-  body.appendChild(k.tools(sAt, segAck, segIdem));
+  body.appendChild(k.tools(segAck));
   var stage = k.stage(inTape.el, outTape.el, seeTape.el);
   body.appendChild(k.split(stage, codeWrap));
   body.appendChild(k.legend([['done', 'committed / visible'], ['frontier', 'in an open transaction'], ['dim', 'aborted'], ['bad', 'duplicate']]));
@@ -568,8 +574,10 @@ DSA.viz('p47-barrier', function (body, k) {
     var total = 0; ['a', 'b', 'c'].forEach(function (x) { total += f.counts[x] || 0; });
     vars.set({ 'records counted': f.boom ? '?' : total, 'true total': 12, 'channel 0': f.blocked[0] && align ? 'blocked' : 'reading', 'channel 1': f.blocked[1] && align ? 'blocked' : 'reading' });
   }
-  var segA = k.seg([[true, 'Aligned barriers'], [false, 'No alignment']], align, function (v) { align = v; player.set(build()); });
-  var segC = k.seg([[true, 'Crash after the checkpoint'], [false, 'No crash']], doCrash, function (v) { doCrash = v; player.set(build()); });
+  var segA = k.seg([[true, 'Aligned barriers'], [false, 'No alignment']], align, function (v) { align = v; player.set(build()); },
+    { name: 'Barriers', help: '<b>Aligned</b>: once the barrier arrives on one channel, the operator holds that channel back until the barrier arrives on the other, so the snapshot holds exactly the records before both barriers. <b>No alignment</b>: it keeps reading, so the snapshot already counts records from after the barrier, and the replay after a restore counts them again.' });
+  var segC = k.seg([[true, 'Crash after the checkpoint'], [false, 'No crash']], doCrash, function (v) { doCrash = v; player.set(build()); },
+    { name: 'Crash', help: '<b>Crash after the checkpoint</b> kills the operator, restores its saved counts and replays each channel from the saved offsets. Compare "records counted" with the true total of 12 at the end. <b>No crash</b> shows the run without a restore.' });
   body.appendChild(k.tools(segA, segC));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([['frontier', 'record in flight'], ['path', 'barrier'], ['dim', 'held back by alignment']]));
@@ -583,7 +591,7 @@ DSA.viz('p47-barrier', function (body, k) {
 DSA.viz('p47-topk', function (body, k) {
   var NARROW = p47narrow(), W = NARROW ? 340 : 440, ROWS = 10, RH = 21, Y0 = 14, BX = 40, BR = W - 78;
   var H = Y0 + ROWS * RH + 6;
-  var algo = 'ss', K = 5, skew = 1.2, rnd, exact, ss, mg, n, custom = null;
+  var algo = 'ss', K = 5, skew = 1.2, rnd, exact, ss, mg, n;
   var PRODUCTS = 30;
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'exact counts against sketch estimates' });
   var vars = k.vars();
@@ -641,24 +649,20 @@ DSA.viz('p47-topk', function (body, k) {
       : rank(mg, function (x) { return mg[x]; }).map(function (x) { return x + ':' + mg[x]; });
     out.innerHTML = 'The ' + K + ' counters hold: <b>' + (held.join('  ') || 'nothing') + '</b>' + (algo === 'ss' ? '. A number in brackets is that counter\'s possible overcount.' : '.');
   }
-  var segA = k.seg([['ss', 'Space-Saving'], ['mg', 'Misra-Gries']], algo, function (v) { algo = v; draw(); });
-  var sK = k.slider({ label: 'Counters k', min: 2, max: 12, value: K, width: 130, on: function (v) { K = v; replay(); } });
-  var sS = k.slider({ label: 'Skew', min: 0, max: 2, step: 0.2, value: skew, width: 130, fmt: function (v) { return (+v).toFixed(1); }, on: function (v) { skew = v; custom = null; replay(); } });
-  var inp = k.input({ label: 'Or type your own stream', placeholder: 'a b a c a d b a', width: 200, on: function (v) {
-    var t = String(v).trim().split(/[\s,]+/).filter(Boolean);
-    var good = t.length > 0 && t.length <= 80 && t.every(function (x) { return /^[a-z0-9]{1,4}$/i.test(x); });
-    inp.bad(!good && v.trim() !== ''); if (!good) return;
-    custom = t; replay();
-  } });
+  var segA = k.seg([['ss', 'Space-Saving'], ['mg', 'Misra-Gries']], algo, function (v) { algo = v; draw(); },
+    { name: 'Algorithm', help: 'Both keep k counters over the same stream. <b>Space-Saving</b> gives a new product the smallest counter plus 1, so it can only <b>over</b>count (the orange part is the possible excess). <b>Misra-Gries</b> lowers every counter by 1 when they are full, so it can only <b>under</b>count.' });
+  var sK = k.slider({ label: 'Counters k', min: 2, max: 12, value: K, width: 130, on: function (v) { K = v; replay(); },
+    help: 'How many products the sketch may remember. The error of any count is at most n/k, so 10 counters halve the "max error" of 5. Memory stays k counters however many events arrive.' });
+  var sS = k.slider({ label: 'Skew', min: 0, max: 2, step: 0.2, value: skew, width: 130, fmt: function (v) { return (+v).toFixed(1); }, on: function (v) { skew = v; replay(); },
+    help: 'How uneven the popularity of the 30 products is (a Zipf exponent). At 1.2 a few products dominate and the sketch finds them; at 0 all are equally likely, the counters keep replacing each other, and the "top 3" it reports is mostly noise.' });
   var last = 0;
   function replay() {
     reset();
-    if (custom) custom.forEach(add); else for (var i = 0; i < last; i++) add(zipf());
+    for (var i = 0; i < last; i++) add(zipf());
     draw();
   }
-  body.appendChild(k.tools(segA, k.button('+1', function () { custom = null; last++; feed(1); }), k.button('+50', function () { custom = null; last += 50; feed(50); }, 'primary'), k.button('+1000', function () { custom = null; last += 1000; feed(1000); }), k.button('Reset', function () { custom = null; last = 0; reset(); draw(); })));
+  body.appendChild(k.tools(segA, k.button('+1000', function () { last += 1000; feed(1000); }, 'primary', 'Sends 1,000 more random events. The exact counts (top bars) need one counter for each of the 30 products; the sketch keeps only k, yet after three presses at skew 1.2 it ranks the true top 3 correctly.'), k.button('Reset', function () { last = 0; reset(); draw(); })));
   body.appendChild(k.tools(sK, sS));
-  body.appendChild(k.tools(inp));
   body.appendChild(k.stage(svg));
   body.appendChild(k.legend([[null, 'exact count (top bar)'], ['active', 'sketch: guaranteed part'], ['compare', 'possible overcount']]));
   body.appendChild(vars.el);
@@ -670,7 +674,7 @@ DSA.viz('p47-topk', function (body, k) {
    7. Backpressure: unbounded buffer vs credit-based flow control
    ------------------------------------------------------------------ */
 DSA.viz('p47-flow', function (body, k) {
-  var prod = 120, cons = 80, mode = 'credit', CREDITS = 20, OOM = 1500;
+  var prod = 120, cons = 80, mode = 'credit', CREDITS = 20, OOM = 1500;   // consumer rate fixed at 80/s
   var buf, sent, done, accP, accC, dead, tAcc, rateP, rateC, winP, winC;
   var vars = k.vars({ flash: false });
   function meter(label) {
@@ -681,11 +685,12 @@ DSA.viz('p47-flow', function (body, k) {
   var grid = k.h('div', { class: 'p47-meters' }, mB.row, mP.row, mC.row);
   var note = k.h('div', { class: 'p47-out' });
   function reset() { buf = 0; sent = 0; done = 0; accP = 0; accC = 0; dead = false; tAcc = 0; rateP = 0; rateC = 0; winP = 0; winC = 0; }
-  var sP = k.slider({ label: 'Producer rate', min: 20, max: 200, step: 10, value: prod, width: 140, fmt: function (v) { return v + '/s'; }, on: function (v) { prod = v; } });
-  var sC = k.slider({ label: 'Consumer rate', min: 20, max: 200, step: 10, value: cons, width: 140, fmt: function (v) { return v + '/s'; }, on: function (v) { cons = v; } });
-  var seg = k.seg([['none', 'Unbounded buffer'], ['credit', 'Credits (request n)']], mode, function (v) { mode = v; reset(); });
+  var sP = k.slider({ label: 'Producer rate', min: 20, max: 200, step: 10, value: prod, width: 140, fmt: function (v) { return v + '/s'; }, on: function (v) { prod = v; },
+    help: 'How fast events are offered; the consumer handles a fixed 80/s. Set 70/s and nothing waits. Above 80/s the unbounded buffer and the wait grow every second, while with credits "sent / s" stays at 80.' });
+  var seg = k.seg([['none', 'Unbounded buffer'], ['credit', 'Credits (request n)']], mode, function (v) { mode = v; reset(); },
+    { name: 'Flow control', help: '<b>Unbounded buffer</b>: the producer sends as fast as it likes and the extra piles up in memory until the process dies. <b>Credits</b>: the consumer grants 20 credits and the producer may only send while it holds one, so it slows to the consumer\'s pace and the buffer never passes 20.' });
   body.appendChild(k.tools(seg, k.button('Reset', reset)));
-  body.appendChild(k.tools(sP, sC));
+  body.appendChild(k.tools(sP));
   body.appendChild(k.stage(grid));
   body.appendChild(vars.el);
   body.appendChild(note);
