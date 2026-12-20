@@ -208,18 +208,22 @@
     };
     function wake() { if (!queue.length && now - lastAct > 10) lastAct = now; }
 
-    var bPause = k.button(paused ? 'Resume clock' : 'Pause clock', function () { paused = !paused; bPause.textContent = paused ? 'Resume clock' : 'Pause clock'; render(); });
-    body.appendChild(k.tools(
+    var sendRow = k.h('span', { style: { display: 'contents' } },
       k.button('Send 1 request', function () { wake(); send(1, 'One request at ' + fmt(now, 1) + ' s. Green dot: allowed. Red ring: rejected.'); render(); }, 'primary'),
-      k.button('Burst of 6', function () { wake(); send(6, 'Six requests at the same instant, ' + fmt(now, 1) + ' s. Each lane shows what that limiter decided.'); render(); }),
-      bPause,
-      k.button('+0.5 s', function () { advance(0.5); render(); })));
-    body.appendChild(k.tools(
+      k.button('Burst of 6', function () { wake(); send(6, 'Six requests at the same instant, ' + fmt(now, 1) + ' s. Each lane shows what that limiter decided.'); render(); }));
+    k.explain('Send buttons', 'Sends requests now, to all four limiters at once (limit: 6 per 6 s). Press <b>Burst of 6</b> twice in a row: the second burst is rejected everywhere, because the first used up the window and the bucket. Wait a few seconds and the bucket lets one through again first, because it earns a token every second.', sendRow);
+    var bPause = k.button(paused ? 'Resume clock' : 'Pause clock', function () { paused = !paused; bPause.textContent = paused ? 'Resume clock' : 'Pause clock'; render(); }, null,
+      'Freezes or restarts time, so you can read the lanes. While it is paused, sent requests are still judged at the current instant.');
+    var presetRow = k.h('span', { style: { display: 'contents' } },
       k.h('span', { class: 'viz-label', style: { margin: '0', alignSelf: 'center' }, text: 'Replay a pattern' }),
       k.button('Window-edge burst', function () { PRESET.edge(); render(); }),
       k.button('Steady, 1 per second', function () { PRESET.steady(); render(); }),
-      k.button('Hammer, 4 per second', function () { PRESET.hammer(); render(); }),
-      k.slider({ label: 'bucket size (largest burst)', min: 1, max: 6, value: cap, width: 170, on: function (v) { cap = v; L.bucket.tokens = Math.min(L.bucket.tokens, cap); render(); } })));
+      k.button('Hammer, 4 per second', function () { PRESET.hammer(); render(); }));
+    k.explain('Replay a pattern', 'Each starts the clock again with a set traffic pattern. <b>Window-edge burst</b>: 6 requests just before a window edge and 6 just after; only the fixed window lets all 12 through. <b>Steady</b>: exactly the limit, and the sliding counter\'s estimate now and then rejects one. <b>Hammer</b>: 4 times the limit; see who serves in clumps and who settles to about one per second.', presetRow);
+    body.appendChild(k.tools(sendRow, bPause));
+    body.appendChild(k.tools(presetRow,
+      k.slider({ label: 'bucket size (largest burst)', name: 'Bucket size', min: 1, max: 6, value: cap, width: 170, on: function (v) { cap = v; L.bucket.tokens = Math.min(L.bucket.tokens, cap); render(); },
+        help: 'The token bucket\'s capacity; it still refills 1 token per second. Drag it down to 1 and a <b>Burst of 6</b> gets only 1 request through, because the bucket cannot save up tokens; the long-run rate stays the same. Only the bottom lane changes.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(score);
@@ -311,13 +315,14 @@
       vars.set(v);
       code.line(fr.line);
     }
-    var inArr = k.input({ label: 'arrival times in seconds (1-12 numbers, 0-30)', value: arrivals.join(' '), width: 250, on: function (v) {
+    var inArr = k.input({ label: 'arrival times in seconds (1-12 numbers, 0-30)', name: 'Arrival times', value: arrivals.join(' '), width: 250,
+      help: 'When each request arrives; the limit is one request every 2 s. Spread them 2 s apart and every one is allowed; bunch them up and the ones that come too far ahead of TAT are rejected, and TAT does not move for them.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 30, minLen: 1, maxLen: 12 }); inArr.bad(!a);
       if (a) { arrivals = a.slice().sort(function (x, y) { return x - y; }); inArr.input.value = arrivals.join(' '); player.set(build()); }
     } });
     body.appendChild(k.tools(inArr,
-      k.slider({ label: 'burst', min: 1, max: 5, value: burst, width: 110, on: function (v) { burst = v; player.set(build()); } }),
-      k.slider({ label: 'one request every (s)', min: 1, max: 4, value: T, width: 150, on: function (v) { T = v; player.set(build()); } })));
+      k.slider({ label: 'burst', name: 'Burst', min: 1, max: 5, value: burst, width: 110, on: function (v) { burst = v; player.set(build()); },
+        help: 'How many requests may arrive together. It sets the slack: a request may come up to (burst − 1) × 2 s before TAT. At 1 the four requests at 0 s get only one through; at 4 all four pass, like a token bucket of size 4.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(code.el);
@@ -446,12 +451,16 @@
       say('Six timers are waiting. The number inside each is its <b>rounds</b>: how many more times the hand must pass before it may fire. Press Tick, or start a timer of your own.');
     }
 
-    var sl = k.slider({ label: 'delay in ticks', min: 1, max: 40, value: delay, width: 150, on: function (v) { delay = v; } });
+    var sl = k.slider({ label: 'delay in ticks', name: 'Delay in ticks', min: 1, max: 40, value: delay, width: 150, on: function (v) { delay = v; },
+      help: 'The delay for the next <b>Start timer</b>. The timer goes in slot (now + delay) mod 8 with rounds = how many full turns it must wait, so a delay of 13 lands in the same slot as 5 but shows 1 instead of 0.' });
     var bRun = k.button('Run', function () { if (!pending()) return; setRun(!running); });
-    body.appendChild(k.tools(sl,
-      k.button('Start timer', function () { if (pending() >= 60) { say('60 timers is enough for this small wheel. Let some fire first.'); return; } add(delay); render(); }, 'primary'),
+    var bStart = k.button('Start timer', function () { if (pending() >= 60) { say('60 timers is enough for this small wheel. Let some fire first.'); return; } add(delay); render(); }, 'primary',
+      'Adds a timer with the chosen delay. On the wheel that is one append to a slot\'s list, whatever the number of timers; the heap must sift it up, so its step counter grows by more as timers pile up.');
+    var timeRow = k.h('span', { style: { display: 'contents' } },
       k.button('Tick', function () { setRun(false); step(); render(); }),
-      bRun));
+      bRun);
+    k.explain('Tick and Run', '<b>Tick</b> moves the hand one slot; <b>Run</b> keeps ticking. At each slot every timer there with rounds 0 fires and the others lose one round, so a tick only touches one slot\'s list, never the whole wheel.', timeRow);
+    body.appendChild(k.tools(sl, bStart, timeRow));
     body.appendChild(k.tools(
       k.button('Add 20 random timers', function () {
         if (pending() > 40) { say('60 timers is enough for this small wheel. Let some fire first.'); return; }
@@ -460,8 +469,9 @@
         justAdded = null;
         say('Added 20 timers with random delays from 1 to 40 ticks. The wheel did 20 appends (' + (wheelSteps - w0) + ' steps). The heap compared each new timer with its parents: ' + (heapSteps - h0) + ' steps. That gap widens as the heap gets deeper.');
         render();
-      }),
+      }, null, 'Adds 20 timers with delays from 1 to 40 at once. Compare the two step counters: 20 steps on the wheel, more on the heap, because each heap insert climbs a path that grows with log n.'),
       k.button('Reset', function () { setRun(false); seed(); render(); })));
+    k.explain('Tap a timer', 'Cancels it. The wheel unlinks it from its slot\'s list in one step; the heap must first search for it, and the note shows how many steps that took.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(note);
@@ -523,12 +533,14 @@
       note.firstChild.innerHTML = 'After ' + sent + ' requests on ' + n + ' servers (average ' + fmt(avg, 1) + '): the busiest server has <b>' + m1 + '</b> with one random choice and <b>' + m2 + '</b> ' +
         (d >= n ? 'when every request checks all ' + n + ' servers. That is perfect, and it costs ' + n + ' comparisons per request plus exact, fresh load figures.' : 'with the best of ' + d + '. The extra cost was ' + (d - 1) + ' more random number' + (d > 2 ? 's' : '') + ' and ' + (d - 1) + ' comparison' + (d > 2 ? 's' : '') + ' per request.');
     }
-    var seg = k.seg([[2, 'best of 2'], [3, 'best of 3'], [999, 'least of all']], 2, function (v) { d = v; reset(); go(10 * n); });
-    body.appendChild(k.tools(
+    var seg = k.seg([[2, 'best of 2'], [3, 'best of 3'], [999, 'least of all']], 2, function (v) { d = v; reset(); go(10 * n); },
+      { name: 'Lower chart uses', help: 'The rule for the lower chart; the same 500 requests are sent again. <b>best of 2</b> picks two random servers and takes the less loaded one, and already flattens the busiest bar. <b>best of 3</b> gains little more. <b>least of all</b> checks every server: perfect here, but it costs 50 comparisons and fresh load figures per request.' });
+    var sendRow = k.h('span', { style: { display: 'contents' } },
       k.button('Send 1 per server', function () { go(n); }, 'primary'),
-      k.button('Send 10 per server', function () { go(10 * n); }),
-      k.button('Reset', function () { reset(); render(); note.firstChild.innerHTML = 'All servers are idle.'; }),
-      k.slider({ label: 'servers', min: 10, max: 200, step: 10, value: n, width: 150, on: function (v) { n = v; reset(); go(10 * n); } })));
+      k.button('Send 10 per server', function () { go(10 * n); }));
+    k.explain('Send buttons', 'Sends 50 or 500 more requests to both charts; nothing finishes, so the bars only grow. Keep sending: the busiest server with one random choice drifts further above the dashed average, while best of 2 stays within a request or two of it.', sendRow);
+    body.appendChild(k.tools(sendRow,
+      k.button('Reset', function () { reset(); render(); note.firstChild.innerHTML = 'All servers are idle.'; })));
     body.appendChild(k.tools(k.h('span', { class: 'viz-label', style: { margin: '0', alignSelf: 'center' }, text: 'Lower chart uses' }), seg));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -615,9 +627,8 @@
         'Full jitter: ' + line(j) + ', with at most ' + j.peak + ' requests in any quarter second after the server returns.';
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'clients', min: 20, max: 300, step: 20, value: C, width: 150, on: function (v) { C = v; render(); } }),
-      k.slider({ label: 'outage length (s)', min: 1, max: 10, value: D, width: 150, on: function (v) { D = v; render(); } }),
-      k.button('New random run', function () { seed++; render(); })));
+      k.slider({ label: 'clients', name: 'Clients', min: 20, max: 300, step: 20, value: C, width: 150, on: function (v) { C = v; render(); },
+        help: 'How many clients fail together when the server goes down for 3 s. With few clients every policy recovers. Raise it and the retry waves of the first two policies pass the red dotted line and knock the server over again, while full jitter spreads the same retries out and stays under it.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(note);
     body.appendChild(k.legend([['done', 'requests served'], ['bad', 'requests that failed and will be retried (red shading: server down)']]));

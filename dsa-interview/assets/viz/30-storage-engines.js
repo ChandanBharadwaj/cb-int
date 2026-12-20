@@ -47,7 +47,6 @@
   }
   function ms(t) { return t >= 1000 ? (t / 1000).toFixed(1) + ' s' : t >= 10 ? Math.round(t) + ' ms' : t.toFixed(1) + ' ms'; }
   function noteBox(k) { return k.h('div', { class: 'viz-note', 'aria-live': 'polite' }, k.h('div')); }
-  function field(k, label, el) { return k.h('div', { class: 'viz-field', style: { flex: '0 0 auto' } }, label, el); }
 
   /* ------------------------------------------------------------------
      1. Fan-out and height: why a billion rows is four page reads
@@ -56,7 +55,7 @@
     var NS = [1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12];
     var KEYB = [4, 8, 16, 36, 64, 128, 256];
     var KEYNAME = { 4: '4 bytes (int)', 8: '8 bytes (bigint)', 16: '16 bytes (uuid)', 36: '36 bytes (uuid as text)', 64: '64 bytes (an email)', 128: '128 bytes', 256: '256 bytes (a URL)' };
-    var ni = 6, ki = 1, page = 8192;
+    var ni = 6, ki = 1, page = 8192;                    /* 8 KB pages, the PostgreSQL default */
     var svg = k.s('svg', { viewBox: '0 0 440 240', role: 'img', 'aria-label': 'Tree levels for a binary tree and a B+ tree' });
     var vars = k.vars(), out = noteBox(k);
 
@@ -100,11 +99,11 @@
       out.firstChild.innerHTML = '<b>' + big(n) + ' rows.</b> ' + cold + warm;
     }
 
-    var pageSeg = k.seg([[4096, '4 KB'], [8192, '8 KB'], [16384, '16 KB']], page, function (v) { page = v; render(); });
     body.appendChild(k.tools(
-      k.slider({ label: 'rows:', min: 0, max: NS.length - 1, value: ni, width: 170, fmt: function (v) { return big(NS[v]); }, on: function (v) { ni = v; render(); } }),
-      k.slider({ label: 'key size:', min: 0, max: KEYB.length - 1, value: ki, width: 170, fmt: function (v) { return KEYNAME[KEYB[v]]; }, on: function (v) { ki = v; render(); } }),
-      field(k, 'page size', pageSeg)));
+      k.slider({ label: 'rows:', name: 'Rows', min: 0, max: NS.length - 1, value: ni, width: 170, fmt: function (v) { return big(NS[v]); }, on: function (v) { ni = v; render(); },
+        help: 'How many rows the index covers. Each 10× more rows adds about 3 to 4 levels to the binary tree, but the B+ tree gains a level only when the rows pass another multiple of its fan-out, so a trillion rows still need only 5 page reads.' }),
+      k.slider({ label: 'key size:', name: 'Key size', min: 0, max: KEYB.length - 1, value: ki, width: 170, fmt: function (v) { return KEYNAME[KEYB[v]]; }, on: function (v) { ki = v; render(); },
+        help: 'How wide each indexed key is, on 8 KB pages. A wider key fits fewer times on a page, so the fan-out falls, the tree can gain a level and the inner levels grow too large to cache: going from a bigint to a URL drops the fan-out from 368 to 27 and takes a billion rows from 4 levels to 7.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['frontier', 'inner levels: signposts only, small enough to cache in RAM'], ['', 'leaf level: the index entries, on disk']]));
     body.appendChild(vars.el);
@@ -118,13 +117,11 @@
   DSA.viz('p30-bplus', function (body, k) {
     var CW = 22, PAD = 4, NH = 30, GAP = 12, LY = 60, W = 440, MAXW = 434;
     var START = [5, 12, 20, 27, 33, 41, 48, 56, 63];
-    var order = 4, root, nid = 0, rnd = k.rng(30);
+    var order = 4, root, nid = 0;                       /* order 4: at most 3 keys per page */
 
     function mk(leaf) { return { id: 'n' + (++nid), leaf: leaf, keys: [], kids: [], next: null }; }
     function childIndex(n, key) { var i = 0; while (i < n.keys.length && key >= n.keys[i]) i++; return i; }
     function height() { var h = 1, n = root; while (!n.leaf) { n = n.kids[0]; h++; } return h; }
-    function firstLeaf() { var n = root; while (!n.leaf) n = n.kids[0]; return n; }
-    function allKeys() { var o = []; for (var l = firstLeaf(); l; l = l.next) o = o.concat(l.keys); return o; }
     function snap() {
       var nodes = [], leaves = [];
       (function walk(n, d) {
@@ -318,35 +315,27 @@
     function insert() {
       var key = readKey(inKey); if (key == null) return;
       var backup = cloneTree(), keepId = nid, frames = fInsert(key);
-      if (!fits(frames)) { root = backup; nid = keepId; say('The picture is full: adding <b>' + key + '</b> would need more pages than fit on this drawing. Press <b>Reset</b>, or allow more keys per page. (A real tree keeps growing: only the drawing has a limit.)'); return; }
+      if (!fits(frames)) { root = backup; nid = keepId; say('The picture is full: adding <b>' + key + '</b> would need more pages than fit on this drawing. Press <b>Reset</b>. (A real tree keeps growing: only the drawing has a limit.)'); return; }
       run(frames);
     }
-    var inKey = k.input({ label: 'key (1-99)', value: '64', width: 90, grow: false });
+    var inKey = k.input({ label: 'key (1-99)', name: 'Key', value: '64', width: 90, grow: false,
+      help: 'The key for <b>Insert</b> and <b>Search</b>. Keys that land in a full leaf force a split: try 64, 65 and 66 in turn.' });
     var inLo = k.input({ label: 'from', value: '18', width: 70, grow: false });
     var inHi = k.input({ label: 'to', value: '50', width: 70, grow: false });
     inKey.input.style.width = '76px'; inLo.input.style.width = '64px'; inHi.input.style.width = '64px';
-    var orderSeg = k.seg([[3, '2'], [4, '3'], [5, '4']], order, function (v) { order = v; fresh(START); say('A page now holds at most <b>' + (order - 1) + '</b> keys (order ' + order + ': at most ' + order + ' children). The same 9 keys were inserted again. Fewer keys per page means more pages and a taller tree.'); });
-    body.appendChild(k.tools(inKey,
+    var ops = k.h('span', { style: { display: 'contents' } },
       k.button('Insert', insert, 'primary'),
-      k.button('Search', function () { var key = readKey(inKey); if (key != null) run(fSearch(key)); }),
-      field(k, 'max keys per page', orderSeg)));
-    body.appendChild(k.tools(inLo, inHi,
+      k.button('Search', function () { var key = readKey(inKey); if (key != null) run(fSearch(key)); }));
+    k.explain('Insert and Search', 'Both walk from the root to one leaf, reading one page per level. <b>Insert</b> then adds the key there; a leaf with more than 3 keys splits in two and pushes a signpost key up, and a split root makes the tree one level taller. <b>Search</b> stops at the leaf: found or not.', ops);
+    var range = k.h('span', { style: { display: 'contents' } }, inLo, inHi,
       k.button('Range scan', function () {
         var lo = readKey(inLo), hi = readKey(inHi); if (lo == null || hi == null) return;
         if (lo > hi) { inHi.bad(true); return; }
         run(fRange(lo, hi));
-      }),
-      k.button('Add 3 random keys', function () {
-        var added = [], have = allKeys();
-        for (var t = 0; t < 200 && added.length < 3; t++) {
-          var key = 1 + Math.floor(rnd() * 99);
-          if (have.indexOf(key) >= 0) continue;
-          var backup = cloneTree(), keepId = nid, fr = fInsert(key);
-          if (!fits(fr)) { root = backup; nid = keepId; continue; }
-          added.push(key); have.push(key);
-        }
-        say(added.length ? 'Inserted <b>' + added.join(', ') + '</b>. The tree now holds ' + have.length + ' keys in ' + height() + ' level' + (height() > 1 ? 's' : '') + '.' : 'The picture is full. Press <b>Reset</b> to start again.');
-      }),
+      }));
+    k.explain('Range scan from … to', 'Finds the leaf for <b>from</b> like a search, then walks right along the leaf chain until it passes <b>to</b>, never going back up the tree. That chain is why a B+ tree answers "all keys between 18 and 50" with one descent plus the leaves it needs.', range);
+    body.appendChild(k.tools(inKey, ops));
+    body.appendChild(k.tools(range,
       k.button('Reset', function () { fresh(START); say('Back to 9 keys. Insert <b>45</b> to see a leaf split.'); inKey.input.value = '45'; })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['compare', 'page being read'], ['active', 'key or page just written'], ['bad', 'over-full page'], ['done', 'result of a split'], ['path', 'keys returned']]));
@@ -466,13 +455,15 @@
       if (!ssts.length) svg.appendChild(k.s('text', { class: 'p30-cap', x: 220, y: 210, 'text-anchor': 'middle', text: 'none yet: the memtable has not been flushed' }));
       vars.set({ 'writes acknowledged': acked, 'acknowledged writes lost': lost, 'log records waiting': walOn ? wal.length : 'no log' });
     }
-    var seg = k.seg([[true, 'With a log'], [false, 'No log']], true, function (v) { walOn = v; reset(); out.firstChild.innerHTML = v ? 'The log is on. Write a few keys, crash, and recover: nothing acknowledged is lost.' : 'The log is off. Write a few keys, then crash: whatever was only in RAM is gone for good.'; render(); });
-    body.appendChild(k.tools(
+    var seg = k.seg([[true, 'With a log'], [false, 'No log']], true, function (v) { walOn = v; reset(); out.firstChild.innerHTML = v ? 'The log is on. Write a few keys, crash, and recover: nothing acknowledged is lost.' : 'The log is off. Write a few keys, then crash: whatever was only in RAM is gone for good.'; render(); },
+      { name: 'With a log / No log', help: 'Starts again with the write-ahead log on or off. With <b>No log</b>, write, crash and recover: every write that was only in the memtable is lost, though the client was told it was saved. With the log, recovery replays it and loses nothing.' });
+    var life = k.h('span', { style: { display: 'contents' } },
       k.button('Write a key', write, 'primary'),
       k.button('Crash', function () { crash(false); }),
       k.button('Crash mid-write', function () { crash(true); }),
-      k.button('Restart and recover', recover),
-      seg));
+      k.button('Restart and recover', recover));
+    k.explain('Write, Crash and Restart', '<b>Write a key</b> appends a record to the log on disk, then updates the memtable in RAM, then answers "saved". Once the memtable holds 5 keys it is flushed to a sorted file and the log is cleared. <b>Crash</b> wipes RAM. <b>Crash mid-write</b> also leaves half a record at the end of the log. <b>Restart and recover</b> replays the log in order and drops a half record, because its checksum fails and it was never acknowledged.', life);
+    body.appendChild(k.tools(life, seg));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -669,7 +660,8 @@
       gauge('Space amplification', sa.toFixed(1) + '×', sa / 4 * 100, 'var(--v-bad)', stored + ' entries on disk for ' + live + ' live keys' + (tombs ? ', ' + tombs + ' of them tombstones' : ''));
     }
 
-    var runBtn = k.button('Run', function () { running = !running; runBtn.textContent = running ? 'Pause' : 'Run'; }, 'primary');
+    var runBtn = k.button('Run', function () { running = !running; runBtn.textContent = running ? 'Pause' : 'Run'; }, 'primary',
+      'Takes one step every 0.65 s (press again to pause): a write of a random key (some are deletes), or one stage of a merge. When the memtable holds 4 entries it is flushed to a new file, and a level or tier that gets too full is merged into the next.');
     var inKey = k.input({ label: 'key (0-31)', value: '13', grow: false });
     inKey.input.style.width = '76px';
     var seg = k.seg([['leveled', 'Leveled'], ['tiered', 'Size-tiered']], policy, function (v) {
@@ -678,14 +670,16 @@
         ? '<b>Leveled compaction.</b> Below L0 each level is one sorted run cut into files that do not overlap. Reads check few places and little space is wasted, but entries are rewritten every time they move down a level.'
         : '<b>Size-tiered compaction.</b> Runs are merged only when 4 of similar size pile up. Each entry is rewritten rarely, but runs overlap, so reads check more of them and stale versions (grey) sit around longer.') + ' The same 60 writes were replayed.';
       render();
-    });
+    }, { name: 'Leveled / Size-tiered', help: 'The compaction style; the same 60 writes are replayed. <b>Leveled</b> keeps each level below L0 free of overlap, so reads check few places and little space is wasted, but entries are rewritten more often. <b>Size-tiered</b> merges only when 4 similar runs pile up, so write amplification is lower, but runs overlap: stale versions stay longer (higher space amplification) and a read may have to check every run.' });
+    var readRow = k.h('span', { style: { display: 'contents' } }, inKey,
+      k.button('Read this key', function () { var a = k.ints(inKey.input.value, { min: 0, max: KEYS - 1, maxLen: 1 }); inKey.bad(!a); if (a) read(a[0]); }));
+    k.explain('Read this key', 'Looks up a key from 0 to 31, newest data first: the memtable, then each file whose key range covers it. A file\'s Bloom filter can rule it out without a disk read (dimmed); the first hit wins, even if it is a tombstone, so older versions below are never read.', readRow);
     body.appendChild(k.tools(runBtn,
-      k.button('One step', function () { step(); }),
-      k.button('Write 100 at once', function () { fast(100); out.firstChild.innerHTML = 'Wrote 100 more entries and ran every compaction they triggered. Compare the three numbers, then switch the compaction style: the same writes are replayed.'; render(); }),
+      k.button('Write 100 at once', function () { fast(100); out.firstChild.innerHTML = 'Wrote 100 more entries and ran every compaction they triggered. Compare the three numbers, then switch the compaction style: the same writes are replayed.'; render(); }, null,
+        'Writes 100 entries at once and runs every flush and merge they trigger. Use it to see the three amplification numbers settle, then switch the compaction style to compare.'),
       seg));
-    body.appendChild(k.tools(inKey,
-      k.button('Read this key', function () { var a = k.ints(inKey.input.value, { min: 0, max: KEYS - 1, maxLen: 1 }); inKey.bad(!a); if (a) read(a[0]); }),
-      k.button('Reset', function () { reset(); out.firstChild.innerHTML = 'Empty store. Press <b>Run</b> or <b>One step</b> and watch the memtable fill and flush.'; render(); })));
+    body.appendChild(k.tools(readRow,
+      k.button('Reset', function () { reset(); out.firstChild.innerHTML = 'Empty store. Press <b>Run</b> and watch the memtable fill and flush.'; render(); })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['frontier', 'newest version of a key'], ['', 'stale version: wasted space'], ['bad', 'tombstone (delete marker)'], ['compare', 'files being merged'], ['done', 'merge output'], ['path', 'read: found here']]));
     body.appendChild(gauges);
@@ -800,21 +794,23 @@
     }
     function readKey() { var a = k.ints(inKey.input.value, { min: 1, max: 99, maxLen: 1 }); inKey.bad(!a); return a ? a[0] : null; }
     function run(frames) { player.set(frames); if (frames.length > 1) player.play(); }
-    var inKey = k.input({ label: 'key (1-99)', value: '26', grow: false });
+    var inKey = k.input({ label: 'key (1-99)', name: 'Key', value: '26', grow: false, help: 'The key for <b>Search</b> and <b>Insert</b>. The picture holds up to 10 keys.' });
     inKey.input.style.width = '76px';
-    body.appendChild(k.tools(inKey,
+    var ops = k.h('span', { style: { display: 'contents' } },
       k.button('Search', function () { var key = readKey(); if (key != null) run(fSearch(key)); }, 'primary'),
       k.button('Insert', function () {
         var key = readKey(); if (key == null) return;
         var exists = nodes.some(function (n) { return n.key === key; });
         if (!exists && nodes.length >= MAXN) { player.set([{ list: nodes.slice(), note: 'The picture holds at most ' + MAXN + ' keys. Press <b>Reset</b> to start again.' }]); return; }
         run(fInsert(key));
-      }),
+      }));
+    k.explain('Search and Insert', '<b>Search</b> starts in the top lane, moves right while the next key is smaller, and drops a lane when it is not; compare its step count with the plain list\'s. <b>Insert</b> runs the same search, then flips a coin: each heads makes the new tower one lane taller, so half the nodes stay at height 1.', ops);
+    body.appendChild(k.tools(inKey, ops,
       k.button('Flip all coins again', function () {
         var keys = nodes.map(function (n) { return n.key; });
         nodes = keys.map(function (key) { return { key: key, h: flipHeight() }; });
         player.set([{ list: nodes.slice(), note: 'Same keys, new coin flips, a different shape. The keys do not decide the shape, only the coins do. So no order of inserts, even sorted, can force a bad shape.' }]);
-      }),
+      }, null, 'Gives every key a new height from fresh coin flips. The shape changes but the keys do not, because only the coins decide it: no order of inserts, even sorted, can force a bad shape.'),
       k.button('Reset', function () { seed = 5; fresh(); player.set(fSearch(26)); })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);

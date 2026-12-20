@@ -113,10 +113,11 @@
     }
     function fresh() { words = ['kafka', 'redis', 'spark']; rebuild(); }
 
-    var field = k.input({ label: 'word', value: 'flink', width: 120 });
-    body.appendChild(k.tools(field,
-      k.button('Add', add, 'primary'),
-      k.button('Might contain?', ask),
+    var field = k.input({ label: 'word', name: 'Word', value: 'flink', width: 120,
+      help: 'The word the two buttons next to it work on. Letters and digits only, up to 14 characters.' });
+    var opRow = k.h('span', { style: { display: 'contents' } }, k.button('Add', add, 'primary'), k.button('Might contain?', ask));
+    k.explain('Add and Might contain?', '<b>Add</b> hashes the word to ' + K + ' positions and sets those bits to 1. <b>Might contain?</b> reads the same ' + K + ' bits: one 0 proves the word was never added; all 1s only means "maybe", because other words may have set them.', opRow);
+    body.appendChild(k.tools(field, opRow,
       k.button('Add 4 random words', function () {
         var added = [];
         for (var t = 0; t < 60 && added.length < 4; t++) {
@@ -126,13 +127,14 @@
         rebuild(); probe = null;
         out.firstChild.innerHTML = 'Added ' + added.map(function (w) { return '<b>' + w + '</b>'; }).join(', ') + '. More bits are 1, so more strangers now pass. Compare the two percentages below.';
         render();
-      }),
-      k.button('Empty it', function () { words = []; rebuild(); probe = null; out.firstChild.innerHTML = 'Every bit is 0. An empty filter rejects every word, correctly.'; render(); })));
+      }, null, 'Adds 4 new words at once. More bits turn to 1, so both false-positive percentages below climb, because a stranger now finds its ' + K + ' bits already set more often.'),
+      k.button('Clear', function () { words = []; rebuild(); probe = null; out.firstChild.innerHTML = 'Every bit is 0. An empty filter rejects every word, correctly.'; render(); })));
     body.appendChild(k.tools(
-      k.slider({ label: 'bits m =', min: 16, max: 48, step: 4, value: M, on: function (v) { M = v; rebuild(); if (probe) probe.slots = slots(probe.word); render(); } }),
-      k.slider({ label: 'hash functions k =', min: 1, max: 6, value: K, on: function (v) { K = v; rebuild(); if (probe) probe.slots = slots(probe.word); render(); } })));
+      k.slider({ label: 'bits m =', name: 'Bits m', min: 16, max: 48, step: 4, value: M, on: function (v) { M = v; rebuild(); if (probe) probe.slots = slots(probe.word); render(); },
+        help: 'The length of the bit array; the same words are re-added. Shrink it and a larger share of bits is 1, so the false-positive rate climbs; grow it and the words spread out and the rate drops. This is the memory you trade for accuracy.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.label('Words added so far (the filter does not store these, only the bits). Tap one to check it.'));
+    k.explain('Tap a word', 'Runs <b>Might contain?</b> on a word you added. The answer is always "probably in the set", because a Bloom filter never forgets: an added word\'s bits stay 1.');
     body.appendChild(chips);
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -146,9 +148,7 @@
      2. Sizing: move n, bits per item and k; watch memory and error
      ------------------------------------------------------------------ */
   DSA.viz('p28-bloom-size', function (body, k) {
-    var NS = [1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10];
-    var NNAME = ['1 thousand', '10 thousand', '100 thousand', '1 million', '10 million', '100 million', '1 billion', '10 billion'];
-    var ni = 6, bpi = 10, kk = 7, auto = true;
+    var N = 1e9, bpi = 10, kk = 7, auto = true;          /* 1 billion items, as in the username example */
     function fp(b, h) { return Math.pow(1 - Math.exp(-h / b), h); }
     function bestK(b) {
       var lo = Math.max(1, Math.floor(b * Math.LN2)), hi = lo + 1;
@@ -178,7 +178,7 @@
       var cx = px(bpi), cy = py(fp(bpi, kk));
       svg.appendChild(k.s('path', { d: 'M' + cx + ',' + Y1 + ' V' + cy + ' H' + X0, fill: 'none', stroke: 'var(--text-soft)', 'stroke-width': 1.2, 'stroke-dasharray': '3 3' }));
       svg.appendChild(k.s('circle', { cx: cx, cy: cy, r: 6.5, fill: 'var(--accent)', stroke: 'var(--bg-card)', 'stroke-width': 2 }));
-      var p = fp(bpi, kk), best = bestK(bpi), n = NS[ni];
+      var p = fp(bpi, kk), best = bestK(bpi), n = N;
       vars.set({
         'filter size': bytes(n * bpi / 8),
         'false-positive rate': pct(p),
@@ -186,17 +186,17 @@
         'the keys alone, at 16 bytes each': bytes(n * 16)
       });
       var oneIn = p >= 0.5 ? 'more than half of' : 'about 1 in ' + commas(1 / p) + ' of';
-      out.firstChild.innerHTML = 'For <b>' + NNAME[ni] + '</b> items at <b>' + bpi + ' bits</b> each, the filter needs <b>' + bytes(n * bpi / 8) + '</b>. With k = ' + kk + ', ' + oneIn + ' the lookups for an absent key get a wrong "maybe". ' +
+      out.firstChild.innerHTML = 'For <b>1 billion</b> items at <b>' + bpi + ' bits</b> each, the filter needs <b>' + bytes(n * bpi / 8) + '</b>. With k = ' + kk + ', ' + oneIn + ' the lookups for an absent key get a wrong "maybe". ' +
         (kk === best ? 'k = ' + kk + ' is the best choice for this size.'
           : kk < best ? 'k is below the best value (' + best + '): each key leaves too few marks, so strangers match too often.'
           : 'k is above the best value (' + best + '): each key sets so many bits that the array fills up.');
     }
-    var sK = k.slider({ label: 'hash functions k =', min: 1, max: 16, value: kk, on: function (v) { kk = v; auto = false; render(); } });
+    var sK = k.slider({ label: 'hash functions k =', name: 'Hash functions k', min: 1, max: 16, value: kk, on: function (v) { kk = v; auto = false; render(); },
+      help: 'How many bits each item sets. Move it away from the best k in either direction and the dot climbs off the dashed line: too few bits per item and strangers match too easily; too many and the array fills with 1s.' });
     body.appendChild(k.tools(
-      k.slider({ label: 'items n =', min: 0, max: 7, value: ni, width: 170, fmt: function (v) { return NNAME[v]; }, on: function (v) { ni = v; render(); } }),
-      k.slider({ label: 'bits per item =', min: 2, max: 24, value: bpi, on: function (v) { bpi = v; if (auto) { kk = bestK(bpi); sK.set(kk); } render(); } }),
-      sK,
-      k.button('Use the best k', function () { auto = true; kk = bestK(bpi); sK.set(kk); render(); })));
+      k.slider({ label: 'bits per item =', name: 'Bits per item', min: 2, max: 24, value: bpi, on: function (v) { bpi = v; if (auto) { kk = bestK(bpi); sK.set(kk); } render(); },
+        help: 'Memory per item, for 1 billion items. Each extra bit makes the filter 125 MB bigger, and the error falls steeply: 10 bits give under 1%, 15 give under 0.1%. Until you touch k, k follows the best value for this size.' }),
+      sK));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['active', 'false-positive rate with your k'], ['done', 'the best possible for each size (dashed)']]));
     body.appendChild(vars.el);
@@ -288,17 +288,20 @@
     }
     function stream(n) { for (var i = 0; i < n; i++) log.push(draw()); rebuild(); }
 
-    var field = k.input({ label: 'word', value: 'java', width: 110 });
-    body.appendChild(k.tools(field,
-      k.button('Count it (+1)', add, 'primary'),
-      k.button('Estimate', ask),
+    var field = k.input({ label: 'word', name: 'Word', value: 'java', width: 110,
+      help: 'The word the two buttons next to it work on. Try a word that is not in the list: its estimate is often above 0, because its counters are shared with words that were counted.' });
+    var opRow = k.h('span', { style: { display: 'contents' } }, k.button('Count it (+1)', add, 'primary'), k.button('Estimate', ask));
+    k.explain('Count it and Estimate', '<b>Count it (+1)</b> adds 1 to one counter in each of the 4 rows. <b>Estimate</b> reads the same 4 counters and answers with the smallest, because every counter is the true count plus whatever other words landed there.', opRow);
+    body.appendChild(k.tools(field, opRow,
       k.button('Stream 40 words', function () {
         stream(40); focus = null;
         out.firstChild.innerHTML = '40 more words arrived, a few common and many rare. Red on a bar is over-count. Tap any word to see which counters it reads.';
         render();
-      }),
+      }, null, 'Adds 40 words from a skewed stream: a few common, many rare. The counters fill up and more red over-count appears on the rare words, because a small true count is easily swamped by a common word sharing its counter.'),
       k.button('Clear', function () { log = []; rebuild(); focus = null; out.firstChild.innerHTML = 'All counters are 0.'; render(); }),
-      k.slider({ label: 'counters per row w =', min: 3, max: 8, value: W, on: function (v) { W = v; rebuild(); mk(); if (focus) { mode = 'ask'; } render(); } })));
+      k.slider({ label: 'counters per row w =', name: 'Counters per row w', min: 3, max: 8, value: W, on: function (v) { W = v; rebuild(); mk(); if (focus) { mode = 'ask'; } render(); },
+        help: 'The width of each row; the same words are recounted. Shrink it and more words share each counter, so the red over-counts grow. The error is roughly N / w (the "average load" chip), so doubling w halves it.' })));
+    k.explain('Tap a word or a counter', 'Tap a word in the list to see the 4 counters it reads and why its estimate is what it is. Tap a counter in the grid to see which words share it: the counter holds their sum and cannot tell them apart.');
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(k.legend([['compare', 'counters this word reads'], ['done', 'the smallest: the estimate'], ['active', 'just incremented']]));
@@ -426,21 +429,15 @@
         (last.changed ? 'That beats the old record of ' + last.old + ', so the register becomes <b>' + last.rank + '</b>.' : 'The register already holds ' + last.old + ', which is at least as high, so nothing changes.'));
       render();
     }
-    var seg = k.seg([[0, '1'], [4, '16'], [6, '64'], [8, '256']], P, function (v) { P = v; relast(); say('Same stream, now split across <b>' + (1 << P) + '</b> register' + (P ? 's' : '') + '. ' + (P ? 'More registers average out the luck of any single one.' : 'With one register, the guess is 2 to the power of the longest zero run. It can only be 1, 2, 4, 8, …')); render(); });
+    var seg = k.seg([[0, '1'], [4, '16'], [6, '64'], [8, '256']], P, function (v) { P = v; relast(); say('Same stream, now split across <b>' + (1 << P) + '</b> register' + (P ? 's' : '') + '. ' + (P ? 'More registers average out the luck of any single one.' : 'With one register, the guess is 2 to the power of the longest zero run. It can only be 1, 2, 4, 8, …')); render(); },
+      { name: 'Registers m', help: 'How many registers the drawing uses; the stream stays the same. With <b>1</b> the estimate can only be a power of 2. Each step up takes more leading bits to pick a register, and the table shows the error shrinking about 2× for every 4× more registers, because the average of many registers is steadier than one.' });
     var bStream = k.button('Stream', function () {
       streaming = !streaming; bStream.textContent = streaming ? 'Pause' : 'Stream'; bStream.classList.toggle('on', streaming);
       if (streaming) loop.start(); else loop.stop();
-    });
+    }, null, 'Pours in new visitors, faster as the count grows, up to 100,000 (press again to pause). Watch the error column: small sketches stay off by a wide margin while 4,096 registers settle within a few percent.');
     body.appendChild(k.tools(
-      k.button('Add 1 visitor', one, 'primary'),
-      k.button('+1,000', function () { bulk(1000); say('1,000 new visitors added. Compare the error column across sizes: each 4× in registers halves the typical error.'); render(); }),
+      k.button('Add 1 visitor', one, 'primary', 'Adds one new visitor and shows its hash: the first bits pick a register, the run of zeros after them gives a rank. The register keeps only its highest rank, so most visitors change nothing.'),
       bStream,
-      k.button('500 repeat visits', function () {
-        if (!n) return say('Add some visitors first.');
-        var before = estimate(sketch(P));
-        say('500 visitors who were already counted came back. Each one produces the same hash as before, so it lands in the same register with the same rank. The estimate stays <b>' + commas(before) + '</b>. Duplicates cost nothing.');
-        render();
-      }),
       k.button('Reset', function () { n = 0; last = null; if (streaming) bStream.click(); say('Empty. Every register is 0.'); render(); })));
     seg.style.alignSelf = 'flex-start';
     body.appendChild(k.tools(k.h('div', { class: 'viz-field' }, 'registers m (drawn below)', seg)));
@@ -519,14 +516,17 @@
           : 'only in ' + (inA[win] ? 'A' : 'B') + '. So A keeps "' + k.esc(a0) + '" and B keeps "' + k.esc(b0) + '": <b>no match</b>.') +
         ' A match needs the first word to be a shared one: a ' + shared.length + ' in ' + union.length + ' chance.';
     }
-    function setField(label, get, set) {
-      var f = k.input({ label: label, value: get().join(' '), width: 220, on: function (v) { var p = parse(v); f.bad(!p); if (p) { set(p); render(); } } });
+    function setField(label, name, get, set, help) {
+      var f = k.input({ label: label, name: name, help: help, value: get().join(' '), width: 220, on: function (v) { var p = parse(v); f.bad(!p); if (p) { set(p); render(); } } });
       return f;
     }
-    body.appendChild(k.tools(setField('set A (1-10 words)', function () { return A; }, function (v) { A = v; }), setField('set B (1-10 words)', function () { return B; }, function (v) { B = v; })));
     body.appendChild(k.tools(
-      k.slider({ label: 'hash functions k =', min: 4, max: 40, step: 4, value: K, on: function (v) { K = v; focus = Math.min(focus, K - 1); render(); } }),
-      k.button('New hash functions', function () { seed++; render(); })));
+      setField('set A (1-10 words)', 'Set A', function () { return A; }, function (v) { A = v; }, 'The first set, words separated by spaces. Add a word of A to B, or delete one, and the true Jaccard changes; the estimate follows it, because a match is more likely when more of the words are shared.'),
+      setField('set B (1-10 words)', 'Set B', function () { return B; }, function (v) { B = v; }, 'The second set. Make it equal to A and every card matches (estimate 1.00); give it no word in common with A and none can match (0.00).')));
+    body.appendChild(k.tools(
+      k.slider({ label: 'hash functions k =', name: 'Hash functions k', min: 4, max: 40, step: 4, value: K, on: function (v) { K = v; focus = Math.min(focus, K - 1); render(); },
+        help: 'The length of each signature. Each card is one coin flip that matches with chance equal to the Jaccard, so at k = 4 the estimate jumps in steps of 0.25; raise it and the estimate settles near the true value and the typical error shrinks like 1 / √k.' })));
+    k.explain('Tap a card', 'Picks that hash function. The row of words above is re-sorted by it, and the card matches only if the first word is in both sets.');
     body.appendChild(orderLabel);
     body.appendChild(k.stage(venn));
     body.appendChild(k.legend([['frontier', 'only in A'], ['done', 'in both'], ['compare', 'only in B']]));
@@ -593,8 +593,9 @@
       vars.set({ 'items seen i': fr.i, 'chance this item gets in (k / i)': fr.p || '-', 'number drawn': fr.j == null ? '-' : fr.j });
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'reservoir size k =', min: 1, max: 5, value: K, on: function (v) { K = v; mkRes(); tally(); player.set(build()); } }),
-      k.button('New random run', function () { seed++; player.set(build()); })));
+      k.slider({ label: 'reservoir size k =', name: 'Reservoir size k', min: 1, max: 5, value: K, on: function (v) { K = v; mkRes(); tally(); player.set(build()); },
+        help: 'How many items the sample keeps. Raise it and each newcomer\'s chance k / i grows, and every fairness bar moves up together to k / 12, because no position is favoured.' }),
+      k.button('New random run', function () { seed++; player.set(build()); }, null, 'Replays the stream with new random draws. A different set of items ends up in the reservoir, but each position still had the same k / 12 chance, as the bars show.')));
     mkRes();
     body.appendChild(k.stage(streamT.el, holder));
     body.appendChild(vars.el);

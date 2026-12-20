@@ -193,9 +193,10 @@
     function restart() { compute(); if (k.reduced) { progress = N; playing = false; } else { progress = 1; playing = true; } draw(); }
 
     body.appendChild(k.tools(
-      k.seg([['skew', 'Skewed'], ['scan', 'Skewed + scan'], ['shift', 'Shifting hot set']], pattern, function (v) { pattern = v; restart(); }),
-      k.slider({ label: 'cache size (entries)', min: 5, max: 120, step: 5, value: cap, on: function (v) { cap = v; compute(); progress = N; playing = false; draw(); } }),
-      k.button('Replay', restart)));
+      k.seg([['skew', 'Skewed'], ['scan', 'Skewed + scan'], ['shift', 'Shifting hot set']], pattern, function (v) { pattern = v; restart(); },
+        { name: 'Traffic pattern', help: 'Picks the request stream and replays it. <b>Skewed</b>: a few keys get most requests, so every policy that tracks use beats FIFO. <b>Skewed + scan</b> adds 450 one-off keys in the middle (shaded). Every line drops to zero there, since a key read once can never hit. Afterwards W-TinyLFU is straight back to its old rate, because it refused to admit the scan keys, while LRU let them evict its popular keys and climbs back slowly. <b>Shifting hot set</b> changes the popular keys 3 times (dashed lines): plain LFU clings to the old favourites and falls behind.' }),
+      k.slider({ label: 'cache size (entries)', name: 'Cache size', min: 5, max: 120, step: 5, value: cap, on: function (v) { cap = v; compute(); progress = N; playing = false; draw(); },
+        help: 'How many of the 400 keys each cache can hold. Every bar grows with it. On the skewed stream FIFO trails W-TinyLFU by about 16 points at 30 entries but only 9 at 120, because a big cache keeps the popular keys whatever the policy; the choice matters most when space is tight.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(note);
     body.appendChild(k.legend([['done', 'best real policy'], ['frontier', 'other policies'], ['path', 'optimal: needs to know the future'], ['bad', 'scan, or hot set changes']]));
@@ -308,13 +309,15 @@
       if (!keys.length) gMap.appendChild(k.s('text', { x: 220, y: 38, class: 'g-wt', style: { fontSize: '12px' }, text: '(empty)' }));
     }
 
-    var inSeq = k.input({ label: 'keys to request (2-12 letters or digits)', value: seq.join(' '), width: 230, on: function (v) {
+    var inSeq = k.input({ label: 'keys to request (2-12 letters or digits)', name: 'Keys to request', value: seq.join(' '), width: 230,
+      help: 'The requests, in order. Repeat a key soon after it was used and it is a hit that moves its node to the front. A key unused for a while drifts to the back, and the next miss evicts it.', on: function (v) {
       var parts = String(v).trim().toUpperCase().split(/[\s,]+/).filter(Boolean);
       var ok = parts.length >= 2 && parts.length <= 12 && parts.every(function (p) { return /^[A-Z0-9]$/.test(p); });
       inSeq.bad(!ok);
       if (ok) { seq = parts; player.set(build()); }
     } });
-    body.appendChild(k.tools(inSeq, k.slider({ label: 'capacity', min: 2, max: 4, value: cap, width: 110, on: function (v) { cap = v; player.set(build()); } })));
+    body.appendChild(k.tools(inSeq, k.slider({ label: 'capacity', name: 'Capacity', min: 2, max: 4, value: cap, width: 110, on: function (v) { cap = v; player.set(build()); },
+      help: 'How many nodes the list may hold. Lower it to 2 and the same requests give more misses, because a key is evicted before it comes back.' })));
     body.appendChild(tape.el);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -391,18 +394,11 @@
     function reset() {
       keys = KEYS.slice(0, N); bits = [1, 1, 0, 1, 0, 0, 1, 0]; hand = 0; turns = 0; hits = 0; misses = 0;
     }
-    var rnd = k.rng(31);
     var keyRow = k.h('div', { class: 'p31-keys' }, KEYS.map(function (key) { return k.button(key, function () { play(request(key)); }); }));
+    k.explain('Request a key', 'A key in the circle is a hit: its bit becomes 1 and nothing else moves. A key not in the circle is a miss: the hand sweeps, clearing each bit 1 it passes (a second chance), and evicts the first key whose bit is already 0.', keyRow);
     body.appendChild(k.label('Request a key'));
     body.appendChild(keyRow);
     body.appendChild(k.tools(
-      k.button('10 random requests', function () {
-        var h0 = hits, last;
-        for (var n = 0; n < 10; n++) { var key = KEYS[Math.floor(Math.pow(rnd(), 1.7) * KEYS.length)]; last = request(key); }
-        var sn = last[last.length - 1];
-        sn.hl = {}; sn.note = 'Ran 10 requests that favour the early letters: <b>' + (hits - h0) + '</b> hits. Slots with bit 1 were used recently. Slots with bit 0 are the ones the hand will take.';
-        play([sn]);
-      }),
       k.button('Reset', function () { reset(); var s = request('I'); play([s[s.length - 1]]); })));
     keyRow.style.marginBottom = '10px';
     body.appendChild(k.stage(svg));
@@ -493,14 +489,16 @@
     }
     body.appendChild(k.label('Request a key'));
     var keyRow = k.h('div', { class: 'p31-keys', style: { marginBottom: '10px' } }, KEYS.map(function (key) { return k.button(key, function () { var o = request(key); render(o, explain(o)); }); }));
+    k.explain('Request a key', 'Adds 1 to the key\'s four counters. A miss enters the window. When a later miss pushes it out, it must duel the oldest key of the main region, and only the one with the higher estimated count stays. Tap a new key several times, then another new key, and watch the duel.', keyRow);
     body.appendChild(keyRow);
     body.appendChild(k.tools(
       k.button('Scan: 6 keys never seen before', function () {
         var lost = 0, wonN = 0, last;
         for (var n = 0; n < 6; n++) { last = request('s' + (++scanN)); if (last.duel) { if (last.duel.won) wonN++; else lost++; } }
         render(last, 'Six new keys arrived, each requested once. Each passed through the window and then had to duel: <b>' + lost + '</b> lost and were dropped' + (wonN ? ', ' + wonN + ' won' : '') + '. The main region still holds <b>' + main.join(', ') + '</b>. An LRU cache of 5 would now hold only scan keys.');
-      }),
-      k.button('Halve the counters now', function () { halve(); render(null, 'Every counter was divided by 2 (rounded down). This is the ageing step. A key that was popular an hour ago loses half its lead each time, so a new favourite can overtake it.'); }),
+      }, null, 'Requests 6 brand-new keys once each, like a one-off report. Each has a low estimated count, so it loses its duel and the popular keys stay in the main region, where plain LRU would have evicted them all.'),
+      k.button('Halve the counters now', function () { halve(); render(null, 'Every counter was divided by 2 (rounded down). This is the ageing step. A key that was popular an hour ago loses half its lead each time, so a new favourite can overtake it.'); }, null,
+        'Divides every counter by 2, the ageing step the sketch also runs by itself after a set number of additions. Old favourites lose half their lead, so a key that is popular now needs fewer taps to win a duel.'),
       k.button('Reset', function () { reset(); var o = request('F'); render(o, explain(o)); })));
     body.appendChild(k.label('Frequency sketch: 4 rows × 8 counters, each capped at 15'));
     body.appendChild(grid.el);
@@ -578,10 +576,10 @@
           : 'One request shortly before the expiry time decides to refresh early. It pays ' + base + ' ms. Everyone else keeps getting the old value, which is still valid, so the cache is never empty and nobody else waits.';
     }
     body.appendChild(k.tools(
-      k.seg([['none', 'No protection'], ['single', 'Single flight'], ['early', 'Early refresh']], mode, function (v) { mode = v; draw(); })));
-    body.appendChild(k.tools(
-      k.slider({ label: 'requests per second for this key', min: 10, max: 40, step: 5, value: rate, on: function (v) { rate = v; draw(); } }),
-      k.slider({ label: 'database query time', min: 50, max: 250, step: 50, value: base, fmt: function (v) { return v + ' ms'; }, on: function (v) { base = v; draw(); } })));
+      k.seg([['none', 'No protection'], ['single', 'Single flight'], ['early', 'Early refresh']], mode, function (v) { mode = v; draw(); },
+        { name: 'Protection', help: '<b>No protection</b>: every request that finds the key missing runs its own query. <b>Single flight</b>: the first miss runs the query and the rest wait for its answer, so the database sees 1 query. <b>Early refresh</b>: one request refreshes the value just before it expires, so the cache is never empty and nobody waits.' }),
+      k.slider({ label: 'requests per second for this key', name: 'Requests per second', min: 10, max: 40, step: 5, value: rate, on: function (v) { rate = v; draw(); },
+        help: 'Traffic on the hot key; the database query takes 200 ms. Under No protection, raise it and the red bars multiply: about rate × 0.2 s requests arrive before the first query refills the cache, and each extra query slows the others. The other two modes still send 1 query.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(note);

@@ -128,7 +128,7 @@
         return true;
       }
       if (cap === MAXCAP && size + 1 > 0.75 * cap) {
-        note = 'This widget stops at ' + MAXCAP + ' buckets. A real HashMap keeps doubling, up to 2³⁰ buckets. Press Start over to go again.';
+        note = 'This widget stops at ' + MAXCAP + ' buckets. A real HashMap keeps doubling, up to 2³⁰ buckets. Press Reset to go again.';
         return false;
       }
       movedHi = {};
@@ -233,7 +233,8 @@
       out.firstChild.innerHTML = note;
     }
 
-    var field = k.input({ label: 'key (any text)', value: 'kotlin', width: 130 });
+    var field = k.input({ label: 'key (any text)', name: 'Key', value: 'kotlin', width: 130,
+      help: 'Any text up to 10 characters; press <b>Put</b> or Enter to store it. The strip above follows its bits: <code>hashCode()</code>, the fold that mixes the high bits down, then the low bits that pick the bucket.' });
     function putTyped() {
       var key = cleanKey(field.input.value, 10);
       field.bad(!key);
@@ -242,7 +243,7 @@
     }
     field.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') putTyped(); });
     body.appendChild(k.tools(field,
-      k.button('Put', putTyped, 'primary'),
+      k.button('Put', putTyped, 'primary', 'Stores the typed key. A new key joins the end of its bucket\'s chain; a key already present just gets its value overwritten.'),
       k.button('Put 4 random keys', function () {
         var added = [], msgs = [];
         for (var t = 0; t < 80 && added.length < 4; t++) {
@@ -255,13 +256,14 @@
         }
         if (added.length) note = 'Added ' + added.map(function (w) { return '<b>' + w + '</b>'; }).join(', ') + '. ' + (msgs.length ? msgs[msgs.length - 1] : 'Their hash bits scattered them over the table. No resize was needed yet.');
         render();
-      }),
+      }, null, 'Stores 4 more keys. Watch "entries" pass 0.75 × buckets: the table then doubles, and each entry either stays or moves up by the old size (marked), because one more hash bit now picks the bucket.'),
       k.button('Put a colliding key', function () {
         var next = FAMILY.filter(function (w) { return !table.some(function (b) { return b.some(function (e) { return e.key === w; }); }); })[0];
         if (!next) { note = 'All 12 colliding keys are in. They share one hash code (' + javaHash(FAMILY[0]) + '), so they share one bucket in a table of any size. Only the tree keeps lookups fast.'; render(); return; }
         field.input.value = next; put(next); render();
-      }),
-      k.button('Start over', function () { reset(); seed(); render(); })));
+      }, null, 'Stores a key like <code>AaBBC#</code> whose <code>hashCode()</code> is the same as the others\' (2112 for each 2-character piece), so all land in one bucket whatever the table size. Press it until the chain passes 8 and the bucket turns into a tree, because a long list would make lookups O(n).'),
+      k.button('Reset', function () { reset(); seed(); render(); })));
+    k.explain('Tap a column', 'Opens that bucket below: its chain of keys from left to right, or its tree, with the low bits of each key\'s hash that sent it there.');
     body.appendChild(pipe);
     body.appendChild(k.stage(svg));
     body.appendChild(detailTitle);
@@ -308,14 +310,14 @@
       else msg = 'This change in the key flips <b>' + pl(res[0].n, 'bit', 'bits') + '</b> of the toy hash and <b>' + pl(res[1].n, 'bit', 'bits') + '</b> of <code>hashCode()</code>, mostly at the low end. After the finishing mix <b>' + res[2].n + '</b> bits differ. A good hash flips about half (16, the black tick), so near-identical keys land in unrelated buckets.';
       out.firstChild.innerHTML = msg;
     }
-    function field(label, get, set) {
-      var f = k.input({ label: label, value: get(), width: 120, on: function (v) { var c = cleanKey(v, 9); f.bad(!c); if (c) { set(c); f.input.value = c; render(); } } });
+    function field(label, get, set, help) {
+      var f = k.input({ label: label, name: label.charAt(0).toUpperCase() + label.slice(1), help: help, value: get(), width: 120, on: function (v) { var c = cleanKey(v, 9); f.bad(!c); if (c) { set(c); f.input.value = c; render(); } } });
       return f;
     }
-    var fa = field('first key', function () { return A; }, function (v) { A = v; });
-    var fb = field('second key', function () { return B; }, function (v) { B = v; });
+    var fa = field('first key', function () { return A; }, function (v) { A = v; }, 'Any text up to 9 characters. Each row shows its 32-bit hash under three hash functions, with the bits that differ from the second key in red.');
+    var fb = field('second key', function () { return B; }, function (v) { B = v; }, 'Type a key close to the first one. The toy sum and <code>hashCode()</code> change only a few low bits, while the finishing mix changes about 16 of 32, because it spreads every input bit over the whole number.');
     function setB(v) { B = v; fb.input.value = v; fb.bad(false); render(); }
-    body.appendChild(k.tools(fa, fb,
+    var pair = k.h('span', { style: { display: 'contents' } },
       k.button('Change the last character', function () {
         var c = A.charCodeAt(A.length - 1), b = B === A || B.slice(0, -1) !== A.slice(0, -1) ? c : B.charCodeAt(B.length - 1);
         var nxt = b + 1 > 126 ? 48 : b + 1; if (nxt === c) nxt = nxt + 1 > 126 ? 48 : nxt + 1;
@@ -326,7 +328,9 @@
         for (var j = A.length - 1; j > 0; j--) if (A[j] !== A[j - 1]) { i = j; break; }
         if (i < 0) { out.firstChild.innerHTML = 'The first key needs two different characters next to each other before a swap changes it.'; return; }
         setB(A.slice(0, i - 1) + A[i] + A[i - 1] + A.slice(i + 1));
-      })));
+      }));
+    body.appendChild(k.tools(fa, fb, pair));
+    k.explain('Change and Swap buttons', 'Both set the second key from the first. <b>Change the last character</b> makes the smallest possible change: only a few bits of the first two hashes flip. <b>Swap two characters</b> keeps the same letters, so the toy sum gives the same number (a sure collision), while <code>hashCode()</code> differs because it multiplies by 31 at each step.', pair);
     body.appendChild(grid);
     body.appendChild(out);
     render();
@@ -450,14 +454,15 @@
     }
 
     var player;
-    var field = k.input({ label: 'keys in arrival order (4-9 different numbers, 0-99)', value: keys.join(' '), width: 250, on: function (v) {
+    var field = k.input({ label: 'keys in arrival order (4-9 different numbers, 0-99)', name: 'Keys', width: 250,
+      help: 'Both tables get these keys in this order; a key\'s home slot is key mod 10. Try <code>3 4 5 6 13 23 33 43</code>: the late keys with last digit 3 pile up behind a full run. Linear probing leaves the last one +7 from home; Robin Hood gets the worst down to +4 with the same average, because a key far from home takes the slot of one closer to its own.', value: keys.join(' '), on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 4, maxLen: 9 });
       if (a) a = a.filter(function (x, i) { return a.indexOf(x) === i; });
       var ok = a && a.length >= 4; field.bad(!ok);
       if (ok) { keys = a; player.set(build()); }
     } });
     var rnd = k.rng(2029);
-    body.appendChild(k.tools(field, k.button('Random keys', function () {
+    body.appendChild(k.tools(field, k.button('Random', function () {
       var a = [];
       while (a.length < 8) { var x = Math.floor(rnd() * 60); if (a.indexOf(x) < 0) a.push(x); }
       keys = a; field.input.value = a.join(' '); field.bad(false); player.set(build());
@@ -595,17 +600,20 @@
       if (where(key)) { player.set(lookupFrames(key)); player.note.firstChild.innerHTML = '<b>' + key + '</b> is already stored (in table ' + where(key) + '). A map holds each key once. Step through to see how the lookup found it.'; return; }
       player.set(insertFrames(key)); if (!k.reduced) player.play();
     }
-    field = k.input({ label: 'key (0-99)', value: '51', width: 90 });
+    field = k.input({ label: 'key (0-99)', name: 'Key', value: '51', width: 90,
+      help: 'The key for the two buttons next to it. Its two possible slots are key mod 8 in table 1 and (key ÷ 8) mod 8 in table 2.' });
     field.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') insert(); });
-    body.appendChild(k.tools(field,
+    var ops = k.h('span', { style: { display: 'contents' } },
       k.button('Insert', insert, 'primary'),
-      k.button('Look up', function () { var key = typed(); if (key == null) return; player.set(lookupFrames(key)); if (!k.reduced) player.play(); }),
+      k.button('Look up', function () { var key = typed(); if (key == null) return; player.set(lookupFrames(key)); if (!k.reduced) player.play(); }));
+    k.explain('Insert and Look up', '<b>Insert</b> puts the key in its table 1 slot; if that is taken, the old key is kicked to its other slot, which may kick another, and so on. <b>Look up</b> reads only the key\'s two slots, never more, because a key is always in one of them. That is the hard limit on a lookup.', ops);
+    body.appendChild(k.tools(field, ops,
       k.button('Force a loop', function () {
         /* 20, 84, 28 and 92 all want table 1 slot 4, and only table 2 slots 2 and 3: four keys, three slots */
         fresh([20, 84, 28]); field.input.value = '92'; field.bad(false);
         player.set(insertFrames(92)); if (!k.reduced) player.play();
-      }),
-      k.button('Start over', function () { fresh(START); field.input.value = '51'; field.bad(false); player.set(insertFrames(51)); })));
+      }, null, 'Sets up 20, 84 and 28, then inserts 92. All four keys need table 1 slot 4 or table 2 slots 2 and 3: four keys, three slots. The kicks go round in a circle until the limit of 8, which is when a real table rehashes or grows.'),
+      k.button('Reset', function () { fresh(START); field.input.value = '51'; field.bad(false); player.set(insertFrames(51)); })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['frontier', 'stored key'], ['bad', 'key in hand, looking for a slot'], ['active', 'just took this slot'], ['done', 'moved during this insert'], ['compare', 'slot a lookup reads']]));
@@ -620,7 +628,7 @@
   DSA.viz('p29-ring', function (body, k) {
     var ALL = ['A', 'B', 'C', 'D', 'E', 'F'];
     var COL = { A: 'active', B: 'done', C: 'compare', D: 'path', E: 'frontier', F: 'bad' };
-    var servers = ['A', 'B', 'C', 'D'], vExp = 0, R = 1, probe = 'user:42';
+    var servers = ['A', 'B', 'C', 'D'], vExp = 0, R = 1, PROBE = 'user:42';
     var lastOp = { type: 'add', server: 'D', before: ['A', 'B', 'C'], after: ['A', 'B', 'C', 'D'] };
     var NK = 4000, keyH = [], TWO32 = 4294967296;
     for (var i = 0; i < NK; i++) keyH.push(h32('key-' + i, 7));
@@ -672,7 +680,7 @@
       svg.appendChild(k.s('text', { x: CX, y: 12, class: 'g-wt', style: { fontSize: '12px' }, text: 'hash 0' }));
       svg.appendChild(k.s('path', { d: 'M' + CX + ',' + (CY - RAD - 9) + ' V' + (CY - RAD + 9), stroke: 'var(--text)', 'stroke-width': 1.5 }));
       /* the probe key: walk clockwise to the first point, then on to R different servers */
-      var kh = h32(probe, 7), start = ownerIdx(pts, kh), reps = [], skipped = 0, marks = [];
+      var kh = h32(PROBE, 7), start = ownerIdx(pts, kh), reps = [], skipped = 0, marks = [];
       for (var t = 0; t < pts.length && reps.length < Math.min(R, n); t++) {
         var p = pts[(start + t) % pts.length];
         if (reps.indexOf(p.s) < 0) { reps.push(p.s); marks.push(p); } else skipped++;
@@ -685,7 +693,7 @@
         svg.appendChild(k.s('text', { x: q[0], y: q[1], style: { font: '700 12px var(--mono)', fill: 'var(--v-' + COL[m.s] + '-ink)', textAnchor: 'middle', dominantBaseline: 'central' }, text: i2 + 1 }));
       });
       svg.appendChild(k.s('circle', { cx: kq[0], cy: kq[1], r: 5.5, fill: 'var(--text)', stroke: 'var(--v-stage)', 'stroke-width': 2 }));
-      svg.appendChild(k.s('text', { x: CX, y: CY - 14, style: { font: '700 14px var(--mono)', fill: 'var(--text)', textAnchor: 'middle' }, text: probe }));
+      svg.appendChild(k.s('text', { x: CX, y: CY - 14, style: { font: '700 14px var(--mono)', fill: 'var(--text)', textAnchor: 'middle' }, text: PROBE }));
       svg.appendChild(k.s('text', { x: CX, y: CY + 8, style: { font: '600 13px var(--sans)', fill: 'var(--text-soft)', textAnchor: 'middle' }, text: 'stored on' }));
       svg.appendChild(k.s('text', { x: CX, y: CY + 30, style: { font: '700 16px var(--mono)', fill: 'var(--text)', textAnchor: 'middle' }, text: reps.join(' → ') }));
 
@@ -726,7 +734,7 @@
       panel.appendChild(mg);
       panel.appendChild(k.h('div', { class: 'p29-sub', html: 'The least any scheme can move is 1/' + Math.max(nb, na) + ' = <b>' + (idealMove * 100).toFixed(1) + '%</b> (tick). The thin outer band on the ring marks the stretches that changed owner.' }));
 
-      var msg = '<b>' + k.esc(probe) + '</b> hashes to the black dot. Walking clockwise, the first server point it meets belongs to <b>' + reps[0] + '</b>' +
+      var msg = '<b>' + PROBE + '</b> hashes to the black dot. Walking clockwise, the first server point it meets belongs to <b>' + reps[0] + '</b>' +
         (reps.length > 1 ? ', and the walk continues to ' + reps.slice(1).join(' and ') + ' for the other ' + pl(reps.length - 1, 'copy', 'copies') + (skipped ? ', skipping ' + pl(skipped, 'point', 'points') + ' of servers it already has' : '') : '') + '. ';
       msg += V === 1 ? 'With <b>1 point per server</b> the arcs are whatever the hash happened to give, so loads are uneven. Drag the slider.'
         : V < 16 ? 'With ' + V + ' points per server the arcs are smaller and each server owns several, so the luck starts to average out.'
@@ -741,12 +749,14 @@
       lastOp = { type: type, server: s, before: before, after: servers.slice() };
       render();
     }
-    var addBtn = k.button('Add a server', function () { change('add'); }, 'primary');
-    var keyField = k.input({ label: 'follow a key', value: probe, width: 120, on: function (v) { var c = cleanKey(v, 12); keyField.bad(!c); if (c) { probe = c; keyField.input.value = c; render(); } } });
+    var addBtn = k.button('Add a server', function () { change('add'); }, 'primary',
+      'Puts the next server (up to F) on the ring. Only the keys on the stretches it takes over move, all to the new server, so the "ring" bar stays near the 1/N tick while "hash mod N" moves most keys.');
     body.appendChild(k.tools(addBtn,
-      k.slider({ label: 'points per server:', min: 0, max: 7, value: vExp, width: 170, fmt: function (v) { return 1 << v; }, on: function (v) { vExp = v; render(); } }),
-      keyField,
-      k.h('label', { class: 'viz-field', style: { flex: '0 0 auto' } }, 'copies of each key', k.seg([[1, '1'], [2, '2'], [3, '3']], R, function (v) { R = v; render(); }))));
+      k.slider({ label: 'points per server:', name: 'Points per server', min: 0, max: 7, value: vExp, width: 170, fmt: function (v) { return 1 << v; }, on: function (v) { vExp = v; render(); },
+        help: 'How many times each server is placed on the ring (virtual nodes). At 1 the arcs are uneven and one server may carry twice its share; raise it to 128 and the load bars line up with the tick, because many small arcs average out.' }),
+      k.h('label', { class: 'viz-field', style: { flex: '0 0 auto' } }, 'copies of each key', k.seg([[1, '1'], [2, '2'], [3, '3']], R, function (v) { R = v; render(); },
+        { name: 'Copies of each key', help: 'How many servers store the key <b>user:42</b>. The dashed walk goes on clockwise past the first owner and takes the next <b>different</b> servers, skipping more points of a server it already has, because two copies on one machine protect nothing.' }))));
+    k.explain('× next to a server', 'Removes that server (at least 2 stay). Its keys go to the next points clockwise; with many points per server those are many different servers, so no single neighbour takes the whole load.');
     body.appendChild(k.row(k.stage(svg), panel));
     body.appendChild(out);
     render();
@@ -799,11 +809,9 @@
       prevOwner = owners(); up[i] = !up[i]; lastToggle = i; render();
     }
     var btns = SERVERS.map(function (s, i) { return k.button('', function () { toggle(i); }); });
-    var field = k.input({ label: 'replace the last key with yours', value: keys[5], width: 150, on: function (v) {
-      var c = cleanKey(v, 6); field.bad(!c);
-      if (c) { keys[5] = c; field.input.value = c; prevOwner = null; lastToggle = null; mk(); render('Scores for <b>' + k.esc(c) + '</b> are in the last column. Its owner is the row with the highest one. Any client that knows the server names computes the same answer, with no shared table.'); }
-    } });
-    body.appendChild(k.tools.apply(null, btns.concat([field])));
+    var btnRow = k.h('span', { style: { display: 'contents' } }, btns);
+    k.explain('Server buttons', 'Each takes that server down or brings it back; clicking its row in the table does the same. Down: only the columns it owned change owner, each to its own next-highest score, so its keys spread over the survivors. Back up: it wins back exactly those keys, because the scores never change.', btnRow);
+    body.appendChild(k.tools(btnRow));
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(out);
