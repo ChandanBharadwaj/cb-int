@@ -92,10 +92,11 @@ DSA.viz('p03-fixed', function (body, k) {
     mSlide.bar.style.width = (slide * scale) + '%'; mSlide.txt.textContent = slide + ' operations';
     vars.set({ k: kk, 'window sum': fr.w ? neg(fr.sum) : '–', 'best so far': fr.w ? neg(fr.best) : '–' });
   }
-  var inNums = k.input({ label: 'numbers (4 to 10, each −9 to 9)', value: nums.join(' '), width: 230, on: function (v) {
+  var inNums = k.input({ label: 'numbers (4 to 10, each −9 to 9)', name: 'Numbers', value: nums.join(' '), width: 230, on: function (v) {
     var a = k.ints(v, { min: -9, max: 9, minLen: 4, maxLen: 10 }); inNums.bad(!a); if (a) { nums = a; player.set(build()); }
-  } });
-  var inK = k.slider({ label: 'window size k =', min: 2, max: 6, value: K, on: function (v) { K = v; player.set(build()); } });
+  }, help: 'The array to slide over. Use negative numbers too: the window still finds the best sum, because it looks at every window of size k once.' });
+  var inK = k.slider({ label: 'window size k =', name: 'k', min: 2, max: 6, value: K, on: function (v) { K = v; player.set(build()); },
+    help: 'How many numbers each window holds. Raise it and the "recount every window" bar grows much faster than the "slide" bar, because recounting costs k additions per window while sliding costs one add and one subtract.' });
   body.appendChild(k.tools(inNums, inK));
   body.appendChild(k.stage(tape.el, sums.el));
   body.appendChild(k.label('work so far'));
@@ -224,16 +225,17 @@ DSA.viz('p03-grow', function (body, k) {
     code.line(fr.line);
   }
 
-  var inStr = k.input({ label: 'your text (2 to 12 letters)', value: str, width: 190, on: function (v) {
+  var inStr = k.input({ label: 'your text (2 to 12 letters)', name: 'Text', value: str, width: 190, on: function (v) {
     v = v.toLowerCase().replace(/[^a-z]/g, '');
     var good = v.length >= 2 && v.length <= 12; inStr.bad(!good);
     if (good) { str = v; inStr.input.value = v; mkFreq(); player.set(build()); }
-  } });
-  var inK = k.slider({ label: 'different letters allowed =', min: 1, max: 4, value: K, width: 170, on: function (v) { K = v; player.set(build()); } });
+  }, help: 'The text to scan. Try "aaaa": under No repeats the window never grows past 1, because every new letter breaks the rule and left must catch up.' });
+  var inK = k.slider({ label: 'different letters allowed =', name: 'K', min: 1, max: 4, value: K, width: 170, on: function (v) { K = v; player.set(build()); },
+    help: 'Shown only for At most K different. Raise K and the window shrinks less often, so the longest window gets longer.' });
   inK.style.display = 'none';
   var seg = k.seg([['norepeat', 'No repeats'], ['kdistinct', 'At most K different']], mode, function (v) {
     mode = v; inK.style.display = v === 'kdistinct' ? '' : 'none'; player.set(build());
-  });
+  }, { name: 'Rule', help: 'What makes the window invalid. <b>No repeats</b>: a letter count reaches 2. <b>At most K different</b>: more than K letters have a count above 0. The loop is the same: grow right, and move left until the rule holds again.' });
   body.appendChild(k.tools(inStr, seg, inK));
   mkFreq();
   body.appendChild(k.row(
@@ -340,8 +342,8 @@ DSA.viz('p03-cover', function (body, k) {
     vars.set({ required: fr.required, window: '"' + w + '"', shortest: fr.best ? '"' + S.slice(fr.best[0], fr.best[1] + 1) + '"' : 'none yet' });
   }
 
-  function field(label, get, set, lo, hi, w) {
-    var f = k.input({ label: label, value: get(), width: w, on: function (v) {
+  function field(label, get, set, lo, hi, w, name, help) {
+    var f = k.input({ label: label, name: name, help: help, value: get(), width: w, on: function (v) {
       v = v.toUpperCase().replace(/[^A-Z]/g, '');
       var good = v.length >= lo && v.length <= hi; f.bad(!good);
       if (good) { set(v); f.input.value = v; mk(); player.set(build()); }
@@ -349,8 +351,10 @@ DSA.viz('p03-cover', function (body, k) {
     return f;
   }
   body.appendChild(k.tools(
-    field('search in s (2 to 12 letters)', function () { return S; }, function (v) { S = v; }, 2, 12, 190),
-    field('must contain t (1 to 5 letters)', function () { return T; }, function (v) { T = v; }, 1, 5, 150)));
+    field('search in s (2 to 12 letters)', function () { return S; }, function (v) { S = v; }, 2, 12, 190, 's',
+      'The text to search. The window grows right until it holds every letter of t, then shrinks from the left while it still does.'),
+    field('must contain t (1 to 5 letters)', function () { return T; }, function (v) { T = v; }, 1, 5, 150, 't',
+      'The letters the window must cover, repeats included. Use a repeat such as AAB and the ledger owes two A\'s, so a window with one A is not enough.')));
   mk();
   body.appendChild(k.row(
     k.stage(tape.el, vars.el),
@@ -459,8 +463,9 @@ DSA.viz('p03-deque', function (body, k) {
   var inNums = k.input({ label: 'numbers (3 to 10, each 1 to 9)', value: nums.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: 1, max: 9, minLen: 3, maxLen: 10 }); inNums.bad(!a);
     if (a) { nums = a; Object.keys(els).forEach(function (ix) { els[ix].remove(); delete els[ix]; }); player.set(build()); }
-  } });
-  var inK = k.slider({ label: 'window size k =', min: 2, max: 5, value: K, on: function (v) { K = v; player.set(build()); } });
+  }, name: 'Numbers', help: 'The array. A falling list such as 9 8 7 6 5 keeps every value in the deque, because each could still be a future maximum. A rising list keeps only one, because each new value beats all the older ones.' });
+  var inK = k.slider({ label: 'window size k =', name: 'k', min: 2, max: 5, value: K, on: function (v) { K = v; player.set(build()); },
+    help: 'How many numbers each window holds. A bigger k lets a large value stay at the front of the deque for longer before it ages out on the left.' });
   body.appendChild(k.tools(inNums, inK));
   body.appendChild(k.stage(bars.el, k.label('the deque (candidates for the maximum)'), svg));
   body.appendChild(outT.el);
@@ -539,10 +544,11 @@ DSA.viz('p03-atmost', function (body, k) {
     vars.set(o);
   }
 
-  var inNums = k.input({ label: 'numbers (3 to 7, each 1 to 9)', value: nums.join(' '), width: 200, on: function (v) {
+  var inNums = k.input({ label: 'numbers (3 to 7, each 1 to 9)', name: 'Numbers', value: nums.join(' '), width: 200, on: function (v) {
     var a = k.ints(v, { min: 1, max: 9, minLen: 3, maxLen: 7 }); inNums.bad(!a); if (a) { nums = a; mk(); player.set(build()); }
-  } });
-  var inK = k.slider({ label: 'exactly k different values, k =', min: 1, max: 4, value: K, width: 190, on: function (v) { K = v; player.set(build()); } });
+  }, help: 'The array. Each cell of the triangle is one subarray, so 7 numbers give 28 cells.' });
+  var inK = k.slider({ label: 'exactly k different values, k =', name: 'k', min: 1, max: 4, value: K, width: 190, on: function (v) { K = v; player.set(build()); },
+    help: 'How many different values a subarray must have. The answer is the cells counted by atMost(k) minus those counted by atMost(k − 1), because a window can count "at most" easily but not "exactly".' });
   body.appendChild(k.tools(inNums, inK));
   mk();
   body.appendChild(k.stage(tape.el, holder));
@@ -553,7 +559,7 @@ DSA.viz('p03-atmost', function (body, k) {
 
 /* ---------- 6. Stream windows: tumbling, hopping, session ---------- */
 DSA.viz('p03-stream', function (body, k) {
-  var T = 24, AX0 = 16, AXW = 308, type = 'tumbling', size = 6, hop = 2, gap = 2, seed = 5, events = [], sel = 4;
+  var T = 24, AX0 = 16, AXW = 308, type = 'tumbling', size = 6, hop = 2, gap = 2, seed = 5, events = [], sel = 4;   /* size and hop are fixed: 6 s windows, a new hopping window every 2 s */
   var svg = k.s('svg', { viewBox: '0 0 340 120', role: 'img', 'aria-label': 'events on a timeline and the windows that hold them', style: { maxWidth: '600px', margin: '0 auto' } });
   var out = k.h('div', { class: 'viz-note' }, k.h('div'));
   var vars = k.vars();
@@ -619,16 +625,17 @@ DSA.viz('p03-stream', function (body, k) {
     out.firstChild.innerHTML = msg;
     vars.set({ events: events.length, 'windows that hold data': live, 'windows per event': type === 'hopping' ? 'up to ' + Math.ceil(size / hop) : 1 });
   }
-  var sSize = k.slider({ label: 'window size', min: 2, max: 8, value: size, fmt: function (v) { return v + ' s'; }, width: 130, on: function (v) { size = v; render(); } });
-  var sHop = k.slider({ label: 'new window every', min: 1, max: 4, value: hop, fmt: function (v) { return v + ' s'; }, width: 130, on: function (v) { hop = v; render(); } });
-  var sGap = k.slider({ label: 'quiet gap that ends a session', min: 1, max: 4, step: 0.5, value: gap, fmt: function (v) { return v + ' s'; }, width: 170, on: function (v) { gap = v; render(); } });
-  function show() { sSize.style.display = type === 'session' ? 'none' : ''; sHop.style.display = type === 'hopping' ? '' : 'none'; sGap.style.display = type === 'session' ? '' : 'none'; }
-  var seg = k.seg([['tumbling', 'Tumbling'], ['hopping', 'Hopping'], ['session', 'Session']], type, function (v) { type = v; show(); render(); });
-  body.appendChild(k.tools(seg, sSize, sHop, sGap));
-  body.appendChild(k.tools(
+  var sGap = k.slider({ label: 'quiet gap that ends a session', name: 'Quiet gap', min: 1, max: 4, step: 0.5, value: gap, fmt: function (v) { return v + ' s'; }, width: 170, on: function (v) { gap = v; render(); },
+    help: 'Shown only for Session. A session closes when no event arrives for this long. Raise it and nearby sessions join into fewer, longer ones. Lower it and they split, because shorter pauses now count as the end.' });
+  function show() { sGap.style.display = type === 'session' ? '' : 'none'; }
+  var seg = k.seg([['tumbling', 'Tumbling'], ['hopping', 'Hopping'], ['session', 'Session']], type, function (v) { type = v; show(); render(); }, { name: 'Window type',
+    help: '<b>Tumbling</b>: 6 s windows end to end, so each event is counted once. <b>Hopping</b>: 6 s windows that start every 2 s, so they overlap and each event is counted in 3 of them. <b>Session</b>: no fixed size; a window lasts as long as events keep arriving close together.' });
+  body.appendChild(k.tools(seg, sGap));
+  var evRow = k.h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
     k.button('◀ event', function () { sel = (sel - 1 + events.length) % events.length; render(); }),
-    k.button('event ▶', function () { sel = (sel + 1) % events.length; render(); }),
-    k.button('New events', function () { seed += 7; gen(); render(); })));
+    k.button('event ▶', function () { sel = (sel + 1) % events.length; render(); }));
+  k.explain('Event buttons', 'Pick the previous or next event (or tap a dot). The windows that count the chosen event light up, so you can see whether it is counted once or several times.', evRow);
+  body.appendChild(k.tools(evRow));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(out);

@@ -104,7 +104,7 @@
        watch, and why that happens. The kit lists them under the widget in
        "What the controls do". k.explain(name, text) adds an entry for a custom control. */
     k._guide = [];
-    k.explain = function (name, text, el) { if (!text) return; k._guide.push([String(name), text]); if (el && el.setAttribute) el.setAttribute('data-help', ''); };
+    k.explain = function (name, text, el) { if (!text) return; if (!k._guide.some(function (g) { return g[0] === String(name); })) k._guide.push([String(name), text]); if (el && el.setAttribute) el.setAttribute('data-help', ''); };
     k.tools = function () { return fill(h('div', { class: 'viz-tools' }), null, [].slice.call(arguments)); };
     k.button = function (label, fn, cls, help) {
       var b = h('button', { type: 'button', class: 'viz-btn' + (cls ? ' ' + cls : ''), onclick: fn, html: label });

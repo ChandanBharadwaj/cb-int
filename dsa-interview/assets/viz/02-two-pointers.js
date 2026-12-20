@@ -127,8 +127,9 @@ DSA.viz('p02-pair', function (body, k) {
     var a = k.ints(v, { min: -9, max: 30, minLen: 4, maxLen: 9 }); inNums.bad(!a); if (!a) return;
     nums = a.sort(function (x, y) { return x - y; }); inNums.input.value = nums.join(' ');
     range(); mkGrid(); player.set(build());
-  } });
-  var inT = k.slider({ label: 'target =', min: 4, max: 19, value: target, on: function (v) { target = v; player.set(build()); } });
+  }, name: 'Numbers', help: 'The sorted array the two pointers walk. Each square in the grid is one pair. Add a number and the grid gains a whole row and column, yet the walk still takes at most n − 1 steps, because each step crosses out a full row or column.' });
+  var inT = k.slider({ label: 'target =', name: 'Target', min: 4, max: 19, value: target, on: function (v) { target = v; player.set(build()); },
+    help: 'The sum to find. If a pair adds up to less, the left pointer moves right to make the sum bigger. If it adds up to more, the right pointer moves left. Pick a target no pair makes and the pointers meet with no answer.' });
   body.appendChild(k.tools(inNums, inT));
   mkGrid();
   body.appendChild(k.row(k.stage(tape.el, vars.el), k.stage(holder)));
@@ -227,10 +228,10 @@ DSA.viz('p02-water', function (body, k) {
   }
   function reset(a) { hs = a; pick = []; mk(); player.set(build()); showMine(); }
   var rnd = k.rng(11);
-  var inH = k.input({ label: 'wall heights (2 to 10, each 0 to 9)', value: hs.join(' '), width: 240, on: function (v) {
+  var inH = k.input({ label: 'wall heights (2 to 10, each 0 to 9)', name: 'Wall heights', value: hs.join(' '), width: 240, on: function (v) {
     var a = k.ints(v, { min: 0, max: 9, minLen: 2, maxLen: 10 }); inH.bad(!a); if (a) reset(a);
-  } });
-  body.appendChild(k.tools(inH, k.button('Random walls', function () { var a = k.randInts(9, 1, 9, rnd); inH.input.value = a.join(' '); inH.bad(false); reset(a); })));
+  }, help: 'The walls, left to right. At each step the shorter wall moves inward, because the water level can never rise above it. Put the two tallest walls at the two ends and the first container is already the best one.' });
+  body.appendChild(k.tools(inH, k.button('Random', function () { var a = k.randInts(9, 1, 9, rnd); inH.input.value = a.join(' '); inH.bad(false); reset(a); })));
   mk();
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);
@@ -297,10 +298,10 @@ DSA.viz('p02-three', function (body, k) {
     res.appendChild(document.createTextNode(fr.out.length ? 'Triples found:' : 'Triples found: none yet'));
     fr.out.forEach(function (t) { res.appendChild(k.h('span', { text: t })); });
   }
-  var inNums = k.input({ label: 'numbers (3 to 10, each −9 to 9; sorted for you)', value: nums.join(' '), width: 260, on: function (v) {
+  var inNums = k.input({ label: 'numbers (3 to 10, each −9 to 9; sorted for you)', name: 'Numbers', value: nums.join(' '), width: 260, on: function (v) {
     var a = k.ints(v, { min: -9, max: 9, minLen: 3, maxLen: 10 }); inNums.bad(!a); if (!a) return;
     nums = a.sort(function (x, y) { return x - y; }); inNums.input.value = nums.join(' '); player.set(build());
-  } });
+  }, help: 'The numbers to search for triples that add up to 0. Type repeats such as −1 −1 0 1 2: the second −1 is skipped as an anchor (red), because it would find the same triples again.' });
   var rnd = k.rng(5);
   body.appendChild(k.tools(inNums, k.button('Random', function () {
     nums = k.randInts(8, -5, 6, rnd).sort(function (x, y) { return x - y; }); inNums.input.value = nums.join(' '); inNums.bad(false); player.set(build());
@@ -369,13 +370,15 @@ DSA.viz('p02-compact', function (body, k) {
     vars.set({ write: fr.write, read: fr.read < 0 ? '–' : Math.min(fr.read, n), 'values kept': fr.write });
   }
   function load() { inNums.input.value = data[mode].join(' '); inNums.bad(false); inVal.style.display = mode === 'elem' ? '' : 'none'; player.set(build()); }
-  var seg = k.seg([['dedup', 'Remove duplicates'], ['zero', 'Move zeroes'], ['elem', 'Remove a value']], mode, function (v) { mode = v; load(); });
+  var seg = k.seg([['dedup', 'Remove duplicates'], ['zero', 'Move zeroes'], ['elem', 'Remove a value']], mode, function (v) { mode = v; load(); }, { name: 'Problem',
+    help: 'Picks the keep test, and loads that problem\'s example. <b>Remove duplicates</b> keeps a value that differs from the last one kept. <b>Move zeroes</b> keeps every non-zero, then fills the rest with 0. <b>Remove a value</b> keeps everything except one value. The read and write pointers move the same way in all three.' });
   var inNums = k.input({ label: 'numbers (3 to 10, each 0 to 9)', value: data[mode].join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: 0, max: 9, minLen: 3, maxLen: 10 }); inNums.bad(!a); if (!a) return;
     if (mode === 'dedup') a.sort(function (x, y) { return x - y; });
     data[mode] = a; inNums.input.value = a.join(' '); player.set(build());
-  } });
-  var inVal = k.slider({ label: 'value to remove =', min: 0, max: 9, value: val, width: 130, on: function (v) { val = v; player.set(build()); } });
+  }, name: 'Numbers', help: 'The array for the chosen problem (sorted for you under Remove duplicates, since that test only compares neighbours). The more values that are dropped, the further <b>write</b> falls behind <b>read</b>.' });
+  var inVal = k.slider({ label: 'value to remove =', name: 'Value to remove', min: 0, max: 9, value: val, width: 130, on: function (v) { val = v; player.set(build()); },
+    help: 'Shown only for Remove a value. Every cell holding this value is skipped, so <b>write</b> stays put while <b>read</b> moves on. Pick a value that is not in the array and every cell is kept.' });
   inVal.style.display = 'none';
   body.appendChild(k.tools(seg, inNums, inVal));
   body.appendChild(k.stage(k.label('R = read pointer · W = write pointer'), tape.el));
@@ -450,9 +453,9 @@ DSA.viz('p02-flag', function (body, k) {
     code.line(fr.line);
   }
   var rnd = k.rng(3);
-  var inV = k.input({ label: 'values (3 to 10, each 0, 1 or 2)', value: vals.join(' '), width: 220, on: function (v) {
+  var inV = k.input({ label: 'values (3 to 10, each 0, 1 or 2)', name: 'Values', value: vals.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: 0, max: 2, minLen: 3, maxLen: 10 }); inV.bad(!a); if (a) { vals = a; player.set(build()); }
-  } });
+  }, help: 'The colours to sort. Put several 2s at the front: each one is swapped to the back, and mid stays put after the swap, because the value that comes back from high has not been checked yet.' });
   body.appendChild(k.tools(inV, k.button('Shuffle', function () {
     vals = vals.slice(); for (var i = vals.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)), t = vals[i]; vals[i] = vals[j]; vals[j] = t; }
     inV.input.value = vals.join(' '); inV.bad(false); player.set(build());
@@ -527,17 +530,20 @@ DSA.viz('p02-merge', function (body, k) {
     if (mode === 'merge') o['at most'] = fr.a.length + fr.b.length - 1; else o['every pair would be'] = fr.a.length * fr.b.length;
     vars.set(o);
   }
-  function field(label, get, set) {
-    var fl = k.input({ label: label, value: get().join(' '), width: 150, on: function (v) {
+  function field(label, get, set, name, help) {
+    var fl = k.input({ label: label, name: name, help: help, value: get().join(' '), width: 150, on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 1, maxLen: 6 }); fl.bad(!a); if (!a) return;
       a.sort(function (x, y) { return x - y; }); set(a); fl.input.value = a.join(' '); player.set(build());
     } });
     return fl;
   }
   body.appendChild(k.tools(
-    k.seg([['merge', 'Merge'], ['both', 'Intersect']], mode, function (v) { mode = v; player.set(build()); }),
-    field('list A (1 to 6, each 0 to 99)', function () { return A; }, function (a) { A = a; }),
-    field('list B', function () { return B; }, function (a) { B = a; })));
+    k.seg([['merge', 'Merge'], ['both', 'Intersect']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Mode',
+      help: '<b>Merge</b> takes the smaller front each time, so every value ends up in the output. <b>Intersect</b> outputs a value only when both fronts are equal and drops the smaller front otherwise, because it cannot appear later in the other list. Either way each comparison moves a pointer, so the work is at most the two lengths added.' }),
+    field('list A (1 to 6, each 0 to 99)', function () { return A; }, function (a) { A = a; }, 'List A',
+      'The first list, sorted for you. Add a repeat such as 5 5: Merge keeps both copies, while Intersect drops repeats first, so each common value is output once.'),
+    field('list B', function () { return B; }, function (a) { B = a; }, 'List B',
+      'The second sorted list. Make all of B bigger than all of A and the merge takes A first, then copies B across with no more comparisons.')));
   body.appendChild(k.stage(ta.el, tb.el, to.el));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['compare', 'front being compared'], ['active', 'taken'], ['bad', 'dropped: cannot match'], ['done', 'output'], ['dim', 'already passed']]));

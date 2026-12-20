@@ -124,11 +124,15 @@ DSA.viz('p01-array', function (body, k) {
       ? 'Removed <b>' + v + '</b> from the end. Nothing sat after it, so nothing moved: O(1).'
       : 'Removed <b>' + v + '</b>. An array may not have a hole, so the ' + moved + ' value' + (moved === 1 ? '' : 's') + ' after it each moved one slot left (amber). Removing from the front moves everything: O(n).');
   }
-  body.appendChild(k.tools(
-    k.slider({ label: 'index', min: 0, max: CAP - 1, value: idx, width: 130, on: function (v) { idx = v; } }),
+  var acts = k.h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
     k.button('Read a[index]', read, 'primary'),
     k.button('Insert here', insert),
-    k.button('Remove here', remove),
+    k.button('Remove here', remove));
+  k.explain('Read / Insert / Remove', 'Each acts at the chosen index. <b>Read</b> touches only that slot, because its address is worked out with one multiply and one add: O(1). <b>Insert</b> and <b>Remove</b> must shift every value after the index (amber), because an array has no gaps: O(n) at the front, O(1) at the end.', acts);
+  body.appendChild(k.tools(
+    k.slider({ label: 'index', name: 'Index', min: 0, max: CAP - 1, value: idx, width: 130, on: function (v) { idx = v; },
+      help: 'The slot the buttons act on. Move it towards 0 and an insert or remove moves more values, because everything after the index has to shift. Reading costs the same at any index.' }),
+    acts,
     k.button('Reset', reset)));
   body.appendChild(k.stage(tape.el));
   body.appendChild(vars.el);
@@ -140,8 +144,7 @@ DSA.viz('p01-array', function (body, k) {
 /* ---------- 2. A chained hash table you fill yourself ---------- */
 DSA.viz('p01-table', function (body, k) {
   var MAXB = 16, MAXK = 12, LOAD = 0.75;
-  var POOL = ['ant', 'bee', 'cow', 'eel', 'fox', 'hen', 'owl', 'pig', 'rat', 'yak', 'emu', 'ape', 'bat', 'elk', 'gnu', 'koi', 'jay', 'cod'];
-  var mode = 'good', nb = 4, keys = [], chips = {}, rnd = k.rng(11), timers = [];
+  var mode = 'good', nb = 4, keys = [], chips = {}, timers = [];
 
   function jhash(s) { var h = 0; for (var i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0; return h; }
   function raw(s) { return mode === 'good' ? jhash(s) : mode === 'len' ? s.length : 42; }
@@ -293,19 +296,6 @@ DSA.viz('p01-table', function (body, k) {
     render({ hot: L.b, glide: true, cmp: L.pos + 1 });
     say('Removed ' + q(key) + ' from bucket ' + L.b + ' after ' + (L.pos + 1) + ' comparison' + (L.pos ? 's' : '') + '. The chain is re-linked around it. The table stays at ' + nb + ' buckets: <code>HashMap</code> never shrinks.');
   }
-  function addRandom() {
-    stopTimers();
-    var free = POOL.filter(function (w) { return keys.indexOf(w) < 0; }), added = [], grew = 0, cls = {};
-    for (var i = 0; i < 3 && free.length; i++) {
-      var w = free.splice(Math.floor(rnd() * free.length), 1)[0], r = add(w);
-      if (r === 'full') break;
-      added.push(w); cls[w] = 'active'; if (r.grew) grew++;
-    }
-    if (!added.length) { say('The demo is at its limit of ' + MAXK + ' keys. Remove one or press Reset.'); return; }
-    route.textContent = '';
-    render({ cls: cls, glide: true });
-    say('Added ' + added.map(q).join(', ') + '.' + (grew ? ' The load factor passed 0.75 on the way, so the table doubled to <b>' + nb + ' buckets</b> and every key was dealt again.' : '') + ' Look at the longest chain: that number is the most work any lookup can cost.');
-  }
   function reset() {
     stopTimers();
     nb = 4; keys = []; chips = {};
@@ -314,24 +304,26 @@ DSA.viz('p01-table', function (body, k) {
     render({});
     say('The table starts with 4 buckets and two keys. Add a key and follow its route above the table. The fourth key pushes the load factor past 0.75 and forces a resize.');
   }
-  var field = k.input({ label: 'key (1-8 characters)', value: 'art', width: 150 });
+  var field = k.input({ label: 'key (1-8 characters)', name: 'Key', value: 'art', width: 150,
+    help: 'The key the buttons use. Its letters are turned into a number, and that number picks the bucket. Type keys of the same length, such as "ant" and "bee", to see them collide under the weak hash.' });
   field.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') doAdd(); });
-  body.appendChild(k.tools(field,
+  var ops = k.h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
     k.button('Add', doAdd, 'primary'),
     k.button('Find', doFind),
-    k.button('Remove', doRemove),
-    k.button('Add 3 random', addRandom),
-    k.button('Reset', reset)));
+    k.button('Remove', doRemove));
+  k.explain('Add / Find / Remove', 'Each one hashes the key, goes straight to one bucket, and compares only with the keys in that bucket\'s chain. That is why the cost is the chain length, not the table size. The 4th key passes the load factor of 0.75, and the table doubles to 8 buckets.', ops);
+  body.appendChild(k.tools(field, ops, k.button('Reset', reset)));
   body.appendChild(k.tools(
     k.h('div', { class: 'viz-field' }, 'number the key is turned into',
-      k.seg([['good', 'String.hashCode()'], ['len', 'length of key (weak)'], ['const', 'always 42 (broken)']], mode, function (v) {
+      k.seg([['good', 'String.hashCode()'], ['len', 'length of key (weak)'], ['const', 'always 42 (broken)']], mode, (function (v) {
         stopTimers(); mode = v; route.textContent = '';
         render({ glide: true });
         var longest = 0; for (var b = 0; b < nb; b++) longest = Math.max(longest, chain(b).length);
         say(v === 'good' ? 'Back to <code>String.hashCode()</code>. Different keys get very different numbers, so they spread over the buckets and the longest chain is ' + longest + '.'
           : v === 'len' ? 'Now the number is only the key\'s length. Every 3-letter key gets 3, so they all share one bucket. This hash is legal (equal keys still get equal numbers) but it is slow: the longest chain is ' + longest + '.'
           : 'Now every key gets 42. All ' + keys.length + ' keys sit in one bucket, and Find has to walk that chain key by key: O(n), the same as an unsorted list. Add more keys: the table doubles, and they all move to one bucket again.');
-      }))));
+      }), { name: 'Hash function',
+        help: 'How a key becomes a number. <b>String.hashCode()</b> gives different keys very different numbers, so chains stay short. With <b>length of key</b>, all 3-letter keys share one bucket. With <b>always 42</b>, every key lands in one chain and Find becomes O(n), because it must compare key by key.' }))));
   body.appendChild(route);
   body.appendChild(k.h('div', { class: 'viz-stage' }, tbl));
   body.appendChild(load);
@@ -392,12 +384,12 @@ DSA.viz('p01-count', function (body, k) {
         + (extraS.length ? '<b>s</b> has extra: ' + extraS.join(', ') + '. ' : '') + (extraT.length ? '<b>t</b> has extra: ' + extraT.join(', ') + '. ' : '')
         + 'Red marks the letters whose two bars differ. The number is what is left in that counter.';
   }
-  var fs = k.input({ label: 's (letters a-z)', value: 'listen', width: 140 });
-  var ft = k.input({ label: 't (letters a-z)', value: 'silent', width: 140 });
+  var fs = k.input({ label: 's (letters a-z)', name: 's', value: 'listen', width: 140,
+    help: 'The first word. Each letter adds 1 to its counter, so its bar grows above the line.' });
+  var ft = k.input({ label: 't (letters a-z)', name: 't', value: 'silent', width: 140,
+    help: 'The second word. Each letter takes 1 away from its counter, so its bar grows below the line. Change one letter, for example "silenk", and two counters turn red, because one letter is now extra on each side.' });
   [fs, ft].forEach(function (f) { f.input.addEventListener('input', draw); f.input.setAttribute('maxlength', '14'); });
-  body.appendChild(k.tools(fs, ft,
-    k.button('rat / car', function () { fs.input.value = 'rat'; ft.input.value = 'car'; draw(); }),
-    k.button('anagram / nagaram', function () { fs.input.value = 'anagram'; ft.input.value = 'nagaram'; draw(); })));
+  body.appendChild(k.tools(fs, ft));
   body.appendChild(k.stage(svg));
   body.appendChild(verdict);
   body.appendChild(vars.el);
@@ -465,12 +457,12 @@ DSA.viz('p01-twosum', function (body, k) {
     vars.set(v);
     code.line(fr.line);
   }
-  var inNums = k.input({ label: 'nums (2-8 numbers, −20 to 40)', value: nums.join(' '), width: 220, on: function (v) {
+  var inNums = k.input({ label: 'nums (2-8 numbers, −20 to 40)', name: 'nums', value: nums.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: -20, max: 40, minLen: 2, maxLen: 8 }); inNums.bad(!a); if (a) { nums = a; player.set(build()); }
-  } });
-  var inT = k.input({ label: 'target (−40 to 80)', value: target, width: 110, on: function (v) {
+  }, help: 'The array, read once from left to right. Each number asks the map for its partner before it is stored, so the pair is found when the second of the two numbers arrives. Put the pair at the end and count the map lookups: one per number.' });
+  var inT = k.input({ label: 'target (−40 to 80)', name: 'target', value: target, width: 110, on: function (v) {
     var a = k.ints(v, { min: -40, max: 80, minLen: 1, maxLen: 1 }); inT.bad(!a); if (a) { target = a[0]; player.set(build()); }
-  } });
+  }, help: 'The sum to find. Each number x looks up need = target − x. Pick a target no pair reaches and every lookup says false, so the scan ends with all the numbers stored in the map.' });
   body.appendChild(k.tools(inNums, inT));
   body.appendChild(k.split(k.stage(tape.el, mapBox), code.el));
   body.appendChild(vars.el);
@@ -543,10 +535,11 @@ DSA.viz('p01-groups', function (body, k) {
     var a = v.toLowerCase().split(/[\s,]+/).filter(Boolean);
     var ok = a.length >= 2 && a.length <= 7 && a.every(function (x) { return /^[a-z]{1,6}$/.test(x); });
     inW.bad(!ok); if (ok) { words = a; player.set(build()); }
-  } });
+  }, name: 'Words', help: 'The words to group. Add a word with the same letters in a new order, such as "eta", and it joins an existing group, because it produces the same key.' });
   body.appendChild(k.tools(inW,
     k.h('div', { class: 'viz-field' }, 'key made from',
-      k.seg([['sort', 'sorted letters'], ['count', 'letter counts']], mode, function (v) { mode = v; player.set(build()); }))));
+      k.seg([['sort', 'sorted letters'], ['count', 'letter counts']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Key made from',
+        help: '<b>sorted letters</b> turns "tea" into "aet". <b>letter counts</b> turns it into "a1 e1 t1". The groups come out the same either way, because anagrams have the same letters. Counting avoids the sort, so it costs O(L) per word instead of O(L log L).' }))));
   body.appendChild(k.stage(queue, letters.el, keyRow, k.label('the map: key → list of words'), groupsEl));
   var player = k.player({ frames: build(), draw: draw, interval: 1200 });
 });
@@ -610,9 +603,9 @@ DSA.viz('p01-cyclic', function (body, k) {
     vars.set(v);
     code.line(fr.line === 3 ? [2, 3] : fr.line);
   }
-  var inp = k.input({ label: 'nums (2-8 numbers, −9 to 20)', value: start.join(' '), width: 230, on: function (v) {
+  var inp = k.input({ label: 'nums (2-8 numbers, −9 to 20)', name: 'nums', value: start.join(' '), width: 230, on: function (v) {
     var a = k.ints(v, { min: -9, max: 20, minLen: 2, maxLen: 8 }); inp.bad(!a); if (a) { start = a; player.set(build()); }
-  } });
+  }, help: 'The input array. Values outside 1 to n are skipped, because they have no home slot and cannot be the answer. Add a duplicate and watch it get left in place, since its home is already taken. Type 1 to n with none missing and the answer becomes n + 1.' });
   var rnd = k.rng(5);
   body.appendChild(k.tools(inp, k.button('Shuffle', function () {
     start = start.slice().sort(function () { return rnd() - 0.5; }); inp.input.value = start.join(' '); inp.bad(false); player.set(build());

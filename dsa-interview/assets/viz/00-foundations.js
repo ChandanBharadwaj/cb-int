@@ -255,13 +255,15 @@ DSA.viz('p00-count', function (body, k) {
   function setShape(v) {
     shape = v; var S = SHAPES[v]; n = S.def;
     code = k.code(S.code.join('\n')); codeHolder.textContent = ''; codeHolder.appendChild(code.el);
-    var sl = k.slider({ label: 'n =', min: 1, max: S.max, value: n, width: 180, on: function (x) { n = x; player.set(build()); } });
+    var sl = k.slider({ label: 'n =', name: 'n', min: 1, max: S.max, value: n, width: 180, on: function (x) { n = x; player.set(build()); },
+      help: 'The input size. Raise it by one and count the new cells: one loop gains 1 cell, a loop in a loop gains a whole new row, and the halving loop gains 1 cell only when n doubles. How fast the count grows with n is what Big-O describes.' });
     sliderHolder.textContent = ''; sliderHolder.appendChild(sl);
     if (player) player.set(build());
   }
   var player = null;
   body.appendChild(k.tools(
-    k.seg(Object.keys(SHAPES).map(function (id) { return [id, SHAPES[id].label]; }), shape, setShape),
+    k.seg(Object.keys(SHAPES).map(function (id) { return [id, SHAPES[id].label]; }), shape, setShape, { name: 'Loop shape',
+      help: 'Picks the code to count. Each cell in the picture is one run of the loop body. <b>one loop</b> runs it n times, <b>loop in a loop</b> about n²/2 times, <b>halving loop</b> about log₂ n times, because m is cut in half each round, and <b>loop × halving</b> n × log₂ n times.' }),
     sliderHolder));
   body.appendChild(k.split(k.h('div', k.stage(svg), vars.el), codeHolder));
   body.appendChild(k.legend([['active', 'the run happening now'], ['done', 'already counted'], ['', 'not yet, or never visited (dim)']]));
@@ -300,14 +302,10 @@ DSA.viz('p00-growth', function (body, k) {
     note.firstChild.innerHTML = t;
   }
   function nearest(v) { var bi = 0; STEPS.forEach(function (s, i) { if (Math.abs(P00.log10(s) - P00.log10(v)) < Math.abs(P00.log10(STEPS[bi]) - P00.log10(v))) bi = i; }); return bi; }
-  var slider = k.slider({ label: 'n =', min: 0, max: STEPS.length - 1, value: nearest(n), width: 200, fmt: function (i) { return P00.nice(STEPS[i]); },
-    on: function (i) { n = STEPS[i]; field.input.value = String(n); field.bad(false); render(); } });
-  var field = k.input({ label: 'or type n (1 to 10^12)', value: String(n), width: 150, on: function (v) {
-    var x = P00.parseN(v, 1e12); field.bad(x == null); if (x == null) return;
-    n = x; slider.set(nearest(n)); slider.querySelector('.val').textContent = P00.nice(n); render();
-  } });
-  body.appendChild(k.tools(slider, field,
-    k.button('n × 10', function () { if (n * 10 > 1e12) return; n = n * 10; field.input.value = String(n); field.bad(false); slider.set(nearest(n)); slider.querySelector('.val').textContent = P00.nice(n); render(); })));
+  var slider = k.slider({ label: 'n =', name: 'n', min: 0, max: STEPS.length - 1, value: nearest(n), width: 200, fmt: function (i) { return P00.nice(STEPS[i]); },
+    on: function (i) { n = STEPS[i]; render(); },
+    help: 'The input size, from 1 to 10⁹. Slide right and the 2ⁿ and n² bars cross the black one-second line long before n log n and n do, because each extra item multiplies their step count instead of adding to it.' });
+  body.appendChild(k.tools(slider));
   body.appendChild(list);
   body.appendChild(k.legend([['done', 'fits in 1 second'], ['compare', '1 to 10 seconds'], ['bad', 'too slow']]));
   body.appendChild(note);
@@ -374,13 +372,15 @@ DSA.viz('p00-budget', function (body, k) {
     note.firstChild.innerHTML = t;
   }
   function setN(v) { n = v; field.input.value = String(v); field.bad(false); render(); }
-  var field = k.input({ label: 'largest n in the constraints', value: '200000', placeholder: 'e.g. 2*10^5', width: 190, on: function (v) {
+  var field = k.input({ label: 'largest n in the constraints', name: 'Largest n', value: '200000', placeholder: 'e.g. 2*10^5', width: 190, on: function (v) {
     var x = P00.parseN(v, 1e18); field.bad(x == null); if (x != null) { n = x; render(); }
-  } });
+  }, help: 'The biggest input the problem allows, as in "n ≤ 2 × 10⁵". Type a bigger n and the pin slides right, towards O(n) and O(log n), because one second holds about 10⁸ steps and a bigger input leaves fewer steps for each item.' });
   var quick = [[10, '10'], [20, '20'], [300, '300'], [5000, '5000'], [1e5, '10⁵'], [1e7, '10⁷'], [1e9, '10⁹']];
-  body.appendChild(k.tools(field, k.h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, quick.map(function (q) {
+  var quickRow = k.h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, quick.map(function (q) {
     return k.button(q[1], function () { setN(q[0]); });
-  }))));
+  }));
+  k.explain('Size buttons', 'Common limits from real problems, one tap each. n = 20 still allows 2ⁿ (try every subset), 5000 allows n², 10⁵ needs n log n, and 10⁹ leaves only log n, because the step budget stays at 10⁸ while n grows.', quickRow);
+  body.appendChild(k.tools(field, quickRow));
   body.appendChild(k.stage(ruler));
   body.appendChild(k.legend([['done', 'aim here: slowest class that fits'], ['frontier', 'faster classes also fit'], ['bad', 'too slow for this n']]));
   body.appendChild(k.label('Time each class would take at 10⁸ steps per second'));
@@ -445,12 +445,12 @@ DSA.viz('p00-twosum', function (body, k) {
     v['map lookups'] = fr.lookups; v['map entries (extra memory)'] = fr.seen.length; v['pair checks without the map'] = fr.brute;
     vars.set(v);
   }
-  var inNums = k.input({ label: 'nums (2 to 10 numbers, −99 to 99)', value: nums.join(' '), width: 230, on: function (v) {
+  var inNums = k.input({ label: 'nums (2 to 10 numbers, −99 to 99)', name: 'nums', value: nums.join(' '), width: 230, on: function (v) {
     var a = k.ints(v, { min: -99, max: 99, minLen: 2, maxLen: 10 }); inNums.bad(!a); if (a) { nums = a; player.set(build()); }
-  } });
-  var inT = k.input({ label: 'target', value: String(target), width: 80, on: function (v) {
+  }, help: 'The array, scanned once from left to right. Move the answer pair to the end and "pair checks without the map" climbs much faster than "map lookups", because the map answers "have I seen target − x?" in one step instead of re-checking every earlier number.' });
+  var inT = k.input({ label: 'target', name: 'target', value: String(target), width: 80, on: function (v) {
     var a = k.ints(v, { min: -198, max: 198, minLen: 1, maxLen: 1 }); inT.bad(!a); if (a) { target = a[0]; player.set(build()); }
-  } });
+  }, help: 'The sum to find. At each number x the code asks the map for target − x. Pick a target no pair can reach and the scan runs to the end with every number stored: that map is the extra memory you pay for the speed.' });
   body.appendChild(k.tools(inNums, inT));
   body.appendChild(k.stage(tape.el, k.label('the map: number → index where it was seen'), mapEl));
   body.appendChild(vars.el);
@@ -525,14 +525,16 @@ DSA.viz('p00-dynarray', function (body, k) {
     avgTxt.textContent = size ? 'average ' + avg.toFixed(2) + ' per append' : '';
     vars.set({ size: size, capacity: cap, 'copies on last append': lastCopied, 'total steps': total, 'average per append': size ? avg.toFixed(2) : '0' });
     note.firstChild.innerHTML = lastNote;
-    b1.disabled = b8.disabled = size >= MAXN;
+    b1.disabled = bAll.disabled = size >= MAXN;
   }
-  var b1 = k.button('Append 1', function () { append(); render(); }, 'primary');
-  var b8 = k.button('Append 8', function () { for (var i = 0; i < 8; i++) if (!append()) break; render(); });
-  var bAll = k.button('Fill to ' + MAXN, function () { while (append()) { /* run to the end */ } render(); });
+  var b1 = k.button('Append 1', function () { append(); render(); }, 'primary',
+    'Adds one item. Most appends cost 1 step. When the array is full, this append also copies every stored item into a bigger array, and a tall bar appears.');
+  var bAll = k.button('Fill to ' + MAXN, function () { while (append()) { /* run to the end */ } render(); }, null,
+    'Appends until there are ' + MAXN + ' items, so you see the whole bar chart at once. Read the dashed average line at the end and compare it between growth rules.');
   body.appendChild(k.tools(
-    k.seg(Object.keys(RULES).map(function (id) { return [id, RULES[id].label]; }), rule, function (v) { rule = v; reset(); }),
-    b1, b8, bAll, k.button('Reset', function () { reset(); })));
+    k.seg(Object.keys(RULES).map(function (id) { return [id, RULES[id].label]; }), rule, function (v) { rule = v; reset(); }, { name: 'Growth rule',
+      help: 'How much bigger the new array is when the old one is full. With <b>double</b> or <b>×1.5</b> the copies get rarer as the array grows, so the dashed average settles near 2 to 4 steps: O(1) amortized. With <b>+2 slots</b> a long copy comes every other append, so the average keeps climbing: O(n) per append.' }),
+    b1, bAll, k.button('Reset', function () { reset(); })));
   body.appendChild(slotLabel);
   body.appendChild(k.stage(slots));
   body.appendChild(k.label('Steps spent on each append'));
@@ -615,11 +617,9 @@ DSA.viz('p00-cache', function (body, k) {
     } else hop.style.opacity = 0;
     vars.set({ 'items read': Math.max(0, Math.min(fr.at + 1, N)), 'fast reads': fr.hits, 'line loads': fr.loads, 'model time': fr.hits + fr.loads * MISS });
   }
-  var shuf = k.button('Scatter again', function () { if (mode !== 'list') return; layoutCells(); player.set(build()); });
-  shuf.disabled = true;
   body.appendChild(k.tools(
-    k.seg([['array', 'array'], ['list', 'linked list']], mode, function (v) { mode = v; shuf.disabled = v !== 'list'; layoutCells(); player.set(build()); }),
-    shuf));
+    k.seg([['array', 'array'], ['list', 'linked list']], mode, function (v) { mode = v; layoutCells(); player.set(build()); }, { name: 'Layout',
+      help: 'Where the 16 items sit in memory. In the <b>array</b> they are side by side, so one line load brings in 8 items and the next 7 reads are fast. In the <b>linked list</b> each node is at a scattered address, so most reads load a new line. Both do 16 reads: compare the "line loads" chip.' })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['active', 'fast read (line already cached)'], ['bad', 'slow read (line had to be loaded)'], ['done', 'already read'], ['frontier', 'outline: line is in the cache']]));

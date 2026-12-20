@@ -127,9 +127,11 @@ DSA.viz('p04-range', function (body, k) {
   var inNums = k.input({ label: 'numbers (2 to 8, each −9 to 20)', value: nums.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: -9, max: 20, minLen: 2, maxLen: 8 }); inNums.bad(!a);
     if (a) { nums = a; l = Math.min(l, a.length - 1); r = Math.min(Math.max(r, l), a.length - 1); build(); update(); }
-  } });
-  var sl = k.slider({ label: 'left end l =', min: 0, max: nums.length - 1, value: l, width: 120, on: function (v) { l = Math.min(v, nums.length - 1); if (r < l) r = l; update(); } });
-  var sr = k.slider({ label: 'right end r =', min: 0, max: nums.length - 1, value: r, width: 120, on: function (v) { r = Math.min(v, nums.length - 1); if (l > r) l = r; update(); } });
+  }, name: 'Numbers', help: 'The array. The prefix totals under it are rebuilt in one pass. Type negative numbers and a prefix total can go down, yet the subtraction still gives the right range sum.' });
+  var sl = k.slider({ label: 'left end l =', name: 'l', min: 0, max: nums.length - 1, value: l, width: 120, on: function (v) { l = Math.min(v, nums.length - 1); if (r < l) r = l; update(); },
+    help: 'The first index in the range. Move it right and prefix[l] (amber) takes in more cells, so more is subtracted from the total.' });
+  var sr = k.slider({ label: 'right end r =', name: 'r', min: 0, max: nums.length - 1, value: r, width: 120, on: function (v) { r = Math.min(v, nums.length - 1); if (l > r) l = r; update(); },
+    help: 'The last index in the range. The answer is always prefix[r + 1] − prefix[l]: two reads and one subtraction, however wide the range is. You can also click a cell to move the nearer end.' });
   body.appendChild(k.tools(inNums, sl, sr));
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);
@@ -241,10 +243,11 @@ DSA.viz('p04-count', function (body, k) {
     vars.set({ 'running': neg(fr.running), 'k': neg(K), 'running − k': look ? neg(fr.need) : '–', 'count': fr.count });
     code.line(fr.line);
   }
-  var inNums = k.input({ label: 'numbers (2 to 9, each −9 to 9)', value: nums.join(' '), width: 220, on: function (v) {
+  var inNums = k.input({ label: 'numbers (2 to 9, each −9 to 9)', name: 'Numbers', value: nums.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: -9, max: 9, minLen: 2, maxLen: 9 }); inNums.bad(!a); if (a) { nums = a; mk(); player.set(build()); }
-  } });
-  var inK = k.slider({ label: 'target k =', min: -6, max: 12, value: K, width: 130, on: function (v) { K = v; mk(); player.set(build()); } });
+  }, help: 'The array. Add negative numbers or zeros: the running total can then come back to a level it had before, so one lookup can count several subarrays at once. A sliding window cannot handle this case.' });
+  var inK = k.slider({ label: 'target k =', name: 'k', min: -6, max: 12, value: K, width: 130, on: function (v) { K = v; mk(); player.set(build()); },
+    help: 'The sum to find. It moves the dashed line, which sits k below the current total. Every earlier dot on that line is a start point whose subarray sums to k, because the difference between the two totals is k.' });
   body.appendChild(k.tools(inNums, inK));
   body.appendChild(k.split(k.stage(holder, k.label('the map: each total seen so far, and how often'), mapEl), k.h('div', code.el, vars.el)));
   body.appendChild(k.legend([['active', 'the total right now'], ['frontier', 'earlier totals, already in the map'], ['done', 'an earlier total exactly k below'], ['path', 'a subarray that sums to k']]));
@@ -302,11 +305,13 @@ DSA.viz('p04-mod', function (body, k) {
       ? 'Pairs counted: ' + counted + '. Checking every subarray one by one also gives ' + truth + '.'
       : 'Pairs counted: ' + counted + ', but the correct answer is ' + truth + '. A negative remainder split one class into two buckets.';
   }
-  var inNums = k.input({ label: 'numbers (2 to 8, each −20 to 30)', value: nums.join(' '), width: 220, on: function (v) {
+  var inNums = k.input({ label: 'numbers (2 to 8, each −20 to 30)', name: 'Numbers', value: nums.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: -20, max: 30, minLen: 2, maxLen: 8 }); inNums.bad(!a); if (a) { nums = a; sel = null; render(); }
-  } });
-  var inK = k.slider({ label: 'divisor k =', min: 2, max: 7, value: K, width: 110, on: function (v) { K = v; sel = null; render(); } });
-  var seg = k.seg([['floor', 'Math.floorMod'], ['java', 'plain %']], mode, function (v) { mode = v; sel = null; render(); });
+  }, help: 'The array. Each prefix total drops into the bucket of its remainder. Make the first number negative so a total goes below 0, then compare the two remainder functions.' });
+  var inK = k.slider({ label: 'divisor k =', name: 'k', min: 2, max: 7, value: K, width: 110, on: function (v) { K = v; sel = null; render(); },
+    help: 'The divisor, which also sets the number of buckets. Two totals in the same bucket differ by a multiple of k, so the numbers between them add up to a multiple of k.' });
+  var seg = k.seg([['floor', 'Math.floorMod'], ['java', 'plain %']], mode, function (v) { mode = v; sel = null; render(); }, { name: 'Remainder',
+    help: 'How the remainder is worked out. <b>Math.floorMod</b> always gives 0 to k − 1. Java\'s <b>plain %</b> keeps the sign, so −1 % 5 is −1, not 4: that total lands in a bucket of its own and the count comes out too low.' });
   body.appendChild(k.tools(inNums, inK, seg));
   body.appendChild(k.stage(k.label('prefix totals P0 to Pn, with each remainder r'), strip, bk));
   body.appendChild(pill);
@@ -316,7 +321,7 @@ DSA.viz('p04-mod', function (body, k) {
 
 /* ---------- 4. Difference array: two marks per update, one pass to rebuild ---------- */
 DSA.viz('p04-diff', function (body, k) {
-  var N = 8, ups = [[1, 4, 3], [3, 6, 2]], L = 2, R = 7, V = 4, fresh = -1;
+  var N = 8, ups = [[1, 4, 3], [3, 6, 2]], L = 2, R = 7, V = 4, fresh = -1;   /* every new update adds V = 4 */
   var upsEl = k.h('div', { class: 'p04-ups' });
   var diffT = k.tape({ n: N + 1, name: 'diff: each update writes only two cells' });
   var bars = k.bars({ n: N + 1, name: 'values: the running sum of diff', index: false, ptrs: false });
@@ -329,7 +334,7 @@ DSA.viz('p04-diff', function (body, k) {
     var last = fresh >= 0 ? ups[fresh] : null;
     function snap(o) { o.diff = diff; o.painted = painted; f.push(o); }
     snap({ at: -1, vals: [], hot: last ? [last[0], last[1] + 1] : [],
-      note: !ups.length ? 'No updates yet, so every mark is 0. Pick a range and an amount above, then press Apply.'
+      note: !ups.length ? 'No updates yet, so every mark is 0. Pick a range above, then press Apply update.'
         : last ? 'Add ' + last[2] + ' to every index from ' + last[0] + ' to ' + last[1] + ': write <b>+' + last[2] + '</b> at index ' + last[0] + ' (the amount starts here) and <b>−' + last[2] + '</b> at index ' + (last[1] + 1) + ' (one past the end, where it stops' + (last[1] + 1 === N ? '; this is the spare slot' : '') + '). The ' + (last[1] - last[0] + 1) + ' cells in between were not touched.'
         : ups.length + ' updates wrote ' + (2 * ups.length) + ' marks. Each mark says "from here on, the value changes by this much". Press Play to turn the marks into values.' });
     var run = 0, vals = [];
@@ -362,15 +367,15 @@ DSA.viz('p04-diff', function (body, k) {
     vars.set({ 'updates': ups.length, 'writes with marks': 2 * ups.length, 'writes cell by cell': fr.painted, 'running sum': fr.at < 0 ? '–' : fr.vals[Math.min(fr.at, N - 1)] });
   }
   function refresh(play) { player.set(build()); if (play && !k.reduced) player.play(); }
-  var sL = k.slider({ label: 'from l =', min: 0, max: N - 1, value: L, width: 130, on: function (v) { L = v; if (R < L) { R = L; sR.set(R); } } });
-  var sR = k.slider({ label: 'to r =', min: 0, max: N - 1, value: R, width: 130, on: function (v) { R = v; if (L > R) { L = R; sL.set(L); } } });
-  var sV = k.slider({ label: 'add v =', min: 1, max: 9, value: V, width: 130, on: function (v) { V = v; } });
-  body.appendChild(k.tools(sL, sR, sV,
+  var sL = k.slider({ label: 'from l =', name: 'l', min: 0, max: N - 1, value: L, width: 130, on: function (v) { L = v; if (R < L) { R = L; sR.set(R); } },
+    help: 'Where the next update starts. Its +4 mark goes in this cell.' });
+  var sR = k.slider({ label: 'to r =', name: 'r', min: 0, max: N - 1, value: R, width: 130, on: function (v) { R = v; if (L > R) { L = R; sL.set(L); } },
+    help: 'Where the next update ends. Its −4 mark goes one cell later, at r + 1, because cell r must still get the amount. Widen the range and the update still writes only 2 marks.' });
+  body.appendChild(k.tools(sL, sR,
     k.button('Apply update', function () {
       if (ups.length >= 6) ups.shift();
       ups.push([L, R, V]); fresh = ups.length - 1; refresh(false);
-    }, 'primary'),
-    k.button('Undo', function () { ups.pop(); fresh = -1; refresh(false); }),
+    }, 'primary', 'Adds 4 to every cell from l to r, by writing just two marks in diff. Compare "writes with marks" with "writes cell by cell": the gap grows with every long range you apply.'),
     k.button('Clear', function () { ups = []; fresh = -1; refresh(false); })));
   body.appendChild(k.label('updates applied (the newest 6 are kept)'));
   body.appendChild(upsEl);
@@ -388,7 +393,7 @@ DSA.viz('p04-2d', function (body, k) {
   var heads = [0, 1, 2, 3, 4], heads6 = [0, 1, 2, 3, 4, 5];
   var gM = k.grid({ rows: R, cols: C, rowHead: heads, colHead: heads, corner: 'r\\c' });
   var gP = k.grid({ rows: R + 1, cols: C + 1, rowHead: heads6, colHead: heads6, corner: 'P' });
-  var vars = k.vars(), rnd = k.rng(11);
+  var vars = k.vars();
   function table() {
     P = [];
     for (var r = 0; r <= R; r++) { P.push([]); for (var c = 0; c <= C; c++) P[r].push(r && c ? M[r - 1][c - 1] + P[r - 1][c] + P[r][c - 1] - P[r - 1][c - 1] : 0); }
@@ -438,10 +443,11 @@ DSA.viz('p04-2d', function (body, k) {
     else { r1 = Math.min(anchor[0], r); r2 = Math.max(anchor[0], r); c1 = Math.min(anchor[1], c); c2 = Math.max(anchor[1], c); anchor = null; }
     player.set(build());
   };
-  body.appendChild(k.tools(
-    k.button('New numbers', function () { M = M.map(function (row) { return row.map(function () { return Math.floor(rnd() * 10); }); }); table(); player.set(build()); }),
+  var presets = k.h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
     k.button('Whole grid', function () { r1 = 0; c1 = 0; r2 = R - 1; c2 = C - 1; anchor = null; player.set(build()); }),
-    k.button('One cell in the middle', function () { r1 = r2 = 2; c1 = c2 = 2; anchor = null; player.set(build()); })));
+    k.button('One cell in the middle', function () { r1 = r2 = 2; c1 = c2 = 2; anchor = null; player.set(build()); }));
+  k.explain('Rectangle', 'Choose the rectangle to sum: click two corner cells of the matrix, or use a button. Whatever its size, the sum takes the same four reads of P, because the two cut-off strips are subtracted and their overlap, taken away twice, is added back once.', presets);
+  body.appendChild(k.tools(presets));
   body.appendChild(k.stage(k.h('div', { class: 'p04-two' },
     k.h('div', k.label('the matrix (click two corners)'), gM.el),
     k.h('div', { class: 'ro' }, k.label('prefix table P, one row and column larger'), gP.el))));

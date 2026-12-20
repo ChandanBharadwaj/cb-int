@@ -37,7 +37,7 @@
 })();
 
 /* a wrapping row of toggle buttons (k.seg does not wrap on a phone) */
-function p05Chips(k, opts, value, on) {
+function p05Chips(k, opts, value, on, opt) {
   var btns = [];
   opts.forEach(function (op) {
     var b = k.button(k.esc(op[1]), function () {
@@ -48,7 +48,9 @@ function p05Chips(k, opts, value, on) {
     if (op[0] === value) b.classList.add('on');
     btns.push(b);
   });
-  return k.h('div', { class: 'p05-chips', role: 'group' }, btns);
+  var wrap = k.h('div', { class: 'p05-chips', role: 'group' }, btns);
+  if (opt) k.explain(opt.name, opt.help, wrap);
+  return wrap;
 }
 function p05Neg(v) { return v < 0 ? '−' + (-v) : String(v); }
 
@@ -95,7 +97,8 @@ DSA.viz('p05-coords', function (body, k) {
     note.firstChild.innerHTML = msg;
   }
   grid.click = function (r, c) { sel = [r, c]; render(); };
-  body.appendChild(k.tools(p05Chips(k, [['rc', 'row, column'], ['n4', '4 neighbours'], ['n8', '8 neighbours'], ['main', 'r − c'], ['anti', 'r + c'], ['flat', 'flat index']], mode, function (v) { mode = v; render(); })));
+  body.appendChild(k.tools(p05Chips(k, [['rc', 'row, column'], ['n4', '4 neighbours'], ['n8', '8 neighbours'], ['main', 'r − c'], ['anti', 'r + c'], ['flat', 'flat index']], mode, function (v) { mode = v; render(); }, { name: 'View',
+    help: 'What the grid shows for the cell you click. <b>row, column</b>: its row and column. <b>4 / 8 neighbours</b>: the cells next to it; at an edge some fall off the board, so the bounds check must skip them. <b>r − c</b> and <b>r + c</b>: the number every cell on its diagonal shares. <b>flat index</b>: its number when rows are laid end to end, r × 7 + c.' })));
   var stage = k.stage(grid.el); stage.classList.add('p05-click');
   body.appendChild(stage);
   body.appendChild(note);
@@ -240,9 +243,12 @@ DSA.viz('p05-spiral', function (body, k) {
   function redo() { layout(); player.set(build()); }
 
   body.appendChild(k.tools(
-    k.slider({ label: 'rows', min: 1, max: 6, value: rows, width: 110, on: function (v) { rows = v; redo(); } }),
-    k.slider({ label: 'columns', min: 1, max: 7, value: cols, width: 110, on: function (v) { cols = v; redo(); } }),
-    p05Chips(k, [[true, 'with both guards'], [false, 'guards removed']], guards, function (v) { guards = v; player.set(build()); })));
+    k.slider({ label: 'rows', name: 'Rows', min: 1, max: 6, value: rows, width: 110, on: function (v) { rows = v; redo(); },
+      help: 'Grid height. Try 1 row or 3 rows: the last lap is then a single row, and that is where the guards matter.' }),
+    k.slider({ label: 'columns', name: 'Columns', min: 1, max: 7, value: cols, width: 110, on: function (v) { cols = v; redo(); },
+      help: 'Grid width. Each lap walks the top row, the right column, the bottom row and the left column, then moves all four fences in by one.' }),
+    p05Chips(k, [[true, 'with both guards'], [false, 'guards removed']], guards, function (v) { guards = v; player.set(build()); }, { name: 'Guards',
+      help: 'The two <code>if</code> checks before the bottom and left walks. With <b>guards removed</b> on a 3 × 5 grid, the walk goes back over a row it already took and red cells appear, because the fences have already crossed.' })));
   body.appendChild(k.split(k.h('div', k.stage(svg), vars.el), code.el));
   body.appendChild(k.legend([['active', 'this walk'], ['done', 'already in the output'], ['bad', 'taken twice'], ['path', 'order of the walk']]));
   layout();
@@ -337,8 +343,10 @@ DSA.viz('p05-rotate', function (body, k) {
   }
 
   body.appendChild(k.tools(
-    k.slider({ label: 'size n', min: 2, max: 5, value: n, width: 110, on: function (v) { n = v; mkTiles(); player.set(build()); } }),
-    p05Chips(k, [['cw', '90° clockwise'], ['ccw', '90° counter-clockwise'], ['half', '180°'], ['bug', 'transpose bug']], recipe, function (v) { recipe = v; player.set(build()); })));
+    k.slider({ label: 'size n', name: 'Size n', min: 2, max: 5, value: n, width: 110, on: function (v) { n = v; mkTiles(); player.set(build()); },
+      help: 'The board is n × n. The same two flips work at every size. With an odd n the centre tile never moves, because it lies on both mirrors.' }),
+    p05Chips(k, [['cw', '90° clockwise'], ['ccw', '90° counter-clockwise'], ['half', '180°'], ['bug', 'transpose bug']], recipe, function (v) { recipe = v; player.set(build()); }, { name: 'Turn',
+      help: 'Which two mirror flips run. <b>90° clockwise</b>: transpose, then reverse each row. <b>Counter-clockwise</b>: transpose, then reverse each column. <b>180°</b>: reverse rows and columns. <b>transpose bug</b> swaps every pair twice, so the board ends up unchanged.' })));
   body.appendChild(k.stage(board, k.h('div', { class: 'p05-cap', text: 'Darker tiles started in lower rows. Dashed line: the mirror in use.' })));
   body.appendChild(vars.el);
   mkTiles();
@@ -352,7 +360,7 @@ DSA.viz('p05-zeroes', function (body, k) {
   var zero = [[0, 0, 0, 1, 0], [0, 0, 0, 0, 0], [0, 1, 0, 0, 0], [0, 0, 0, 0, 0]];
   var heads = function (n) { var a = []; for (var i = 0; i < n; i++) a.push(String(i)); return a; };
   var grid = k.grid({ rows: R, cols: C, rowHead: heads(R), colHead: heads(C), corner: 'r\\c' });
-  var vars = k.vars(), rnd = k.rng(11);
+  var vars = k.vars();
 
   function start() { return base.map(function (row, r) { return row.map(function (v, c) { return zero[r][c] ? 0 : v; }); }); }
   function expected(m0) {
@@ -431,13 +439,8 @@ DSA.viz('p05-zeroes', function (body, k) {
   }
   grid.click = function (r, c) { zero[r][c] = zero[r][c] ? 0 : 1; player.set(build()); };
   body.appendChild(k.tools(
-    p05Chips(k, [['mark', 'notes in row 0 and column 0'], ['naive', 'wipe while scanning']], mode, function (v) { mode = v; player.set(build()); }),
-    k.button('Move the zeros', function () {
-      var cnt = 1 + Math.floor(rnd() * 3);
-      zero = zero.map(function (row) { return row.map(function () { return 0; }); });
-      for (var i = 0; i < cnt; i++) zero[Math.floor(rnd() * R)][Math.floor(rnd() * C)] = 1;
-      player.set(build());
-    })));
+    p05Chips(k, [['mark', 'notes in row 0 and column 0'], ['naive', 'wipe while scanning']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Method',
+      help: '<b>Notes in row 0 and column 0</b> first records which rows and columns to wipe, then wipes, so it needs no extra memory. <b>Wipe while scanning</b> zeroes cells straight away, and the scan later mistakes those new zeros for input zeros, so too much is wiped (red). Click a cell to add or remove a zero.' })));
   var stage = k.stage(grid.el); stage.classList.add('p05-click');
   body.appendChild(stage);
   body.appendChild(vars.el);
@@ -529,9 +532,13 @@ DSA.viz('p05-life', function (body, k) {
     render('Cell (' + r + ', ' + c + ') holds <b>' + v + '</b>, which is ' + (v >> 1) + '' + cur + ' in binary: ' + WORD[v] + '. Its ringed neighbours have <b>' + live + '</b> with bit 0 set, and ' + why + '.');
   };
   var stepBtn = k.button('Pass 1: mark', function () { running = false; step(); }, 'primary');
-  var runBtn = k.button('Run', function () { running = !running; acc = 0; render(running ? 'Running: both passes, about twice a second. Press Pause to draw again.' : 'Paused. Click cells to change them, or step one pass at a time.'); });
+  k.explain('Pass 1 / Pass 2', 'Runs one pass. <b>Pass 1: mark</b> writes each cell\'s next state into bit 1 and leaves bit 0 alone, so neighbours still read the old state. The cells then show 0 to 3. <b>Pass 2: shift</b> moves bit 1 down into bit 0, and the new generation appears.', stepBtn);
+  var runBtn = k.button('Run', function () { running = !running; acc = 0; render(running ? 'Running: both passes, about twice a second. Press Pause to draw again.' : 'Paused. Click cells to change them, or step one pass at a time.'); }, null,
+    'Plays both passes about twice a second; press again to pause. Use it to see a glider walk across the board.');
   function preset(name, label) { return k.button(label, function () { running = false; load(name); render(name === 'clear' ? 'Empty board. Click cells to bring them to life.' : 'Loaded. Press <b>Pass 1: mark</b> to see the two-bit states, or Run.'); }); }
-  body.appendChild(k.tools(stepBtn, runBtn, preset('glider', 'Glider'), preset('blinker', 'Blinker'), preset('toad', 'Toad'), preset('random', 'Random'), preset('clear', 'Clear')));
+  var shapes = k.h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } }, preset('glider', 'Glider'), preset('blinker', 'Blinker'), preset('toad', 'Toad'));
+  k.explain('Shapes', 'Loads a known pattern. A <b>glider</b> moves one cell diagonally every 4 generations. A <b>blinker</b> and a <b>toad</b> flip between two shapes. You can also click cells to draw your own.', shapes);
+  body.appendChild(k.tools(stepBtn, runBtn, shapes, preset('random', 'Random'), preset('clear', 'Clear')));
   var stage = k.stage(grid.el); stage.classList.add('p05-click');
   body.appendChild(stage);
   body.appendChild(vars.el);
@@ -553,7 +560,7 @@ DSA.viz('p05-life', function (body, k) {
 
 /* ---------- 6. Staircase search in a row- and column-sorted grid ---------- */
 DSA.viz('p05-stair', function (body, k) {
-  var R = 5, C = 5, target = 14, corner = 'tr', rnd = k.rng(21);
+  var R = 5, C = 5, target = 14, corner = 'tr';
   var m = [[1, 4, 7, 11, 15], [2, 5, 8, 12, 19], [3, 6, 9, 16, 22], [10, 13, 14, 17, 24], [18, 21, 23, 26, 30]];
   var heads = function (n) { var a = []; for (var i = 0; i < n; i++) a.push(String(i)); return a; };
   var grid = k.grid({ rows: R, cols: C, rowHead: heads(R), colHead: heads(C), corner: 'r\\c' });
@@ -607,16 +614,13 @@ DSA.viz('p05-stair', function (body, k) {
     } });
     vars.set({ target: target, r: fr.r < 0 || fr.r >= R ? 'off the grid' : fr.r, c: fr.c < 0 || fr.c >= C ? 'off the grid' : fr.c, moves: fr.steps, 'most moves possible': R + C });
   }
-  var inT = k.input({ label: 'target (0-99)', value: String(target), width: 110, on: function (v) {
+  var inT = k.input({ label: 'target (0-99)', name: 'Target', value: String(target), width: 110, on: function (v) {
     var a = k.ints(v, { min: 0, max: 99, minLen: 1, maxLen: 1 }); inT.bad(!a); if (a) { target = a[0]; player.set(build()); }
-  } });
+  }, help: 'The value to find (or click a cell). Each comparison rules out a whole row or a whole column, so the search takes at most rows + columns moves. Type a value that is not in the grid and the walk leaves the grid.' });
   grid.click = function (r, c) { target = m[r][c]; inT.input.value = target; inT.bad(false); player.set(build()); };
   body.appendChild(k.tools(inT,
-    p05Chips(k, [['tr', 'start top-right'], ['bl', 'start bottom-left'], ['tl', 'start top-left']], corner, function (v) { corner = v; player.set(build()); }),
-    k.button('New grid', function () {
-      for (var r = 0; r < R; r++) for (var c = 0; c < C; c++) m[r][c] = Math.max(r ? m[r - 1][c] : 0, c ? m[r][c - 1] : 0) + 1 + Math.floor(rnd() * 4);
-      player.set(build());
-    })));
+    p05Chips(k, [['tr', 'start top-right'], ['bl', 'start bottom-left'], ['tl', 'start top-left']], corner, function (v) { corner = v; player.set(build()); }, { name: 'Start corner',
+      help: 'Where the search begins. From <b>top-right</b> or <b>bottom-left</b>, one direction makes values smaller and the other makes them bigger, so every comparison tells you which way to go. From <b>top-left</b> both moves make values bigger, so when the value is too small you cannot tell which way to go.' })));
   var stage = k.stage(grid.el); stage.classList.add('p05-click');
   body.appendChild(stage);
   body.appendChild(vars.el);
@@ -626,7 +630,7 @@ DSA.viz('p05-stair', function (body, k) {
 
 /* ---------- 7. Memory layout: rows as separate objects, cache lines, miss counter ---------- */
 DSA.viz('p05-memory', function (body, k) {
-  var R = 6, C = 8, L = 4, cap = 2, layout = 'rows', order = 'row';
+  var R = 6, C = 8, L = 4, cap = 2, layout = 'rows', order = 'row';   /* L: a cache line holds 4 ints in this model */
   var svg = k.s('svg', { class: 'p05-mem', viewBox: '0 0 440 256', role: 'img', 'aria-label': 'matrix cells grouped into cache lines' });
   var vars = k.vars(), cellEl = [], lineEl = {};
 
@@ -720,11 +724,13 @@ DSA.viz('p05-memory', function (body, k) {
   }
   function redo() { mk(); player.set(build()); }
   body.appendChild(k.tools(
-    p05Chips(k, [['rows', 'int[6][8]: array of rows'], ['flat', 'int[48]: one flat array']], layout, function (v) { layout = v; redo(); }),
-    p05Chips(k, [['row', 'row by row'], ['col', 'column by column']], order, function (v) { order = v; redo(); })));
+    p05Chips(k, [['rows', 'int[6][8]: array of rows'], ['flat', 'int[48]: one flat array']], layout, function (v) { layout = v; redo(); }, { name: 'Storage',
+      help: '<b>int[6][8]</b> in Java is 6 separate row arrays plus an array that points to them, so each read first follows a row reference. <b>int[48]</b> is one block, with cell (r, c) at r × 8 + c. Row by row, the miss counts come out about the same; the flat array saves the extra pointer read.' }),
+    p05Chips(k, [['row', 'row by row'], ['col', 'column by column']], order, function (v) { order = v; redo(); }, { name: 'Loop order',
+      help: 'Which index the inner loop moves. <b>Row by row</b> reads neighbours in memory, so one miss loads a line and the next 3 reads hit. <b>Column by column</b> jumps to another row every read, so almost every read misses while the cache is small.' })));
   body.appendChild(k.tools(
-    k.slider({ label: 'ints per cache line', min: 2, max: 8, value: L, width: 140, on: function (v) { L = v; redo(); } }),
-    k.slider({ label: 'lines the cache holds', min: 1, max: 8, value: cap, width: 140, on: function (v) { cap = v; redo(); } })));
+    k.slider({ label: 'lines the cache holds', name: 'Cache size', min: 1, max: 8, value: cap, width: 140, on: function (v) { cap = v; redo(); },
+      help: 'How many cache lines fit at once (each holds 4 ints). Column by column needs one line from each of the 6 rows. Raise it to 6 or more and those lines stay loaded, so column order catches up with row order.' })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['done', 'read: cache hit'], ['bad', 'read: cache miss'], ['frontier', 'line now in the cache']]));
