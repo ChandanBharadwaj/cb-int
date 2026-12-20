@@ -126,7 +126,7 @@
       draw2();
       say('A, B, C and D arrived in that order and went into both structures. Press <b>Take one out</b> and compare which letter each one gives back.');
     }
-    body.appendChild(k.tools(
+    var orderRow = k.tools(
       k.button('Add the next letter', function () {
         if (stackItems.length >= CAP || queueItems.length >= CAP) { say('Each drawing holds ' + CAP + ' items in this toy. Take one out first.'); return; }
         var v = String.fromCharCode(65 + n % 26), it = { id: n++, v: v };
@@ -143,7 +143,9 @@
           : 'The stack gave back <b>' + top + '</b>: the newest of its items, because the top is the only way out. The queue gave back <b>' + head + '</b>: the oldest of its items, because it reached the head first.');
         draw2();
       }),
-      k.button('Reset', reset)));
+      k.button('Reset', reset));
+    k.explain('Add / Take out', '<b>Add the next letter</b> puts the same letter into both drawings: on top of the pile and at the tail of the pipe. <b>Take one out</b> removes one item from each. The stack returns the newest letter and the queue the oldest, because each has only one way out.', orderRow);
+    body.appendChild(orderRow);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(note);
@@ -225,12 +227,14 @@
       render();
       say('Three values were offered at the tail (1, 2, 3). Then 4 was pushed at the head, which stepped back from slot 0 and wrapped to slot 7. Read the deque from <b>head</b> clockwise to <b>tail</b>: 4, 1, 2, 3.');
     }
-    body.appendChild(k.tools(
+    var ringRow = k.tools(
       k.button('push (add at head)', addFirst, 'primary'),
       k.button('offer (add at tail)', addLast, 'primary'),
       k.button('pop / poll (take from head)', pollFirst),
       k.button('pollLast (take from tail)', pollLast),
-      k.button('Reset', reset)));
+      k.button('Reset', reset));
+    k.explain('Deque buttons', 'Each button moves one cursor by one slot. Adding at the head steps <b>head</b> back; adding at the tail writes at <b>tail</b> and steps it forward. Past slot 7 a cursor wraps to slot 0, so no stored value ever moves. When all 8 slots are full, the next add copies everything into an array twice as big.', ringRow);
+    body.appendChild(ringRow);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(note);
@@ -328,13 +332,17 @@
       vars.set({ 'open brackets waiting': fr.st.length, result: fr.verdict == null ? 'still reading' : fr.verdict ? 'valid' : 'not valid' });
       code.line(fr.line);
     }
-    var field = k.input({ label: 'brackets (1 to 10 of ( ) [ ] { })', value: str, width: 230, on: function (v) {
+    var field = k.input({ label: 'brackets (1 to 10 of ( ) [ ] { })', name: 'Brackets', value: str, width: 230,
+      help: 'The string to check. Each opener is pushed; each closer must match the opener on top of the stack. Nest them deeper, such as <code>{[()]}</code>, and the stack grows taller before it empties.', on: function (v) {
       v = v.replace(/\s+/g, '');
       var ok = /^[()\[\]{}]{1,10}$/.test(v); field.bad(!ok);
       if (ok) { str = v; mk(); player.set(build()); }
     } });
     function preset(label, v) { return k.button(label, function () { field.input.value = v; field.bad(false); str = v; mk(); player.set(build()); }); }
-    body.appendChild(k.tools(field, preset('crossed: ([)]', '([)]'), preset('never closed: (()', '(()'), preset('closer first: )(', ')(')));
+    var bRow = k.tools(preset('crossed: ([)]', '([)]'), preset('never closed: (()', '(()'), preset('closer first: )(', ')('));
+    k.explain('Failure examples', 'The three ways a string can fail. <b>Crossed</b>: a closer does not match the opener on top. <b>Never closed</b>: the string ends with an opener still on the stack. <b>Closer first</b>: a closer arrives when the stack is empty.', bRow);
+    body.appendChild(k.tools(field));
+    body.appendChild(bRow);
     mk();
     body.appendChild(k.split(k.stage(tape.el, holder, vars.el), code.el));
     body.appendChild(k.legend([['active', 'being read'], ['frontier', 'open, waiting for its closer'], ['done', 'matched pair'], ['bad', 'the reason it fails']]));
@@ -345,7 +353,7 @@
      4. Min stack with its shadow stack
      ============================================================ */
   DSA.viz('p09-minstack', function (body, k) {
-    var CAP = 6, st, mins, naive, n, rnd = k.rng(9);
+    var CAP = 6, st, mins, naive, n;
     var svg = k.s('svg', { viewBox: '0 0 350 232', role: 'img', 'aria-label': 'a stack and a second stack of minimums', style: { maxWidth: '430px' } });
     svg.appendChild(bin(k, 60, 30, 196, 90));
     svg.appendChild(bin(k, 200, 30, 196, 90));
@@ -396,14 +404,15 @@
     function reset() { st = []; mins = []; naive = 0; n = 0; [5, 3, 7, 1].forEach(function (v) { st.push({ id: n++, v: v }); mins.push(mins.length ? Math.min(v, mins[mins.length - 1]) : v); }); naive = 1; render();
       say('5, 3, 7 and 1 were pushed. Each row of the shadow stack records the smallest value from that row down. Press <b>Pop</b> twice and watch the minimum go back from 1 to 3.'); }
     var field = k.input({ label: 'number (−99 to 99)', value: '4', width: 130 });
-    body.appendChild(k.tools(field,
+    var msRow = k.tools(field,
       k.button('Push', function () {
         var a = k.ints(field.input.value, { min: -99, max: 99, minLen: 1, maxLen: 1 }); field.bad(!a);
         if (a) push(a[0]);
       }, 'primary'),
-      k.button('Push a random number', function () { push(Math.floor(rnd() * 19) - 4); }),
       k.button('Pop', pop),
-      k.button('Reset', reset)));
+      k.button('Reset', reset));
+    k.explain('Push / Pop', '<b>Push</b> puts the typed number on the stack and, beside it, the smaller of that number and the minimum below. <b>Pop</b> removes both. Push a new smallest number, then pop it: the shadow stack falls back to the old minimum at once, while a single variable would still report the popped value.', msRow);
+    body.appendChild(msRow);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(note);
@@ -521,13 +530,14 @@
       opLabel.textContent = mode === 'postfix' ? 'not needed' : 'operators';
       vars.set({ 'last calculation': fr.last || '–', result: fr.fin ? fr.vals[0].v : fr.err ? 'error' : 'still reading' });
     }
-    var field = k.input({ label: 'expression (numbers 0 to 99, at most 12 tokens)', value: DEF[mode], width: 260, on: function (v) {
+    var field = k.input({ label: 'expression (numbers 0 to 99, at most 12 tokens)', name: 'Expression', value: DEF[mode], width: 260,
+      help: 'Your own expression, in the selected notation. In infix, add brackets or put * before + to watch an operator wait on its pile until a weaker operator or a closing bracket arrives.', on: function (v) {
       var m = tokenize(v); field.bad(!m);
       if (m) { toks = m; player.set(build()); }
     } });
     var seg = k.seg([['infix', 'infix: 2 + 3 * 4'], ['postfix', 'postfix: 2 3 4 * +']], mode, function (v) {
       mode = v; field.input.value = DEF[v]; field.bad(false); toks = tokenize(DEF[v]); player.set(build());
-    });
+    }, { name: 'Notation', help: '<b>Postfix</b> puts each operator after its two numbers, so one pile of numbers is enough: an operator pops two and pushes the result. <b>Infix</b> is the usual way of writing, and it needs a second pile to hold operators until their right-hand number is known.' });
     toks = tokenize(DEF[mode]);
     body.appendChild(k.tools(seg, field));
     body.appendChild(k.stage(tape.el, svg));
@@ -623,11 +633,13 @@
       vars.set({ i: fr.i < 0 ? '–' : fr.i >= vals.length ? 'end' : fr.i, pushes: fr.pushes, pops: fr.pops, 'pushes + pops': fr.pushes + fr.pops, '2 × n': 2 * vals.length });
       code.line(fr.line);
     }
-    var field = k.input({ label: 'temperatures (3 to 9 numbers, 1 to 99)', value: vals.join(' '), width: 250, on: function (v) {
+    var field = k.input({ label: 'temperatures (3 to 9 numbers, 1 to 99)', name: 'Temperatures', value: vals.join(' '), width: 250,
+      help: 'One number per day. Type a falling run such as <code>9 8 7 6 10</code>: the falling days pile up on the stack, then one warm day pops them all. Each day is pushed once and popped at most once, so pushes + pops never pass 2 × n.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 99, minLen: 3, maxLen: 9 }); field.bad(!a);
       if (a) { vals = a; mk(); player.set(build()); }
     } });
-    var seg = k.seg([['gt', 'next warmer'], ['lt', 'next colder']], mode, function (v) { mode = v; mkCode(); player.set(build()); });
+    var seg = k.seg([['gt', 'next warmer'], ['lt', 'next colder']], mode, function (v) { mode = v; mkCode(); player.set(build()); }, { name: 'Question',
+      help: 'Which later day each day waits for. Flipping it flips the comparison in the code: for <b>next warmer</b> the stack holds days that get colder from bottom to top, for <b>next colder</b> days that get warmer.' });
     body.appendChild(k.tools(field, seg));
     mk(); mkCode();
     body.appendChild(k.split(k.stage(svg), k.h('div', codeHolder, vars.el)));
@@ -726,12 +738,16 @@
       vars.set({ i: fr.i < 0 ? '–' : fr.i >= n ? 'end' : fr.i, 'stack (indexes)': '[' + fr.st.join(', ') + ']', 'this rectangle': fr.pop ? fr.pop.area : '–', best: fr.best ? fr.best.area : 0 });
       code.line(fr.line);
     }
-    var field = k.input({ label: 'bar heights (2 to 8 numbers, 1 to 9)', value: hs.join(' '), width: 230, on: function (v) {
+    var field = k.input({ label: 'bar heights (2 to 8 numbers, 1 to 9)', name: 'Bar heights', value: hs.join(' '), width: 230,
+      help: 'Your own bars. A bar is popped when a shorter bar arrives; at that moment its right edge is known, and its left edge is the bar below it on the stack, so its widest rectangle is settled.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 9, minLen: 2, maxLen: 8 }); field.bad(!a);
       if (a) { hs = a; mk(); player.set(build()); }
     } });
     function preset(label, a) { return k.button(label, function () { hs = a; field.input.value = a.join(' '); field.bad(false); mk(); player.set(build()); }); }
-    body.appendChild(k.tools(field, preset('equal heights: 5 5 5', [5, 5, 5]), preset('rising: 1 2 3 4 5', [1, 2, 3, 4, 5])));
+    var rRow = k.tools(preset('equal heights: 5 5 5', [5, 5, 5]), preset('rising: 1 2 3 4 5', [1, 2, 3, 4, 5]));
+    k.explain('Example bars', 'Two cases worth watching. <b>Equal heights</b>: the answer spans all bars, and it is found when the stack is emptied at the end. <b>Rising</b>: nothing is popped until the end, then each bar is popped with a wider rectangle than the one before.', rRow);
+    body.appendChild(k.tools(field));
+    body.appendChild(rRow);
     mk();
     body.appendChild(k.split(k.stage(svg), k.h('div', code.el, vars.el)));
     body.appendChild(k.legend([['active', 'incoming bar'], ['frontier', 'on the stack, right end unknown'], ['compare', 'popped: its rectangle is settled'], ['path', 'largest rectangle']]));
@@ -817,7 +833,9 @@
       render();
       say('1, 2, 3 and 4 were pushed, each for one stack operation. The oldest element, 1, is at the bottom of <b>in</b>, where a stack cannot reach it. Press <b>poll</b>.');
     }
-    body.appendChild(k.tools(k.button('push', push, 'primary'), k.button('poll', poll, 'primary'), k.button('Reset', reset)));
+    var tsRow = k.tools(k.button('push', push, 'primary'), k.button('poll', poll, 'primary'), k.button('Reset', reset));
+    k.explain('push / poll', '<b>push</b> adds to the <b>in</b> stack: 1 stack operation. <b>poll</b> takes from the <b>out</b> stack; only when out is empty does it first pour all of in into out, which reverses the order. That one poll costs many operations, but each element is poured only once. Over its whole life an element costs 4 stack operations for 2 queue operations, so the average stays near 2.', tsRow);
+    body.appendChild(tsRow);
     body.appendChild(k.stage(svg));
     body.appendChild(k.label('stack operations used by each queue operation (last 14): + is a push, − is a poll'));
     body.appendChild(k.stage(chart));
@@ -889,7 +907,8 @@
       vars.set({ n: N, 'frames on the stack': fr.st.length, 'deepest so far': fr.deep, status: fr.over ? 'StackOverflowError' : fr.fin ? 'finished' : 'running' });
       code.line(fr.line);
     }
-    var slider = k.slider({ label: 'call sum(n) with n =', min: 1, max: 9, value: N, on: function (v) { N = v; player.set(build()); } });
+    var slider = k.slider({ label: 'call sum(n) with n =', name: 'n', min: 1, max: 9, value: N, on: function (v) { N = v; player.set(build()); },
+      help: 'The argument of the first call. Each call waits for sum(n − 1), so with main() there are n + 2 frames at the deepest point. This toy stack holds 8, so from n = 7 it overflows. Real Java throws StackOverflowError the same way, only thousands of frames deeper.' });
     body.appendChild(k.tools(slider));
     body.appendChild(k.split(k.stage(svg), k.h('div', code.el, vars.el)));
     body.appendChild(k.legend([['active', 'running now'], ['frontier', 'paused, waiting for a call to return'], ['bad', 'does not fit']]));

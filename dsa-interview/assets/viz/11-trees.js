@@ -166,9 +166,10 @@
 
     root = letters(fromLevel([1, 1, 1, 1, 1, 1, 1]));
     body.appendChild(k.tools(
-      k.seg([['pre', 'Pre-order'], ['in', 'In-order'], ['post', 'Post-order'], ['level', 'Level order']], order, function (v) { order = v; setup(); }),
-      k.slider({ label: 'nodes', min: 3, max: 9, value: count, width: 110, on: function (v) { count = v; root = randomShape(count); setup(); } }),
-      k.button('New shape', function () { root = randomShape(count); setup(); })));
+      k.seg([['pre', 'Pre-order'], ['in', 'In-order'], ['post', 'Post-order'], ['level', 'Level order']], order, function (v) { order = v; setup(); }, { name: 'Order',
+        help: 'When a node is written. The three depth-first orders run the same code with <code>visit(node)</code> moved: <b>pre</b> writes a node before its children, <b>in</b> between them, <b>post</b> after both. <b>Level order</b> uses a queue instead of the call stack, so it writes the tree row by row.' }),
+      k.button('New shape', function () { root = randomShape(count); setup(); }, '',
+        'Draws a new random tree of 7 nodes. The rule for each order stays the same, but the output changes with the shape, and the call stack grows as deep as the longest path from the root.')));
     body.appendChild(k.split(k.h('div', k.stage(view.el), tapes), codeBox));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'the node this step is about'], ['frontier', 'waiting: on the stack or in the queue'], ['done', 'written to the output']]));
@@ -280,13 +281,14 @@
       var frames = mode === 'up' ? buildUp() : buildDown();
       if (player) player.set(frames); else player = k.player({ frames: frames, draw: draw, interval: 1500 });
     }
-    var field = k.input({ label: 'tree, level by level (x = no node, at most 10 nodes)', value: MODES[mode].def, width: 250, on: function (v) {
+    var field = k.input({ label: 'tree, level by level (x = no node, at most 10 nodes)', name: 'Tree', value: MODES[mode].def, width: 250,
+      help: 'Your own tree, written row by row from the root, with x for a missing child. The ranges example fails at 3: it is smaller than its parent 6, which is fine, but it sits right of 5, so it breaks the limit set at the root. Type <code>5 4 7 x x 6 8</code> and every node stays inside its limits.', on: function (v) {
       var a = parse(v); field.bad(!a); if (a) { arr = a; setup(); }
     } });
     body.appendChild(k.tools(
       k.seg([['up', 'Bottom-up: heights'], ['down', 'Top-down: ranges']], mode, function (v) {
         mode = v; field.input.value = MODES[v].def; field.bad(false); arr = parse(MODES[v].def); setup();
-      }), field));
+      }, { name: 'Direction', help: '<b>Bottom-up</b>: each node waits for its children to return their heights, then returns its own, so answers flow up from the leaves. <b>Top-down</b>: each node passes a lower and an upper limit down to its children, so facts flow from the root to the leaves.' }), field));
     body.appendChild(k.split(k.stage(view.el), codeBox));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'node being worked on'], ['compare', 'children it reads'], ['done', 'finished'], ['path', 'longest path'], ['bad', 'breaks a limit']]));
@@ -407,12 +409,16 @@
     var field = k.input({ label: 'key (0 to 99)', value: '5', width: 96 });
     function key() { var a = k.ints(field.input.value, { min: 0, max: 99, minLen: 1, maxLen: 1 }); field.bad(!a); return a ? a[0] : null; }
     function act(fn) { return function () { var v = key(); if (v != null) run(fn(v)); }; }
-    body.appendChild(k.tools(field, k.button('Insert', act(insert), 'primary'), k.button('Search', act(search)), k.button('Delete', act(remove))));
-    body.appendChild(k.tools(
+    var keyRow = k.tools(field, k.button('Insert', act(insert), 'primary'), k.button('Search', act(search)), k.button('Delete', act(remove)));
+    k.explain('Key and Insert / Search / Delete', 'Type a key, then pick an operation. Each one walks down from the root, going left when the key is smaller and right when it is larger, so it costs at most height + 1 comparisons. <b>Delete</b> of a node with two children moves in the next larger key to keep the order.', keyRow);
+    var exRow = k.tools(
       k.button('Insert 1 to 7 in sorted order', function () { run(batch([1, 2, 3, 4, 5, 6, 7], 'Watch which way each new key has to go.')); }),
       k.button('Insert 4 2 6 1 3 5 7', function () { run(batch([4, 2, 6, 1, 3, 5, 7], 'These are the same seven keys, with the middle one first.')); }),
       k.button('Read in order', function () { run(inorder()); }),
-      k.button('Clear', function () { root = null; run([fr('The tree is empty. Insert a few keys of your own.')]); })));
+      k.button('Clear', function () { root = null; run([fr('The tree is empty. Insert a few keys of your own.')]); }));
+    k.explain('Example runs', 'The first two build a tree from the same 7 keys. Sorted order makes every key go right: a chain of height 6, as slow as a list. Middle key first gives height 2. <b>Read in order</b> walks the tree left, node, right, and the keys come out sorted.', exRow);
+    body.appendChild(keyRow);
+    body.appendChild(exRow);
     body.appendChild(k.stage(view.el));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['compare', 'key being compared'], ['frontier', 'path walked so far'], ['done', 'found or placed'], ['bad', 'about to be removed, or not found'], ['active', 'the key that takes its place']]));
@@ -481,16 +487,19 @@
       vars.set({ 'height with rotations': neg(height(fr.tree)), 'height of a plain BST': neg(fr.plain), 'rotations so far': fr.rot });
     }
     function load(a) { vals = a; field.input.value = a.join(' '); field.bad(false); player.set(build()); }
-    var field = k.input({ label: 'keys to insert, in order (3 to 10 keys, each 1 to 99)', value: vals.join(' '), width: 240, on: function (v) {
+    var field = k.input({ label: 'keys to insert, in order (3 to 10 keys, each 1 to 99)', name: 'Keys', value: vals.join(' '), width: 240,
+      help: 'The keys, inserted left to right. After each insert, any node whose two sides differ in height by more than 1 turns red and is rotated. Compare <b>height with rotations</b> with <b>height of a plain BST</b>.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 99, minLen: 3, maxLen: 10 });
       if (a) a = a.filter(function (x, i) { return a.indexOf(x) === i; });
       if (a && a.length < 3) a = null;
       field.bad(!a); if (a) { vals = a; player.set(build()); }
     } });
-    body.appendChild(k.tools(field,
+    var avlRow = k.tools(field,
       k.button('Sorted', function () { load(vals.slice().sort(function (a, b) { return a - b; })); }),
       k.button('Shuffle', function () { var a = vals.slice(); for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t; } load(a); }),
-      k.button('A bend: 3 1 2', function () { load([3, 1, 2]); })));
+      k.button('A bend: 3 1 2', function () { load([3, 1, 2]); }));
+    k.explain('Sorted / A bend', '<b>Sorted</b> feeds the same keys smallest first, the order that turns a plain BST into a chain; here rotations keep the height near log₂ n. <b>A bend</b> inserts 3, 1, 2: the heavy side bends left then right, so one rotation is not enough and two are needed.', avlRow);
+    body.appendChild(avlRow);
     body.appendChild(k.stage(view.el));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'key just inserted'], ['bad', 'out of balance'], ['compare', 'its heavy child'], ['done', 'after the rotation']]));
@@ -524,8 +533,10 @@
         (f === 2 ? 'Raise the children per node to see the stack get shorter.' : 'With ' + f + ' children you need only <b>' + lw + '</b>. If every node is one disk page, that is ' + lw + ' page read' + (lw === 1 ? '' : 's') + ' instead of ' + lb + '.');
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'keys stored:', min: 1, max: 9, value: exp, width: 170, fmt: function (v) { return num(Math.pow(10, v)); }, on: function (v) { exp = v; render(); } }),
-      k.slider({ label: 'children per node:', min: 0, max: FAN.length - 1, value: fi, width: 170, fmt: function (v) { return FAN[v]; }, on: function (v) { fi = v; render(); } })));
+      k.slider({ label: 'keys stored:', name: 'Keys stored', min: 1, max: 9, value: exp, width: 170, fmt: function (v) { return num(Math.pow(10, v)); }, on: function (v) { exp = v; render(); },
+        help: 'How many keys the tree holds. Multiply it by 10 and the binary tree gains about 3 levels, because 2 × 2 × 2 is about 10. The wide tree gains a level only when the keys pass another power of its child count.' }),
+      k.slider({ label: 'children per node:', name: 'Children per node', min: 0, max: FAN.length - 1, value: fi, width: 170, fmt: function (v) { return FAN[v]; }, on: function (v) { fi = v; render(); },
+        help: 'How wide each node is. Raise it and the right-hand stack gets shorter, because each level multiplies the reachable keys by this number. B-trees in databases use a few hundred, so a billion keys need only 4 levels, that is 4 disk reads.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -602,12 +613,13 @@
       render();
     });
     body.appendChild(k.tools(
-      k.seg([['paths', 'Paths from the root'], ['returns', 'Recursive returns']], viewMode, function (v) { viewMode = v; render(); }),
+      k.seg([['paths', 'Paths from the root'], ['returns', 'Recursive returns']], viewMode, function (v) { viewMode = v; render(); }, { name: 'View',
+        help: '<b>Paths from the root</b>: the two root-to-node paths, and the last node they share is the answer. <b>Recursive returns</b>: what the one-pass recursive solution returns at each node. The first node where both sides return something is the answer.' }),
       k.button('Random pair', function () {
         p = all[Math.floor(rnd() * all.length)];
         do { q = all[Math.floor(rnd() * all.length)]; } while (q === p);
         render();
-      })));
+      }, '', 'Picks two different nodes for you. You can also click any two nodes in the tree.')));
     body.appendChild(k.stage(view.el));
     body.appendChild(k.legend([['active', 'first node'], ['compare', 'second node'], ['path', 'shared part'], ['done', 'lowest common ancestor'], ['frontier', 'returns a non-null value']]));
     body.appendChild(out);

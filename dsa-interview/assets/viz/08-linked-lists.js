@@ -180,13 +180,11 @@
       ch.set({ nodes: nodes, arrows: arrows, tags: tags, texts: [{ id: 'null', x: nullAt[0], y: nullAt[1], t: 'null' }] });
       vars.set({ 'array: cells moved': fr.moved, 'list: hops walked': fr.hops, 'list: arrows written': fr.writes });
     }
-    var inVals = k.input({ label: 'values (3 to 6 numbers, 0-99)', value: vals.join(' '), width: 200, on: function (v) {
-      var a = k.ints(v, { min: 0, max: 99, minLen: 3, maxLen: 6 }); inVals.bad(!a);
-      if (a) { vals = a; pos = Math.min(pos, vals.length); sl.input.max = vals.length; sl.set(pos); player.set(build()); }
-    } });
-    var sl = k.slider({ label: 'insert at index', min: 0, max: vals.length, value: pos, width: 130, on: function (v) { pos = Math.min(v, vals.length); player.set(build()); } });
-    var seg = k.seg([['head', 'I only have head'], ['hold', 'I hold the node before']], mode, function (v) { mode = v; player.set(build()); });
-    body.appendChild(k.tools(inVals, sl, seg));
+    var sl = k.slider({ label: 'insert at index', name: 'Insert at index', min: 0, max: vals.length, value: pos, width: 130, on: function (v) { pos = Math.min(v, vals.length); player.set(build()); },
+      help: 'Where 77 goes. Move it left and the array must shift more cells (6 at index 0, none at index 6), because every cell after the spot slides one place right. The list never moves a node: it writes 2 arrows wherever the spot is.' });
+    var seg = k.seg([['head', 'I only have head'], ['hold', 'I hold the node before']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Starting point',
+      help: 'What the list code is given. <b>I only have head</b>: it must first walk node by node to the spot, so <b>hops walked</b> grows with the index. <b>I hold the node before</b>: no walk at all, only the 2 arrow writes. That is the case where a list insert is O(1).' });
+    body.appendChild(k.tools(sl, seg));
     body.appendChild(k.stage(tape.el, k.label('linked list'), ch.el));
     body.appendChild(vars.el);
     var player = k.player({ frames: build(), draw: draw, interval: 1300 });
@@ -194,7 +192,7 @@
 
   /* ---------- 2. Where the bytes live: one block against scattered nodes ---------- */
   DSA.viz('p08-memory', function (body, k) {
-    var n = 12, mode = 'aged', seed = 5;
+    var n = 12, mode = 'aged', seed = 5;   // 12 ints fill exactly one 64-byte line as an array
     var COLS = 16, CW = 26, CH = 14, RG = 4, X0 = 12, ROWS = 10;
     var svgA = k.s('svg', { viewBox: '0 0 440 34', role: 'img', 'aria-label': 'memory layout of an int array' });
     var svg = k.s('svg', { viewBox: '0 0 440 182', role: 'img', 'aria-label': 'memory layout of a linked list' });
@@ -251,10 +249,11 @@
           ? 'These nodes were created one after another, so they sit back to back. The list still takes ' + (24 * n) + ' bytes against ' + (16 + 4 * n) + ', because every node carries its own header and arrow.'
           : 'These nodes were created at different times, between other objects. Each arrow leads to a different line, and the processor cannot fetch it early, because the address of the next node is stored inside the current one.');
     }
-    body.appendChild(k.tools(
-      k.slider({ label: 'elements n =', min: 4, max: 16, value: n, on: function (v) { n = v; render(); } }),
-      k.seg([['aged', 'Scattered nodes'], ['fresh', 'Nodes created together']], mode, function (v) { mode = v; render(); }),
-      k.button('Scatter again', function () { seed++; mode = 'aged'; [].forEach.call(body.querySelectorAll('.viz-seg button'), function (b, i) { b.classList.toggle('on', i === 0); }); render(); })));
+    var seg = k.seg([['aged', 'Scattered nodes'], ['fresh', 'Nodes created together']], mode, function (v) { mode = v; render(); }, { name: 'Node layout',
+      help: 'Where the 12 nodes sit in memory. <b>Scattered nodes</b> were created at different times, so the arrows jump between rows and the list touches many cache lines. <b>Nodes created together</b> sit back to back, so fewer lines are touched, but the list still needs 288 bytes against the array\'s 64, because every node carries a header and an arrow.' });
+    body.appendChild(k.tools(seg,
+      k.button('Scatter again', function () { seed++; mode = 'aged'; seg.set('aged'); render(); }, '',
+        'Places the 12 nodes at new random spots. The count of <b>list cache lines</b> changes, but it stays far above the array\'s 1 line.')));
     body.appendChild(k.stage(labA, svgA, labL, svg));
     body.appendChild(k.legend([['done', 'your data (4-byte int)'], ['frontier', 'object header'], ['active', 'next reference'], ['', 'padding or other memory']]));
     body.appendChild(vars.el);
@@ -353,13 +352,14 @@
       vars.set({ prev: nm(fr.prev, n), curr: nm(fr.curr, n), next: fr.next == null ? 'not set' : nm(fr.next, n) });
       (bug ? bad : good).line(fr.line);
     }
-    var inVals = k.input({ label: 'list (1 to 5 numbers, 0-99)', value: vals.join(' '), width: 190, on: function (v) {
+    var inVals = k.input({ label: 'list (1 to 5 numbers, 0-99)', name: 'List', value: vals.join(' '), width: 190,
+      help: 'The list to reverse. Each loop turn flips one arrow, so 5 nodes take 5 turns. Type a single number to check the edge case: the loop runs once and the one node is the new head.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 1, maxLen: 5 }); inVals.bad(!a);
       if (a) { vals = a; player.set(build()); }
     } });
     var seg = k.seg([[false, 'Save, then flip'], [true, 'Flip before saving (bug)']], bug, function (v) {
       bug = v; codeBox.textContent = ''; codeBox.appendChild((bug ? bad : good).el); player.set(build());
-    });
+    }, { name: 'Line order', help: 'The order of the first two lines in the loop. <b>Save, then flip</b> stores curr.next in next before changing it. <b>Flip before saving</b> overwrites curr.next first, so the only arrow to the rest of the list is lost and those nodes become unreachable.' });
     body.appendChild(k.tools(inVals, seg));
     body.appendChild(k.split(k.h('div', {}, k.stage(ch.el), vars.el), codeBox));
     body.appendChild(k.legend([['active', 'curr: arrow about to flip'], ['compare', 'saved in next'], ['done', 'already reversed']]));
@@ -414,11 +414,13 @@
       brkT.setAttribute('x', (a0 + b0) / 2); brkT.textContent = on ? 'gap ' + (fr.fast - fr.slow) : '';
       vars.set({ n: N, 'gap (fast − slow)': fr.fast - fr.slow, 'gap wanted': N + 1 });
     }
-    var inVals = k.input({ label: 'list (1 to 6 numbers, 0-99)', value: vals.join(' '), width: 190, on: function (v) {
+    var inVals = k.input({ label: 'list (1 to 6 numbers, 0-99)', name: 'List', value: vals.join(' '), width: 190,
+      help: 'The list to remove from. The two references walk it once, whatever its length, so a longer list only adds rounds, never a second pass.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 1, maxLen: 6 }); inVals.bad(!a);
       if (a) { vals = a; N = Math.min(N, vals.length); sl.input.max = vals.length; sl.set(N); player.set(build()); }
     } });
-    var sl = k.slider({ label: 'n from the end =', min: 1, max: vals.length, value: N, width: 130, on: function (v) { N = Math.min(v, vals.length); player.set(build()); } });
+    var sl = k.slider({ label: 'n from the end =', name: 'n from the end', min: 1, max: vals.length, value: N, width: 130, on: function (v) { N = Math.min(v, vals.length); player.set(build()); },
+      help: 'Which node to remove: 1 is the last. Fast starts n + 1 steps ahead of slow, so when fast falls off the end, slow stops just before the node to remove. Set n to the list length and the head goes; the dummy node means no special case is needed.' });
     body.appendChild(k.tools(inVals, sl));
     body.appendChild(k.stage(ch.el));
     body.appendChild(vars.el);
@@ -494,14 +496,16 @@
         texts: [{ id: 'na', x: nullA[0], y: nullA[1], t: 'null' }, { id: 'nb', x: nullB[0], y: nullB[1], t: 'null' }, { id: 'dl', x: DX + ch.W / 2, y: DY + ch.H + 12, t: 'dummy' }] });
       vars.set({ l1: fr.l1 ? pos[fr.l1].v : 'null', l2: fr.l2 ? pos[fr.l2].v : 'null', tail: fr.tail === 'D' ? 'dummy' : pos[fr.tail].v, 'arrows written': fr.writes, 'nodes created': 1 });
     }
-    function field(label, get, set) {
-      var fl = k.input({ label: label, value: get().join(' '), width: 150, on: function (v) {
+    function field(label, name, help, get, set) {
+      var fl = k.input({ label: label, name: name, help: help, value: get().join(' '), width: 150, on: function (v) {
         var a = k.ints(v, { min: 0, max: 99, minLen: 1, maxLen: 5 }); fl.bad(!a);
         if (a) { a.sort(function (x, y) { return x - y; }); fl.input.value = a.join(' '); set(a); player.set(build()); }
       } });
       return fl;
     }
-    body.appendChild(k.tools(field('list 1 (1 to 5 numbers, sorted for you)', function () { return A; }, function (a) { A = a; }), field('list 2', function () { return B; }, function (a) { B = a; })));
+    body.appendChild(k.tools(
+      field('list 1 (1 to 5 numbers, sorted for you)', 'List 1', 'The first sorted list. Each step compares the two front nodes and attaches the smaller one to the tail, so the result stays sorted without creating any new value nodes.', function () { return A; }, function (a) { A = a; }),
+      field('list 2', 'List 2', 'The second sorted list. Make it longer than list 1: once list 1 runs out, the rest of list 2 is attached with one arrow, because it is already sorted.', function () { return B; }, function (a) { B = a; })));
     body.appendChild(k.stage(ch.el));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['compare', 'the two front nodes being compared'], ['active', 'node just attached'], ['done', 'part of the result'], ['frontier', 'dummy']]));
@@ -598,8 +602,10 @@
       else vars.set({ rounds: fr.steps, 'slow walked': fr.steps, 'fast walked': 2 * fr.steps, 'fast behind slow by': gapNow == null ? (fr.meet != null ? 0 : 'not both in the loop') : gapNow });
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'nodes before the loop, a =', min: 0, max: 6, value: TA, width: 170, on: function (v) { TA = v; player.set(build()); } }),
-      k.slider({ label: 'loop length C =', min: 0, max: 8, value: LC, width: 150, fmt: function (v) { return v === 0 ? 'no loop' : v; }, on: function (v) { LC = v; player.set(build()); } })));
+      k.slider({ label: 'nodes before the loop, a =', name: 'Nodes before the loop, a', min: 0, max: 6, value: TA, width: 170, on: function (v) { TA = v; player.set(build()); },
+        help: 'The length of the tail that leads into the loop. A longer tail means more rounds before both runners are inside. In phase 2, P walks exactly a steps from the head to reach the first node of the loop, the same distance as from the meeting point.' }),
+      k.slider({ label: 'loop length C =', name: 'Loop length C', min: 0, max: 8, value: LC, width: 150, fmt: function (v) { return v === 0 ? 'no loop' : v; }, on: function (v) { LC = v; player.set(build()); },
+        help: 'How many nodes form the loop. Once both are inside, fast gains one node on slow each round, so they meet within C rounds. Set it to <b>no loop</b> and fast reaches null instead, which proves there is no cycle.' })));
     body.appendChild(k.stage(ch.el));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'S: slow, 1 arrow per round'], ['compare', 'F: fast, 2 arrows per round'], ['path', 'P: restarts at the head'], ['frontier', 'where S and F met'], ['done', 'first node of the loop']]));

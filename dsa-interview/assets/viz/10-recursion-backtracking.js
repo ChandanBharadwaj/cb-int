@@ -103,16 +103,13 @@
     function setCode() { code = k.code(SRC[mode].join('\n')); codeBox.textContent = ''; codeBox.appendChild(code.el); }
     function redo() { lastI = -1; player.set(build()); }
 
-    var sN = k.slider({ label: 'n =', min: 1, max: 8, value: N, width: 130, on: function (v) { N = v; redo(); } });
-    var inList = k.input({ label: 'list a (1-6 numbers)', value: list.join(' '), width: 170, on: function (v) {
-      var a = k.ints(v, { minLen: 1, maxLen: 6 }); inList.bad(!a); if (a) { list = a; redo(); }
-    } });
-    inList.style.display = 'none';
     var seg = k.seg([['fact', 'factorial'], ['sum', 'sum of a list']], mode, function (v) {
-      mode = v; sN.style.display = v === 'fact' ? '' : 'none'; inList.style.display = v === 'sum' ? '' : 'none';
+      mode = v; sN.style.display = v === 'fact' ? '' : 'none';
       setCode(); redo();
-    });
-    body.appendChild(k.tools(seg, sN, inList));
+    }, { name: 'Function', help: 'Which recursive function runs. <b>factorial</b> shrinks n by 1 each call. <b>sum of a list</b> adds up a = [3, 5, 2] by moving an index i one step right each call. The pile behaves the same: notes stack up until the base case, then leave one by one with their answers.' });
+    var sN = k.slider({ label: 'n =', name: 'n', min: 1, max: 8, value: N, width: 130, on: function (v) { N = v; redo(); },
+      help: 'The input to factorial. Raise it by 1 and the pile grows by one note, because each call waits for factorial(n − 1) before it can multiply. The deepest pile is n notes.' });
+    body.appendChild(k.tools(seg, sN));
     setCode();
     body.appendChild(k.split(
       k.h('div', k.stage(k.label('call stack: the newest call is on top'), pile, k.h('div', { class: 'p10-desk', text: 'bottom of the pile: whoever asked first' })), vars.el),
@@ -185,8 +182,10 @@
       vars.set({ 'calls so far': fr.n, 'calls waiting on the stack': fr.fin ? 0 : fr.depth, 'times fib(2) was asked for': fr.twos });
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'n =', min: 2, max: 6, value: N, width: 130, on: function (v) { N = v; player.set(build()); } }),
-      k.seg([[false, 'plain recursion'], [true, 'with a cache']], memo, function (v) { memo = v; player.set(build()); })));
+      k.slider({ label: 'n =', name: 'n', min: 2, max: 6, value: N, width: 130, on: function (v) { N = v; player.set(build()); },
+        help: 'Which Fibonacci number to compute. Each step up almost doubles the node count in plain recursion (fib(6) makes 25 calls), because every call starts two more and the same small values are worked out again and again.' }),
+      k.seg([[false, 'plain recursion'], [true, 'with a cache']], memo, function (v) { memo = v; player.set(build()); }, { name: 'Method',
+        help: '<b>With a cache</b> stores each answer the first time it is worked out. Later calls for the same n are answered from the cache and start no calls of their own, so the tree shrinks to about 2 × n nodes.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'running now'], ['frontier', 'waiting for its children'], ['done', 'returned (value shown next to it)'], ['path', 'answered from the cache']]));
@@ -287,7 +286,8 @@
       for (var i = 0; i < a.length; i++) { if (!/^[A-Za-z0-9]$/.test(a[i]) || seen[a[i]]) return null; seen[a[i]] = 1; }
       return a;
     }
-    var field = k.input({ label: 'items: up to 4 different characters', value: items.join(' '), width: 200, on: function (v) {
+    var field = k.input({ label: 'items: up to 4 different characters', name: 'Items', value: items.join(' '), width: 200,
+      help: 'The items to choose from. Add one item and the subsets tree doubles in leaves (2, 4, 8, 16), because every item adds one more take-or-leave level.', on: function (v) {
       var a = parse(v); field.bad(!a); if (a) { items = a; player.set(build()); }
     } });
     var seg = k.seg([['subsets', 'subsets (take or leave)'], ['perms', 'orderings']], mode, function (v) {
@@ -296,7 +296,7 @@
       field.firstChild.textContent = v === 'perms' ? 'items: up to 3 different characters' : 'items: up to 4 different characters';
       field.bad(false);
       player.set(build());
-    });
+    }, { name: 'Problem', help: '<b>Subsets</b>: at each level decide take or leave one item, so n items give 2ⁿ leaves. <b>Orderings</b>: at each level pick any item not used yet, so 3 items give 3 × 2 × 1 = 6 leaves. Both use the same choose, explore, undo pattern.' });
     body.appendChild(k.tools(seg, field));
     body.appendChild(k.stage(svg));
     body.appendChild(beats);
@@ -405,7 +405,8 @@
       });
     }
     body.appendChild(k.tools(k.h('label', { class: 'viz-field', style: { flex: '0 0 auto' } }, 'board size n',
-      k.seg([4, 5, 6, 7, 8], N, function (v) { N = v; player.set(build()); }))));
+      k.seg([4, 5, 6, 7, 8], N, function (v) { N = v; player.set(build()); }, { name: 'Board size n',
+        help: 'The board is n × n with n queens. Bigger boards make both counters climb, but <b>full boards a check-at-the-end search needs</b> climbs far faster, because pruning drops a whole branch the moment a square is attacked.' }))));
     body.appendChild(k.split(k.stage(svg), k.h('div', code.el, vars.el)));
     body.appendChild(k.legend([['active', 'queen just placed'], ['frontier', 'queens placed earlier'], ['bad', 'square attacked from above'], ['compare', 'queen being lifted'], ['done', 'solution']]));
     var player = k.player({ frames: build(), draw: draw, interval: 650 });
@@ -484,18 +485,16 @@
       vars.set({ 'letters matched': m + ' of ' + word.length, 'cells looked at': fr.calls, 'steps back': fr.backs });
     }
     function redo() { mk(); player.set(build()); }
-    var inRows = k.input({ label: 'board rows (1-4 rows, 1-6 letters each)', value: rows.join(' '), width: 240, on: function (v) {
-      var a = String(v).toUpperCase().split(/[\s,\/]+/).filter(Boolean);
-      var ok = a.length >= 1 && a.length <= 4 && a.every(function (x) { return /^[A-Z]{1,6}$/.test(x) && x.length === a[0].length; });
-      inRows.bad(!ok); if (ok) { rows = a; redo(); }
-    } });
-    var inWord = k.input({ label: 'word (1-8 letters)', value: word, width: 130, on: function (v) {
+    var inWord = k.input({ label: 'word (1-8 letters)', name: 'Word', value: word, width: 130,
+      help: 'The word to find on this board. Each step marks its cell so the trail cannot use it twice, and writes the letter back on the way out. A word that is not there ends with every start cell tried.', on: function (v) {
       v = String(v).toUpperCase().trim(); var ok = /^[A-Z]{1,8}$/.test(v);
       inWord.bad(!ok); if (ok) { word = v; redo(); }
     } });
     function preset(wd) { return k.button(wd, function () { word = wd; inWord.input.value = wd; inWord.bad(false); redo(); }); }
-    body.appendChild(k.tools(inRows, inWord));
-    body.appendChild(k.tools(preset('ABCCED'), preset('SEE'), preset('ABCB'), preset('ASADFB')));
+    var wRow = k.tools(preset('ABCCED'), preset('SEE'), preset('ABCB'), preset('ASADFB'));
+    k.explain('Example words', 'Words to try on this board. <b>ABCCED</b>, <b>SEE</b> and <b>ASADFB</b> are found; SEE needs one step back first. <b>ABCB</b> fails, because the only B nearby is already marked on the trail when it is needed again.', wRow);
+    body.appendChild(k.tools(inWord));
+    body.appendChild(wRow);
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(tape.el);

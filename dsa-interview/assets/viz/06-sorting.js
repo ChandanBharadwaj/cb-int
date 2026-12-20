@@ -37,8 +37,10 @@
   }
 
   /* ---------- shared helpers ---------- */
-  function chips(k, label, options, value, on) {
+  /* opt: { name, help } explains the whole row once in "What the controls do" */
+  function chips(k, label, options, value, on, opt) {
     var wrap = k.h('div', { class: 'p06-chips' }, label ? k.h('span', { class: 'lab', text: label }) : null), btns = [];
+    if (opt) k.explain(opt.name, opt.help, wrap);
     function set(v) { btns.forEach(function (b) { b.classList.toggle('on', b.dataset.v === v); }); }
     options.forEach(function (op) {
       var b = k.button(op[1], function () { set(op[0]); on(op[0]); });
@@ -199,29 +201,25 @@
     var ORDER = ['insertion', 'merge', 'quick', 'heap'], NAMES = { insertion: 'Insertion', merge: 'Merge', quick: 'Quick', heap: 'Heap' };
     var vals = gen(shape, N, k.rng(seed));
     var bars = k.bars({ ptrs: false }), vars = k.vars();
-    var board = k.h('div', { class: 'p06-board' }), rows = {}, msg = k.h('div', { class: 'msg' });
+    var board = k.h('div', { class: 'p06-board' }), rows = {};
     ORDER.forEach(function (nm) {
       var meter = k.h('div', { class: 'viz-meter' }, k.h('i')), val = k.h('b');
       rows[nm] = { el: k.h('div', { class: 'r' }, k.h('span', { class: 'n', text: NAMES[nm] }), meter, val), meter: meter, val: val };
       board.appendChild(rows[nm].el);
     });
-    board.appendChild(msg);
 
     function paintBoard() {
-      var counts = null;
-      if (scale === 'small') { counts = {}; ORDER.forEach(function (nm) { counts[nm] = runSort(nm, vals, false).cmp; }); }
-      else if (shape !== 'custom') {
+      var counts = {};
+      if (scale === 'small') ORDER.forEach(function (nm) { counts[nm] = runSort(nm, vals, false).cmp; });
+      else {
         if (!bigCache[shape]) { var big = gen(shape, BIG, k.rng(99), true), c = {}; ORDER.forEach(function (nm) { c[nm] = runSort(nm, big, false).cmp; }); bigCache[shape] = c; }
         counts = bigCache[shape];
       }
-      msg.textContent = counts ? '' : 'Pick one of the four shapes above to see it at ' + num(BIG) + ' items.';
       var max = 1, min = Infinity;
-      if (counts) ORDER.forEach(function (nm) { max = Math.max(max, counts[nm]); min = Math.min(min, counts[nm]); });
+      ORDER.forEach(function (nm) { max = Math.max(max, counts[nm]); min = Math.min(min, counts[nm]); });
       ORDER.forEach(function (nm) {
         var r = rows[nm];
-        r.el.style.display = counts ? '' : 'none';
         r.el.className = 'r' + (nm === algo ? ' on' : '');
-        if (!counts) return;
         r.meter.style.setProperty('--pct', Math.max(1.5, counts[nm] / max * 100) + '%');
         r.meter.style.setProperty('--mc', counts[nm] === min ? 'var(--v-done)' : counts[nm] === max ? 'var(--v-bad)' : 'var(--v-frontier)');
         r.val.textContent = num(counts[nm]);
@@ -233,18 +231,15 @@
     }
     function refresh() { player.set(runSort(algo, vals, true)); paintBoard(); }
 
-    var segAlgo = k.seg(ORDER.map(function (nm) { return [nm, NAMES[nm]]; }), algo, function (v) { algo = v; refresh(); });
+    var segAlgo = k.seg(ORDER.map(function (nm) { return [nm, NAMES[nm]]; }), algo, function (v) { algo = v; refresh(); }, { name: 'Sort',
+      help: 'Which sort the bars act out. Watch the <b>comparisons</b> chip: insertion sort compares each bar with the sorted bars to its left, merge sort compares front items of two sorted halves, quicksort compares every bar with a pivot, and heap sort keeps pulling the largest bar off a heap.' });
     var shapes = chips(k, 'input', [['random', 'Random'], ['nearly', 'Nearly sorted'], ['reversed', 'Reversed'], ['equal', 'Many equal']], shape, function (v) {
-      shape = v; seed++; vals = gen(shape, N, k.rng(seed)); field.input.value = vals.join(' '); field.bad(false); refresh();
-    });
-    var field = k.input({ label: 'or your numbers (2 to 12, each 1 to 99)', value: vals.join(' '), width: 250, on: function (v) {
-      var a = k.ints(v, { min: 1, max: 99, minLen: 2, maxLen: 12 }); field.bad(!a);
-      if (a) { vals = a; shape = 'custom'; shapes.set('custom'); refresh(); }
-    } });
-    var segScale = k.seg([['small', 'these bars'], ['big', 'same shape, ' + num(BIG) + ' items']], scale, function (v) { scale = v; paintBoard(); });
+      shape = v; seed++; vals = gen(shape, N, k.rng(seed)); refresh();
+    }, { name: 'Input shape', help: 'Deals 12 new bars in that order. <b>Nearly sorted</b> makes insertion sort the cheapest, because each bar moves only a step or two. <b>Reversed</b> is the worst case for insertion sort and for this quicksort, which always takes the last bar as its pivot. Merge and heap sort barely notice the shape.' });
+    var segScale = k.seg([['small', 'these bars'], ['big', 'same shape, ' + num(BIG) + ' items']], scale, function (v) { scale = v; paintBoard(); }, { name: 'Scoreboard size',
+      help: 'What the scoreboard counts. <b>These bars</b>: the 12 bars above, where all four sorts look close. <b>' + num(BIG) + ' items</b>: the same shape, much bigger, and the gaps open up. On Random, insertion sort needs about 1,000,000 comparisons and merge sort about 19,000, because n² grows much faster than n log n. On Nearly sorted, insertion sort wins with about 2,000.' });
 
     body.appendChild(k.tools(segAlgo, shapes));
-    body.appendChild(k.tools(field));
     body.appendChild(k.stage(bars.el));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'bar being worked on'], ['compare', 'bar it is compared with'], ['frontier', 'in order so far, or smaller than the pivot'], ['done', 'final position']]));
@@ -347,7 +342,8 @@
       });
       vars.set({ 'rounds of halving': maxD, comparisons: fr.cmp, 'numbers moved up': fr.moved });
     }
-    var field = k.input({ label: 'your numbers (2 to 8, each 0 to 99)', value: vals.join(' '), width: 230, on: function (v) {
+    var field = k.input({ label: 'your numbers (2 to 8, each 0 to 99)', name: 'Your numbers', width: 230, value: vals.join(' '),
+      help: 'The list to sort. Type 8 numbers and you get 3 rows of splitting and 3 rows of merging, because 8 halves to 1 in 3 steps. Type an already sorted list and the row count stays the same: merge sort does the same work whatever the order.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 2, maxLen: 8 }); field.bad(!a);
       if (a) { vals = a; mk(); player.set(build()); }
     } });
@@ -448,17 +444,14 @@
     }
     function redo() { player.set(build()); }
     var shapes = chips(k, 'input', [['sorted', 'Sorted'], ['random', 'Random'], ['reversed', 'Reversed'], ['equal', 'Many equal']], shape, function (v) {
-      shape = v; seed++; vals = gen(shape, N, k.rng(seed)); field.input.value = vals.join(' '); field.bad(false); redo();
-    });
-    var rules = chips(k, 'pivot', [['last', 'Last bar'], ['mid', 'Middle bar'], ['rand', 'Random'], ['med3', 'Median of three']], rule, function (v) { rule = v; if (v === 'rand') seed++; redo(); });
-    var segZ = k.seg([[2, 'Two groups'], [3, 'Three groups']], zones, function (v) { zones = v; redo(); });
-    var field = k.input({ label: 'or your numbers (2 to 10, each 1 to 99)', value: vals.join(' '), width: 230, on: function (v) {
-      var a = k.ints(v, { min: 1, max: 99, minLen: 2, maxLen: 10 }); field.bad(!a);
-      if (a) { vals = a; shapes.set('custom'); redo(); }
-    } });
+      shape = v; seed++; vals = gen(shape, N, k.rng(seed)); redo();
+    }, { name: 'Input shape', help: 'Deals 10 new bars in that order. <b>Sorted</b> and <b>Reversed</b> are the traps for the Last bar rule: the pivot is always the biggest or smallest bar left, so one side is empty and the calls below form a staircase. <b>Many equal</b> uses only three values, to test the groups.' });
+    var rules = chips(k, 'pivot', [['last', 'Last bar'], ['mid', 'Middle bar'], ['rand', 'Random'], ['med3', 'Median of three']], rule, function (v) { rule = v; if (v === 'rand') seed++; redo(); }, { name: 'Pivot rule',
+      help: 'Which bar of each range becomes the pivot. On sorted input <b>Last bar</b> always picks the biggest, so the calls go 10 levels deep. <b>Middle bar</b>, <b>Random</b> and <b>Median of three</b> pick a value nearer the middle, so each range splits in two and the calls stay close to the best case of 4 levels.' });
+    var segZ = k.seg([[2, 'Two groups'], [3, 'Three groups']], zones, function (v) { zones = v; redo(); }, { name: 'Groups',
+      help: 'How each range is split. <b>Two groups</b>: smaller than the pivot, and the rest. Bars equal to the pivot go into the rest and are sorted again and again. <b>Three groups</b> sets all bars equal to the pivot aside at once, so Many equal input finishes in a few short levels.' });
     body.appendChild(k.tools(rules));
     body.appendChild(k.tools(shapes, segZ));
-    body.appendChild(k.tools(field));
     body.appendChild(k.stage(bars.el));
     body.appendChild(k.legend([['active', 'pivot, or equal to it'], ['compare', 'being compared'], ['frontier', 'smaller than the pivot'], ['done', 'final position']]));
     body.appendChild(k.label('the calls, one row per level. A grey bar is one call. Green marks where its pivot ended up.'));
@@ -516,14 +509,15 @@
       else if (broken.length) say('<b>Selection sort (not stable).</b> ' + broken.map(function (t) { return listing(g, t); }).join('; ') + '. That is no longer A to Z. A swap carried a card over other cards with the same team number, and the earlier order by name was lost.');
       else say('<b>Selection sort (not stable).</b> This time the ties happened to stay in order. An unstable sort does not promise to scramble ties. It only makes no promise to keep them. Press New teams and try again.');
     }
-    body.appendChild(k.tools(
+    var sortRow = k.tools(
       k.button('Sort by team: stable', function () { sortWith(true); }, 'primary'),
       k.button('Sort by team: unstable', function () { sortWith(false); }),
-      k.button('Back to A to Z', function () { reset(); paint(false); say('Back to the list sorted by name. Sort it by team again with the other kind of sort.'); }),
       k.button('New teams', function () {
         teams = teams.map(function () { return 1 + Math.floor(rnd() * 3); }); reset(); paint(false);
         say('New team numbers, same A to Z order by name. Sort by team with each kind of sort and compare.');
-      })));
+      }));
+    k.explain('Sort buttons', 'Each sort starts again from the A to Z list and sorts it by team number. The <b>stable</b> sort (merge sort) keeps names in A to Z order inside each team, so every team turns green. The <b>unstable</b> sort (selection sort) makes long swaps that can jump a card over others with the same team, so a team can turn red. <b>New teams</b> deals new team numbers to try again.', sortRow);
+    body.appendChild(sortRow);
     body.appendChild(k.label('eight people in A to Z order by name. The big number is their team.'));
     body.appendChild(k.stage(wrap));
     body.appendChild(note);
@@ -607,7 +601,8 @@
       countTxt.forEach(function (t, v) { t.textContent = fr.count[v]; t.style.opacity = fr.count[v] ? 1 : 0.4; });
       vars.set({ 'n (items)': n, 'k (possible values)': K, 'steps so far': fr.steps, comparisons: 0 });
     }
-    var field = k.input({ label: 'your numbers (2 to 10, each 0 to 9)', value: vals.join(' '), width: 230, on: function (v) {
+    var field = k.input({ label: 'your numbers (2 to 10, each 0 to 9)', name: 'Your numbers', value: vals.join(' '), width: 230,
+      help: 'The digits to sort. Each one drops into the bucket for its value, and the comparisons chip stays at 0. Type the same digit several times and the letters show that equal digits come out in the order they went in.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 9, minLen: 2, maxLen: 10 }); field.bad(!a);
       if (a) { vals = a; mk(); player.set(build()); }
     } });
@@ -668,11 +663,13 @@
       vars.set({ 'target index': fr.t, 'bars still in play': fr.found != null ? 1 : fr.hi - fr.lo + 1, comparisons: fr.work.length ? fr.work.join(' + ') + (fr.work.length > 1 ? ' = ' + total : '') : 0, 'a full sort, about': Math.round(n * Math.log2(n)) });
     }
     function redo() { player.set(build()); }
-    var field = k.input({ label: 'your numbers (2 to 10, each 1 to 99)', value: vals.join(' '), width: 230, on: function (v) {
+    var field = k.input({ label: 'your numbers (2 to 10, each 1 to 99)', name: 'Your numbers', value: vals.join(' '), width: 230,
+      help: 'The bars to search. Whatever order you type, the pivot is picked at random, so each round usually drops about half of the bars still in play. Compare the <b>comparisons</b> chip with <b>a full sort, about</b>: quickselect does less work because it never sorts the side it drops.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 99, minLen: 2, maxLen: 10 }); field.bad(!a);
       if (a) { vals = a; redo(); }
     } });
-    var sl = k.slider({ label: 'k (1 = smallest)', min: 1, max: 10, value: K, width: 130, on: function (v) { K = v; redo(); } });
+    var sl = k.slider({ label: 'k (1 = smallest)', name: 'k', min: 1, max: 10, value: K, width: 130, on: function (v) { K = v; redo(); },
+      help: 'Which bar you want: k = 1 is the smallest, k = 5 the 5th smallest. After each partition only the side that holds index k − 1 stays lit; the other side fades, because it can never hold the answer.' });
     body.appendChild(k.tools(field, sl, k.button('Shuffle', function () {
       vals = vals.slice().sort(function () { return shuf() - 0.5; }); seed++; field.input.value = vals.join(' '); field.bad(false); redo();
     })));
@@ -773,8 +770,9 @@
     function redo() { player.set(build()); }
     var shapes = chips(k, 'input', [['saw', 'Rise, fall, rise'], ['nearly', 'Nearly sorted'], ['reversed', 'Reversed'], ['random', 'Random']], shape, function (v) {
       shape = v; seed++; vals = shapeVals(); field.input.value = vals.join(' '); field.bad(false); redo();
-    });
-    var field = k.input({ label: 'or your numbers (2 to 12, each 1 to 99)', value: vals.join(' '), width: 250, on: function (v) {
+    }, { name: 'Input shape', help: 'Deals 12 bars in that order. <b>Nearly sorted</b> and <b>Reversed</b> are found as one or two long runs, so almost no merging is left. <b>Random</b> breaks into many short runs and needs the most merges.' });
+    var field = k.input({ label: 'or your numbers (2 to 12, each 1 to 99)', name: 'Your numbers', value: vals.join(' '), width: 250,
+      help: 'Build your own runs. Type <code>1 2 3 9 8 7</code>: one rising run and one falling run, which is flipped and then merged once.', on: function (v) {
       var a = k.ints(v, { min: 1, max: 99, minLen: 2, maxLen: 12 }); field.bad(!a);
       if (a) { vals = a; shapes.set('custom'); redo(); }
     } });

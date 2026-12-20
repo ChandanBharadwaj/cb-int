@@ -95,15 +95,18 @@ DSA.viz('p07-guess', function (body, k) {
     if (!a) { say('Type one whole number from 1 to ' + N + '.'); return; }
     guess(a[0]); field.input.value = '';
   }
-  var field = k.input({ label: 'your guess', width: 110, placeholder: '1 to 100', on: function () { if (field.input.value.trim()) submit(); } });
   var seg = k.seg([[15, '1 to 15'], [100, '1 to 100'], [1000, '1 to 1000'], [1000000, '1 to 1 million']], N, function (v) {
     N = v; field.input.placeholder = '1 to ' + N; newGame();
-  });
-  body.appendChild(k.tools(seg));
-  body.appendChild(k.tools(field,
+  }, { name: 'Range', help: 'How many numbers the secret can be. The range grows from 15 to 1 million, yet <b>halving needs at most</b> grows only from 4 to 20 guesses, because 20 halvings shrink 1 million to 1.' });
+  var field = k.input({ label: 'your guess', name: 'Your guess', width: 110, placeholder: '1 to 100', on: function () { if (field.input.value.trim()) submit(); },
+    help: 'Type a number and press Enter or Guess. A new row shows the numbers still possible. Guess near the middle of the coloured bar and the bar halves; guess near an end and you usually remove only a few numbers.' });
+  var guessRow = k.tools(field,
     k.button('Guess', submit, 'primary'),
     k.button('Guess the middle for me', function () { if (!done) guess(lo + Math.floor((hi - lo) / 2)); else guess(0); }),
-    k.button('New number', newGame)));
+    k.button('New number', newGame));
+  k.explain('Guess buttons', '<b>Guess the middle for me</b> plays the binary search move: it guesses the middle of what is left, so every answer removes at least half. <b>New number</b> picks a new secret in the same range.', guessRow);
+  body.appendChild(k.tools(seg));
+  body.appendChild(guessRow);
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['active', 'numbers still possible'], ['frontier', 'possible after earlier guesses'], ['compare', 'where the guess landed'], ['done', 'found']]));
@@ -175,11 +178,13 @@ DSA.viz('p07-classic', function (body, k) {
     vars.set({ target: target, lo: fr.lo, hi: fr.hi, 'cells left': Math.max(0, fr.hi - fr.lo + 1) });
     code.line(fr.line);
   }
-  var inNums = k.input({ label: 'numbers (3 to 12, each 0 to 99; sorted for you)', value: nums.join(' '), width: 250, on: function (v) {
+  var inNums = k.input({ label: 'numbers (3 to 12, each 0 to 99; sorted for you)', name: 'Numbers', value: nums.join(' '), width: 250,
+    help: 'The sorted array to search (your numbers are sorted for you). Type 12 numbers and binary search still reads at most 4 cells, while the linear scan may read all 12, because each read halves what is left.', on: function (v) {
     var a = k.ints(v, { min: 0, max: 99, minLen: 3, maxLen: 12 }); inNums.bad(!a);
     if (a) { a.sort(function (x, y) { return x - y; }); nums = a; inNums.input.value = a.join(' '); player.set(build()); }
   } });
-  var inT = k.input({ label: 'target', value: target, width: 80, on: function (v) {
+  var inT = k.input({ label: 'target', name: 'Target', value: target, width: 80,
+    help: 'The value to find. Pick one that is missing and watch lo pass hi: the loop ends with nothing left to check. Pick the first or last value to see the search walk to an end.', on: function (v) {
     var a = k.ints(v, { min: 0, max: 99, maxLen: 1 }); inT.bad(!a); if (a) { target = a[0]; player.set(build()); }
   } });
   body.appendChild(k.tools(inNums, inT));
@@ -250,8 +255,10 @@ DSA.viz('p07-overflow', function (body, k) {
       : 'lo + hi is ' + fmt(sum) + ', which fits in an int (largest: ' + fmt(MAX) + '). Both formulas give <b>' + fmt(safe) + '</b>. The bug only shows once lo + hi passes ' + fmt(MAX) + ', so tests on small arrays never catch it.';
   }
   body.appendChild(k.tools(
-    k.slider({ label: 'array length', min: 20, max: 31, value: e, width: 180, fmt: function (v) { return fmt(len(v)); }, on: function (v) { e = v; render(); } }),
-    k.slider({ label: 'lo has reached', min: 0, max: 99, value: pct, width: 160, fmt: function (v) { return v + '% of the way'; }, on: function (v) { pct = v; render(); } })));
+    k.slider({ label: 'array length', name: 'Array length', min: 20, max: 31, value: e, width: 180, fmt: function (v) { return fmt(len(v)); }, on: function (v) { e = v; render(); },
+      help: 'How many cells the array has; hi is the last index. Shrink it below about a billion and the red dots vanish: lo + hi can no longer pass the largest int, 2,147,483,647, so both formulas agree.' }),
+    k.slider({ label: 'lo has reached', name: 'lo has reached', min: 0, max: 99, value: pct, width: 160, fmt: function (v) { return v + '% of the way'; }, on: function (v) { pct = v; render(); },
+      help: 'How far lo has moved towards hi, as the search narrows to the right. Raise it and lo + hi grows; once it passes the largest int it wraps round to a negative number, and (lo + hi) / 2 becomes a negative index.' })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(note);
@@ -325,14 +332,17 @@ DSA.viz('p07-boundary', function (body, k) {
     vars.set({ lo: fr.lo, hi: fr.hi, 'still unknown': Math.max(0, fr.hi - fr.lo), 'cells read': fr.reads });
     code.line(fr.line);
   }
-  var inNums = k.input({ label: 'numbers (3 to 10, repeats allowed; sorted for you)', value: nums.join(' '), width: 250, on: function (v) {
+  var inNums = k.input({ label: 'numbers (3 to 10, repeats allowed; sorted for you)', name: 'Numbers', value: nums.join(' '), width: 250,
+    help: 'The sorted array. Add repeats of x, such as <code>5 5 5</code>: the search still stops at the first one, because finding a yes only moves hi to mid and keeps looking left.', on: function (v) {
     var a = k.ints(v, { min: 0, max: 99, minLen: 3, maxLen: 10 }); inNums.bad(!a);
     if (a) { a.sort(function (p1, p2) { return p1 - p2; }); nums = a; inNums.input.value = a.join(' '); player.set(build()); }
   } });
-  var inX = k.input({ label: 'x', value: x, width: 70, on: function (v) {
+  var inX = k.input({ label: 'x', name: 'x', value: x, width: 70,
+    help: 'The value in the question. Type an x larger than every number and no cell says yes, so the answer is n, one past the end, which means "none".', on: function (v) {
     var a = k.ints(v, { min: 0, max: 99, maxLen: 1 }); inX.bad(!a); if (a) { x = a[0]; player.set(build()); }
   } });
-  var seg = k.seg([['ge', 'first a[i] ≥ x'], ['gt', 'first a[i] > x']], mode, function (v) { mode = v; player.set(build()); });
+  var seg = k.seg([['ge', 'first a[i] ≥ x'], ['gt', 'first a[i] > x']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Question',
+    help: 'The yes/no question asked at each cell. <b>≥ x</b> finds the first copy of x. <b>&gt; x</b> finds the cell just after the last copy. The code stays the same; only the question changes, so the yes cells start further right.' });
   body.appendChild(k.tools(inNums, inX, seg));
   body.appendChild(k.split(k.h('div', k.stage(lblTop, top.el, lblBot, bot.el), vars.el), code.el));
   body.appendChild(k.legend([['bad', 'known: no'], ['frontier', 'known: yes'], ['compare', 'being asked'], ['done', 'the first yes']]));
@@ -388,17 +398,13 @@ DSA.viz('p07-rotated', function (body, k) {
     });
     vars.set({ target: target, lo: fr.lo, hi: fr.hi, 'sorted part': fr.side ? fr.side + ' (index ' + fr.sorted[0] + ' to ' + fr.sorted[1] + ')' : '–' });
   }
-  var inNums = k.input({ label: 'sorted values (4 to 10 different numbers, 1 to 99)', value: base.join(' '), width: 250, on: function (v) {
-    var a = k.ints(v, { min: 1, max: 99, minLen: 4, maxLen: 10 });
-    if (a) { a.sort(function (p1, p2) { return p1 - p2; }); a = a.filter(function (val, i) { return i === 0 || val !== a[i - 1]; }); if (a.length < 4) a = null; }
-    inNums.bad(!a);
-    if (a) { base = a; inNums.input.value = a.join(' '); if (rot > a.length - 1) { rot = a.length - 1; } slRot.input.max = a.length - 1; slRot.set(rot); player.set(build()); }
-  } });
-  var slRot = k.slider({ label: 'values moved to the back:', min: 0, max: base.length - 1, value: rot, width: 170, on: function (v) { rot = v; player.set(build()); } });
-  var inT = k.input({ label: 'target', value: target, width: 80, on: function (v) {
+  var slRot = k.slider({ label: 'values moved to the back:', name: 'Rotation', min: 0, max: base.length - 1, value: rot, width: 170, on: function (v) { rot = v; player.set(build()); },
+    help: 'How many of the sorted values 2, 5, 8 … 26 are moved from the front to the back. The drop between the two ramps moves with it. Wherever it is, one half around the middle has no drop, so that half is sorted and its two ends tell you if the target can be inside.' });
+  var inT = k.input({ label: 'target', name: 'Target', value: target, width: 80,
+    help: 'The value to find. Try one in each ramp, and a missing value such as 6: each step still drops half, so the search ends after at most 4 reads.', on: function (v) {
     var a = k.ints(v, { min: 0, max: 99, maxLen: 1 }); inT.bad(!a); if (a) { target = a[0]; player.set(build()); }
   } });
-  body.appendChild(k.tools(inNums, inT, slRot));
+  body.appendChild(k.tools(inT, slRot));
   body.appendChild(k.stage(bars.el));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['compare', 'the middle cell'], ['frontier', 'the half that is sorted'], ['dim', 'ruled out'], ['done', 'found']]));
@@ -519,7 +525,7 @@ DSA.viz('p07-answer', function (body, k) {
     if (!bs) { bs = { lo: mx, hi: sum, n: 0 }; tested = {}; }
     if (bs.lo >= bs.hi) {
       cap = bs.lo; slCap.set(cap); tested[cap] = feasible(cap);
-      note.firstChild.innerHTML = 'The range has closed on one value. The smallest capacity that meets the deadline is <b>' + bs.lo + '</b>, found with ' + bs.n + ' packing check' + (bs.n === 1 ? '' : 's') + ' out of ' + (sum - mx + 1) + ' possible capacities. Press <b>Start over</b> to run it again.';
+      note.firstChild.innerHTML = 'The range has closed on one value. The smallest capacity that meets the deadline is <b>' + bs.lo + '</b>, found with ' + bs.n + ' packing check' + (bs.n === 1 ? '' : 's') + ' out of ' + (sum - mx + 1) + ' possible capacities. Press <b>Restart</b> to run it again.';
       render(); return;
     }
     var lo = bs.lo, hi = bs.hi, mid = lo + Math.floor((hi - lo) / 2);
@@ -532,14 +538,13 @@ DSA.viz('p07-answer', function (body, k) {
       (bs.lo === bs.hi ? ' Only <b>' + bs.lo + '</b> is left: that is the answer.' : '');
     render();
   }
-  var inW = k.input({ label: 'package weights (3 to 8, each 1 to 9)', value: W.join(' '), width: 220, on: function (v) {
-    var a = k.ints(v, { min: 1, max: 9, minLen: 3, maxLen: 8 }); inW.bad(!a);
-    if (a) { W = a; mkShip(); cap = Math.round((mx + sum) / 2); reset(); }
-  } });
-  var slD = k.slider({ label: 'days allowed:', min: 1, max: W.length, value: D, width: 130, on: function (v) { D = v; reset('The deadline changed, so every earlier check is out of date. Try capacities again.'); } });
-  var slCap = k.slider({ label: 'ship capacity:', min: 7, max: 32, value: cap, width: 200, on: function (v) { bs = null; setCap(v, true); } });
-  body.appendChild(k.tools(inW, slD));
-  body.appendChild(k.tools(slCap, k.button('Binary search: next step', step, 'primary'), k.button('Start over', function () { reset(); })));
+  var slD = k.slider({ label: 'days allowed:', name: 'Days allowed', min: 1, max: W.length, value: D, width: 130, on: function (v) { D = v; reset('The deadline changed, so every earlier check is out of date. Try capacities again.'); },
+    help: 'The deadline. Fewer days need a bigger ship, so the point where the strip turns from red to green moves right. With 1 day the answer is the total weight, 32; with 8 days it is the heaviest package, 7.' });
+  var slCap = k.slider({ label: 'ship capacity:', name: 'Ship capacity', min: 7, max: 32, value: cap, width: 200, on: function (v) { bs = null; setCap(v, true); },
+    help: 'Try one capacity by hand. The packages repack into days. A bigger ship never needs more days, so once one capacity works, every bigger one works too. That one-way switch is what lets binary search skip capacities.' });
+  body.appendChild(k.tools(slD));
+  body.appendChild(k.tools(slCap, k.button('Binary search: next step', step, 'primary',
+    'Checks the middle of the capacities still possible. If it meets the deadline the answer is that or smaller, otherwise larger, so half the range goes each press. Count the presses against the 26 capacities in the strip.'), k.button('Restart', function () { reset(); })));
   body.appendChild(k.stage(shipHold));
   body.appendChild(pill);
   body.appendChild(k.label('every possible capacity (tap one to check it)'));
