@@ -477,7 +477,7 @@ DSA.viz('p51-ot', function (body, k) {
   }
   var cA = opControls('A'), cB = opControls('B');
   var modeSeg = k.seg([['ot', 'Transform'], ['naive', 'Apply as is']], mode, function (v) { mode = v; draw(); },
-    { name: 'Transform or not', help: '<b>Transform</b> shifts each incoming edit past the edit already applied, so both paths end at the same text (rule TP1). <b>Apply as is</b> uses the original indexes: as soon as one edit lands at or before the other\'s index, the bottom box turns red because the two copies disagree.' });
+    { name: 'Transform or not', help: '<b>Transform</b> shifts each incoming edit past the edit already applied, so both paths end at the same text (rule TP1). <b>Apply as is</b> uses the original indexes: as soon as one edit lands at or before the other\'s index, the bottom box turns red, because the two copies disagree or (two deletes at one index) agree on a text with one character too many removed.' });
   body.appendChild(k.tools(modeSeg));
   body.appendChild(cA.el);
   body.appendChild(cB.el);
@@ -509,15 +509,21 @@ DSA.viz('p51-ot', function (body, k) {
     function setW(x) { return x.map(function (y) { return { c: y.c, who: y.u === 'a' || y.u === 'b' ? 1 : 0, u: y.u }; }); }
     fill(tTop, setW(d0)); fill(tRight, setW(dB)); fill(tLeft, setW(dA));
     var s1 = p51str(dAB), s2 = p51str(dBA), same = s1 === s2;
+    /* what both people meant: the transformed result (TP1 makes both orders give it) */
+    var dRef = p51mkDoc(base); p51apply(dRef, a); p51apply(dRef, p51T(b, a));
+    var ref = p51str(dRef), wrong = mode === 'naive' && same && s1 !== ref;
     lB.textContent = 'B: ' + p51opTxt(b);
     lA.textContent = 'A: ' + p51opTxt(a);
     lBp.textContent = (mode === 'ot' ? 'B\u2032: ' : 'B: ') + p51opTxt(bp);
     lAp.textContent = (mode === 'ot' ? 'A\u2032: ' : 'A: ') + p51opTxt(ap);
     fill(tBot1, setW(dAB)); fill(tBot2, setW(dBA));
-    tBot3.textContent = same ? 'both paths agree' : 'the paths disagree';
-    bBot.setAttribute('class', 'p51-box ' + (same ? 'ok' : 'bad'));
+    tBot3.textContent = wrong ? 'agree, but wrong' : same ? 'both paths agree' : 'the paths disagree';
+    bBot.setAttribute('class', 'p51-box ' + (same && !wrong ? 'ok' : 'bad'));
     var why;
-    if (mode === 'naive') why = 'Without a transform, each side applies the other\u2019s op at its original index. ' + (same && okL && okR ? 'Here the result happens to match, because neither op moved the other\u2019s target.' : same ? 'The texts match only because an op was dropped.' : 'The two copies now differ: <b>' + s1 + '</b> and <b>' + s2 + '</b>.');
+    if (mode === 'naive') why = 'Without a transform, each side applies the other\u2019s op at its original index. ' + (wrong && a.t === 'del' && b.t === 'del' && a.p === b.p
+        ? 'Both deleted <b>' + base[a.p] + '</b> at index ' + a.p + '. Each side then applies the other\u2019s delete at the same index again, which now holds the next character, <b>' + (base[a.p + 1] || '') + '</b>. Both copies read <b>' + s1 + '</b>: they agree, but two characters are gone where both people removed one. The intended text is <b>' + ref + '</b>; the transform turns the second delete into a no-op.'
+        : wrong ? 'Both copies read <b>' + s1 + '</b>, but that is not what the two people meant: with the transform the result is <b>' + ref + '</b>.'
+        : same && okL && okR ? 'Here the result happens to match, because neither op moved the other\u2019s target.' : same ? 'The texts match only because an op was dropped.' : 'The two copies now differ: <b>' + s1 + '</b> and <b>' + s2 + '</b>.');
     else {
       var r;
       if (a.t === 'ins' && b.t === 'ins') r = a.p === b.p ? 'Both insert at index ' + a.p + ': a tie. The lower site id goes first, so ' + (a.s < b.s ? 'Alice\u2019s ' + a.c + ' stays at ' + a.p + ' and Bob\u2019s ' + b.c + ' moves to ' + bp.p : 'Bob\u2019s ' + b.c + ' stays at ' + b.p + ' and Alice\u2019s ' + a.c + ' moves to ' + ap.p) + '. Without the tie-break both sides would put their own character first and disagree.' : 'Two inserts at different indexes: the later one shifts right by one, because the earlier insert pushed it along.';

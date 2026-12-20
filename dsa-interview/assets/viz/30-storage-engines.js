@@ -656,7 +656,13 @@
           k.h('div', { class: 'viz-meter', style: { '--pct': Math.min(100, pct) + '%', '--mc': color } }, k.h('i')), k.h('small', { text: sub })));
       }
       gauge('Write amplification', wa.toFixed(1) + '×', wa / 8 * 100, 'var(--v-compare)', stat.user + ' entries written by you, ' + stat.disk + ' written to disk by flushes and merges');
-      gauge('Read amplification', worst + (worst === 1 ? ' place' : ' places'), worst / 12 * 100, 'var(--v-path)', policy === 'leveled' ? 'each L0 file, plus one file in each deeper level' : 'every run can hold any key, so a read may check all ' + runs.length);
+      /* read amplification = files whose key range covers a key, averaged over the 32 keys (what a read checks before Bloom filters) */
+      var cover = 0;
+      for (var key = 0; key < KEYS; key++) fl.forEach(function (f) { if (f.min <= key && key <= f.max) cover++; });
+      var ra = cover / KEYS;
+      gauge('Read amplification', ra.toFixed(1) + ' files', ra / 8 * 100, 'var(--v-path)', policy === 'leveled'
+        ? 'files whose key range covers a key, averaged over the 32 keys; at most ' + worst + ': each L0 file plus one per deeper level'
+        : 'files whose key range covers a key, averaged over the 32 keys; the ' + runs.length + ' runs overlap, so most keys are inside most of them');
       gauge('Space amplification', sa.toFixed(1) + '×', sa / 4 * 100, 'var(--v-bad)', stored + ' entries on disk for ' + live + ' live keys' + (tombs ? ', ' + tombs + ' of them tombstones' : ''));
     }
 
@@ -670,7 +676,7 @@
         ? '<b>Leveled compaction.</b> Below L0 each level is one sorted run cut into files that do not overlap. Reads check few places and little space is wasted, but entries are rewritten every time they move down a level.'
         : '<b>Size-tiered compaction.</b> Runs are merged only when 4 of similar size pile up. Each entry is rewritten rarely, but runs overlap, so reads check more of them and stale versions (grey) sit around longer.') + ' The same 60 writes were replayed.';
       render();
-    }, { name: 'Leveled / Size-tiered', help: 'The compaction style; the same 60 writes are replayed. <b>Leveled</b> keeps each level below L0 free of overlap, so reads check few places and little space is wasted, but entries are rewritten more often. <b>Size-tiered</b> merges only when 4 similar runs pile up, so write amplification is lower, but runs overlap: stale versions stay longer (higher space amplification) and a read may have to check every run.' });
+    }, { name: 'Leveled / Size-tiered', help: 'The compaction style; the same 60 writes are replayed. <b>Leveled</b> keeps each level below L0 free of overlap, so a read checks at most one file per deeper level and little space is wasted, but entries are rewritten more often (higher write amplification). <b>Size-tiered</b> merges only when 4 similar runs pile up, so write amplification is lower, but up to 3 runs wait in each tier and they overlap: a read checks more files (higher read amplification) and stale versions stay longer (higher space amplification).' });
     var readRow = k.h('span', { style: { display: 'contents' } }, inKey,
       k.button('Read this key', function () { var a = k.ints(inKey.input.value, { min: 0, max: KEYS - 1, maxLen: 1 }); inKey.bad(!a); if (a) read(a[0]); }));
     k.explain('Read this key', 'Looks up a key from 0 to 31, newest data first: the memtable, then each file whose key range covers it. A file\'s Bloom filter can rule it out without a disk read (dimmed); the first hit wins, even if it is a tombstone, so older versions below are never read.', readRow);

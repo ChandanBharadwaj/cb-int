@@ -518,8 +518,10 @@ function p53mmr(cands, lambda, n) {
   var frames = [], chosen = [], left = cands.slice();
   function snap(note, best) {
     frames.push({ chosen: chosen.slice(), rows: cands.map(function (c) {
-      var ms = 0; chosen.forEach(function (s) { ms = Math.max(ms, p53dot(P53_VEC[c.i], P53_VEC[s.i])); });
-      return { id: c.id, i: c.i, rel: c.rel, maxSim: ms, mmr: lambda * c.rel - (1 - lambda) * ms, pick: chosen.indexOf(c) };
+      /* a picked row is scored as it was when picked: against the picks before it, never against itself */
+      var at = chosen.indexOf(c), ms = 0;
+      chosen.slice(0, at >= 0 ? at : chosen.length).forEach(function (s) { ms = Math.max(ms, p53dot(P53_VEC[c.i], P53_VEC[s.i])); });
+      return { id: c.id, i: c.i, rel: c.rel, maxSim: ms, mmr: lambda * c.rel - (1 - lambda) * ms, pick: at };
     }), best: best, note: note });
   }
   snap(null, null);

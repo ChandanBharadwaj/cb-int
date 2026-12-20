@@ -901,14 +901,14 @@
     var PRE = {
       word: [BASE, BASE.replace('four minutes', 'five minutes')],
       order: [BASE, [S2, S1, S3].join(' ')],
-      other: [BASE, 'Heavy rain is expected across the northern hills this weekend, with strong winds near the coast. Ferry operators have cancelled the early sailings and drivers are asked to allow extra time. Schools in the valley remain open, and the forecast improves from Tuesday onwards.']
+      other: [BASE, 'The library opens a new reading room on the second floor next month. It has quiet desks, long tables for group work and shelves for the local history collection. Volunteers will run free tours every Saturday morning until the end of spring.']
     };
     var tA = PRE.word[0], tB = PRE.word[1], K = 3;
     var fA = k.input({ label: 'text A', value: tA, width: 260, on: function (v) { tA = v; render(); } });
     var fB = k.input({ label: 'text B', value: tB, width: 260, on: function (v) { tB = v; render(); } });
     body.appendChild(k.tools(k.seg([['word', 'One word changed'], ['order', 'Sentences swapped'], ['other', 'Unrelated text']], 'word', function (v) {
       tA = PRE[v][0]; tB = PRE[v][1]; fA.input.value = tA; fB.input.value = tB; render();
-    }, { name: 'Example', help: 'Loads a pair of texts. <b>One word changed</b> and <b>Sentences swapped</b> keep almost all word pairs, so only a few bits flip (red) and they count as near-duplicates. <b>Unrelated text</b> shares almost no word pairs, so its bits vote independently and over 20 of the 64 differ.' })));
+    }, { name: 'Example', help: 'Loads a pair of texts. <b>One word changed</b> and <b>Sentences swapped</b> keep almost all word pairs, so only a few bits flip (red) and they count as near-duplicates. <b>Unrelated text</b> shares almost no word pairs, so its bits vote independently and about half of the 64 differ (33 here). Each bit is a coin toss, so another unrelated pair could land anywhere from about 24 to 40.' })));
     var abRow = k.tools(fA, fB);
     k.explain('Text A and text B', 'Edit either text. Each changed word changes the two word pairs it belongs to, which moves a few bit votes; only bits whose vote was close flip. The texts count as near-duplicates when 3 bits or fewer differ.', abRow);
     body.appendChild(abRow);

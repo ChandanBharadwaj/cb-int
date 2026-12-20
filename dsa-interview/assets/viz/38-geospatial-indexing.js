@@ -427,7 +427,7 @@
     var seg = k.seg([['own', 'Your cell only'], ['nine', 'Cell + 8 neighbours']], mode, function (v) { mode = v; draw(); }, { name: 'Cells searched',
       help: '<b>Your cell only</b> reads one geohash prefix, so the café a few metres away across the meridian (a different prefix) turns red: inside the circle but missed. <b>Cell + 8 neighbours</b> also reads the cells around yours, so nothing within one cell of you is missed.' });
     body.appendChild(k.tools(seg, k.slider({ label: 'radius', name: 'Radius', min: 100, max: 1200, step: 50, value: radius, width: 140, fmt: function (v) { return v + ' m'; }, on: function (v) { radius = v; draw(); },
-      help: 'The search circle. While it is no larger than a cell\'s shorter side (about 610 m north-south here), 9 cells cover it. Raise it well past that (try 1,000 m) and a red dot returns even with 8 neighbours, because the circle now reaches cells two steps away.' })));
+      help: 'The search circle. While it is no larger than a cell\'s shorter side (about 610 m north-south here), 9 cells always cover it, wherever you stand: the 3 × 3 block reaches at least one whole cell past your own cell on every side. A bigger radius misses a place only once the circle crosses the block\'s outer edge. From the starting spot that edge is about 800 m away (east, because you stand just inside your cell\'s east side), so the first red dot appears at 850 m. The note gives that distance wherever you tap.' })));
     k.explain('Tap the map', 'Moves you. Near the middle of a cell your own cell finds most places; near an edge the missed ones are just across it.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -465,6 +465,8 @@
       svg.appendChild(k.s('circle', { cx: X(you.lng), cy: Y(you.lat), r: 6.5, class: 'p38-pin' }));
       vars.set({ 'you are in': mine, 'cells read': Object.keys(search).length, 'places read': readN, found: found, missed: missed });
       var cw = Math.round(dLng * mPerLng), ch = Math.round(dLat * mPerLat), msg;
+      /* the 3 × 3 block is your cell grown by one cell on each side; a miss needs the circle to cross its nearest outer edge */
+      var bx = ghDecode(mine), edge = Math.round(Math.min((bx.lngHi + dLng - you.lng) * mPerLng, (you.lng - bx.lngLo + dLng) * mPerLng, (bx.latHi + dLat - you.lat) * mPerLat, (you.lat - bx.latLo + dLat) * mPerLat));
       if (mode === 'own') {
         msg = 'Searching only your cell means one prefix query: every geohash that starts with "' + mine + '". It reads ' + readN + ' places and finds ' + found + '. ' +
           (missed ? '<b>' + missed + ' inside the circle ' + (missed > 1 ? 'are' : 'is') + ' missed</b>' + (best && !best.rd ? ', including the nearest place of all, ' : ', the closest ') + Math.round(miss.d) + ' m away in ' + miss.h + '. ' +
@@ -472,8 +474,9 @@
             : 'Nothing was missed this time, but only because the circle happens to stay inside your cell.');
       } else {
         msg = 'Your cell plus its 8 neighbours: 9 prefix queries. They read ' + readN + ' places and find ' + found + '. ' +
-          (missed ? '<b>' + missed + ' missed</b>: the radius is ' + radius + ' m, but a cell here is only ' + cw + ' m wide and ' + ch + ' m tall, so the circle reaches past the 3 × 3 block. Use a shorter geohash (bigger cells) or another ring of neighbours.'
-            : 'Nothing is missed as long as the radius is no larger than a cell (' + cw + ' m × ' + ch + ' m here). The neighbours are found by stepping one cell width from the centre and encoding again.');
+          (missed ? '<b>' + missed + ' missed</b>: the radius is ' + radius + ' m, but the nearest outer edge of the 3 × 3 block is only ' + edge + ' m from you, so the circle reaches cells two steps away. Nine cells are guaranteed to be enough only while the radius is at most a cell\'s shorter side (cells here are ' + cw + ' m × ' + ch + ' m). Use a shorter geohash (bigger cells) or another ring of neighbours.'
+            : (radius > edge ? 'Nothing is missed, but only by luck: the circle already crosses the block\'s nearest outer edge, ' + edge + ' m from you, and no place lies in that strip.'
+              : 'Nothing can be missed: the nearest outer edge of the 3 × 3 block is ' + edge + ' m from you, farther than the radius. Wherever you stand, that edge is at least one cell away (' + ch + ' m here), so a radius up to a cell\'s shorter side is always safe.') + ' The neighbours are found by stepping one cell width from the centre and encoding again.');
       }
       out.firstChild.innerHTML = msg + ' Tap to move.';
     }

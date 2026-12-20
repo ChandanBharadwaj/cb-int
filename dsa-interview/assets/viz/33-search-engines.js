@@ -402,8 +402,8 @@
         help: 'What each row writes. <b>Full ids</b> grow down the list, so large ids take 3 or 4 bytes each. <b>Gaps</b> store the distance from the previous id, which stays small when ids are close, so most rows shrink to 1 byte. The list is sorted, which is why every gap is positive.' });
     var presets = k.h('span', { style: { display: 'contents' } },
       k.button('Common term', function () { ids = [1000001, 1000002, 1000004, 1000005, 1000009, 1000010, 1000012, 1000013]; field.input.value = ids.join(' '); field.bad(false); render(); }),
-      k.button('Rare term', function () { ids = [912, 40551, 2300977, 9120004, 55000321]; field.input.value = ids.join(' '); field.bad(false); render(); }));
-    k.explain('Common term / Rare term', 'Two ready-made lists. <b>Common term</b>: 8 ids just above one million, a few apart, so gaps save most of the space (3 bytes each as full ids, 1 byte each as gaps). <b>Rare term</b>: 5 ids millions apart, so the gaps need as many bytes as the ids (17 bytes either way). That matters little, because a rare term\'s list is short.', presets);
+      k.button('Rare term', function () { ids = [912, 40551, 2300977, 2350004, 2400321]; field.input.value = ids.join(' '); field.bad(false); render(); }));
+    k.explain('Common term / Rare term', 'Two ready-made lists. <b>Common term</b>: 8 ids just above one million, a few apart, so gaps save most of the space (3 bytes each as full ids, 1 byte each as gaps). <b>Rare term</b>: 5 ids tens of thousands to millions apart, so most gaps still need 3 or 4 bytes: 15 bytes as gaps against 17 as full ids (and 20 as a plain int[]). Little is saved, and that matters little, because a rare term\'s list is short.', presets);
     body.appendChild(k.tools(field, gapSeg, presets));
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);

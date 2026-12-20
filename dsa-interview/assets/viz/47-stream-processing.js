@@ -401,8 +401,10 @@ DSA.viz('p47-eos', function (body, k) {
     function snap(read, line, note, boom) {
       F.push({ read: read, committed: committed, out: out.map(function (m) { return { v: m.v, txn: m.txn, st: m.txn ? txState[m.txn] : 'plain', id: m.id }; }), seen: visible().map(function (m) { return m.v; }), line: line, note: note, boom: !!boom, pid: pid });
     }
+    /* a transactional producer is always idempotent: Kafka throws a ConfigException for transactional.id without enable.idempotence */
+    var idemNow = idem || mode === 'exact';
     function append(v, myTxn, s) {
-      if (idem && lastSeq[pid] != null && lastSeq[pid] >= s) return false;
+      if (idemNow && lastSeq[pid] != null && lastSeq[pid] >= s) return false;
       lastSeq[pid] = s;
       out.push({ v: v, txn: myTxn, id: 'm' + out.length }); return true;
     }
@@ -435,7 +437,7 @@ DSA.viz('p47-eos', function (body, k) {
           if (ackLost && off === crashAt && !lostAck) {
             lostAck = true;
             var dup = append(off, myTxn, s);
-            snap(off, step ? LINE.s2 : LINE.s1, 'The broker\'s acknowledgement is lost, so the producer retries the same batch. ' + (dup ? 'Without idempotence the broker stores it <b>again</b>: a duplicate.' : 'The idempotent producer sends the same producer id ' + pid + ' and sequence number ' + s + ', so the broker recognises the batch and does not store it twice.'));
+            snap(off, step ? LINE.s2 : LINE.s1, 'The broker\'s acknowledgement is lost, so the producer retries the same batch. ' + (dup ? 'Without idempotence the broker stores it <b>again</b>: a duplicate.' : (!idem ? 'You chose a producer that is not idempotent, but a transactional producer always is: Kafka refuses a <code>transactional.id</code> without <code>enable.idempotence</code>. ' : '') + 'The idempotent producer sends the same producer id ' + pid + ' and sequence number ' + s + ', so the broker recognises the batch and does not store it twice.'));
           }
         }
         if (step === 0 && hit && crash === 'between') stop = true;
@@ -471,7 +473,7 @@ DSA.viz('p47-eos', function (body, k) {
   var segCrash = k.seg([['none', 'No crash'], ['before', 'Crash before step 1'], ['between', 'Crash between'], ['after', 'Crash after step 2']], crash, function (v) { crash = v; refresh(); },
     { name: 'Crash', help: 'Where the process dies while handling record 2. The new instance restarts from the committed offset, so only a crash <b>between</b> the steps shows the difference between the guarantees: before step 1 and after step 2 nothing is half done.' });
   var segAck = k.seg([['ok', 'Acks arrive'], ['idem', 'Ack lost, idempotent'], ['plain', 'Ack lost, not idempotent']], 'ok', function (v) { ackLost = v !== 'ok'; idem = v !== 'plain'; refresh(); },
-    { name: 'Network', help: 'What happens to the broker\'s reply for record 2\'s send. <b>Ack lost</b>: the producer retries the same batch. An <b>idempotent</b> producer tags it with its producer id and sequence number, so the broker stores it once; <b>not idempotent</b>, it is stored twice, even with no crash.' });
+    { name: 'Network', help: 'What happens to the broker\'s reply for record 2\'s send. <b>Ack lost</b>: the producer retries the same batch. An <b>idempotent</b> producer tags it with its producer id and sequence number, so the broker stores it once; <b>not idempotent</b>, it is stored twice, even with no crash. Under <b>Exactly once</b> the producer is always idempotent, because Kafka transactions require it, so both Ack lost choices store the batch once.' });
   body.appendChild(k.tools(segMode));
   body.appendChild(k.tools(segCrash));
   body.appendChild(k.tools(segAck));

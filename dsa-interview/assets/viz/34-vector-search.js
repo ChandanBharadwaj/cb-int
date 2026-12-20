@@ -348,7 +348,9 @@
       var rnd = k.rng(31 + skip), best = null, bh = 99;
       for (var i = 0; i < 400; i++) {
         var c = { x: 20 + rnd() * (W - 40), y: 20 + rnd() * (H - 40) }, r1 = search(c, 1);
-        if (r1.hit >= 2 && r1.hit <= 3 && r1.cand.length >= 8) return c;      /* some found, some missed: the clearest picture */
+        /* some found, some missed: the clearest picture; no true neighbour hidden under the query's diamond */
+        var clear = r1.truth.every(function (id) { return hyp(pts[id], c) >= 16; });
+        if (r1.hit >= 2 && r1.hit <= 3 && r1.cand.length >= 8 && clear) return c;
         if (r1.hit < bh) { bh = r1.hit; best = c; }
       }
       return best;

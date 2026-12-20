@@ -443,7 +443,7 @@ function p52storm(o, rnd) {
 }
 
 DSA.viz('p52-storm', function (body, k) {
-  var NARROW = p52narrow(), W = NARROW ? 340 : 440, H = 224, XL = 40, XR = W - 8, YT = 12, YB = 190;
+  var NARROW = p52narrow(), W = NARROW ? 340 : 440, H = 224, XL = 40, XR = W - 8, YT = 28, YB = 190;   // the axis title sits above YT, clear of the outage shading
   var o = { load: 80, outage: 4, retries: 3, backoff: 'none', budget: false, breaker: false, skip: false };   // load 80% and a 4 s outage: fixed
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'load sent and goodput over one minute' });
   var vars = k.vars();
@@ -464,7 +464,7 @@ DSA.viz('p52-storm', function (body, k) {
     svg.appendChild(k.s('path', { class: 'p52-line soft', d: p52path(B.map(function (b, i) { return [sx(i), sy(b.down ? 0 : 1000)]; })) }));
     svg.appendChild(k.s('path', { class: 'p52-line acc', d: p52path(B.map(function (b, i) { return [sx(i), sy(b.sent)]; })) }));
     svg.appendChild(k.s('path', { class: 'p52-line ok', d: p52path(B.map(function (b, i) { return [sx(i), sy(b.good)]; })) }));
-    svg.appendChild(p52lab(k, XL + 4, YT + 4, 'requests per second', ''));
+    svg.appendChild(p52lab(k, XL + 4, 12, 'requests per second', ''));
     vars.set({ 'served in time': Math.round(r.success * 100) + '%', 'peak sent': (r.amp).toFixed(1) + '\u00d7 normal', 'back to normal': r.recovered == null ? 'never' : r.recovered.toFixed(1) + ' s after', 'failed fast': Math.round(r.failFast) });
     var msg;
     if (r.recovered == null) msg = '<span class="bad">Metastable failure.</span> The outage lasted ' + o.outage + ' s, but the service never recovers: the queue built during the outage makes every request wait over the 1 s client timeout, each timeout sends ' + (o.retries ? 'a retry' : 'nothing') + ', and the load sent stays above the 1,000 req/s the server can do. ' + (o.skip ? '' : 'The server also spends its capacity on requests whose callers have already given up (wasted work). ') + 'Try the retry budget or the circuit breaker.';
