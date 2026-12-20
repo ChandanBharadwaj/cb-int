@@ -108,11 +108,14 @@ DSA.viz('p23-euclid', function (body, k) {
     vars.set({ a: fr.a, b: fr.b, 'a % b': fr.r == null ? '–' : fr.r, divisions: fr.step });
     code.line(fr.line);
   }
-  var inp = k.input({ label: 'two whole numbers, each 1 to 99', value: A + ' ' + B, width: 220, on: function (v) {
+  var inp = k.input({ label: 'two whole numbers, each 1 to 99', name: 'Two numbers', value: A + ' ' + B, width: 220,
+    help: 'The two sides of the floor. Each step cuts as many squares as fit and keeps the leftover strip, so a pair where one number is many times the other finishes in very few steps: 96 and 3 takes one division.', on: function (v) {
     var a = k.ints(v, { min: 1, max: 99, minLen: 2, maxLen: 2 }); inp.bad(!a); if (a) { A = a[0]; B = a[1]; player.set(build()); }
   } });
   function preset(a, b) { return function () { A = a; B = b; inp.input.value = a + ' ' + b; inp.bad(false); player.set(build()); }; }
-  body.appendChild(k.tools(inp, k.button('48 and 18', preset(48, 18)), k.button('Fibonacci: 55 and 34', preset(55, 34)), k.button('No common factor: 35 and 12', preset(35, 12))));
+  var exRow = k.tools(k.button('48 and 18', preset(48, 18)), k.button('Fibonacci: 55 and 34', preset(55, 34)), k.button('No common factor: 35 and 12', preset(35, 12)));
+  k.explain('Example pairs', '<b>48 and 18</b> ends in 3 divisions with tiles of side 6. <b>55 and 34</b> are neighbours in the Fibonacci sequence: almost every step cuts only one square, so it needs 8 divisions. Fibonacci pairs are the slowest case for Euclid. <b>35 and 12</b> share no factor, so the cutting goes all the way down to 1 × 1 tiles.', exRow);
+  body.appendChild(k.tools(inp)); body.appendChild(exRow);
   body.appendChild(k.split(k.stage(holder, vars.el), code.el));
   body.appendChild(k.legend([['active', 'squares cut in this step'], ['frontier', 'cut earlier'], ['compare', 'strip still to cover'], ['done', 'the tile that fits everything']]));
   var player = k.player({ frames: build(), draw: draw, interval: 1700 });
@@ -163,7 +166,8 @@ DSA.viz('p23-sieve', function (body, k) {
     holder.textContent = ''; holder.appendChild(grid.el);
   }
   remake();
-  body.appendChild(k.tools(k.slider({ label: 'sieve up to n =', min: 20, max: 97, value: N, width: 220, on: function (v) { N = v; remake(); player.set(build()); } })));
+  body.appendChild(k.tools(k.slider({ label: 'sieve up to n =', name: 'Sieve up to n', min: 20, max: 97, value: N, width: 220,
+    help: 'The largest number on the grid. Raise it and more numbers get crossed, and more of those crossings are wasted (amber). The primes that do the crossing stay few: up to 97 only 2, 3, 5 and 7 work, because 11 × 11 = 121 is already past the end.', on: function (v) { N = v; remake(); player.set(build()); } })));
   body.appendChild(k.stage(holder));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['active', 'prime doing the crossing'], ['bad', 'crossed out now'], ['compare', 'crossed again (wasted work)'], ['done', 'confirmed prime']]));
@@ -215,22 +219,22 @@ DSA.viz('p23-clock', function (body, k) {
     render(msg + extra);
   }
   function reset(msg) { value = 0; turns = 0; face(); render(msg); }
-  body.appendChild(k.tools(
-    k.slider({ label: 'hours on the clock m =', min: 5, max: 12, value: M, width: 150, on: function (v) { M = v; reset('A clock with <b>' + M + '</b> positions, 0 to ' + (M - 1) + '. The hand is at 0.'); } }),
-    k.slider({ label: 'amount x =', min: 1, max: 9, value: X, width: 110, on: function (v) { X = v; } }),
-    k.button('+ x', function () { act('+'); }, 'primary'),
-    k.button('− x', function () { act('-'); }),
-    k.button('× x', function () { act('*'); }),
-    k.button('Reset', function () { reset('Back to 0.'); })));
+  var opRow = k.tools(
+    k.button('+ 5', function () { act('+'); }, 'primary'),
+    k.button('− 5', function () { act('-'); }),
+    k.button('× 5', function () { act('*'); }),
+    k.button('Reset', function () { reset('Back to 0.'); }));
+  k.explain('Clock buttons', 'Each button changes the true value, and the hand shows its remainder mod 12. <b>+ 5</b> three times gives 15, and the hand wraps past 0 to 3. <b>− 5</b> below zero makes the true value negative: Java\'s <code>%</code> then gives a negative answer, while <code>Math.floorMod</code> still gives a position on the clock. <b>× 5</b> moves the hand to the remainder of the product.', opRow);
+  body.appendChild(opRow);
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(out);
-  reset('The hand is at 0. Press <b>+ x</b> three times and watch it pass 12 and wrap. Then press <b>− x</b> until the true value goes negative.');
+  reset('A clock with 12 positions, 0 to 11. The hand is at 0. Press <b>+ 5</b> three times and watch it pass 12 and wrap. Then press <b>− 5</b> until the true value goes negative.');
 });
 
 /* ---------- 4. Exponentiation by squaring ---------- */
 DSA.viz('p23-pow', function (body, k) {
-  var X = 3, E = 13, M = 1000;
+  var X = 3, E = 13, M = 1000;   /* base 3 and modulus 1000 are fixed; the reader picks e */
   var tape = k.tape({ name: 'the exponent in binary (read from the right)', index: false, ptrRows: 1 });
   var led = k.h('table', { class: 'p23-led' });
   var vars = k.vars();
@@ -290,13 +294,11 @@ DSA.viz('p23-pow', function (body, k) {
     vars.set({ result: fr.result, 'multiplications so far': fr.mults, 'one at a time would need': E - 1 });
     code.line(fr.line);
   }
-  var iE = k.input({ label: 'exponent e (1 to 4095)', value: E, width: 150, on: function (v) {
+  var iE = k.input({ label: 'exponent e (1 to 4095)', name: 'Exponent e', value: E, width: 150,
+    help: 'The power to raise 3 to. Each bit of e costs one squaring, and each 1 bit costs one more multiply. So 4095 (twelve 1 bits) takes 23 multiplications and 2048 (one 1 bit) takes 12, against 4094 and 2047 one at a time.', on: function (v) {
     var a = k.ints(v, { min: 1, max: 4095, minLen: 1, maxLen: 1 }); iE.bad(!a); if (a) { E = a[0]; player.set(build()); }
   } });
-  var iM = k.input({ label: 'modulus m (2 to 9999)', value: M, width: 150, on: function (v) {
-    var a = k.ints(v, { min: 2, max: 9999, minLen: 1, maxLen: 1 }); iM.bad(!a); if (a) { M = a[0]; player.set(build()); }
-  } });
-  body.appendChild(k.tools(k.slider({ label: 'base x =', min: 2, max: 9, value: X, width: 110, on: function (v) { X = v; player.set(build()); } }), iE, iM));
+  body.appendChild(k.tools(iE));
   body.appendChild(k.split(k.stage(tape.el, led), code.el));
   body.appendChild(vars.el);
   var player = k.player({ frames: build(), draw: draw, interval: 1500 });
@@ -331,8 +333,10 @@ DSA.viz('p23-inverse', function (body, k) {
       ? 'gcd(' + A + ', ' + M + ') = 1, so multiplying by ' + A + ' only reorders the remainders 1 to ' + (M - 1) + '. Each appears exactly once, which means 1 appears: <b>' + A + ' × ' + inv + ' = ' + (A * inv) + ' = ' + Math.floor(A * inv / M) + ' × ' + M + ' + 1</b>. "Divide by ' + A + '" on this clock means "multiply by ' + inv + '".' + (isPrime(M) ? ' ' + M + ' is prime, so Fermat\'s shortcut a<sup>m−2</sup> gives the same ' + inv + '.' : ' ' + M + ' is not prime, so Fermat\'s shortcut does not apply here. Extended Euclid still finds ' + inv + '.')
       : 'gcd(' + A + ', ' + M + ') = <b>' + g + '</b>. Every product ' + A + ' × i is a multiple of ' + g + ', and so is its remainder mod ' + M + '. The row can only show multiples of ' + g + ', it repeats, and 1 is not one of them. No number undoes "multiply by ' + A + '", so you cannot divide by ' + A + ' on this clock.';
   }
-  sA = k.slider({ label: 'a =', min: 1, max: 12, value: A, width: 130, on: function (v) { A = v; render(); } });
-  body.appendChild(k.tools(k.slider({ label: 'modulus m =', min: 3, max: 13, value: M, width: 130, on: function (v) { M = v; render(); } }), sA));
+  sA = k.slider({ label: 'a =', name: 'a', min: 1, max: 12, value: A, width: 130,
+    help: 'The number you want to divide by. When a shares no factor with m, the bottom row is the remainders 1 to m − 1 in a new order, so 1 appears (green). When it shares a factor, the row repeats and 1 never shows. a stops at m − 1.', on: function (v) { A = v; render(); } });
+  body.appendChild(k.tools(k.slider({ label: 'modulus m =', name: 'Modulus m', min: 3, max: 13, value: M, width: 130,
+    help: 'The size of the clock. With a prime m (5, 7, 11, 13) every a has an inverse. With m = 12, a = 5 has one but a = 4 does not, because 4 and 12 share the factor 4.', on: function (v) { M = v; render(); } }), sA));
   body.appendChild(k.stage(top.el, bot.el));
   body.appendChild(pill);
   body.appendChild(vars.el);
@@ -378,8 +382,8 @@ DSA.viz('p23-dh', function (body, k) {
     out.firstChild.innerHTML = 'Both sides reach <b>' + s1 + '</b>, because (g<sup>a</sup>)<sup>b</sup> and (g<sup>b</sup>)<sup>a</sup> are the same number g<sup>ab</sup>. A listener sees only ' + P + ', ' + G + ', ' + Apub + ' and ' + Bpub + '. To get the key they must find an exponent e with ' + G + '<sup>e</sup> mod ' + P + ' = ' + Apub + '. Trying e = 1, 2, 3 … finds it after <b>' + tries + '</b> tries here. With a real 2048-bit p, no known method finishes in a useful time.';
   }
   body.appendChild(k.tools(
-    k.slider({ label: 'Alice picks secret a =', min: 1, max: 21, value: a, width: 150, on: function (v) { a = v; render(); } }),
-    k.slider({ label: 'Bob picks secret b =', min: 1, max: 21, value: b, width: 150, on: function (v) { b = v; render(); } })));
+    k.slider({ label: 'Alice picks secret a =', name: 'Alice\'s secret a', min: 1, max: 21, value: a, width: 150,
+      help: 'Alice\'s private number (Bob keeps b = 15). Move it and A on the wire changes, and so does the key, but both green keys stay equal, because both sides compute g<sup>ab</sup>. A listener has to try exponents one by one until one gives A.', on: function (v) { a = v; render(); } })));
   body.appendChild(k.stage(svg));
   body.appendChild(out);
   render();
@@ -431,11 +435,12 @@ DSA.viz('p23-shuffle', function (body, k) {
     var worst = perms.filter(function (p) { return exact[p] === hi; })[0];
     out.firstChild.innerHTML = 'An even split would give each order <b>' + (100 / perms.length).toFixed(1) + '%</b>. The biased loop has ' + nn + ' equally likely pick sequences and ' + perms.length + ' orders to land on. ' + nn + ' ÷ ' + perms.length + ' is not a whole number, so the split cannot be even: by exact count the orders get between ' + lo + ' and ' + hi + ' sequences each (' + worst + ' gets ' + hi + ', which is ' + (hi / nn * 100).toFixed(1) + '%). Fisher-Yates has exactly ' + perms.length + ' pick sequences, one per order.';
   }
-  body.appendChild(k.tools(
-    k.seg([[3, '3 items'], [4, '4 items']], N, function (v) { N = v; reset(); run(600); }),
+  var runRow = k.tools(
     k.button('Run 600 more', function () { run(600); }, 'primary'),
     k.button('Run 60,000 more', function () { run(60000); }),
-    k.button('Reset', function () { reset(); render(); })));
+    k.button('Reset', function () { reset(); render(); }));
+  k.explain('Run buttons', 'Shuffle A, B, C that many more times with both loops and add to the counts. After 600 runs both sets of bars wobble. After a few 60,000s the Fisher-Yates bars settle at 16.7% each, while the biased ones settle at uneven heights (ACB, BAC and BCA near 18.5%), because more runs remove luck, not bias.', runRow);
+  body.appendChild(runRow);
   body.appendChild(k.row(
     k.h('div', k.label('biased: j = random index in 0..n−1'), rowsBad),
     k.h('div', k.label('Fisher-Yates: j = random index in 0..i'), rowsFair)));
@@ -510,11 +515,14 @@ DSA.viz('p23-orient', function (body, k) {
     g.addEventListener('pointercancel', function () { drag = false; });
   });
   function setPts(o, a, b) { return function () { pts = { O: { x: o[0], y: o[1] }, A: { x: a[0], y: a[1] }, B: { x: b[0], y: b[1] } }; render(); }; }
-  body.appendChild(k.tools(
+  var exRow = k.tools(
     k.button('Left turn', setPts([4, 3], [13, 5], [15, 11])),
     k.button('Right turn', setPts([4, 9], [12, 9], [17, 3])),
     k.button('Straight line', setPts([3, 2], [9, 5], [17, 9])),
-    k.button('Swap A and B', function () { var t = pts.A; pts.A = pts.B; pts.B = t; render(); })));
+    k.button('Swap A and B', function () { var t = pts.A; pts.A = pts.B; pts.B = t; render(); }));
+  k.explain('Example buttons', 'The first three place the points so the cross product is positive (left turn, 50), negative (right turn, −48) or zero (all on one line). <b>Swap A and B</b> walks the same triangle the other way round: the number keeps its size and flips its sign, because the area is the same but the turn is reversed.', exRow);
+  k.explain('Drag a point', 'Moves O, A or B on the grid. Push B across the dashed line (the line O → A carried on) and the sign of the cross product flips, and the colour with it. On the line it is 0.');
+  body.appendChild(exRow);
   body.appendChild(k.stage(bd.svg));
   body.appendChild(vars.el);
   body.appendChild(out);
@@ -536,7 +544,7 @@ DSA.viz('p23-hull', function (body, k) {
     function snap(o) { o.s = s; f.push(o); }
     if (n < 3) {
       snap({ hull: [], note: 'Tap the board to place points. A hull needs at least 3 points that are not on one line.' });
-      snap({ hull: [], note: n + ' point' + (n === 1 ? '' : 's') + ' so far. Add more, or press Random points.' });
+      snap({ hull: [], note: n + ' point' + (n === 1 ? '' : 's') + ' so far. Add more, or press Random.' });
       snap({ hull: [], note: 'With fewer than 3 points the hull is the points themselves.' });
       return f;
     }
@@ -593,7 +601,7 @@ DSA.viz('p23-hull', function (body, k) {
     pts.push(p); player.set(build());
   });
   body.appendChild(k.tools(
-    k.button('Random points', function () {
+    k.button('Random', function () {
       pts = []; var n = 8 + Math.floor(rnd() * 5), guard = 0;
       while (pts.length < n && guard++ < 400) {
         var p = { x: 3 + Math.floor(rnd() * 39), y: 3 + Math.floor(rnd() * 25) };
@@ -604,9 +612,9 @@ DSA.viz('p23-hull', function (body, k) {
     k.button('Square with points inside', function () {
       pts = [[8, 5], [32, 5], [32, 25], [8, 25], [20, 5], [20, 15], [14, 12], [26, 19], [32, 15]].map(function (p) { return { x: p[0], y: p[1] }; });
       player.set(build());
-    }),
-    k.button('Undo last point', function () { pts.pop(); player.set(build()); }),
+    }, null, 'Four corners plus points inside and points on the edges. Press Play and watch the edge points get popped: their cross product is 0 (a straight line), so they are not corners and the hull ends with just the 4 corners.'),
     k.button('Clear', function () { pts = []; player.set(build()); })));
+  k.explain('Tap the board', 'Adds a point where you tap (up to 14) and restarts the run. A point outside the current shape becomes a new corner. A point inside never ends up on the hull: the walk may push it, but a later point makes a right turn around it and it gets popped.');
   body.appendChild(k.stage(bd.svg));
   body.appendChild(vars.el);
   body.appendChild(k.legend([['compare', 'the three points being tested'], ['bad', 'popped: not a corner'], ['frontier', 'on the chain for now'], ['done', 'on the hull']]));
@@ -666,7 +674,7 @@ DSA.viz('p23-sweep', function (body, k) {
     vars.set({ 'open now': fr.active, 'most at once': fr.best, 'events handled': Math.min(fr.ev.length, fr.at + 1) + ' of ' + fr.ev.length });
   }
   makeSvg();
-  body.appendChild(k.tools(k.button('New bookings', function () {
+  var bkRow = k.tools(k.button('New bookings', function () {
     iv = [];
     for (var i = 0; i < 6; i++) { var a = Math.floor(rnd() * 30), len = 5 + Math.floor(rnd() * 14); iv.push([a, Math.min(40, a + len)]); }
     iv.sort(function (p, q) { return p[0] - q[0]; });
@@ -674,7 +682,9 @@ DSA.viz('p23-sweep', function (body, k) {
   }), k.button('Back to back: no overlap', function () {
     iv = [[1, 7], [7, 13], [13, 19], [19, 25], [25, 31], [31, 37]];
     makeSvg(); player.set(build());
-  })));
+  }));
+  k.explain('Booking buttons', '<b>New bookings</b> draws 6 random bookings, so you can check the count against your own eye. <b>Back to back</b> puts each start at the time the last one ends. The answer is 1, not 2, because at equal times the end event is sorted before the start, so a room freed at 7 can be booked at 7.', bkRow);
+  body.appendChild(bkRow);
   body.appendChild(k.stage(holder, tape.el));
   body.appendChild(vars.el);
   var player = k.player({ frames: build(), draw: draw, interval: 1200 });
@@ -723,16 +733,24 @@ DSA.viz('p23-overflow', function (body, k) {
     else verdict = 'The answer fits everywhere. Try the presets to see each type fail in turn.';
     out.firstChild.innerHTML = verdict;
   }
-  var ia = k.input({ label: 'a', value: '2,000,000,000', width: 140, on: function (v) { var x = parse(v); ia.bad(x == null); if (x != null) { A = x; render(); } } });
-  var ib = k.input({ label: 'b', value: '2,000,000,000', width: 140, on: function (v) { var x = parse(v); ib.bad(x == null); if (x != null) { B = x; render(); } } });
-  var seg = k.seg([['+', 'a + b'], ['×', 'a × b']], OP, function (v) { OP = v; render(); });
-  function preset(a, b, op) { return function () { A = BigInt(a); B = BigInt(b); OP = op; seg.set(op); ia.input.value = grp(A); ib.input.value = grp(B); ia.bad(false); ib.bad(false); render(); }; }
-  body.appendChild(k.tools(ia, ib, seg));
-  body.appendChild(k.tools(
+  /* one typed calculation: "a + b" or "a × b" (also * or x); commas and _ inside numbers are fine */
+  function show() { return grp(A) + ' ' + OP + ' ' + grp(B); }
+  var calc = k.input({ label: 'calculation: a + b or a × b', name: 'Calculation', value: show(), width: 260,
+    help: 'Your own sum or product (type <code>*</code> or <code>x</code> for ×). Each row runs it in one Java type. Make the answer pass 2,147,483,647 and the <code>int</code> row wraps to a wrong value; past about 9.2 × 10<sup>18</sup> the <code>long</code> row wraps too, and only the <code>Exact</code> methods and <code>BigInteger</code> stay safe.', on: function (v) {
+      var m = String(v).replace(/[,_]/g, '').replace(/−/g, '-').match(/^\s*(-?\d+)\s*([+*×xX])\s*(-?\d+)\s*$/);
+      var a = m && parse(m[1]), b = m && parse(m[3]);
+      calc.bad(a == null || b == null); if (a == null || b == null) return;
+      A = a; B = b; OP = m[2] === '+' ? '+' : '×'; render();
+    } });
+  function preset(a, b, op) { return function () { A = BigInt(a); B = BigInt(b); OP = op; calc.input.value = show(); calc.bad(false); render(); }; }
+  var exRow = k.tools(
     k.button('int sum overflows', preset('2000000000', '2000000000', '+')),
     k.button('100,000 squared', preset('100000', '100000', '×')),
     k.button('long product overflows', preset('3037000500', '3037000500', '×')),
-    k.button('double loses digits', preset('123456789', '987654321', '×'))));
+    k.button('double loses digits', preset('123456789', '987654321', '×')));
+  k.explain('Example calculations', 'Each one breaks a different type. <b>int sum</b>: 4 billion does not fit in an <code>int</code>. <b>100,000 squared</b>: 10 billion, the classic <code>int</code> product bug, which <code>(long) a * b</code> fixes. <b>long product</b>: just past the <code>long</code> limit. <b>double loses digits</b>: every integer type is right, but the answer has more than 16 digits, so <code>double</code> rounds it.', exRow);
+  body.appendChild(k.tools(calc));
+  body.appendChild(exRow);
   body.appendChild(k.stage(led));
   body.appendChild(out);
   render();
@@ -769,8 +787,10 @@ DSA.viz('p23-buckets', function (body, k) {
       : 'gcd(' + S + ', ' + M + ') = <b>' + g + '</b>. Every key is a multiple of ' + g + ' and so is m, so <code>key mod m</code> is always a multiple of ' + g + '. Only ' + M + ' ÷ ' + g + ' = <b>' + used + '</b> buckets can ever be hit, and each chain grows to ' + worst + '.' + (M === 16 ? ' A power-of-two size shares a factor with every even stride.' : '');
   }
   body.appendChild(k.tools(
-    k.seg([[16, 'm = 16 = 2⁴'], [17, 'm = 17, prime'], [12, 'm = 12']], M, function (v) { M = v; render(); }),
-    k.slider({ label: 'key stride =', min: 1, max: 12, value: S, width: 150, on: function (v) { S = v; render(); } })));
+    k.seg([[16, 'm = 16 = 2⁴'], [17, 'm = 17, prime'], [12, 'm = 12']], M, function (v) { M = v; render(); }, { name: 'Table size m',
+      help: 'The number of buckets. With <b>16</b> any even stride shares a factor with m and leaves buckets empty. With <b>17</b>, a prime, no stride from 1 to 12 shares a factor, so every bucket is used. <b>12</b> has the factors 2 and 3, so strides 2, 3, 4, 6, 8, 9, 10 and 12 all bunch up.' }),
+    k.slider({ label: 'key stride =', name: 'Key stride', min: 1, max: 12, value: S, width: 150,
+      help: 'The gap between keys: 0, s, 2s, 3s and so on, like ids that all end in 0. Only m ÷ gcd(s, m) buckets can be hit, so with m = 16 a stride of 8 uses 2 buckets with 24 keys each, while a stride of 7 uses all 16.', on: function (v) { S = v; render(); } })));
   body.appendChild(k.stage(svg));
   body.appendChild(vars.el);
   body.appendChild(out);

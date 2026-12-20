@@ -156,7 +156,8 @@
     var cSay = card('Say', 's-active'), cWrite = card('Write on the board', 's-frontier'), cCheck = card('Check before moving on', 's-done');
     var cards = k.h('div', { class: 'p26-cards' }, cSay, cWrite, cCheck);
 
-    var slider = k.slider({ label: 'extra minutes spent before coding', min: 0, max: 10, value: 0, width: 220,
+    var slider = k.slider({ label: 'extra minutes spent before coding', name: 'Extra minutes before coding', min: 0, max: 10, value: 0, width: 220,
+      help: 'Minutes lost before the first line of code, spread over the first three phases. Coding still needs about 18 minutes, so the delay comes out of the end: first the wrap-up shrinks, then the test phase. From 8 extra minutes testing is under 4 minutes and turns red.',
       on: function (v) { extra = v; build(); } });
     body.appendChild(k.tools(slider));
     body.appendChild(k.stage(svg));
@@ -243,8 +244,10 @@
 
     var out = k.h('div', { class: 'viz-note', 'aria-live': 'polite' }, k.h('div'));
     function fmtN(n) { return n >= 1e4 ? fromLog(Math.log10(n)) : n.toLocaleString('en-US'); }
-    var sl = k.slider({ label: 'n =', min: 0, max: NS.length - 1, value: idx, width: 220, fmt: function (v) { return fmtN(NS[v]); }, on: function (v) { idx = v; render(); } });
-    var seg = k.seg([[7, '10⁷ steps/s'], [8, '10⁸ steps/s'], [9, '10⁹ steps/s']], RATE, function (v) { RATE = v; render(); });
+    var sl = k.slider({ label: 'n =', name: 'n', min: 0, max: NS.length - 1, value: idx, width: 220,
+      help: 'The largest input size from the problem statement. Bars grow with n; the slowest class still left of the dashed line is the one to aim for. n = 10⁵ allows O(n log n) but not O(n²); n = 20 allows O(2ⁿ).', fmt: function (v) { return fmtN(NS[v]); }, on: function (v) { idx = v; render(); } });
+    var seg = k.seg([[7, '10⁷ steps/s'], [8, '10⁸ steps/s'], [9, '10⁹ steps/s']], RATE, function (v) { RATE = v; render(); }, { name: 'Speed',
+      help: 'How many simple steps your code does in a second; it moves the dashed line. <b>10⁸</b> is the usual rule for Java. Use <b>10⁷</b> when each step touches a HashMap or makes objects, and <b>10⁹</b> for a tight loop over an <code>int[]</code>. A bar near the line can flip from fits to too slow.' });
     body.appendChild(k.tools(sl, seg));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['done', 'well under a second'], ['compare', 'a few seconds: only with tight code'], ['bad', 'too slow']]));
@@ -456,9 +459,10 @@
     var path = [];      /* [{ node, choice }] */
     var trail = k.h('div', { class: 'p26-trail' });
     var view = k.h('div');
-    var bBack = k.button('Back', function () { if (path.length) { path.pop(); render(); } });
-    var bReset = k.button('Start over', function () { path = []; render(); });
+    var bBack = k.button('Back', function () { if (path.length) { path.pop(); render(); } }, null, 'Undoes your last answer and shows that question again. <b>Restart</b> goes back to the first question.');
+    var bReset = k.button('Restart', function () { path = []; render(); });
     body.appendChild(k.tools(bBack, bReset));
+    k.explain('Answer buttons', 'Each answer leads to the next question, until a card names the pattern, its cost, a sentence to say and the page to learn it from. Your answers so far appear as chips above the question; click a chip to go back to that point and answer differently.');
     body.appendChild(trail);
     body.appendChild(view);
 
@@ -522,11 +526,14 @@
     var tape = k.tape({ name: 'a' });
     var vars = k.vars();
     var right = k.h('div', tape.el, vars.el);
-    var fNums = k.input({ label: 'array a', value: nums.join(', '), width: 150, on: function (v, inp) {
+    var fNums = k.input({ label: 'array a', name: 'Array a', value: nums.join(', '), width: 150,
+      help: 'The numbers to search, 1 to 8 of them. A repeated value is where the buggy order fails: with 3, 3 and target 6 the correct version returns [0, 1], while the buggy one finds its own 3 in the map and returns [0, 0], using one element twice.', on: function (v, inp) {
       var a = k.ints(v, { minLen: 1, maxLen: 8 }); fNums.bad(!a); if (a) { nums = a; build(); } } });
-    var fT = k.input({ label: 'target t', value: String(target), width: 70, on: function (v) {
+    var fT = k.input({ label: 'target t', name: 'Target t', value: String(target), width: 70,
+      help: 'The sum two different elements must reach. Pick one no pair can make and both versions run to the end and return [−1, −1], unless the buggy one pairs an element with itself first.', on: function (v) {
       var a = k.ints(v, { minLen: 1, maxLen: 1, min: -198, max: 198 }); fT.bad(!a); if (a) { target = a[0]; build(); } } });
-    var seg = k.seg([['ok', 'Correct order'], ['bug', 'Bug: put before check']], mode, function (v) { mode = v; build(); });
+    var seg = k.seg([['ok', 'Correct order'], ['bug', 'Bug: put before check']], mode, function (v) { mode = v; build(); }, { name: 'Version',
+      help: 'The two programs differ in one line\'s position. <b>Correct order</b> checks the map before adding a[i], so the map only holds earlier indexes. <b>Bug</b> adds a[i] first, so when t − a[i] equals a[i] it finds index i itself. Watch the map chip at that step.' });
     body.appendChild(k.tools(fNums, fT));
     body.appendChild(k.tools(seg));
     body.appendChild(k.split(codeBox, right));
@@ -594,7 +601,17 @@
     function wrap(x) { return Number(BigInt.asIntN(32, BigInt(x))); }
     function fmt(x) { return Number(x).toLocaleString('en-US'); }
     var mode = 'eq';
-    var seg = k.seg([['eq', 'Integer =='], ['cmp', 'a − b comparator'], ['mid', '(lo + hi) / 2'], ['key', 'Mutable key']], mode, function (v) { mode = v; show(); });
+    var seg = k.seg([['eq', 'Integer =='], ['cmp', 'a − b comparator'], ['mid', '(lo + hi) / 2'], ['key', 'Mutable key']], mode, function (v) { mode = v; show(); }, { name: 'Trap',
+      help: 'Picks one of four bugs that pass small tests and fail on real data. Each trap brings its own controls below. <b>Integer ==</b> compares objects, <b>a − b</b> and <b>(lo + hi) / 2</b> overflow an int, and a <b>mutable key</b> gets lost inside a HashMap.' });
+    /* Each trap builds its own controls when picked, but the guide is drawn once, so all four entries are
+       registered here; the controls reuse the same name and text, which only marks them as explained. */
+    var HELP = {
+      eq: ['Integer ==: value slider', 'The number stored in both Integer variables. From −128 to 127 Java hands out one shared cached object, so <code>x == y</code> is true. Move past 127 and two separate objects appear, so <code>==</code> turns false while <code>equals</code> stays true.'],
+      cmp: ['a − b comparator: a and b', 'The two ints to compare. When a and b have opposite signs and are both large, a − b falls outside the int range, wraps to the wrong sign, and the comparator orders them backwards. Try a = 5, b = 3: the difference is small, so <code>a - b</code> and <code>Integer.compare</code> agree.'],
+      mid: ['(lo + hi) / 2: lo and hi', 'The two ends of a search range, 0 ≤ lo ≤ hi. Only the sum lo + hi matters: once it passes 2,147,483,647 the naive midpoint wraps to a negative number. The safe form <code>lo + (hi - lo) / 2</code> does not add the two ends, so it cannot overflow.'],
+      key: ['Mutable key: map buttons', 'Press them in order. <b>put</b> stores the list as a key, in the bucket its current hash picks. <b>list.add</b> changes the list, so its hash and bucket change, but the stored entry does not move. <b>get</b> then looks for the new hash and returns null, though the entry is still in the map.']
+    };
+    Object.keys(HELP).forEach(function (m) { k.explain(HELP[m][0], HELP[m][1]); });
     var tools = k.h('div');
     var stage = k.h('div');
     var out = k.h('div', { class: 'viz-note', 'aria-live': 'polite' }, k.h('div'));
@@ -625,7 +642,7 @@
 
     function showEq() {
       var v = 127;
-      var sl = k.slider({ label: 'value boxed into x and y', min: -135, max: 135, value: v, width: 240, on: function (nv) { v = nv; draw(); } });
+      var sl = k.slider({ label: 'value boxed into x and y', name: HELP.eq[0], min: -135, max: 135, value: v, width: 240, help: HELP.eq[1], on: function (nv) { v = nv; draw(); } });
       tools.appendChild(k.tools(sl));
       var code = k.code('Integer x = v, y = v;  // autoboxing\nx == y        // same object?\nx.equals(y)   // same value?');
       var svgBox = k.h('div');
@@ -661,8 +678,8 @@
 
     function showCmp() {
       var A = 2000000000, B = -2000000000, axisBox = k.h('div');
-      var fa = k.input({ label: 'a', value: String(A), width: 130, on: function (s) { var v = parseInt32(s); fa.bad(v == null); if (v != null) { A = v; draw(); } } });
-      var fb = k.input({ label: 'b', value: String(B), width: 130, on: function (s) { var v = parseInt32(s); fb.bad(v == null); if (v != null) { B = v; draw(); } } });
+      var fa = k.input({ label: 'a', name: HELP.cmp[0], value: String(A), width: 130, help: HELP.cmp[1], on: function (s) { var v = parseInt32(s); fa.bad(v == null); if (v != null) { A = v; draw(); } } });
+      var fb = k.input({ label: 'b', name: HELP.cmp[0], value: String(B), width: 130, help: HELP.cmp[1], on: function (s) { var v = parseInt32(s); fb.bad(v == null); if (v != null) { B = v; draw(); } } });
       tools.appendChild(k.tools(fa, fb));
       var code = k.code('// sorts ascending... until it overflows\n(a, b) -> a - b\n// always correct\n(a, b) -> Integer.compare(a, b)');
       stage.appendChild(code.el); stage.appendChild(axisBox);
@@ -684,8 +701,8 @@
 
     function showMid() {
       var LO = 1500000000, HI = 2000000000, axisBox = k.h('div');
-      var fl = k.input({ label: 'lo', value: String(LO), width: 130, on: function (s) { var v = parseInt32(s); var ok = v != null && v >= 0 && v <= HI; fl.bad(!ok); if (ok) { LO = v; draw(); } } });
-      var fh = k.input({ label: 'hi', value: String(HI), width: 130, on: function (s) { var v = parseInt32(s); var ok = v != null && v >= LO; fh.bad(!ok); if (ok) { HI = v; draw(); } } });
+      var fl = k.input({ label: 'lo', name: HELP.mid[0], value: String(LO), width: 130, help: HELP.mid[1], on: function (s) { var v = parseInt32(s); var ok = v != null && v >= 0 && v <= HI; fl.bad(!ok); if (ok) { LO = v; draw(); } } });
+      var fh = k.input({ label: 'hi', name: HELP.mid[0], value: String(HI), width: 130, help: HELP.mid[1], on: function (s) { var v = parseInt32(s); var ok = v != null && v >= LO; fh.bad(!ok); if (ok) { HI = v; draw(); } } });
       tools.appendChild(k.tools(fl, fh));
       var code = k.code('int mid = (lo + hi) / 2;      // overflows\nint mid = lo + (hi - lo) / 2; // safe\nint mid = (lo + hi) >>> 1;    // safe if both >= 0');
       stage.appendChild(code.el); stage.appendChild(axisBox);
@@ -705,11 +722,13 @@
       var list = [1, 2], entries = [], look = null, labels = 'ABC';
       function hash(l) { var h = 1; l.forEach(function (e) { h = (Math.imul(31, h) + e) | 0; }); return h; }
       function bucket(h) { return ((h ^ (h >>> 16)) & 15); }
-      tools.appendChild(k.tools(
+      var opRow = k.tools(
         k.button('map.put(list, …)', function () { if (entries.length >= 3) return; var h = hash(list), b = bucket(h); entries = entries.filter(function (e) { return e.h !== h; }); entries.push({ h: h, b: b, v: labels[entries.length] }); look = null; draw('put'); }),
         k.button('list.add(x)', function () { if (list.length >= 5) return; list.push(list.length + 1); look = null; draw('add'); }),
         k.button('map.get(list)', function () { var h = hash(list); look = { h: h, b: bucket(h) }; draw('get'); }),
-        k.button('Reset', function () { list = [1, 2]; entries = []; look = null; draw('reset'); })));
+        k.button('Reset', function () { list = [1, 2]; entries = []; look = null; draw('reset'); }));
+      k.explain(HELP.key[0], HELP.key[1], opRow);
+      tools.appendChild(opRow);
       var svgBox = k.h('div'), vars = k.vars();
       stage.appendChild(k.stage(svgBox)); stage.appendChild(k.legend([['done', 'bucket holding an entry'], ['compare', 'bucket the last get looked in']])); stage.appendChild(vars.el);
       function draw(what) {
@@ -778,9 +797,12 @@
     var skip = k.h('div', { class: 'p26-skip' });
     var out = k.h('div', { class: 'viz-note', 'aria-live': 'polite' }, k.h('div'));
     body.appendChild(k.tools(
-      k.slider({ label: 'weeks until the interview', min: 2, max: 16, value: weeks, width: 170, on: function (v) { weeks = v; plan(); } }),
-      k.slider({ label: 'hours per week', min: 4, max: 24, step: 2, value: hpw, width: 150, on: function (v) { hpw = v; plan(); } })));
-    body.appendChild(k.tools(k.seg([['coding', 'Coding rounds'], ['design', 'Coding + system design'], ['senior', 'Senior or staff']], goal, function (v) { goal = v; plan(); })));
+      k.slider({ label: 'weeks until the interview', name: 'Weeks until the interview', min: 2, max: 16, value: weeks, width: 170,
+        help: 'How long you have. More weeks fit more pages. From 4 weeks the last one becomes a mock week with no new material; below 4 there is no separate mock week.', on: function (v) { weeks = v; plan(); } }),
+      k.slider({ label: 'hours per week', name: 'Hours per week', min: 4, max: 24, step: 2, value: hpw, width: 150,
+        help: 'How much you can study each week. About three quarters goes to new pages and a quarter to redoing old problems. When the total is too small for the core pages, each gets less time and the least-asked ones are left out (listed below the plan).', on: function (v) { hpw = v; plan(); } })));
+    body.appendChild(k.tools(k.seg([['coding', 'Coding rounds'], ['design', 'Coding + system design'], ['senior', 'Senior or staff']], goal, function (v) { goal = v; plan(); }, { name: 'Goal',
+      help: 'What the interviews test, which sets each page\'s priority. <b>Coding rounds</b> uses Part 1 only. <b>Coding + system design</b> adds the Part 2 production pages, most-used first. <b>Senior or staff</b> also makes advanced structures and real-world systems core, so with 12 weeks of 12 hours a common coding page such as shortest paths drops out.' })));
     body.appendChild(out);
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'core: comes up in most coding rounds'], ['frontier', 'common'], ['path', 'design and production (Part 2)'], ['compare', 'extra, if time allows']]));

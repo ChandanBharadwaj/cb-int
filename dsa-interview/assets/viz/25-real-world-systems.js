@@ -41,7 +41,7 @@
      1. Tail latency: a request is as slow as its slowest call
      ------------------------------------------------------------------ */
   DSA.viz('p25-tail', function (body, k) {
-    var N = 10, P = 0.01, seed = 25, COLS = 25, TOTAL = 200;
+    var N = 10, P = 0.01, seed = 25, COLS = 25, TOTAL = 200;   /* each call is slow 1% of the time */
     var svg = k.s('svg', { viewBox: '0 0 440 148', role: 'img', 'aria-label': '200 requests, the slow ones marked' });
     var cells = [];
     for (var i = 0; i < TOTAL; i++) {
@@ -66,9 +66,8 @@
         (exp > 0.5 ? ' The rare case is now the normal case.' : '');
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'backend calls per request', min: 1, max: 100, value: N, width: 200, on: function (v) { N = v; render(); } }),
-      k.seg([[0.001, '0.1% slow'], [0.01, '1% slow'], [0.05, '5% slow']], P, function (v) { P = v; render(); }),
-      k.button('New sample', function () { seed++; render(); })));
+      k.slider({ label: 'backend calls per request', name: 'Backend calls per request', min: 1, max: 100, value: N, width: 200,
+        help: 'How many backend calls one page load waits for; each call is slow 1% of the time. Raise it and red squares spread: at 1 call about 1% of requests are slow, at 10 about 10%, at 100 about 63%, because one slow call is enough to make the whole request slow.', on: function (v) { N = v; render(); } })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['done', 'request where every call was fast'], ['bad', 'request that hit at least one slow call']]));
     body.appendChild(vars.el);
@@ -232,18 +231,19 @@
       vars.set(fr.chips);
     }
     function go(autoplay) { var fr = send(); player.set(fr); showStatus(); if (autoplay && !k.reduced) player.play(); }
-    var field = k.input({ label: 'search for (1-3 words)', value: S.query, width: 170, on: function (v) {
+    var field = k.input({ label: 'search for (1-3 words)', name: 'Search for', value: S.query, width: 170,
+      help: 'The words to search the 8 products for, for example <code>red shoes</code> or <code>trail jacket</code>. The index keeps a sorted id list per word and walks them together, so more words means fewer matches. A word no product has gives 0 results and skips the database.', on: function (v) {
       var ts = terms(v), good = ts.length >= 1 && ts.length <= 3 && ts.every(function (t) { return t.length <= 12; });
       field.bad(!good); if (good) S.query = v;
     } });
     body.appendChild(k.tools(field,
-      k.seg([['ana', 'user ana'], ['ben', 'user ben']], S.user, function (v) { S.user = v; showStatus(); }),
       k.button('Send request', function () {
         var ts = terms(field.input.value), good = ts.length >= 1 && ts.length <= 3 && ts.every(function (t) { return t.length <= 12; });
         field.bad(!good); if (!good) return;
         S.query = field.input.value; go(true);
-      }, 'primary'),
-      k.button('Wait 10 s', function () { S.clock += 10; showStatus(); })));
+      }, 'primary', 'Sends the search as user ana and plays the six hops. Each send moves the clock 1 s and costs 1 token. The same words a second time are a cache hit, so the index and database are skipped. Send six or seven times in a row and the bucket runs dry: from then on every other request gets 429 at hop 2, because the bucket refills only half a token per send.'),
+      k.button('Wait 10 s', function () { S.clock += 10; showStatus(); }, null, 'Moves the simulated clock 10 s with no requests. The token bucket refills at 0.5 tokens a second, so it is full again (4 tokens) and the next send passes the rate limiter.')));
+    k.explain('Click a hop box', 'Jumps to that hop and shows what it did with this request: which server was picked, how many tokens were left, whether the cache hit, and so on.');
     body.appendChild(status);
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['active', 'hop you are looking at'], ['done', 'did its work'], ['frontier', 'cache miss'], ['bad', 'rejected']]));
@@ -260,7 +260,7 @@
     style();
     var USERS = ['ana', 'ben', 'cy', 'dee'], ITEMS = ['Dune', 'Alien', 'Heat', 'Up', 'Jaws', 'Coco'];
     var START = [[1, 1, 0, 0, 0, 0], [1, 1, 1, 0, 1, 0], [1, 0, 1, 1, 0, 0], [0, 1, 0, 1, 1, 1]];
-    var W = k.clone(START), u = 0, K = 2;
+    var W = k.clone(START), u = 0, K = 2;   /* always recommend the top 2 */
     var grid = k.grid({ rows: USERS.length, cols: ITEMS.length, rowHead: USERS, colHead: ITEMS });
     var rowsEl = k.h('div', { class: 'p25-rows' }), rows = [];
     ITEMS.forEach(function (name) {
@@ -329,10 +329,11 @@
       vars.set({ user: USERS[u], k: K, 'heap (smallest first)': fr.heap.length ? fr.heap.map(function (e) { return e[0] + ' ' + e[1]; }).join(', ') : '(empty)' });
     }
     grid.click = function (r, c) { W[r][c] = W[r][c] ? 0 : 1; player.set(build()); };
-    var seg = k.seg(USERS.map(function (n, i) { return [i, n]; }), u, function (v) { u = v; player.set(build()); });
+    var seg = k.seg(USERS.map(function (n, i) { return [i, n]; }), u, function (v) { u = v; player.set(build()); }, { name: 'User',
+      help: 'Whose recommendations to compute. Each title in that user\'s row adds what its other viewers also watched, then titles the user has seen are dropped. ben has seen 4 of the 6 titles, so only 2 are left to rank.' });
     body.appendChild(k.tools(seg,
-      k.slider({ label: 'recommend k =', min: 1, max: 3, value: K, width: 110, on: function (v) { K = v; player.set(build()); } }),
-      k.button('Reset the grid', function () { W = k.clone(START); player.set(build()); })));
+      k.button('Reset', function () { W = k.clone(START); player.set(build()); })));
+    k.explain('Click a grid cell', 'Adds or removes one watch and recomputes. Clear every cell in the chosen user\'s row and you get the cold start case: no history, so no candidates at all.');
     body.appendChild(k.stage(grid.el));
     body.appendChild(k.legend([['active', 'watched by the chosen user'], ['compare', 'title being expanded'], ['frontier', 'what its other watchers saw']]));
     body.appendChild(rowsEl);
@@ -395,16 +396,17 @@
       return added;
     }
     function field(i) {
-      var f = k.input({ label: files[i].name + ' contains', value: files[i].text, width: 150 });
+      var f = k.input({ label: files[i].name + ' contains', name: 'README.md contents', value: files[i].text, width: 150,
+        help: 'Type into the file. Every letter changes its hash, and so the tree\'s hash and the commit\'s hash, while App.java and pom.xml keep theirs. Type the old text back and the old hash returns, because the name depends only on the bytes.' });
       f.input.maxLength = 28;
       f.input.addEventListener('input', function () { files[i].text = f.input.value; render(); });
       return f;
     }
-    body.appendChild(k.tools(field(0), field(1), k.button('Commit', function () {
+    body.appendChild(k.tools(field(0), k.button('Commit', function () {
       var n = commit();
       render('Commit <b>' + head + '</b> stored ' + plural(n, 'new object') + ' and reused ' + (5 - n) + ' that were already there. After ' + plural(commits, 'commit') +
         ' the store holds ' + Object.keys(store).length + ' objects. Copying all three files, the tree and the commit every time would have needed ' + commits * 5 + '.');
-    }, 'primary')));
+    }, 'primary', 'Saves the current files as a commit. Only objects with a new hash are stored: after one edit to README.md that is 3 (the file, the tree, the commit) and the other 2 files are reused. Commit again with no edit and the tree is reused too.')));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['done', 'same hash as the last commit: already stored'], ['active', 'new hash: a new object']]));
     body.appendChild(vars.el);
@@ -468,8 +470,10 @@
                 : 'With ' + V + ' points per server the busiest one holds ' + pct(top) + ', close to the fair share of ' + pct(fair) + '.');
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'servers before the change', min: 2, max: 9, value: n, width: 170, on: function (v) { n = v; render(); } }),
-      k.slider({ label: 'ring points per server', min: 1, max: 200, value: V, width: 170, on: function (v) { V = v; render(); } })));
+      k.slider({ label: 'servers before the change', name: 'Servers before the change', min: 2, max: 9, value: n, width: 170,
+        help: 'How many servers there are before one more joins. With <code>hash % n</code> about n out of n + 1 keys move (80% going from 4 to 5), because almost every remainder changes. On the ring only about 1 in n + 1 moves: just the keys the new server takes over.', on: function (v) { n = v; render(); } }),
+      k.slider({ label: 'ring points per server', name: 'Ring points per server', min: 1, max: 200, value: V, width: 170,
+        help: 'How many places each server takes on the ring. With 1 point the arcs between servers have random lengths, so one server can hold far more than its share. With 100 or more, the many small arcs average out and the busiest server sits close to the fair share.', on: function (v) { V = v; render(); } })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['', 'key stayed on its server (number = owner)'], ['bad', 'key moved to a different server']]));
     body.appendChild(vars.el);
@@ -578,8 +582,10 @@
       rebuild();
     };
     body.appendChild(k.tools(
-      k.seg([['dijkstra', 'Dijkstra'], ['astar', 'A* (with a guess)']], algo, function (v) { algo = v; rebuild(); }),
-      k.button('Reset the map', function () { load(); rebuild(); })));
+      k.seg([['dijkstra', 'Dijkstra'], ['astar', 'A* (with a guess)']], algo, function (v) { algo = v; rebuild(); }, { name: 'Algorithm',
+        help: '<b>Dijkstra</b> orders the queue by cost so far, so it spreads in every direction. <b>A*</b> adds a guess of the blocks left to the goal, so it leans toward G. Both find the same route cost; compare the "cells taken from the queue" count.' }),
+      k.button('Reset', function () { load(); rebuild(); })));
+    k.explain('Click a cell', 'Cycles it: open → slow road (cost 3) → wall → open. Walls and slow roads change the route and the counts. A*\'s guess ignores them, yet both always agree on the route cost, because the guess never overestimates: every step costs at least 1.');
     body.appendChild(k.stage(grid.el));
     body.appendChild(k.legend([['active', 'just taken from the queue'], ['done', 'cost is final'], ['frontier', 'waiting in the queue'], ['path', 'the route']]));
     body.appendChild(vars.el);
@@ -592,7 +598,7 @@
      ------------------------------------------------------------------ */
   DSA.viz('p25-fanout', function (body, k) {
     style();
-    var page = 8192, key = 8, exp = 9;
+    var page = 8192, key = 8, exp = 9;   /* 8 KB pages, as in Postgres */
     var KEYS = [[4, 'int (4 B)'], [8, 'bigint (8 B)'], [16, 'uuid (16 B)'], [32, 'text, 32 B']];
     var svg = k.s('svg', { viewBox: '0 0 440 290', role: 'img', 'aria-label': 'levels of a B+ tree index and pages per level' });
     var gLv = k.s('g'); svg.appendChild(gLv);
@@ -640,9 +646,10 @@
         'The root and the next level (green) are used by every lookup, so they stay in memory, and a lookup costs ' + (H <= 2 ? 'no' : Math.max(0, H - 2) === 1 ? 'one' : String(H - 2)) + ' disk read' + (H - 2 === 1 ? '' : 's') + ' at most.';
     }
     body.appendChild(k.tools(
-      k.seg([[4096, '4 KB page'], [8192, '8 KB (Postgres)'], [16384, '16 KB (MySQL)']], page, function (v) { page = v; render(); }),
-      k.seg(KEYS, key, function (v) { key = v; render(); }),
-      k.slider({ label: 'rows in the table:', min: 3, max: 12, value: exp, width: 170, fmt: function (v) { return big(Math.pow(10, v)); }, on: function (v) { exp = v; render(); } })));
+      k.seg(KEYS, key, function (v) { key = v; render(); }, { name: 'Key type',
+        help: 'The size of the indexed column. A bigger key means fewer entries per 8 KB page, so a smaller fan-out: 407 per page for an int or a bigint (both round up to the same 8-byte slot), 291 for a uuid, 156 for 32 bytes of text. At a billion rows that costs at most one extra level.' }),
+      k.slider({ label: 'rows in the table:', name: 'Rows in the table', min: 3, max: 12, value: exp, width: 170, fmt: function (v) { return big(Math.pow(10, v)); },
+        help: 'How many rows the index covers. Each notch is ten times more rows, yet the B+ tree adds a level only every few notches, because each level multiplies the reach by the fan-out. The binary tree grows by about 3.3 levels per notch.', on: function (v) { exp = v; render(); } })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['path', 'the pages one lookup reads (one per level)'], ['done', 'top levels: hot, kept in memory']]));
     body.appendChild(vars.el);
@@ -701,6 +708,7 @@
     }
     function draw(f) { g.set({ node: f.node, edge: f.edge, badge: f.badge }); vars.set({ you: me, 'mutual-friend counts': Object.keys(f.mutual).length ? Object.keys(f.mutual).map(function (x) { return x + ' ' + f.mutual[x]; }).join(', ') : '(none yet)' }); }
     g.onNode(function (id) { me = id; player.set(build()); });
+    k.explain('Click a person', 'Makes that person "you" and restarts the search from them. The suggestions are always people exactly two hops away who are not already friends, ranked by how many friends you share.');
     body.appendChild(k.stage(g.el));
     body.appendChild(k.legend([['active', 'you'], ['done', 'friends (hop 1)'], ['compare', 'friend being expanded'], ['frontier', 'friend of a friend'], ['path', 'suggested']]));
     body.appendChild(vars.el);
@@ -752,13 +760,16 @@
         (idle.length ? 'There are more consumers than partitions, so ' + idle.join(', ') + ' get' + (idle.length === 1 ? 's' : '') + ' nothing: partitions cap how far a consumer group can scale. ' : '') +
         (changedP ? 'You changed the partition count from ' + changedP + ' to ' + P + ': ' + (moved.length ? plural(moved.length, 'key') + ' (' + moved.map(k.esc).join(', ') + ') now map to a different partition, so new events for them land apart from their old ones and per-key order across the change is lost.' : 'by luck no key moved this time, but in general most keys do.') : '');
     }
-    var field = k.input({ label: 'event keys, in send order', value: keys.join(' '), width: 230, on: function (v) {
+    var field = k.input({ label: 'event keys, in send order', name: 'Event keys', value: keys.join(' '), width: 230,
+      help: 'Up to 12 keys of 1 to 3 letters, such as user names. Events with the same key always land in the same partition, in send order. The events for the first key are highlighted, so you can follow them.', on: function (v) {
       var ts = String(v).toLowerCase().split(/[\s,]+/).filter(Boolean), good = ts.length >= 1 && ts.length <= 12 && ts.every(function (t) { return /^[a-z0-9]{1,3}$/.test(t); });
       field.bad(!good); if (good) { keys = ts; render(); }
     } });
     body.appendChild(k.tools(field,
-      k.seg([[2, '2 partitions'], [3, '3'], [4, '4']], P, function (v) { lastP = P; P = v; render(lastP); }),
-      k.slider({ label: 'consumers in the group:', min: 1, max: 5, value: CONS, width: 140, on: function (v) { CONS = v; render(); } })));
+      k.seg([[2, '2 partitions'], [3, '3'], [4, '4']], P, function (v) { lastP = P; P = v; render(lastP); }, { name: 'Partitions',
+        help: 'How many lanes the topic has. Change it and <code>hash(key) % partitions</code> changes, so some keys move to another lane: their new events no longer queue behind their old ones. The note lists which keys moved.' }),
+      k.slider({ label: 'consumers in the group:', name: 'Consumers in the group', min: 1, max: 5, value: CONS, width: 140,
+        help: 'How many readers share the topic. Each partition goes to exactly one consumer, so with more consumers than partitions the extra ones sit idle (shown under the lanes). Partitions cap how far the group can scale.', on: function (v) { CONS = v; render(); } })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.legend([['active', 'events with the same key as the first event'], ['', 'other events (e = send order)']]));
     body.appendChild(vars.el);

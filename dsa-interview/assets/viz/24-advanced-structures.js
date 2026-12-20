@@ -111,7 +111,7 @@ function p24SegView(k, n) {
 
 /* ---------- 1. Segment tree: build, query, update ---------- */
 DSA.viz('p24-segtree', function (body, k) {
-  var A = [5, 8, 6, 3, 2, 7, 2, 6], mode = 'query', QL = 2, QR = 6, UI = 3, UV = 9;
+  var A = [5, 8, 6, 3, 2, 7, 2, 6], mode = 'query', QL = 2, QR = 6, UI = 3, UV = 9;   /* fixed array; the update is always a[3] = 9 */
   var holder = k.h('div'), view = null, vars = k.vars();
   var codes = {
     build: k.code([
@@ -246,28 +246,18 @@ DSA.viz('p24-segtree', function (body, k) {
     holder.textContent = ''; holder.appendChild(view.el);
     codeBox.textContent = ''; codeBox.appendChild(codes[mode].el);
   }
-  function clampArgs() {
-    var n = A.length;
-    QL = k.clamp(QL, 0, n - 1); QR = k.clamp(QR, QL, n - 1); UI = k.clamp(UI, 0, n - 1);
-  }
-  var arrIn = k.input({ label: 'array, 2 to 8 numbers (0 to 99)', value: A.join(' '), width: 230, on: function (s) {
-    var a = k.ints(s, { min: 0, max: 99, minLen: 2, maxLen: 8 }); arrIn.bad(!a);
-    if (a) { A = a; clampArgs(); qIn.input.value = QL + ' ' + QR; uIn.input.value = UI + ' ' + UV; remake(); player.set(build()); }
-  } });
-  var qIn = k.input({ label: 'query l r', value: QL + ' ' + QR, width: 110, on: function (s) {
+  var qIn = k.input({ label: 'query l r', name: 'Query l r', value: QL + ' ' + QR, width: 110,
+    help: 'The range to add up, two positions from 0 to 7 (shown in Range query mode). Widen it to 0 7 and the answer is one box, the root. A range like 1 6 needs four boxes, yet the visit count stays small, because at most two boxes per level are used whatever the width.', on: function (s) {
     var a = k.ints(s, { min: 0, max: A.length - 1, minLen: 2, maxLen: 2 }); var ok = a && a[0] <= a[1]; qIn.bad(!ok);
     if (ok) { QL = a[0]; QR = a[1]; player.set(build()); }
   } });
-  var uIn = k.input({ label: 'update i value', value: UI + ' ' + UV, width: 110, on: function (s) {
-    var a = k.ints(s, { min: 0, max: 99, minLen: 2, maxLen: 2 }); var ok = a && a[0] < A.length; uIn.bad(!ok);
-    if (ok) { UI = a[0]; UV = a[1]; player.set(build()); }
-  } });
-  function showInputs() { qIn.style.display = mode === 'query' ? '' : 'none'; uIn.style.display = mode === 'update' ? '' : 'none'; }
+  function showInputs() { qIn.style.display = mode === 'query' ? '' : 'none'; }
   var seg = k.seg([['build', 'Build'], ['query', 'Range query'], ['update', 'Point update']], mode, function (m) {
     mode = m; showInputs(); codeBox.textContent = ''; codeBox.appendChild(codes[mode].el); player.set(build());
-  });
+  }, { name: 'Operation',
+    help: '<b>Build</b> fills the boxes bottom up: each box holds the sum of its two children. <b>Range query</b> adds up a[l..r] from a few whole boxes. <b>Point update</b> sets a[3] to 9 and fixes only the 4 boxes above it, one per level.' });
   body.appendChild(k.tools(seg));
-  body.appendChild(k.tools(arrIn, qIn, uIn));
+  body.appendChild(k.tools(qIn));
   showInputs();
   remake();
   body.appendChild(k.split(k.stage(holder, vars.el), codeBox));
@@ -278,7 +268,7 @@ DSA.viz('p24-segtree', function (body, k) {
 /* ---------- 2. Lazy propagation ---------- */
 DSA.viz('p24-lazy', function (body, k) {
   var INIT = [3, 1, 4, 1, 5, 9, 2, 6], n = 8;
-  var T, L, mode = 'add', OL = 2, OR = 7, OV = 3, history = [];
+  var T, L, mode = 'add', OL = 2, OR = 7, OV = 3, history = [];   /* every add is +3 */
   var view = p24SegView(k, n), vars = k.vars();
   function reset() {
     T = {}; L = {};
@@ -355,14 +345,15 @@ DSA.viz('p24-lazy', function (body, k) {
   }
   function draw(fr) { view.draw(fr); vars.set(fr.v); log.textContent = history.length ? 'so far: ' + history.join(' · ') : ''; }
   var log = k.h('div', { class: 'muted small', style: { marginTop: '6px' } });
-  var rangeIn = k.input({ label: 'range l r (0 to 7)', value: OL + ' ' + OR, width: 120, on: function (s) {
+  var rangeIn = k.input({ label: 'range l r (0 to 7)', name: 'Range l r', value: OL + ' ' + OR, width: 120,
+    help: 'The positions the next Run it works on. A wide range such as 0 7 is one box with a tag at the root. A range that cuts through boxes, such as 4 5 after the first add, has to pass tags and so pushes them down a level.', on: function (s) {
     var a = k.ints(s, { min: 0, max: 7, minLen: 2, maxLen: 2 }); var ok = a && a[0] <= a[1]; rangeIn.bad(!ok); if (ok) { OL = a[0]; OR = a[1]; }
   } });
-  var valIn = k.slider({ label: 'add', min: -5, max: 9, value: OV, width: 120, on: function (x) { OV = x; } });
-  var seg = k.seg([['add', 'Add to range'], ['sum', 'Sum of range']], mode, function (m) { mode = m; valIn.style.display = m === 'add' ? '' : 'none'; });
-  body.appendChild(k.tools(seg, rangeIn, valIn,
-    k.button('Run it', function () { player.set(build()); player.play(); }, 'primary'),
-    k.button('Reset array', function () { reset(); mode = 'add'; seg.set('add'); valIn.style.display = ''; OL = 2; OR = 7; OV = 3; rangeIn.input.value = '2 7'; valIn.set(3); player.set(build()); })));
+  var seg = k.seg([['add', 'Add 3 to range'], ['sum', 'Sum of range']], mode, function (m) { mode = m; }, { name: 'Operation',
+    help: '<b>Add 3 to range</b> stops at boxes fully inside the range and leaves a tag (+3) instead of visiting the leaves. <b>Sum of range</b> walks the same way, and pushes a tag down one level whenever it has to look inside a tagged box.' });
+  body.appendChild(k.tools(seg, rangeIn,
+    k.button('Run it', function () { player.set(build()); player.play(); }, 'primary', 'Runs the chosen operation on the current range and plays it. The tree keeps its state between runs, so tags left by one run are still there for the next; the line under the tree lists what you have run.'),
+    k.button('Reset', function () { reset(); mode = 'add'; seg.set('add'); OL = 2; OR = 7; rangeIn.input.value = '2 7'; player.set(build()); })));
   body.appendChild(k.stage(view.el, vars.el, log));
   body.appendChild(k.h('div', { class: 'viz-legend' },
     k.h('span', k.h('i', { class: 's-path' }), 'fully inside'), k.h('span', k.h('i', { class: 's-compare' }), 'partly inside'),
@@ -375,7 +366,7 @@ DSA.viz('p24-lazy', function (body, k) {
 
 /* ---------- 3. Fenwick tree with lowbit jumps ---------- */
 DSA.viz('p24-fenwick', function (body, k) {
-  var N = 16, A, T, mode = 'query', I = 13, D = 3, seed = 7;
+  var N = 16, A, T, mode = 'query', I = 13, D = 3, seed = 7;   /* every add is +3, on fixed numbers */
   var holder = k.h('div'), vars = k.vars();
   var code = { query: k.code([
       'int prefix(int i) {      // a[1..i]',
@@ -429,7 +420,7 @@ DSA.viz('p24-fenwick', function (body, k) {
     vars.set(fr.v);
     code[mode].line(fr.line);
   }
-  function build(commit) {
+  function build() {
     var f = [], rows = {}, cells = {}, i;
     if (mode === 'query') {
       var s = 0, hops = 0; i = I;
@@ -460,20 +451,16 @@ DSA.viz('p24-fenwick', function (body, k) {
       i += lb2;
     }
     f.push({ a: a, t: t, rows: rows, cells: cells, line: null, v: { i: i, binary: i < 32 ? bin(i) : '–', 'added to': list.join(', '), hops: hopsU }, note: 'Done: ' + hopsU + ' slots changed (' + list.join(', ') + '). Each jump moves the lowest 1-bit at least one place left, so there are at most log₂ n + 1 jumps. No other slot includes position ' + I + '.' });
-    if (commit) { A = a; T = t; }  /* only the button keeps the change */
     return f;
   }
   fresh();
-  var iIn = k.slider({ label: 'i =', min: 1, max: N, value: I, width: 160, on: function (v) { I = v; player.set(build()); } });
-  var dIn = k.slider({ label: 'add', min: 1, max: 9, value: D, width: 120, on: function (v) { D = v; } });
-  var seg = k.seg([['query', 'Prefix sum a[1..i]'], ['update', 'Add to a[i]']], mode, function (m) {
-    mode = m; dIn.style.display = m === 'update' ? '' : 'none'; runBtn.style.display = m === 'update' ? '' : 'none';
-    codeBox.textContent = ''; codeBox.appendChild(code[mode].el); player.set(build());
-  });
-  var runBtn = k.button('Apply the add', function () { player.set(build(true)); player.play(); }, 'primary');
-  body.appendChild(k.tools(seg, iIn, dIn, runBtn,
-    k.button('New numbers', function () { seed++; fresh(); player.set(build()); })));
-  dIn.style.display = 'none'; runBtn.style.display = 'none';
+  var iIn = k.slider({ label: 'i =', name: 'i', min: 1, max: N, value: I, width: 160,
+    help: 'The position to read up to or to add at. The number of slots used is the number of 1 bits in i: i = 8 (01000) reads one slot, i = 15 (01111) reads four. An add at i = 1 climbs through 1, 2, 4, 8, 16.', on: function (v) { I = v; player.set(build()); } });
+  var seg = k.seg([['query', 'Prefix sum a[1..i]'], ['update', 'Add 3 to a[i]']], mode, function (m) {
+    mode = m; codeBox.textContent = ''; codeBox.appendChild(code[mode].el); player.set(build());
+  }, { name: 'Operation',
+    help: '<b>Prefix sum</b> starts at i and removes the lowest 1 bit each hop, so it walks down to 0. <b>Add 3</b> starts at i and adds the lowest 1 bit each hop, so it walks up past 16. Both touch at most 5 slots for 16 numbers, because each hop moves one bit.' });
+  body.appendChild(k.tools(seg, iIn));
   codeBox.appendChild(code.query.el);
   body.appendChild(k.stage(holder, vars.el));
   body.appendChild(codeBox);
@@ -524,15 +511,12 @@ DSA.viz('p24-sparse', function (body, k) {
     tape.set({ items: A, cls: cl, win: fr.q ? [QL, QR] : null });
     vars.set(fr.v);
   }
-  var arrIn = k.input({ label: 'array, 2 to 8 numbers', value: A.join(' '), width: 200, on: function (s) {
-    var a = k.ints(s, { min: 0, max: 99, minLen: 2, maxLen: 8 }); arrIn.bad(!a);
-    if (a) { A = a; QL = Math.min(QL, A.length - 1); QR = k.clamp(QR, QL, A.length - 1); qIn.input.value = QL + ' ' + QR; remake(); player.set(build()); }
-  } });
-  var qIn = k.input({ label: 'query l r', value: QL + ' ' + QR, width: 110, on: function (s) {
+  var qIn = k.input({ label: 'query l r (0 to 7)', name: 'Query l r', value: QL + ' ' + QR, width: 130,
+    help: 'The range to take the minimum of; the widget jumps to the answer. Any length is covered by two windows of the largest power of two that fits, one from each end. For 1 5 (length 5) two windows of 4 overlap on a[2..4]; for 2 5 (length 4) both windows are the same one.', on: function (s) {
     var a = k.ints(s, { min: 0, max: A.length - 1, minLen: 2, maxLen: 2 }); var ok = a && a[0] <= a[1]; qIn.bad(!ok);
     if (ok) { QL = a[0]; QR = a[1]; var fr = build(); player.set(fr); player.go(fr.length - 1); }
   } });
-  body.appendChild(k.tools(arrIn, qIn));
+  body.appendChild(k.tools(qIn));
   remake();
   body.appendChild(k.stage(holder, tape.el, vars.el));
   body.appendChild(k.legend([['active', 'cell being filled (or in both windows)'], ['compare', 'cells it reads / right window'], ['frontier', 'left window'], ['done', 'row complete']]));
@@ -588,8 +572,10 @@ DSA.viz('p24-cost', function (body, k) {
        'As soon as updates and queries mix, the O(n) cost per operation of the static structures dominates, and the O(log n) trees win by many orders of magnitude.');
   }
   body.appendChild(k.tools(
-    k.slider({ label: 'array size n =', min: 3, max: 9, value: E, width: 170, fmt: function (v) { return '10' + sup(v); }, on: function (v) { E = v; render(); } }),
-    k.slider({ label: 'share of updates', min: 0, max: 100, step: 5, value: U, width: 170, fmt: function (v) { return v + '%'; }, on: function (v) { U = v; render(); } })));
+    k.slider({ label: 'array size n =', name: 'Array size n', min: 3, max: 9, value: E, width: 170, fmt: function (v) { return '10' + sup(v); },
+      help: 'How many numbers the structure holds. The O(n) costs (a scan, rewriting prefix sums) grow ten times per notch, while the O(log n) trees barely move. At 10³ every bar is small; at 10⁹ the gap between the trees and the rest is huge.', on: function (v) { E = v; render(); } }),
+    k.slider({ label: 'share of updates', name: 'Share of updates', min: 0, max: 100, step: 5, value: U, width: 170, fmt: function (v) { return v + '%'; },
+      help: 'What part of the million operations change a value; the rest are range queries. At 0% prefix sums win (no update ever breaks them). At 100% a plain array wins (one write each). Anywhere in between the Fenwick tree wins, with the segment tree close behind, because both kinds of operation cost O(log n).', on: function (v) { U = v; render(); } })));
   body.appendChild(k.stage(svg));
   body.appendChild(out);
   body.appendChild(k.h('p', { class: 'muted small', style: { margin: '8px 2px 0' } }, 'Model: one step is one array read or write; about 10⁹ steps a second. A scanned range averages n/3 elements; a prefix-sum update rewrites n/2 entries on average; the sparse table is rebuilt after each update.'));
@@ -697,11 +683,14 @@ DSA.viz('p24-rb', function (body, k) {
     g.set({ node: colours(fr.tree, fr.hl), badge: fr.badge || {} });
     vars.set({ keys: fr.n, 'red-black height': fr.h, 'plain BST height': fr.bh });
   }
-  var inp = k.input({ label: 'keys to insert, in order (up to 12, 1 to 99)', value: KEYS.join(' '), width: 260, on: function (s) {
+  var inp = k.input({ label: 'keys to insert, in order (up to 12, 1 to 99)', name: 'Keys to insert', value: KEYS.join(' '), width: 260,
+    help: 'Your own insert order. Sorted keys make a plain search tree a chain as tall as the number of keys; the red-black height stays within 2 log₂(n + 1), because a rotation fires whenever one side gets too deep.', on: function (s) {
     var a = k.ints(s, { min: 1, max: 99, minLen: 1, maxLen: 12 }); inp.bad(!a); if (a) { KEYS = a; player.set(build()); }
   } });
   function preset(a) { return function () { KEYS = a; inp.input.value = a.join(' '); inp.bad(false); player.set(build()); }; }
-  body.appendChild(k.tools(inp, k.button('Sorted 10..80', preset([10, 20, 30, 40, 50, 60, 70, 80])), k.button('Inside bend: 30 10 20', preset([30, 10, 20])), k.button('Mixed', preset([41, 38, 31, 12, 19, 8, 45, 50, 3]))));
+  var exRow = k.tools(k.button('Sorted 10..80', preset([10, 20, 30, 40, 50, 60, 70, 80])), k.button('Inside bend: 30 10 20', preset([30, 10, 20])), k.button('Mixed', preset([41, 38, 31, 12, 19, 8, 45, 50, 3])));
+  k.explain('Example orders', '<b>Sorted 10..80</b> is the worst case for a plain tree (height 8); here it stays at height 4. <b>Inside bend</b> makes the new red node an inner grandchild, so it needs two rotations instead of one. <b>Mixed</b> needs both fixes: some inserts only recolour, because the uncle is red, and others rotate. The tree ends at height 4 where a plain tree reaches 6.', exRow);
+  body.appendChild(k.tools(inp)); body.appendChild(exRow);
   body.appendChild(k.stage(wrap, vars.el));
   body.appendChild(k.h('div', { class: 'viz-legend' },
     k.h('span', k.h('i', { class: 'p24-swatch', style: { background: 'var(--v-bad)' } }), 'red node'),
@@ -752,12 +741,13 @@ DSA.viz('p24-calendar', function (body, k) {
     vars.set(vv);
     list.textContent = 'TreeMap: {' + book.slice().sort(function (a, b) { return a[0] - b[0]; }).map(function (e) { return e[0] + '=' + e[1]; }).join(', ') + '}';
   }
-  var inp = k.input({ label: 'new booking: start end (0 to 24)', value: cand.join(' '), width: 200, on: function (s) {
+  var inp = k.input({ label: 'new booking: start end (0 to 24)', name: 'New booking', value: cand.join(' '), width: 200,
+    help: 'A request from start up to (not including) end. Only two bookings are checked: the floor (the latest one starting at or before your start) and the ceiling (the first one starting at or after it). Try 11 13: it touches 9–11 and 13–15 but fits, because an end time is free again.', on: function (s) {
     var a = k.ints(s, { min: 0, max: 24, minLen: 2, maxLen: 2 }); var ok = a && a[0] < a[1]; inp.bad(!ok); if (ok) { cand = a; render(); }
   } });
   body.appendChild(k.tools(inp,
-    k.button('Book it', function () { var r = check(); if (r.ok) { book.push(cand.slice()); render('Booked [' + cand[0] + ', ' + cand[1] + '). It is now one more key in the TreeMap.'); } else render(); }, 'primary'),
-    k.button('Try 11 to 13', function () { cand = [11, 13]; inp.input.value = '11 13'; inp.bad(false); render(); }),
+    k.button('Book it', function () { var r = check(); if (r.ok) { book.push(cand.slice()); render('Booked [' + cand[0] + ', ' + cand[1] + '). It is now one more key in the TreeMap.'); } else render(); }, 'primary',
+      'Adds the request to the TreeMap if it fits; a clash is refused. Each booking you add becomes a new possible floor or ceiling for the next request, yet still only two are checked.'),
     k.button('Reset', function () { book = [[9, 11], [13, 15], [18, 20]]; cand = [10, 12]; inp.input.value = '10 12'; inp.bad(false); render(); })));
   body.appendChild(k.stage(svg, pill, list));
   body.appendChild(vars.el);
@@ -872,12 +862,15 @@ DSA.viz('p24-lru', function (body, k) {
   }
   function reset(msg) { items = {}; clock = 0; hits = 0; misses = 0; render(msg || 'An empty cache of capacity ' + CAP + '. Pick a key and press get or put.'); }
   var keySeg = k.seg(['A', 'B', 'C', 'D', 'E', 'F'], key, function (v) { key = v; });
-  var polSeg = k.seg([['lru', 'LRU'], ['lfu', 'LFU']], policy, function (v) { policy = v; reset('Switched to ' + (v === 'lru' ? 'LRU: evict the key used longest ago.' : 'LFU: evict the key used the fewest times; ties go to the one used longest ago.')); });
-  body.appendChild(k.tools(polSeg, keySeg,
+  var polSeg = k.seg([['lru', 'LRU'], ['lfu', 'LFU']], policy, function (v) { policy = v; reset('Switched to ' + (v === 'lru' ? 'LRU: evict the key used longest ago.' : 'LFU: evict the key used the fewest times; ties go to the one used longest ago.')); }, { name: 'Policy',
+    help: 'Which key leaves when the cache is full. <b>LRU</b> evicts the key used longest ago, kept in one linked list. <b>LFU</b> evicts the key used the fewest times, kept in one list per use count. Switching empties the cache.' });
+  var opRow = k.tools(keySeg,
     k.button('get', function () { render(access(key, false), key); }, 'primary'),
-    k.button('put', function () { render(access(key, true), key); }, 'primary')));
-  body.appendChild(k.tools(
-    k.slider({ label: 'capacity', min: 2, max: 5, value: CAP, width: 130, on: function (v) { CAP = v; reset(); } }),
+    k.button('put', function () { render(access(key, true), key); }, 'primary'));
+  k.explain('Key, get and put', 'Pick a key, then press a button. <b>get</b> reads it: a hit moves it to the recent end (LRU) or up one count (LFU); a miss changes nothing. <b>put</b> stores it; with 3 keys already in, one is evicted first. Put A, B, C, get A, put D: LRU evicts B, the key used longest ago.', opRow);
+  body.appendChild(k.tools(polSeg));
+  body.appendChild(opRow);
+  var scRow = k.tools(
     k.button('Warm up: A, B used often', function () {
       reset(); ['A', 'B', 'A', 'B', 'A', 'B'].forEach(function (x) { if (!items[x]) access(x, true); else access(x, false); });
       render('A and B were put and then read twice each. They are the hot keys a cache exists for. Now press "Scan".');
@@ -887,10 +880,12 @@ DSA.viz('p24-lru', function (body, k) {
       ['C', 'D', 'E'].forEach(function (x) { var m = access(x, true); var ev = /evict <b>(\w)<\/b>/.exec(m); if (ev) msgs.push(ev[1]); });
       var lost = msgs.filter(function (x) { return x === 'A' || x === 'B'; });
       render('A one-off scan put C, D and E. Evicted: <b>' + (msgs.join(', ') || 'nothing') + '</b>. ' +
-        (lost.length ? 'Hot key' + (lost.length > 1 ? 's ' : ' ') + lost.join(' and ') + ' lost. ' + (policy === 'lru' ? 'LRU only knows recency, so three fresh keys push out everything older. Switch to LFU, warm up and scan again.' : 'With so little room, even LFU must give up a hot key.') :
-          (policy === 'lfu' ? 'The hot keys survived: their high counts protect them, and the scan keys evict each other.' : 'Nothing hot was lost because the cache had room. Try capacity 3.')));
+        (lost.length ? 'Hot key' + (lost.length > 1 ? 's ' : ' ') + lost.join(' and ') + ' lost. ' + (policy === 'lru' ? 'LRU only knows recency, so three fresh keys push out everything older. Switch to LFU, warm up and scan again.' : 'Their counts were too low to protect them. Press Warm up first, so they are read often.') :
+          (items.A && items.B ? 'The hot keys survived: their high counts protect them, and the scan keys evict each other.' : 'There were no hot keys in the cache to lose. Press Warm up first.')));
     }),
-    k.button('Reset', function () { reset(); })));
+    k.button('Reset', function () { reset(); }));
+  k.explain('Warm up and Scan', '<b>Warm up</b> empties the cache, then puts A and B and reads each twice, so they are the popular keys. <b>Scan</b> then puts C, D and E once each, like a one-off report reading old rows. With LRU the scan evicts A and B; with LFU their count of 3 keeps them in, and the scan keys evict each other.', scRow);
+  body.appendChild(scRow);
   body.appendChild(k.stage(svg, note));
   body.appendChild(vars.el);
   reset();
