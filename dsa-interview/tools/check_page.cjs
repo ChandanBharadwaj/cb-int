@@ -12,6 +12,11 @@
    With --shots, writes one PNG per widget (mid-run) per width into <dir>.
    Exits 1 if any page has a problem. */
 const fs = require('fs');
+/* Control rules: every reader-facing control needs a help text (shown in "What the controls do")
+   and a widget keeps at most MAX_CONTROLS of them. Pages listed in CONTROLS_DONE are enforced;
+   CONTROLS=1 enforces every page. */
+const MAX_CONTROLS = 5;
+const CONTROLS_DONE = /^(46)-/;
 const path = require('path');
 const { chromium } = require('playwright');
 
@@ -118,6 +123,18 @@ function staticChecks(file, html) {
         if (info.wide) errs.push(`viz "${id}" is wider than the page at ${width}px`);
         if (info.spill) errs.push(`viz "${id}" has ${info.spill} element(s) spilling outside the figure at ${width}px`);
         if (info.empty) errs.push(`viz "${id}" rendered nothing`);
+        if (width === 1280 && (process.env.CONTROLS || CONTROLS_DONE.test(name))) {
+          const c = await figs[i].evaluate((f) => {
+            const all = [...f.querySelectorAll('.viz-body input[type=range], .viz-body input[type=text], .viz-body textarea, .viz-body select, .viz-body .viz-seg, .viz-body .viz-tools .viz-btn')]
+              .filter((e) => !e.closest('.viz-bar') && !(e.classList.contains('viz-btn') && e.closest('.viz-seg')) && !(e.classList.contains('viz-btn') && /^(reset|clear|random|shuffle|new random( input)?|restart)$/i.test(e.textContent.trim())));
+            const seen = new Set(); const ctl = [];
+            all.forEach((e) => { const k = e.closest('[data-help]') || e; if (!seen.has(k)) { seen.add(k); ctl.push(e); } });
+            const bare = ctl.filter((e) => !e.closest('[data-help]')).map((e) => (e.getAttribute('aria-label') || e.textContent || e.tagName).trim().slice(0, 24));
+            return { n: ctl.length, bare };
+          });
+          if (c.n > MAX_CONTROLS) errs.push(`viz "${id}" has ${c.n} controls (max ${MAX_CONTROLS}): keep only the ones the concept needs`);
+          if (c.bare.length) errs.push(`viz "${id}" has controls without a help text: ${c.bare.join(', ')}`);
+        }
         if (shots) {
           fs.mkdirSync(shots, { recursive: true });
           await page.waitForTimeout(500);

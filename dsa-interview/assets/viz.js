@@ -100,14 +100,24 @@
     };
 
     /* ---------- controls ---------- */
+    /* Every reader-facing control carries a `help` text: what it changes, what to
+       watch, and why that happens. The kit lists them under the widget in
+       "What the controls do". k.explain(name, text) adds an entry for a custom control. */
+    k._guide = [];
+    k.explain = function (name, text, el) { if (!text) return; k._guide.push([String(name), text]); if (el && el.setAttribute) el.setAttribute('data-help', ''); };
     k.tools = function () { return fill(h('div', { class: 'viz-tools' }), null, [].slice.call(arguments)); };
-    k.button = function (label, fn, cls) { return h('button', { type: 'button', class: 'viz-btn' + (cls ? ' ' + cls : ''), onclick: fn, html: label }); };
+    k.button = function (label, fn, cls, help) {
+      var b = h('button', { type: 'button', class: 'viz-btn' + (cls ? ' ' + cls : ''), onclick: fn, html: label });
+      if (help) k.explain(b.textContent.trim(), help, b);
+      return b;
+    };
     k.input = function (o) {
       var inp = h('input', { type: 'text', value: o.value == null ? '' : o.value, placeholder: o.placeholder, spellcheck: 'false', autocomplete: 'off', 'aria-label': o.label });
       var fire = function () { o.on && o.on(inp.value, inp); };
       inp.addEventListener('change', fire);
       inp.addEventListener('keydown', function (e) { e.stopPropagation(); if (e.key === 'Enter') { inp.blur(); } });
       var f = h('label', { class: 'viz-field', style: { flex: o.grow === false ? '0 0 auto' : '1 1 ' + (o.width || 160) + 'px' } }, o.label, inp);
+      k.explain(o.name || o.label, o.help, f);
       f.input = inp;
       f.bad = function (yes) { inp.style.borderColor = yes ? 'var(--red)' : ''; };
       return f;
@@ -119,12 +129,15 @@
       inp.addEventListener('input', function () { val.textContent = fmt(+inp.value); o.on && o.on(+inp.value); });
       inp.addEventListener('keydown', function (e) { e.stopPropagation(); });
       var f = h('label', { class: 'viz-field', style: { flex: '1 1 ' + (o.width || 150) + 'px' } }, h('span', o.label + ' ', val), inp);
+      k.explain(o.name || String(o.label).replace(/\s*[=:]\s*$/, ''), o.help, f);
       f.input = inp;
       f.set = function (v) { inp.value = v; val.textContent = fmt(+v); };
       return f;
     };
-    k.seg = function (options, value, on) {
+    /* opt: { name, help } — name defaults to the option labels joined with " / " */
+    k.seg = function (options, value, on, opt) {
       var wrap = h('div', { class: 'viz-seg', role: 'group' });
+      if (opt && opt.help) k.explain(opt.name || options.map(function (op) { return Array.isArray(op) ? op[1] : op; }).join(' / '), opt.help, wrap);
       options.forEach(function (op) {
         var v = Array.isArray(op) ? op[0] : op, label = Array.isArray(op) ? op[1] : op;
         var b = h('button', { type: 'button', text: label, class: v === value ? 'on' : '' });
@@ -491,6 +504,11 @@
       fig.dataset.ready = 'error';
       body.appendChild(h('p', { class: 'muted small', text: 'This visual failed to load.' }));
       console.error('viz "' + fig.dataset.viz + '" failed', err);
+    }
+    if (kit._guide.length) {
+      body.appendChild(h('details', { class: 'viz-guide', open: '' },
+        h('summary', 'What the controls do'),
+        h('dl', kit._guide.map(function (g) { return [h('dt', { text: g[0] }), h('dd', { html: g[1] })]; }))));
     }
     fig.addEventListener('keydown', kit._key);
     if ('IntersectionObserver' in window) new IntersectionObserver(function (es) { kit._visible(es[es.length - 1].isIntersecting); }).observe(fig);

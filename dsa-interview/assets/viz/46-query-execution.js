@@ -192,14 +192,15 @@ DSA.viz('p46-volcano', function (body, k) {
     vars.set({ 'rows read by scan': f.pulled + ' / ' + ages.length, 'rows to app': f.out.map(function (r) { return ages[r]; }).join(', ') || 'none' });
   }
 
-  var seg = k.seg([['filter', 'WHERE … LIMIT'], ['sort', 'WHERE … ORDER BY … LIMIT']], mode, function (v) { mode = v; rerun(); });
-  var inAges = k.input({ label: 'ages (4-10 numbers, 1-99)', value: ages.join(' '), width: 200, on: function (v) {
+  var seg = k.seg([['filter', 'WHERE … LIMIT'], ['sort', 'WHERE … ORDER BY … LIMIT']], mode, function (v) { mode = v; rerun(); }, { name: 'Query',
+    help: 'Picks the plan. <b>WHERE … LIMIT</b> is Limit → Filter → Seq Scan; the ORDER BY version adds a Sort node. Without Sort the scan stops after a few rows, because each row flows straight up to Limit. With Sort it reads every row, because Sort cannot return its first row before it has seen the last.' });
+  var inAges = k.input({ label: 'ages (4-10 numbers, 1-99)', name: 'Ages', value: ages.join(' '), width: 200, on: function (v) {
     var a = k.ints(v, { min: 1, max: 99, minLen: 4, maxLen: 10 }); inAges.bad(!a); if (a) { ages = a; rerun(); }
-  } });
-  var sT = k.slider({ label: 'filter age >', min: 10, max: 70, value: T, width: 140, on: function (v) { T = v; rerun(); } });
-  var sL = k.slider({ label: 'limit', min: 1, max: 5, value: LIM, width: 130, on: function (v) { LIM = v; rerun(); } });
+  }, help: 'The rows of the table, in storage order. The filter is fixed at age &gt; 30. Put ages above 30 at the front and the plan without Sort reads fewer rows; put them at the end and it reads almost the whole table, because Limit can stop only once enough rows have passed the filter.' });
+  var sL = k.slider({ label: 'limit', name: 'Limit', min: 1, max: 5, value: LIM, width: 130, on: function (v) { LIM = v; rerun(); },
+    help: 'How many rows the app wants. Without Sort, a higher limit makes the scan read further, until that many rows have passed the filter. With Sort, the "rows read by scan" chip shows every row whatever the limit, because the sort must finish first.' });
   body.appendChild(k.tools(seg));
-  body.appendChild(k.tools(inAges, sT, sL));
+  body.appendChild(k.tools(inAges, sL));
   body.appendChild(k.stage(svg, tape.el, bufTape.el, vars.el));
   body.appendChild(k.legend([['active', 'node running now'], ['compare', 'read, in flight'], ['done', 'passed the filter'], ['bad', 'dropped by the filter']]));
   var player = k.player({ frames: [], draw: draw, interval: 900 });
@@ -315,10 +316,11 @@ DSA.viz('p46-bitmap', function (body, k) {
     vars.set(v);
   }
 
-  var seg = k.seg([['index', 'Index scan'], ['bitmap', 'Bitmap scan']], mode, function (v) { mode = v; layout(); player.set(build()); });
-  var sM = k.slider({ label: 'matching rows', min: 4, max: 12, value: M, width: 140, on: function (v) { M = v; deal(); layout(); player.set(build()); } });
-  var bShuf = k.button('New TIDs', function () { deal(); layout(); player.set(build()); });
-  body.appendChild(k.tools(seg, sM, bShuf));
+  var seg = k.seg([['index', 'Index scan'], ['bitmap', 'Bitmap scan']], mode, function (v) { mode = v; layout(); player.set(build()); }, { name: 'Scan type',
+    help: '<b>Index scan</b> fetches heap pages in the order the index lists the rows, so it jumps back and forth and may read a page twice. <b>Bitmap scan</b> first marks the pages in a bitmap, then reads each marked page once, front to back. Compare the "page reads" chip.' });
+  var sM = k.slider({ label: 'matching rows', name: 'Matching rows', min: 4, max: 12, value: M, width: 140, on: function (v) { M = v; deal(); layout(); player.set(build()); },
+    help: 'How many rows match, dealt to random slots on the 8 pages. Raise it and the index scan gets more page reads and backward jumps, while the bitmap scan never passes 8 reads, because it reads each page at most once.' });
+  body.appendChild(k.tools(seg, sM));
   body.appendChild(k.stage(svg, vars.el));
   body.appendChild(k.legend([['active', 'now'], ['frontier', 'page already read'], ['done', 'row fetched'], ['compare', 'row being fetched']]));
   var player = k.player({ frames: [], draw: draw, interval: 1000 });
@@ -332,7 +334,7 @@ DSA.viz('p46-bitmap', function (body, k) {
    ------------------------------------------------------------------ */
 DSA.viz('p46-access', function (body, k) {
   var W = p46narrow() ? 340 : 440, H = 250, X0 = 46, X1 = W - 12, Y0 = 14, Y1 = 196;
-  var rows = 1e6, rpc = 4.0, corr = 0, covering = false, sIdx = 45;
+  var rows = 1e6, rpc = 4.0, corr = 0, sIdx = 45;
   var SEQ = 1.0, CPU_T = 0.01, CPU_I = 0.005, CPU_O = 0.0025, ECS = 524288;   // 4 GB of 8 kB pages
   var svg = k.s('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': 'cost of three access paths against selectivity' });
   var vars = k.vars({ flash: false });
@@ -353,8 +355,7 @@ DSA.viz('p46-access', function (body, k) {
     var N = rows, T = Math.ceil(N / 70), Ti = Math.ceil(N / 300), tup = Math.max(1, s * N);
     var seq = T * SEQ + N * (CPU_T + CPU_O);
     var idxPart = Math.ceil(s * Ti) * rpc + tup * (CPU_I + CPU_O) + Math.log2(N) * CPU_O;
-    var allvis = covering ? 0.95 : 0;
-    var pfMax = Math.ceil(ml(tup, T, Ti) * (1 - allvis)), pfMin = Math.ceil(Math.ceil(s * T) * (1 - allvis));
+    var pfMax = ml(tup, T, Ti), pfMin = Math.ceil(s * T);
     var maxIO = pfMax * rpc, minIO = pfMin > 0 ? rpc + Math.max(0, pfMin - 1) * SEQ : 0;
     var index = idxPart + maxIO + corr * corr * (minIO - maxIO) + tup * CPU_T;
     var pfB = Math.min(T, ml(tup, T, Ti));
@@ -362,7 +363,7 @@ DSA.viz('p46-access', function (body, k) {
     var bitmap = idxPart + pfB * cpp + tup * (CPU_T + CPU_O) + 0.1 * CPU_O * tup;
     return { seq: seq, index: index, bitmap: bitmap, T: T };
   }
-  var CURVES = [['seq', 'Seq Scan', 'var(--v-bad)'], ['bitmap', 'Bitmap', 'var(--v-done)'], ['index', covering ? 'Index Only' : 'Index Scan', 'var(--accent)']];
+  var CURVES = [['seq', 'Seq Scan', 'var(--v-bad)'], ['bitmap', 'Bitmap', 'var(--v-done)'], ['index', 'Index Scan', 'var(--accent)']];
 
   function render() {
     svg.textContent = '';
@@ -387,7 +388,6 @@ DSA.viz('p46-access', function (body, k) {
     svg.appendChild(k.s('line', { class: 'p46-axis', x1: X0, x2: X1, y1: Y1, y2: Y1 }));
     svg.appendChild(k.s('line', { class: 'p46-axis', x1: X0, x2: X0, y1: Y0, y2: Y1 }));
     svg.appendChild(k.s('text', { class: 'p46-lab mid', x: (X0 + X1) / 2, y: Y1 + 34, text: 'share of rows that match (log scale)' }));
-    CURVES[2][1] = covering ? 'Index Only' : 'Index Scan';
     CURVES.forEach(function (cv) {
       var d = pts[cv[0]].map(function (p, j) { return (j ? 'L' : 'M') + X(p[0]).toFixed(1) + ',' + Y(p[1]).toFixed(1); }).join(' ');
       svg.appendChild(k.s('path', { class: 'p46-curve', d: d, style: 'stroke:' + cv[2] }));
@@ -395,7 +395,7 @@ DSA.viz('p46-access', function (body, k) {
     var cur = costs(selOf(sIdx));
     svg.appendChild(k.s('line', { class: 'p46-mark', x1: X(sIdx), x2: X(sIdx), y1: Y0, y2: Y1 }));
     var best = ['seq', 'index', 'bitmap'].reduce(function (a, b) { return cur[a] <= cur[b] ? a : b; });
-    var names = { seq: 'Seq Scan', index: covering ? 'Index Only Scan' : 'Index Scan', bitmap: 'Bitmap Heap Scan' };
+    var names = { seq: 'Seq Scan', index: 'Index Scan', bitmap: 'Bitmap Heap Scan' };
     // legend inside the plot, top-left
     CURVES.forEach(function (cv, j) {
       var y = Y0 + 12 + j * 16;
@@ -412,14 +412,14 @@ DSA.viz('p46-access', function (body, k) {
       (ci != null ? names.index + ' stops beating the seq scan near ' + pctOf(ci) : names.index + ' never loses to the seq scan here') + '; ' +
       (cb != null ? 'the bitmap scan near ' + pctOf(cb) + '.' : 'the bitmap scan never does.');
   }
-  var sS = k.slider({ label: 'matching rows', min: 0, max: 100, value: sIdx, width: 160, fmt: function (i) { var v = selOf(i) * 100; return v >= 1 ? v.toFixed(0) + '%' : v >= 0.01 ? v.toFixed(2) + '%' : v.toFixed(3) + '%'; }, on: function (v) { sIdx = v; render(); } });
-  var sC = k.slider({ label: 'correlation', min: 0, max: 10, value: 0, width: 140, fmt: function (v) { return (v / 10).toFixed(1); }, on: function (v) { corr = v / 10; render(); } });
-  var segN = k.seg([[1e6, '1M rows'], [1e8, '100M rows']], rows, function (v) { rows = v; render(); });
-  var segR = k.seg([[4, 'random_page_cost 4'], [1.1, '1.1 (SSD)']], rpc, function (v) { rpc = v; render(); });
-  var segI = k.seg([[false, 'needs other columns'], [true, 'index covers query']], covering, function (v) { covering = v; render(); });
+  var sS = k.slider({ label: 'matching rows', name: 'Matching rows', min: 0, max: 100, value: sIdx, width: 160, fmt: function (i) { var v = selOf(i) * 100; return v >= 1 ? v.toFixed(0) + '%' : v >= 0.01 ? v.toFixed(2) + '%' : v.toFixed(3) + '%'; }, on: function (v) { sIdx = v; render(); },
+    help: 'The share of the 1M rows that the WHERE condition keeps (log scale). Slide right and the index scan curve climbs past the flat seq scan line, because each extra match can cost another random page read, while a seq scan reads every page once whatever matches.' });
+  var sC = k.slider({ label: 'correlation', name: 'Correlation', min: 0, max: 10, value: 0, width: 140, fmt: function (v) { return (v / 10).toFixed(1); }, on: function (v) { corr = v / 10; render(); },
+    help: 'How closely the physical row order follows the index order: 0 means scattered, 1.0 means stored in key order. Raise it and the index scan curve drops, because the matching rows now sit on neighbouring pages and are read almost in sequence.' });
+  var segR = k.seg([[4, 'random_page_cost 4'], [1.1, '1.1 (SSD)']], rpc, function (v) { rpc = v; render(); }, { name: 'random_page_cost',
+    help: 'The planner\'s price for one random page read; a sequential read costs 1.0. At 1.1, a common setting for SSDs, the index scan stays cheapest up to a much larger share of rows, because its random reads are no longer priced at four sequential ones.' });
   body.appendChild(k.tools(sS, sC));
-  body.appendChild(k.tools(segN, segR));
-  body.appendChild(k.tools(segI));
+  body.appendChild(k.tools(segR));
   body.appendChild(k.stage(svg, vars.el));
   body.appendChild(out);
   render();
@@ -554,15 +554,20 @@ DSA.viz('p46-join', function (body, k) {
     outEl.innerHTML = 'output keys: <b>' + (f.out.join(' ') || '–') + '</b>';
   }
 
-  var seg = k.seg([['nl', 'Nested loop'], ['hash', 'Hash join'], ['merge', 'Merge join']], mode, function (v) { mode = v; lastShape = ''; player.set(build()); });
-  function field(label, val, set) {
-    var f = k.input({ label: label, value: val.join(' '), width: 150, on: function (v) {
+  var seg = k.seg([['nl', 'Nested loop'], ['hash', 'Hash join'], ['merge', 'Merge join']], mode, function (v) { mode = v; lastShape = ''; player.set(build()); }, { name: 'Join method',
+    help: '<b>Nested loop</b> compares every R row with every S row. <b>Hash join</b> puts S into 4 buckets, then compares each R row with one bucket only. <b>Merge join</b> sorts both sides and walks them together. All three give the same result rows; the "comparisons" chip shows the work each one does.' });
+  function field(label, val, set, name, help) {
+    var f = k.input({ label: label, name: name, help: help, value: val.join(' '), width: 150, on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 1, maxLen: 8 }); f.bad(!a); if (a) { set(a); lastShape = ''; player.set(build()); }
     } });
     return f;
   }
   body.appendChild(k.tools(seg));
-  body.appendChild(k.tools(field('R keys (1-8, 0-99)', R, function (a) { R = a; }), field('S keys (1-8, 0-99)', S, function (a) { S = a; })));
+  body.appendChild(k.tools(
+    field('R keys (1-8, 0-99)', R, function (a) { R = a; }, 'R keys',
+      'The join keys of table R, the side that is looped over or probes. Give a key two copies in R and two in S: you get 2 × 2 = 4 result rows, and merge join has to step back to its mark to produce them.'),
+    field('S keys (1-8, 0-99)', S, function (a) { S = a; }, 'S keys',
+      'The join keys of table S, the side hash join builds its buckets from. Type keys with the same remainder mod 4 (such as 1 5 9 13) and they pile into one bucket, so every probe of that bucket compares more rows.')));
   body.appendChild(k.stage(svg, vars.el, outEl));
   body.appendChild(k.legend([['active', 'current row'], ['compare', 'compared, no match'], ['done', 'match'], ['frontier', 'bucket being filled']]));
   var player = k.player({ frames: [], draw: draw, interval: 900 });
@@ -615,7 +620,7 @@ DSA.viz('p46-joincost', function (body, k) {
       svg.appendChild(k.s('text', { class: 'p46-lab ink', x: X(v) + 6, y: y + 33, text: p46fmt(v) }));
     });
     svg.appendChild(k.s('text', { class: 'p46-lab', x: X0, y: Y0 + 4 * ROW + 16, text: 'cost, log scale (1 = one page read in order)' }));
-    vars.set({ outer: p46commas(m.R) + ' rows', inner: p46commas(m.S) + ' rows', 'hash batches': m.batches, 'sort passes': sorted ? 'none (sorted)' : m.passes || 'in memory' });
+    vars.set({ outer: p46commas(m.R) + ' rows', inner: p46commas(m.S) + ' rows', work_mem: mem + ' MB', 'hash batches': m.batches, 'sort passes': sorted ? 'none (sorted)' : m.passes || 'in memory' });
     var why = {
       nl: 'Both tables are tiny, so comparing every pair is cheapest.',
       inl: 'Few outer rows: one index lookup each beats reading the whole inner table.',
@@ -625,14 +630,16 @@ DSA.viz('p46-joincost', function (body, k) {
     out.firstChild.innerHTML = '<b>' + ALG.filter(function (a) { return a[0] === best; })[0][1] + '</b> wins. ' + why[best];
   }
   function exp(v) { var n = Math.pow(10, v); return p46fmt(n); }
-  var sO = k.slider({ label: 'outer rows', min: 1, max: 8, step: 0.5, value: ro, width: 140, fmt: exp, on: function (v) { ro = v; render(); } });
-  var sI = k.slider({ label: 'inner rows', min: 1, max: 8, step: 0.5, value: ri, width: 140, fmt: exp, on: function (v) { ri = v; render(); } });
-  var segM = k.seg([[4, 'work_mem 4MB'], [64, '64MB'], [1024, '1GB']], mem, function (v) { mem = v; render(); });
-  var segX = k.seg([[true, 'index on inner key'], [false, 'no index']], hasIdx, function (v) { hasIdx = v; render(); });
-  var segS = k.seg([[false, 'unsorted inputs'], [true, 'already sorted']], sorted, function (v) { sorted = v; render(); });
+  var sO = k.slider({ label: 'outer rows', name: 'Outer rows', min: 1, max: 8, step: 0.5, value: ro, width: 140, fmt: exp, on: function (v) { ro = v; render(); },
+    help: 'Rows on the driving side of the join (log scale). Drop it to about 10 and <b>Nested loop + index</b> wins, because 10 index lookups cost less than reading the inner table even once.' });
+  var sI = k.slider({ label: 'inner rows', name: 'Inner rows', min: 1, max: 8, step: 0.5, value: ri, width: 140, fmt: exp, on: function (v) { ri = v; render(); },
+    help: 'Rows on the other side. Hash join builds its table from the smaller side. Once that side no longer fits in hash memory (2 × the 4 MB <code>work_mem</code>), the "hash batches" chip doubles and the hash bar grows, because each batch is written to disk and read back.' });
+  var segX = k.seg([[true, 'index on inner key'], [false, 'no index']], hasIdx, function (v) { hasIdx = v; render(); }, { name: 'Index on the inner key',
+    help: 'Whether the inner table has an index on the join column. With <b>no index</b> the "Nested loop + index" bar disappears, so a small outer side can no longer do a few cheap lookups and another strategy wins.' });
+  var segS = k.seg([[false, 'unsorted inputs'], [true, 'already sorted']], sorted, function (v) { sorted = v; render(); }, { name: 'Input order',
+    help: 'Whether both inputs already arrive sorted on the join key, for example from index scans. <b>Already sorted</b> removes the merge join\'s two sorts, so its bar shrinks to one pass over each table and it often wins on big tables.' });
   body.appendChild(k.tools(sO, sI));
-  body.appendChild(k.tools(segM, segX));
-  body.appendChild(k.tools(segS));
+  body.appendChild(k.tools(segX, segS));
   body.appendChild(k.stage(svg, vars.el));
   body.appendChild(out);
   render();
@@ -734,13 +741,13 @@ DSA.viz('p46-extsort', function (body, k) {
     vars.set(v);
   }
   function rebuild() { player.set(mode === 'topn' ? buildTop() : buildSort()); }
-  var seg = k.seg([['sort', 'Full sort'], ['topn', 'LIMIT ' + KTOP]], mode, function (v) { mode = v; rebuild(); });
-  var inp = k.input({ label: 'rows (4-16 numbers, 0-99)', value: data.join(' '), width: 220, on: function (v) {
-    var a = k.ints(v, { min: 0, max: 99, minLen: 4, maxLen: 16 }); inp.bad(!a); if (a) { data = a; rebuild(); }
-  } });
-  var sM = k.slider({ label: 'memory (rows)', min: 2, max: 8, value: M, width: 140, on: function (v) { M = v; rebuild(); } });
-  var sF = k.slider({ label: 'fan-in', min: 2, max: 4, value: FAN, width: 130, on: function (v) { FAN = v; rebuild(); } });
-  body.appendChild(k.tools(seg, inp));
+  var seg = k.seg([['sort', 'Full sort'], ['topn', 'LIMIT ' + KTOP]], mode, function (v) { mode = v; rebuild(); }, { name: 'Query',
+    help: '<b>Full sort</b> sorts all 16 rows with an external merge sort. <b>LIMIT 3</b> needs only the 3 smallest, so it keeps a heap of 3 rows and drops the rest in one pass, with no temp files.' });
+  var sM = k.slider({ label: 'memory (rows)', name: 'Memory', min: 2, max: 8, value: M, width: 140, on: function (v) { M = v; rebuild(); },
+    help: 'How many rows fit in memory. Pass 0 writes one sorted run per memory load, so going from 4 to 2 doubles the runs (16 / 2 = 8) and adds a merge pass. At 8 there are only 2 runs. Full sort only.' });
+  var sF = k.slider({ label: 'fan-in', name: 'Fan-in', min: 2, max: 4, value: FAN, width: 130, on: function (v) { FAN = v; rebuild(); },
+    help: 'How many runs one merge step combines. Going from 2 to 4 merges the 4 runs in one pass instead of two, because each pass divides the number of runs by the fan-in. Full sort only.' });
+  body.appendChild(k.tools(seg));
   body.appendChild(k.tools(sM, sF));
   body.appendChild(k.stage(svg, vars.el));
   body.appendChild(k.legend([['active', 'loaded / taken'], ['compare', 'run fronts in the heap'], ['done', 'written'], ['bad', 'dropped']]));
@@ -832,12 +839,14 @@ DSA.viz('p46-estimate', function (body, k) {
     vars.set({ 'MCV list': st.mcv.length ? st.mcv.map(function (i) { return i + 1; }).join(', ') : 'none', 'histogram bounds': st.bounds.join(', '), estimate: p46commas(est) + ' rows', actual: p46commas(actual) + ' rows', off: err < 1.05 ? 'about right' : err.toFixed(1) + '×' });
     out.firstChild.innerHTML = '<code>WHERE x ' + (op === 'eq' ? '=' : '&lt;') + ' ' + val + '</code>: ' + e.how + ' Estimate ' + p46commas(est) + ', truth ' + p46commas(actual) + '.';
   }
-  var sSk = k.slider({ label: 'skew', min: 0, max: 20, value: skew * 10, width: 130, fmt: function (v) { return (v / 10).toFixed(1); }, on: function (v) { skew = v / 10; render(); } });
-  var sV = k.slider({ label: 'value', min: 1, max: NV, value: val, width: 140, on: function (v) { val = v; render(); } });
-  var segO = k.seg([['eq', 'x = value'], ['lt', 'x < value']], op, function (v) { op = v; render(); });
-  var segM = k.seg([[true, 'with MCV list'], [false, 'histogram only']], useMcv, function (v) { useMcv = v; render(); });
+  var segO = k.seg([['eq', 'x = value'], ['lt', 'x < value']], op, function (v) { op = v; render(); }, { name: 'Condition',
+    help: '<b>x = value</b> uses the MCV list, or an even share of the remaining rows. <b>x &lt; value</b> also uses the histogram: whole buckets below the value plus a straight-line part of the bucket it falls in. The shaded bars are the rows the condition really matches.' });
+  var segM = k.seg([[true, 'with MCV list'], [false, 'histogram only']], useMcv, function (v) { useMcv = v; render(); }, { name: 'Statistics',
+    help: 'Whether ANALYZE keeps a most-common-values list. With <b>histogram only</b>, try x = 1: the estimate is several times too low, because the planner now assumes all 20 values are equally common, while value 1 holds far more rows than the rest.' });
+  var sV = k.slider({ label: 'value', name: 'Value', min: 1, max: NV, value: val, width: 140, on: function (v) { val = v; render(); },
+    help: 'The constant in the condition, from 1 (most common) to 20 (rarest). Under x &lt; value, drag it through one histogram bucket: the estimate grows in a straight line, while the truth jumps by each bar\'s height.' });
   body.appendChild(k.tools(segO, segM));
-  body.appendChild(k.tools(sV, sSk));
+  body.appendChild(k.tools(sV));
   body.appendChild(k.stage(svg, vars.el));
   body.appendChild(k.legend([['frontier', 'value in the MCV list'], [null, 'other values (histogram)']]));
   body.appendChild(out);
@@ -910,10 +919,11 @@ DSA.viz('p46-dp', function (body, k) {
     grid.set({ v: function (r, c) { return f.v[r][c]; }, cls: function (r) { return f.hot[r] || (f.v[r][0] != null ? null : 'empty'); } });
     vars.set({ 'splits tried': f.tried });
   }
-  var inp = k.input({ label: 'rows in A B C D (1-1000000)', value: card.join(' '), width: 220, on: function (v) {
+  var inp = k.input({ label: 'rows in A B C D (1-1000000)', name: 'Table sizes', value: card.join(' '), width: 220, on: function (v) {
     var a = k.ints(v, { min: 1, max: 1000000, minLen: 4, maxLen: 4 }); inp.bad(!a); if (a) { card = a; player.set(build()); }
-  } });
-  var seg = k.seg([['chain', 'chain A-B-C-D'], ['star', 'star around A']], shape, function (v) { shape = v; player.set(build()); });
+  }, help: 'Rows in A, B, C and D. A plan\'s cost adds up the rows of every intermediate result, so sizes decide the order. Make B 1000000 and the winner in the last row changes from (((D C) B) A) to ((D C) (B A)): B is joined to A alone, and only at the end.' });
+  var seg = k.seg([['chain', 'chain A-B-C-D'], ['star', 'star around A']], shape, function (v) { shape = v; player.set(build()); }, { name: 'Join graph',
+    help: 'Which tables have a join condition. <b>Chain</b>: A-B, B-C, C-D. <b>Star</b>: every table joins only A, so a split such as C ⋈ D becomes a cross product. The DP still prices it, and picks it when the tables are small enough.' });
   body.appendChild(k.tools(inp, seg));
   body.appendChild(k.stage(wrap, vars.el));
   body.appendChild(k.legend([['active', 'subset being planned'], ['compare', 'the two halves tried'], ['done', 'best plan stored'], ['path', 'final answer']]));
@@ -967,6 +977,7 @@ DSA.viz('p46-mvcc', function (body, k) {
       return say(t + ' runs BEGIN. PostgreSQL gives it a transaction id (xid) only when it first writes; a reader never needs one.');
     }
     if (!tx) return say(t + ' has no open transaction. Press BEGIN first.');
+    if (tx.failed && what !== 'commit') return say(t + '\'s transaction failed, so PostgreSQL ignores every command until it ends. Press COMMIT on ' + t + '.');
     if (what === 'read') {
       var sn = stmtSnap(t), v = seen(t);
       return say(t + ' runs SELECT with snapshot {xmin ' + sn.xmin + ', xmax ' + sn.xmax + ', running [' + sn.xip.join(', ') + ']}: transactions in that list or at ' + sn.xmax + ' and above count as not committed. It sees balance <b>' + v + '</b>.');
@@ -974,11 +985,11 @@ DSA.viz('p46-mvcc', function (body, k) {
     if (what === 'update') {
       var sn2 = stmtSnap(t), me = tx.xid || -1;
       var mine = S.versions.filter(function (x) { return visible(x, sn2, me); })[0];
-      var latest = S.versions.filter(function (x) { return !x.xmax || S.clog[x.xmax] === 'A'; })[0];
+      var latest = S.versions.filter(function (x) { return !x.xmax; })[0];
       var locker = S.versions.filter(function (x) { return x.xmax && S.clog[x.xmax] === 'R' && x.xmax !== tx.xid; })[0];
-      if (locker) return say(t + '\'s UPDATE has to <b>wait</b>: transaction ' + locker.xmax + ' (' + other + ') has already updated this row and not finished. PostgreSQL blocks until it commits or aborts. Commit or abort ' + other + ', then try again.');
+      if (locker) return say(t + '\'s UPDATE has to <b>wait</b>: transaction ' + locker.xmax + ' (' + other + ') has already updated this row and not finished. PostgreSQL blocks until it commits or aborts. COMMIT ' + other + ', then try again.');
       if (mine !== latest && mine) {
-        if (S.iso === 'rr') return say('ERROR: <b>could not serialize access due to concurrent update</b>. Under Repeatable Read, ' + t + '\'s snapshot shows a version someone else already replaced. The app must retry the transaction.');
+        if (S.iso === 'rr') { tx.failed = true; return say('ERROR: <b>could not serialize access due to concurrent update</b>. Under Repeatable Read, ' + t + '\'s snapshot shows a version someone else already replaced. The transaction is now failed: press COMMIT to end it, and the app must retry it from BEGIN.'); }
       }
       if (S.versions.length >= MAXV) return say('This demo page is full. Run VACUUM to free the dead versions first.');
       if (!tx.xid) { tx.xid = S.next++; S.clog[tx.xid] = 'R'; if (tx.snap) tx.snap.xip = tx.snap.xip; }
@@ -988,20 +999,16 @@ DSA.viz('p46-mvcc', function (body, k) {
       S.versions.push(nv);
       return say(t + ' (xid ' + tx.xid + ') runs <code>UPDATE … SET balance = balance + 10</code>. Nothing is overwritten: the old version gets xmax = ' + tx.xid + ' and a new version ' + nv.val + ' is added with xmin = ' + tx.xid + '. ' + (S.iso === 'rc' && mine !== latest ? 'Read Committed re-reads the newest committed version first, so it adds to ' + base.val + '.' : ''));
     }
-    if (what === 'commit' || what === 'abort') {
-      if (tx.xid) S.clog[tx.xid] = what === 'commit' ? 'C' : 'A';
+    if (what === 'commit') {
       S.tx[t] = null;
-      return say(t + (what === 'commit' ? ' commits. Its versions do not move: the commit log now says xid ' + (tx.xid || '(none)') + ' committed, and that changes who sees what.' : ' aborts. Nothing is undone in the table: the commit log marks xid ' + (tx.xid || '(none)') + ' aborted, so its new versions become invisible to everyone and its xmax marks are ignored.'));
+      if (tx.failed) return say(t + ' ends. COMMIT on a failed transaction acts as ROLLBACK; ' + t + ' had written nothing, so the table does not change.');
+      if (tx.xid) S.clog[tx.xid] = 'C';
+      return say(t + ' commits. ' + (tx.xid ? 'Its versions do not move: the commit log now says xid ' + tx.xid + ' committed, and that changes who sees what.' : 'It never wrote, so it had no xid and nothing in the table changes.'));
     }
   }
   function vacuum() {
     var h = horizon(), before = S.versions.length;
-    S.versions = S.versions.filter(function (v) {
-      if (S.clog[v.xmin] === 'A') return false;
-      if (v.xmax && S.clog[v.xmax] === 'C' && v.xmax < h) return false;
-      return true;
-    });
-    S.versions.forEach(function (v) { if (v.xmax && S.clog[v.xmax] === 'A') v.xmax = 0; });
+    S.versions = S.versions.filter(function (v) { return !(v.xmax && S.clog[v.xmax] === 'C' && v.xmax < h); });
     var gone = before - S.versions.length;
     say('VACUUM with horizon ' + h + ' (the oldest transaction or snapshot still running): ' + (gone ? 'removed <b>' + gone + '</b> version' + (gone > 1 ? 's' : '') + ' that no running or future transaction can see.' : 'nothing to remove. A version deleted by a transaction at or after the horizon may still be visible to someone, so it stays.'));
   }
@@ -1015,34 +1022,41 @@ DSA.viz('p46-mvcc', function (body, k) {
     ['T1', 'T2'].forEach(function (t) { var tx = S.tx[t]; sn[t] = tx ? ((S.iso === 'rr' && tx.snap) ? tx.snap : snapshot()) : null; me[t] = tx ? (tx.xid || -1) : -1; });
     var h = horizon();
     vs.forEach(function (v, i) {
-      var y = Y + i * RH, dead = (v.xmax && S.clog[v.xmax] === 'C' && v.xmax < h) || S.clog[v.xmin] === 'A';
-      var st2 = S.clog[v.xmin] === 'A' ? 'bad' : dead ? 'dim' : (!v.xmax || S.clog[v.xmax] === 'A') ? 'done' : null;
+      var y = Y + i * RH, dead = v.xmax && S.clog[v.xmax] === 'C' && v.xmax < h;
+      var st2 = dead ? 'dim' : !v.xmax ? 'done' : null;
       var bg = p46cell(k, 6, y, W - 12, RH - 4, '');
       bg.state(st2); svg.appendChild(bg);
       function t(x, s, cls) { svg.appendChild(k.s('text', { class: 'p46-lab ' + (cls || 'ink'), x: x, y: y + RH / 2 - 1, 'dominant-baseline': 'central', text: s })); }
       t(cols[0], String(i + 1)); t(cols[1], String(v.val));
-      t(cols[2], v.xmin + (S.clog[v.xmin] === 'R' ? '*' : S.clog[v.xmin] === 'A' ? '✗' : ''));
-      t(cols[3], v.xmax ? v.xmax + (S.clog[v.xmax] === 'R' ? '*' : S.clog[v.xmax] === 'A' ? '✗' : '') : '0');
+      t(cols[2], v.xmin + (S.clog[v.xmin] === 'R' ? '*' : ''));
+      t(cols[3], v.xmax ? v.xmax + (S.clog[v.xmax] === 'R' ? '*' : '') : '0');
       ['T1', 'T2'].forEach(function (tt, j) { if (sn[tt] && visible(v, sn[tt], me[tt])) t(cols[4 + j] + 14, '✓'); });
     });
     var v2 = {};
     ['T1', 'T2'].forEach(function (t) {
       var tx = S.tx[t];
-      v2[t] = tx ? (tx.xid ? 'xid ' + tx.xid : 'no xid yet') + ', sees ' + seen(t) : 'idle';
+      v2[t] = tx ? (tx.failed ? 'failed, press COMMIT' : (tx.xid ? 'xid ' + tx.xid : 'no xid yet') + ', sees ' + seen(t)) : 'idle';
     });
     v2.isolation = S.iso === 'rc' ? 'Read Committed' : 'Repeatable Read';
     v2['VACUUM horizon'] = h;
     vars.set(v2);
   }
   function btn(t, what, label) { return k.button(label, function () { act(t, what); render(); }); }
-  var isoSeg = k.seg([['rc', 'Read Committed'], ['rr', 'Repeatable Read']], 'rc', function (v) { S.iso = v; reset(); S.iso = v; render(); });
-  body.appendChild(k.tools(k.h('span', { class: 'viz-label', text: 'T1' }), btn('T1', 'begin', 'BEGIN'), btn('T1', 'read', 'SELECT'), btn('T1', 'update', '+10'), btn('T1', 'commit', 'COMMIT'), btn('T1', 'abort', 'ROLLBACK')));
-  body.appendChild(k.tools(k.h('span', { class: 'viz-label', text: 'T2' }), btn('T2', 'begin', 'BEGIN'), btn('T2', 'read', 'SELECT'), btn('T2', 'update', '+10'), btn('T2', 'commit', 'COMMIT'), btn('T2', 'abort', 'ROLLBACK')));
-  body.appendChild(k.tools(k.button('VACUUM', function () { vacuum(); render(); }, 'primary'), k.button('Reset', function () { reset(); render(); }), isoSeg));
+  function session(t) { return k.tools(k.h('span', { class: 'viz-label', text: t }), btn(t, 'begin', 'BEGIN'), btn(t, 'read', 'SELECT'), btn(t, 'update', '+10'), btn(t, 'commit', 'COMMIT')); }
+  var row1 = session('T1'), row2 = session('T2');
+  k.explain('T1 buttons', 'One database session. <b>BEGIN</b> opens a transaction, <b>SELECT</b> reads the balance through its snapshot, <b>+10</b> runs an UPDATE, <b>COMMIT</b> ends it. Watch the table: +10 adds a new row version instead of overwriting, and the ✓ columns show which version each session can see.', row1);
+  k.explain('T2 buttons', 'A second session with the same four steps, so you can interleave them. SELECT on T2 while T1 has an uncommitted +10: T2 still sees 100, because T1\'s xid is still running in T2\'s snapshot. Press +10 on both and the second one waits for the first.', row2);
+  var bVac = k.button('VACUUM', function () { vacuum(); render(); }, 'primary',
+    'Removes versions that no one can see any more: replaced by a committed update older than the horizon (the oldest snapshot still in use). Under Repeatable Read, run it while T2 is open and the old version stays; run it after T2 commits and the old version goes.');
+  var isoSeg = k.seg([['rc', 'Read Committed'], ['rr', 'Repeatable Read']], 'rc', function (v) { S.iso = v; reset(); S.iso = v; render(); }, { name: 'Isolation level',
+    help: 'When a session takes its snapshot. <b>Read Committed</b> takes a new one for every statement, so T2\'s second SELECT sees T1\'s commit. <b>Repeatable Read</b> keeps the first one until COMMIT, so T2 keeps seeing 100 and holds VACUUM back. Switching starts the demo over.' });
+  body.appendChild(row1);
+  body.appendChild(row2);
+  body.appendChild(k.tools(bVac, k.button('Reset', function () { reset(); render(); }), isoSeg));
   body.appendChild(msg);
   body.appendChild(k.stage(svg, vars.el));
-  body.appendChild(k.legend([['done', 'newest version'], ['dim', 'dead to everyone: VACUUM can remove it'], ['bad', 'written by an aborted transaction']]));
-  body.appendChild(k.h('p', { class: 'p46-muted', text: '* = that transaction is still running, ✗ = it aborted. ✓ = visible to that session: to its snapshot under Repeatable Read, to its next statement under Read Committed.' }));
+  body.appendChild(k.legend([['done', 'newest version'], ['dim', 'dead to everyone: VACUUM can remove it']]));
+  body.appendChild(k.h('p', { class: 'p46-muted', text: '* = that transaction is still running. ✓ = visible to that session: to its snapshot under Repeatable Read, to its next statement under Read Committed.' }));
   reset(); render();
 });
 
@@ -1077,9 +1091,9 @@ DSA.viz('p46-paging', function (body, k) {
     vars.set({ 'OFFSET reads': p46commas(off + size) + ' rows', 'keyset reads': size + ' rows' });
     out.firstChild.innerHTML = 'Page ' + page + ' with <code>LIMIT ' + size + ' OFFSET ' + p46commas(off) + '</code>: the executor produces ' + p46commas(off + size) + ' rows and throws the first ' + p46commas(off) + ' away. With <code>WHERE (created_at, id) &lt; (:lastCreatedAt, :lastId) … LIMIT ' + size + '</code> it descends the index once and reads ' + size + '.';
   }
-  var sP = k.slider({ label: 'page', min: 1, max: MAXP, value: page, width: 160, on: function (v) { page = v; render(); } });
-  var segS = k.seg([[20, '20 per page'], [100, '100 per page']], size, function (v) { size = v; render(); });
-  body.appendChild(k.tools(sP, segS));
+  var sP = k.slider({ label: 'page', name: 'Page', min: 1, max: MAXP, value: page, width: 160, on: function (v) { page = v; render(); },
+    help: 'Which page of 20 rows the reader opens. Drag it up and the OFFSET line climbs (page 5,000 reads 100,000 rows), because the database must produce and throw away every row before the page. Keyset stays at 20, because it jumps straight to the last key seen.' });
+  body.appendChild(k.tools(sP));
   body.appendChild(k.stage(svg, vars.el));
   body.appendChild(out);
   render();
