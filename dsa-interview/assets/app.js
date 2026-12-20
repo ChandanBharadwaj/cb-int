@@ -192,17 +192,39 @@
 
 /* ---------- 4. Progress tracking ----------
    Everything stays in this browser, under one localStorage key. Nothing is sent anywhere.
-   Shape: { done: { slug: { t, q: [question text] } }, last: { slug, title, id, t }, seen: { 'slug#n': t } }
+   Shape: { done: { slug: { t, q: [question text] } }, last: { slug, title, id, t },
+            rev: { 'slug#n': { box, due } } }   (seen: legacy, still read)
+   Review uses spaced repetition (Leitner boxes): "Got it" moves a question to the next box and
+   schedules it 1, 3, 7, 16, 35 or 90 days out; "Again" sends it back to box 0, due in 10 minutes.
    Topic pages: a "Mark done" bar above the pager, check questions get ids check-1..n,
    and the reading position is saved as the last section heading passed.
    Index: ticks on topic cards, per-part progress bars, resume link, review queue. */
 (function () {
   var KEY = 'dsa-progress';
-  function load() { try { var o = JSON.parse(localStorage.getItem(KEY)) || {}; o.done = o.done || {}; o.seen = o.seen || {}; return o; } catch (e) { return { done: {}, seen: {} }; } }
+  function load() { try { var o = JSON.parse(localStorage.getItem(KEY)) || {}; o.done = o.done || {}; o.seen = o.seen || {}; o.rev = o.rev || {}; return o; } catch (e) { return { done: {}, seen: {}, rev: {} }; } }
   function save(o) { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) { /* private mode or full: progress is optional */ } }
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function txt(n) { return (n.textContent || '').replace(/\s+/g, ' ').trim(); }
-  window.DSAProgress = { load: load, save: save, KEY: KEY };
+  var DAY = 864e5, GAPS = [1, 3, 7, 16, 35, 90];
+  function rate(key, good) {
+    var o = load(), r = o.rev[key] || { box: -1, due: 0 };
+    r.box = good ? Math.min(r.box + 1, GAPS.length - 1) : 0;
+    r.due = Date.now() + (good ? GAPS[r.box] * DAY : 10 * 60 * 1000);
+    o.rev[key] = r; save(o); return r;
+  }
+  function when(due) {
+    var d = due - Date.now();
+    if (d <= 0) return 'due now';
+    if (d < 3600e3) return 'back in ' + Math.max(1, Math.round(d / 60e3)) + ' min';
+    if (d < DAY) return 'back in ' + Math.round(d / 3600e3) + ' h';
+    var n = Math.round(d / DAY); return 'back in ' + n + ' day' + (n > 1 ? 's' : '');
+  }
+  function rateBar(key) {
+    var r = load().rev[key];
+    return '<span class="rate" data-key="' + key + '"><button type="button" class="viz-btn rate-good">Got it</button>' +
+      '<button type="button" class="viz-btn rate-again">Again</button><span class="rate-when">' + (r ? when(r.due) : 'not reviewed yet') + '</span></span>';
+  }
+  window.DSAProgress = { load: load, save: save, rate: rate, KEY: KEY };
 
   function onTopicPage(slug) {
     var checks = [].slice.call(document.querySelectorAll('details.check'));
@@ -231,6 +253,22 @@
       save(o); paint();
     });
     paint();
+    function rateChecks() {
+      var on = !!load().done[slug];
+      checks.forEach(function (d, i) {
+        var old = d.querySelector('.rate-row'); if (old) old.remove();
+        if (!on) return;
+        var row = el('div', 'rate-row', '<span class="k">Did you know it?</span> ' + rateBar(slug + '#' + (i + 1)));
+        d.appendChild(row);
+      });
+    }
+    rateChecks();
+    btn.addEventListener('click', rateChecks);
+    document.addEventListener('click', function (e) {
+      var b = e.target.closest && e.target.closest('.rate button'); if (!b) return;
+      var wrap = b.closest('.rate'), r = rate(wrap.getAttribute('data-key'), b.classList.contains('rate-good'));
+      wrap.querySelector('.rate-when').textContent = when(r.due);
+    });
     if (pager) pager.parentNode.insertBefore(bar, pager); else (document.querySelector('.wrap') || document.body).appendChild(bar);
 
     var heads = [].slice.call(document.querySelectorAll('h2[id]')), ticking = false;
@@ -268,29 +306,47 @@
         '<div class="viz-meter" style="--pct:' + pct + '%" role="progressbar" aria-valuemin="0" aria-valuemax="' + p.total + '" aria-valuenow="' + p.done + '" aria-label="' + p.name + ' pages done"><i></i></div></div>';
     }).join('') + '</div>';
 
-    var qs = [];
+    var qs = [], now = Date.now(), later = [];
     Object.keys(o.done).forEach(function (slug) {
-      (o.done[slug].q || []).forEach(function (q, i) { if (q) qs.push({ key: slug + '#' + (i + 1), slug: slug, n: i + 1, q: q, title: o.done[slug].title || slug, seen: o.seen[slug + '#' + (i + 1)] || 0 }); });
+      (o.done[slug].q || []).forEach(function (q, i) {
+        if (!q) return;
+        var key = slug + '#' + (i + 1), r = o.rev[key];
+        var x = { key: key, slug: slug, n: i + 1, q: q, title: o.done[slug].title || slug, due: r ? r.due : (o.seen[key] || 0) };
+        (!r || r.due <= now ? qs : later).push(x);
+      });
     });
-    qs.sort(function (a, b) { return a.seen - b.seen || a.n - b.n || (a.slug < b.slug ? -1 : 1); }); // oldest first, then one per page in turn
+    // most overdue first; among never-reviewed ones, one question per page in turn
+    qs.sort(function (a, b) { return a.due - b.due || a.n - b.n || (a.slug < b.slug ? -1 : 1); });
     if (qs.length) {
-      html += '<div class="review"><div class="k">Review queue: ' + qs.length + ' question' + (qs.length > 1 ? 's' : '') + ' from pages you finished, least recently opened first</div><ol>' +
+      html += '<div class="review"><div class="k">Review: ' + qs.length + ' due now' + (later.length ? ' · ' + later.length + ' scheduled later' : '') +
+        '</div><p class="small muted review-how">Answer in your head, open it to check, then press Got it (it comes back in 1, 3, 7… days) or Again (10 minutes).</p><ol>' +
         qs.slice(0, 5).map(function (x) {
-          return '<li><a data-key="' + x.key + '" href="pages/' + x.slug + '.html#check-' + x.n + '">' + x.q.replace(/</g, '&lt;') + '</a><span class="from">' + x.title.replace(/</g, '&lt;') + '</span></li>';
+          return '<li><a data-key="' + x.key + '" href="pages/' + x.slug + '.html#check-' + x.n + '">' + x.q.replace(/</g, '&lt;') + '</a><span class="from">' +
+            x.title.replace(/</g, '&lt;') + '</span>' + rateBar(x.key) + '</li>';
         }).join('') + '</ol></div>';
+    } else if (later.length) {
+      var next = Math.min.apply(null, later.map(function (x) { return x.due; }));
+      html += '<p class="review-empty">Nothing to review right now. ' + later.length + ' question' + (later.length > 1 ? 's are' : ' is') + ' scheduled; the next one is ' + when(next) + '.</p>';
     } else {
       html += '<p class="review-empty">Mark a page done at its end and its check-yourself questions show up here for review.</p>';
     }
     html += '<button type="button" class="linklike prog-reset">Clear my progress</button>';
     panel.innerHTML = html;
     panel.hidden = false;
+    if (panel.__wired) return;
+    panel.__wired = true;
     panel.addEventListener('click', function (e) {
-      var a = e.target.closest && e.target.closest('a[data-key]');
-      if (a) { var s = load(); s.seen[a.getAttribute('data-key')] = Date.now(); save(s); }
+      var rb = e.target.closest && e.target.closest('.rate button');
+      if (rb) {
+        var w = rb.closest('.rate'), r = rate(w.getAttribute('data-key'), rb.classList.contains('rate-good'));
+        var li = w.closest('li'); w.querySelector('.rate-when').textContent = when(r.due);
+        if (li && r.due > Date.now()) { li.classList.add('rated'); setTimeout(function () { onIndex(panel); }, 700); }
+        return;
+      }
       if (e.target.classList.contains('prog-reset') && confirm('Clear all ticks, the resume point and the review queue in this browser?')) {
         try { localStorage.removeItem(KEY); } catch (err) {}
         cards.forEach(function (c) { c.classList.remove('is-done'); var t = c.querySelector('.done-tick'); if (t) t.remove(); });
-        onIndex(panel);
+        panel.__wired = false; onIndex(panel);
       }
     });
   }

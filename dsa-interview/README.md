@@ -37,7 +37,7 @@ Data structures and algorithms for a working Java engineer: the interview patter
 
 **Interactive visuals.** Each page has its own widgets, built for its algorithm rather than forced into one format: played traces with a code marker, things you drag or tap, sliders that show a trade-off, and live simulations. Every widget runs the real algorithm on input you type. The site has light and dark themes, and diagram text stays readable on a phone.
 
-**Progress tracking.** Mark a page done at its end. The index then ticks it, shows a progress bar per part, offers to resume where you left off, and builds a review queue from the check-yourself questions of finished pages. It is stored only in your browser.
+**Progress tracking.** Mark a page done at its end. The index then ticks it, shows a progress bar per part, offers to resume where you left off, and builds a review queue from the check-yourself questions of finished pages. Rate each one Got it or Again: spaced repetition brings it back after 1, 3, 7, 16, 35 or 90 days, or in 10 minutes if you missed it. It is stored only in your browser.
 
 **Every page** explains the problem in plain words first, then the idea, the picture and the rule. It then gives Java templates, real-world uses, worked problems (Part 1) or system-design questions (Part 2), check-yourself questions and a glossary.
 
