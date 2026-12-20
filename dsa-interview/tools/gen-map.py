@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerates pages/27-problem-map.html from the anchored problem blocks on all
 topic pages. Run from the repo root after adding problems:  python3 tools/gen-map.py
-Every <details class="sol" id="..."> on pages 01-24, 26 and 28-51 becomes one table row;
+Every <details class="sol" id="..."> on pages 01-24, 26 and 28-54 becomes one table row;
 the "why this concept" cue comes from CUES below (add a line per new problem)."""
 import re, glob, sys
 
@@ -440,6 +440,9 @@ PART2 = [
     ('49', '49-builds-dependencies.html',      'Builds and dependencies'),
     ('50', '50-security-algorithms.html',      'Security algorithms'),
     ('51', '51-collaborative-editing.html',    'Collaborative editing'),
+    ('52', '52-connection-pools-backpressure.html', 'Connection pools and backpressure'),
+    ('53', '53-retrieval-for-agents.html',     'Retrieval for AI agents'),
+    ('54', '54-observability-math.html',       'Observability maths'),
 ]
 
 HEAD = """<!DOCTYPE html>

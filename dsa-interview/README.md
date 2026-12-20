@@ -10,7 +10,7 @@ Data structures and algorithms for a working Java engineer: the interview patter
 
 **Part 1: interview core (pages 00 to 27 and 42 to 45).** Foundations, then arrays and core patterns, sorting and binary search, lists, stacks and queues, recursion, trees, heaps and tries, strings, graphs and shortest paths, dynamic programming and greedy, bits, math and advanced structures. Page 25 bridges to Part 2 by following one request through a real system. Page 26 is the interview playbook, with decision tools and a study planner. Pages 42 to 45 are advanced interview topics, read after page 26: game theory, randomized algorithms, advanced trees (binary lifting, heavy-light decomposition, rerooting) and advanced range queries (square-root decomposition, Mo's algorithm, persistent segment trees). Page 27 is the problem map, generated from every worked problem on the site.
 
-**Part 2: production algorithms (pages 28 to 41 and 46 to 51).**
+**Part 2: production algorithms (pages 28 to 41 and 46 to 54).**
 
 | Page | Topic |
 |---|---|
@@ -34,6 +34,9 @@ Data structures and algorithms for a working Java engineer: the interview patter
 | 49 | Builds and dependencies: Maven and Gradle conflict rules, version solving, lockfiles, incremental builds and build caches |
 | 50 | Security algorithms: hashes, HMAC, password hashing, AES-GCM, DH and RSA, TLS 1.3, JWT pitfalls, Merkle proofs |
 | 51 | Collaborative editing: three-way merge, operational transformation, text CRDTs, presence and cursors |
+| 52 | Connection pools and backpressure: queueing and Little's law, pool sizing, retry storms, adaptive concurrency limits, timeouts in layers |
+| 53 | Retrieval for AI agents: chunking, BM25 and vector hybrid search, rank fusion, MMR reranking, context packing, retrieval metrics, pgvector |
+| 54 | Observability maths: percentiles and histograms, rate() and counters, cardinality, SLOs and burn-rate alerts, anomaly detection, sampling |
 
 **Interactive visuals.** Each page has its own widgets, built for its algorithm rather than forced into one format: played traces with a code marker, things you drag or tap, sliders that show a trade-off, and live simulations. Every widget runs the real algorithm on input you type. The site has light and dark themes, and diagram text stays readable on a phone.
 

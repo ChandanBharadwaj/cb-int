@@ -209,10 +209,13 @@ Parts and pager order (previous → next):
 49-builds-dependencies         Maven nearest-wins vs version solving (PubGrub, SAT), lockfiles, incremental builds, content hashing, remote caches
 50-security-algorithms         hash vs HMAC vs signature, password hashing, JWT pitfalls, Merkle proofs, constant-time compare, TLS 1.3 handshake
 51-collaborative-editing       operational transformation, text CRDTs (RGA, Yjs-style), three-way merge, presence
+52-connection-pools-backpressure  queueing and Little's law, pool sizing, retry storms, adaptive concurrency limits, timeouts
+53-retrieval-for-agents        chunking, BM25 + vector hybrid search, RRF, MMR, context packing, retrieval metrics, pgvector
+54-observability-math          percentiles, histograms, rate(), cardinality, SLOs and burn-rate alerts, anomaly detection, sampling
 → back to the index
 ```
 
-Link across pages freely (`28-probabilistic-structures.html#bloom`), but only to ids that exist: the checker verifies them. For Part 2 pages still being written, link to the page without an anchor. The checker skips links to pages 28 to 51 that do not exist yet (not with STRICT=1).
+Link across pages freely (`28-probabilistic-structures.html#bloom`), but only to ids that exist: the checker verifies them. For Part 2 pages still being written, link to the page without an anchor. The checker skips links to pages 28 to 59 that do not exist yet (not with STRICT=1).
 
 ## 7. Done means
 
