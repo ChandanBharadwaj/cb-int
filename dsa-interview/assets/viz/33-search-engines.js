@@ -124,10 +124,10 @@
       out.firstChild.innerHTML = toks.length + ' tokens came out of the splitter. Lower-casing changed <b>' + lowered + '</b>, the stop list removed <b>' + stopped +
         '</b>, and stemming shortened <b>' + stemmed + '</b>. ' + (kept.length ? 'The index stores <b>' + kept.length + '</b> terms. Each keeps its original position, so a removed word leaves a gap.' : 'Every token was a stop word, so this text adds nothing to the index.');
     }
-    var field = k.input({ label: 'text to analyse (up to 10 words)', value: "The Runner's SHOES were running fast", width: 280, on: function (v) { field.bad(!analyze(v).length); render(v); } });
+    var field = k.input({ label: 'text to analyse (up to 10 words)', name: 'Text to analyse', value: "The Runner's SHOES were running fast", width: 280, on: function (v) { field.bad(!analyze(v).length); render(v); },
+      help: 'Your own sentence; each word becomes one row. Type <code>glasses in cities</code>: <code>in</code> is dropped as a stop word, and the stemmer turns <code>glasses</code> into <code>glass</code> and <code>cities</code> into <code>city</code>, because it removes fixed endings.' });
     field.input.maxLength = 90;
-    body.appendChild(k.tools(field,
-      k.button('Try: "Buying glasses in cities"', function () { field.input.value = 'Buying glasses in cities'; field.bad(false); render(field.input.value); })));
+    body.appendChild(k.tools(field));
     body.appendChild(k.stage(holder));
     body.appendChild(k.label('What the index stores: term @ position'));
     body.appendChild(terms);
@@ -226,13 +226,18 @@
       f.input.maxLength = 70;
       return f;
     });
-    body.appendChild(k.tools.apply(null, fields));
-    var qf = k.input({ label: 'query', value: query, width: 170, on: function (v) { query = v.slice(0, 60); render(); } });
+    var docRow = k.tools.apply(null, fields);
+    k.explain('Documents 1 to 4', 'The four texts being indexed. Add a word to one and its term appears in the index on the right (flashing), with that doc id in its postings list. Remove the last use of a word and the term leaves the dictionary, because the index is rebuilt from the analysed documents.', docRow);
+    body.appendChild(docRow);
+    var qf = k.input({ label: 'query', name: 'Query', value: query, width: 170, on: function (v) { query = v.slice(0, 60); render(); },
+      help: 'The words to look up. Each word is analysed, then found in the term column, and only those postings lists are read: the "matching docs" chip changes without any document being scanned.' });
     qf.input.maxLength = 60;
     qf.input.addEventListener('input', function () { query = qf.input.value; render(); });
     body.appendChild(k.tools(qf,
-      k.seg([['and', 'AND'], ['or', 'OR'], ['phrase', '"phrase"']], mode, function (v) { mode = v; render(); }),
-      k.seg([[true, 'analyse the query'], [false, 'query as typed']], sameAnalysis, function (v) { sameAnalysis = v; render(); })));
+      k.seg([['and', 'AND'], ['or', 'OR'], ['phrase', '"phrase"']], mode, function (v) { mode = v; render(); }, { name: 'AND / OR / "phrase"',
+        help: '<b>AND</b> keeps doc ids found in every query term\'s list (an intersection). <b>OR</b> keeps ids found in any list (a union), so it returns more. <b>"phrase"</b> starts from the AND result and also checks the stored positions: on <code>red shoes</code> AND finds doc 1, but the phrase finds nothing, because <code>running</code> sits between the two words.' }),
+      k.seg([[true, 'analyse the query'], [false, 'query as typed']], sameAnalysis, function (v) { sameAnalysis = v; render(); }, { name: 'Query analysis',
+        help: 'Whether the query goes through the same analysis as the documents. With <b>query as typed</b>, <code>Running Shoes</code> finds nothing, because the dictionary only holds the analysed terms <code>run</code> and <code>shoe</code>, and no error tells you so.' })));
     body.appendChild(k.row(docsEl, ixEl));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -342,10 +347,10 @@
       return fr;
     }
     body.appendChild(k.tools(
-      k.seg([['plain', 'plain walk'], ['skip', 'with skip pointers']], algo, function (v) { algo = v; reset(); }),
-      k.slider({ label: 'ids in A', min: 1, max: 8, value: nA, width: 110, on: function (v) { nA = v; reset(); } }),
-      k.slider({ label: 'ids in B', min: 16, max: 40, step: 8, value: nB, width: 110, on: function (v) { nB = v; reset(); } }),
-      k.button('New lists', function () { seed++; reset(); })));
+      k.seg([['plain', 'plain walk'], ['skip', 'with skip pointers']], algo, function (v) { algo = v; reset(); }, { name: 'Method',
+        help: 'How pointer <b>j</b> moves through the long list B. The <b>plain walk</b> reads B one id at a time. <b>With skip pointers</b> it peeks 4 entries ahead and jumps when that id is still not past the one it wants, so the dimmed ids of B are never read and the comparison count drops.' }),
+      k.slider({ label: 'ids in A', name: 'Ids in A', min: 1, max: 8, value: nA, width: 110, on: function (v) { nA = v; reset(); },
+        help: 'How many documents hold the rare term; B always holds 32. At 1 or 2 the skips save about a third of the comparisons. Raise it and the totals meet, and at 7 or 8 skips cost more, because the wanted ids sit close together in B, so few jumps are possible and every peek is one more comparison.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'current id of A'], ['compare', 'current id of B'], ['frontier', 'read and passed'], ['done', 'in both lists'], ['dim', 'never compared']]));
@@ -386,16 +391,20 @@
         'Take <b>' + biggest.v + '</b>: ' + (biggest.bs.length === 1 ? 'it is below 128, so it fits in the 7 data bits of one byte, and the yellow flag bit is 0 (no byte follows).'
           : 'it needs ' + biggest.bs.length + ' groups of 7 bits. They are written lowest group first: ' + groups.join(', ') + '. The yellow flag bit is 1 on every byte except the last, which tells the reader where the number ends.');
     }
-    var field = k.input({ label: 'sorted doc ids (1 to 8 numbers, each bigger than the last)', value: ids.join(' '), width: 300, on: function (v) {
+    var field = k.input({ label: 'sorted doc ids (1 to 8 numbers, each bigger than the last)', name: 'Sorted doc ids', value: ids.join(' '), width: 300,
+      help: 'Your own postings list. Ids that sit close together give small gaps, and a gap below 128 fits in one byte, so the "variable-byte" chip falls; ids far apart give big gaps that need 3 or 4 bytes each.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 200000000, minLen: 1, maxLen: 8 });
       var ok = !!a && a.every(function (x, i) { return i === 0 || x > a[i - 1]; });
       field.bad(!ok);
       if (ok) { ids = a; render(); } else out.firstChild.innerHTML = 'That is not a valid postings list. Type 1 to 8 whole numbers from 0 to 200,000,000, in increasing order with no repeats. The last valid list is still shown.';
     } });
-    body.appendChild(k.tools(field,
-      k.seg([[true, 'store gaps'], [false, 'store full ids']], gaps, function (v) { gaps = v; render(); }),
+    var gapSeg = k.seg([[true, 'store gaps'], [false, 'store full ids']], gaps, function (v) { gaps = v; render(); }, { name: 'Store gaps / full ids',
+        help: 'What each row writes. <b>Full ids</b> grow down the list, so large ids take 3 or 4 bytes each. <b>Gaps</b> store the distance from the previous id, which stays small when ids are close, so most rows shrink to 1 byte. The list is sorted, which is why every gap is positive.' });
+    var presets = k.h('span', { style: { display: 'contents' } },
       k.button('Common term', function () { ids = [1000001, 1000002, 1000004, 1000005, 1000009, 1000010, 1000012, 1000013]; field.input.value = ids.join(' '); field.bad(false); render(); }),
-      k.button('Rare term', function () { ids = [912, 40551, 2300977, 9120004, 55000321]; field.input.value = ids.join(' '); field.bad(false); render(); })));
+      k.button('Rare term', function () { ids = [912, 40551, 2300977, 9120004, 55000321]; field.input.value = ids.join(' '); field.bad(false); render(); }));
+    k.explain('Common term / Rare term', 'Two ready-made lists. <b>Common term</b>: 8 ids just above one million, a few apart, so gaps save most of the space (3 bytes each as full ids, 1 byte each as gaps). <b>Rare term</b>: 5 ids millions apart, so the gaps need as many bytes as the ids (17 bytes either way). That matters little, because a rare term\'s list is short.', presets);
+    body.appendChild(k.tools(field, gapSeg, presets));
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -483,11 +492,14 @@
         (matched.length ? '' : ' No document contains any query term.');
     }
     function render() { chart(); ranking(); }
-    var sk = k.slider({ label: 'k1 (saturation) =', min: 0, max: 3, step: 0.1, value: k1, fmt: function (v) { return fix(v, 1); }, on: function (v) { k1 = v; render(); } });
-    var sb = k.slider({ label: 'b (length penalty) =', min: 0, max: 1, step: 0.05, value: b, fmt: function (v) { return fix(v, 2); }, on: function (v) { b = v; render(); } });
-    var qf = k.input({ label: 'query', value: query, width: 170, on: function (v) { query = v.slice(0, 60); render(); } });
+    var sk = k.slider({ label: 'k1 (saturation) =', name: 'k1', min: 0, max: 3, step: 0.1, value: k1, fmt: function (v) { return fix(v, 1); }, on: function (v) { k1 = v; render(); },
+      help: 'How fast extra mentions stop paying (Lucene default 1.2). The dashed limit line sits at k1 + 1. At 0 every curve is flat at 1, so a word counts the same once or five times: with the query <code>shoes</code>, the title that repeats it five times falls from first to third.' });
+    var sb = k.slider({ label: 'b (length penalty) =', name: 'b', min: 0, max: 1, step: 0.05, value: b, fmt: function (v) { return fix(v, 2); }, on: function (v) { b = v; render(); },
+      help: 'How much a long document is marked down (default 0.75). At 0 the short, average and long curves are one line, so length is ignored. At 1 they spread apart and long titles lose: the 8-term trail-running title falls below <code>Red wine glasses</code>, because the same count in more words is weaker evidence.' });
+    var qf = k.input({ label: 'query', name: 'Query', value: query, width: 170, on: function (v) { query = v.slice(0, 60); render(); },
+      help: 'The words scored against the six titles. A term found in few titles has a high IDF and adds most to the score; <code>shoes</code> is in five of six, so on its own it ranks titles mostly by how often and in how short a title it appears.' });
     qf.input.maxLength = 60;
-    body.appendChild(k.tools(qf, sk, sb, k.button('Lucene defaults', function () { k1 = 1.2; b = 0.75; sk.set(k1); sb.set(b); render(); })));
+    body.appendChild(k.tools(qf, sk, sb));
     body.appendChild(k.row(k.stage(k.label('Score per unit of IDF, for one term'), svg), rank));
     body.appendChild(out);
     render();
@@ -508,7 +520,7 @@
 
     function addDocs(n) {
       var room = MAXDOCS - total();
-      if (room <= 0) { say('The picture is full. Merge segments (which drops deleted documents) or press Start again.'); return; }
+      if (room <= 0) { say('The picture is full. Merge segments (which drops deleted documents) or press Reset.'); return; }
       n = Math.min(n, room);
       for (var i = 0; i < n; i++) buffer.push({ id: nextDoc++ });
       flash = null;
@@ -585,12 +597,11 @@
       say('Three segments are on disk and two new documents sit in the buffer. Press <b>Refresh</b> to make them searchable, add and refresh a few more times, then watch what <b>Merge</b> does to the segment count.');
     }
     body.appendChild(k.tools(
-      k.button('Index 1 document', function () { addDocs(1); }, 'primary'),
-      k.button('Index 5', function () { addDocs(5); }),
-      k.button('Refresh', refresh),
-      k.button('Delete a document', del),
-      k.button('Merge small segments', merge),
-      k.button('Start again', start)));
+      k.button('Index 1 document', function () { addDocs(1); }, 'primary', 'Adds a document to the buffer in memory. "Waiting in buffer" rises but "searchable docs" does not, because queries only read segments on disk.'),
+      k.button('Refresh', refresh, null, 'Writes the buffer out as a new, small segment. Its documents become searchable at once, but "segments per query" grows by one, because every query must visit every segment.'),
+      k.button('Delete a document', del, null, 'Deletes a random searchable document. A segment cannot be changed, so it only gets a red delete marker: it stops matching, but "deleted, still on disk" counts the space it still takes.'),
+      k.button('Merge small segments', merge, null, 'Merges the 3 smallest segments into one new segment and leaves out every marked document. "Segments per query" falls and the deleted space is freed.'),
+      k.button('Reset', start)));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);

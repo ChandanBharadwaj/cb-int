@@ -117,7 +117,9 @@
       dna: 'ACGTTGCAACGTAGCTTACGGATC'
     };
     var field = textarea(k, texts.eng, 'Your text', function (v) { seg.set(null); render(v); });
-    var seg = k.seg([['eng', 'English'], ['skew', 'One letter'], ['flat', 'All different'], ['dna', 'DNA']], 'eng', function (v) { field.ta.value = texts[v]; render(texts[v]); });
+    var seg = k.seg([['eng', 'English'], ['skew', 'One letter'], ['flat', 'All different'], ['dna', 'DNA']], 'eng', function (v) { field.ta.value = texts[v]; render(texts[v]); }, { name: 'Example',
+      help: 'Loads a sample text. <b>One letter</b> is almost all a, so the entropy falls to 0.34 bits per character: a near-certain symbol carries little news. <b>All different</b> has 16 equally common letters, so entropy and the fixed-width code meet at 4 bits and there is nothing to squeeze.' });
+    k.explain('Your text', 'Type anything; the meters follow as you type. The more unequal the letter counts, the further the green entropy meter falls below the fixed-width code, and that gap is what a compressor can win.', field);
     body.appendChild(k.tools(seg));
     body.appendChild(k.tools(field));
     var svg = k.s('svg', { viewBox: '0 0 340 100', role: 'img', 'aria-label': 'How often each symbol appears and how surprising it is', style: { maxWidth: '520px' } });
@@ -181,7 +183,9 @@
       inp.bad(!ok);
       if (ok) { text = v; reset(); player.set(build()); }
     } });
-    var presets = k.seg([['abracadabra', 'abracadabra'], ['mississippi', 'mississippi'], ['aaaaaaab', 'aaaaaaab'], ['abcdefgh', 'abcdefgh']], text, function (v) { inp.input.value = v; inp.bad(false); text = v; reset(); player.set(build()); });
+    var presets = k.seg([['abracadabra', 'abracadabra'], ['mississippi', 'mississippi'], ['aaaaaaab', 'aaaaaaab'], ['abcdefgh', 'abcdefgh']], text, function (v) { inp.input.value = v; inp.bad(false); text = v; reset(); player.set(build()); }, { name: 'Example',
+      help: 'Loads a text and rebuilds the tree. In <b>aaaaaaab</b> the common a gets a 1-bit code and the tree is lopsided; in <b>abcdefgh</b> all counts are equal, so the tree is balanced and every code is 3 bits, no better than a fixed-width code.' });
+    k.explain('Text', 'Your own text, 2 to 32 characters with at most 8 different ones. Characters you repeat more often end up nearer the root, so they get shorter codes.', inp);
     body.appendChild(k.tools(presets));
     body.appendChild(k.tools(inp));
     var svg = k.s('svg', { viewBox: '0 0 440 200', role: 'img', 'aria-label': 'The Huffman forest as it is merged into one tree' });
@@ -323,7 +327,10 @@
       if (ok) { text = v; player.set(build()); }
     } });
     var presets = k.seg([['to be or not to be', 'to be or not'], ['aaaaaaaaaaaa', 'aaaaaaaaaaaa'], ['GET /a GET /b GET /a', 'GET /a GET /b'], ['abcabcabcabcabc', 'abcabc…']], text, function (v) { inp.input.value = v; inp.bad(false); text = v; player.set(build()); });
-    var win = k.slider({ label: 'Window size', min: 2, max: 32, value: window, width: 150, on: function (v) { window = v; player.set(build()); } });
+    k.explain('Example', 'Loads a text. <b>aaaaaaaaaaaa</b> becomes one literal plus one long copy that overlaps itself; <b>GET /a GET /b</b> shows the repeated prefixes a log or HTTP stream is full of.', presets);
+    k.explain('Text', 'Your own text, 2 to 36 characters. Every stretch of 3 or more characters seen earlier within the window becomes a back-reference (an arc) in place of literals.', inp);
+    var win = k.slider({ label: 'Window size', min: 2, max: 32, value: window, width: 150, on: function (v) { window = v; player.set(build()); },
+      help: 'How far back the encoder may look for a copy. In <code>to be or not to be</code> the repeat starts 13 characters back, so at 12 or less the arc vanishes and every character is a literal. Real DEFLATE uses a 32 KB window.' });
     body.appendChild(k.tools(presets));
     body.appendChild(k.tools(inp, win));
     var svg = k.s('svg', { viewBox: '0 0 440 120', role: 'img', 'aria-label': 'The text as cells, with arcs from each repeated stretch back to its earlier copy' });
@@ -419,8 +426,10 @@
       signed: [-3, 5, -1, 0, 2, -4, 7, -2, 1, -1, 3, 0]
     };
     var vals = presets.ts;
-    var seg = k.seg([['ts', 'Timestamps'], ['ids', 'Sorted ids'], ['status', 'Status codes'], ['price', 'Prices'], ['signed', 'Small signed']], 'ts', function (v) { vals = presets[v]; inp.input.value = vals.join(' '); inp.bad(false); render(); });
-    var inp = k.input({ label: 'Your column (2 to 16 integers)', value: vals.join(' '), width: 300, on: function (v) {
+    var seg = k.seg([['ts', 'Timestamps'], ['ids', 'Sorted ids'], ['status', 'Status codes'], ['price', 'Prices'], ['signed', 'Small signed']], 'ts', function (v) { vals = presets[v]; inp.input.value = vals.join(' '); inp.bad(false); render(); }, { name: 'Column type',
+      help: 'Loads a typical column. Each shape has a different winner: <b>Timestamps</b> and <b>Sorted ids</b> grow steadily, so delta codes win; <b>Status codes</b> and <b>Prices</b> repeat a few values, so the dictionary wins; <b>Small signed</b> needs zigzag, because a plain varint spends 10 bytes on every negative number.' });
+    var inp = k.input({ label: 'Your column (2 to 16 integers)', name: 'Your column', value: vals.join(' '), width: 300,
+      help: 'Your own integers, encoded every way at once. Change one value in the timestamps to a jump and the delta bars grow; repeat one value many times and run-length drops.', on: function (v) {
       var a = k.ints(v, { min: -2000000000, max: 2000000000, minLen: 2, maxLen: 16 }); inp.bad(!a);
       if (a) { vals = a; seg.set(null); render(); }
     } });
@@ -483,9 +492,12 @@
     css();
     var SIZES = [1, 10, 100, 1000, 2000, 4000, 4096, 4097, 6000, 10000, 20000, 32768, 50000, 65536];
     var pattern = 'rand', si = 3, ranges = '0-999, 5000, 20000-29999';
-    var seg = k.seg([['rand', 'Random values'], ['alt', 'Every 2nd value'], ['runs', 'Three long runs'], ['mine', 'Your ranges']], pattern, function (v) { pattern = v; render(); });
-    var sl = k.slider({ label: 'How many values', min: 0, max: SIZES.length - 1, value: si, width: 200, fmt: function (v) { return commas(SIZES[v]); }, on: function (v) { si = v; render(); } });
-    var inp = k.input({ label: 'Your ranges, from 0 to 65535', value: ranges, width: 220, on: function (v) { ranges = v; seg.set('mine'); pattern = 'mine'; render(); } });
+    var seg = k.seg([['rand', 'Random values'], ['alt', 'Every 2nd value'], ['runs', 'Three long runs'], ['mine', 'Your ranges']], pattern, function (v) { pattern = v; render(); }, { name: 'Pattern',
+      help: 'How the values are spread over the chunk. <b>Random</b> and <b>every 2nd value</b> make thousands of short runs, so the run container is the worst. <b>Three long runs</b> costs 14 bytes as runs whatever the count, because only the start and length of each run are stored.' });
+    var sl = k.slider({ label: 'How many values', name: 'How many values', min: 0, max: SIZES.length - 1, value: si, width: 200, fmt: function (v) { return commas(SIZES[v]); }, on: function (v) { si = v; render(); },
+      help: 'How many of the 65,536 positions are set. The array grows by 2 bytes per value while the bitmap stays at 8,192 bytes, so they cross at 4,096 values: above that Roaring switches to the bitmap.' });
+    var inp = k.input({ label: 'Your ranges, from 0 to 65535', name: 'Your ranges', value: ranges, width: 220, on: function (v) { ranges = v; seg.set('mine'); pattern = 'mine'; render(); },
+      help: 'Single values or ranges such as <code>0-999, 5000</code>. Typing here selects <b>Your ranges</b>. Few wide ranges make the run container tiny; many single values make it the largest.' });
     body.appendChild(k.tools(seg));
     body.appendChild(k.tools(sl, inp));
     var svg = k.s('svg', { viewBox: '0 0 440 182', role: 'img', 'aria-label': 'The 65,536 positions of one chunk as a grid; darker cells hold more values' });
@@ -595,8 +607,10 @@
       noisy: [0.731, 0.264, 0.958, 0.112, 0.487, 0.603, 0.349, 0.876]
     };
     var vals = presets.gauge, sel = 2;
-    var seg = k.seg([['gauge', 'Temperature'], ['counter', 'Counter'], ['cpu', 'CPU share'], ['noisy', 'Random']], 'gauge', function (v) { vals = presets[v]; inp.input.value = vals.join(' '); inp.bad(false); sel = 2; render(); });
-    var inp = k.input({ label: 'Your values (2 to 8 numbers)', value: vals.join(' '), width: 260, on: function (v) {
+    var seg = k.seg([['gauge', 'Temperature'], ['counter', 'Counter'], ['cpu', 'CPU share'], ['noisy', 'Random']], 'gauge', function (v) { vals = presets[v]; inp.input.value = vals.join(' '); inp.bad(false); sel = 2; render(); }, { name: 'Series',
+      help: 'Loads 8 readings. <b>Temperature</b> repeats or barely changes, so a repeated reading stores a single 0 bit, the others store only a few middle bits, and the series takes 104 bits instead of 512. <b>Random</b> shares almost no bits between neighbours, so the XOR is mostly 1s and Gorilla saves almost nothing.' });
+    var inp = k.input({ label: 'Your values (2 to 8 numbers)', name: 'Your values', value: vals.join(' '), width: 260,
+      help: 'Your own readings. A value equal to the one before costs 1 bit; a nearby value shares the sign, exponent and top of the mantissa, so its XOR has long runs of zeros that are not stored.', on: function (v) {
       var parts = String(v).split(/[\s,]+/).filter(Boolean), a = parts.map(Number);
       var ok = parts.length >= 2 && parts.length <= 8 && parts.every(function (p) { return /^-?(\d+\.?\d*|\.\d+)(e-?\d+)?$/i.test(p); }) && a.every(isFinite);
       inp.bad(!ok);
@@ -604,6 +618,7 @@
     } });
     body.appendChild(k.tools(seg));
     body.appendChild(k.tools(inp));
+    k.explain('Click a row', 'Selects that reading; the note spells out the bits written for it: a single 0 for the same value; otherwise 2 control bits and the middle bits of the XOR that are not zero, plus their position when the previous window does not fit.');
     var svg = k.s('svg', { viewBox: '0 0 440 400', role: 'img', 'aria-label': 'The 64 bits of each value XOR the previous one; leading and trailing zeros are not stored' });
     var mG = meter(k, 'Gorilla', 'var(--v-done)'), mP = meter(k, 'plain doubles', 'var(--v-bad)');
     var out = note(k);

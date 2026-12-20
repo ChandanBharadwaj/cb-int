@@ -151,10 +151,12 @@
     var q = { x: 21, y: 12 }, r = 2, mode = 'lat', cells = [1, 2, 4, 8], ci = 1;
     var svg = k.s('svg', { viewBox: '0 0 440 260', class: 'p38-tap', role: 'img', 'aria-label': 'A city full of places, a query circle, and the part of the index each method has to read' });
     var vars = k.vars(), out = note(k);
-    var seg = k.seg([['scan', 'Scan all'], ['lat', 'B-tree on lat'], ['grid', 'Grid']], mode, function (v) { mode = v; draw(); });
-    var radSl = k.slider({ label: 'radius', min: 1, max: 6, value: r, width: 120, fmt: function (v) { return v + ' km'; }, on: function (v) { r = v; draw(); } });
-    var cs = k.slider({ label: 'grid cell', min: 0, max: 3, value: ci, width: 120, fmt: function (v) { return cells[v] + ' km'; }, on: function (v) { ci = v; if (mode !== 'grid') { mode = 'grid'; seg.set('grid'); } draw(); } });
-    body.appendChild(k.tools(seg, radSl, cs));
+    var seg = k.seg([['scan', 'Scan all'], ['lat', 'B-tree on lat'], ['grid', 'Grid']], mode, function (v) { mode = v; draw(); }, { name: 'Method',
+      help: '<b>Scan all</b> reads all 640 places. <b>B-tree on lat</b> reads only places whose latitude is within 2 km, but that is a stripe right across the city, so most of what it reads is thrown away. <b>Grid</b> reads only the cells the circle touches.' });
+    var cs = k.slider({ label: 'grid cell', name: 'Grid cell', min: 0, max: 3, value: ci, width: 120, fmt: function (v) { return cells[v] + ' km'; }, on: function (v) { ci = v; if (mode !== 'grid') { mode = 'grid'; seg.set('grid'); } draw(); },
+      help: 'The side of each grid cell (switches to Grid). Small cells hug the circle, so few places are read for nothing, but the query needs many cell lookups; big cells need a handful of lookups but read many wasted places. A cell about the size of the radius balances the two.' });
+    body.appendChild(k.tools(seg, cs));
+    k.explain('Tap the map', 'Moves the user, and with it the 2 km search circle. Move it into a dense district and the stripe and the big cells read many more places for nothing; Scan all always reads 640.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['done', 'inside the circle (an answer)'], ['compare', 'read, then thrown away'], [null, 'not read']]));
@@ -210,9 +212,12 @@
     var svg = k.s('svg', { viewBox: '0 0 ' + VW + ' 300', role: 'img', 'aria-label': 'Three distance estimates as bars, and the error of each shortcut against latitude' });
     var out = note(k);
     body.appendChild(k.tools(
-      k.slider({ label: 'start latitude', min: 0, max: 85, value: lat0, width: 130, fmt: function (v) { return v + '°'; }, on: function (v) { lat0 = v; draw(); } }),
-      k.slider({ label: 'true distance', min: 0, max: DISTS.length - 1, value: di, width: 130, fmt: function (v) { return DISTS[v].toLocaleString('en-US') + ' km'; }, on: function (v) { di = v; draw(); } }),
-      k.seg([['E', 'East'], ['N', 'North'], ['NE', 'North-east']], dir, function (v) { dir = v; draw(); })));
+      k.slider({ label: 'start latitude', name: 'Start latitude', min: 0, max: 85, value: lat0, width: 130, fmt: function (v) { return v + '°'; }, on: function (v) { lat0 = v; draw(); },
+        help: 'How far from the equator the walk starts. Raise it and the raw-degrees bar grows far past the true distance when going east, because a degree of longitude shrinks with cos(latitude) while raw degrees still count it as 111 km.' }),
+      k.slider({ label: 'true distance', name: 'True distance', min: 0, max: DISTS.length - 1, value: di, width: 130, fmt: function (v) { return DISTS[v].toLocaleString('en-US') + ' km'; }, on: function (v) { di = v; draw(); },
+        help: 'How far the walk really goes on the sphere. Up to about 200 km the flat shortcut matches haversine to within 1%; from 1,000 km it drifts by several percent, because the Earth curves under a long line.' }),
+      k.seg([['E', 'East'], ['N', 'North'], ['NE', 'North-east']], dir, function (v) { dir = v; draw(); }, { name: 'Direction',
+        help: 'Which way the walk heads. <b>North</b> changes only latitude, so even raw degrees are right; <b>East</b> changes only longitude, where the cos(latitude) shrink matters most; <b>North-east</b> mixes the two.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(out);
 
@@ -287,17 +292,18 @@
     [[172, -34], [178, -38], [174, -41], [171, -44], [167, -46], [172, -41]],
     [[-180, -70], [180, -70], [180, -90], [-180, -90]]
   ];
-  var CITIES = { blr: ['Bengaluru', 12.9716, 77.5946], lon: ['London', 51.5074, -0.1278], nyc: ['New York', 40.7128, -74.006], syd: ['Sydney', -33.8688, 151.2093] };
+  var BLR = ['Bengaluru', 12.9716, 77.5946];
 
   DSA.viz('p38-geohash', function (body, k) {
     css();
-    var city = 'blr', P = { lat: CITIES.blr[1], lng: CITIES.blr[2], name: 'Bengaluru' }, LEN = 5, view = null;
+    var P = { lat: BLR[1], lng: BLR[2], name: BLR[0] }, LEN = 5, view = null;
     var VW = narrow() ? 330 : 440, AW = VW - 20, AH = narrow() ? 230 : 262, AX = 10, AY = 8;
     var svg = k.s('svg', { viewBox: '0 0 ' + VW + ' ' + (AH + 18), class: 'p38-tap', role: 'img', 'aria-label': 'A map. Each step halves the box around the chosen point, alternating longitude and latitude' });
     var bitsEl = k.h('div', { class: 'p38-bits' }), vars = k.vars();
-    var seg = k.seg([['blr', 'Bengaluru'], ['lon', 'London'], ['nyc', 'New York'], ['syd', 'Sydney']], city, function (v) { var c = CITIES[v]; P = { lat: c[1], lng: c[2], name: c[0] }; player.set(build()); });
-    var len = k.slider({ label: 'characters', min: 1, max: 6, value: LEN, width: 110, on: function (v) { LEN = v; player.set(build()); } });
-    body.appendChild(k.tools(seg, len));
+    var len = k.slider({ label: 'characters', name: 'Characters', min: 1, max: 6, value: LEN, width: 110, on: function (v) { LEN = v; player.set(build()); },
+      help: 'How long the geohash is. Each character adds 5 bits, so the cell shrinks by a factor of 32 in area: 1 character is a cell thousands of km wide, 6 characters about 1.2 km × 0.6 km. A shorter hash is a prefix of the longer one, and names the cell that contains it.' });
+    body.appendChild(k.tools(len));
+    k.explain('Tap the map', 'Encodes the point you tap, starting from Bengaluru. Two points close together share a long prefix, unless a cell border runs between them.');
     body.appendChild(k.stage(k.h('div', { style: { overflow: 'hidden' } }, svg), bitsEl));
     body.appendChild(vars.el);
     body.appendChild(k.h('div', { class: 'viz-legend' },
@@ -418,8 +424,11 @@
     var radius = 400, mode = 'own';
     var svg = k.s('svg', { viewBox: '0 0 ' + SW + ' ' + (TOP + SH + 2), class: 'p38-tap', role: 'img', 'aria-label': 'Geohash cells around the Greenwich meridian, your position, a search circle and the places found or missed' });
     var vars = k.vars(), out = note(k);
-    var seg = k.seg([['own', 'Your cell only'], ['nine', 'Cell + 8 neighbours']], mode, function (v) { mode = v; draw(); });
-    body.appendChild(k.tools(seg, k.slider({ label: 'radius', min: 100, max: 1200, step: 50, value: radius, width: 140, fmt: function (v) { return v + ' m'; }, on: function (v) { radius = v; draw(); } })));
+    var seg = k.seg([['own', 'Your cell only'], ['nine', 'Cell + 8 neighbours']], mode, function (v) { mode = v; draw(); }, { name: 'Cells searched',
+      help: '<b>Your cell only</b> reads one geohash prefix, so the café a few metres away across the meridian (a different prefix) turns red: inside the circle but missed. <b>Cell + 8 neighbours</b> also reads the cells around yours, so nothing within one cell of you is missed.' });
+    body.appendChild(k.tools(seg, k.slider({ label: 'radius', name: 'Radius', min: 100, max: 1200, step: 50, value: radius, width: 140, fmt: function (v) { return v + ' m'; }, on: function (v) { radius = v; draw(); },
+      help: 'The search circle. While it is no larger than a cell\'s shorter side (about 610 m north-south here), 9 cells cover it. Raise it well past that (try 1,000 m) and a red dot returns even with 8 neighbours, because the circle now reaches cells two steps away.' })));
+    k.explain('Tap the map', 'Moves you. Near the middle of a cell your own cell finds most places; near an edge the missed ones are just across it.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['done', 'found'], ['bad', 'inside the circle but missed'], ['compare', 'read, too far (shaded cells are read)'], ['active', 'your cell']]));
@@ -486,14 +495,16 @@
   }
   DSA.viz('p38-curve', function (body, k) {
     css();
-    var kind = 'z', order = 3, box = null, side = 3;
+    var kind = 'z', order = 3, box = null, side = 3;   /* the query box is always 3 × 3 cells */
     var VW = narrow() ? 330 : 440, GX = narrow() ? 48 : 70, GY = 8, G = narrow() ? 274 : 300;
     var svg = k.s('svg', { viewBox: '0 0 ' + VW + ' ' + (G + 16), class: 'p38-tap', role: 'img', 'aria-label': 'A grid with a curve drawn through every cell in index order' });
     var vars = k.vars(), out = note(k);
-    var seg = k.seg([['z', 'Z-order'], ['h', 'Hilbert']], kind, function (v) { kind = v; player.set(build()); player.go(player.length - 1); });
+    var seg = k.seg([['z', 'Z-order'], ['h', 'Hilbert']], kind, function (v) { kind = v; player.set(build()); player.go(player.length - 1); }, { name: 'Curve',
+      help: 'The order in which cells are numbered. <b>Z-order</b> interleaves the bits of x and y, which is cheap but makes long jumps (red) between quarters. <b>Hilbert</b> turns at each level so every step lands on a touching cell, so a box is covered by fewer index ranges.' });
     body.appendChild(k.tools(seg,
-      k.slider({ label: 'grid', min: 1, max: 4, value: order, width: 110, fmt: function (v) { return (1 << v) + ' × ' + (1 << v); }, on: function (v) { order = v; box = null; player.set(build()); } }),
-      k.slider({ label: 'box side', min: 2, max: 5, value: side, width: 110, fmt: function (v) { return v + ' cells'; }, on: function (v) { side = v; if (box) player.go(player.i); } })));
+      k.slider({ label: 'grid', name: 'Grid', min: 1, max: 4, value: order, width: 110, fmt: function (v) { return (1 << v) + ' × ' + (1 << v); }, on: function (v) { order = v; box = null; player.set(build()); },
+        help: 'How finely the map is cut. Each step doubles the cells per side, and the curve repeats its pattern inside each quarter. On larger grids the Z-order\'s long red jumps get longer, while Hilbert still moves only to touching cells.' })));
+    k.explain('Tap a cell', 'After the curve is drawn, places a 3 × 3 box whose lower-left cell is the one you tap. The chips count the separate index ranges needed to read every cell in it: Hilbert usually needs fewer, because its path leaves and re-enters the box less often.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'the curve, in index order'], ['bad', 'a jump to a cell that does not touch'], ['compare', 'your box']]));
@@ -598,21 +609,22 @@
 
   DSA.viz('p38-quad', function (body, k) {
     css();
-    var W = 440, H = 300, cap = 2, mode = 'add', qs = 120, q = { x: 300, y: 110 }, seen = {}, lastMsg = '';
+    var W = 440, H = 300, cap = 2, mode = 'add', qs = 120 /* query box side, fixed */, q = { x: 300, y: 110 }, seen = {}, lastMsg = '';
     var rnd = k.rng(7), pts = [], nextId = 1;
     [[70, 60], [95, 80], [80, 95], [120, 70], [300, 220], [330, 240], [60, 250], [380, 60], [250, 120], [270, 140], [105, 62], [90, 70]].forEach(function (p) { pts.push({ x: p[0], y: p[1], id: nextId++ }); });
     var svg = k.s('svg', { viewBox: '0 0 440 300', class: 'p38-tap', role: 'img', 'aria-label': 'A quadtree: the map is cut into quarters wherever too many points fall in one cell' });
     var vars = k.vars(), out = note(k);
-    var seg = k.seg([['add', 'Drop points'], ['query', 'Range query']], mode, function (v) { mode = v; draw(); });
+    var seg = k.seg([['add', 'Drop points'], ['query', 'Range query']], mode, function (v) { mode = v; draw(); }, { name: 'Tap mode',
+      help: 'What a tap on the map does. <b>Drop points</b> adds a point; a leaf that goes over capacity splits into four. <b>Range query</b> moves a fixed 120 × 90 box; the shaded cells are the only ones the search opened, because a cell that does not touch the box is skipped with everything below it.' });
     body.appendChild(k.tools(seg,
-      k.slider({ label: 'leaf capacity', min: 1, max: 4, value: cap, width: 110, on: function (v) { cap = v; draw(); } }),
-      k.slider({ label: 'query box', min: 60, max: 220, step: 20, value: qs, width: 110, on: function (v) { qs = v; if (mode !== 'query') { mode = 'query'; seg.set('query'); } draw(); } }),
+      k.slider({ label: 'leaf capacity', name: 'Leaf capacity', min: 1, max: 4, value: cap, width: 110, on: function (v) { cap = v; draw(); },
+        help: 'How many points a leaf may hold before it splits. Lower it and the tree gets deeper and has more cells, so each leaf holds fewer points to check but a query walks more nodes.' }),
       k.button('Add 10 nearby', function () {
         var cx = 40 + rnd() * 360, cy = 30 + rnd() * 240;
         for (var i = 0; i < 10 && pts.length < 160; i++) pts.push({ x: k.clamp(cx + (rnd() - 0.5) * 70, 2, W - 2), y: k.clamp(cy + (rnd() - 0.5) * 70, 2, H - 2), id: nextId++ });
         lastMsg = 'Ten points dropped close together near (' + Math.round(cx) + ', ' + Math.round(cy) + '). Dense spots split again and again; empty areas stay as one big cell.';
         mode = 'add'; seg.set('add'); draw();
-      }),
+      }, null, 'Drops 10 points close together in a random spot. That small area splits again and again while empty areas stay one big cell: the tree adapts to where the data is.'),
       k.button('Clear', function () { pts = []; seen = {}; lastMsg = 'Empty: the whole map is one leaf. Tap to drop points.'; mode = 'add'; seg.set('add'); draw(); })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -686,7 +698,9 @@
     var svg = k.s('svg', { viewBox: '0 0 440 300', class: 'p38-tap' + (narrow() ? ' p38-big' : ''), role: 'img', 'aria-label': 'Quadtree cells and points; the search opens cells in order of their distance from the query' });
     var pq = k.h('div', { class: 'p38-chips' });
     var vars = k.vars();
-    body.appendChild(k.tools(k.slider({ label: 'k =', min: 1, max: 5, value: K, width: 110, on: function (v) { K = v; player.set(build()); } })));
+    body.appendChild(k.tools(k.slider({ label: 'k =', name: 'k', min: 1, max: 5, value: K, width: 110, on: function (v) { K = v; player.set(build()); },
+      help: 'How many nearest points to return. Raise it and the search takes more items from the queue and opens more cells before it stops, because it may stop only when k points are taken and the next item in the queue is farther than all of them.' })));
+    k.explain('Tap the map', 'Moves the query and replays the search. The cells open in order of their distance from the query, so a query in an empty area still finds its k nearest without guessing a radius.');
     body.appendChild(k.stage(svg));
     body.appendChild(pq);
     body.appendChild(vars.el);

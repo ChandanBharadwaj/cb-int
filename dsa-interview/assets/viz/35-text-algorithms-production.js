@@ -394,7 +394,9 @@
     var vars = k.vars(), ops = k.h('div', { class: 'p35-ops' }), err = k.h('div', { class: 'p35-err' });
     var fa = k.input({ label: 'old text (up to 8)', value: A, width: 130, on: function (v) { A = v; rebuild(); } });
     var fb = k.input({ label: 'new text (up to 8)', value: B, width: 130, on: function (v) { B = v; rebuild(); } });
-    body.appendChild(k.tools(fa, fb, k.button('Swap', function () { var t = A; A = B; B = t; fa.input.value = A; fb.input.value = B; rebuild(); })));
+    var abRow = k.tools(fa, fb);
+    k.explain('Old and new text', 'The two words to compare, up to 8 letters each. Every equal letter pair adds a free dashed diagonal, so similar words finish in few rounds (small d) and the purple path keeps many letters; words with no letter in common need d = old length + new length, every letter deleted and inserted.', abRow);
+    body.appendChild(abRow);
     body.appendChild(err);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -493,8 +495,10 @@
     var taB = textarea(k, newT, 'new version', function (v) { newT = v; render(); });
     body.appendChild(k.tools(k.seg([['move', 'Move a function'], ['add', 'Add a function'], ['edit', 'Edit one line']], 'move', function (v) {
       oldT = PRE[v][0]; newT = PRE[v][1]; taA.ta.value = oldT; taB.ta.value = newT; render();
-    })));
-    body.appendChild(k.row(taA, taB));
+    }, { name: 'Example', help: 'Loads an old and a new version. <b>Move a function</b> makes Myers split the change into 4 hunks, because it matches shared lines such as <code>}</code> and <code>log(x);</code> across different functions; patience needs 2 more edits but shows 2 clean hunks. <b>Add a function</b> and <b>Edit one line</b> give the same diff from both, the usual case.' })));
+    var taRow = k.row(taA, taB);
+    k.explain('Old and new version', 'Edit either side; both diffs update as you type. Lines that appear exactly once in each version become patience anchors (purple bar). Repeat a line such as <code>log(x);</code> and it stops being an anchor, so patience has less to pin.', taRow);
+    body.appendChild(taRow);
     var pM = k.h('div', { class: 'p35-dp' }), pP = k.h('div', { class: 'p35-dp' });
     body.appendChild(k.h('div', { class: 'viz-row', style: { marginTop: '12px' } }, pM, pP));
     var out = note(k);
@@ -535,11 +539,12 @@
     var oldT = PRE.insert[0], newT = PRE.insert[1], B = PRE.insert[2];
     var fo = k.input({ label: 'old file (receiver has it)', value: oldT, width: 200, on: function (v) { oldT = v; rebuild(); } });
     var fn = k.input({ label: 'new file (sender has it)', value: newT, width: 200, on: function (v) { newT = v; rebuild(); } });
-    var segB = k.seg([[3, 'block 3'], [4, 'block 4'], [5, 'block 5'], [6, 'block 6']], B, function (v) { B = v; rebuild(); });
     body.appendChild(k.tools(k.seg([['insert', 'Insert a word'], ['prepend', 'Add at the front'], ['collide', 'Weak checksum collision']], 'insert', function (v) {
-      oldT = PRE[v][0]; newT = PRE[v][1]; B = PRE[v][2]; fo.input.value = oldT; fn.input.value = newT; segB.set(B); rebuild();
-    })));
-    body.appendChild(k.tools(fo, fn, segB));
+      oldT = PRE[v][0]; newT = PRE[v][1]; B = PRE[v][2]; fo.input.value = oldT; fn.input.value = newT; rebuild();
+    }, { name: 'Example', help: 'Loads a pair of files. <b>Insert a word</b> and <b>Add at the front</b> shift everything after the edit, yet the sliding window still finds the old blocks at their new offsets. <b>Weak checksum collision</b> has a window whose cheap (a, b) matches a block while the text differs, so the strong hash rejects it (red).' })));
+    var fileRow = k.tools(fo, fn);
+    k.explain('Old and new file', 'Your own pair of files, 1 to 40 characters each, cut into blocks of the size the example set (3 to 5 characters). A shared run of at least one whole block travels as a "copy #" reference wherever it moved to; everything else goes as literal bytes.', fileRow);
+    body.appendChild(fileRow);
     var err = k.h('div', { class: 'p35-err' });
     body.appendChild(err);
     var blocks = k.h('div', { class: 'p35-blocks' });
@@ -631,15 +636,16 @@
     var LEN = 6000, rnd = k.rng(35), base = [], gear = [], i;
     for (i = 0; i < LEN; i++) base.push(Math.floor(rnd() * 256));
     for (i = 0; i < 256; i++) gear.push(Math.floor(rnd() * 4294967296) >>> 0);
-    var avg = 256, at = 20, mode = 'ins1';
+    var avg = 256, at = 20, mode = 'ins1';   /* average chunk size, fixed */
     var W = 440, X0 = 10, X1 = 430;
     var svg = k.s('svg', { viewBox: '0 0 ' + W + ' 196', role: 'img', 'aria-label': 'Chunks before and after an edit, for fixed-size and content-defined chunking' });
     var mF = meter(k, 'fixed-size: chunks to upload', 'var(--v-bad)'), mC = meter(k, 'content-defined: chunks to upload', 'var(--v-bad)');
     var out = note(k);
     body.appendChild(k.tools(
-      k.seg([['ins1', 'Insert 1 byte'], ['ins40', 'Insert 40 bytes'], ['del30', 'Delete 30 bytes'], ['none', 'No edit']], mode, function (v) { mode = v; render(); }),
-      k.slider({ label: 'edit position', min: 0, max: 100, value: at, width: 140, fmt: function (v) { return v + '%'; }, on: function (v) { at = v; render(); } }),
-      k.slider({ label: 'average chunk', min: 6, max: 9, value: 8, width: 130, fmt: function (v) { return (1 << v) + ' B'; }, on: function (v) { avg = 1 << v; render(); } })));
+      k.seg([['ins1', 'Insert 1 byte'], ['ins40', 'Insert 40 bytes'], ['del30', 'Delete 30 bytes'], ['none', 'No edit']], mode, function (v) { mode = v; render(); }, { name: 'Edit',
+        help: 'What happens to the file. Any insert or delete, even of 1 byte, turns every fixed-size chunk after it red, because all later boundaries shift. Content-defined chunks turn red only at the edit, because their boundaries are set by the bytes, which did not change. <b>No edit</b> is the baseline: nothing to upload.' }),
+      k.slider({ label: 'edit position', name: 'Edit position', min: 0, max: 100, value: at, width: 140, fmt: function (v) { return v + '%'; }, on: function (v) { at = v; render(); },
+        help: 'Where in the file the edit lands. Move it left and the fixed-size count climbs, because more chunks lie after the edit; the content-defined count stays at 1 or 2 wherever you put it.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(k.h('div', { class: 'p35-meters' }, mF.el, mC.el));
     body.appendChild(out);
@@ -688,10 +694,13 @@
   DSA.viz('p35-ac', function (body, k) {
     css();
     var patsStr = 'he, she, his, hers', text = 'ushers said his hen', mode = 'links';
-    var fp = k.input({ label: 'patterns (comma separated, up to 6)', value: patsStr, width: 200, on: function (v) { patsStr = v; rebuild(); } });
-    var ft = k.input({ label: 'text (up to 24 characters)', value: text, width: 200, on: function (v) { text = v; rebuild(); } });
+    var fp = k.input({ label: 'patterns (comma separated, up to 6)', name: 'Patterns', value: patsStr, width: 200, on: function (v) { patsStr = v; rebuild(); },
+      help: 'The words to find, built into one trie. A pattern that ends inside a longer one (<code>he</code> in <code>she</code>) gets a dotted output link, so both are reported at the same position; patterns that share a prefix share the start of a branch.' });
+    var ft = k.input({ label: 'text (up to 24 characters)', name: 'Text', value: text, width: 200, on: function (v) { text = v; rebuild(); },
+      help: 'The text being scanned. It is read once from left to right, one trie step per character, however many patterns there are.' });
     body.appendChild(k.tools(fp, ft));
-    body.appendChild(k.tools(k.seg([['links', 'Follow failure links'], ['table', 'Precomputed full table']], mode, function (v) { mode = v; rebuild(); })));
+    body.appendChild(k.tools(k.seg([['links', 'Follow failure links'], ['table', 'Precomputed full table']], mode, function (v) { mode = v; rebuild(); }, { name: 'Mismatch handling',
+      help: 'What happens when the next character has no trie edge. <b>Follow failure links</b> walks the dashed links back to the longest suffix that is still a prefix, sometimes several in a row. <b>Precomputed full table</b> stores the answer for every state and character, so every character is exactly one step, at the cost of more memory.' })));
     var err = k.h('div', { class: 'p35-err' });
     body.appendChild(err);
     var svg = k.s('svg', { viewBox: '0 0 440 300', role: 'img', 'aria-label': 'The pattern trie with failure links and output links' });
@@ -799,11 +808,13 @@
   DSA.viz('p35-redos', function (body, k) {
     css();
     var pat = '(a+)+b', n = 12, tail = '!', CAP = 1000000, NMAX = 30, prog = null;
-    var fp = k.input({ label: 'pattern (or type your own)', value: pat, width: 180, on: function (v) { pat = v; segP.set(null); rebuild(); } });
-    var segP = k.seg([['(a+)+b', '(a+)+b'], ['(a|aa)+b', '(a|aa)+b'], ['a*a*a*b', 'a*a*a*b'], ['(.*a){8}', '(.*a){8}'], ['a+b', 'a+b']], pat, function (v) { pat = v; fp.input.value = v; rebuild(); });
-    var sN = k.slider({ label: 'number of a\'s n =', min: 1, max: NMAX, value: n, width: 170, on: function (v) { n = v; render(); } });
+    var segP = k.seg([['(a+)+b', '(a+)+b'], ['(a|aa)+b', '(a|aa)+b'], ['a*a*a*b', 'a*a*a*b'], ['(.*a){8}', '(.*a){8}'], ['a+b', 'a+b']], pat, function (v) { pat = v; rebuild(); }, { name: 'Pattern',
+      help: 'The regex both engines run. The first four can split a run of a\'s in many ways (a repeat inside a repeat, overlapping choices, stars side by side), so the red backtracking line climbs steeply. <b>a+b</b> has only one way, so both lines stay low and straight.' });
+    var sN = k.slider({ label: 'number of a\'s n =', name: 'n', min: 1, max: NMAX, value: n, width: 170, on: function (v) { n = v; render(); },
+      help: 'How many a\'s come before the last character. With <code>(a+)+b</code> each extra a roughly doubles the backtracking steps, until it gives up at a million; the green NFA line grows by a fixed amount per a, because it tracks every possible position at once.' });
     body.appendChild(k.tools(segP));
-    body.appendChild(k.tools(fp, sN, k.seg([['!', 'text ends in !'], ['b', 'text ends in b']], tail, function (v) { tail = v; rebuild(); })));
+    body.appendChild(k.tools(sN, k.seg([['!', 'text ends in !'], ['b', 'text ends in b']], tail, function (v) { tail = v; rebuild(); }, { name: 'Last character',
+      help: 'With <b>!</b> the text almost matches and then fails, so the backtracker must try every split before it can say no. With <b>b</b> the first three patterns match, the backtracker\'s first guess succeeds, and the red line falls to the green one or below: the danger is the input that fails. <code>(.*a){8}</code> stays slow either way, because it never needs the last character.' })));
     var err = k.h('div', { class: 'p35-err' });
     body.appendChild(err);
     var W = 440, H = 250, X0 = 52, X1 = 428, Y0 = 18, Y1 = 206;
@@ -821,10 +832,9 @@
     function ly(v) { return Y1 - Math.log10(Math.max(1, v)) / 6 * (Y1 - Y0); }
     function lx(i) { return X0 + (i - 1) / (NMAX - 1) * (X1 - X0); }
     function rebuild() {
-      try { prog = reCompile(reParse(pat)); err.textContent = ''; fp.bad(false); }
-      catch (e) { prog = null; err.textContent = e.message; fp.bad(true); return; }
-      if (pat.length > 24) { prog = null; err.textContent = 'Keep the pattern to 24 characters.'; fp.bad(true); return; }
-      series = []; var capped = false;
+      try { prog = reCompile(reParse(pat)); err.textContent = ''; }
+      catch (e) { prog = null; err.textContent = e.message; return; }
+            series = []; var capped = false;
       for (var i = 1; i <= NMAX; i++) {
         var t = 'a'.repeat(i) + tail;
         var bt = capped ? { steps: CAP, result: null } : reBacktrack(prog, t, CAP);
@@ -898,9 +908,10 @@
     var fB = k.input({ label: 'text B', value: tB, width: 260, on: function (v) { tB = v; render(); } });
     body.appendChild(k.tools(k.seg([['word', 'One word changed'], ['order', 'Sentences swapped'], ['other', 'Unrelated text']], 'word', function (v) {
       tA = PRE[v][0]; tB = PRE[v][1]; fA.input.value = tA; fB.input.value = tB; render();
-    })));
-    body.appendChild(k.tools(fA, fB));
-    body.appendChild(k.tools(k.slider({ label: 'near-duplicate if bits differ ≤', min: 0, max: 12, value: K, width: 200, on: function (v) { K = v; render(); } })));
+    }, { name: 'Example', help: 'Loads a pair of texts. <b>One word changed</b> and <b>Sentences swapped</b> keep almost all word pairs, so only a few bits flip (red) and they count as near-duplicates. <b>Unrelated text</b> shares almost no word pairs, so its bits vote independently and over 20 of the 64 differ.' })));
+    var abRow = k.tools(fA, fB);
+    k.explain('Text A and text B', 'Edit either text. Each changed word changes the two word pairs it belongs to, which moves a few bit votes; only bits whose vote was close flip. The texts count as near-duplicates when 3 bits or fewer differ.', abRow);
+    body.appendChild(abRow);
     var W = 440, X0 = 44, BW = 6.0, svg = k.s('svg', { viewBox: '0 0 ' + W + ' 238', role: 'img', 'aria-label': 'Votes per bit for text A, then the 64-bit fingerprints of A and B and the bits that differ' });
     var vars = k.vars(), out = note(k);
     body.appendChild(k.stage(svg));

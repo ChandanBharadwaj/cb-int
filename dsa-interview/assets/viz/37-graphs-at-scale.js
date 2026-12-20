@@ -190,8 +190,10 @@
     var g = net(k, { w: 440, h: 246, directed: true, label: 'A directed graph; each strongly connected component gets its own colour when Tarjan finds it' });
     var pick = picker(function (a, b) { toggleEdge(edges, a, b, 22); seg.set(null); rebuild(); }, function () { player.go(player.i); });
     g.onNode(pick.tap);
-    var seg = k.seg([['build', 'Build graph'], ['ring', 'One big cycle'], ['dag', 'No cycles']], 'build', function (v) { edges = parse(PRE[v]); pick.sel = null; rebuild(); });
-    body.appendChild(k.tools(seg, k.button('Clear arrows', function () { edges = []; seg.set(null); pick.sel = null; rebuild(); })));
+    var seg = k.seg([['build', 'Build graph'], ['ring', 'One big cycle'], ['dag', 'No cycles']], 'build', function (v) { edges = parse(PRE[v]); pick.sel = null; rebuild(); }, { name: 'Graph',
+      help: 'Loads a graph and replays Tarjan on it. <b>Build graph</b> ends with 4 components. <b>One big cycle</b> lets every node reach every other, so one component holds all 8. <b>No cycles</b> gives 8 components of one node each, because no node can get back to itself.' });
+    body.appendChild(k.tools(seg, k.button('Clear', function () { edges = []; seg.set(null); pick.sel = null; rebuild(); })));
+    k.explain('Tap two nodes', 'Tap one node, then another, to add that arrow, or remove it if it is there. Adding an arrow that closes a loop merges every component on the loop into one.');
     var stackEl = k.h('div', { class: 'p37-chips' }), compEl = k.h('div', { class: 'p37-chips' }), vars = k.vars(), code = k.code(TARJAN);
     body.appendChild(k.split(k.stage(g.el, stackEl, compEl, vars.el), code.el));
     body.appendChild(k.legend([['active', 'node being searched'], ['frontier', 'on the stack, group not closed'], ['compare', 'arrow being looked at']]));
@@ -282,13 +284,13 @@
     };
     var edges = PRE.pipes.map(function (e) { return e.slice(); }), view = 'flow';
     var g = net(k, { w: 440, h: 270, directed: true, label: 'A flow network from s to t; each pipe shows flow over capacity' });
-    var seg = k.seg([['pipes', 'Pipes'], ['undo', 'Needs an undo']], 'pipes', function (v) { edges = PRE[v].map(function (e) { return e.slice(); }); rebuild(); });
-    var vseg = k.seg([['flow', 'Flow / capacity'], ['res', 'Residual graph']], 'flow', function (v) { view = v; player.go(player.i); });
-    body.appendChild(k.tools(seg, vseg, k.button('Shuffle capacities', function () {
-      var r = rngOf(++shuf * 977);
-      edges.forEach(function (e) { e[2] = 1 + Math.floor(r() * 9); }); seg.set(null); rebuild();
-    })));
-    var shuf = 0, vars = k.vars();
+    var seg = k.seg([['pipes', 'Pipes'], ['undo', 'Needs an undo']], 'pipes', function (v) { edges = PRE[v].map(function (e) { return e.slice(); }); rebuild(); }, { name: 'Network',
+      help: '<b>Pipes</b> reaches a flow of 9 in 3 rounds. In <b>Needs an undo</b> the first path s → a → d → t blocks the only other route, so round 2 runs backwards along d → a and moves that unit elsewhere; without that undo the answer would stop at 1 instead of 2.' });
+    var vseg = k.seg([['flow', 'Flow / capacity'], ['res', 'Residual graph']], 'flow', function (v) { view = v; player.go(player.i); }, { name: 'View',
+      help: '<b>Flow / capacity</b> shows what each pipe carries. <b>Residual graph</b> shows the room left in each direction: a pipe carrying flow also offers that much room backwards, which is how a later path can undo an earlier choice.' });
+    body.appendChild(k.tools(seg, vseg));
+    k.explain('Tap a capacity', 'Raises that pipe\'s capacity by 1 (after 9 it wraps to 1) and replays the search. Raising a pipe outside the min cut (the red edges) leaves the maximum flow unchanged; raising a cut edge can raise it.');
+    var vars = k.vars();
     body.appendChild(k.stage(g.el, vars.el));
     body.appendChild(k.legend([['path', 'augmenting path'], ['compare', 'flow being undone'], ['done', 'full pipe'], ['bad', 'min-cut edge']]));
     g.onEdge(function (e) {
@@ -383,13 +385,14 @@
       pick.sel = null; toggleEdge(edges, r, d, 20); rebuild();
     });
     body.appendChild(k.tools(
-      k.button('Example', function () { edges = DEF.map(function (e) { return e.slice(); }); pick.sel = null; rebuild(); }),
+      k.button('Reset', function () { edges = DEF.map(function (e) { return e.slice(); }); pick.sel = null; rebuild(); }),
       k.button('Random', function () {
         var r = rngOf(++seed * 131); edges = [];
         for (var a = 0; a < NR; a++) for (var b = 0; b < ND; b++) if (r() < 0.33) edges.push([a, b]);
         pick.sel = null; rebuild();
       }),
       k.button('Clear', function () { edges = []; pick.sel = null; rebuild(); })));
+    k.explain('Tap a rider, then a driver', 'Adds a line between them, or removes it. A rider with a single line competes for that one driver; when a path runs through a matched pair, the earlier rider is moved to another driver so both get one.');
     var vars = k.vars();
     body.appendChild(k.stage(g.el, vars.el));
     body.appendChild(k.legend([['done', 'matched pair'], ['path', 'path being tried'], ['active', 'rider looking'], ['bad', 'left without a driver']]));
@@ -495,9 +498,13 @@
     var g = net(k, { w: 440, h: 304, directed: true, label: 'Six pages; circle size and badge show each page\'s PageRank' });
     var pick = picker(function (a, b) { toggleEdge(edges, a, b, 20); seg.set(null); rebuild(); }, function () { player.go(player.i); });
     g.onNode(pick.tap);
-    var seg = k.seg([['web', 'Small web'], ['farm', 'Link farm'], ['ring', 'Ring']], 'web', function (v) { edges = parse6(PRE[v]); pick.sel = null; rebuild(); });
-    var dseg = k.seg([['spread', 'Dangling: spread evenly'], ['drop', 'Dangling: drop']], 'spread', function (v) { spread = v === 'spread'; rebuild(); });
-    var sl = k.slider({ label: 'Damping d', min: 50, max: 99, value: 85, width: 160, fmt: function (v) { return (v / 100).toFixed(2); }, on: function (v) { d = v / 100; rebuild(); } });
+    var seg = k.seg([['web', 'Small web'], ['farm', 'Link farm'], ['ring', 'Ring']], 'web', function (v) { edges = parse6(PRE[v]); pick.sel = null; rebuild(); }, { name: 'Graph',
+      help: '<b>Small web</b> settles in 12 rounds. <b>Link farm</b>: D, E and F link only to each other, so rank flows in and never out, and it takes 41 rounds to settle. <b>Ring</b>: every page has one link in and one out, so all stay at 1/6 from the first round.' });
+    var dseg = k.seg([['spread', 'Dangling: spread evenly'], ['drop', 'Dangling: drop']], 'spread', function (v) { spread = v === 'spread'; rebuild(); }, { name: 'Dangling pages',
+      help: 'What happens to the rank of a page with no links out (F in the small web). <b>Spread evenly</b> shares it among all pages, so "total rank" stays 1. <b>Drop</b> loses it each round, and on the small web the total sinks to about 0.55.' });
+    var sl = k.slider({ label: 'Damping d', name: 'Damping d', min: 50, max: 99, value: 85, width: 160, fmt: function (v) { return (v / 100).toFixed(2); }, on: function (v) { d = v / 100; rebuild(); },
+      help: 'The chance the surfer follows a link rather than jumping to a random page. Raise it and the run needs more rounds (7 at 0.50, 12 at 0.85, 16 at 0.99 on the small web), because each round shrinks the error by a factor of about d.' });
+    k.explain('Tap two pages', 'Tap one page, then another, to add that link, or remove it. A page gains rank when a high-ranked page links to it, and loses rank when the pages linking to it spread their votes over more links.');
     body.appendChild(k.tools(seg, dseg));
     body.appendChild(k.tools(sl));
     var vars = k.vars();
@@ -559,11 +566,11 @@
     g.el.appendChild(dot);
     var VW = narrow() ? 330 : 440, W = VW - 140;
     var bars = k.s('svg', { viewBox: '0 0 ' + VW + ' ' + (n * 24 + 10), role: 'img', 'aria-label': 'Share of visits per page, against its PageRank' });
-    var bRun = k.button('Run', function () { running = !running; bRun.textContent = running ? 'Pause' : 'Run'; });
-    var sseg = k.seg([['slow', 'Step by step'], ['fast', 'Fast'], ['max', 'Very fast']], 'slow', function (v) { speed = v; });
-    var sl = k.slider({ label: 'Damping d', min: 50, max: 99, value: 85, width: 150, fmt: function (v) { return (v / 100).toFixed(2); }, on: function (v) { d = v / 100; pr = pagerank(n, edges, d, true, 400); reset(); } });
+    var bRun = k.button('Run', function () { running = !running; bRun.textContent = running ? 'Pause' : 'Run'; }, null,
+      'Starts or pauses the surfer. Each hop rolls a number: below d = 0.85 it follows a random link, otherwise it jumps to a random page. From F, which has no links, it always jumps.');
+    var sseg = k.seg([['slow', 'Step by step'], ['fast', 'Fast'], ['max', 'Very fast']], 'slow', function (v) { speed = v; }, { name: 'Speed',
+      help: '<b>Step by step</b> lets you read each roll. <b>Very fast</b> makes 20,000 hops a second: after a few seconds each bar (share of visits) sits on its pink PageRank mark, because PageRank is exactly the long-run share of time spent on each page.' });
     body.appendChild(k.tools(bRun, k.button('Reset', reset), sseg));
-    body.appendChild(k.tools(sl));
     body.appendChild(k.stage(g.el, bars));
     body.appendChild(k.legend([['frontier', 'share of visits so far'], ['path', 'PageRank from power iteration']]));
     var out = note(k); body.appendChild(out);
@@ -628,8 +635,10 @@
     [[2, 8], [3, 8], [4, 8], [10, 12], [11, 12], [12, 12]].forEach(function (p) { wall[p[0] * C + p[1]] = 1; });
     var mode = 'two';
     var svg = k.s('svg', { viewBox: '0 0 440 ' + (Rw * CELL + OY * 2), role: 'img', 'aria-label': 'A grid of streets; the search spreads from S, and in bidirectional mode also from T' });
-    var seg = k.seg([['one', 'One-way BFS'], ['two', 'Bidirectional BFS']], mode, function (v) { mode = v; rebuild(true); });
-    body.appendChild(k.tools(seg, k.button('Clear walls', function () { wall = {}; rebuild(true); })));
+    var seg = k.seg([['one', 'One-way BFS'], ['two', 'Bidirectional BFS']], mode, function (v) { mode = v; rebuild(true); }, { name: 'Search',
+      help: '<b>One-way BFS</b> grows one disc from S until it touches T. <b>Bidirectional BFS</b> grows two discs, from S and from T, and stops when they meet; two discs of half the radius cover less area, so the chips show 121 cells against 174 for the same path of 10.' });
+    body.appendChild(k.tools(seg, k.button('Clear', function () { wall = {}; rebuild(true); })));
+    k.explain('Tap a cell', 'Builds a wall there, or removes it. Walls force a detour: both searches must spread around them, and the counts update at once.');
     var vars = k.vars();
     body.appendChild(k.stage(svg, vars.el));
     body.appendChild(k.legend([['frontier', 'reached from S'], ['compare', 'reached from T'], ['path', 'shortest path']]));
@@ -714,7 +723,9 @@
       if (nextPick === 's') { if (i === dst) return; src = i; nextPick = 't'; } else { if (i === src) return; dst = i; nextPick = 's'; }
       rebuild(true);
     });
-    var seg = k.seg([['good', 'Order: fewest shortcuts first'], ['bad', 'Order: busiest junction first']], 'good', function (v) { order = v; rebuild(false); });
+    var seg = k.seg([['good', 'Order: fewest shortcuts first'], ['bad', 'Order: busiest junction first']], 'good', function (v) { order = v; rebuild(false); }, { name: 'Contraction order',
+      help: 'Which node is removed first. <b>Fewest shortcuts first</b> removes quiet nodes early and needs 4 shortcuts. <b>Busiest junction first</b> removes the centre hub early, and every pair of its neighbours needs a shortcut, so it needs 7: a bigger graph to store and search.' });
+    k.explain('Tap a node', 'Taps alternate: the first sets the start, the next the target. The query then searches upward only, from both ends, and the shortcuts carry it across the removed nodes.');
     body.appendChild(k.tools(seg));
     var vars = k.vars();
     body.appendChild(k.stage(g.el, vars.el));
@@ -866,12 +877,14 @@
       }
       return out;
     }
-    var inp = k.input({ label: 'Edges, like 0>1 (nodes 0 to 7, at most 12 edges)', value: text, width: 280, on: function (v) {
+    var inp = k.input({ label: 'Edges, like 0>1 (nodes 0 to 7, at most 12 edges)', name: 'Edges', value: text, width: 280,
+      help: 'Your own directed graph. Each node\'s out-degree becomes count[u], the running sum becomes offset[u], and the targets are packed into nbr[] in that order, so the neighbours of u are nbr[offset[u]] up to nbr[offset[u+1] − 1].', on: function (v) {
       var e = parse(v); inp.bad(!e); if (e) { E = e; rebuild(); }
     } });
     body.appendChild(k.tools(inp));
     var g = net(k, { w: 440, h: 170, directed: true, r: 16, label: 'The graph drawn from your edge list' });
     g.onNode(function (i) { sel = i; player.go(player.i); });
+    k.explain('Tap a node', 'At the last step, lights up that node\'s slice of nbr[]: its neighbours sit side by side in one array, found with two offset reads and no pointers.');
     var list = k.h('div', { class: 'p37-chips' });
     var tCount = k.tape({ name: 'count[u]', ptrs: false }), tOff = k.tape({ name: 'offset[u]' }), tNbr = k.tape({ name: 'nbr[i]' });
     var vars = k.vars();
@@ -934,7 +947,8 @@
     var EDGES = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3], [4, 5], [4, 6], [5, 6], [7, 8], [7, 9], [8, 9], [3, 7], [6, 8]];
     var seed = 3;
     var g = net(k, { w: 440, h: 290, label: 'Ten people; the letter in each circle is the community label it holds now' });
-    body.appendChild(k.tools(k.button('Run again with another random order', function () { seed++; player.set(run()); })));
+    body.appendChild(k.tools(k.button('Run again with another random order', function () { seed++; player.set(run()); }, null,
+      'Replays the algorithm with a new update order. Most orders find the same three groups; some merge two of them, because the result depends on who updates first and how ties are broken.')));
     var vars = k.vars();
     body.appendChild(k.stage(g.el, vars.el));
     body.appendChild(k.legend([['active', 'node updating'], ['compare', 'its neighbours']]));

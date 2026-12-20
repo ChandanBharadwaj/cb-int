@@ -171,16 +171,16 @@
       })();
     }
     svg.addEventListener('click', function (e) { var p = svgXY(svg, e); if (!inBox(p, W, H)) return; q = { x: k.clamp(p.x, 8, W - 8), y: k.clamp(p.y, 8, H - 8) }; run(); });
-    var rnd = k.rng(77);
     body.appendChild(k.tools(
-      k.seg([['l2', 'Euclidean'], ['cos', 'Cosine']], metric, function (v) { metric = v; scan = n; token++; render(); }),
-      k.slider({ label: 'k =', min: 1, max: 10, value: K, width: 110, on: function (v) { K = v; scan = n; token++; render(); } }),
-      k.slider({ label: 'points n =', min: 10, max: 200, step: 10, value: n, width: 130, on: function (v) { n = v; scan = n; token++; render(); } }),
-      k.button('Random query', function () { q = { x: 20 + rnd() * (W - 40), y: 20 + rnd() * (H - 40) }; run(); })));
+      k.seg([['l2', 'Euclidean'], ['cos', 'Cosine']], metric, function (v) { metric = v; scan = n; token++; render(); }, { name: 'Distance',
+        help: '<b>Euclidean</b> is the straight-line distance, so the 3 nearest sit inside a small circle round the query. <b>Cosine</b> compares only the direction from the origin, so the 3 nearest lie along the query\'s arrow and can be far away. Both still compare the query with every point.' }),
+      k.slider({ label: 'points n =', name: 'Points n', min: 10, max: 200, step: 10, value: n, width: 130, on: function (v) { n = v; scan = n; token++; render(); },
+        help: 'How many vectors are stored. Raise it and "distance computations" rises with it one for one, because an exact search must measure every point to be sure none is closer.' })));
+    k.explain('Click the picture', 'Moves the query (the diamond) there and runs the search again: the points flash as each is measured, then the 3 nearest are kept.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
-    body.appendChild(k.legend([['active', 'the query (click the picture to move it)'], ['compare', 'being compared'], ['path', 'the k nearest']]));
+    body.appendChild(k.legend([['active', 'the query (click the picture to move it)'], ['compare', 'being compared'], ['path', 'the 3 nearest']]));
     render();
   });
 
@@ -241,8 +241,8 @@
           : 'In <b>' + s.d + ' dimensions</b> all ' + N + ' points sit at almost the same distance: the farthest is only ' + times.toFixed(2) + ' times as far as the nearest. A tree cannot rule out any region, because every region might hold a point that is just as close. It ends up visiting nearly all of them.';
     }
     body.appendChild(k.tools(
-      k.slider({ label: 'dimensions =', min: 0, max: DIMS.length - 1, value: di, width: 200, fmt: function (v) { return DIMS[v]; }, on: function (v) { di = v; render(); } }),
-      k.button('New random points', function () { seed++; compute(); render(); })));
+      k.slider({ label: 'dimensions =', name: 'Dimensions', min: 0, max: DIMS.length - 1, value: di, width: 200, fmt: function (v) { return DIMS[v]; }, on: function (v) { di = v; render(); },
+        help: 'How many numbers each random point has. Slide right and the histogram bunches into a narrow spike far from 0, and "nearest ÷ farthest" climbs towards 1, because each extra coordinate adds a little random distance to every point alike.' })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -304,8 +304,9 @@
     }
     svg.addEventListener('click', function (e) { var p = svgXY(svg, e); if (!inBox(p, W, H) || hyp(p, O) < 12) return; q = { x: k.clamp(p.x, 8, W - 8), y: k.clamp(p.y, 8, H - 8) }; render(); });
     body.appendChild(k.tools(
-      k.slider({ label: 'hyperplanes =', min: 1, max: 6, value: P, width: 150, on: function (v) { P = v; render(); } }),
-      k.button('New random hyperplanes', function () { seed++; newPlanes(); render(); })));
+      k.slider({ label: 'hyperplanes =', name: 'Hyperplanes', min: 1, max: 6, value: P, width: 150, on: function (v) { P = v; render(); },
+        help: 'How many random lines cut the plane; each adds one bit to the bucket code. Add lines and the query\'s bucket gets narrower, so "points compared" falls, but more true neighbours (red) end up across a line and are missed.' })));
+    k.explain('Click the picture', 'Moves the query. Points near the query\'s direction usually share its bucket; a query close to a line loses the neighbours just on the other side.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -378,16 +379,15 @@
           : '<b>' + (K - r.hit) + ' of the 5 true neighbours (red) lie just across a cell border</b>, in a cell that was not probed. The search never looked at them, and it does not know that it missed anything. Raise nprobe to reach the next cell.')
         + ' Over 300 random queries this setting finds ' + Math.round(avg.recall * 100) + '% of true neighbours while scanning ' + Math.round(avg.scan * 100) + '% of the points.';
     }
-    var sProbe = k.slider({ label: 'nprobe =', min: 1, max: nlist, value: nprobe, width: 130, on: function (v) { nprobe = Math.min(v, nlist); average(); render(); } });
-    var hardN = 0;
+    var sProbe = k.slider({ label: 'nprobe =', name: 'nprobe', min: 1, max: nlist, value: nprobe, width: 130, on: function (v) { nprobe = Math.min(v, nlist); average(); render(); },
+      help: 'How many of the nearest cells are scanned. Raise it and recall and points scanned rise together: the missed red neighbours across the border are found, at the price of reading more points. At nprobe = nlist it is brute force.' });
     svg.addEventListener('click', function (e) { var p = svgXY(svg, e); if (!inBox(p, W, H)) return; q = { x: k.clamp(p.x, 8, W - 8), y: k.clamp(p.y, 8, H - 8) }; render(); });
     body.appendChild(k.tools(
-      k.slider({ label: 'cells nlist =', min: 2, max: 16, value: nlist, width: 130, on: function (v) {
+      k.slider({ label: 'cells nlist =', name: 'nlist', min: 2, max: 16, value: nlist, width: 130, on: function (v) {
         nlist = v; nprobe = Math.min(nprobe, nlist); sProbe.input.max = nlist; sProbe.set(nprobe); train(); average(); render();
-      } }),
-      sProbe,
-      k.button('Query near a border', function () { q = hardQuery(++hardN); render(); }),
-      k.button('Re-run k-means', function () { seed++; train(); average(); render(); })));
+      }, help: 'How many clusters k-means makes. More cells means each holds fewer points, so one probe scans less, but more queries sit near a border, so average recall at the same nprobe drops.' }),
+      sProbe));
+    k.explain('Click the picture', 'Moves the query. Near the middle of a cell one probe finds all 5 neighbours; near a border some fall in the next cell and turn red.');
     body.appendChild(k.stage(svg));
     body.appendChild(k.h('div', { class: 'p34-meters' }, mRecall.el, mScan.el, mAvgR.el, mAvgS.el));
     body.appendChild(vars.el);
@@ -401,7 +401,7 @@
      ------------------------------------------------------------------ */
   DSA.viz('p34-pq', function (body, k) {
     css();
-    var M = 4, bits = 2, vecNo = 0, books = {}, train = [], vec = [], rndV = k.rng(9);
+    var M = 4, bits = 2, books = {}, train = [], vec = [], rndV = k.rng(9);
     /* training vectors: 8 numbers in [0,1]; each pair of numbers clusters around a few spots, as real data does */
     function sample(rnd) {
       var spots = [[[0.25, 0.3], [0.7, 0.72], [0.75, 0.22]], [[0.3, 0.7], [0.62, 0.3], [0.2, 0.2]], [[0.5, 0.5], [0.2, 0.75], [0.8, 0.3], [0.78, 0.8]], [[0.3, 0.35], [0.7, 0.6]]], v = [];
@@ -480,8 +480,9 @@
       }
     });
     body.appendChild(k.tools(
-      k.slider({ label: 'centres per chunk =', min: 1, max: 4, value: bits, width: 170, fmt: function (v) { return (1 << v) + ' (' + v + ' bit' + (v > 1 ? 's' : '') + ')'; }, on: function (v) { bits = v; render(); } }),
-      k.button('Next vector', function () { vec = sample(rndV); vecNo++; lastHot = -1; render(); }, 'primary')));
+      k.slider({ label: 'centres per chunk =', name: 'Centres per chunk', min: 1, max: 4, value: bits, width: 170, fmt: function (v) { return (1 << v) + ' (' + v + ' bit' + (v > 1 ? 's' : '') + ')'; }, on: function (v) { bits = v; render(); },
+        help: 'How many centres each chunk\'s codebook holds. Each doubling costs one more bit per chunk, so "after" grows and "smaller by" falls, while the centres sit closer together, so the distance from the original usually shrinks.' })));
+    k.explain('Click inside a square', 'Moves that chunk\'s pair of numbers to where you click. Its green centre (the nearest one) may change, and with it the stored id and the decoded values in row 4.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -671,7 +672,7 @@
       q = keepQ; ef = keepEf;
       return pick || { x: 0.5, y: 0.5 };
     }
-    var hardN = 0, rq = k.rng(5);
+    var hardN = 0;
     svg.addEventListener('click', function (e) {
       var p = svgXY(svg, e); if (!p) return;
       for (var l = 0; l <= TOP; l++) {
@@ -683,9 +684,11 @@
       }
     });
     body.appendChild(k.tools(
-      k.slider({ label: 'ef (width of the search on layer 0) =', min: 1, max: 10, value: ef, width: 230, on: function (v) { ef = v; player.set(build()); } }),
-      k.button('Random query', function () { q = { x: 0.05 + rq() * 0.9, y: 0.05 + rq() * 0.9 }; player.set(build()); }),
-      k.button('A query that fools ef = 1', function () { q = hardQuery(++hardN); player.set(build()); })));
+      k.slider({ label: 'ef (width of the search on layer 0) =', name: 'ef', min: 1, max: 10, value: ef, width: 230, on: function (v) { ef = v; player.set(build()); },
+        help: 'How many best candidates layer 0 keeps while it searches. At 1 it is a greedy walk that stops at the first node with no closer neighbour, and can miss (red). Raise it and play again: the walk explores more, "distances measured" grows, and the true neighbours are found.' }),
+      k.button('A query that fools ef = 1', function () { q = hardQuery(++hardN); player.set(build()); }, null,
+        'Picks a query where ef = 1 stops in the wrong place but ef = 6 finds every true neighbour. Use it after placing your own query.')));
+    k.explain('Click a layer', 'Places your own query at that spot and rebuilds the search from the top layer.');
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'current node'], ['compare', 'links being measured'], ['frontier', 'waiting to be expanded'], ['done', 'in the best-ef list'], ['path', 'route taken, then the answer'], ['bad', 'true neighbour, missed']]));
