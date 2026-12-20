@@ -71,3 +71,4 @@ if not __debug__:
 | 50 Security algorithms | `aes_gcm_demo.py`, `hmac_from_scratch.py`, `jwt_hs256.py`, `length_extension.py`, `merkle_proof.py`, `pbkdf2_demo.py`, `toy_rsa_dh.py` |
 | 51 Collaborative editing | `ot_transform.py`, `relative_cursor.py`, `rga_list.py`, `three_way_merge.py` |
 | 52 Connection pools and backpressure | `aimd_limiter.py`, `bounded_pool.py`, `deadline_propagation.py`, `mmc_simulator.py`, `retry_budget.py` |
+| 53 Retrieval for AI agents | `bm25_index.py`, `chunker.py`, `context_packer.py`, `cosine_top_k.py`, `fusion.py`, `mmr.py`, `retrieval_metrics.py` |

@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>53 · Retrieval for AI agents — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/53-retrieval-for-agents.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Retrieval for AI agents: chunking, hybrid search, reranking and evaluation</h1>
+<p class="subtitle">How an agent finds the right paragraphs before it answers, as a chain of ordinary algorithms you can test. And how each link breaks: chunk boundaries, blurred error codes, scores that cannot be added, filters that empty the results, loops that never stop.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside RAG pipelines, Lucene and Elasticsearch, PostgreSQL with pgvector, Spring AI, LangChain and LlamaIndex</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A model can only answer from what you put in its prompt, so retrieval decides the answer. Cut documents into chunks that keep their structure and their source offsets. Search them twice: BM25 for exact words, an embedding for meaning. Fuse the two ranked lists by rank, not by raw score. Rerank a short list and pack the best into a token budget. Measure all of it on a golden set of questions with recall@k and nDCG before you touch the prompt.</p>
+  <div class="facts">
+    <div class="fact"><b>Σ 1 ÷ (60 + rank)</b><span>reciprocal rank fusion: merges BM25 and vector results using only positions.</span></div>
+    <div class="fact"><b>k1 = 1.2, b = 0.75</b><span>BM25's usual defaults (Lucene): how fast repeats stop counting, how much length matters.</span></div>
+    <div class="fact"><b>ef_search = 40</b><span>pgvector's default HNSW candidate list. A WHERE filter is applied to those candidates, not to the table.</span></div>
+    <div class="fact"><b>recall@k first</b><span>if the right chunk is not in the top k, no prompt or model can use it.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>This page puts several earlier pages to work. A one-line reminder of each:</p>
+<ul>
+  <li><strong>Inverted index and BM25</strong> (<a href="33-search-engines.html#index">33 · The inverted index</a>, <a href="33-search-engines.html#ranking">33 · Ranking</a>). A map from each word to the documents that contain it, and a score that rewards rare words and saturates on repeats. This page recaps the formula and does not rebuild the index.</li>
+  <li><strong>Vector search</strong> (<a href="34-vector-search.html#embeddings">34 · Embeddings</a>, <a href="34-vector-search.html#distance">34 · Distance</a>, <a href="34-vector-search.html#hnsw">34 · HNSW</a>, <a href="34-vector-search.html#ivf">34 · IVF</a>). An <dfn>embedding</dfn> is a list of numbers that a model produces for a text, placed so that texts with similar meaning are close. HNSW and IVF find near neighbours without comparing against every vector.</li>
+  <li><strong>Near-duplicate detection</strong> (<a href="28-probabilistic-structures.html#minhash">28 · MinHash</a>, <a href="35-text-algorithms-production.html#simhash">35 · SimHash</a>). Small fingerprints that tell you two texts are almost the same without comparing them in full. Useful when the same paragraph lives in five copies of a wiki.</li>
+  <li><strong>Top-k with a heap</strong> (<a href="33-search-engines.html#topk">33 · Top-k</a>). Keep the best k of n scores in a min-heap of size k: O(n log k), never a full sort.</li>
+  <li><strong>Timeouts, retries and budgets</strong> (<a href="52-connection-pools-backpressure.html#timeouts">52 · Timeouts in layers</a>, <a href="52-connection-pools-backpressure.html#retries">52 · Retries</a>). Calls to an embedding model, a reranker and a language model are remote calls like any other: they need deadlines, bounded concurrency and a retry budget.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">An agent that answers from the wrong page</h2>
+<p><strong>The concrete problem.</strong> You build a support agent in Python for your platform team. It can search 40,000 runbook and wiki pages, then answer. A developer pastes <code>FATAL: sorry, too many clients already (SQLSTATE 53300)</code> and asks what to do. The pages were cut into 512-token pieces, embedded with a hosted model and stored in PostgreSQL with pgvector. The agent embeds the question, takes the 4 nearest pieces and answers.</p>
+<ol class="steps">
+  <li><b>The right page is not found.</b> The four nearest pieces are about connections in general: pool sizing, a PgBouncer overview, a connection-leak story. The page titled "Too many clients (53300)" is ranked 9th, because to the embedding "53300" is just "some error number".</li>
+  <li><b>The piece that is found is cut badly.</b> The PgBouncer overview was split mid-list: its chunk ends at "Set <code>default_pool_size</code> to" and the number is in the next chunk.</li>
+  <li><b>An old copy wins.</b> A 2021 copy of the runbook, still in the wiki archive, says to raise <code>max_connections</code> to 1,000. It is a near-duplicate of the current page and is ranked above it.</li>
+  <li><b>The answer sounds right.</b> The model writes a fluent paragraph from what it was given and cites the archived page. Nobody notices until someone follows it.</li>
+</ol>
+<p>None of this is a model problem. The model answered from the text it was shown. Each failure is in an algorithm before the model: how text was cut, how candidates were scored, how two kinds of score were combined, which near-copies were kept. Each one can be measured and fixed with the same tools as any other search problem. This page goes through them in pipeline order.</p>
+
+<!-- ============================================================ -->
+<h2 id="pipeline">The pipeline, stage by stage</h2>
+<p><dfn>Retrieval-augmented generation</dfn> (RAG: fetch relevant text, put it in the prompt, let the model answer from it) has two paths. Ingest runs once per document version. Query runs for every question, and an agent may run it several times per question.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 352" role="img" aria-label="RAG pipeline: ingest path document, chunk, embed, index; query path question, rewrite, retrieve with BM25 and vectors, fuse, rerank, pack, generate and cite">
+  <defs><marker id="p53f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <text class="f-s" x="10" y="14">Ingest: once per version</text>
+  <text class="f-s" x="182" y="14">Query: every question</text>
+  <rect class="f-box" x="10" y="26" width="148" height="34" rx="8"/><text class="f-t" x="84" y="48" text-anchor="middle">document</text>
+  <rect class="f-box y" x="10" y="76" width="148" height="34" rx="8"/><text class="f-t" x="84" y="98" text-anchor="middle">chunk + metadata</text>
+  <rect class="f-box a" x="10" y="126" width="148" height="34" rx="8"/><text class="f-t" x="84" y="148" text-anchor="middle">embed (model v)</text>
+  <rect class="f-box g" x="10" y="176" width="148" height="34" rx="8"/><text class="f-t" x="84" y="198" text-anchor="middle">index: GIN + HNSW</text>
+  <path class="f-line" d="M84,60 V74" marker-end="url(#p53f1)"/>
+  <path class="f-line" d="M84,110 V124" marker-end="url(#p53f1)"/>
+  <path class="f-line" d="M84,160 V174" marker-end="url(#p53f1)"/>
+  <rect class="f-box" x="182" y="26" width="148" height="34" rx="8"/><text class="f-t" x="256" y="48" text-anchor="middle">question</text>
+  <rect class="f-box p" x="182" y="70" width="148" height="34" rx="8"/><text class="f-t" x="256" y="92" text-anchor="middle">rewrite / expand</text>
+  <rect class="f-box s" x="182" y="114" width="148" height="34" rx="8"/><text class="f-t" x="256" y="136" text-anchor="middle">BM25 + vector</text>
+  <rect class="f-box p" x="182" y="158" width="148" height="34" rx="8"/><text class="f-t" x="256" y="180" text-anchor="middle">fuse (RRF)</text>
+  <rect class="f-box y" x="182" y="202" width="148" height="34" rx="8"/><text class="f-t" x="256" y="224" text-anchor="middle">rerank, dedup</text>
+  <rect class="f-box a" x="182" y="246" width="148" height="34" rx="8"/><text class="f-t" x="256" y="268" text-anchor="middle">pack into budget</text>
+  <rect class="f-box g" x="182" y="290" width="148" height="34" rx="8"/><text class="f-t" x="256" y="312" text-anchor="middle">generate + cite</text>
+  <path class="f-line" d="M256,60 V68" marker-end="url(#p53f1)"/>
+  <path class="f-line" d="M256,104 V112" marker-end="url(#p53f1)"/>
+  <path class="f-line" d="M256,148 V156" marker-end="url(#p53f1)"/>
+  <path class="f-line" d="M256,192 V200" marker-end="url(#p53f1)"/>
+  <path class="f-line" d="M256,236 V244" marker-end="url(#p53f1)"/>
+  <path class="f-line" d="M256,280 V288" marker-end="url(#p53f1)"/>
+  <path class="f-line a" d="M158,193 H170 V131 H180" marker-end="url(#p53f1)"/>
+  <path class="f-line f-dash" d="M330,307 H337 V87 H333" marker-end="url(#p53f1)"/>
+  <text class="f-s" x="10" y="240">dashed: the agent may</text>
+  <text class="f-s" x="10" y="258">search again with a</text>
+  <text class="f-s" x="10" y="276">new query, in a budget</text>
+  <text class="f-s" x="10" y="344">same model for chunks and queries</text>
+</svg>
+<figcaption>The two paths share the index. The dashed loop is what makes retrieval "agentic": the model may decide to search again with a new query.</figcaption>
+</figure>
+<div class="tablewrap"><table>
+  <tr><th>Stage</th><th>The algorithm</th><th>How it fails</th></tr>
+  <tr><td>Chunk</td><td>Fixed windows, recursive split by structure, sentence windows, parent-child</td><td>Cuts a step list or a code block in half; loses the heading that said which product it is about</td></tr>
+  <tr><td>Embed</td><td>A bi-encoder model, then L2 normalisation</td><td>Blurs exact identifiers; silently changes meaning when the model or its version changes</td></tr>
+  <tr><td>Index</td><td>Inverted index (GIN) for words, HNSW or IVF for vectors</td><td>Approximate search misses neighbours; a WHERE filter returns too few rows</td></tr>
+  <tr><td>Retrieve</td><td>BM25 top-k and vector top-k</td><td>Lexical misses paraphrases; dense misses codes, names and negation</td></tr>
+  <tr><td>Fuse</td><td>Reciprocal rank fusion, or weighted normalised scores</td><td>Adding raw scores lets one list decide alone</td></tr>
+  <tr><td>Rerank</td><td>Cross-encoder on the top 50 to 100, MMR, dedup</td><td>Too slow if run on everything; five copies of one page fill the context</td></tr>
+  <tr><td>Pack</td><td>Greedy knapsack within a token budget, then ordering</td><td>Overflows the window, or drops the best chunk because it was long</td></tr>
+  <tr><td>Generate and cite</td><td>The model, with chunk ids and offsets in the prompt</td><td>Cites a chunk it did not use, or a page that was replaced</td></tr>
+</table></div>
+
+<!-- ============================================================ -->
+<h2 id="chunking">Chunking: what one search result is</h2>
+<p><strong>The problem.</strong> An embedding model turns a whole text into one vector. Feed it a 40-page manual and the vector is an average of every topic in it, close to nothing in particular. Most embedding models also have an input limit (often 512 tokens, some much more) and cut off the rest. And the prompt has a budget: you cannot paste ten manuals. So documents are cut into <dfn>chunks</dfn> (the pieces that get embedded, indexed, retrieved and cited), and the chunk becomes the unit of everything downstream.</p>
+<p>A <dfn>token</dfn> is the unit a model reads: a common word, a piece of a longer word, or a punctuation mark. Model limits and prompt budgets are in tokens, not characters. A rule of thumb that model vendors publish is about 4 characters per token for English prose; code, numbers, URLs and most other languages need more tokens per character. Count with the tokenizer of the model you embed with. LangChain's <code>RecursiveCharacterTextSplitter</code>, for example, measures length with Python's <code>len</code> (characters) unless you give it a tokenizer, and its defaults are 4,000 characters with 200 of overlap.</p>
+
+<h3 id="strategies">Four ways to cut</h3>
+<ul>
+  <li><b>Fixed size with overlap.</b> Take 300 tokens, move on 250, take 300 again: each <dfn>overlap</dfn> (the tokens two neighbouring chunks share) means a sentence on a boundary is whole in at least one chunk. Fast and predictable. It ignores the text, so it cuts lists, tables and code in half, and the overlap is stored and embedded twice (50 of 300 tokens is 20% more vectors).</li>
+  <li><b>Recursive by structure.</b> Try the strongest boundary first: headings, then blank lines (paragraphs), then line breaks, then sentence ends, then spaces. Only a piece that is still too big is split at the next weaker boundary. Then merge small neighbours back up to the size limit, so you do not get 3-word chunks. Keep each code block in one piece when it fits.</li>
+  <li><b>Sentence windows.</b> Embed each sentence on its own, which makes matching sharp. When a sentence matches, put it in the prompt with one or two sentences either side, so the model sees its context. LlamaIndex ships this as a node parser.</li>
+  <li><b>Parent-child</b> (also "small-to-big"). Cut each section into small children for matching, but keep the larger parent. Search the children; hand the model the parent. Small chunks match precisely; large ones answer completely. LangChain's <code>ParentDocumentRetriever</code> is this idea.</li>
+</ul>
+<p>Try them on a real runbook, a page of plain prose, or your own text. The highlight shows each chunk's span over the original; purple is overlap. Tap a chunk or a row to select it.</p>
+<figure class="viz" data-viz="p53-chunker" data-title="Chunk a document four ways" data-tag="try it" data-hint="Start on Recursive: 7 chunks, none cut mid-sentence, the SQL block whole, and no chunk crosses a heading. Switch to Fixed + overlap at 60 tokens: most chunks now end mid-sentence and the SQL block is cut. Then Parent-child: tap a child and see which parent the model would get."></figure>
+<p>The widget measures what to check in your own pipeline. The largest chunk must stay under the embedding model's input limit, or its end is silently cut off. Also watch the share of chunks that end mid-sentence, whether code blocks survive, and how many extra tokens the overlap costs to embed and store.</p>
+
+<h3 id="metadata">Keep the metadata, not just the text</h3>
+<p>A chunk row should carry everything you will later need to filter, cite or delete it:</p>
+<ul>
+  <li><b>Source and version:</b> document id, URL, version or content hash, last-modified time. Needed to delete stale chunks on re-index and to say "as of".</li>
+  <li><b>Section path:</b> "Runbooks › PostgreSQL › Errors". Many pipelines also prepend it to the chunk text before embedding, so a chunk that says "set it to 20" still says what "it" is. This is cheap and often helps, but measure it on your own questions.</li>
+  <li><b>Character offsets</b> into the source: <code>[start, end)</code>. Then a citation can link to and highlight the exact span. LangChain's splitters record a start offset when you set <code>add_start_index=True</code>.</li>
+  <li><b>Access control:</b> tenant id, team, visibility. Filtering happens at query time and needs these columns (<a href="#pgvector">below</a>).</li>
+  <li><b>Embedding model name and version.</b> Vectors from two models cannot be compared (<a href="#operations">operations</a>).</li>
+</ul>
+<p>The fixed and recursive splitters, from <code>Chunker.java</code>; every chunk is a pair of character offsets:</p>
+<pre class="code"><code>static List&lt;int[]&gt; fixed(String text, int size, int overlap) {
+    List&lt;int[]&gt; toks = tokenSpans(text, 0, text.length()), out = new ArrayList&lt;&gt;();
+    int step = Math.max(1, size - overlap);
+    for (int i = 0; i &lt; toks.size(); i += step) {
+        int j = Math.min(toks.size(), i + size);
+        out.add(new int[]{toks.get(i)[0], toks.get(j - 1)[1]});
+        if (j &gt;= toks.size()) break;
+    }
+    return out;
+}
+
+// strongest separator first; pieces split by a heading are never merged again
+static final String[] SEP = {"\n# ", "\n## ", "\n\n", "\n", ". ", " "};
+static final boolean[] MERGE = {false, false, true, true, true, true};</code></pre>
+<p>The recursive splitter's test checks four properties on a runbook with a SQL block: every chunk is within the size, no chunk crosses a heading, the code block is whole, and joining the chunks gives back every non-space character in order. Fixed windows end mid-sentence in 6 of 9 chunks on that document; the recursive splitter in none. Cost: O(n) per level of separator, a few levels deep.</p>
+<div class="tip"><p><strong>Choosing a size.</strong> A few hundred tokens with an overlap of 10% to 20% is a common starting point for prose, but the right size depends on your questions. Questions that need one fact ("what is the default <code>ef_search</code>?") favour small chunks; questions that need a procedure favour whole sections. Do not guess: build the golden set from the <a href="#eval">evaluation section</a> and compare recall@k for two or three sizes. Re-chunk every document when you change the size, or old and new chunks overlap and duplicate.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="lexical">Lexical search: BM25 and what it is good at</h2>
+<p><a href="33-search-engines.html#ranking">Page 33</a> builds BM25 step by step. The score of document D for query Q adds one term per query word t:</p>
+<p class="formula" style="text-align:center"><b>score(D, Q) = Σ<sub>t ∈ Q</sub> idf(t) × tf × (k1 + 1) ÷ (tf + k1 × (1 − b + b × |D| ÷ avgdl))</b></p>
+<p>In words: each query word counts by how rare it is (idf), times how often it appears in this document (tf), with two brakes. <b>k1</b> makes repeats saturate: the fraction approaches k1 + 1 and never passes it. <b>b</b> scales the length correction: |D| ÷ avgdl is this document's length over the average, so a word in a short title counts more than the same word in a long page. Lucene's <code>BM25Similarity</code> uses k1 = 1.2, b = 0.75 and</p>
+<p class="formula" style="text-align:center"><b>idf(t) = ln(1 + (N − n + 0.5) ÷ (n + 0.5))</b></p>
+<p>where N is the number of documents and n the number that contain t. Since Lucene 8 the constant factor (k1 + 1) is dropped from the numerator, which scales every score equally and changes no ranking. Python's <code>rank_bm25</code> package (class <code>BM25Okapi</code>) defaults to k1 = 1.5 and uses an idf without the "1 +", which goes negative for words in more than half the documents; it replaces those with a small floor. Scores from different libraries are therefore not comparable, even when the rankings agree.</p>
+<p><strong>A worked score</strong> from the 30-page corpus used by the widgets on this page. The query is <code>SQLSTATE 53300</code>. "53300" appears in 2 of 30 pages, so idf = ln(1 + 28.5 ÷ 2.5) = 2.52; "sqlstate" appears in 3, so idf = 2.18. The page "Too many clients (53300)" has 30 terms against an average of 21.2, and mentions 53300 twice. Its 53300 part is 2.52 × 2 × 2.2 ÷ (2 + 1.2 × (0.25 + 0.75 × 30 ÷ 21.2)) = 3.10, its sqlstate part 1.87, total <b>4.97</b>, the highest in the corpus.</p>
+<div class="versus">
+  <div><h4>BM25 is good at</h4><ul><li>Error codes, ticket ids, version numbers: <code>53300</code>, <code>JIRA-4411</code>, <code>17.2</code></li><li>Rare names: a class, a customer, a config key such as <code>max.poll.interval.ms</code></li><li>Exact phrases users copy from logs</li><li>Explaining itself: you can see which words matched</li><li>No model to host, version or pay for</li></ul></div>
+  <div><h4>BM25 fails at</h4><ul><li>Paraphrase: "turns away logins" never matches "rejects new connections"</li><li>Other languages and spellings without an analyser for them</li><li>Questions phrased as questions: "why does X happen" shares few words with the answer</li><li>Common words carrying the meaning: "not", "before", "without"</li></ul></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="dense">Dense search: embeddings, cosine and normalisation</h2>
+<p>A <dfn>bi-encoder</dfn> (an embedding model that encodes the query and each document separately) maps each text to a vector of a few hundred to a few thousand numbers. Search is then nearest-neighbour search (<a href="34-vector-search.html#exact">page 34</a>). Closeness is usually <dfn>cosine similarity</dfn>, the cosine of the angle between two vectors:</p>
+<p class="formula" style="text-align:center"><b>cos(a, b) = (a · b) ÷ (|a| × |b|)</b></p>
+<p>In words: multiply matching components and add them up, then divide by both lengths, so only direction counts. If every vector is <dfn>L2-normalised</dfn> (divided by its own length, so its length is 1) once at write time, cosine is just the dot product. Euclidean distance then gives the same order too, because |a − b|² = 2 − 2 cos(a, b) for unit vectors. That is why FAISS's documentation says to normalise and use an inner-product index for cosine, and why sentence-transformers has <code>normalize_embeddings=True</code>. If you forget to normalise and rank by raw inner product, long vectors win whatever they say: <code>CosineTopK.java</code> checks exactly that case.</p>
+<div class="versus">
+  <div><h4>Dense is good at</h4><ul><li>Paraphrase and synonyms: "refuses sessions" near "rejects connections"</li><li>Questions in natural language against answers in documentation language</li><li>Typos and word forms, within limits</li><li>Many languages, with a multilingual model</li></ul></div>
+  <div><h4>Dense fails at</h4><ul><li>Exact identifiers: <code>53300</code> and <code>40001</code> look alike to it</li><li>Negation and small words: "retry" and "do not retry" are close</li><li>Words the model never saw: new product names, internal jargon</li><li>Explaining a result: there is no "matched word" to show</li><li>Any change of model: all vectors must be recomputed</li></ul></div>
+</div>
+<div class="note"><p><strong>About the dense model in these widgets.</strong> A browser page cannot run a real embedding model, so the widgets use a deterministic toy. It maps known words to about 30 hand-made concepts (so "refuses", "rejects" and "turns away" share one), spreads unknown words over 24 hashed character-trigram dimensions, maps any token containing a digit to one of three shared "some code" dimensions, and normalises. It is a stand-in that reproduces the typical strengths and failures above. Its scores are not the scores a trained model would give.</p></div>
+<p><strong>Learned sparse retrieval</strong> sits between the two. A model such as SPLADE outputs a weight for each word of its vocabulary (about 30,000 entries for BERT-style vocabularies), mostly zero, and adds related words the text did not contain. The result is stored and searched like an inverted index, so exact terms still match. sentence-transformers ships these as <code>SparseEncoder</code> models, and pgvector has a <code>sparsevec</code> type. Reported results are strong on some benchmarks; whether it beats BM25 plus a dense model on your documents is something to measure, not assume.</p>
+
+<!-- ============================================================ -->
+<h2 id="hybrid">Hybrid search: fusing two ranked lists</h2>
+<p>Run both searches and you have two ranked lists that disagree. You need one list. The obvious way is to add the scores. It fails because the scores are on unrelated scales: in the corpus above, BM25 scores top out near 5 for one query and near 8 for another, while cosine similarities run from 0 to 1. Added raw, BM25 decides alone. Two fixes:</p>
+<p><dfn>Reciprocal rank fusion</dfn> (RRF; Cormack, Clarke and Büttcher, SIGIR 2009) throws the scores away and keeps only positions:</p>
+<p class="formula" style="text-align:center"><b>RRF(d) = Σ<sub>lists</sub> 1 ÷ (k + rank of d in that list)</b>, with ranks from 1 and k = 60</p>
+<p>In words: first place in a list is worth 1 ÷ 61, second 1 ÷ 62, and a list that did not return d adds nothing. The constant k = 60 is the value the paper used in its experiments; it makes the difference between rank 1 and rank 5 small, so a document both lists rank fairly well beats one that only one list ranks first. With a small k, rank 1 dominates. RRF needs no training and no knowledge of score ranges, which is why several search engines offer it as a built-in option and pgvector's hybrid search example uses it.</p>
+<p><dfn>Weighted score fusion</dfn> first puts each list on a common scale, then takes a weighted sum, fused = (1 − α) × lexical + α × dense. <dfn>Min-max</dfn> scaling maps each list's best score to 1 and its worst to 0; <dfn>z-score</dfn> scaling subtracts the list's mean and divides by its standard deviation. Min-max is sensitive to one outlier and to how deep each list is; z-score keeps the spread. Weighted fusion can use score gaps that RRF throws away (a BM25 hit on a rare code far ahead of the rest), and α can be tuned, but it must be tuned on labelled questions or it is a guess.</p>
+<figure class="viz" data-viz="p53-hybrid" data-title="BM25, a toy dense model, and their fusion" data-tag="try it" data-hint="Error code: BM25 puts both 53300 pages first; dense puts an unrelated error first. Paraphrase: BM25 misses two of the three relevant pages; dense finds all three; RRF ranks two BM25-only pages above them. Switch to Weighted, min-max and move α to 0.8. Then type your own query."></figure>
+<p>The paraphrase case shows RRF's weak spot honestly: it rewards documents both lists returned, and BM25 returned two irrelevant pages that share the word "database", so they rise above relevant pages that only dense found. No fusion rule wins every query. Pick one with the <a href="#eval">golden set</a>, and fix the lists themselves (synonyms in the analyser, query rewriting) where one is systematically weak. From <code>Fusion.java</code>:</p>
+<pre class="code"><code>static Map&lt;String, Double&gt; rrf(List&lt;List&lt;String&gt;&gt; rankings, int k) {
+    Map&lt;String, Double&gt; acc = new HashMap&lt;&gt;();
+    for (List&lt;String&gt; list : rankings)
+        for (int r = 0; r &lt; list.size(); r++) acc.merge(list.get(r), 1.0 / (k + r + 1), Double::sum);
+    return sorted(acc);                              // highest fused score first
+}</code></pre>
+<p>Its test replays the RRF table on <a href="34-vector-search.html#practical">page 34</a>. It checks that with k = 1 a single first place beats fourth place in both lists (1 ÷ 2 against 2 ÷ 5), while with k = 60 agreement wins (2 ÷ 64 against 1 ÷ 61). And it checks that adding raw BM25 and cosine scores lets BM25 drown the dense signal. Cost: O(total results), one hash map.</p>
+
+<!-- ============================================================ -->
+<h2 id="rerank">Reranking: a slow, accurate model on a short list</h2>
+<p>A bi-encoder never sees the query and the document together: each was squeezed into a vector alone, and the score is one dot product. A <dfn>cross-encoder</dfn> reads the query and one candidate as a single input and outputs a relevance score. It sees which words of the question line up with which words of the passage, so it is usually more accurate, and it cannot be precomputed. Every query costs one model call per candidate.</p>
+<div class="cx"><div class="good"><b>1 + N dot products</b><span>bi-encoder: embed the query once, compare with stored vectors</span></div><div class="bad"><b>N model calls</b><span>cross-encoder: one forward pass per (query, candidate) pair</span></div><div class="good"><b>top 50 to 100</b><span>a common place to stop reranking: wide enough for recall, cheap enough for latency</span></div></div>
+<p>So the pattern is retrieve wide, rerank narrow: hybrid search returns 50 to 100 candidates cheaply, the cross-encoder scores those, and the best 5 to 10 go to the prompt. sentence-transformers' README shows exactly this with <code>CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")</code> and <code>model.rank(query, passages)</code>; hosted reranking APIs do the same as a service. The reranker is a remote call in the request path, so it gets a timeout and a fallback (the fused order) like any dependency on <a href="52-connection-pools-backpressure.html#timeouts">page 52</a>.</p>
+
+<h3 id="mmr">Diversity: maximal marginal relevance</h3>
+<p><strong>The problem.</strong> Your wiki has the 53300 runbook, its 2021 copy in the archive, and a near-identical paragraph in two onboarding pages. All four are relevant, so a relevance ranking puts all four at the top, and the model's context holds the same paragraph four times while the page about PgBouncer, which would complete the answer, is ranked fifth and cut off.</p>
+<p><dfn>Maximal marginal relevance</dfn> (MMR; Carbonell and Goldstein, 1998) picks results one at a time. At each step it takes the candidate with the highest</p>
+<p class="formula" style="text-align:center"><b>MMR(d) = λ × sim(d, query) − (1 − λ) × max<sub>p already picked</sub> sim(d, p)</b></p>
+<p>In words: how relevant d is, minus how much it repeats something already chosen. λ = 1 is plain relevance order; λ = 0 ignores relevance after the first pick; values around 0.5 to 0.7 are common starting points. Step through it below. The candidates are the hybrid top 8, relevance is cosine with the query, and similarity between chunks is cosine between their vectors. Too low a λ is its own failure: diversity starts to beat relevance, and off-topic chunks get in.</p>
+<figure class="viz" data-viz="p53-mmr" data-title="MMR picks five chunks, one step at a time" data-hint="Play at λ = 0.6: relevance alone would put the 53300 page and its archived copy first and second. MMR takes one copy, then the pool-exhausted page, and only then the second copy. Drag λ to 1: the copies are back at 1 and 2. Drag λ to 0.3: a page about chunk sizes, barely relevant, is now pick 2."></figure>
+<p>From <code>Mmr.java</code>. Each candidate keeps its running maximum similarity to the picked set, so one step costs one pass over the candidates and the whole selection O(n × candidates):</p>
+<pre class="code"><code>while (out.size() &lt; Math.min(n, m)) {
+    int best = -1; double bestV = Double.NEGATIVE_INFINITY;
+    for (int i = 0; i &lt; m; i++) {
+        if (taken[i]) continue;
+        double v = lambda * relevance[i] - (1 - lambda) * maxSim[i];
+        if (v &gt; bestV) { bestV = v; best = i; }
+    }
+    taken[best] = true;
+    out.add(best);
+    for (int i = 0; i &lt; m; i++) maxSim[i] = Math.max(maxSim[i], sim[i][best]);
+}</code></pre>
+<h3 id="dedup">Dedup before you rank</h3>
+<p>MMR handles near-copies at query time. It is cheaper to remove exact and near-exact copies at ingest: hash each normalised chunk (SHA-256 of the text with whitespace and case folded) to drop exact copies, and use <a href="28-probabilistic-structures.html#minhash">MinHash</a> or <a href="35-text-algorithms-production.html#simhash">SimHash</a> fingerprints to group near-copies, keeping the newest or the canonical source. At query time, a cosine above about 0.95 between two candidates (tune it) is a fast near-copy test. Keep the archived copy out of the index entirely if nobody should be told to follow it.</p>
+
+<!-- ============================================================ -->
+<h2 id="packing">Packing the context: a token budget</h2>
+<p>The model's context window and your cost per call give a budget: say 6,000 tokens for retrieved text after the instructions, the conversation and room for the answer. Each candidate chunk has a score and a size in tokens. Choosing which to include is the <dfn>0/1 knapsack problem</dfn> (choose items with values and weights to maximise total value under a weight limit). Two greedy rules are common:</p>
+<ul>
+  <li><b>Greedy by score:</b> go down the ranking and add each chunk that still fits. Simple, and it keeps the best chunk. It fails when the best chunk is long: one 900-token chunk can push out three 300-token chunks worth more together.</li>
+  <li><b>Greedy by score per token:</b> add chunks in order of score ÷ tokens. Packs more value into the budget in most cases. It fails when a small, dense chunk blocks a pair that would have filled the budget exactly.</li>
+</ul>
+<p>The exact answer is a <a href="18-dp-1d.html">dynamic programme</a> over the free tokens, O(chunks × budget): 20 chunks and 6,000 tokens is 120,000 cheap steps, far below the cost of the model call. <code>ContextPacker.java</code> checks both greedy failures and compares the DP with brute force over every subset on 200 random cases.</p>
+<figure class="viz" data-viz="p53-packer" data-title="Fill a token budget with retrieved chunks" data-tag="trade-off" data-hint="At 300 tokens, Greedy by score takes ranks 1 and 2 (the pool page and its long wiki copy) and nothing else fits: total 2.00. Greedy by score per token fits four chunks for 3.39; Exact (DP) finds 3.41. At 500, per-token greedy falls short again (4.81 against 4.89). Then Order: Best at both ends."></figure>
+<p><strong>Order matters too.</strong> Liu and colleagues ("Lost in the Middle", 2023) measured several models on questions whose answer sat at different positions in a long context; accuracy was highest when the relevant passage was near the start or the end and dropped in the middle. How strong this effect is depends on the model and has changed with newer models, so treat it as a cheap precaution and measure: put the best chunk first, the second best last, and the weakest in the middle. Fewer, better chunks help more than any ordering.</p>
+<h3 id="citing">Citing spans</h3>
+<p>Give each chunk an id in the prompt (<code>[c3] Runbooks › PostgreSQL › Errors (doc 1842, v7)</code>), ask the model to cite ids after each claim, and map ids back to document, version and <code>[start, end)</code> offsets when you render the answer. Then check the citations mechanically: an id that was not in the prompt is invented, and a quoted sentence that is not a substring of the cited chunk is wrong. Both checks are a few lines of code and catch a large class of confident errors.</p>
+
+<!-- ============================================================ -->
+<h2 id="agentic">Agentic retrieval: search as a tool the model calls</h2>
+<p>In a fixed pipeline, retrieval runs once with the user's words. An agent treats search as a tool: the model writes the query, reads the results, and decides whether to search again, with what, or to answer. That fixes some failures and adds new ones.</p>
+<h3 id="rewrite">Query rewriting and expansion</h3>
+<ul>
+  <li><b>Rewrite:</b> turn "it still happens after the fix" plus the conversation into a standalone query ("HikariCP connection timeout persists after raising maximumPoolSize"). Without it, follow-up questions retrieve nothing useful.</li>
+  <li><b>Multi-query:</b> ask the model for 3 to 5 phrasings, search each, and fuse the lists with RRF. It covers vocabulary the user did not use, at the cost of several searches and one extra model call.</li>
+  <li><b>HyDE</b> (hypothetical document embeddings; Gao and colleagues, 2022): ask the model to write a short answer as if it knew it, embed that text, and search with its vector. An answer-shaped text often lands nearer to answer-shaped chunks than a question does. The hypothetical answer may contain invented details, so use it only to search, never to answer.</li>
+  <li><b>Decompose:</b> split "compare our retry settings in service A and B" into one search per part.</li>
+</ul>
+<p>Spring AI offers these as building blocks: <code>RewriteQueryTransformer</code> and <code>MultiQueryExpander</code> in front of a <code>VectorStoreDocumentRetriever</code>, wired into a <code>RetrievalAugmentationAdvisor</code>.</p>
+<h3 id="tools">Choosing the tool</h3>
+<div class="decide">
+  <div><span>the question contains an id, an error code, a config key or a quoted message</span><span>→</span><span>keyword search (BM25 / full-text), or hybrid with the keyword list weighted up</span></div>
+  <div><span>the question is a description in the user's own words</span><span>→</span><span>vector or hybrid search</span></div>
+  <div><span>"how many", "which customers", "latest", "between dates"</span><span>→</span><span>SQL against the source tables, not the chunk index: aggregates and recency are facts, not similarity</span></div>
+  <div><span>a known document ("the PgBouncer runbook")</span><span>→</span><span>fetch it by id or title, then search inside it</span></div>
+</div>
+<p>Give each tool a narrow description and typed parameters (<code>search_docs(query, product, top_k)</code>, <code>run_report(name, from, to)</code>), never raw SQL from the model, and apply the user's permissions inside every tool, not in the prompt.</p>
+<h3 id="stopping">Stopping rules and budgets</h3>
+<p>An agent that searches until it is "sure" may never be. Every loop needs limits it cannot talk its way past:</p>
+<ol class="steps">
+  <li><b>A hard cap on tool calls</b> per question (for example 5 searches) and on total tokens and wall-clock time, enforced by your code, with the deadline passed down to every call (<a href="52-connection-pools-backpressure.html#deadlines">deadline propagation</a>).</li>
+  <li><b>Stop on no progress:</b> if a search returns no chunk id that was not already seen, or the new chunks score below a threshold, stop and answer with what you have, or say what is missing.</li>
+  <li><b>Detect repeats:</b> normalise each query (lower case, sorted terms) and refuse one already run, or one whose embedding is above, say, 0.95 cosine to an earlier query.</li>
+  <li><b>Cache</b> query embeddings and search results by normalised query, filter and index version, with a short time to live. Repeated questions skip the embedding call and the index.</li>
+</ol>
+<pre class="code"><code># the loop an agent framework runs for you, with the limits made explicit (Python)
+seen, asked, context = set(), set(), []
+for step in range(MAX_SEARCHES):                     # hard cap, e.g. 5
+    if deadline.left() &lt; MIN_STEP_MS: break           # time budget, from the caller
+    query = llm.next_query(question, context)         # rewrite, or None when it can answer
+    if query is None or normalise(query) in asked: break
+    asked.add(normalise(query))
+    hits = [h for h in hybrid_search(query, user=user, k=20) if h.id not in seen]
+    if not hits: break                                # no progress: stop
+    seen |= {h.id for h in hits}
+    context = pack(rerank(question, context + hits), budget_tokens)
+answer = llm.answer(question, context)                # cites chunk ids from context</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="eval">Measuring retrieval: recall@k, MRR and nDCG</h2>
+<p><strong>The problem.</strong> You change the chunk size, add a reranker, or switch embedding models, and the demo questions still look fine. Without numbers you cannot tell whether the change helped, did nothing, or broke a third of the questions you did not try. Measure retrieval on its own, before generation: if the right chunk is not in what you retrieved, the best prompt in the world cannot use it.</p>
+<p>A <dfn>golden set</dfn> is a list of real questions, each with the documents a careful person judged relevant, ideally with a <dfn>grade</dfn> (0 = not relevant, 1 = useful, 2 = answers it). For one question with a ranked result list:</p>
+<ul>
+  <li><b>recall@k</b> = relevant documents in the top k ÷ all relevant documents. "Did we find them?" The metric to watch first in RAG, because the context holds k chunks.</li>
+  <li><b>precision@k</b> = relevant documents in the top k ÷ k. "How much of the context is noise?"</li>
+  <li><b>reciprocal rank</b> = 1 ÷ the rank of the first relevant result (0 if none). Its mean over all questions is <dfn>MRR</dfn>. Good when one right answer is enough.</li>
+  <li><b>nDCG@k</b> (normalised discounted cumulative gain; Järvelin and Kekäläinen, 2002). Each result earns its grade, discounted by position: <b>DCG@k = Σ<sub>i=1..k</sub> grade<sub>i</sub> ÷ log₂(i + 1)</b>. Divide by the DCG of the ideal ordering of all judged documents (IDCG) to get a number from 0 to 1. Rank 1 counts fully, rank 3 half (log₂ 4 = 2). A common variant uses 2<sup>grade</sup> − 1 as the gain, which rewards a grade-2 result at the top more.</li>
+</ul>
+<p><strong>A worked example.</strong> The question "database turns away extra logins while upgrading" has four judged pages: three with grade 2 and one with grade 1. BM25 returns three pages, and only the third is relevant (grade 2). So recall@5 = 1 ÷ 4 = 0.25, precision@5 = 1 ÷ 5 = 0.20, reciprocal rank = 1 ÷ 3, and DCG@5 = 2 ÷ log₂ 4 = 1.00. The ideal order is 2, 2, 2, 1: IDCG@5 = 2 + 2 ÷ 1.585 + 2 ÷ 2 + 1 ÷ 2.322 = 4.69. nDCG@5 = 1.00 ÷ 4.69 = <b>0.21</b>. The toy dense model returns all four in the ideal order: nDCG@5 = 1.00.</p>
+<figure class="viz" data-viz="p53-eval" data-title="Grade the results and watch the metrics" data-tag="try it" data-hint="Start on Paraphrase with BM25: recall@5 0.25, reciprocal rank 0.33, nDCG@5 0.21, as in the worked example. Switch to Dense, then Hybrid (RRF): nDCG@5 0.77, because two irrelevant BM25 pages sit at ranks 2 and 3. Tap any row to regrade it and watch which terms change."></figure>
+<p>From <code>RetrievalMetrics.java</code>, which reproduces the worked example and checks that reordering changes nDCG and MRR but not recall:</p>
+<pre class="code"><code>static double ndcgAtK(List&lt;String&gt; ranked, Map&lt;String, Integer&gt; grades, int k, boolean exponential) {
+    List&lt;Integer&gt; got = ranked.stream().map(id -&gt; grades.getOrDefault(id, 0)).toList();
+    List&lt;Integer&gt; ideal = grades.values().stream().filter(g -&gt; g &gt; 0)
+                                .sorted(Comparator.reverseOrder()).toList();   // judged, retrieved or not
+    double idcg = dcg(ideal, k, exponential);
+    return idcg == 0 ? 0 : dcg(got, k, exponential) / idcg;
+}</code></pre>
+<h3 id="golden">Building a golden set</h3>
+<ol class="steps">
+  <li><b>Collect real questions,</b> 50 to 200 to start: from support tickets, search logs, chat transcripts, and the questions the team keeps answering by hand. Include questions with codes, paraphrases, follow-ups, and some that the documents cannot answer (the right result is "nothing").</li>
+  <li><b>Pool candidates:</b> run several systems (BM25, dense, hybrid, the current production setup) and judge the union of their top 10. Judging only what one system returns makes that system look perfect. This pooling is how shared test collections such as TREC were built.</li>
+  <li><b>Judge with grades,</b> by people who know the domain, with written rules for 0, 1 and 2. Two judges on a sample tell you how much the labels themselves disagree.</li>
+  <li><b>Version it</b> next to the code and run it in CI on every change to chunking, embedding, fusion or reranking. Track recall@10 and nDCG@10 per question type, not just the average.</li>
+</ol>
+<p><strong>Without labels.</strong> A language model can grade relevance of (question, chunk) pairs, and it can draft synthetic questions from chunks. Both are useful for a quick signal and for growing the set, and both carry the judge model's blind spots: synthetic questions tend to reuse the chunk's own words, which flatters BM25. Check a sample by hand before trusting either. <strong>Online,</strong> watch what users do: answers accepted, citations opened, questions rephrased within a minute, escalations to a human. Compare systems with an A/B test, or with <dfn>interleaving</dfn> (merge two rankings into one list and see which system's results get used), which needs far less traffic than an A/B test for ranking changes.</p>
+
+<!-- ============================================================ -->
+<h2 id="pgvector">In PostgreSQL: pgvector, full-text search and one hybrid query</h2>
+<p>If your data already lives in PostgreSQL, the whole retrieval layer can too: chunks, vectors, keyword index, permissions and the join to your business tables, in one transaction. The facts below are from the pgvector README for version 1.0.0 (released 8 December 2026) and the PostgreSQL documentation.</p>
+<pre class="code"><code>CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE chunk (
+  id           bigserial PRIMARY KEY,
+  tenant_id    bigint  NOT NULL,
+  doc_id       text    NOT NULL,
+  doc_version  int     NOT NULL,
+  section      text,                   -- 'Runbooks › PostgreSQL › Errors'
+  char_start   int, char_end int,      -- offsets for citations
+  content      text    NOT NULL,
+  model        text    NOT NULL,       -- which embedding model made the vector
+  embedding    vector(1024),
+  tsv          tsvector GENERATED ALWAYS AS (to_tsvector('english', content)) STORED
+);
+CREATE INDEX ON chunk USING hnsw (embedding vector_cosine_ops);   -- m = 16, ef_construction = 64 by default
+CREATE INDEX ON chunk USING gin (tsv);
+CREATE INDEX ON chunk (tenant_id, doc_id);</code></pre>
+<div class="tablewrap"><table>
+  <tr><th>Operator</th><th>Means</th><th>Index operator class</th></tr>
+  <tr><td><code>&lt;-&gt;</code></td><td>Euclidean (L2) distance</td><td><code>vector_l2_ops</code></td></tr>
+  <tr><td><code>&lt;=&gt;</code></td><td>cosine distance, 1 − cosine similarity</td><td><code>vector_cosine_ops</code></td></tr>
+  <tr><td><code>&lt;#&gt;</code></td><td><em>negative</em> inner product (so that smaller is closer, as an index scan needs)</td><td><code>vector_ip_ops</code></td></tr>
+  <tr><td><code>&lt;+&gt;</code></td><td>L1 (taxicab) distance</td><td><code>vector_l1_ops</code></td></tr>
+</table></div>
+<p>The query's operator must match the index's operator class, and the query needs <code>ORDER BY … LIMIT</code>, or the planner will not use the index. With normalised vectors, <code>&lt;#&gt;</code> gives the same order as <code>&lt;=&gt;</code> and is slightly cheaper. The <code>vector</code> type can be indexed up to 2,000 dimensions and <code>halfvec</code> (16-bit floats, half the memory) up to 4,000; a bigger model needs <code>halfvec</code>, binary quantization or a smaller output dimension.</p>
+<ul>
+  <li><b>HNSW</b> (<a href="34-vector-search.html#hnsw">page 34</a>): set <code>hnsw.ef_search</code> (default 40) per transaction with <code>SET LOCAL</code> to trade latency for recall. Builds are much faster when the graph fits in <code>maintenance_work_mem</code>.</li>
+  <li><b>IVFFlat</b> (<a href="34-vector-search.html#ivf">page 34</a>): build it after loading data, because its centroids come from the rows present then. The README suggests <code>lists</code> = rows ÷ 1,000 up to a million rows and √rows above. <code>ivfflat.probes</code> defaults to √lists from 1.0; it was 1 before, a common cause of poor recall.</li>
+</ul>
+<h3 id="filter">Filters and the post-filter problem</h3>
+<p>Every real query has a filter: <code>WHERE tenant_id = 42</code>, a product, a language, a permission. With an approximate index, PostgreSQL walks the index for the nearest candidates and applies the WHERE clause to them afterwards. The pgvector README gives the arithmetic: if a condition matches 10% of rows, the default <code>ef_search</code> of 40 leaves about 4 rows. No error is raised; the agent just sees fewer, worse chunks.</p>
+<figure class="viz" data-viz="p53-filter" data-title="An HNSW scan with a WHERE filter" data-tag="trade-off" data-hint="Start at 2% of rows passing, ef_search 40, LIMIT 10, one pass: on average 0.8 rows come back. Switch to Iterative scan: all 10, after visiting about 500 tuples. Slide the filter down to 0.01%: even the iterative scan stops at its cap of 20,000 tuples, and an exact search through a B-tree is the better plan."></figure>
+<p>The widget assumes the filter is independent of the vector (a random 2% of rows pass). When the filter correlates with the query (a tenant whose documents all sit in one region of the space), more candidates pass; when it anti-correlates, fewer. The fixes, from the README and in order of preference:</p>
+<ul>
+  <li><b>Iterative index scans</b> (added in 0.8.0, on by default for HNSW since 1.0.0): the scan continues until enough rows pass or <code>hnsw.max_scan_tuples</code> (20,000 by default) is reached. <code>strict_order</code> keeps results exactly ordered by distance; <code>relaxed_order</code> allows small disorder for better recall (re-sort in a materialised CTE). For IVFFlat, <code>ivfflat.iterative_scan = relaxed_order</code> with <code>ivfflat.max_probes</code>. On older versions set it yourself: <code>SET hnsw.iterative_scan = strict_order</code>. The 1.0 upgrade notes warn that queries with a distance condition in WHERE can get slower with it, and recommend a materialised CTE with the distance filter outside.</li>
+  <li><b>A B-tree on the filter column</b> when it is selective: the planner then finds the matching rows and computes their distances exactly. Fast and exact for a few thousand rows.</li>
+  <li><b>Partial indexes</b> for a few distinct values (<code>CREATE INDEX … USING hnsw (…) WHERE category_id = 123</code>), and <b>partitioning</b> (<code>PARTITION BY LIST (tenant_id)</code>) for many. The README's multitenancy advice is that a shared approximate index lets one tenant's vectors affect another's recall and speed; use list partitioning or separate tables for isolation.</li>
+</ul>
+
+<h3 id="sql-hybrid">Hybrid search in one SQL statement</h3>
+<p>PostgreSQL's full-text search gives the keyword side: <code>to_tsvector</code> turns text into normalised lexemes, a GIN index finds matches with <code>@@</code>, and <code>ts_rank</code> or <code>ts_rank_cd</code> (cover density, which also rewards query words that appear close together) order them. One difference from BM25 matters here: the documentation states that these ranking functions "do not use any global information". They have no idf, so a rare error code is not weighted above a common word the way BM25 weights it. Their <code>normalization</code> flags can divide by document length; title words can be weighted with <code>setweight</code> (default weights {0.1, 0.2, 0.4, 1.0} for D, C, B, A). If you need real BM25 inside PostgreSQL, extensions exist for it (ParadeDB's <code>pg_search</code>, for example, describes BM25 scoring); otherwise, the fusion step makes up for some of the difference.</p>
+<pre class="code"><code>WITH semantic AS (
+  SELECT id, row_number() OVER (ORDER BY d) AS r
+  FROM (SELECT id, embedding &lt;=&gt; :qvec AS d
+        FROM chunk
+        WHERE tenant_id = :tenant AND model = :model
+        ORDER BY d LIMIT 40) s                       -- HNSW index scan
+), keyword AS (
+  SELECT id, row_number() OVER (ORDER BY rank DESC) AS r
+  FROM (SELECT id, ts_rank_cd(tsv, q) AS rank
+        FROM chunk, websearch_to_tsquery('english', :text) q
+        WHERE tenant_id = :tenant AND tsv @@ q
+        ORDER BY rank DESC LIMIT 40) k                -- GIN index scan
+)
+SELECT c.id, c.doc_id, c.section, c.char_start, c.char_end, c.content,
+       coalesce(1.0 / (60 + semantic.r), 0) + coalesce(1.0 / (60 + keyword.r), 0) AS rrf
+FROM semantic FULL OUTER JOIN keyword USING (id)
+JOIN chunk c USING (id)
+ORDER BY rrf DESC
+LIMIT 20;</code></pre>
+<p>This is the pattern from pgvector's own hybrid search example, with the tenant filter inside both branches and the citation columns in the result. Check how your text search configuration tokenizes your identifiers before relying on it (<code>SELECT to_tsvector('english', 'ORA-00942 at max.poll.interval.ms')</code>): a code split into pieces or stemmed into another word will not match the way users type it. From Spring Boot, run it with <code>JdbcClient</code> and pass the vector as a parameter (the pgvector Java library has a <code>PGvector</code> type, or send a text literal cast to <code>vector</code>).</p>
+
+<h3 id="spring-ai">Spring AI's VectorStore</h3>
+<p>Spring AI wraps the vector side behind a portable <code>VectorStore</code> interface. Its PostgreSQL implementation, <code>PgVectorStore</code> (starter <code>spring-ai-starter-vector-store-pgvector</code>), defaults in the current reference documentation to cosine distance, an HNSW index, a table named <code>vector_store</code> with <code>content</code>, <code>metadata</code> (JSON) and <code>embedding</code> columns, 1,536 dimensions unless the model says otherwise, and no schema creation unless you set <code>initialize-schema</code>. A search looks like this:</p>
+<pre class="code"><code>List&lt;Document&gt; docs = vectorStore.similaritySearch(SearchRequest.builder()
+        .query(question)
+        .topK(20)                                  // the default is 4
+        .similarityThreshold(0.5)
+        .filterExpression("tenant == 'acme' &amp;&amp; product == 'billing'")
+        .build());</code></pre>
+<p>The filter expression is translated into a WHERE clause on the metadata, so the post-filter problem above applies unchanged. The interface is vector search only: for BM25 or full-text fusion, reranking with a cross-encoder, or citations with offsets, write the SQL above yourself or add those steps around it. Check the API against the Spring AI version you use: it has changed between releases.</p>
+
+<!-- ============================================================ -->
+<h2 id="operations">Keeping the index true: refresh, model versions, tenants</h2>
+<h3 id="refresh">Re-indexing without stale or duplicate chunks</h3>
+<p>When a page changes, its chunks change: different boundaries, different count. Updating "the chunks of this page" in place does not work, because there is no stable mapping from old chunks to new ones. Replace them as a unit:</p>
+<pre class="code"><code>@Transactional
+public void reindex(Doc doc, List&lt;Chunk&gt; fresh) {                // embeddings computed before the transaction
+    jdbc.sql("DELETE FROM chunk WHERE tenant_id = ? AND doc_id = ?")
+        .params(doc.tenantId(), doc.id()).update();
+    fresh.forEach(c -&gt; insertChunk(doc, c));                      // same transaction: readers never see a mix
+}</code></pre>
+<p>Compute the embeddings before the transaction opens, so the transaction does not hold a connection during slow remote calls (<a href="52-connection-pools-backpressure.html#tx-http">page 52</a>). Store a content hash per document and skip unchanged ones. Drive re-indexing from change events (an outbox table or change data capture) rather than a nightly full crawl, and treat a deleted source document as a delete of all its chunks, with a deadline. Deleted rows stay in the HNSW index until <code>VACUUM</code> cleans them up, and vacuuming an HNSW index can take a while; the pgvector README suggests <code>REINDEX INDEX CONCURRENTLY</code> first after large changes.</p>
+<h3 id="versions">Changing the embedding model</h3>
+<p>Vectors from two models live in different spaces; comparing them gives noise, and often no error at all if the dimensions happen to match. A change of model, of model version, or of the text you embed (adding the section path, a new chunk size) means re-embedding everything:</p>
+<ol class="steps">
+  <li>Add a new column or table for the new vectors and build its index; record the model name and version per row.</li>
+  <li>Backfill in batches at a rate the embedding API allows (it will answer 429 when you exceed it: back off and respect <code>Retry-After</code>).</li>
+  <li>Run the golden set against both; switch reads only when the new one is complete and at least as good.</li>
+  <li>Keep the old column until you are sure, then drop it. Make the query path refuse to compare a query vector with stored vectors from another model.</li>
+</ol>
+<h3 id="tenants">Permissions, tenants and freshness</h3>
+<ul>
+  <li><b>Filter inside retrieval, never after.</b> A chunk a user may not read must not reach the prompt: the model can repeat it, summarise it or leak it through a tool call. Put tenant and access-list conditions in the SQL of both branches. PostgreSQL row-level security policies are a second line of defence if every query runs as the end user's role or with a session setting the policy reads.</li>
+  <li><b>Per-document permissions</b> that change often (shared folders, groups) are hard to denormalise into every chunk. Store a list of group ids per chunk with a GIN index and filter with array overlap, and re-index a document's chunks when its permissions change.</li>
+  <li><b>Freshness:</b> store <code>last_modified</code> and show it with each citation; break near-ties in favour of newer versions; remove superseded versions instead of hoping ranking hides them.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Lucene, Elasticsearch, OpenSearch (BM25, vectors, rank fusion)</span><span>PostgreSQL + pgvector + full-text search</span><span>Spring AI <code>VectorStore</code> and RAG advisors</span><span>LangChain and LlamaIndex splitters and retrievers</span><span>sentence-transformers bi-encoders, cross-encoders and sparse encoders</span><span>FAISS, hnswlib</span></div>
+<ul>
+  <li><b>Lucene</b> scores keyword matches with <code>BM25Similarity</code> (k1 = 1.2, b = 0.75 by default) and also stores vectors with an HNSW graph, so the search engines built on it can run both sides of a hybrid query.</li>
+  <li><b>PostgreSQL</b> provides <code>tsvector</code>, GIN and <code>ts_rank_cd</code>; pgvector adds the <code>vector</code>, <code>halfvec</code>, <code>sparsevec</code> and <code>bit</code> types with HNSW and IVFFlat indexes. pgvector's README points to reciprocal rank fusion or a cross-encoder to combine the two.</li>
+  <li><b>Spring AI</b> offers <code>QuestionAnswerAdvisor</code> for plain RAG and <code>RetrievalAugmentationAdvisor</code> with pluggable query transformers, expanders, retrievers and document joiners.</li>
+  <li><b>LangChain</b> provides <code>RecursiveCharacterTextSplitter</code> and <code>ParentDocumentRetriever</code>; <b>LlamaIndex</b> a sentence-window node parser; both ship rank fusion and reranking components.</li>
+  <li><b>sentence-transformers</b> loads bi-encoders (<code>SentenceTransformer</code>), rerankers (<code>CrossEncoder</code>) and SPLADE-style sparse models (<code>SparseEncoder</code>) behind one API.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><b>Exact identifiers are not found.</b> Vector-only retrieval ranks a page about connections in general above the page with the error code. Add a keyword branch and fuse; route queries that contain codes to keyword search first.</li>
+  <li><b>Chunks without context.</b> "Set it to 20" with no product, section or version. Keep the section path, prepend it before embedding, or retrieve parents.</li>
+  <li><b>The filter empties the results.</b> A tenant filter after an approximate scan returns 2 chunks instead of 20. Iterative scans, a B-tree plan for selective filters, partitions per large tenant.</li>
+  <li><b>Raw scores added together.</b> One list decides alone and the other is decoration. Use RRF or normalise first.</li>
+  <li><b>Five copies of one paragraph.</b> Old versions and wiki copies fill the context. Dedup at ingest, MMR at query time, delete superseded versions.</li>
+  <li><b>Stale answers after a re-index.</b> Old chunks were never deleted, or a cache still serves results from the old index. Replace a document's chunks in one transaction and key caches by index version.</li>
+  <li><b>Silent model drift.</b> Someone switched the embedding model in one service and not the other. Store the model per row and refuse mixed comparisons.</li>
+  <li><b>Context overflow.</b> Chunk sizes counted in characters, budget in tokens; code-heavy chunks have more tokens per character. Count with the real tokenizer and pack against a budget.</li>
+  <li><b>Agent loops.</b> The model searches again and again with slight rewordings. Hard caps, a no-progress rule and a deadline in your code, not in the prompt.</li>
+  <li><b>Leaks across tenants.</b> A filter applied after generation, or only in the prompt ("only answer about Acme"). Filter in every retrieval query.</li>
+  <li><b>No measurement.</b> Changes are judged on five demo questions. Keep a golden set, run it in CI, and break the results down by question type.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+
+<details class="sol" id="q53-support-agent">
+  <summary><span class="badge hard">hard</span> Design retrieval for a support agent over 2 million documents with per-customer permissions · system design</summary>
+  <div class="sol-body">
+    <p><strong>Requirements to pin down.</strong> Documents: product docs (shared), runbooks (internal), and each customer's own tickets and attachments (private to that customer, sometimes to a group within it). Freshness: a new ticket searchable within minutes. Latency: retrieval under about 300 ms at p95 so the whole answer stays within a few seconds. Hard rule: no chunk from another customer may ever reach the prompt.</p>
+    <p><strong>Sizing.</strong> 2 million documents at about 10 chunks each is 20 million chunks. At 1,024 dimensions, float32 vectors are 4 KB each, so about 80 GB of vectors before the index; <code>halfvec</code> halves that. That fits one large PostgreSQL primary with pgvector, with read replicas for query load, or a dedicated vector store if the team already runs one.</p>
+    <p><strong>Ingest.</strong> Change events (outbox or CDC) trigger re-chunking of one document: recursive split by structure at a few hundred tokens, section path prepended, offsets and <code>doc_version</code> stored, content hash to skip unchanged documents. Embeddings in batches through a client with a rate limiter and retry budget. Replace the document's chunks in one transaction. Exact duplicates dropped by hash; near-duplicates grouped by MinHash at ingest.</p>
+    <p><strong>Permissions.</strong> Every chunk carries <code>tenant_id</code> and, for group-restricted content, an array of group ids. Partition the chunk table by tenant (list partitions for the largest customers, a hash-partitioned remainder), so a customer's search walks only its partition's HNSW graph and recall does not depend on other tenants. Shared docs live in their own partition and are searched as a second branch. Every query includes <code>tenant_id = ?</code> and <code>group_ids &amp;&amp; ?</code>; the service account cannot read without them (row-level security as a second guard).</p>
+    <p><strong>Query.</strong> Rewrite the question with the conversation into a standalone query. Run keyword (full-text or BM25) and vector branches, top 40 each, inside the tenant's partition and the shared partition, and fuse with RRF. Rerank the top 50 with a cross-encoder under a 150 ms deadline, falling back to the fused order. Use MMR to drop near-copies, then pack into the token budget with citations. Agent tools: <code>search_docs</code>, <code>search_tickets</code>, <code>get_ticket(id)</code> for exact lookups, each with permissions applied inside.</p>
+    <p><strong>Quality.</strong> A golden set of a few hundred real questions per product area with graded judgments, run in CI on every change to chunking, model, fusion or reranker. Online: answer acceptance, citation clicks, escalations, and a weekly sample reviewed by support leads. Alerts on recall@10 dropping and on retrieval latency.</p>
+  </div>
+</details>
+
+<details class="sol" id="q53-error-codes">
+  <summary><span class="badge medium">medium</span> Our RAG misses exact error codes and config keys. Fix it · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why it happens.</strong> The pipeline is vector-only. An embedding model has seen <code>53300</code> rarely or never; it splits it into sub-word pieces whose vector says "a number, probably an error", close to every other error code. Pages that discuss the topic in general rank above the page with the code.</p>
+    <p><strong>Fix the retrieval.</strong> Add a lexical branch: BM25 in a search engine, or PostgreSQL full-text search on a generated <code>tsvector</code> column with a GIN index. Check how the analyser tokenizes codes and dotted keys (<code>max.poll.interval.ms</code>, <code>ORA-00942</code>); add a second field with a simpler tokenizer (split on whitespace only, lower case) if needed. Fuse the two lists with RRF.</p>
+    <p><strong>Route.</strong> When the query contains something that looks like an identifier (a regex for codes, versions, ticket ids, dotted keys, quoted log lines), run an exact match first or weight the keyword branch up. Agents can be given a separate <code>lookup_error_code</code> tool backed by a table of codes.</p>
+    <p><strong>Prove it.</strong> Add 30 to 50 identifier questions to the golden set and compare recall@10 for vector-only, keyword-only and hybrid. Keep the paraphrase questions in the set, so the fix does not break them.</p>
+  </div>
+</details>
+
+<details class="sol" id="q53-stale-citations">
+  <summary><span class="badge medium">medium</span> After a re-index, answers still cite outdated documents. Find and fix the cause · system design</summary>
+  <div class="sol-body">
+    <p><strong>Possible causes, in the order to check.</strong> (1) Old chunks were never deleted: the re-index inserted new chunks next to the old ones, perhaps because chunk ids were derived from position and changed. Query for documents with chunks from more than one <code>doc_version</code>. (2) The old version still exists as a separate document (an archive copy, a PDF export) and is now a near-duplicate. (3) A cache of query results or embeddings keyed only by query text survived the re-index. (4) Replicas lag, or a second index (search engine plus PostgreSQL) was updated in one place only. (5) The model answered from its own training data and attached a citation to the nearest chunk.</p>
+    <p><strong>Fixes.</strong> Replace a document's chunks in one transaction keyed by <code>doc_id</code>, with <code>doc_version</code> on every row. Remove or exclude superseded and archived documents at ingest; group near-duplicates and keep the canonical one. Key caches by index version or invalidate them on re-index. Validate citations mechanically: every cited id must be in the prompt, and every quoted sentence must be a substring of the chunk. Show the document's last-modified date next to each citation so users can see it.</p>
+    <p><strong>Monitor.</strong> A job that counts documents with mixed versions and chunks whose source no longer exists, and an alert when either is above zero.</p>
+  </div>
+</details>
+
+<details class="sol" id="q53-pgvector-or-db">
+  <summary><span class="badge medium">medium</span> Choose between pgvector in our PostgreSQL and a dedicated vector database · system design</summary>
+  <div class="sol-body">
+    <p><strong>For pgvector.</strong> The data, the permissions and the business tables are already in PostgreSQL. One transaction updates a document and its chunks; joins and filters are SQL; backups, replication, monitoring and access control already exist; the team already operates it. Full-text search gives a keyword branch in the same query. For millions to tens of millions of vectors with a moderate query rate, it is usually enough.</p>
+    <p><strong>For a dedicated engine</strong> (or a search engine with vectors). Hundreds of millions of vectors or more, or query rates that would need many replicas of the primary database. A need for filtered search that adapts to selectivity, built-in BM25 and rank fusion, sharding and quantization beyond what you want to run in PostgreSQL. Or a separate team that owns search. The costs: a second system to keep in sync (dual writes or CDC, and deletes that must reach both), a second permission model, and eventual consistency between the source of truth and the index.</p>
+    <p><strong>How to decide.</strong> Measure, not guess: load a realistic sample (vectors of the real dimension, real filters and tenant sizes) into both, and compare recall@10 against exact search, p95 latency under the expected query rate, index build time and memory, and behaviour with selective filters. Start with pgvector when the data is already in PostgreSQL and the numbers fit; keep the retrieval code behind an interface (Spring AI's <code>VectorStore</code>, or your own) so you can move later.</p>
+  </div>
+</details>
+
+<details class="sol" id="q53-eval-no-labels">
+  <summary><span class="badge hard">hard</span> Evaluate and improve retrieval quality when you have no labelled data · system design</summary>
+  <div class="sol-body">
+    <p><strong>Get questions.</strong> Real ones first: search logs, support tickets, chat transcripts, questions from internal channels. Cluster them by topic and type (identifier lookup, how-to, troubleshooting, comparison) and sample across clusters. Add synthetic questions generated from chunks by a language model, but mark them: they tend to reuse the chunk's words, which flatters keyword search and hides paraphrase failures.</p>
+    <p><strong>Get judgments cheaply.</strong> Pool the top 10 from several systems and have a language model grade each (question, chunk) pair 0, 1 or 2 with a written rubric. Have a person grade a random sample of 100 to 200 pairs too, and measure agreement; use the model's grades only where agreement is acceptable. Ask domain experts to label the questions where systems disagree most: that is where labels change decisions.</p>
+    <p><strong>Use behaviour.</strong> Answers accepted or rated, citations opened, questions rephrased within a minute, conversations escalated to a person. These are noisy and biased towards what was shown, so use them to compare systems (A/B or interleaving), not as absolute truth.</p>
+    <p><strong>Improve in order.</strong> Look at failures by type. Missing identifiers: add a keyword branch. Paraphrase misses: dense retrieval or query rewriting. Right document, wrong chunk: chunking and parent retrieval. Right chunks ranked low: reranker. Duplicates: dedup and MMR. Change one thing at a time and keep each change only if recall@10 or nDCG@10 improves on the set.</p>
+  </div>
+</details>
+
+<details class="sol" id="q53-agent-loops">
+  <summary><span class="badge medium">medium</span> An agent loops on search calls. Add stopping rules and budgets · system design</summary>
+  <div class="sol-body">
+    <p><strong>Why it loops.</strong> The model is asked to be thorough and has no cost signal. Each search returns something slightly different, so it keeps going; or the answer is not in the corpus, and the model keeps rephrasing. Each step adds latency, tokens and load on the search backend, and a few looping sessions can use the whole rate limit of the model provider.</p>
+    <p><strong>Limits in code, not in the prompt.</strong> A maximum number of tool calls per question (for example 5) and per session; a token budget; a wall-clock deadline propagated from the request, checked before each step. When a limit is hit, the agent must answer with what it has and say what it could not find.</p>
+    <p><strong>No-progress rules.</strong> Normalise each query and refuse exact repeats; refuse queries whose embedding is above about 0.95 cosine to an earlier one. Track the set of chunk ids seen; if a search adds none, or only chunks below a relevance threshold, stop. Give the tool result a short summary the model can read ("3 new results, 7 already seen").</p>
+    <p><strong>Make search cheaper to repeat.</strong> Cache results by normalised query, filters and index version for the session. Return enough per call (top 10 to 20 after reranking) that a second call is rarely needed.</p>
+    <p><strong>Observe.</strong> Log every tool call with the session, the query and the number of new results; alert on the distribution of calls per question and on sessions that hit the cap. Those sessions are your best source of golden-set questions the corpus cannot answer.</p>
+  </div>
+</details>
+
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>RAG</dt><dd>Retrieval-augmented generation: fetch relevant text and put it in the model's prompt.</dd>
+  <dt>Chunk</dt><dd>A piece of a document that is embedded, indexed, retrieved and cited as one unit.</dd>
+  <dt>Token</dt><dd>The unit a model reads: a word, part of a word or a punctuation mark.</dd>
+  <dt>Overlap</dt><dd>Tokens shared by two neighbouring chunks, so boundary sentences survive whole.</dd>
+  <dt>Parent-child retrieval</dt><dd>Search small chunks, hand the model the larger section they belong to.</dd>
+  <dt>BM25</dt><dd>A keyword score: rare words count more, repeats saturate, long documents are discounted.</dd>
+  <dt>Embedding</dt><dd>A vector a model produces for a text, so that similar meanings are close.</dd>
+  <dt>Bi-encoder</dt><dd>A model that embeds query and document separately; fast, precomputable.</dd>
+  <dt>Cross-encoder</dt><dd>A model that reads query and document together and outputs a relevance score; accurate, slow.</dd>
+  <dt>Cosine similarity</dt><dd>The cosine of the angle between two vectors; the dot product once both are normalised.</dd>
+  <dt>L2 normalisation</dt><dd>Dividing a vector by its length so that its length is 1.</dd>
+  <dt>Learned sparse retrieval</dt><dd>A model (such as SPLADE) that outputs weighted words, searched with an inverted index.</dd>
+  <dt>Hybrid search</dt><dd>Running keyword and vector search and fusing the two result lists.</dd>
+  <dt>RRF</dt><dd>Reciprocal rank fusion: score = sum of 1 / (k + rank) over lists, k = 60 by default.</dd>
+  <dt>Min-max / z-score</dt><dd>Rescaling scores to 0..1, or to mean 0 and standard deviation 1, before adding them.</dd>
+  <dt>MMR</dt><dd>Maximal marginal relevance: pick results that are relevant and unlike those already picked.</dd>
+  <dt>Context budget</dt><dd>The tokens available in the prompt for retrieved text.</dd>
+  <dt>HyDE</dt><dd>Search with the embedding of a model-written hypothetical answer instead of the question.</dd>
+  <dt>Golden set</dt><dd>Real questions with judged relevant documents, used to measure retrieval.</dd>
+  <dt>recall@k, precision@k</dt><dd>Share of relevant documents found in the top k; share of the top k that is relevant.</dd>
+  <dt>MRR</dt><dd>Mean over questions of 1 / rank of the first relevant result.</dd>
+  <dt>nDCG@k</dt><dd>Graded gains discounted by log₂(rank + 1), divided by the best possible.</dd>
+  <dt>Post-filtering</dt><dd>Applying a WHERE clause to the candidates an approximate index returned.</dd>
+  <dt>Iterative index scan</dt><dd>pgvector continuing an index scan until enough rows pass the filter, up to a cap.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>A query is "ERR_CERT_DATE_INVALID after renewal". Vector search returns pages about certificates in general; the page that names the error is 12th. What do you change first, and how do you show it worked?</summary><p>Add a keyword branch (BM25 or PostgreSQL full-text) and fuse it with the vector results by RRF, checking that the analyser keeps the code as one searchable token. Show it with recall@10 on a set of identifier questions, plus the paraphrase questions so you see nothing else got worse.</p></details>
+<details class="check"><summary>BM25 gives scores of 3 to 14 for a query and cosine gives 0.62 to 0.84. Why is adding them wrong, and what are two alternatives?</summary><p>The ranges differ by an order of magnitude and mean different things, so the sum is ordered almost entirely by BM25. Use reciprocal rank fusion (positions only), or rescale each list (min-max or z-score) and take a weighted sum tuned on labelled questions.</p></details>
+<details class="check"><summary>With RRF and k = 60, document X is 1st in the keyword list only; document Y is 4th in both lists. Which ranks higher? What about k = 1?</summary><p>k = 60: X = 1/61 ≈ 0.0164, Y = 2/64 ≈ 0.0313, so Y wins. k = 1: X = 1/2 = 0.5, Y = 2/5 = 0.4, so X wins. A large k rewards agreement; a small k rewards first places.</p></details>
+<details class="check"><summary>A pgvector query with <code>WHERE tenant_id = 7 ORDER BY embedding &lt;=&gt; $1 LIMIT 10</code> returns 3 rows on pgvector 0.7, although tenant 7 has 400,000 chunks out of 5 million. Why, and what are the fixes?</summary><p>The HNSW scan collects <code>ef_search</code> = 40 nearest candidates from all tenants, and only about 8% of them (3.2 on average) belong to tenant 7; the filter is applied afterwards. Fixes: upgrade and use iterative scans (on by default for HNSW from 1.0), raise <code>ef_search</code>, or partition by tenant so the scan only sees tenant 7's rows. A B-tree plan would compute 400,000 exact distances per query: correct, but slow as a default.</p></details>
+<details class="check"><summary>For one question, the judged relevant documents have grades 2 and 1. Your system returns the grade-1 document at rank 1 and the grade-2 document at rank 2. What are recall@2, reciprocal rank and nDCG@2 (linear gain)?</summary><p>Recall@2 = 2/2 = 1. Reciprocal rank = 1/1 = 1. DCG = 1/log₂2 + 2/log₂3 = 1 + 1.262 = 2.262; ideal = 2 + 1/1.585 = 2.631; nDCG@2 = 0.86. Only nDCG notices the order is wrong.</p></details>
+<details class="check"><summary>You switch from a 768-dimension to a 1,024-dimension embedding model on a Friday by changing one property. What breaks, and how should the change have been made?</summary><p>Stored vectors and new query vectors no longer match: inserts and queries fail on the dimension, or, if some service still uses the old model, comparisons are meaningless. Add a new column with its own index, record the model per row, backfill at the API's rate limit, compare both on the golden set, switch reads, then drop the old column.</p></details>
+<details class="check"><summary>The context budget is 1,000 tokens. Chunks: A (score 1.0, 900 tokens), B, C, D (0.8, 0.8, 0.7; 300 tokens each). What do greedy-by-score, greedy-by-score-per-token and the exact answer pick?</summary><p>Greedy by score takes A, and nothing else fits: 1.0. By score per token: B, C, D (each about 0.0027 per token against A's 0.0011): 2.3. The exact knapsack answer is also B, C, D: 2.3.</p></details>
+<details class="check"><summary>Why should a tenant or permission filter never be applied after generation, or in the prompt?</summary><p>Once a chunk is in the prompt, the model can quote it, summarise it or pass it to a tool, and a prompt instruction is not an access control. Apply the filter in every retrieval query (and in every tool), so the chunk never reaches the model.</p></details>
+
+<div class="pager">
+  <a class="prev" href="52-connection-pools-backpressure.html"><div class="dir">← Previous</div><div class="name">52 · Connection pools and backpressure</div></a>
+  <a class="next" href="54-observability-math.html"><div class="dir">Next →</div><div class="name">54 · Observability maths</div></a>
+</div>
+</div>
+</body>
+</html>
