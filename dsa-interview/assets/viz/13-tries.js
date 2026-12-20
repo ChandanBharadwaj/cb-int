@@ -315,11 +315,13 @@
       if (k.reduced) player.go(f.length - 1); else player.play();
     }
     var field = k.input({ label: 'word (1 to 7 letters)', value: 'cart', width: 150, on: function (v) { field.bad(!/^[a-z]{1,7}$/.test(v.trim().toLowerCase())); } });
-    body.appendChild(k.tools(field,
+    var opRow = k.tools(field,
       k.button('Insert', function () { run('insert'); }, 'primary'),
       k.button('Search', function () { run('search'); }),
       k.button('Delete', function () { run('delete'); }),
-      k.button('Reset', function () { field.bad(false); player.set(intro()); })));
+      k.button('Reset', function () { field.bad(false); player.set(intro()); }));
+    k.explain('Word and Insert / Search / Delete', 'Each one walks down from the root, one letter per step. <b>Insert</b> reuses the nodes that are already there and adds new ones only where the word leaves the trie, so <code>cart</code> adds just one node after <code>car</code>. <b>Search</b> says whether the word is stored or is only a prefix. <b>Delete</b> clears the end mark and removes nodes no other word needs.', opRow);
+    body.appendChild(opRow);
     body.appendChild(k.stage(view.el));
     body.appendChild(vars.el);
     body.appendChild(verdict);
@@ -330,7 +332,7 @@
   /* ============ 2. Autocomplete: the subtree under a prefix, ranked by counts ============ */
   DSA.viz('p13-auto', function (body, k) {
     var START = { car: 40, card: 25, care: 12, cat: 30, cod: 5, code: 22, cook: 9, cow: 8 };
-    var data, root, tree, rank = 'count', lastPick = null;
+    var data, root, tree, lastPick = null;
     var view = trieView(k, { label: 'trie of past searches with a count on every node', minDepth: 4, dy: 52, padT: 34 });
     var vars = k.vars();
     var note = k.h('div', { class: 'viz-note' }, k.h('div'));
@@ -370,7 +372,7 @@
         if (n.end) found.push({ w: pre, id: nid, c: data[pre] });
         keys(n).forEach(function (c) { walk(n.kids[c], nid + c, pre + c); });
       })(cur, id, p);
-      found.sort(function (a, b) { return rank === 'count' ? (b.c - a.c) || (a.w < b.w ? -1 : 1) : (a.w < b.w ? -1 : 1); });
+      found.sort(function (a, b) { return (b.c - a.c) || (a.w < b.w ? -1 : 1); });
       path.forEach(function (x) { ns[x] = 'compare'; }); ns[id] = 'active';
       var top = found.slice(0, 3), max = Math.max.apply(null, found.map(function (x) { return x.c; }).concat([1]));
       top.forEach(function (x) { if (x.id !== id) ns[x.id] = 'path'; });
@@ -384,15 +386,15 @@
       if (found.length > 3) drop.appendChild(k.h('div', { class: 'p13-more', text: 'Not shown (ranked lower): ' + found.slice(3).map(function (x) { return x.w + ' ' + x.c; }).join(', ') }));
       vars.set({ 'steps to reach the prefix': p.length, 'nodes under it': sub, 'words under it': found.length, 'searches under it (its count)': cur.n });
       var msg = (p ? 'Walking <b>' + p.split('').join(' → ') + '</b> takes ' + p.length + ' step' + (p.length === 1 ? '' : 's') + ', however many words are stored. ' : 'With nothing typed you are at the root, and every word is a candidate. ')
-        + 'The ' + found.length + ' word' + (found.length === 1 ? '' : 's') + ' below that node ' + (found.length === 1 ? 'is' : 'are') + ' the only possible completions. Collecting them visits ' + sub + ' node' + (sub === 1 ? '' : 's') + '; the box keeps the top 3 ' + (rank === 'count' ? 'by search count' : 'in alphabetical order') + '.';
+        + 'The ' + found.length + ' word' + (found.length === 1 ? '' : 's') + ' below that node ' + (found.length === 1 ? 'is' : 'are') + ' the only possible completions. Collecting them visits ' + sub + ' node' + (sub === 1 ? '' : 's') + '; the box keeps the top 3 by search count.';
       if (lastPick) { msg = 'You picked <b>' + lastPick + '</b>: 10 more searches were added to every node on its path, so the counts above it grew. ' + msg; lastPick = null; }
       note.firstChild.innerHTML = msg;
     }
-    var field = k.input({ label: 'search box: type a prefix', value: 'co', grow: false });
+    var field = k.input({ label: 'search box: type a prefix', name: 'Search box', value: 'co', grow: false,
+      help: 'The prefix to complete. Each letter moves one step down the trie, and only the words in the subtree below that node can be suggested. Type <code>ca</code> and the cow words drop out; type <code>cx</code> and the walk stops at once with no suggestions.' });
     field.input.addEventListener('input', render);
     field.input.setAttribute('maxlength', '8');
-    var seg = k.seg([['count', 'most searched first'], ['az', 'A to Z']], rank, function (v) { rank = v; render(); });
-    body.appendChild(k.tools(seg, k.button('Reset counts', function () { data = k.clone(START); rebuild(); render(); })));
+    body.appendChild(k.tools(k.button('Reset', function () { data = k.clone(START); rebuild(); render(); })));
     body.appendChild(k.row(k.stage(view.el), k.h('div', { class: 'p13-box' }, field, drop, k.h('div', { class: 'p13-more', style: { padding: '0 2px' }, text: 'Click a suggestion to search it 10 more times and watch the counts and the order change.' }))));
     body.appendChild(vars.el);
     body.appendChild(note);
@@ -454,14 +456,14 @@
       view.draw(fr.tree, { node: fr.node });
       vars.set({ 'calls so far': fr.calls, 'pattern position i': fr.i >= pat.length ? 'end' : fr.i, result: fr.res == null ? 'searching' : fr.res });
     }
-    function setWords(v) { var a = parseWords(v, 2, 6, 5); inW.bad(!a); if (a) { words = a; player.set(build()); } }
     function setPat(v) { v = v.trim().toLowerCase(); var ok = /^[a-z.]{1,5}$/.test(v); inP.bad(!ok); if (ok) { pat = v; player.set(build()); } }
-    var inW = k.input({ label: 'words (2 to 6, up to 5 letters each)', value: words.join(' '), width: 230, on: setWords });
-    var inP = k.input({ label: 'pattern (1 to 5 of a-z or .)', value: pat, width: 150, on: setPat });
+    var inP = k.input({ label: 'pattern (1 to 5 of a-z or .)', name: 'Pattern', value: pat, width: 150,
+      help: 'What to look for in the stored words bed, bid, dad, dot, mad. A letter follows one branch. A dot tries every child, so each dot can multiply the calls, most of all when nothing matches.', on: setPat });
     var presets = k.h('div', { class: 'p13-chips' }, ['.a.', 'b.d', '...', '..x'].map(function (p) {
       return k.button(p, function () { inP.input.value = p; setPat(p); });
     }));
-    body.appendChild(k.tools(inW, inP, presets));
+    k.explain('Example patterns', '<b>b.d</b> fixes the first letter, so only the b branch is searched. <b>...</b> matches any 3-letter word and stops at the first one. <b>..x</b> is the worst case: no word ends in x, so every branch is tried before the search can return false.', presets);
+    body.appendChild(k.tools(inP, presets));
     body.appendChild(k.stage(tape.el, view.el));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'node being expanded'], ['frontier', 'on the current path, waiting for a call to return'], ['bad', 'tried and failed'], ['path', 'the match']]));
@@ -514,8 +516,10 @@
       mP.set(nP, max); mR.set(nR, max); mB.set(bound, max);
     }
     function setWords(v) { var a = parseWords(v, 2, 5, 7); field.bad(!a); if (a) { words = a; rebuild(); render(); } }
-    var field = k.input({ label: 'words (2 to 5, up to 7 letters each)', value: words.join(' '), width: 250, on: function (v) { setWords(v); } });
-    var seg = k.seg([['stems', 'shared stems'], ['chains', 'long chains'], ['none', 'nothing shared']], 'stems', function (v) { field.input.value = SETS[v]; setWords(SETS[v]); });
+    var field = k.input({ label: 'words (2 to 5, up to 7 letters each)', name: 'Words', value: words.join(' '), width: 250,
+      help: 'Your own words, drawn both ways. A long word that shares nothing with the others, like <code>zebra</code>, costs the plain trie 5 nodes and the radix tree one.', on: function (v) { setWords(v); } });
+    var seg = k.seg([['stems', 'shared stems'], ['chains', 'long chains'], ['none', 'nothing shared']], 'stems', function (v) { field.input.value = SETS[v]; setWords(SETS[v]); }, { name: 'Example word sets',
+      help: '<b>long chains</b> saves the most: runs of letters with no branching collapse into one radix node. <b>shared stems</b> saves the least, because every place where words split needs its own node in both trees.' });
     radix.onNode(function (id) { if (id !== 'r' && info[id]) { sel = id; render(); } });
     body.appendChild(k.tools(field, seg));
     body.appendChild(k.row(
@@ -593,10 +597,12 @@
       vars.set({ 'automaton is at': fr.cur === 'r' ? 'root' : '"' + fr.cur.slice(1) + '"', 'failure hops': fr.hops,
         matches: fr.found.length ? fr.found.map(function (m) { return m.p + '@' + m.s; }).join(', ') : 'none yet' });
     }
-    var inT = k.input({ label: 'text (1 to 12 letters)', value: text, width: 170, on: function (v) {
+    var inT = k.input({ label: 'text (1 to 12 letters)', name: 'Text', value: text, width: 170,
+      help: 'The text read once, left to right. Each letter costs one step down or a few failure hops, never a restart, so the work grows with the text length, not with the number of patterns.', on: function (v) {
       v = v.trim().toLowerCase(); var ok = /^[a-z]{1,12}$/.test(v); inT.bad(!ok); if (ok) { text = v; player.set(build()); }
     } });
-    var inP = k.input({ label: 'patterns (2 to 4, up to 5 letters each)', value: pats.join(' '), width: 230, on: function (v) {
+    var inP = k.input({ label: 'patterns (2 to 4, up to 5 letters each)', name: 'Patterns', value: pats.join(' '), width: 230,
+      help: 'The words to find, built into one trie with failure links. When the next letter has no child, a dashed failure link jumps to the longest ending of what was read that is also the start of a pattern. Patterns that share endings, like <code>she</code> and <code>he</code>, are found in the same pass.', on: function (v) {
       var a = parseWords(v, 2, 4, 5); inP.bad(!a); if (a) { pats = a; player.set(build()); }
     } });
     body.appendChild(k.tools(inT, inP));
@@ -656,11 +662,13 @@
         chips.appendChild(k.button(String(v), function () { x = v; mkChips(); player.set(build()); }, v === x ? 'on' : ''));
       });
     }
-    var inN = k.input({ label: 'numbers (2 to 6, each 0 to 31)', value: nums.join(' '), width: 220, on: function (v) {
+    var inN = k.input({ label: 'numbers (2 to 6, each 0 to 31)', name: 'Numbers', value: nums.join(' '), width: 220,
+      help: 'The numbers stored in the trie, 5 bits each. Numbers with the same top bits share the top of their paths. Type <code>0 31</code> and the walk gets the opposite bit at every level, for the largest possible XOR, 31.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 31, minLen: 2, maxLen: 6 }); inN.bad(!a);
       if (a) { nums = a.filter(function (y, i) { return a.indexOf(y) === i; }); if (nums.indexOf(x) < 0) x = nums[0]; mkChips(); player.set(build()); }
     } });
     mkChips();
+    k.explain('x =', 'Picks which stored number looks for its best partner. The walk takes the opposite bit at each level when that child exists. When it does not, the bit is forced, shown in the compare colour, and that XOR bit stays 0.', chips);
     body.appendChild(k.tools(inN, chips));
     body.appendChild(k.row(k.stage(view.el), k.h('div', null, grid.el, vars.el)));
     body.appendChild(k.legend([['active', 'current node / bit'], ['done', 'got the opposite bit: XOR bit is 1'], ['compare', 'forced to take the same bit: XOR bit is 0']]));

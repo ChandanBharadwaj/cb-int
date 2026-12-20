@@ -84,10 +84,9 @@
 
   /* ---------- 1. Workbench: insert and remove on a tree and its array ---------- */
   DSA.viz('p12-bench', function (body, k) {
-    var CAP = 12, seq = 0, mode = 'min', sel = null, lastOut = null;
+    var CAP = 12, seq = 0, sel = null, lastOut = null;
     function mk(v) { return { id: 'n' + (seq++), v: v }; }
-    function above(x, y) { return mode === 'min' ? x < y : x > y; }
-    function pick(a, b) { return mode === 'min' ? a : b; }
+    function above(x, y) { return x < y; }
     var tree = heapTree(k, { cap: CAP, w: 360, r: 17, dy: 58, label: 'the heap drawn as a tree' });
     tree.el.style.maxWidth = '520px';
     var arr = k.tape({ n: CAP, name: 'the same heap as the array that is really stored' });
@@ -97,7 +96,7 @@
     var heap = [2, 5, 3, 8, 7].map(mk);
 
     function insertFrames(h0, v, intro) {
-      var a = h0.slice(), f = [], it = mk(v), i, p, moved = 0, small = pick('smaller', 'bigger');
+      var a = h0.slice(), f = [], it = mk(v), i, p, moved = 0, small = 'smaller';
       function snap(o) { o.a = a.slice(); f.push(o); }
       if (intro) snap({ fin: true, note: intro });
       a.push(it); i = a.length - 1;
@@ -114,7 +113,7 @@
       return f;
     }
     function removeFrames(h0) {
-      var a = h0.slice(), f = [], top = a[0], i = 0, moved = 0, small = pick('smaller', 'bigger'), big = pick('bigger', 'smaller');
+      var a = h0.slice(), f = [], top = a[0], i = 0, moved = 0, small = 'smaller', big = 'bigger';
       function snap(o) { o.a = a.slice(); f.push(o); }
       snap({ at: 0, note: 'The answer is always the root: <b>' + top.v + '</b> at index 0. Reading it takes one step. Removing it leaves a hole at the top of the tree.' });
       if (a.length === 1) { a.pop(); snap({ fin: true, note: top.v + ' was the only item. The heap is now empty.' }); return f; }
@@ -151,7 +150,7 @@
       tree.show(fr.a, ns, es);
       arr.set({ items: fr.a, cls: cls, ptrs: ptrs });
       var v = { size: n + ' of ' + CAP };
-      v[pick('smallest = root', 'largest = root')] = n ? fr.a[0].v : 'none';
+      v['smallest = root'] = n ? fr.a[0].v : 'none';
       if (lastOut != null) v['last removed'] = lastOut;
       vars.set(v);
     }
@@ -167,22 +166,16 @@
       if (!ok) { say('<b>Type a whole number from 0 to 99.</b>'); return; }
       doInsert(+t);
     }
-    var rnd = k.rng(12);
     var field = k.input({ label: 'value (0 to 99)', value: '4', width: 110, on: function (v) { field.bad(!/^\d{1,2}$/.test(v.trim())); } });
     field.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') typed(); });
-    body.appendChild(k.tools(field,
+    var opRow = k.tools(field,
       k.button('Insert', typed, 'primary'),
-      k.button('Insert random', function () { doInsert(Math.floor(rnd() * 100)); }),
       k.button('Remove top', function () {
         if (!heap.length) { say('<b>The heap is empty.</b> There is nothing to remove. Insert a value first.'); return; }
         lastOut = heap[0].v; say(HELP); run(removeFrames(heap));
-      }),
-      k.seg([['min', 'min-heap'], ['max', 'max-heap']], mode, function (m) {
-        mode = m; sel = null; lastOut = null;
-        heap = heap.slice().sort(function (x, y) { return m === 'min' ? x.v - y.v : y.v - x.v; });
-        say(HELP);
-        player.set([{ a: heap.slice(), fin: true, note: 'Same values, rebuilt as a <b>' + m + '-heap</b>: every parent is now ' + pick('smaller', 'bigger') + ' than or equal to its children, so the ' + pick('smallest', 'largest') + ' value is at the root.' }]);
-      })));
+      }));
+    k.explain('Value, Insert and Remove top', '<b>Insert</b> puts the value in the first free slot at the end of the array, then swaps it up while it is smaller than its parent. Type 0 and it climbs all the way to the root. <b>Remove top</b> takes the root, moves the last item into its place and sinks it, swapping with the smaller child each time. Either way only one path is walked, so it costs at most one swap per level.', opRow);
+    body.appendChild(opRow);
     body.appendChild(k.stage(tree.el));
     body.appendChild(arr.el);
     body.appendChild(vars.el);
@@ -274,14 +267,17 @@
       player.set(method === 'down' ? d : u);
     }
     var rnd = k.rng(5);
-    var inVals = k.input({ label: 'values (3 to 12 numbers, 0 to 99)', value: vals.join(' '), width: 240, on: function (v) {
+    var inVals = k.input({ label: 'values (3 to 12 numbers, 0 to 99)', name: 'Values', value: vals.join(' '), width: 240,
+      help: 'The numbers to turn into a min-heap, in the order they arrive. Both methods run on the same input, so the two swap counters below compare them fairly.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 3, maxLen: 12 }); inVals.bad(!a); if (a) { vals = a; rebuild(); }
     } });
     function setVals(a) { vals = a; inVals.input.value = a.join(' '); inVals.bad(false); rebuild(); }
     body.appendChild(k.tools(inVals,
-      k.seg([['down', 'Bottom-up heapify'], ['up', 'n inserts']], method, function (m) { method = m; rebuild(); }),
+      k.seg([['down', 'Bottom-up heapify'], ['up', 'n inserts']], method, function (m) { method = m; rebuild(); }, { name: 'Method',
+        help: '<b>Bottom-up heapify</b> starts from the last parent and sinks each item toward the leaves. <b>n inserts</b> adds the items one by one and lets each climb toward the root. Bottom-up usually needs fewer swaps, because most items sit near the bottom and have only a short way to sink.' }),
       k.button('Shuffle', function () { var a = vals.slice(); for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(rnd() * (i + 1)); sw(a, i, j); } setVals(a); }),
-      k.button('Largest first', function () { setVals(vals.slice().sort(function (x, y) { return y - x; })); })));
+      k.button('Largest first', function () { setVals(vals.slice().sort(function (x, y) { return y - x; })); }, null,
+        'Sorts the values from largest to smallest. Each new insert is then the smallest so far and must climb all the way to the root, so the n inserts counter jumps. This is the worst input for inserts.')));
     body.appendChild(k.stage(tree.el));
     body.appendChild(arr.el);
     body.appendChild(k.label('swaps on this input'));
@@ -323,7 +319,8 @@
       var leaves = 1 << (L - 1);
       note.firstChild.innerHTML = 'The bottom row holds <b>' + fmt(leaves) + '</b> of the ' + fmt(n) + ' items. Bottom-up heapify never moves them: a leaf has nowhere to sink. Building by inserts can make each of them climb <b>' + (L - 1) + '</b> levels. The long trips land on the crowded row in one method and on the single root in the other.';
     }
-    body.appendChild(k.tools(k.slider({ label: 'levels in the tree', min: 3, max: 10, value: L, width: 220, on: function (v) { L = v; render(); } })));
+    body.appendChild(k.tools(k.slider({ label: 'levels in the tree', name: 'Levels', min: 3, max: 10, value: L, width: 220,
+      help: 'How tall the full tree is. Add a level and the item count doubles. The bottom-up cost per item stays under 1 swap, because half the items are leaves that never move. The inserts cost per item keeps growing, because those same leaves can each climb to the root.', on: function (v) { L = v; render(); } })));
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
     body.appendChild(note);
@@ -381,10 +378,12 @@
       tree.show(fr.heap, fr.heap.map(function (h, j) { return h.id === fr.hi ? 'active' : (fr.gate && j === 0) ? 'compare' : 'done'; }));
       vars.set({ k: K, 'kept in the heap': fr.heap.length, 'root (smallest kept)': fr.heap.length ? fr.heap[0].v : 'none', 'thrown away': fr.dropped });
     }
-    var inS = k.input({ label: 'stream (3 to 12 numbers, 0 to 99)', value: stream.join(' '), width: 240, on: function (v) {
+    var inS = k.input({ label: 'stream (3 to 12 numbers, 0 to 99)', name: 'Stream', value: stream.join(' '), width: 240,
+      help: 'The values that arrive, left to right. Put big numbers early and most later arrivals lose to the root after one comparison.', on: function (v) {
       var a = k.ints(v, { min: 0, max: 99, minLen: 3, maxLen: 12 }); inS.bad(!a); if (a) { stream = a; player.set(build()); }
     } });
-    body.appendChild(k.tools(inS, k.slider({ label: 'k =', min: 1, max: 6, value: K, width: 120, on: function (v) { K = v; player.set(build()); } })));
+    body.appendChild(k.tools(inS, k.slider({ label: 'k =', name: 'k', min: 1, max: 6, value: K, width: 120,
+      help: 'How many of the largest values to keep. The heap never grows past k items. Raise k and the root, the value a newcomer must beat, gets smaller, so more newcomers beat it and push an older value out.', on: function (v) { K = v; player.set(build()); } })));
     body.appendChild(k.row(
       k.h('div', { class: 'p12-col' }, tape.el, vars.el),
       k.h('div', { class: 'p12-col' }, k.label('min-heap of the k largest so far'), k.stage(tree.el))));
@@ -476,10 +475,11 @@
       if (!ok) { flush(); note.firstChild.innerHTML = '<b>Type a whole number from 0 to 99.</b>'; return; }
       add(+t);
     }
-    var rnd = k.rng(29);
     var field = k.input({ label: 'number (0 to 99)', value: '9', width: 120, on: function (v) { field.bad(!/^\d{1,2}$/.test(v.trim())); } });
     field.input.addEventListener('keydown', function (e) { if (e.key === 'Enter') typed(); });
-    body.appendChild(k.tools(field, k.button('Add', typed, 'primary'), k.button('Add random', function () { add(Math.floor(rnd() * 100)); }), k.button('Reset', reset)));
+    var addRow = k.tools(field, k.button('Add', typed, 'primary'), k.button('Reset', reset));
+    k.explain('Number and Add', 'Adds the number to a pile: lo if it is not bigger than the top of lo, hi otherwise. If one pile becomes too tall, its top crosses to the other pile. Add several big numbers in a row to see hi grow and then hand its smallest top across, which keeps the median on top of the piles.', addRow);
+    body.appendChild(addRow);
     body.appendChild(med);
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
@@ -578,10 +578,11 @@
       vars.set({ 'lists k': lists.length, 'heads in the heap': fr.heap.length, 'written out': fr.out.length + ' of ' + fr.total });
     }
     var rnd = k.rng(23);
-    var field = k.input({ label: 'lists, split by | (2 to 4 lists, 12 numbers at most)', value: lists.map(function (a) { return a.join(' '); }).join(' | '), width: 260, on: function (v) {
+    var field = k.input({ label: 'lists, split by | (2 to 4 lists, 12 numbers at most)', name: 'Lists', value: lists.map(function (a) { return a.join(' '); }).join(' | '), width: 260,
+      help: 'The sorted lists to merge, split by |. Each list is sorted for you. Add a fourth list and the heap grows to 4 heads, one per list, however long the lists are.', on: function (v) {
       var p = parse(v); field.bad(!p); if (p) { lists = p; mount(); player.set(build()); }
     } });
-    body.appendChild(k.tools(field, k.button('Random lists', function () {
+    body.appendChild(k.tools(field, k.button('Random', function () {
       var K = 2 + Math.floor(rnd() * 3), res = [];
       for (var i = 0; i < K; i++) res.push(k.randInts(2 + Math.floor(rnd() * 2), 0, 30, rnd).sort(function (x, y) { return x - y; }));
       lists = res; field.input.value = res.map(function (a) { return a.join(' '); }).join(' | '); field.bad(false);

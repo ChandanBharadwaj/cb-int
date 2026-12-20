@@ -147,14 +147,15 @@
       if (v === 'd' && !directed) { for (a = 0; a < N; a++) for (b = a + 1; b < N; b++) if (has[a][b]) has[b][a] = false; directed = true; say('Every line became one arrow, from the smaller number to the larger. The list and the matrix both lost half their entries. To add a return arrow, click the two nodes in the other order.'); }
       else if (v === 'u' && directed) { for (a = 0; a < N; a++) for (b = a + 1; b < N; b++) { var e = has[a][b] || has[b][a]; has[a][b] = has[b][a] = e; } directed = false; say('Every arrow became a two-way line. Each edge is now stored twice in the list and twice in the matrix, once per direction.'); }
       sel = null; last = null; render();
-    });
+    }, { name: 'Undirected / directed',
+      help: '<b>undirected</b>: each line works both ways, so it is stored twice, once in each end\'s list and in two matrix cells. <b>directed</b>: each arrow is stored once, so the matrix is no longer a mirror image of itself across the diagonal.' });
     body.appendChild(k.tools(seg,
       k.button('Add every edge', function () {
         for (var a = 0; a < N; a++) for (var b = 0; b < N; b++) has[a][b] = a !== b;
         sel = null; last = null;
         say('This is a <b>dense</b> graph: every possible edge exists. The list now holds as many entries as the matrix has useful cells, so the list no longer saves memory.'); render();
-      }),
-      k.button('Remove all', function () { blank(); sel = null; last = null; say('No edges. The list is six empty rows. The matrix still stores all 36 cells, every one of them 0.'); render(); }),
+      }, null, 'Joins every pair of nodes. The list grows until it holds as many entries as the matrix has useful cells, so for a <b>dense</b> graph the list saves no memory. With few edges, the usual case, the list is far smaller.'),
+      k.button('Clear', function () { blank(); sel = null; last = null; say('No edges. The list is six empty rows. The matrix still stores all 36 cells, every one of them 0.'); render(); }),
       k.button('Reset', function () { reset(); intro(); render(); })));
     body.appendChild(k.h('div', { class: 'p15-three' },
       k.h('div', k.label('the drawing'), k.stage(gU.el, gD.el)),
@@ -390,7 +391,8 @@
       vars.set({ 'calls made': fr.calls, 'different nodes reached': Object.keys(fr.count).length + ' of 4', 'visited set': mode === 'visited' ? '{' + fr.seen.join(', ') + '}' : 'not kept' });
     }
     body.appendChild(k.tools(k.h('div', k.label('what the walk remembers'),
-      k.seg([['none', 'nothing'], ['parent', 'the previous node'], ['visited', 'a visited set']], mode, function (v) { mode = v; player.set(build()); }))));
+      k.seg([['none', 'nothing'], ['parent', 'the previous node'], ['visited', 'a visited set']], mode, function (v) { mode = v; player.set(build()); }, { name: 'What the walk remembers',
+        help: '<b>nothing</b>: from A the walk goes to B and straight back to A, forever. <b>the previous node</b>: it never steps straight back, but the triangle A, B, C gives it another way round, so it still loops. <b>a visited set</b>: each node is entered once, so the walk ends after 4 calls.' }))));
     body.appendChild(k.stage(g.el));
     body.appendChild(tape.el);
     body.appendChild(vars.el);
@@ -509,10 +511,11 @@
     function refresh() { var fr = build(); player.set(fr); player.go(fr.length - 1); }
     var rnd = k.rng(15);
     body.appendChild(k.tools(
-      k.h('div', k.label('cells are joined by'), k.seg([[0, 'sides only'], [1, 'sides and corners']], 0, function (v) { eight = !!v; refresh(); })),
-      k.button('Random map', function () { land = land.map(function () { return rnd() < 0.42 ? 1 : 0; }); refresh(); }),
-      k.button('One long corridor', function () { load(SNAKE); refresh(); }),
-      k.button('All water', function () { land = land.map(function () { return 0; }); refresh(); }),
+      k.h('div', k.label('cells are joined by'), k.seg([[0, 'sides only'], [1, 'sides and corners']], 0, function (v) { eight = !!v; refresh(); }, { name: 'Cells are joined by',
+        help: 'Which land cells count as touching. With <b>sides and corners</b>, two cells that meet only at a corner join one island, so the island count can drop. The fill code is the same, it just tries 8 neighbours instead of 4.' })),
+      k.button('Random', function () { land = land.map(function () { return rnd() < 0.42 ? 1 : 0; }); refresh(); }),
+      k.button('One long corridor', function () { load(SNAKE); refresh(); }, null, 'Loads one island that winds back and forth. Watch <b>deepest so far</b>: the recursive fill goes one call deeper for every cell of the corridor, because each call waits for the next. On a large grid that depth can overflow the call stack.'),
+      k.button('Clear', function () { land = land.map(function () { return 0; }); refresh(); }),
       k.button('Reset', function () { load(START); refresh(); })));
     body.appendChild(k.stage(G.svg));
     body.appendChild(vars.el);
@@ -590,8 +593,9 @@
     }
     function refresh() { player.set(build()); }
     body.appendChild(k.tools(
-      k.h('div', k.label('clicking a cell puts down'), k.seg([[1, 'a fresh orange'], [2, 'a rotten orange'], [0, 'nothing']], 1, function (v) { brush = v; })),
-      k.button('Empty crate', function () { kinds = kinds.map(function () { return 0; }); refresh(); }),
+      k.h('div', k.label('clicking a cell puts down'), k.seg([[1, 'a fresh orange'], [2, 'a rotten orange'], [0, 'nothing']], 1, function (v) { brush = v; }, { name: 'Clicking a cell puts down',
+        help: 'What a click on the crate places. Add a second <b>rotten orange</b> far from the first and the answer can drop, because every rotten orange starts in the queue at minute 0. Surround a fresh orange with <b>nothing</b> and it never rots, so the answer becomes −1.' })),
+      k.button('Clear', function () { kinds = kinds.map(function () { return 0; }); refresh(); }),
       k.button('Reset', function () { load(START); refresh(); })));
     body.appendChild(k.stage(G.svg));
     body.appendChild(vars.el);
@@ -643,9 +647,11 @@
       b2.meter.style.setProperty('--pct', (Math.log(two) / Math.log(one) * 100).toFixed(1) + '%');
       note.firstChild.innerHTML = 'With about ' + b + ' neighbours per node and a target ' + d + ' edges away, searching from one end touches ' + fmt(one) + ' nodes. Searching from both ends touches ' + fmt(two) + ', which is <b>' + fmt(one / two) + ' times less</b>. The bars use a log scale, where equal lengths mean equal multiplications. On a plain scale the green bar would be too short to see. A real graph is finite, so both numbers also stop at the number of nodes it has.';
     }
-    var sb = k.slider({ label: 'neighbours per node, b =', min: 2, max: 100, value: b, width: 200, on: function (v) { b = v; render(); } });
-    var sd = k.slider({ label: 'distance to target, d =', min: 2, max: 12, value: d, width: 200, on: function (v) { d = v; render(); } });
-    body.appendChild(k.tools(sb, sd, k.button('Word Ladder size: b = 100, d = 10', function () { b = 100; d = 10; sb.set(100); sd.set(10); render(); })));
+    var sb = k.slider({ label: 'neighbours per node, b =', name: 'Neighbours per node, b', min: 2, max: 100, value: b, width: 200,
+      help: 'How many new nodes each node leads to. Raise it and both counts grow, and the <b>times less</b> figure in the note grows too, because one-way search multiplies by b at every edge of the distance and two-way search only for half of it.', on: function (v) { b = v; render(); } });
+    var sd = k.slider({ label: 'distance to target, d =', name: 'Distance to target, d', min: 2, max: 12, value: d, width: 200,
+      help: 'How many edges separate start and target. Each extra edge multiplies the one-way count by b, but the two-way count only every second edge, since each side goes about d / 2.', on: function (v) { d = v; render(); } });
+    body.appendChild(k.tools(sb, sd));
     body.appendChild(k.stage(svg));
     body.appendChild(b1.el); body.appendChild(b2.el);
     body.appendChild(note);

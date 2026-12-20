@@ -104,10 +104,9 @@
     }
 
     function rerun() { g.reshape({ nodes: nodes, edges: shown() }); player.set(build()); }
-    var slider = k.slider({ label: 'weight of edge C→B', min: -5, max: 9, value: wCB, width: 180, fmt: num, on: function (v) { wCB = v; rerun(); } });
-    body.appendChild(k.tools(slider,
-      k.button('Make it −4', function () { wCB = -4; slider.set(-4); src = 'A'; rerun(); player.go(player.length - 1); }),
-      k.button('Back to 3', function () { wCB = 3; slider.set(3); rerun(); })));
+    var slider = k.slider({ label: 'weight of edge C→B', name: 'Weight of edge C→B', min: -5, max: 9, value: wCB, width: 180, fmt: num,
+      help: 'Change one edge and the search runs again. From A, set it to −4 or lower: the route A → C → B costs 5 − 4 = 1, less than the 2 at which B was already settled, so Dijkstra reports a wrong answer. From −3 to −1 the answers here happen to stay right, but nothing guarantees it.', on: function (v) { wCB = v; rerun(); } });
+    body.appendChild(k.tools(slider));
     body.appendChild(k.stage(g.el));
     body.appendChild(pq.el);
     body.appendChild(vars.el);
@@ -234,8 +233,10 @@
 
     function rerun() { g.reshape({ nodes: nodes, edges: shown() }); player.set(build()); }
     body.appendChild(k.tools(
-      k.h('div', k.label('edge D→B'), k.seg([['ok', 'weight 3'], ['cyc', 'weight −1 (negative cycle)']], 'ok', function (v) { cyc = v === 'cyc'; rerun(); })),
-      k.h('div', k.label('edge order'), k.seg([['worst', 'unlucky'], ['best', 'lucky']], 'worst', function (v) { order = v; rerun(); }))));
+      k.h('div', k.label('edge D→B'), k.seg([['ok', 'weight 3'], ['cyc', 'weight −1 (negative cycle)']], 'ok', function (v) { cyc = v === 'cyc'; rerun(); }, { name: 'Edge D→B',
+        help: 'With <b>weight −1</b> the loop B → C → D → B adds up to −3 + 2 − 1 = −2, so every lap makes the path cheaper. After the V − 1 rounds, the extra sweep still finds an edge that improves, and that is how Bellman-Ford reports a negative cycle.' })),
+      k.h('div', k.label('edge order'), k.seg([['worst', 'unlucky'], ['best', 'lucky']], 'worst', function (v) { order = v; rerun(); }, { name: 'Edge order',
+        help: 'The order in which each round sweeps the edges. <b>Lucky</b> lists them from the source outwards, so one round carries a distance along a whole path and the run stops after 2 rounds. <b>Unlucky</b> lists them backwards, so each round carries it one edge further and all 4 rounds are needed. The final distances are the same.' }))));
     body.appendChild(k.row(k.stage(g.el), k.stage(grid.el)));
     body.appendChild(tape.el);
     body.appendChild(vars.el);
@@ -312,8 +313,8 @@
     }
     function redraw() { g.reshape({ nodes: nodes, edges: E.map(function (e) { return [String(e[0]), String(e[1]), num(e[2])]; }) }); player.set(build()); }
     body.appendChild(k.tools(
-      k.button('New weights', function () { E = base.map(function (e) { return [e[0], e[1], 1 + Math.floor(rnd() * 9)]; }); redraw(); }),
-      k.button('Original weights', function () { E = base.map(function (e) { return e.slice(); }); redraw(); })));
+      k.button('Random', function () { E = base.map(function (e) { return [e[0], e[1], 1 + Math.floor(rnd() * 9)]; }); redraw(); }),
+      k.button('Reset', function () { E = base.map(function (e) { return e.slice(); }); redraw(); })));
     body.appendChild(k.row(k.stage(g.el), k.stage(grid.el)));
     body.appendChild(vars.el);
     body.appendChild(code.el);
@@ -428,9 +429,10 @@
     function toggle(i) { if (i === S || i === G) return; if (walls[i]) delete walls[i]; else walls[i] = 1; refresh(); }
 
     body.appendChild(k.tools(
-      k.h('div', k.label('estimate h used on the right'), k.seg([[0, 'zero'], [1, 'Manhattan'], [3, '3 × Manhattan']], 1, function (v) { W = v; refresh(); })),
-      k.button('Clear walls', function () { walls = {}; refresh(); }),
-      k.button('Reset walls', function () { walls = {}; startWalls.forEach(function (i) { walls[i] = 1; }); refresh(); })));
+      k.h('div', k.label('estimate h used on the right'), k.seg([[0, 'zero'], [1, 'Manhattan'], [3, '3 × Manhattan']], 1, function (v) { W = v; refresh(); }, { name: 'Estimate h',
+        help: 'The guess of the distance left that A* adds to each cell\'s cost. <b>zero</b> makes A* the same as Dijkstra. <b>Manhattan</b> never overestimates, so A* explores fewer cells and still finds the shortest route. <b>3 × Manhattan</b> overestimates: it explores fewer still, but its route can be longer than the shortest.' })),
+      k.button('Clear', function () { walls = {}; refresh(); }),
+      k.button('Reset', function () { walls = {}; startWalls.forEach(function (i) { walls[i] = 1; }); refresh(); })));
     body.appendChild(k.row(k.stage(svgs[0]), k.stage(svgs[1])));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['active', 'cell being expanded'], ['done', 'explored'], ['frontier', 'waiting in the queue'], ['path', 'route found']]));
@@ -534,7 +536,8 @@
       vars.set(v);
     }
     function build() { return algo === 'kruskal' ? kruskal() : prim(); }
-    var seg = k.seg([['kruskal', 'Kruskal'], ['prim', 'Prim']], algo, function (v) { algo = v; player.set(build()); });
+    var seg = k.seg([['kruskal', 'Kruskal'], ['prim', 'Prim']], algo, function (v) { algo = v; player.set(build()); }, { name: 'Algorithm',
+      help: '<b>Kruskal</b> sorts all edges and takes the cheapest one that does not close a cycle, so several small trees grow and join. <b>Prim</b> grows one tree from a start node and always adds the cheapest edge leaving it. Both end with the same total weight.' });
     body.appendChild(k.tools(k.h('div', k.label('algorithm'), seg)));
     body.appendChild(k.stage(g.el));
     body.appendChild(tape.el);

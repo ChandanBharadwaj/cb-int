@@ -112,10 +112,12 @@
     }
     function rebuild() { g.reshape({ nodes: nodes, edges: spec() }); say(); player.set(build()); }
 
-    var seg = k.seg([['fifo', 'Plain queue'], ['min', 'Smallest name first']], mode, function (v) { mode = v; player.set(build()); });
+    var seg = k.seg([['fifo', 'Plain queue'], ['min', 'Smallest name first']], mode, function (v) { mode = v; player.set(build()); }, { name: 'Ready list',
+      help: 'Which ready module is built next. A <b>plain queue</b> takes them in the order they became ready, so db comes before auth. <b>Smallest name first</b> uses a heap and takes auth first. Both orders are valid, because neither module waits for the other.' });
     body.appendChild(k.tools(seg,
-      k.button('Add web → auth (a cycle)', function () { sel = null; if (idx('web', 'auth') < 0) edges.push(['web', 'auth']); rebuild(); }, 'primary'),
-      k.button('Reset arrows', function () { sel = null; edges = BASE.map(function (e) { return e.slice(); }); rebuild(); })));
+      k.button('Add web → auth (a cycle)', function () { sel = null; if (idx('web', 'auth') < 0) edges.push(['web', 'auth']); rebuild(); }, 'primary',
+        'Makes auth wait for web, while web already waits for auth through api. Now none of the modules on that loop ever reaches 0 arrows waiting, so the queue empties early and fewer than 6 modules get built: that shortfall is how Kahn\'s algorithm detects a cycle.'),
+      k.button('Reset', function () { sel = null; edges = BASE.map(function (e) { return e.slice(); }); rebuild(); })));
     body.appendChild(status);
     body.appendChild(k.split(k.h('div', k.stage(g.el), qTape.el, oTape.el, vars.el), code.el));
     body.appendChild(k.legend([['frontier', 'ready, in the queue'], ['active', 'being built'], ['done', 'built'], ['bad', 'stuck on a cycle']]));
@@ -244,8 +246,9 @@
     }
     function rebuild() { g.reshape({ nodes: nodes, edges: spec() }); say(); player.set(build()); }
     body.appendChild(k.tools(
-      k.button('Add E → B (a cycle)', function () { sel = null; if (idx('E', 'B') < 0) edges.push(['E', 'B']); rebuild(); }, 'primary'),
-      k.button('Reset edges', function () { sel = null; edges = BASE.map(function (e) { return e.slice(); }); rebuild(); })));
+      k.button('Add E → B (a cycle)', function () { sel = null; if (idx('E', 'B') < 0) edges.push(['E', 'B']); rebuild(); }, 'primary',
+        'Adds an arrow that leads back to B while B is still on the search path (grey, in progress). Reaching a grey node means a cycle. Reaching a black, finished node, as D is reached twice in the diamond, is not a cycle.'),
+      k.button('Reset', function () { sel = null; edges = BASE.map(function (e) { return e.slice(); }); rebuild(); })));
     body.appendChild(status);
     body.appendChild(k.split(k.h('div', k.stage(g.el), pTape.el, fTape.el, vars.el), code.el));
     body.appendChild(k.legend([[null, 'unvisited (white)'], ['frontier', 'on the current path (grey)'], ['active', 'deepest node on the path'], ['done', 'finished (black)'], ['bad', 'back edge and its cycle']]));
@@ -401,15 +404,13 @@
       [[0, 1], [2, 3], [1, 3], [4, 5]].forEach(function (p) { var save = comp; comp = 'off'; opUnion(p[0], p[1], true); comp = save; });
       lastHops = '-';
     }
-    function deepest() {
-      var best = 0, bd = -1;
-      for (var i = 0; i < N; i++) { var d = 0, x = i; while (parent[x] !== x) { x = parent[x]; d++; } if (d > bd) { bd = d; best = i; } }
-      return best;
-    }
 
-    var modeSeg = k.seg([['union', 'Union: click two items'], ['find', 'Find: click one item']], mode, function (v) { mode = v; sel = null; still(v === 'union' ? 'Union mode. Click two items to merge the sets they belong to.' : 'Find mode. Click an item to walk from it up to its root.'); });
-    var sizeSeg = k.seg([['on', 'Union by size'], ['off', 'Naive linking']], 'on', function (v) { bySize = v === 'on'; still(bySize ? 'Union by size is on: the smaller tree always hangs under the bigger root.' : 'Union by size is off: the first root always goes under the second root.'); });
-    var compSeg = k.seg([['off', 'No compression'], ['halving', 'Halving'], ['full', 'Full']], comp, function (v) { comp = v; still(v === 'off' ? 'Compression is off: find only reads, it never shortens anything.' : v === 'halving' ? 'Path halving is on: find points each item it passes at its grandparent. This is what the Java template does.' : 'Full compression is on: find points every item it passes straight at the root.'); });
+    var modeSeg = k.seg([['union', 'Union: click two items'], ['find', 'Find: click one item']], mode, function (v) { mode = v; sel = null; still(v === 'union' ? 'Union mode. Click two items to merge the sets they belong to.' : 'Find mode. Click an item to walk from it up to its root.'); }, { name: 'Click mode',
+      help: 'What a click on an item does. <b>Union</b>: click two items and their two roots are joined, so the sets merge. <b>Find</b>: click one item and it follows parent arrows up to its root; the number of hops is the cost.' });
+    var sizeSeg = k.seg([['on', 'Union by size'], ['off', 'Naive linking']], 'on', function (v) { bySize = v === 'on'; still(bySize ? 'Union by size is on: the smaller tree always hangs under the bigger root.' : 'Union by size is off: the first root always goes under the second root.'); }, { name: 'Linking rule',
+      help: '<b>Union by size</b> hangs the smaller tree under the bigger root, so an item gets one level deeper only when its set at least doubles: height stays at most log₂ n. <b>Naive linking</b> ignores sizes. With compression off as well, the seven unions below build a chain 7 hops tall.' });
+    var compSeg = k.seg([['off', 'No compression'], ['halving', 'Halving'], ['full', 'Full']], comp, function (v) { comp = v; still(v === 'off' ? 'Compression is off: find only reads, it never shortens anything.' : v === 'halving' ? 'Path halving is on: find points each item it passes at its grandparent. This is what the Java template does.' : 'Full compression is on: find points every item it passes straight at the root.'); }, { name: 'Compression',
+      help: 'What find does to the path it walks. <b>No compression</b> leaves it as it is, so the same find costs the same every time. <b>Halving</b> points each item at its grandparent, about half the length. <b>Full</b> points every item straight at the root, so the next find from there takes 1 hop.' });
     body.appendChild(k.tools(modeSeg, sizeSeg, compSeg));
     body.appendChild(k.tools(
       k.button('Run union(0,1), union(0,2) … union(0,7)', function () {
@@ -421,8 +422,7 @@
           (L.maxD >= 4 ? 'That is a chain: a find from the bottom walks almost every item. Switch to Find mode and click the bottom item to feel the cost, then turn compression on and click it again.'
             : 'The tree stayed shallow, so every find is short. Switch both options off and run this again to see the difference.') });
         play(phases);
-      }, 'primary'),
-      k.button('Find the deepest item', function () { sel = null; play(opFind(deepest())); }),
+      }, 'primary', 'Starts from 8 separate items and unions 0 with every other item, using the two settings above. With naive linking and no compression the result is a chain; with union by size every item hangs straight under one root.'),
       k.button('Reset', function () { sel = null; seed(); still('Back to the starting forest: sets {0, 1, 2, 3}, {4, 5}, {6} and {7}.'); })));
     body.appendChild(k.stage(g.el));
     body.appendChild(arr.el);
@@ -541,8 +541,9 @@
     }
     function rebuild() { say(); player.set(build()); }
     body.appendChild(k.tools(
-      k.button('Add 0 – 2 (a triangle)', function () { sel = null; if (idx('0', '2') < 0) edges.push(['0', '2']); rebuild(); }, 'primary'),
-      k.button('Random graph', function () {
+      k.button('Add 0 – 2 (a triangle)', function () { sel = null; if (idx('0', '2') < 0) edges.push(['0', '2']); rebuild(); }, 'primary',
+        'Adds an edge that closes a triangle, a cycle of odd length. Around an odd cycle the colours cannot keep alternating, so BFS meets an edge whose two ends have the same colour and reports that the graph is not bipartite.'),
+      k.button('Random', function () {
         sel = null; edges = [];
         var want = 5 + Math.floor(rnd() * 4), guard = 0;
         while (edges.length < want && guard++ < 200) {
@@ -700,8 +701,9 @@
       say(reveal ? 'Red links are bridges. Dashed red rings mark articulation points. The pair above each node is disc / low from a depth-first search of what is left: disc is when the search first reached the node, low is the earliest node its subtree can get back to.'
         : 'Answer hidden. Click a link or a node to remove it, and predict first whether the network will split.');
       render();
-    });
-    body.appendChild(k.tools(seg, k.button('Restore everything', function () { offN = {}; offE = {}; say('Everything is back: one piece, 8 nodes, 10 links.'); render(); })));
+    }, { name: 'Hide / show answer',
+      help: '<b>Show answer</b> marks bridges and articulation points, and writes disc / low above each node. A link u to v is a bridge when low of v is bigger than disc of u: nothing below v can climb back above it without that link.' });
+    body.appendChild(k.tools(seg, k.button('Reset', function () { offN = {}; offE = {}; say('Everything is back: one piece, 8 nodes, 10 links.'); render(); })));
     body.appendChild(k.stage(svg));
     body.appendChild(vars.el);
     body.appendChild(out);

@@ -196,11 +196,16 @@
       T = t; P = p; inT.input.value = t; inP.input.value = p;
       mk(); player.set(build());
     }
-    var inT = k.input({ label: 'text (4 to 14 letters)', value: T, width: 190, on: function (v) { apply(v, inP.input.value); } });
-    var inP = k.input({ label: 'pattern (1 to 6 letters)', value: P, width: 140, on: function (v) { apply(inT.input.value, v); } });
-    body.appendChild(k.tools(inT, inP,
+    var inT = k.input({ label: 'text (4 to 14 letters)', name: 'Text', value: T, width: 190,
+      help: 'The text both methods search. KMP never moves backwards in it, so its comparisons stay under 2 × the text length whatever you type.', on: function (v) { apply(v, inP.input.value); } });
+    var inP = k.input({ label: 'pattern (1 to 6 letters)', name: 'Pattern', value: P, width: 140,
+      help: 'What to find. A pattern that repeats itself, like <code>AAAB</code> or <code>ABAB</code>, makes the naive method re-read the most, because each failed try started on letters that a later try reads again.', on: function (v) { apply(inT.input.value, v); } });
+    var exRow = k.tools(
       k.button('Worst case for naive', function () { apply('AAAAAAAAAAAB', 'AAAB'); }),
-      k.button('Ordinary words', function () { apply('THECATSATONMAT', 'SAT'); })));
+      k.button('Ordinary words', function () { apply('THECATSATONMAT', 'SAT'); }));
+    k.explain('Example inputs', '<b>Worst case for naive</b>: every try matches AAA and fails on the B, so the naive counter climbs to about 4 comparisons per position while KMP keeps the AAA it already read. <b>Ordinary words</b>: most tries fail on the first letter, so the two counters end up equal.', exRow);
+    body.appendChild(k.tools(inT, inP));
+    body.appendChild(exRow);
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(mN.el); body.appendChild(mK.el);
@@ -296,13 +301,17 @@
       vars.set({ i: fr.i < 0 ? '–' : Math.min(fr.i, m - 1), len: fr.len == null ? '–' : fr.len, 'part read so far': fr.i < 0 ? '""' : '"' + P.slice(0, Math.min(fr.i + 1, m)) + '"' });
       code.line(fr.line);
     }
-    var inP = k.input({ label: 'your pattern (2 to 10 letters)', value: P, width: 200, on: function (v) {
+    var inP = k.input({ label: 'your pattern (2 to 10 letters)', name: 'Your pattern', value: P, width: 200,
+      help: 'The pattern whose failure table is built. Each entry is the length of the longest beginning that is also an ending of the part read so far. Repeats in the pattern make the numbers climb; a letter that repeats nothing resets them to 0.', on: function (v) {
       v = v.toUpperCase().replace(/[^A-Z]/g, '');
       var ok = v.length >= 2 && v.length <= 10; inP.bad(!ok);
       if (ok) { P = v; inP.input.value = v; mk(); player.set(build()); }
     } });
     function preset(v) { return k.button(v, function () { P = v; inP.input.value = v; inP.bad(false); mk(); player.set(build()); }); }
-    body.appendChild(k.tools(inP, preset('ABABC'), preset('AAAA'), preset('ABCDE')));
+    var exRow = k.tools(preset('ABABC'), preset('AAAA'), preset('ABCDE'));
+    k.explain('Example patterns', '<b>ABABC</b> climbs 0, 0, 1, 2 then falls back to 0 at C. <b>AAAA</b> climbs by one at every letter, the largest a table can get. <b>ABCDE</b> has no repeats, so every entry is 0 and KMP gains nothing over the naive search.', exRow);
+    body.appendChild(k.tools(inP));
+    body.appendChild(exRow);
     mk();
     body.appendChild(k.split(k.stage(holder, vars.el), code.el));
     body.appendChild(k.legend([['active', 'new letter p[i]'], ['compare', 'letter it must equal, p[len]'], ['done', 'matching beginning'], ['path', 'matching ending'], ['bad', 'the two letters differ']]));
@@ -373,19 +382,20 @@
       [].forEach.call(math.children, function (d, i) { d.innerHTML = fr.lines[i] || ''; });
       vars.set({ 'pattern hash': fr.target, 'modulus M': M, 'real matches': fr.real, 'false matches': fr.fake, 'digits compared': fr.checked });
     }
-    function apply(t, p) {
-      t = t.replace(/\D/g, ''); p = p.replace(/\D/g, '');
-      var okT = t.length >= 4 && t.length <= 12, okP = p.length >= 1 && p.length <= 5 && p.length <= t.length;
-      inT.bad(!okT); inP.bad(!okP);
-      if (!okT || !okP) return;
-      T = t; P = p; inT.input.value = t; inP.input.value = p;
+    function apply(t) {
+      t = t.replace(/\D/g, '');
+      var okT = t.length >= P.length && t.length <= 12;
+      inT.bad(!okT);
+      if (!okT) return;
+      T = t; inT.input.value = t;
       tape.set({ items: t.split(""), ptrs: { out: 0, "in": 0 } });   /* park hidden pointers inside the shorter tape */
       player.set(build());
     }
-    var inT = k.input({ label: 'text (4 to 12 digits)', value: T, width: 170, on: function (v) { apply(v, inP.input.value); } });
-    var inP = k.input({ label: 'pattern (1 to 5 digits)', value: P, width: 130, on: function (v) { apply(inT.input.value, v); } });
-    var seg = k.seg([[7, 'M = 7'], [13, 'M = 13'], [101, 'M = 101'], [997, 'M = 997']], M, function (v) { M = v; player.set(build()); });
-    body.appendChild(k.tools(inT, inP, seg));
+    var inT = k.input({ label: 'text (5 to 12 digits)', name: 'Text', value: T, width: 170,
+      help: 'The digits searched for the pattern 31415. Put 31415 in a second place and you get a second real match; any other window with the same remainder is a false match.', on: function (v) { apply(v); } });
+    var seg = k.seg([[7, 'M = 7'], [13, 'M = 13'], [101, 'M = 101'], [997, 'M = 997']], M, function (v) { M = v; player.set(build()); }, { name: 'Modulus M',
+      help: 'The number each window is divided by; the hash is the remainder. A small M leaves only M possible remainders, so different windows collide more often: M = 7 gives 2 false matches here, M = 13 one, M = 101 none. Every false match costs a digit-by-digit check.' });
+    body.appendChild(k.tools(inT, seg));
     body.appendChild(k.stage(tape.el, hashes.el));
     body.appendChild(math);
     body.appendChild(vars.el);
@@ -471,11 +481,15 @@
       });
     }
     function use(v) { S = v; inS.input.value = v; inS.bad(false); mk(); player.set(build()); }
-    var inS = k.input({ label: 'your text (2 to 10 letters)', value: S, width: 190, on: function (v) {
+    var inS = k.input({ label: 'your text (2 to 10 letters)', name: 'Your text', value: S, width: 190,
+      help: 'The text to scan. Every letter and every gap between two letters is a centre, and the bar above it shows how far a palindrome grows from there before a pair differs.', on: function (v) {
       v = v.toLowerCase().replace(/[^a-z]/g, '');
       var ok = v.length >= 2 && v.length <= 10; inS.bad(!ok); if (ok) use(v);
     } });
-    body.appendChild(k.tools(inS, k.button('abba', function () { use('abba'); }), k.button('racecar', function () { use('racecar'); }), k.button('aaaaaa', function () { use('aaaaaa'); })));
+    var exRow = k.tools(k.button('abba', function () { use('abba'); }), k.button('racecar', function () { use('racecar'); }), k.button('aaaaaa', function () { use('aaaaaa'); }));
+    k.explain('Example texts', '<b>abba</b> has its longest palindrome around a gap, so an even centre is needed. <b>racecar</b> grows from the middle letter. <b>aaaaaa</b> is the slow case: every centre expands until it hits an edge of the text, so the work grows with n², not n.', exRow);
+    body.appendChild(k.tools(inS));
+    body.appendChild(exRow);
     mk();
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
@@ -548,15 +562,21 @@
       vars.set({ 'position i': sel, 'Z[i]': z, 'comparisons used': total, 'comparisons without reuse': naive });
     }
     function use(v) { S = v; inS.input.value = v; inS.bad(false); compute(); sel = 1; for (var i = 1; i < S.length; i++) if (Z[i] > Z[sel]) sel = i; render(); }
-    var inS = k.input({ label: 'your string (2 to 12 letters, # allowed)', value: S, width: 230, on: function (v) {
+    var inS = k.input({ label: 'your string (2 to 12 letters, # allowed)', name: 'Your string', value: S, width: 230,
+      help: 'The string the Z-array is built for. To search, type the pattern, a #, then the text: a Z value equal to the pattern length marks a match, and the # stops any match from running past the pattern.', on: function (v) {
       v = v.toLowerCase().replace(/[^a-z#]/g, '');
       var ok = v.length >= 2 && v.length <= 12; inS.bad(!ok); if (ok) use(v);
     } });
-    body.appendChild(k.tools(inS,
+    var arrows = k.tools(
       k.button('◀', function () { sel = sel <= 1 ? S.length - 1 : sel - 1; render(); }),
-      k.button('▶', function () { sel = sel >= S.length - 1 ? 1 : sel + 1; render(); }),
+      k.button('▶', function () { sel = sel >= S.length - 1 ? 1 : sel + 1; render(); }));
+    k.explain('◀ ▶ and clicking a cell', 'Move to another position i. The note says how many letters from i copy the start of the string, and how many of them the algorithm knew without comparing, because i sat inside a stretch it had already matched.', arrows);
+    var exRow = k.tools(
       k.button('aaaaaaa', function () { use('aaaaaaa'); }),
-      k.button('pattern#text', function () { use('aba#abacaba'); })));
+      k.button('pattern#text', function () { use('aba#abacaba'); }));
+    k.explain('Example strings', '<b>aaaaaaa</b> shows the reuse at its strongest: after Z[1] is compared, the rest are mostly copied, so the comparisons used stay far below the comparisons without reuse. <b>pattern#text</b> brings back the search for aba in abacaba.', exRow);
+    body.appendChild(k.tools(inS));
+    body.appendChild(k.tools(arrows, exRow));
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
     body.appendChild(out);
@@ -629,13 +649,14 @@
       T = t; P = p; inT.input.value = t; inP.input.value = p;
       compute(); sl.input.max = probes.length; sl.set(shown); render();
     }
-    var inT = k.input({ label: 'text (2 to 10 letters)', value: T, width: 160, on: function (v) { apply(v, inP.input.value); } });
-    var inP = k.input({ label: 'search for (1 to 5 letters)', value: P, width: 150, on: function (v) { apply(inT.input.value, v); } });
+    var inT = k.input({ label: 'text (2 to 10 letters)', name: 'Text', value: T, width: 160,
+      help: 'The text whose suffixes are sorted. Every substring is the start of some suffix, so after sorting, all copies of a substring sit in one block of rows.', on: function (v) { apply(v, inP.input.value); } });
+    var inP = k.input({ label: 'search for (1 to 5 letters)', name: 'Search for', value: P, width: 150,
+      help: 'The pattern to find with binary search over the rows. If it occurs, its matches are one block of rows; if not, the search ends at the place it would sit. Try <code>xyz</code> to see a miss.', on: function (v) { apply(inT.input.value, v); } });
     compute();
-    var sl = k.slider({ label: 'probes shown', min: 0, max: probes.length, value: shown, width: 150, on: function (v) { shown = v; render(); } });
-    body.appendChild(k.tools(inT, inP, sl,
-      k.button('mississipp + ssi', function () { apply('mississipp', 'ssi'); }),
-      k.button('abracadabr + xyz', function () { apply('abracadabr', 'xyz'); })));
+    var sl = k.slider({ label: 'probes shown', name: 'Probes shown', min: 0, max: probes.length, value: shown, width: 150,
+      help: 'Replays the binary search one probe at a time. Each probe looks at the middle row of what is left and rules out half the rows, so 7 rows need about 3 probes.', on: function (v) { shown = v; render(); } });
+    body.appendChild(k.tools(inT, inP, sl));
     body.appendChild(k.stage(holder));
     body.appendChild(vars.el);
     body.appendChild(k.legend([['compare', 'row the search looked at'], ['done', 'suffix that starts with the pattern'], ['', 'still possible']]));
