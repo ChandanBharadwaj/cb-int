@@ -72,3 +72,4 @@ if not __debug__:
 | 51 Collaborative editing | `ot_transform.py`, `relative_cursor.py`, `rga_list.py`, `three_way_merge.py` |
 | 52 Connection pools and backpressure | `aimd_limiter.py`, `bounded_pool.py`, `deadline_propagation.py`, `mmc_simulator.py`, `retry_budget.py` |
 | 53 Retrieval for AI agents | `bm25_index.py`, `chunker.py`, `context_packer.py`, `cosine_top_k.py`, `fusion.py`, `mmr.py`, `retrieval_metrics.py` |
+| 54 Observability maths | `anomaly_detector.py`, `bucket_histogram.py`, `burn_rate_alerts.py`, `counter_rate.py`, `log_linear_histogram.py`, `percentiles.py` |

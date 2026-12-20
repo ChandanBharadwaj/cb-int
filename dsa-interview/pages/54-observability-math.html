@@ -1,0 +1,566 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>54 · Observability maths — DSA Interview Runbook</title>
+<link rel="stylesheet" href="../assets/style.css">
+<script src="../assets/app.js"></script>
+<script src="../assets/viz.js"></script>
+<script src="../assets/viz/54-observability-math.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ DSA Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#cheatsheet">Cheat-sheet</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+<h1>Observability maths: percentiles, histograms, rates, SLOs and alerts</h1>
+<p class="subtitle">The arithmetic behind the Grafana panels and Prometheus alerts of a Spring Boot service: which numbers can be added, averaged or merged, which cannot, and how to page someone only when users are actually hurting.</p>
+<p><span class="badge phase">Part 2 · Production algorithms</span> <span class="badge prod">Runs inside Micrometer, Prometheus, Grafana, Alertmanager, HdrHistogram, OpenTelemetry and every SLO tool</span></p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Latency is skewed, so report percentiles, not the mean, and never average percentiles: store histograms, add their buckets, then compute the percentile. Counters only go up, so graph <code>rate()</code> over a range of at least four scrapes, and take the rate before you sum. Every label multiplies your series count. Define an SLO as good events over valid events, turn its gap to 100% into an error budget, and alert on how fast you burn that budget over a long and a short window together.</p>
+  <div class="facts">
+    <div class="fact"><b>1 − (1 − p)<sup>n</sup></b><span>chance a request that calls n backends meets at least one slow one: 63% for n = 100 at p = 1%.</span></div>
+    <div class="fact"><b>43.2 min</b><span>the error budget of a 99.9% SLO over 30 days.</span></div>
+    <div class="fact"><b>14.4×</b><span>the burn rate that spends 2% of a 30-day budget in one hour: the classic fast page.</span></div>
+    <div class="fact"><b>labels multiply</b><span>series = product of the value counts of every label, times the buckets.</span></div>
+  </div>
+</div>
+
+<h2 id="before">What you need first</h2>
+<p>A one-line reminder for each idea this page builds on:</p>
+<ul>
+  <li><strong>Quantile sketches</strong> (<a href="28-probabilistic-structures.html#quantiles">28 · Quantile sketches</a>, <a href="28-probabilistic-structures.html#hll">28 · HyperLogLog</a>, <a href="28-probabilistic-structures.html#cms">28 · Count-Min</a>). A t-digest keeps a few hundred weighted centroids and answers "what is the p99?" from them; HyperLogLog counts distinct values in a few kilobytes. This page uses them and does not re-teach them.</li>
+  <li><strong>Queues and tail latency</strong> (<a href="52-connection-pools-backpressure.html#queues">52 · Little's law and utilisation</a>, <a href="52-connection-pools-backpressure.html#tail">52 · Tail latency and fan-out</a>, <a href="52-connection-pools-backpressure.html#omission">52 · Coordinated omission</a>). Latency explodes as a resource nears 100% busy; load tests that wait for each reply under-report the tail.</li>
+  <li><strong>Windows over streams</strong> (<a href="47-stream-processing.html#windows">47 · Windows</a>). A tumbling window is a fixed bucket of time; a hopping or sliding window moves in steps. A PromQL range like <code>[5m]</code> is a sliding window re-evaluated at every graph point.</li>
+  <li><strong>Control loops</strong> (<a href="48-scheduling-allocation.html#autoscale">48 · Autoscaling as a control loop</a>). An autoscaler reads a metric, compares it with a target and acts; a bad metric (a lagging average, a noisy rate) makes it oscillate. The same is true of an alert.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">The 3 a.m. page and the dashboard that said everything was fine</h2>
+<p><strong>The concrete problem.</strong> Your checkout service runs as 6 pods. Grafana shows a panel "p99 latency" at 180 ms, built as the average of each pod's p99. Customers on one pod wait 2 seconds; support tickets arrive. Meanwhile an alert "error rate &gt; 1% for 5 minutes" pages the on-call engineer every night at 03:00, when 40 requests a minute arrive and one failed request is already 2.5%.</p>
+<p>Nothing in that story is a software bug. Each number was computed exactly as configured. The mistakes are in the arithmetic:</p>
+<ol class="steps">
+  <li><b>An average of percentiles</b> is not a percentile of anything. The real p99 of all requests was over a second.</li>
+  <li><b>A ratio with a tiny denominator</b> jumps around. 1 error in 40 requests is noise, not an incident.</li>
+  <li><b>A fixed threshold with a short window</b> fires on every blip and says nothing about whether users have been hurt more than you promised.</li>
+</ol>
+<p>This page goes through the numbers a monitoring stack produces, in the order the data flows, and shows for each one what you may add, average or compare, with widgets that run the real formulas.</p>
+<figure class="fig">
+<svg viewBox="0 0 340 300" role="img" aria-label="Metrics pipeline from the application to an alert">
+  <defs><marker id="p54f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box a" x="10" y="6" width="320" height="52" rx="8"/>
+  <text class="f-t" x="20" y="27">1. Micrometer in the app</text>
+  <text class="f-s" x="20" y="47">counters, gauges, timers with buckets</text>
+  <rect class="f-box s" x="10" y="86" width="320" height="52" rx="8"/>
+  <text class="f-t" x="20" y="107">2. Prometheus scrapes every 15 to 60 s</text>
+  <text class="f-s" x="20" y="127">one sample per series per scrape</text>
+  <rect class="f-box y" x="10" y="166" width="320" height="52" rx="8"/>
+  <text class="f-t" x="20" y="187">3. PromQL: rate, sum, histogram_quantile</text>
+  <text class="f-s" x="20" y="207">recording rules precompute the heavy ones</text>
+  <rect class="f-box r" x="10" y="246" width="320" height="52" rx="8"/>
+  <text class="f-t" x="20" y="267">4. Grafana panels and alert rules</text>
+  <text class="f-s" x="20" y="287">Alertmanager groups and routes pages</text>
+  <path class="f-line" d="M170,58 V82" marker-end="url(#p54f1)"/>
+  <path class="f-line" d="M170,138 V162" marker-end="url(#p54f1)"/>
+  <path class="f-line" d="M170,218 V242" marker-end="url(#p54f1)"/>
+</svg>
+<figcaption>Where each number on this page is made. Step 1 decides what can be merged later (a histogram can, a precomputed percentile cannot). Step 2 decides the time resolution. Step 3 is where averaging mistakes happen. Step 4 decides who wakes up.</figcaption>
+</figure>
+
+<!-- ============================================================ -->
+<h2 id="averages">Why averages lie about latency</h2>
+<p>Take 100 requests. 98 take 10 ms and 2 hit a cold cache and take 1,000 ms. The <dfn>mean</dfn> (the sum divided by the count) is (98 × 10 + 2 × 1,000) ÷ 100 = 29.8 ms. No request took anything near 29.8 ms. The <dfn>median</dfn> (the middle value: half are faster, half slower) is 10 ms and describes 98 users well, but ignores the other 2.</p>
+<p>A <dfn>percentile</dfn> answers "how slow is it for the slowest x% of requests?". The <b>p99</b> is the value that 99% of requests are at or below; here it is 1,000 ms. People also write it as the 0.99 <dfn>quantile</dfn> (the same thing on a 0 to 1 scale). Latency is <dfn>skewed</dfn> (it has a hard floor near the fastest possible time and a long tail to the right), so the mean is pulled up by a few slow requests and still sits far below the tail.</p>
+<h3 id="definitions">Two ways to compute a percentile</h3>
+<p>For n sorted values x<sub>1</sub> ≤ … ≤ x<sub>n</sub> there are several definitions. Two matter in practice:</p>
+<ul>
+  <li><dfn>Nearest rank</dfn>: the value at position ⌈p × n⌉ (round up). It is always a value you actually observed. For 1, 2, …, 10 the p90 is the 9th value, 9.</li>
+  <li><dfn>Linear interpolation</dfn> (what numpy, Excel's <code>PERCENTILE.INC</code> and Python's <code>statistics.quantiles(method="inclusive")</code> compute): position h = (n − 1) × p from 0, then blend the two neighbours. For 1 to 10, h = 8.1, so the p90 is 9 + 0.1 × (10 − 9) = 9.1.</li>
+</ul>
+<p>The difference only matters for small samples, which is exactly when you should not trust a p99 anyway: with 50 requests, "the p99" is just the slowest one.</p>
+<pre class="code"><code>static double nearestRank(double[] sorted, double p) {
+    int rank = (int) Math.ceil(p * sorted.length);     // 1-based
+    return sorted[Math.max(0, rank - 1)];
+}
+static double interpolated(double[] sorted, double p) {
+    double h = (sorted.length - 1) * p;
+    int lo = (int) Math.floor(h), hi = Math.min(lo + 1, sorted.length - 1);
+    return sorted[lo] + (h - lo) * (sorted[hi] - sorted[lo]);
+}</code></pre>
+<p>Pick a shape below. The markers are computed from 20,000 simulated requests on a log axis, where each tick is ten times the previous one.</p>
+
+<figure class="viz" data-viz="p54-dist" data-title="Mean, median and the tail of a latency distribution" data-hint="Start on Lognormal: about 60% of requests are faster than the mean. Switch to Slow path and move the share from 1% to 5%: the median does not move, the p99 jumps to the second hump. Then Long tail with α near 1.1: the mean moves around with a few huge values."></figure>
+
+<div class="cx">
+  <div class="good"><b>median</b><span>what a typical request sees; ignores the tail completely</span></div>
+  <div class="mid"><b>mean</b><span>needed for capacity maths (Little's law), misleading as "user experience"</span></div>
+  <div class="good"><b>p99, p99.9</b><span>what your slowest users see; what timeouts and fan-out feel</span></div>
+  <div class="bad"><b>max</b><span>one outlier per window; useful for spotting freezes, useless as a trend</span></div>
+</div>
+
+<h3 id="no-average">Percentiles cannot be averaged</h3>
+<p><strong>The obvious way.</strong> Each pod computes its own p99 and reports it. The dashboard shows <code>avg(p99)</code> across pods. Or each minute reports a p99 and the daily report averages 1,440 of them.</p>
+<p><strong>What goes wrong.</strong> The p99 of the whole is decided by where the slowest 1% of <em>all</em> requests are. If a busy pod is the slow one, most of the slowest requests are on it, and its p99 is close to the true p99; averaging it with three quiet, fast pods drags the number down. If a quiet pod is slow, the average overstates the problem. Weighting by traffic does not fix it either: a percentile of a mixture is not a weighted mix of percentiles.</p>
+<p><strong>The fix.</strong> Keep data you <em>can</em> add: counts of requests per latency bucket. Add the buckets of all pods (or all minutes), then compute the percentile once from the sum. In PromQL that is <code>histogram_quantile(0.99, sum by (le) (rate(..._bucket[5m])))</code>, and it is the next section.</p>
+
+<figure class="viz" data-viz="p54-pods" data-title="Four pods: the average of p99s against the real p99" data-tag="trade-off" data-hint="Start with pod 1 taking 70% of traffic at 3× slower: the average of the four p99s is far below the true p99. Move pod 1's traffic down to 1% and its slowdown to 6×: now the average overstates it. Set the slowdown to 1×: everything agrees, which is why the mistake survives code review."></figure>
+
+<p>The same rule holds over time. In the Java test (<code>Percentiles.java</code>), one busy hour with 20,000 slower requests among 23 quiet hours gives a day-long p99 of about 224 ms, while the mean of the 24 hourly p99s is about 147 ms. A <code>max</code> of per-pod p99s is an upper bound, never the answer either.</p>
+
+<h3 id="fanout">Tails add up under fan-out</h3>
+<p>If one page needs n backend calls in parallel and waits for all, it is as slow as the slowest. If each call is slow with probability p, the chance that at least one is slow is <b>1 − (1 − p)<sup>n</sup></b>. In words: one minus the chance that every call is fast.</p>
+<div class="tablewrap"><table>
+  <tr><th>Backends n</th><th>1</th><th>10</th><th>100</th><th>1,000</th></tr>
+  <tr><td>Requests that see a backend's p99 (p = 1%)</td><td>1%</td><td>9.6%</td><td>63.4%</td><td>99.996%</td></tr>
+</table></div>
+<p>So a backend's p99 is the median experience of a page that fans out to 70 of them. That is why services deep in a call graph set targets on p99.9, and why hedged requests help (<a href="52-connection-pools-backpressure.html#tail">page 52</a>).</p>
+
+<!-- ============================================================ -->
+<h2 id="buckets">Histograms: counts you can add</h2>
+<p>A <dfn>histogram</dfn> here means a fixed list of latency ranges (<dfn>buckets</dfn>) and a counter for each: "how many requests took at most 5 ms, at most 10 ms, …". Each counter only goes up. Counters with the same bucket boundaries can be summed across pods and subtracted across time, and the result is again a valid histogram. That makes histograms <dfn>mergeable</dfn> (two summaries combine into the summary of the combined data), the property percentiles lack.</p>
+<h3 id="classic">Prometheus classic histograms and <code>le</code></h3>
+<p>Prometheus stores a classic histogram as one series per bucket, labelled with its upper bound <code>le</code> ("less than or equal"), plus <code>_sum</code> and <code>_count</code>. The buckets are <dfn>cumulative</dfn>: <code>le="0.25"</code> counts every request of 250 ms or less, including those already counted in <code>le="0.1"</code>. The last bucket is <code>le="+Inf"</code> and equals <code>_count</code>. The client libraries' default bounds (client_golang's <code>DefBuckets</code>) are 5, 10, 25, 50, 100, 250, 500 ms, 1, 2.5, 5 and 10 s.</p>
+<pre class="code"><code>http_server_requests_seconds_bucket{uri="/checkout",le="0.1"}   9120
+http_server_requests_seconds_bucket{uri="/checkout",le="0.25"}  9874
+http_server_requests_seconds_bucket{uri="/checkout",le="0.5"}   9961
+http_server_requests_seconds_bucket{uri="/checkout",le="+Inf"} 10000
+http_server_requests_seconds_count{uri="/checkout"}            10000</code></pre>
+<h3 id="quantile">How histogram_quantile estimates a percentile</h3>
+<p>From the counts alone, <code>histogram_quantile(0.99, …)</code> cannot know where inside a bucket each request fell. Prometheus's code (<code>BucketQuantile</code> in <code>promql/quantile.go</code>) does this:</p>
+<ol class="steps">
+  <li><b>Rank.</b> rank = 0.99 × total. With 10,000 requests, the answer is the 9,900th.</li>
+  <li><b>Find the bucket.</b> The first bucket whose cumulative count reaches the rank. Above, <code>le="0.25"</code> holds 9,874 and <code>le="0.5"</code> holds 9,961, so the 9,900th request is in (250 ms, 500 ms].</li>
+  <li><b>Interpolate linearly.</b> Assume the 87 requests in that bucket are spread evenly. The 9,900th is the 26th of them: 250 + 250 × 26 ÷ 87 ≈ 325 ms.</li>
+  <li><b>Edge rules.</b> The lowest bucket starts at 0. If the rank lands in <code>+Inf</code>, the answer is the highest finite bound: the function cannot see past your last bucket.</li>
+</ol>
+<p>The core of <code>BucketHistogram.java</code>, whose test also checks that merging two pods' buckets gives exactly the histogram of all the data, and that a bound at 300 ms makes the good-request ratio exact:</p>
+<pre class="code"><code>double quantile(double q) {                    // bounds[], cumulative cum[]
+    double rank = q * cum[cum.length - 1];
+    int b = 0;
+    while (b &lt; bounds.length &amp;&amp; cum[b] &lt; rank) b++;
+    if (b == bounds.length) return bounds[bounds.length - 1];   // in +Inf
+    double start = b == 0 ? 0 : bounds[b - 1];
+    double below = b == 0 ? 0 : cum[b - 1];
+    return start + (bounds[b] - start) * (rank - below) / (cum[b] - below);
+}</code></pre>
+<p>The error is bounded by the width of that bucket, and it can use all of it. If all 100 requests took 260 ms, the estimate for the p99 is 250 + 250 × 0.99 = 497.5 ms, almost twice the truth. Choose a layout below and watch the estimate move inside the shaded bucket.</p>
+
+<figure class="viz" data-viz="p54-buckets" data-title="Bucket layouts and the error of histogram_quantile" data-tag="trade-off" data-hint="Start on Prometheus default: the true p99 is about 670 ms, the estimate lands in (500 ms, 1 s] and is about 20% high. Switch to Micrometer: 66 buckets, under 1% off. Drag the median: the error swings as the p99 moves inside a bucket. Linear 100 ms: precise here, but drag the median to 200 ms and the p99 falls into +Inf. Then turn on the 300 ms bound and watch the 'under 300 ms' share become exact."></figure>
+
+<p>Three lessons from the widget:</p>
+<ul>
+  <li><b>Put boundaries where decisions are made.</b> If your SLO says "requests under 300 ms", add a bucket at exactly 300 ms. Then "fraction of good requests" is <code>bucket{le="0.3"} ÷ count</code>, a ratio of two counters with no interpolation at all.</li>
+  <li><b>Cover the tail.</b> Anything above the last finite bound is invisible. A timeout at 30 s with a top bucket at 10 s means every timeout reads as "10 s".</li>
+  <li><b>Relative error wants exponential buckets.</b> Linear buckets are precise at 1 s and useless at 10 ms. A constant ratio between bounds (an <dfn>exponential</dfn> layout) gives the same relative error everywhere.</li>
+</ul>
+
+<h3 id="loglinear">Exponential and log-linear buckets: HdrHistogram, native histograms, DDSketch</h3>
+<p><strong>The idea.</strong> If each bucket is a fixed fraction wider than the one before, any value is within a fixed percentage of its bucket's middle. That is a <dfn>relative error</dfn> guarantee: "within 1%", whatever the scale.</p>
+<ul>
+  <li><b>HdrHistogram</b> (Gil Tene) is <dfn>log-linear</dfn>: each power-of-two range (1 to 2 ms, 2 to 4 ms, …) is cut into equal sub-buckets. You choose the number of <dfn>significant digits</dfn>; with 3, each recorded value is kept to within 0.1%. Its README gives about 185 KB for values from 1 µs to 1 hour at 3 digits, with fixed memory and no allocation while recording.</li>
+  <li><b>Prometheus native histograms</b> use exponential buckets fixed by a <dfn>schema</dfn> n: each boundary is the previous one times 2<sup>2<sup>−n</sup></sup>. The specification allows n from −4 to 8; at schema 3 the factor is 2<sup>1/8</sup> ≈ 1.09, about 9% per bucket. Because every histogram uses the same grid, any two merge (a higher schema is turned into a lower one by joining neighbouring buckets), and only buckets that received data are stored. One native histogram is one series. Recent Prometheus versions turn ingestion on with the <code>scrape_native_histograms</code> setting.</li>
+  <li><b>DDSketch</b> (Datadog) maps a value to bucket ⌈log<sub>γ</sub> x⌉ with γ = (1 + α) ÷ (1 − α), and guarantees every quantile within relative error α; its README says 1% means a true 100 ms comes back between 99 and 101 ms. It merges by adding bucket counts too.</li>
+  <li><b>t-digest</b> (<a href="28-probabilistic-structures.html#quantiles">page 28</a>) adapts its centroids to the data and is most precise at the extreme quantiles. It merges well in practice, but without the hard per-value guarantee of the bucket grids.</li>
+</ul>
+<p>The Java version, <code>LogLinearHistogram.java</code>, uses 2<sup>k</sup> sub-buckets with 2<sup>k−1</sup> ≥ 10<sup>digits</sup>. Values below 2<sup>k</sup> get a bucket each; above, the top k bits pick the bucket:</p>
+<pre class="code"><code>int index(long v) {                  // m = 2^k sub-buckets, half = m/2
+    if (v &lt; m) return (int) v;
+    int e = (63 - Long.numberOfLeadingZeros(v)) - (k - 1);
+    return m + (e - 1) * half + (int) ((v &gt;&gt; e) - half);
+}</code></pre>
+<p>A bucket starting at s × 2<sup>e</sup> (with s ≥ half) is 2<sup>e</sup> wide, so its width divided by its lowest value is at most 1 ÷ half ≤ 10<sup>−digits</sup>. The test checks 200,000 log-uniform values from 1 µs to 1 hour for 1, 2 and 3 digits, and p50 to p99.9 against the exact sorted answer.</p>
+
+<h3 id="micrometer">Micrometer timers: client percentiles, histograms and SLO buckets</h3>
+<p>A Spring Boot service records <code>http.server.requests</code> with a Micrometer <code>Timer</code>. Three settings decide what reaches Prometheus, and they behave very differently:</p>
+<div class="tablewrap"><table>
+  <tr><th>Setting</th><th>What it publishes</th><th>Can you merge it?</th></tr>
+  <tr><td><code>publishPercentiles(0.5, 0.99)</code><br><code>management.metrics.distribution.percentiles.*</code></td><td>One gauge per percentile, computed inside the pod over a decaying window (by default 3 rotating buffers, each expiring after 2 minutes)</td><td><b>No.</b> Micrometer's own docs say these "can't be aggregated with percentiles computed across other dimensions (e.g. in a different instance)".</td></tr>
+  <tr><td><code>publishPercentileHistogram()</code><br><code>management.metrics.distribution.percentiles-histogram.*=true</code></td><td>A full set of <code>_bucket</code> series from Micrometer's fixed bucket list, limited by <code>minimumExpectedValue</code> and <code>maximumExpectedValue</code> (timers default to 1 ms and 30 s: 66 buckets by my count of the source, plus +Inf)</td><td><b>Yes</b>, with <code>sum by (le)</code> and <code>histogram_quantile</code>.</td></tr>
+  <tr><td><code>serviceLevelObjectives(Duration.ofMillis(300))</code><br><code>management.metrics.distribution.slo.*=100ms,300ms</code></td><td>Extra <code>_bucket</code> series at exactly those bounds</td><td><b>Yes</b>, and the good-request ratio at those bounds is exact.</td></tr>
+</table></div>
+<pre class="code"><code>management:
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+      slo:
+        http.server.requests: 100ms,300ms
+      maximum-expected-value:
+        http.server.requests: 10s</code></pre>
+<div class="warn"><p><strong>Client-side percentiles are the "average of p99s" trap, built in.</strong> They look convenient because the p99 arrives ready-made. The moment you run two pods or want a 1-hour p99 from 1-minute values, there is no correct way to combine them. Use them only for a single-instance tool where the number is read as it is.</p></div>
+
+<h3 id="summaries">Summaries against histograms</h3>
+<div class="versus">
+  <div><h4>Summary (client-side quantiles)</h4><ul><li>Exact (or sketch-accurate) quantiles for one instance</li><li>Cheap to query: no server-side calculation</li><li>Quantiles and window fixed at instrumentation time</li><li>Cannot be aggregated across instances or time</li></ul><div class="pick">A single process whose own latency you read directly.</div></div>
+  <div><h4>Histogram (buckets)</h4><ul><li>Estimated quantiles, error up to one bucket width (native: a few percent)</li><li>Any quantile, any window, chosen at query time</li><li>Aggregate across pods, zones, routes with <code>sum by (le)</code></li><li>Costs one series per bucket (classic) or one per histogram (native)</li></ul><div class="pick">Every service that runs more than one copy. The default.</div></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="rates">Counters, gauges and rate()</h2>
+<p>A <dfn>gauge</dfn> is a value that goes up and down and is read as it is now: memory used, threads busy, connections in a pool. A <dfn>counter</dfn> is <dfn>monotonic</dfn> (it only goes up): requests served, bytes sent, errors. A counter's raw value is useless on a graph (it is "requests since this pod started"), so you look at how fast it grows.</p>
+<p>Counters start from 0 whenever the process restarts. That drop is a <dfn>counter reset</dfn>. A naive "last minus first" across a restart gives a negative number of requests.</p>
+<h3 id="extrapolation">What rate(), increase() and irate() actually compute</h3>
+<p>Prometheus only has the samples it scraped, every 15 s for example. For <code>increase(x[1m])</code> evaluated at time T it takes the samples in the range (T − 60 s, T] and, following <code>extrapolatedRate</code> in <code>promql/functions.go</code>:</p>
+<ol class="steps">
+  <li><b>Raw change.</b> last sample − first sample.</li>
+  <li><b>Resets.</b> Wherever a sample is smaller than the one before it, the counter restarted, so add the value just before the drop.</li>
+  <li><b>Extrapolate to the edges.</b> The samples cover less than the full minute (4 samples 15 s apart cover 45 s). If the first sample is within 1.1 average intervals of the range start, stretch the line all the way to the start; otherwise stretch by half an interval only (the series probably began inside the range). The same at the end.</li>
+  <li><b>Not below zero.</b> For a counter, the stretch at the start stops where the line would reach 0, so a series that just appeared is not credited with requests before it existed.</li>
+  <li><b>rate</b> = increase ÷ range in seconds. The documentation calls <code>increase</code> "syntactic sugar for rate(v) multiplied by the number of seconds".</li>
+</ol>
+<p><code>CounterRate.java</code> checks each rule on small cases: a steady 1/s counter gives exactly 1/s, a restart is corrected, a new series is not extrapolated below zero, and a <code>[15s]</code> range at 15 s scrapes returns nothing. That is why <code>increase()</code> of a counter that only counts whole requests can return 13.33. <dfn>irate</dfn> is different: it looks only at the last two samples, divides their difference by the time between them, and treats a drop as a restart from 0. It is jumpy by design.</p>
+<pre class="code"><code>double increase(List&lt;Sample&gt; s, double end, double range) {  // s: samples in (end-range, end]
+    double result = last.v() - first.v();
+    for (int i = 1; i &lt; s.size(); i++)
+        if (s.get(i).v() &lt; s.get(i - 1).v()) result += s.get(i - 1).v();  // reset
+    double toStart = first.t() - (end - range), toEnd = end - last.t();
+    double sampled = last.t() - first.t(), avg = sampled / (s.size() - 1);
+    if (toStart &gt;= avg * 1.1) toStart = avg / 2;
+    if (result &gt; 0) toStart = Math.min(toStart, sampled * first.v() / result);
+    if (toEnd &gt;= avg * 1.1) toEnd = avg / 2;
+    return result * (sampled + toStart + toEnd) / sampled;
+}</code></pre>
+
+<figure class="viz" data-viz="p54-rate" data-title="A counter with a restart, scraped and turned into a rate" data-hint="At 15 s scrapes and [1m], drag 'Evaluate at' across 330 s: the restart is corrected, but requests served between the last scrape and the crash are lost, hence the dip. Set scrapes to 30 s and the range to [30s]: one sample per window, so no value. Pick [5m]: the 40/s burst at 200 s is smoothed to a bump; irate (amber) shows it, and the noise."></figure>
+
+<h3 id="window">Choosing the range: scrape interval × 4</h3>
+<ul>
+  <li><b>Too short</b>: with a 30 s scrape, <code>[30s]</code> often holds one sample and returns nothing; <code>[1m]</code> holds two and is very noisy. One missed scrape or a slow target produces gaps. A common rule is a range of at least four scrape intervals. Grafana's <code>$__rate_interval</code> variable exists for this: its documentation says it guarantees a range "large enough to capture at least four scrape samples".</li>
+  <li><b>Too long</b>: <code>[1h]</code> on an alert means a 5-minute outage changes the value by only a twelfth, and the alert also stays high long after recovery. Longer windows detect slower and reset slower; the burn-rate section turns this into a design.</li>
+  <li><b>irate for eyes, rate for alerts.</b> The Prometheus docs recommend <code>irate</code> only "when graphing volatile, fast-moving counters", and <code>rate</code> for alerts, because a brief change in <code>irate</code> can reset an alert's <code>for</code> clause.</li>
+</ul>
+<div class="warn"><p><strong>Rate first, then sum.</strong> <code>rate(sum(http_requests_total)[5m:])</code> sums counters from pods that restart at different times; the total drops when one pod restarts, and the reset logic misreads it. Always write <code>sum by (uri) (rate(http_requests_total[5m]))</code>. The documentation says it plainly: "always take a rate() first, then aggregate". For histograms the same rule gives <code>histogram_quantile(0.99, sum by (le) (rate(x_bucket[5m])))</code>: rate per pod and bucket, sum by <code>le</code>, then the quantile.</p></div>
+
+<h3 id="gauges">Gauges are snapshots, and graphs skip data</h3>
+<p>A gauge scraped every 30 s shows 30-second snapshots. A connection pool that hits its limit for 4 seconds between two scrapes never appears on the graph. This is <dfn>aliasing</dfn> (a signal that changes faster than you sample it looks different, or invisible). Two remedies: record the extreme inside the process and expose it (Micrometer timers publish a <code>_max</code>, the largest value seen in a recent decaying window), or count events instead of sampling a level (a counter of "pool exhausted" events cannot miss one).</p>
+<p>Graphs add a second sampling step. Grafana evaluates a query every <dfn>step</dfn> (the time between two points on the graph), which grows as you zoom out: over 7 days a panel might draw one point every 10 minutes. <code>rate(x[1m])</code> at a 10-minute step looks at only 1 minute in every 10 and skips the rest, so a 5-minute spike can vanish when you zoom out. Use a range at least as long as the step. Grafana's <code>$__rate_interval</code> does both jobs: its documentation gives it as max(<code>$__interval</code> + scrape interval, 4 × scrape interval), where <code>$__interval</code> follows the step, or <code>max_over_time</code> over a subquery when you need the peaks.</p>
+
+<!-- ============================================================ -->
+<h2 id="cardinality">Cardinality: why one label can cost more than the whole service</h2>
+<p>A <dfn>time series</dfn> is one metric name with one exact set of label values. Its <dfn>cardinality</dfn> is how many such combinations exist. The count is a <b>product</b>: 4 methods × 30 routes × 6 status codes × 12 pods = 8,640 combinations, and a classic histogram multiplies that again by its buckets plus <code>_sum</code> and <code>_count</code> (14 with the defaults): 120,960 series for one metric.</p>
+<p>Each series costs memory in the database for its recent samples and index entries, plus disk, network and query time. Figures of a few kilobytes of memory per active series are often quoted for Prometheus; the real number depends on the version, the scrape interval and churn, so measure your own (<code>prometheus_tsdb_head_series</code> and the process memory). The Prometheus instrumentation guide suggests keeping most metrics below a cardinality of 10, and investigating anything that could grow past 100.</p>
+
+<figure class="viz" data-viz="p54-card" data-title="Series count: labels multiply" data-tag="try it" data-hint="Start with the defaults and the classic histogram. Add user_id with 100,000 users: one metric now needs over a billion series. Switch to Native histogram: one series per label set instead of 14. Type 300 for uri to see what raw paths instead of templates do."></figure>
+
+<ul>
+  <li><b>Unbounded values never go in labels:</b> user ids, emails, order ids, raw URLs with ids in them, full SQL text, exception messages. The Prometheus naming guide lists user IDs and email addresses by name.</li>
+  <li><b>Spring's <code>uri</code> tag is the route template</b> (<code>/orders/{id}</code>), as long as the request was matched by a handler. Custom code that tags with <code>request.getRequestURI()</code> creates one series per order. Spring Boot caps the number of distinct <code>uri</code> values with <code>management.metrics.web.server.max-uri-tags</code> (default 100) and denies new ones after that.</li>
+  <li><b>Churn counts too.</b> A label with a pod name or a deploy id creates a fresh set of series on every rollout. The old ones stop receiving samples but stay in memory and on disk until they age out, so frequent deploys inflate the series count.</li>
+  <li><b><dfn>Exemplars</dfn></b> are the right place for an id. An exemplar attaches one sample trace id (and its value) to a histogram bucket or counter, so a Grafana panel can link the slow dot to the exact trace without a label per request. Micrometer adds them when tracing is on and the Prometheus registry supports them.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="slo">SLIs, SLOs and error budgets</h2>
+<p>A <dfn>service level indicator (SLI)</dfn> is a measured ratio of good events to valid events. A <dfn>service level objective (SLO)</dfn> is the target for that ratio over a period. For checkout:</p>
+<ul>
+  <li><b>Availability SLI</b> = requests that did not fail with a 5xx ÷ all requests that were valid (exclude 4xx caused by the client, health checks and synthetic traffic).</li>
+  <li><b>Latency SLI</b> = requests served in 300 ms or less ÷ valid requests. With a bucket at exactly 300 ms this is <code>bucket{le="0.3"} ÷ count</code>.</li>
+  <li><b>SLO</b>: 99.9% of valid requests are good, measured over a rolling 30 days.</li>
+</ul>
+<p>The <dfn>error budget</dfn> is the gap to 100%: 0.1% of requests may be bad. If traffic is steady, that equals a time: 30 days × 24 h × 60 min × 0.001 = <b>43.2 minutes</b> of total outage.</p>
+<div class="tablewrap"><table>
+  <tr><th>SLO</th><th>99%</th><th>99.5%</th><th>99.9%</th><th>99.95%</th><th>99.99%</th></tr>
+  <tr><td>Budget per 30 days</td><td>7.2 h</td><td>3.6 h</td><td>43.2 min</td><td>21.6 min</td><td>4.3 min</td></tr>
+</table></div>
+<p><b>Request-based or window-based.</b> The definition above counts requests: a bad minute at 03:00 with 40 requests costs much less budget than a bad minute at 14:00 with 40,000. A <dfn>window-based</dfn> SLI instead counts good minutes (a minute is good if its error ratio was under, say, 1%) and divides by all minutes; it treats every minute alike, and a 03:00 minute with 1 failure out of 40 can be "bad". Request-based is the usual choice for request-driven services; window-based fits things like a batch pipeline that is either running or not.</p>
+<div class="note"><p><strong>Apdex is the same trick with two bounds.</strong> Pick a target (300 ms) and a tolerated limit, usually 4 times the target (1.2 s). Apdex = (satisfied + tolerating ÷ 2) ÷ total, where satisfied requests take up to 300 ms and tolerating ones up to 1.2 s. Because classic buckets are cumulative, the Prometheus documentation writes it as <code>(bucket{le="0.3"} + bucket{le="1.2"}) ÷ 2 ÷ count</code>, each term a summed rate, and points out that it is exact only with buckets at exactly those bounds. <code>histogram_fraction(lower, upper, …)</code> does the same job (in current versions for classic histograms too), interpolating when a bound falls inside a bucket.</p></div>
+<p><b>Latency SLOs and percentiles.</b> "p99 under 300 ms" and "99% of requests under 300 ms" say the same thing about one window, but only the second turns into a budget you can add up over 30 days: count good requests and all requests, and divide the sums. A month of p99 values cannot be combined, as the first section showed.</p>
+<p>The budget turns arguments into arithmetic. While budget remains, ship features and take risks; when it is spent, slow down releases and work on reliability. That agreement matters more than the exact SLO number.</p>
+
+<h3 id="burn">Burn rate: how fast you are spending</h3>
+<p>The <dfn>burn rate</dfn> is the error ratio divided by the budget ratio: <b>burn = error ratio ÷ (1 − SLO)</b>. At 99.9%, 0.1% errors is burn 1 (the budget lasts exactly 30 days); 1% errors is burn 10 (it lasts 3 days); a full outage is burn 1,000 (43.2 minutes).</p>
+<p>A burn of b sustained for a window of w hours spends b × w ÷ 720 of a 30-day budget (720 hours in 30 days). That links "how much budget is worth waking someone for" to a threshold:</p>
+<div class="tablewrap"><table>
+  <tr><th>Budget spent</th><th>In a window of</th><th>Burn rate</th><th>Action</th></tr>
+  <tr><td>2%</td><td>1 hour</td><td>2% × 720 ÷ 1 = <b>14.4</b></td><td>page</td></tr>
+  <tr><td>5%</td><td>6 hours</td><td>5% × 720 ÷ 6 = <b>6</b></td><td>page</td></tr>
+  <tr><td>10%</td><td>3 days</td><td>10% × 720 ÷ 72 = <b>1</b></td><td>ticket</td></tr>
+</table></div>
+<p>These are the parameters recommended in the Google SRE workbook, chapter "Alerting on SLOs"; I checked them against the open-source SLO generator Sloth, whose 30-day window file cites that chapter and adds a fourth rule (a ticket at 10% in 1 day, burn 3).</p>
+
+<h3 id="multiwindow">Multi-window, multi-burn-rate alerts</h3>
+<p><strong>The obvious way</strong> is one rule: "burn &gt; 14.4 over 1 hour". It has two problems. A 1-hour average reacts to a full outage after about a minute, but keeps firing for up to an hour <em>after</em> the outage ends, because the bad minutes are still in the window. And a slow leak at burn 2 never reaches 14.4, yet empties the budget in 15 days.</p>
+<p><strong>The fix</strong> has two parts:</p>
+<ul>
+  <li><b>Several burn rates</b>, each with its own long window: a fast one that pages, a slower one that pages, a slow one that opens a ticket.</li>
+  <li><b>A short window on each</b>, 1/12 of the long one. The rule fires only if the burn rate is over the threshold in <em>both</em> windows. The long window proves enough budget was spent; the short window proves it is still happening, so the alert stops within minutes of recovery.</li>
+</ul>
+<pre class="code"><code>record Rule(int longMin, int shortMin, double factor) { }
+
+double burn(int t, int window) {                 // prefix sums: O(1) per window
+    int from = Math.max(0, t + 1 - window);
+    long req = reqPrefix[t + 1] - reqPrefix[from], err = errPrefix[t + 1] - errPrefix[from];
+    return req == 0 ? 0 : (double) err / req / (1 - slo);
+}
+boolean fires(Rule r, int t) {
+    return burn(t, r.longMin()) &gt;= r.factor() &amp;&amp; burn(t, r.shortMin()) &gt;= r.factor();
+}</code></pre>
+<p><code>BurnRateAlerts.java</code> replays 30 days minute by minute: a full outage pages in the first minute and clears 4 minutes after it ends (a 1-hour window alone would stay over the threshold for most of an hour); 0.2% errors for 4 days never pages, and the 3-day ticket fires after 36 hours. In PromQL, with a recording rule <code>slo:error_ratio:rate5m</code> (and the same for 30m, 1h, 6h…), the fast page is:</p>
+<pre class="code"><code>(
+  slo:error_ratio:rate1h{service="checkout"} &gt; (14.4 * 0.001)
+and
+  slo:error_ratio:rate5m{service="checkout"} &gt; (14.4 * 0.001)
+)
+or
+(
+  slo:error_ratio:rate6h{service="checkout"} &gt; (6 * 0.001)
+and
+  slo:error_ratio:rate30m{service="checkout"} &gt; (6 * 0.001)
+)</code></pre>
+<p>where each ratio is <code>sum(rate(errors[w])) / sum(rate(requests[w]))</code>: rate first, then sum, then divide.</p>
+
+<figure class="viz" data-viz="p54-budget" data-title="30 days of error budget and the alerts that fire" data-tag="trade-off" data-hint="Outage (100% for 30 min): the 1 h page fires in the first minute and stops within 5 minutes of recovery; those 30 minutes cost about 70% of the 30-day budget. Bad deploy (5% for 2 h): the 1 h page is still the first to fire, after about 18 minutes. Slow burn (0.2% for 7 days, 2×): no page; only the 3-day ticket fires, a day and a half in."></figure>
+
+<h3 id="alert-quality">Measuring an alert: precision, recall, detection and reset time</h3>
+<p>Treat an alert rule as a classifier and grade it on four numbers, as the SRE workbook does:</p>
+<dl class="gloss">
+  <dt>Precision</dt><dd>Of the alerts that fired, the share that were real, significant events. Low precision means the on-call engineer learns to ignore pages.</dd>
+  <dt>Recall</dt><dd>Of the significant events, the share that fired an alert. Low recall means users find problems first.</dd>
+  <dt>Detection time</dt><dd>From the start of the problem to the alert. A long window raises precision and costs detection time.</dd>
+  <dt>Reset time</dt><dd>From the end of the problem to the alert clearing. Long resets hide the next incident and train people to silence alerts.</dd>
+</dl>
+<p>"Error ratio &gt; 1% for 5 minutes" has high recall and terrible precision at night (1 error in 40 requests). "Burn &gt; 1 over 30 days" has high precision and a detection time of weeks. The multi-window set is a deliberate trade: each rule covers a speed of failure the others are bad at.</p>
+<div class="tip"><p><strong>Low traffic needs care.</strong> With 40 requests in 5 minutes, one failure is 2.5%, burn 25 at 99.9%: the fast page fires on one error. Options: add a minimum request count to the rule (<code>and sum(rate(requests[5m])) * 300 &gt; 100</code>), widen the short window for that service, combine low-traffic services into one SLO, or add synthetic probes so the denominator is never tiny.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="anomaly">Anomaly detection without paging every night</h2>
+<p>Some signals have no SLO: queue depth, sign-ups per hour, payments per minute from one partner. A <b>static threshold</b> such as "page if fewer than 400 requests a second" fails on any metric with a daily rhythm. It must sit below the night-time level to stay quiet at night, so it never sees an afternoon that drops by half. Set it higher and it pages every night.</p>
+<h3 id="welford">Mean and variance in one pass: Welford's algorithm</h3>
+<p>A <dfn>z-score</dfn> says how unusual a value is: (value − mean) ÷ standard deviation. |z| &gt; 3 is rare for well-behaved noise. To keep a running mean and variance without storing the data, the textbook shortcut is variance = E[x²] − (E[x])². With values around 10<sup>9</sup> and a spread of a few units, both terms are about 10<sup>18</sup> and their difference is lost to rounding: the test gets −170 for a true variance of 30. <dfn>Welford's algorithm</dfn> updates the mean and the sum of squared differences from it instead, and is stable:</p>
+<pre class="code"><code>void add(double x) {          // n, mean, m2 start at 0
+    n++;
+    double d = x - mean;
+    mean += d / n;
+    m2 += d * (x - mean);      // uses the new mean
+}
+double variance() { return n &gt; 1 ? m2 / (n - 1) : 0; }</code></pre>
+<p>Each update is O(1) time and O(1) memory, because it keeps three numbers whatever the stream length.</p>
+<h3 id="ewma">EWMA: a mean that forgets</h3>
+<p>An <dfn>exponentially weighted moving average (EWMA)</dfn> keeps s ← α × x + (1 − α) × s. Each new point gets weight α and older points fade by (1 − α) per step, so with α = 0.1 a point 20 steps old still counts (0.9)<sup>20</sup> ≈ 12% as much as at first. An exponentially weighted variance in the same style gives a z-score. EWMA needs no window buffer and follows slow drifts, but a fast regular swing (the morning ramp) looks unusual every day.</p>
+<h3 id="seasonality">Seasonality: compare with the same hour last week</h3>
+<p>Most service metrics repeat by hour of day and day of week. Subtract the value from exactly one week earlier (168 hours), then score the <em>difference</em> with a rolling mean and standard deviation. The daily and weekly shape cancels out, and what remains is noise and incidents. In PromQL the comparison is <code>offset 1w</code>; a sturdier version compares with the median of the last several weeks so one bad week does not become the baseline.</p>
+
+<figure class="viz" data-viz="p54-anomaly" data-title="Four detectors on four weeks of hourly traffic" data-tag="trade-off" data-hint="Start on Same hour last week: the afternoon drop on day 25 is flagged, with no false alerts. Switch to Static line: about one page per night and the drop is missed. Rolling z: the band is the whole daily swing. Try Night spike: only the seasonal detector sees traffic 3.5 times normal at 03:00."></figure>
+
+<p><code>AnomalyDetector.java</code> runs the same experiment: the static line raises 248 night-time alerts in four weeks and misses the drop; the seasonal z-score finds it at z ≈ −11 with no false alarms at 4σ; a 24-hour rolling z-score on the raw series scores it near 0.</p>
+<div class="note"><p><strong>Anomaly alerts should rarely page.</strong> They detect "different", not "users are hurt". Route them to a ticket or a chat channel, and page on SLO burn. A feature launch, a marketing email or a holiday is an anomaly with no fault.</p></div>
+
+<!-- ============================================================ -->
+<h2 id="sampling">Sampling traces and logs, and the error bars that come with it</h2>
+<p>Recording every span of every request is expensive at scale, so tracing samples. Spring Boot's <code>management.tracing.sampling.probability</code> defaults to 0.1 (10%).</p>
+<ul>
+  <li><b><dfn>Head sampling</dfn></b> decides when the trace starts, usually by hashing the trace id against the probability, and passes the decision to every downstream service in the trace context so the whole trace is kept or dropped. It is cheap and consistent, but blind: it cannot know the request will fail. OpenTelemetry's default sampler is <code>ParentBased(root=AlwaysOn)</code>; its ratio sampler <code>TraceIdRatioBased</code> is being replaced by a composable <code>ProbabilitySampler</code> in the current specification.</li>
+  <li><b><dfn>Tail sampling</dfn></b> decides after the trace has finished: keep every error, every trace over 1 s, and 1% of the rest. The OpenTelemetry Collector's tail sampling processor does this; all spans of a trace must reach the same collector instance, and it holds traces in memory while it waits (<code>decision_wait</code>, 30 s by default).</li>
+</ul>
+<h3 id="weights">Scaling sampled counts back up</h3>
+<p>If each request is kept with probability p, each kept request stands for 1 ÷ p requests. An unbiased estimate of a total is the sum of 1 ÷ p over the kept items: the <dfn>Horvitz–Thompson estimator</dfn>. With p = 1% and 37 kept errors in a minute, the estimate is 3,700 errors. When p differs per item (errors kept at 100%, the rest at 1%), each item carries its own weight, so a dashboard that simply counts kept spans overstates the error ratio massively.</p>
+<p>The <b>error bars</b> come from the binomial distribution. An error ratio r estimated from n kept requests has standard error √(r(1 − r) ÷ n), and a 95% interval of about ±1.96 standard errors. In words: the uncertainty shrinks with the square root of the number you kept, not with the traffic you had.</p>
+
+<figure class="viz" data-viz="p54-sample" data-title="An error ratio measured from sampled traces" data-tag="trade-off" data-hint="At 1% sampling, 1,000 requests a minute and 1% errors, each minute keeps about 10 requests and 0.1 errors: the estimates jump between 0% and about 15%. Raise traffic to 100,000 a minute: about 1,000 kept and 10 errors a minute, still about ±60%. Then set sampling to 100%: about ±6%."></figure>
+
+<p>The practical answer: compute rates and ratios from <b>metrics</b>, which count every request, and use traces to explain <em>why</em>. Logs follow the same rules: sample debug logs per request id (keep all lines of 1% of requests, not 1% of lines), keep every error, and record the sampling rate on each kept line so counts can be scaled back up.</p>
+
+<!-- ============================================================ -->
+<h2 id="little">Little's law as a sanity check on your dashboards</h2>
+<p><dfn>Little's law</dfn> (<a href="52-connection-pools-backpressure.html#queues">page 52</a>) says the average number of requests in flight equals the arrival rate times the average time each stays: <b>L = λ × W</b>. It holds for any stable system, so it checks three panels against each other:</p>
+<ul>
+  <li>500 requests a second at a mean of 80 ms means 500 × 0.08 = <b>40</b> in flight on average. If the Tomcat busy-threads gauge (<code>tomcat_threads_busy_threads</code>) or the in-flight request gauge says 150, the latency timer is not measuring what you think (time queued before the controller is missing, or the timer ends before the response is written).</li>
+  <li>HikariCP: <code>hikaricp_connections_active</code> should be about the borrow rate times the mean time a connection is held (<code>hikaricp_connections_usage_seconds</code> sum ÷ count). If active is pinned at the pool size while that product is far smaller, connections are held outside queries (a remote call inside a transaction, or a leak).</li>
+  <li>Use the <b>mean</b> here (<code>_sum ÷ _count</code>), not a percentile: Little's law is about averages, and this is the one place the mean is the right number.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="choose">Which number answers which question</h2>
+<p>Two short checklists help you decide what to measure at all. For every request-driven service, the <dfn>RED</dfn> method: <b>R</b>ate (requests per second), <b>E</b>rrors (failed requests per second), <b>D</b>uration (a latency histogram). For every resource (CPU, a connection pool, a disk, a queue), the <dfn>USE</dfn> method: <b>U</b>tilisation (share of time busy), <b>S</b>aturation (work waiting: queue length, pending acquires) and <b>E</b>rrors. Then pick the arithmetic by the question:</p>
+<div class="decide">
+  <div><span>"How slow is it for users across all pods?"</span><span>→</span><span><code>histogram_quantile</code> over <code>sum by (le)</code> of the buckets' rates; never <code>avg</code> of percentiles</span></div>
+  <div><span>"What share of requests met the 300 ms target?"</span><span>→</span><span>bucket <code>le="0.3"</code> ÷ <code>_count</code>, with 300 ms as an exact bound</span></div>
+  <div><span>"How many requests per second?"</span><span>→</span><span><code>sum(rate(counter[$__rate_interval]))</code>: rate first, then sum</span></div>
+  <div><span>"How much work is in flight?"</span><span>→</span><span>a gauge, cross-checked with rate × mean latency (Little's law)</span></div>
+  <div><span>"Should someone be woken up?"</span><span>→</span><span>multi-window burn rate on an SLO, with a minimum request count</span></div>
+  <div><span>"Is this metric behaving unusually for this time of week?"</span><span>→</span><span>seasonal z-score against the same hour last week; a ticket, not a page</span></div>
+  <div><span>"Which user or order was slow?"</span><span>→</span><span>exemplars, traces and logs; never a metric label</span></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="spring">For the Spring developer: the settings in one place</h2>
+<pre class="code"><code># application.yml
+management:
+  endpoints.web.exposure.include: health,prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true          # mergeable buckets, not client percentiles
+      slo:
+        http.server.requests: 100ms,300ms   # exact "good request" counters
+      maximum-expected-value:
+        http.server.requests: 10s
+    tags:
+      application: checkout                 # one low-cardinality tag on every meter
+  tracing:
+    sampling.probability: 0.1</code></pre>
+<pre class="code"><code># Prometheus recording and alerting rules (sketch)
+groups:
+- name: checkout-slo
+  rules:
+  - record: slo:error_ratio:rate5m
+    expr: |
+      sum(rate(http_server_requests_seconds_count{application="checkout",status=~"5.."}[5m]))
+      /
+      sum(rate(http_server_requests_seconds_count{application="checkout"}[5m]))
+  # ... the same for 30m, 1h, 6h, 1d, 3d
+  - record: slo:latency_p99:5m
+    expr: histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{application="checkout"}[5m])))
+  - alert: CheckoutErrorBudgetFastBurn
+    expr: slo:error_ratio:rate1h &gt; 14.4 * 0.001 and slo:error_ratio:rate5m &gt; 14.4 * 0.001
+    labels: { severity: page }</code></pre>
+<ul>
+  <li>Prometheus metric names are Micrometer's names with dots turned into underscores and the base unit appended (<code>http.server.requests</code> becomes <code>http_server_requests_seconds</code>).</li>
+  <li>Long windows (<code>[3d]</code>) are expensive to compute from raw data at every evaluation. Precompute short-window ratios in recording rules and build long ones from them, or use an SLO tool (Sloth, Pyrra, Grafana's SLO feature) that generates the rules.</li>
+  <li>Keep <code>status</code> as the code or its class and add <code>outcome</code> (SUCCESS, CLIENT_ERROR, SERVER_ERROR), which Spring already tags: exclude client errors from the availability SLI.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="real">Where this runs</h2>
+<div class="usedin"><span class="k">Runs inside</span><span>Prometheus <code>histogram_quantile</code>, <code>rate</code></span><span>Micrometer timers and <code>PercentileHistogramBuckets</code></span><span>HdrHistogram</span><span>Prometheus native histograms</span><span>DDSketch</span><span>t-digest</span><span>Grafana <code>$__rate_interval</code></span><span>Sloth and Pyrra SLO rule generators</span><span>OpenTelemetry samplers and tail sampling</span></div>
+<ul>
+  <li><b>Prometheus</b> implements the bucket interpolation in <code>promql/quantile.go</code> and the rate extrapolation in <code>promql/functions.go</code>; this page's Java follows both for classic float samples.</li>
+  <li><b>Micrometer</b> builds its histogram buckets from a fixed list generated with powers of 4, each range split into thirds, so histograms from every Micrometer service share boundaries and merge.</li>
+  <li><b>HdrHistogram</b> is used by load tools such as wrk2 to record latency with a fixed relative precision and to correct coordinated omission.</li>
+  <li><b>SLO tools</b> such as Sloth generate the multi-window burn-rate recording and alerting rules from a short SLO spec; Sloth's default 30-day windows are the workbook's numbers.</li>
+  <li><b>OpenTelemetry</b> defines head samplers in the SDK specification and tail sampling in the Collector.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="failures">How it fails in production</h2>
+<ul>
+  <li><b>"p99" panels built with <code>avg()</code></b> over pods, or over a dashboard's time range with Grafana's "mean" reducer. Replace with <code>histogram_quantile</code> over summed buckets.</li>
+  <li><b>Buckets that end too early.</b> A p99 stuck at exactly 10 s for an hour is the top default bucket, not a measured value. Every timeout is reported as the last finite bound.</li>
+  <li><b>Bucket layouts changed in a release.</b> Pods on the old and new layout cannot be summed by <code>le</code> during the rollout; <code>histogram_quantile</code> returns nonsense for the mixed set. Keep layouts stable or switch to native histograms.</li>
+  <li><b><code>rate()</code> on a gauge</b> (or <code>delta()</code> on a counter). Resets are mishandled and the numbers are meaningless.</li>
+  <li><b>Summing before rating.</b> Totals drop when one pod restarts and the rate briefly goes huge or negative.</li>
+  <li><b>Range shorter than two scrapes.</b> Gaps in panels, and alerts that flap as series appear and disappear.</li>
+  <li><b>A cardinality explosion after a release.</b> A new tag with a user id or a raw path: memory on Prometheus climbs, scrapes time out, queries fail, and the metrics bill grows with series count.</li>
+  <li><b>Ratios of tiny numbers.</b> One failure in 40 night-time requests pages someone. Add a minimum count or use a longer window for low traffic.</li>
+  <li><b>Alerts that never clear.</b> A long window without a short window keeps paging for an hour after recovery; people learn to silence it.</li>
+  <li><b>Counting sampled spans as if they were all requests.</b> Error ratios from tail-sampled traces are inflated, because errors were kept at 100% and successes at 1%.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="interviews">Asked in interviews</h2>
+
+<details class="sol" id="q54-checkout-slo-alerts">
+  <summary><span class="badge hard">hard</span> Design latency and availability SLO alerting for a checkout API that pages only when it matters · system design</summary>
+  <div class="sol-body">
+    <p><strong>Define the SLIs from the user's side.</strong> Availability: requests to the checkout endpoints that did not return 5xx (or time out at the gateway) ÷ valid requests (exclude client errors, health checks and synthetic traffic). Latency: requests answered in 300 ms or less ÷ valid requests. Measure at the load balancer or gateway if possible, so a pod that is down still counts.</p>
+    <p><strong>Pick SLOs with the business.</strong> 99.9% available and 99% under 300 ms over a rolling 30 days. The availability budget is 43.2 minutes of full outage; the latency budget is 1% of requests over 300 ms.</p>
+    <p><strong>Instrument for exact ratios.</strong> Micrometer <code>percentiles-histogram</code> on <code>http.server.requests</code> plus an SLO bound at 300 ms, so the latency SLI is <code>bucket{le="0.3"} ÷ count</code> with no interpolation. Recording rules for the error ratio over 5m, 30m, 1h, 2h, 6h, 1d and 3d, rate first, then sum.</p>
+    <p><strong>Alert on burn rate, two windows each.</strong> Page if burn ≥ 14.4 over 1 h and 5 m (2% of the budget in an hour), or ≥ 6 over 6 h and 30 m (5% in 6 hours). Ticket if ≥ 1 over 3 d and 6 h. The short window lets alerts clear within minutes of recovery. Same structure for the latency SLI.</p>
+    <p><strong>Handle low traffic.</strong> Add a minimum request count to the page rules and synthetic checkout probes so the denominator at night is never tiny.</p>
+    <p><strong>Make pages actionable.</strong> Each alert links to a dashboard with the error ratio by route and pod, the budget remaining, recent deploys and exemplar traces. Review precision every month: every page that needed no action is a rule to fix.</p>
+  </div>
+</details>
+
+<details class="sol" id="q54-avg-p99">
+  <summary><span class="badge medium">medium</span> Our p99 dashboard averages the pods' p99s. What is wrong and how do you fix it? · system design</summary>
+  <div class="sol-body">
+    <p><strong>What is wrong.</strong> A percentile of the whole depends on where the slowest 1% of <em>all</em> requests are. An average of per-pod p99s gives a quiet pod the same weight as a busy one; it can be far below the truth (a busy pod is slow) or above it (a quiet pod is slow). Weighting by traffic does not fix it, and neither does averaging over time: a day's p99 is not the mean of 24 hourly p99s.</p>
+    <p><strong>Check which metric you have.</strong> If the panel reads a <code>quantile="0.99"</code> gauge, the service publishes client-side percentiles (Micrometer <code>publishPercentiles</code>); they cannot be merged at all.</p>
+    <p><strong>Fix.</strong> Publish histograms (<code>percentiles-histogram: true</code>, or native histograms) and query <code>histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket[5m])))</code>. Keep the per-pod view as a separate panel with <code>sum by (le, pod)</code> to find the bad pod. Add an SLO bound bucket so "share over 300 ms" is exact.</p>
+    <p><strong>Know the remaining error.</strong> The answer is now within one bucket width of the truth: tens of percent with sparse default buckets, a few percent with Micrometer's or native buckets. That is good enough to alert on; for exact offline numbers, use logs or traces.</p>
+  </div>
+</details>
+
+<details class="sol" id="q54-cardinality-bill">
+  <summary><span class="badge medium">medium</span> The metrics bill exploded after a release. How do you find and fix the cause? · system design</summary>
+  <div class="sol-body">
+    <p><strong>Find the metric.</strong> Ask Prometheus for the series count per metric name: <code>topk(10, count by (__name__) ({__name__=~".+"}))</code> (heavy; run it once), or the TSDB status page, which lists the names and label pairs with the most series. Compare with the day before the release.</p>
+    <p><strong>Find the label.</strong> For the top metric, <code>count(count by (label) (metric))</code> for each label shows which one has thousands of values. Usual causes: a raw URL with ids instead of the route template, a user or tenant id, an exception message, a new pod or version label that churns on every deploy, or a histogram added with many buckets.</p>
+    <p><strong>Remember the product.</strong> Series = product of the value counts × buckets. A user id with 100,000 values on a 14-series histogram with 8,640 other combinations is over 10 billion series: no backend can hold it.</p>
+    <p><strong>Fix in order of speed.</strong> Drop the label at scrape time with <code>metric_relabel_configs</code> (immediate), then remove it in code: a Micrometer <code>MeterFilter</code> that ignores or maps the tag, route templates instead of paths, a capped tag set (Spring's <code>max-uri-tags</code>). Put ids in exemplars, traces or logs. Add a guard: a per-target <code>sample_limit</code> in the scrape config and an alert on series growth per job.</p>
+  </div>
+</details>
+
+<details class="sol" id="q54-bucket-boundaries">
+  <summary><span class="badge medium">medium</span> Choose histogram bucket boundaries for a new service · system design</summary>
+  <div class="sol-body">
+    <p><strong>Start from decisions.</strong> List the thresholds people act on: the SLO (300 ms), the client timeout (2 s), the gateway timeout (10 s). Each one becomes an exact bucket bound, so "share under X" is a ratio of counters.</p>
+    <p><strong>Cover the range.</strong> From below the fastest normal response (a cached read at 2 ms) to above the slowest timeout. Values above the last bound land in +Inf and are invisible; a p99 that reads exactly the top bound means the range is too short.</p>
+    <p><strong>Use a constant ratio between bounds.</strong> Exponential spacing gives the same relative error everywhere. A factor of 2 gives at most 100% error per bucket for interpolated percentiles; about 1.25 to 1.5 is a common compromise, or use Micrometer's generated list (66 buckets from 1 ms to 30 s), or native histograms, which choose exponential buckets automatically and store only used ones.</p>
+    <p><strong>Pay for it consciously.</strong> Each classic bucket is one series per label set. 20 buckets × 300 label sets = 6,000 series per metric. Keep labels few, and restrict histograms to the meters you actually graph.</p>
+    <p><strong>Never change them casually.</strong> Pods with different layouts cannot be summed by <code>le</code>; plan a change like a schema migration.</p>
+  </div>
+</details>
+
+<details class="sol" id="q54-sampled-error-rate">
+  <summary><span class="badge medium">medium</span> We sample traces at 1% but must still report accurate error rates · system design</summary>
+  <div class="sol-body">
+    <p><strong>Do not compute rates from traces.</strong> Count every request and every error with metrics (counters are cheap and unsampled) and compute the error ratio there. Traces explain failures; metrics measure them.</p>
+    <p><strong>If you must estimate from traces,</strong> weight each kept trace by 1 ÷ p (Horvitz–Thompson). With head sampling at 1%, sampled errors × 100 estimates the total. The error ratio's standard error is √(r(1 − r) ÷ n) with n the number of <em>kept</em> requests: at 1% errors, ±10% relative accuracy (95% confidence) needs about 38,000 kept requests (380 errors) per window, which is 3.8 million real requests at 1% sampling. Report the interval, not just the point.</p>
+    <p><strong>Keep the interesting traces.</strong> Use tail sampling in the collector: keep all errors and slow traces, a small share of the rest, and record the sampling probability on each kept span so analysis tools can reweight. Remember the collector must see all spans of a trace (route by trace id) and holds them while it waits for the decision.</p>
+    <p><strong>Link the two.</strong> Exemplars on the error counter or latency histogram point from the metric spike to an actual kept trace.</p>
+  </div>
+</details>
+
+<details class="sol" id="q54-alert-fatigue">
+  <summary><span class="badge medium">medium</span> On-call is paged every night for nothing. Redesign the alerting · system design</summary>
+  <div class="sol-body">
+    <p><strong>Measure first.</strong> List last month's pages with their outcome. Most noisy rules fall into a few groups: static thresholds on seasonal metrics, ratios with tiny denominators at night, cause-based alerts (CPU &gt; 80%, one pod restarted), and long-window rules that keep firing after recovery.</p>
+    <p><strong>Page on symptoms only.</strong> Users hurt = SLO burn. Replace "error rate &gt; 1% for 5 minutes" with multi-window burn-rate rules (14.4× over 1 h and 5 m; 6× over 6 h and 30 m), each with a minimum request count. Everything else (CPU, disk, a restarted pod, anomaly detectors) goes to tickets or dashboards.</p>
+    <p><strong>Fix seasonal thresholds.</strong> For metrics without an SLO, compare with the same hour last week (or the median of several weeks) and score the difference, instead of a fixed line that is wrong half the day.</p>
+    <p><strong>Group and route.</strong> Alertmanager grouping and inhibition: one page for "checkout is down", not forty for its dependencies.</p>
+    <p><strong>Track precision and recall.</strong> Every page gets a label "actionable or not"; any rule below, say, 50% precision is changed or removed within a sprint. Track detection time on real incidents to make sure recall did not drop.</p>
+  </div>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Glossary</h2>
+<dl class="gloss">
+  <dt>Percentile, quantile</dt><dd>The value that a given share of observations is at or below; p99 = 0.99 quantile.</dd>
+  <dt>Nearest rank</dt><dd>The percentile definition that returns the observed value at position ⌈p × n⌉.</dd>
+  <dt>Histogram (metrics)</dt><dd>Counters of observations per value range; mergeable by adding counts.</dd>
+  <dt><code>le</code></dt><dd>The label holding a classic bucket's inclusive upper bound; buckets are cumulative.</dd>
+  <dt>histogram_quantile</dt><dd>PromQL function: find the bucket holding the rank, interpolate linearly inside it.</dd>
+  <dt>Native histogram</dt><dd>Prometheus histogram with exponential buckets fixed by a schema, stored as one series.</dd>
+  <dt>Significant digits (HdrHistogram)</dt><dd>The relative precision kept for every value: 3 digits = 0.1%.</dd>
+  <dt>Summary</dt><dd>A metric with quantiles computed in the client; cannot be aggregated.</dd>
+  <dt>Counter, gauge</dt><dd>A value that only rises (resets to 0 on restart); a value read as it is now.</dd>
+  <dt>rate, increase, irate</dt><dd>Per-second rise over a range with extrapolation; the same times the range; the rise between the last two samples.</dd>
+  <dt>Cardinality</dt><dd>The number of distinct label-value combinations (series) of a metric.</dd>
+  <dt>Exemplar</dt><dd>A sample trace id attached to a metric value, linking a dashboard point to one trace.</dd>
+  <dt>SLI, SLO</dt><dd>Good events ÷ valid events; the target for that ratio over a period.</dd>
+  <dt>Error budget</dt><dd>1 − SLO: the share of events allowed to be bad in the period.</dd>
+  <dt>Burn rate</dt><dd>Error ratio ÷ (1 − SLO); 1 spends the budget exactly over the period.</dd>
+  <dt>Multi-window alert</dt><dd>A rule that needs the burn rate over a long and a short window at once.</dd>
+  <dt>Welford's algorithm</dt><dd>A one-pass, numerically stable update of mean and variance.</dd>
+  <dt>EWMA</dt><dd>Exponentially weighted moving average: s ← αx + (1 − α)s.</dd>
+  <dt>Head, tail sampling</dt><dd>Deciding to keep a trace at its start; deciding after it has finished.</dd>
+  <dt>Horvitz–Thompson</dt><dd>Estimating a total by weighting each sampled item by 1 ÷ its sampling probability.</dd>
+</dl>
+
+<h2 id="check">Check yourself</h2>
+<details class="check"><summary>Pod A served 9,000 requests with a p99 of 120 ms; pod B served 1,000 with a p99 of 900 ms. What can you say about the p99 of all 10,000 requests, and how would you get it exactly?</summary><p>Only that it lies between 120 and 900 ms; it is not 510 ms (the average) and not the traffic-weighted 198 ms by any rule. The overall p99 is the 9,900th of 10,000 sorted requests, which depends on how many of pod B's requests are slower than pod A's tail. Get it by summing both pods' histogram buckets and computing the quantile from the sum (or from the raw data).</p></details>
+<details class="check"><summary>A classic histogram has buckets at 100 ms and 250 ms. Cumulative counts: le=0.1 is 9,800, le=0.25 is 10,000 (all requests). What does histogram_quantile(0.99) return, and how wrong can it be?</summary><p>Rank 9,900 is the 100th of the 200 requests in (100, 250], so 100 + 150 × 100 ÷ 200 = 175 ms. The truth can be anywhere in (100, 250] ms, so the error can be up to about 75 ms either way.</p></details>
+<details class="check"><summary>A counter scraped every 15 s reads 100, 110, 120, 5, 15 at 15, 30, 45, 60 and 75 s. What is increase(x[75s]) at 75 s?</summary><p>Last − first = −85; one reset, so add 120: 35 counted over 60 s of samples. The first sample is 15 s from the range start (within 1.1 intervals), so extrapolate the full 15 s: 35 × 75 ÷ 60 = 43.75.</p></details>
+<details class="check"><summary>Why does <code>rate(sum(requests_total)[5m:])</code> give wrong answers, and what is the right query?</summary><p>The sum drops whenever one pod restarts, and rate() reads the drop as a reset of the summed counter and adds the whole previous total. Take the rate per series first, then sum: <code>sum(rate(requests_total[5m]))</code>.</p></details>
+<details class="check"><summary>A metric has labels method (5 values), route (50), status (6) and pod (20), and is a classic histogram with 11 buckets. How many series? What if someone adds customer_id with 2,000 values?</summary><p>5 × 50 × 6 × 20 = 30,000 label sets, each with 11 + 1 (+Inf) + 2 (_sum, _count) = 14 series: 420,000. With customer_id: × 2,000 = 840 million. The fix is to keep the id out of labels.</p></details>
+<details class="check"><summary>The SLO is 99.95% over 30 days. What is the budget in minutes, and which burn rate spends 2% of it in one hour?</summary><p>0.05% of 43,200 minutes = 21.6 minutes. Burn 2% × 720 h ÷ 1 h = 14.4, which at 99.95% means an error ratio of 14.4 × 0.0005 = 0.72%.</p></details>
+<details class="check"><summary>Errors run at 0.3% for four days against a 99.9% SLO. Which of the workbook's rules fire, and roughly when?</summary><p>Burn 3. The 1 h (14.4×) and 6 h (6×) pages never fire. The 1-day ticket at 3× fires once the 1-day average reaches 3×, about a day in (if a fourth rule like Sloth's is used); the 3-day ticket at 1× fires once the 3-day average reaches 1×, after a third of 3 days: about 24 hours. Four days at burn 3 spends 40% of the budget.</p></details>
+<details class="check"><summary>You keep 1% of traces. In one minute you kept 20 requests, 2 of them errors. Estimate the error ratio and a 95% interval. What does it tell you?</summary><p>r = 2 ÷ 20 = 10%; standard error √(0.1 × 0.9 ÷ 20) ≈ 6.7%; 95% interval roughly 0% to 23%. It tells you almost nothing: count errors with metrics, which see every request.</p></details>
+
+<div class="pager">
+  <a class="prev" href="53-retrieval-for-agents.html"><div class="dir">← Previous</div><div class="name">53 · Retrieval for AI agents</div></a>
+  <a class="next" href="../index.html"><div class="dir">Next →</div><div class="name">Back to the index</div></a>
+</div>
+</div>
+</body>
+</html>
