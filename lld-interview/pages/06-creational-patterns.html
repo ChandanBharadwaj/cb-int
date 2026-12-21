@@ -1,0 +1,1273 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>06 · Creational patterns — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/06-creational-patterns.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Creational patterns: how objects get made</h1>
+<p class="subtitle">Most code creates objects with <code>new</code>, and most of the time that is right. This page is about the times it is not. The class to create may depend on input. Objects may need to come in matching sets. A constructor may need ten optional values. There may have to be exactly one of something. Copying may be easier than building, or making the object too slow to do on every request. For each of the six creational patterns you see the code that hurts, the idea, its class diagram, Java and Python code, where the JDK, Spring and Python use it, and when to leave it out.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">List.of · HttpClient.newBuilder() · Spring beans and FactoryBean · HikariCP · Python copy and logging</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Put the decision "which object, built how" in one place, so the rest of the code asks for an object and does not care how it was made. A factory picks the class. An abstract factory picks a matching family. A builder assembles many optional parts and checks them once. A singleton keeps one shared instance (better made once and passed in). A prototype copies a ready object, and a pool lends out expensive objects instead of making new ones.</p>
+  <div class="facts">
+    <div class="fact"><b>6 patterns</b><span>factory method, abstract factory, builder, singleton, prototype, object pool.</span></div>
+    <div class="fact"><b>1 question</b><span>each answers: who decides which object is made, and how?</span></div>
+    <div class="fact"><b>3 safe singletons</b><span>in Java: eager, lazy holder, enum. Double-checked locking needs <code>volatile</code>.</span></div>
+    <div class="fact"><b>2 kinds of copy</b><span>shallow shares what the object holds; deep copies it too.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+<p>
+  This page uses three ideas from earlier pages. An <a href="03-oop-essentials.html#interface-vs-abstract">interface</a>
+  says what an object can do, not which class does it. <a href="03-oop-essentials.html#polymorphism">Polymorphism</a>
+  lets one call run different code depending on the object. <a href="03-oop-essentials.html#immutability">Immutable</a>
+  objects cannot change after they are made, and <a href="03-oop-essentials.html#records">records</a> are Java's short
+  way to write them. From page 05 you need the <a href="05-design-principles.html#ocp">open/closed principle</a> (add a
+  new kind of thing as new code, without editing old code) and <a href="05-design-principles.html#dip">dependency
+  inversion</a> with <a href="05-design-principles.html#dip-di-ioc">dependency injection</a> (an object receives its
+  collaborators instead of creating them).
+</p>
+<p>A few words appear on every line of this page:</p>
+<ul>
+  <li>To <dfn>instantiate</dfn> a class is to create an object of it. The object is an <dfn>instance</dfn>.</li>
+  <li>A <dfn>concrete class</dfn> is a real class you can instantiate, such as <code>CsvWriter</code>, as opposed to an interface such as <code>RowWriter</code>.</li>
+  <li>A <dfn>factory</dfn> is any method or object whose job is to create other objects, so that callers do not write <code>new SomeClass(...)</code> themselves.</li>
+  <li>The <dfn>product</dfn> is the object a factory makes.</li>
+  <li><dfn>Thread-safe</dfn> code gives correct results when several threads run it at the same time.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="patterns">What a design pattern is</h2>
+<p>
+  A <dfn>design pattern</dfn> is a named, reusable shape for a problem that keeps coming back. "Builder" names a
+  shape you will find in thousands of codebases: a helper object that collects optional values and then makes the
+  finished object. A pattern is not a library you download. It is a shared vocabulary: when you say "this is a
+  factory method" in a review or an interview, the other person sees the classes and the arrows without reading the
+  code.
+</p>
+<p>
+  The classic list comes from <i>Design Patterns: Elements of Reusable Object-Oriented Software</i> (1994) by Erich
+  Gamma, Richard Helm, Ralph Johnson and John Vlissides, often called the <dfn>Gang of Four</dfn> (GoF) book. It
+  describes 23 patterns in three families, sorted by what they help you vary:
+</p>
+<ul>
+  <li><b>Creational</b> (this page): how objects are made. The book has five: factory method, abstract factory, builder, prototype and singleton. Object pool is not in the book, but it solves a creation problem and is asked about often, so it is here too.</li>
+  <li><b>Structural</b> (<a href="07-structural-patterns.html">page 07</a>): how objects are wrapped and fitted together.</li>
+  <li><b>Behavioural</b> (<a href="08-behavioural-patterns.html">page 08</a>): how objects share work and react to each other.</li>
+</ul>
+<div class="analogy">
+  <div class="ico">☕</div>
+  <div>
+    <div class="t">A coffee counter is a factory</div>
+    <p>You say "a latte". You do not pick the machine, the milk carton or the cup size code. The counter decides how
+    your drink is made, and when the shop buys a new machine, you order the same way. Creational patterns give your
+    code a counter like that: callers say what they need, and one place knows how it is made.</p>
+  </div>
+</div>
+<div class="warn">
+  <strong>Pattern stuffing.</strong> Naming patterns to sound expert, before there is a problem for them to solve,
+  is a common way to fail a design round (<a href="01-topic-guide.html#in-interview">page 01</a> shows what
+  interviewers listen for). A factory that builds exactly one class, or a builder for an object with two fields, adds
+  a file and teaches the reader nothing. Every section below ends with "when not to use it" for this reason. Start
+  from the problem; reach for the pattern when the problem is in front of you.
+</div>
+
+<!-- ============================================================ -->
+<h2 id="factory">Factory method, and the everyday simple factory</h2>
+
+<h3 id="factory-problem">What goes wrong without it</h3>
+<p>
+  A shop exports sales reports. Today a report can be CSV or JSON. The nightly job, the download page and the weekly
+  email each turn the format name from a setting into a writer object, each with its own <code>if</code> chain:
+</p>
+<pre class="code"><code>static String nightlyJob(String format, List&lt;Row&gt; rows) {
+    RowWriter w;
+    if (format.equals("csv")) w = new CsvWriter();
+    else if (format.equals("json")) w = new JsonWriter();
+    else throw new IllegalArgumentException("unknown format " + format);
+    return w.write(rows);
+}
+
+static String downloadReport(String format, List&lt;Row&gt; rows) {   // the same chain, copied
+    RowWriter w = format.equals("json") ? new JsonWriter() : new CsvWriter();   // and already different:
+    return w.write(rows);                                        // an unknown format silently gives CSV
+}</code></pre>
+<p>
+  Finance now wants XML. To add it, you must edit three classes, and they have already drifted apart: one throws for
+  an unknown format, another quietly sends CSV. Each caller also depends on every writer class by name. That breaks
+  the <a href="05-design-principles.html#ocp">open/closed principle</a>: a new kind of report means opening code that
+  works.
+</p>
+<p>
+  A second problem hides in the export steps. Every export drops empty rows, sorts by product and writes an audit
+  line. If that method says <code>new CsvWriter()</code> inside, the only way to get a JSON export is to copy the
+  whole method and change one line, and then the two copies drift too.
+</p>
+
+<h3 id="factory-idea">The idea</h3>
+<p>
+  <b>Move "which class do I create?" into one place, so callers ask for an object by what it does and never name the
+  concrete class.</b> There are three common shapes, from plainest to most flexible:
+</p>
+<ul>
+  <li>A <dfn>simple factory</dfn>: one method with the only <code>switch</code> on the format. It is not one of the 23 book patterns, but it is the factory you will write most often.</li>
+  <li>The GoF <dfn>factory method</dfn>: a base class runs the shared steps and calls an abstract method, such as <code>createWriter()</code>, to get the object it needs. Each subclass overrides that one method to decide the class.</li>
+  <li>A <dfn>registry</dfn>: a map from a name to a way of making the object, filled once at start-up. Adding a kind is one more entry.</li>
+</ul>
+<p>
+  The everyday picture: a restaurant's menu is a factory. You order "dish 12" and the kitchen decides which cook and
+  which pans. When the restaurant adds a dish, the menu grows by one line; you, the caller, change nothing.
+</p>
+
+<h3 id="factory-structure">Its shape, and what each design costs when XML arrives</h3>
+<p>
+  The widget shows the same exporter in four designs. Pick one, then press <b>Add XML</b>: red boxes are classes you
+  must open and edit, green boxes are new classes, amber is one line of start-up wiring. The factory method design is
+  the GoF structure: an abstract <dfn>creator</dfn> (<code>ReportExporter</code>) with the factory method,
+  <dfn>concrete creators</dfn> that override it, and the products they make.
+</p>
+<figure class="viz" data-viz="p06-factory" data-title="Add a new format: what changes in each design"
+        data-hint="Pick a design, then switch between CSV + JSON and Add XML. Red boxes must be edited, green boxes are new, amber is one line of wiring; the code shows the lines that change."></figure>
+
+<h3 id="factory-code">The code</h3>
+<p class="code-title">Simple factory: one switch, and callers write <code>Writers.create(format)</code> (Java)</p>
+<pre class="code"><code>static final class Writers {
+    private Writers() {}
+
+    static RowWriter create(String format) {
+        return switch (format) {
+            case "csv" -&gt; new CsvWriter();
+            case "json" -&gt; new JsonWriter();
+            default -&gt; throw new IllegalArgumentException("unknown format " + format);
+        };
+    }
+}</code></pre>
+<p>
+  <b>The static factory method is a different thing with a similar name.</b> A <dfn>static factory method</dfn> is a
+  static method on a class that you call instead of its constructor: <code>List.of(1, 2)</code>,
+  <code>Integer.valueOf(42)</code>, <code>Money.ofRupees(5)</code>. Joshua Bloch's <i>Effective Java</i> opens with it,
+  for three reasons a constructor cannot match. It has a name, so <code>ofRupees(long)</code> and
+  <code>ofPaise(long)</code> can both exist, where two constructors taking one <code>long</code> could not. It may
+  return a cached object instead of a new one. And it may return a hidden subclass:
+  <code>List.of(1)</code> and <code>List.of(1, 2, 3)</code> return two different private classes, and the code file
+  asserts it.
+</p>
+<pre class="code"><code>record Money(long paise) {
+    private static final Money ZERO = new Money(0);
+
+    Money {
+        if (paise &lt; 0) throw new IllegalArgumentException("negative money");
+    }
+
+    static Money ofRupees(long rupees) { return rupees == 0 ? ZERO : new Money(rupees * 100); }
+
+    static Money ofPaise(long paise) { return paise == 0 ? ZERO : new Money(paise); }
+}</code></pre>
+<p class="code-title">Factory method (GoF): the base class owns the steps, subclasses choose the writer (Java)</p>
+<pre class="code"><code>abstract static class ReportExporter {
+    final List&lt;String&gt; audit = new ArrayList&lt;&gt;();
+
+    /* The factory method: each subclass decides which writer to make. */
+    protected abstract RowWriter createWriter();
+
+    /* The steps every export shares. They never name a concrete writer. */
+    public final String export(List&lt;Row&gt; rows) {
+        List&lt;Row&gt; kept = new ArrayList&lt;&gt;();
+        for (Row r : rows) if (r.qty() &gt; 0) kept.add(r);
+        kept.sort(Comparator.comparing(Row::sku));
+        RowWriter w = createWriter();
+        audit.add(getClass().getSimpleName() + " wrote " + kept.size() + " rows");
+        return w.write(kept);
+    }
+}
+
+static final class CsvExporter extends ReportExporter {
+    protected RowWriter createWriter() { return new CsvWriter(); }
+}
+
+/* Added later: one new subclass. ReportExporter, CsvExporter and JsonExporter are not opened. */
+static final class XmlExporter extends ReportExporter {
+    protected RowWriter createWriter() { return new XmlWriter(); }
+}</code></pre>
+<p class="code-title">Registry: a map from a name to a constructor reference (Java)</p>
+<pre class="code"><code>static final class WriterRegistry {
+    private final Map&lt;String, Supplier&lt;RowWriter&gt;&gt; makers = new HashMap&lt;&gt;();
+
+    void register(String format, Supplier&lt;RowWriter&gt; maker) {
+        if (makers.putIfAbsent(format, maker) != null)
+            throw new IllegalStateException("format already registered: " + format);
+    }
+
+    RowWriter create(String format) {
+        Supplier&lt;RowWriter&gt; maker = makers.get(format);
+        if (maker == null) throw new IllegalArgumentException("unknown format " + format);
+        return maker.get();                          // a new writer on every call
+    }
+}
+
+// at start-up
+reg.register("csv", CsvWriter::new);
+reg.register("json", JsonWriter::new);
+reg.register("xml", XmlWriter::new);                  // XML is this one line</code></pre>
+<details>
+<summary>The same factories in Python</summary>
+<pre class="code"><code># simple factory: a function
+def create_writer(fmt: str) -&gt; RowWriter:
+    match fmt:
+        case "csv":
+            return CsvWriter()
+        case "json":
+            return JsonWriter()
+        case _:
+            raise ValueError(f"unknown format {fmt}")
+
+
+# static factory method: a class method with a name
+@dataclass(frozen=True)
+class Money:
+    paise: int
+
+    @classmethod
+    def of_rupees(cls, rupees: int) -&gt; Money:
+        return cls(rupees * 100)
+
+
+# factory method (GoF)
+class ReportExporter(ABC):
+    @abstractmethod
+    def create_writer(self) -&gt; RowWriter:
+        """The factory method: each subclass decides which writer to make."""
+
+    def export(self, rows: list[Row]) -&gt; str:
+        kept = sorted((r for r in rows if r.qty &gt; 0), key=lambda r: r.sku)
+        w = self.create_writer()
+        self.audit.append(f"{type(self).__name__} wrote {len(kept)} rows")
+        return w.write(kept)
+
+
+class XmlExporter(ReportExporter):
+    def create_writer(self) -&gt; RowWriter:
+        return XmlWriter()
+
+
+# registry: a class is already a callable that makes an instance
+reg = WriterRegistry()
+reg.register("csv", CsvWriter)
+reg.register("xml", XmlWriter)</code></pre>
+</details>
+<p>
+  In Python, a class is itself a callable object, so a registry is often a plain <code>dict</code> from a name to a
+  class, and a simple factory is a function. The file <code>factories.py</code> also shows a self-registering variant
+  with <code>__init_subclass__</code>, where each subclass adds itself to the registry when Python reads its
+  <code>class</code> statement.
+</p>
+
+<h3 id="factory-real">Where you see it</h3>
+<ul>
+  <li><b>Factory method in the JDK:</b> <code>Iterable.iterator()</code>. The for-each loop is the shared algorithm; each collection overrides <code>iterator()</code> to make its own kind of iterator. Python's <code>__iter__</code> is the same shape.</li>
+  <li><b>Static factory methods in the JDK:</b> <code>List.of</code>, and <code>Integer.valueOf</code>, which returns cached objects for -128 to 127. <code>EnumSet.noneOf</code> picks <code>RegularEnumSet</code> or <code>JumboEnumSet</code> by how many constants the enum has. <code>Calendar.getInstance()</code> returns a <code>GregorianCalendar</code> by default and a Buddhist calendar for the Thai locale <code>th-TH</code>. <code>NumberFormat.getInstance()</code> returns a <code>DecimalFormat</code> set up for your locale. All were checked by running them on Java 21.</li>
+  <li><b>Static factory methods in Python:</b> class methods such as <code>datetime.fromtimestamp</code>, <code>dict.fromkeys</code> and <code>int.from_bytes</code>.</li>
+  <li><b>Registry:</b> the JDK's <code>ServiceLoader</code> finds implementations listed in jar files; <code>DriverManager</code> uses it to find JDBC drivers. Spring's <code>BeanFactory</code>, the root interface of its container, is a registry of bean definitions: <code>getBean(name)</code> returns the object the container made for that name.</li>
+  <li><b>Spring <code>FactoryBean</code>:</b> when a bean is hard to create with plain configuration, you register a class that implements <code>FactoryBean&lt;T&gt;</code>. The container calls its <code>getObject()</code> and hands out the result, not the factory itself.</li>
+</ul>
+
+<h3 id="factory-not">When not to use it</h3>
+<p>
+  If there is one class and no sign of a second, write <code>new CsvWriter()</code>. A factory that can return one
+  thing adds a file and a jump in the editor for nothing (<a href="05-design-principles.html#yagni">YAGNI</a>). Prefer
+  the simple factory to the factory method unless a base class really owns shared steps: a class hierarchy only to
+  choose a writer is heavier than one <code>switch</code>. A registry trades compile-time checks for flexibility: a
+  typo in <code>"xlm"</code> fails at run time, so use it when new kinds come from plugins or configuration, not for
+  three fixed formats.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="abstract-factory">Abstract factory: families of objects that must match</h2>
+
+<h3 id="af-problem">What goes wrong without it</h3>
+<p>
+  The shop takes payments through one provider at a time. It needs three objects from that provider: a
+  <code>Charger</code>, a <code>Refunder</code> and a <code>WebhookVerifier</code> (which checks that a message
+  claiming "payment done" really came from the provider). AcmePay and ZetaPay are made-up providers. Each one's
+  refunder only understands its own charge ids. If the three objects are created one by one, nothing stops a mix:
+</p>
+<pre class="code"><code>ShopBefore mixed = new ShopBefore(new AcmeCharger(), new ZetaRefunder());   // compiles
+String acmeId = mixed.charger.charge("O-1", 500);      // "acme_ch_1"
+mixed.refunder.refund(acmeId, 200);                    // IllegalArgumentException: Zeta: unknown charge acme_ch_1</code></pre>
+<p>
+  The bug shows up at the first refund, in production, maybe weeks after the configuration change that caused it.
+  And every place that creates one of these objects must know which provider is active.
+</p>
+
+<h3 id="af-idea">The idea</h3>
+<p>
+  <b>An abstract factory is one object that makes a whole family of related objects, so choosing the family is one
+  decision and every object you get belongs together.</b> Think of furniture sold as a set: you pick "the oak range"
+  once, and the table, chairs and shelf that arrive all match. You cannot accidentally get one oak chair and one
+  plastic one.
+</p>
+
+<h3 id="af-structure">Its shape</h3>
+<figure class="viz" data-viz="p06-uml-af" data-title="Abstract factory: one interface per kind of product, one factory per family"
+        data-hint="Tap any class. The caption names its role in the pattern; green boxes are the ones that belong with it."></figure>
+
+<h3 id="af-code">The code</h3>
+<p class="code-title">The abstract factory and the client that only sees interfaces (Java)</p>
+<pre class="code"><code>interface PaymentProvider {
+    Charger charger();
+    Refunder refunder();
+    WebhookVerifier webhookVerifier();
+}
+
+static final class AcmeProvider implements PaymentProvider {
+    public Charger charger() { return new AcmeCharger(); }
+    public Refunder refunder() { return new AcmeRefunder(); }
+    public WebhookVerifier webhookVerifier() { return new AcmeVerifier(); }
+}
+
+/* The shop sees only the interfaces. It cannot end up with a mixed set. */
+static final class Shop {
+    private final Charger charger;
+    private final Refunder refunder;
+    private final WebhookVerifier verifier;
+
+    Shop(PaymentProvider provider) {
+        this.charger = provider.charger();
+        this.refunder = provider.refunder();
+        this.verifier = provider.webhookVerifier();
+    }
+    ...
+}
+
+/* Choosing the family is itself a small simple factory, done once at start-up. */
+static PaymentProvider providerFor(String name) {
+    return switch (name) {
+        case "acme" -&gt; new AcmeProvider();
+        case "zeta" -&gt; new ZetaProvider();
+        default -&gt; throw new IllegalArgumentException("unknown provider " + name);
+    };
+}</code></pre>
+<details>
+<summary>The same in Python</summary>
+<pre class="code"><code>class PaymentProvider(Protocol):
+    def charger(self) -&gt; Charger: ...
+    def refunder(self) -&gt; Refunder: ...
+    def webhook_verifier(self) -&gt; WebhookVerifier: ...
+
+
+class AcmeProvider:
+    def charger(self) -&gt; Charger:
+        return AcmeCharger()
+
+    def refunder(self) -&gt; Refunder:
+        return AcmeRefunder()
+
+    def webhook_verifier(self) -&gt; WebhookVerifier:
+        return AcmeVerifier()
+
+
+class Shop:
+    def __init__(self, provider: PaymentProvider) -&gt; None:
+        self._charger = provider.charger()
+        self._refunder = provider.refunder()
+        self._verifier = provider.webhook_verifier()
+
+
+PROVIDERS = {"acme": AcmeProvider, "zeta": ZetaProvider}
+shop = Shop(PROVIDERS[config.provider]())</code></pre>
+</details>
+<p>
+  Notice the difference from a factory method. A factory method is <em>one</em> method that subclasses override to
+  make <em>one</em> product. An abstract factory is an <em>object</em> with several creation methods, one per kind of
+  product, and you swap the whole object to switch families. Each of its methods is often itself a factory method.
+</p>
+
+<h3 id="af-real">Where you see it</h3>
+<ul>
+  <li><b>JDBC:</b> a <code>java.sql.Connection</code> makes <code>Statement</code>, <code>PreparedStatement</code> and <code>Blob</code> objects, and all of them come from the same driver as the connection. You never mix a PostgreSQL statement with a MySQL connection, because you never create them yourself.</li>
+  <li><b>The JDK's XML parsers:</b> <code>DocumentBuilderFactory.newInstance()</code> returns the factory of whichever parser implementation is installed, and the builders it makes belong to that implementation.</li>
+  <li><b>UI toolkits:</b> look-and-feel themes are the textbook example: a dark theme's factory makes dark buttons, menus and dialogs.</li>
+  <li><b>Python:</b> the standard library has no well-known class shaped like this. Python code often uses a module per family instead (<code>acme.charger()</code>, <code>acme.refunder()</code>) and passes the module around.</li>
+</ul>
+
+<h3 id="af-not">When not to use it</h3>
+<p>
+  Use it only when the objects really must match. One family, with no second one asked for, needs no abstract
+  factory. Know its known weakness: adding a new <em>kind</em> of product (say, a <code>PayoutClient</code>) means
+  adding a method to the interface and to every factory. It makes new families cheap and new product kinds
+  expensive. If product kinds change more often than families, it is the wrong shape.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="builder">Builder: many optional parts, checked once</h2>
+
+<h3 id="builder-problem">What goes wrong without it</h3>
+<p>
+  The shop calls other services over HTTP. A request has one required part (the url) and several optional ones:
+  method, body, timeout, retries and headers. Two rules join fields together: a GET request has no body, and retries
+  need a timeout (or one slow call can make the caller wait forever). The usual first attempt is a chain of
+  <dfn>telescoping constructors</dfn>, each adding one more parameter:
+</p>
+<pre class="code"><code>ApiRequestT(String url) { this(url, "GET"); }
+ApiRequestT(String url, String method) { this(url, method, null); }
+ApiRequestT(String url, String method, String body) { this(url, method, body, null); }
+ApiRequestT(String url, String method, String body, Duration timeout) { this(url, method, body, timeout, 0); }
+ApiRequestT(String url, String method, String body, Duration timeout, int retries) { ... }
+
+// to set retries, pass everything before it, by position:
+new ApiRequestT("https://api.shop.in/orders", "GET", null, Duration.ofSeconds(2), 3);
+// and nothing stops this one: retries with no timeout
+new ApiRequestT("https://x", "GET", null, null, 3);</code></pre>
+<p>
+  What hurts: to set the last value you must type every value before it. Two <code>null</code>s next to each other
+  are easy to swap, and the compiler cannot tell. To offer every mix of four optional values you would need
+  2<sup>4</sup> = 16 constructors, and some cannot even exist side by side, because method and body are both
+  <code>String</code>s. Headers do not fit the chain at all. The other common attempt, <code>new ApiRequest()</code>
+  followed by setters, lets other code see the object half-built, and gives no single moment to check the rules.
+</p>
+
+<h3 id="builder-idea">The idea</h3>
+<p>
+  <b>A builder is a helper object that collects the parts by name, in any order, and then makes the finished object in
+  one step that checks every rule.</b> Ordering a sandwich at a counter works this way: you say the bread, then
+  "no onions, extra cheese", in whatever order you think of it, and the sandwich is made only when you say "that's
+  it". If you ask for something the shop does not allow, you hear it before anything is made.
+</p>
+
+<h3 id="builder-structure">Its shape</h3>
+<figure class="viz" data-viz="p06-uml-builder" data-title="Builder: the client sets parts on the builder, then build() makes the product"
+        data-hint="Tap a class to see its job; the numbered arrows are the order of the calls."></figure>
+<p>
+  This is the modern form, from <i>Effective Java</i>, that most Java code means by "builder". The GoF book's
+  original version adds two more roles. A <dfn>director</dfn> knows the order of the building steps. A builder
+  <em>interface</em> has several implementations, so the same director can build different products (the book's
+  example turns one document into plain text or into formatted text). You will meet that version less often.
+</p>
+
+<h3 id="builder-code">The code</h3>
+<p class="code-title">A fluent builder: set only what you need, by name; <code>build()</code> checks the rules (Java)</p>
+<pre class="code"><code>static final class ApiRequest {
+    private final String url, method, body;
+    private final Duration timeout;
+    private final int retries;
+    private final Map&lt;String, String&gt; headers;
+
+    private ApiRequest(Builder b) {                  // only the builder can call this
+        this.url = b.url;
+        this.method = b.method;
+        ...
+        this.headers = Map.copyOf(b.headers);        // the finished object cannot change
+    }
+
+    static Builder builder(String url) { return new Builder(url); }
+
+    static final class Builder {
+        private final String url;                    // required: asked for up front
+        private String method = "GET";               // optional: defaults live here
+        private String body;
+        private Duration timeout;
+        private int retries;
+        private final Map&lt;String, String&gt; headers = new LinkedHashMap&lt;&gt;();
+
+        private Builder(String url) { this.url = Objects.requireNonNull(url, "url"); }
+
+        Builder method(String m) { this.method = Objects.requireNonNull(m); return this; }
+        Builder timeout(Duration t) { this.timeout = t; return this; }
+        Builder retries(int n) { ... this.retries = n; return this; }
+        Builder header(String k, String v) { headers.put(k, v); return this; }
+        ...
+
+        /* Rules that join two fields are checked here, once, before the object exists. */
+        ApiRequest build() {
+            if (body != null &amp;&amp; method.equals("GET"))
+                throw new IllegalStateException("a GET request has no body");
+            if (retries &gt; 0 &amp;&amp; timeout == null)
+                throw new IllegalStateException("retries need a timeout");
+            return new ApiRequest(this);
+        }
+    }
+}
+
+ApiRequest b = ApiRequest.builder("https://api.shop.in/orders")
+        .retries(3)
+        .timeout(Duration.ofSeconds(2))
+        .header("Accept", "application/json")
+        .build();</code></pre>
+<p>
+  A <dfn>fluent</dfn> API is one where each method returns the object itself, so calls chain into one readable
+  statement. Toggle the optional parts below and compare the three ways of writing the same request. Then try a body
+  without POST, or retries without a timeout.
+</p>
+<figure class="viz" data-viz="p06-builder" data-title="Builder playground: telescoping constructors, a builder and keyword arguments"
+        data-hint="Switch optional parts on and off. The panels write the same request three ways; marked lines are values you had to type without wanting them, or the call that refuses a bad mix."></figure>
+
+<h3 id="builder-options">Fluent builder, record or keyword arguments: which is enough</h3>
+<p>
+  A builder is not the only cure, and often not the best one. A <a href="03-oop-essentials.html#records">record</a>
+  with a <dfn>compact constructor</dfn> (a constructor with no parameter list, which runs checks before the fields are
+  set) gives you an immutable object and one place for the rules, in a few lines:
+</p>
+<pre class="code"><code>record ApiCall(String url, String method, String body, Duration timeout, int retries) {
+    ApiCall {
+        Objects.requireNonNull(url, "url");
+        if (method == null) method = "GET";
+        if (body != null &amp;&amp; method.equals("GET"))
+            throw new IllegalArgumentException("a GET request has no body");
+        if (retries &gt; 0 &amp;&amp; timeout == null)
+            throw new IllegalArgumentException("retries need a timeout");
+    }
+
+    ApiCall(String url) { this(url, "GET", null, null, 0); }
+}</code></pre>
+<p>
+  Its weakness is the one telescoping had: callers still pass values by position. In Python that weakness does not
+  exist, because every argument can be passed by name:
+</p>
+<pre class="code"><code>@dataclass(frozen=True, kw_only=True)
+class ApiRequest:
+    url: str
+    method: str = "GET"
+    body: str | None = None
+    timeout: float | None = None  # seconds
+    retries: int = 0
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -&gt; None:
+        if self.body is not None and self.method == "GET":
+            raise ValueError("a GET request has no body")
+        if self.retries &gt; 0 and self.timeout is None:
+            raise ValueError("retries need a timeout")
+        ...
+
+ApiRequest(url="https://api.shop.in/orders", retries=3, timeout=2.0)</code></pre>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Enough when</th><th>Reach for something else when</th></tr>
+  <tr><td><b>Plain constructor or record</b></td><td>Up to about four fields, most of them required, of different types. A compact constructor holds the rules.</td><td>Several optional fields, or two neighbours of the same type that callers can swap.</td></tr>
+  <tr><td><b>Fluent builder (Java)</b></td><td>Many optional parts, rules across fields, an immutable result, or an object assembled in steps across several methods.</td><td>The object has two or three fields: the builder doubles the code for no gain.</td></tr>
+  <tr><td><b>Keyword arguments + dataclass (Python)</b></td><td>Almost always. <code>kw_only=True</code> forbids positional calls, <code>__post_init__</code> checks the rules, <code>frozen=True</code> stops changes.</td><td>The object is built step by step in different places, such as a database query assembled from optional filters; then a small fluent builder (as in <code>builders.py</code>) reads better.</td></tr>
+</table>
+</div>
+
+<h3 id="builder-real">Where you see it</h3>
+<ul>
+  <li><b>JDK:</b> <code>HttpClient.newBuilder()</code> and <code>HttpRequest.newBuilder()</code> (Java 11+), <code>Locale.Builder</code>, <code>Stream.builder()</code>. <code>StringBuilder</code> carries the name and the step-by-step idea, though it is a reusable, changeable text buffer rather than a one-shot builder of an immutable object.</li>
+  <li><b>Spring:</b> <code>UriComponentsBuilder</code> for URLs, <code>WebClient.builder()</code>, and <code>ResponseEntity.ok().header(...).body(...)</code> in controllers. The Lombok library's <code>@Builder</code> annotation generates the builder class for you.</li>
+  <li><b>Python:</b> the standard library rarely needs builders, because keyword arguments do the job. Query libraries such as SQLAlchemy use a fluent style (<code>select(User).where(...)</code>) because queries are built up in steps.</li>
+</ul>
+
+<h3 id="builder-not">When not to use it</h3>
+<p>
+  Not for an object with two or three required fields: <code>new Point(3, 4)</code> is clearer than
+  <code>Point.builder().x(3).y(4).build()</code>. Not as a way to dodge thinking about which fields are required: put
+  required parts in the builder's own constructor (<code>builder(url)</code>), so forgetting one does not compile. And
+  not in Python when keyword arguments already say everything.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="singleton">Singleton: exactly one, and why it is usually injected</h2>
+
+<h3 id="singleton-problem">What goes wrong without it</h3>
+<p>
+  The shop numbers its orders with an <code>IdGen</code> that counts up: O-1, O-2, O-3. The order service and the
+  billing job each create their own:
+</p>
+<pre class="code"><code>class OrderService { private final IdGen ids = new IdGen(); ... }   // starts at O-1
+class BillingJob   { private final IdGen ids = new IdGen(); ... }   // also starts at O-1</code></pre>
+<p>
+  Now two different orders can both be O-1. Some objects must exist exactly once in a program: the thing that hands
+  out unique numbers, the application's configuration, a cache that everyone should share. Making a second one is a
+  bug, not a style problem.
+</p>
+
+<h3 id="singleton-idea">The idea</h3>
+<p>
+  <b>A singleton is a class that makes sure only one instance of it exists and gives everyone the same one.</b> A
+  country has one official clock for its time zone; everyone sets their watch from it, and nobody prints their own.
+  In code the classic form is a private constructor, so no one else can call <code>new</code>, and a static method,
+  <code>getInstance()</code>, that always returns the same object.
+</p>
+
+<h3 id="singleton-structure">Its shape</h3>
+<figure class="viz" data-viz="p06-uml-singleton" data-title="Singleton with the holder idiom"
+        data-hint="Tap a class. The caption explains each role, including the nested Holder class that makes creation lazy and thread-safe."></figure>
+
+<h3 id="singleton-java">Three safe singletons in Java</h3>
+<p>
+  Each of these is <a href="#gloss-thread-safe">thread-safe</a> without any locking in your code, because they rely on
+  one JVM rule: a class is initialised once, the first time it is used, and the JVM makes other threads wait until
+  that is done. The <a href="../../docs/java/class-loading.html">Interview Atlas page on class loading</a> has the
+  details.
+</p>
+<pre class="code"><code>/* Eager: made when the class is initialised. */
+static final class EagerIdGen implements IdSource {
+    private static final EagerIdGen INSTANCE = new EagerIdGen();
+    private final AtomicLong next = new AtomicLong(1);
+    private EagerIdGen() { ... }
+
+    static EagerIdGen getInstance() { return INSTANCE; }
+
+    public String nextId() { return "O-" + next.getAndIncrement(); }
+}
+
+/* Lazy holder: made on the first getInstance() call, no lock in your code. */
+static final class HolderIdGen implements IdSource {
+    private HolderIdGen() { ... }
+
+    private static final class Holder {                 // not initialised until first used
+        static final HolderIdGen INSTANCE = new HolderIdGen();
+    }
+
+    static HolderIdGen getInstance() { return Holder.INSTANCE; }
+    ...
+}
+
+/* Enum: the shortest safe singleton. */
+enum EnumIdGen implements IdSource {
+    INSTANCE;
+
+    private final AtomicLong next = new AtomicLong(1);
+
+    public String nextId() { return "O-" + next.getAndIncrement(); }
+}</code></pre>
+<ul>
+  <li><b>Eager</b> is the plainest. The object is made when the class is first used. In practice that is the first <code>getInstance()</code> call, unless the class has other static members someone touches earlier. <code>Runtime.getRuntime()</code> is written this way in the JDK.</li>
+  <li><b>Lazy holder</b> (the <dfn>initialization-on-demand holder</dfn> idiom) delays creation until the first <code>getInstance()</code>, because the nested <code>Holder</code> class is only initialised then. Use it when creating the object is expensive and might never be needed.</li>
+  <li><b>Enum</b> is what <i>Effective Java</i> recommends. The JVM guarantees one instance per enum constant, even through serialization, and refuses reflection: <code>Constructor.newInstance</code> on an enum throws "Cannot reflectively create enum objects". The code file shows reflection making a second <code>HolderIdGen</code>, and failing for the enum. The cost: an enum cannot extend another class.</li>
+</ul>
+
+<h3 id="singleton-race">The race in a lazy singleton</h3>
+<p>The obvious lazy version is broken. Two threads can both read <code>null</code> before either has written the field:</p>
+<pre class="code"><code>static NaiveIdGen getInstance() {
+    if (instance == null) {                         // two threads can both get here...
+        instance = new NaiveIdGen();                // ...and both create one
+    }
+    return instance;
+}</code></pre>
+<p>
+  The test in <code>Singletons.java</code> starts two real threads and asserts that two instances were created (a
+  test hook pauses each thread between the check and the create, so the race happens on every run instead of once in
+  a while). Step through it below, then try the fixes.
+</p>
+<figure class="viz" data-viz="p06-race" data-title="Two threads call getInstance(): where each version breaks or holds"
+        data-hint="Pick a version and a timing, then press Play or step. The tags in the code show where each thread is; the middle card shows the shared field, the lock and every IdGen object created."></figure>
+
+<h3 id="dcl">Double-checked locking, and why it needs <code>volatile</code></h3>
+<p>
+  Putting <code>synchronized</code> on <code>getInstance()</code> fixes the race, and takes a lock on every call
+  forever. <dfn>Double-checked locking</dfn> (DCL) tries to lock only while the object is being made: check without
+  the lock, then take the lock and check again.
+</p>
+<pre class="code"><code>private static volatile DclIdGen instance;          // without volatile, a thread can see a half-built object
+
+static DclIdGen getInstance() {
+    DclIdGen local = instance;                      // one volatile read on the fast path
+    if (local == null) {
+        synchronized (DclIdGen.class) {
+            local = instance;
+            if (local == null) instance = local = new DclIdGen();
+        }
+    }
+    return local;
+}</code></pre>
+<p>
+  The second check, inside the lock, stops two threads from both creating. The <code>volatile</code> stops a subtler
+  bug. <code>instance = new DclIdGen()</code> is several steps: reserve memory, run the constructor, store the
+  reference. Without <code>volatile</code>, the Java memory model allows another thread to see the stored reference
+  <em>before</em> it sees the constructor's writes. That thread's first check finds a non-null object, skips the lock,
+  and uses an object whose fields are still empty: in the widget, a <code>NullPointerException</code>. Since Java 5
+  (the revised memory model, JSR-133), a write to a <code>volatile</code> field <dfn>happens before</dfn> every later
+  read of it, so a thread that sees the reference also sees everything written before it. Whether a given JVM and CPU
+  ever show the broken order varies, which is exactly why tests rarely catch it. The
+  <a href="../../docs/java/java-memory-model.html">Atlas page on the Java memory model</a> explains happens-before
+  in full. In interviews, write the holder idiom or the enum, and explain DCL if asked.
+</p>
+<details>
+<summary>Singletons in Python</summary>
+<p>
+  A Python module is imported once per interpreter and kept in <code>sys.modules</code>, so an object created at
+  module level is the everyday Python singleton: <code>ids = AtomicIdGen()</code> in <code>ids.py</code>, and
+  everyone writes <code>from shop.ids import ids</code>. If you need lazy creation, the
+  <abbr title="global interpreter lock">GIL</abbr> does not make "check, then create" atomic, so you need a lock, and
+  <code>singletons.py</code> shows the naive version creating two instances under two threads:
+</p>
+<pre class="code"><code>class LockedIdGen:
+    _instance: LockedIdGen | None = None
+    _lock = threading.Lock()
+
+    @classmethod
+    def get_instance(cls) -&gt; LockedIdGen:
+        inst = cls._instance
+        if inst is None:  # fast path skips the lock once it exists
+            with cls._lock:
+                inst = cls._instance
+                if inst is None:
+                    inst = cls._instance = cls()
+        return inst</code></pre>
+<p>
+  Two traps the file checks. A singleton written with <code>__new__</code> returns the same object, but Python still
+  runs <code>__init__</code> on every call, which resets its state. And <code>functools.cache</code> on a factory
+  function is not a safe lazy singleton: its documentation says the function may run more than once if two threads
+  call it before the first call finishes, and the file makes that happen.
+</p>
+</details>
+
+<h3 id="singleton-di">Why singletons hurt tests, and why containers replace them</h3>
+<p>
+  The need for one instance is real. The problem is the classic way of enforcing it: every class that writes
+  <code>IdGen.getInstance()</code> has a <dfn>hidden dependency</dfn>, one you cannot see in its constructor and
+  cannot replace.
+</p>
+<ul>
+  <li><b>Tests share state.</b> The global keeps its counter from one test to the next, so a test passes alone and fails after another one. The code file shows two "fresh" services getting O-1 and then O-2.</li>
+  <li><b>You cannot pass a fake.</b> A test of <code>OrderService</code> cannot hand it a generator that returns "T-1"; it always gets the real one.</li>
+  <li><b>It is a global variable with a nicer name.</b> Any class can reach it, so you cannot tell from a class's constructor what it depends on.</li>
+</ul>
+<p>
+  The fix is to keep "exactly one" and drop the static access. Make <code>IdGen</code> a plain class. Create one
+  instance at start-up and pass it to everyone who needs it (<a href="05-design-principles.html#dip">dependency
+  injection</a>):
+</p>
+<pre class="code"><code>static final class OrderService {
+    private final IdSource ids;
+    OrderService(IdSource ids) { this.ids = ids; }      // handed in; this class never says getInstance()
+    String place() { return ids.nextId(); }
+}
+
+IdSource shared = new AtomicIdGen();                    // production: one, shared
+OrderService web = new OrderService(shared), batch = new OrderService(shared);
+new OrderService(() -&gt; "T-1");                          // a test: a fake, in one line</code></pre>
+<p>
+  This is what Spring does by default. A Spring bean has <dfn>singleton scope</dfn> unless you say otherwise: the
+  container creates one instance per bean definition and injects the same one everywhere. Spring's documentation
+  points out that this is not the GoF singleton: the GoF version means one per class loader, enforced by the class
+  itself, while Spring's means one per container, decided by configuration. A test can start its own container, or
+  skip the container and call the constructor with fakes.
+</p>
+
+<h3 id="singleton-real">Where you see it</h3>
+<ul>
+  <li><b>JDK:</b> <code>Runtime.getRuntime()</code>, an eager singleton (the JDK source holds it in a <code>private static final</code> field with a private constructor).</li>
+  <li><b>Spring:</b> singleton scope, the default for every bean, as above.</li>
+  <li><b>Python:</b> modules; <code>None</code>, <code>True</code> and <code>False</code> are single objects; <code>logging.getLogger("shop.orders")</code> returns the same logger object every time you ask for that name (one per name, sometimes called a <dfn>multiton</dfn>).</li>
+</ul>
+
+<h3 id="singleton-not">When not to use it</h3>
+<p>
+  Not because one is "convenient". If you only need one instance in practice, create one and pass it in. Write a
+  hand-made singleton only when the class truly must never have two instances <em>and</em> there is no container or
+  composition root to make one for you, such as a small library with no framework. Never keep request data or user
+  data in a singleton: every thread and every user shares it. And a singleton that holds changeable state must make
+  every method thread-safe, as <code>IdGen</code> does with <code>AtomicLong</code> (more on page
+  <a href="11-concurrency.html">11</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="prototype">Prototype: make a new object by copying one</h2>
+
+<h3 id="prototype-problem">What goes wrong without it</h3>
+<p>
+  A slide editor has a Duplicate button. The selected shape might be a <code>Circle</code>, a <code>Label</code> or a
+  <code>Group</code> of other shapes. Without the pattern, the editor copies by checking the class:
+</p>
+<pre class="code"><code>static Shape duplicateBefore(Shape s) {
+    if (s instanceof Circle c) return new Circle(c.x, c.r, c.color);
+    if (s instanceof Label l) return new Label(l.x, l.text);
+    if (s instanceof Group g) {                     // and must remember to copy the children
+        List&lt;Shape&gt; kids = new ArrayList&lt;&gt;();
+        for (Shape k : g.children) kids.add(duplicateBefore(k));
+        return new Group(g.name, kids);
+    }
+    throw new IllegalArgumentException("cannot duplicate " + s.getClass().getSimpleName());
+}</code></pre>
+<p>
+  The editor must know every shape class and every field of each. Add a <code>Star</code> and Duplicate throws until
+  someone edits the editor, which the code file asserts. The same problem appears whenever setting an object up is
+  long (a game enemy with thirty settings, a report template loaded from a database) and you want "the same as that
+  one, but with a different position".
+</p>
+
+<h3 id="prototype-idea">The idea</h3>
+<p>
+  <b>Ask the object to copy itself; then change what differs.</b> Each class knows its own fields, so each class
+  writes its own copy method, and the caller needs only the interface. A photocopier is the picture: you do not need
+  to know how the original document was written to get a copy you can scribble on.
+</p>
+
+<h3 id="prototype-structure">Its shape</h3>
+<figure class="viz" data-viz="p06-uml-proto" data-title="Prototype: every shape can copy itself"
+        data-hint="Tap a class to see its role; the Palette keeps named, ready-made prototypes."></figure>
+
+<h3 id="prototype-code">The code</h3>
+<pre class="code"><code>interface Shape {
+    Shape copy();                                   // the prototype method
+    void moveBy(int dx);
+    String describe();
+}
+
+static final class Circle implements Shape {
+    int x, r;
+    String color;
+    Circle(int x, int r, String color) { this.x = x; this.r = r; this.color = color; }
+    Circle(Circle other) { this(other.x, other.r, other.color); }   // a copy constructor
+    public Shape copy() { return new Circle(this); }
+    ...
+}
+
+static final class Group implements Shape {
+    String name;
+    final List&lt;Shape&gt; children;
+
+    /* Shallow: a new Group object, but the same list and the same child objects. */
+    Group shallowCopy() { return new Group(name, children); }
+
+    /* Deep: a new list, and every child asked to copy itself (groups inside groups too). */
+    public Shape copy() {
+        List&lt;Shape&gt; kids = new ArrayList&lt;&gt;();
+        for (Shape s : children) kids.add(s.copy());
+        return new Group(name, kids);
+    }
+    ...
+}
+
+// Duplicate is now one line, for every shape, including ones written later:
+Shape dup = selected.copy();</code></pre>
+<p>
+  A <dfn>copy constructor</dfn> (<code>Circle(Circle other)</code>) is a constructor that takes an object of the same
+  class and copies its fields. It is the usual Java way to write <code>copy()</code>.
+</p>
+
+<h3 id="shallow-deep">Shallow and deep copies</h3>
+<p>
+  A <dfn>shallow copy</dfn> is a new object whose fields hold the same values as the original. For a number or a
+  string that is fine. For a field that points at another object, such as a list, both copies now point at the
+  <em>same</em> list. A <dfn>deep copy</dfn> also copies the objects the fields point at, all the way down. Make a
+  shallow copy of the group below, then change the copy.
+</p>
+<figure class="viz" data-viz="p06-copy" data-title="Shallow vs deep copy: change the copy, watch the original"
+        data-hint="Pick shallow or deep, then change the copy. Amber objects are shared by both; red means the original changed too, green means only the copy did."></figure>
+<p>
+  The rule: a copy may share objects that never change (strings, records, <code>LocalDate</code>), and must copy
+  objects that can change. That is why immutable objects make copying easy.
+</p>
+
+<h3 id="clone">The trouble with Java's <code>clone()</code></h3>
+<p>
+  Java has a built-in copy method, <code>Object.clone()</code>, and the <code>Cloneable</code> interface. Bloch's
+  <i>Effective Java</i> advises against them for new code, and the code file shows why:
+</p>
+<ul>
+  <li><b><code>Cloneable</code> has no methods.</b> It only changes what <code>Object.clone()</code> does: without it, <code>super.clone()</code> throws the checked <code>CloneNotSupportedException</code>.</li>
+  <li><b><code>clone()</code> is <code>protected</code> in <code>Object</code>.</b> You must override it as <code>public</code>, cast the result and catch an exception that cannot happen.</li>
+  <li><b>It is shallow.</b> The <code>Object.clone()</code> documentation says it performs a "shallow copy" of the object, not a "deep copy". A cloned <code>Doc</code> shares its <code>tags</code> list with the original.</li>
+  <li><b>It skips the constructor,</b> so any checks or counters in the constructor do not run for the copy.</li>
+  <li><b>It cannot give a <code>final</code> field a new value.</b> To deep-copy a <code>final List</code> field you would have to assign a new list after <code>super.clone()</code>, and the compiler refuses: "cannot assign a value to final variable".</li>
+</ul>
+<pre class="code"><code>static final class Doc implements Cloneable {
+    String title;
+    List&lt;String&gt; tags = new ArrayList&lt;&gt;();          // cannot be final if clone() must replace it
+
+    @Override public Doc clone() {                   // widen to public, narrow the return type
+        try {
+            return (Doc) super.clone();             // field-by-field copy: tags is shared
+        } catch (CloneNotSupportedException e) {
+            throw new AssertionError(e);            // cannot happen: we implement Cloneable
+        }
+    }
+}</code></pre>
+<p>
+  Copy constructors and static copy methods have none of these problems. The JDK's own copies are shallow too:
+  <code>new ArrayList&lt;&gt;(other)</code> and <code>ArrayList.clone()</code> copy the list, not the elements, and an
+  array's <code>clone()</code> copies only the outer array of a 2D array. Each of these is asserted in
+  <code>Prototypes.java</code>.
+</p>
+<p>
+  <b>Records make most of this go away.</b> A record's fields are final and should hold immutable values, so there is
+  nothing to share that can change. "A copy with one change" is a new record, written as a <dfn>wither</dfn>
+  method by hand: Java 21 has no built-in <code>with</code> expression for records.
+</p>
+<pre class="code"><code>record Style(String color, int stroke) {
+    Style withColor(String c) { return new Style(c, stroke); }    // a hand-written "wither"
+    Style withStroke(int s) { return new Style(color, s); }
+}</code></pre>
+
+<h3 id="copy-python">Copies in Python</h3>
+<p>
+  Python's <code>copy</code> module copies any object. <code>copy.copy(x)</code> is shallow,
+  <code>copy.deepcopy(x)</code> is deep, and <code>dict(d)</code>, <code>list(l)</code> and slicing are shallow, like
+  Java's copy constructors. <code>deepcopy</code> keeps a <dfn>memo</dfn> (a record of what it has already copied), so
+  an object referenced twice is copied once and stays shared inside the copy, and a list that contains itself does
+  not loop forever. A class can control its copies with <code>__copy__</code> and <code>__deepcopy__</code>; in
+  <code>prototypes.py</code> the shapes use <code>__deepcopy__</code> to give each copy a fresh id. For frozen
+  dataclasses, <code>dataclasses.replace(obj, color="blue")</code> is the wither, and <code>copy.replace</code> does
+  the same from Python 3.13.
+</p>
+<pre class="code"><code>logo = Group("logo", [Circle(10, 4, "red"), Label(20, "Tea")])
+shallow = copy.copy(logo)
+assert shallow is not logo and shallow.children is logo.children   # same list
+deep = copy.deepcopy(logo)
+deep.move_by(100)                                                  # the original does not move
+
+s2 = dataclasses.replace(Style("red", 1), color="blue")</code></pre>
+
+<h3 id="prototype-real">Where you see it</h3>
+<ul>
+  <li><b>JDK:</b> copy constructors such as <code>new ArrayList&lt;&gt;(other)</code> and <code>new HashMap&lt;&gt;(other)</code>; <code>clone()</code> on arrays and on <code>ArrayList</code>; <code>List.copyOf</code>, which returns an unchangeable copy.</li>
+  <li><b>Python:</b> the <code>copy</code> module, <code>dataclasses.replace</code>, and <code>dict.copy()</code>.</li>
+  <li><b>Spring's "prototype" scope is a different idea with the same name.</b> A prototype-scoped bean is created fresh, by its constructor, every time it is injected or requested with <code>getBean()</code>. Nothing is copied. The name means "a new one each time", the opposite of singleton scope.</li>
+</ul>
+
+<h3 id="prototype-not">When not to use it</h3>
+<p>
+  When building from scratch is cheap and clear, call the constructor. When objects are immutable, you rarely need a
+  copy at all: share the same object. And be careful with deep copies of large graphs. Copying a group that holds a
+  thousand shapes copies a thousand shapes. A deep copy can also drag along objects that should be shared, such as a
+  database connection held in a field.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="pool">Object pool: lend expensive objects instead of making new ones</h2>
+
+<h3 id="pool-problem">What goes wrong without it</h3>
+<p>
+  Every web request runs a few SQL queries. Opening a database connection means a network connection, often an
+  encrypted handshake, and logging in: several round trips before the first query. Opening a new connection per
+  query makes every request slow. It is also dangerous: under load, a thousand requests open a thousand connections,
+  and the database has a fixed limit on how many it accepts.
+</p>
+
+<h3 id="pool-idea">The idea</h3>
+<p>
+  <b>Keep a few ready objects; borrow one, use it, give it back.</b> A library lends books instead of printing a new
+  copy for each reader. If all copies are out, you wait, or you are told to come back later. A pool also puts a
+  ceiling on how many exist, which protects whatever is behind them.
+</p>
+
+<h3 id="pool-structure">Its shape</h3>
+<figure class="viz" data-viz="p06-uml-pool" data-title="Object pool: borrow, use, release"
+        data-hint="Tap a class to see who owns the connections and how they get back to the pool."></figure>
+
+<h3 id="pool-code">The code</h3>
+<pre class="code"><code>static final class Pool&lt;T&gt; {
+    private final ConcurrentLinkedQueue&lt;T&gt; idle = new ConcurrentLinkedQueue&lt;&gt;();
+    private final Semaphore permits;                 // one permit per object that may be lent out
+    private final Supplier&lt;T&gt; factory;
+    private final Consumer&lt;T&gt; reset;
+
+    T borrow(Duration wait) throws InterruptedException, TimeoutException {
+        if (!permits.tryAcquire(wait.toMillis(), TimeUnit.MILLISECONDS))
+            throw new TimeoutException("pool exhausted: waited " + wait.toMillis() + " ms");
+        T t = idle.poll();
+        if (t != null) return t;
+        created.incrementAndGet();                   // none idle, and we hold a permit: make one
+        return factory.get();
+    }
+
+    void release(T t) {
+        reset.accept(t);                             // never lend out a dirty object
+        idle.offer(t);
+        permits.release();
+    }
+    ...
+}
+
+record Lease&lt;T&gt;(Pool&lt;T&gt; pool, T get) implements AutoCloseable {
+    public void close() { pool.release(get); }
+}
+
+try (Lease&lt;FakeConnection&gt; l = pool.lease(Duration.ofSeconds(5))) {
+    l.get().begin();                                 // ... run the query
+}                                                    // returned here, even if the query throws</code></pre>
+<p>
+  A <dfn>semaphore</dfn> is a counter of permits: <code>tryAcquire</code> takes one or waits, <code>release</code>
+  gives one back. It caps the number of objects lent out at once. The test in <code>ObjectPool.java</code> runs 12
+  real threads, each borrowing 40 times from a pool of 3. It asserts that at most 3 connections were ever opened, at
+  most 3 were in use at once, and none was handed out with an open transaction. The Python version in
+  <code>object_pool.py</code> uses <code>threading.BoundedSemaphore</code>, <code>queue.SimpleQueue</code> and a
+  <code>with pool.lease() as conn:</code> context manager.
+</p>
+
+<h3 id="pool-real">Where you see it</h3>
+<ul>
+  <li><b>Database connections:</b> HikariCP is Spring Boot's default connection pool. Its <code>maximumPoolSize</code> defaults to 10, and a caller waits up to <code>connectionTimeout</code> when all are in use. How big a pool should be, and why bigger is often slower, is on <a href="../../dsa-interview/pages/52-connection-pools-backpressure.html#sizing">DSA page 52</a>.</li>
+  <li><b>Threads:</b> <code>Executors.newFixedThreadPool(n)</code> returns a <code>ThreadPoolExecutor</code> that runs many tasks on n reused threads; the code file runs 10 tasks on 2 threads. Python's <code>concurrent.futures.ThreadPoolExecutor</code> does the same.</li>
+  <li><b>Python:</b> the standard library has no general object pool. Database libraries bring their own; SQLAlchemy, for example, keeps a pool of connections per engine.</li>
+</ul>
+
+<h3 id="pool-not">When pooling is not worth it</h3>
+<p>
+  Pool only objects that are expensive because of something <em>outside</em> the JVM: a network connection, an
+  operating-system thread, a large native buffer. Do not pool ordinary small Java objects. On modern JVMs, creating a
+  short-lived object is usually a pointer bump in a buffer that belongs to the thread, and the young-generation
+  collector's work grows with the objects that are still alive, not with the ones that died young. A pooled object
+  lives long, so it moves to the old generation and is visited by every later collection. Pooling it also adds the
+  pool's own problems: objects returned dirty, objects never returned (a <dfn>leak</dfn> that drains the pool),
+  and threads waiting on the pool's lock.
+</p>
+<p>
+  Virtual threads (Java 21) are the clearest case. They are cheap to create, and the JDK's design for them (JEP 444)
+  says to create one per task and not to pool them. If you used a pool to limit how many tasks touch a database at
+  once, use a <code>Semaphore</code> for that limit instead.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="compare">The six patterns side by side</h2>
+<div class="tablewrap">
+<table>
+  <tr><th>Problem</th><th>Pattern</th><th>Signal in the code</th></tr>
+  <tr><td>The class to create depends on input, and several places repeat the choice.</td><td><a href="#factory-code"><b>Simple factory</b></a> or registry</td><td>The same <code>if (type.equals(...)) new ...</code> chain in two or more places.</td></tr>
+  <tr><td>Shared steps live in a base class, but the object they need differs per subclass.</td><td><a href="#factory-code"><b>Factory method</b></a></td><td>A copied method that differs in one <code>new</code> line.</td></tr>
+  <tr><td>Several kinds of object must come from the same family.</td><td><a href="#abstract-factory"><b>Abstract factory</b></a></td><td>Configuration picks each object separately; a mismatch fails at run time.</td></tr>
+  <tr><td>Many optional parts, rules across fields, an immutable result.</td><td><a href="#builder"><b>Builder</b></a> (Python: keyword arguments)</td><td>Constructors with five or more parameters, <code>null</code> passed as filler, or setters on a half-built object.</td></tr>
+  <tr><td>Exactly one instance must exist and be shared.</td><td><a href="#singleton"><b>Singleton</b></a>, better one instance injected</td><td>Two copies of something that hands out unique numbers or holds shared settings.</td></tr>
+  <tr><td>A new object is "that one, with a change", or the caller does not know the class.</td><td><a href="#prototype"><b>Prototype</b></a></td><td>An <code>instanceof</code> chain whose branches each copy fields.</td></tr>
+  <tr><td>Creating the object is slow, it is used briefly, and something limits how many may exist.</td><td><a href="#pool"><b>Object pool</b></a></td><td>A connection or thread opened and closed per request.</td></tr>
+  <tr><td>Creation is one line and never varies.</td><td><b>Plain <code>new</code></b></td><td>Nothing hurts. Leave it.</td></tr>
+</table>
+</div>
+<p>Try the table on concrete scenarios. Each one has a signal that points to one answer, and some point to no pattern at all.</p>
+<figure class="viz" data-viz="p06-chooser" data-title="Which creational pattern? Twelve scenarios" data-tag="quiz"
+        data-hint="Read the scenario, pick a pattern, then read why. Next scenario moves on; the score counts your first answer to each."></figure>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  Every behaviour this page claims is checked by an assert in six Java files in
+  <code>lld-interview/code/06-creational-patterns/</code> (<code>Factories.java</code>,
+  <code>AbstractFactory.java</code>, <code>Builders.java</code>, <code>Singletons.java</code>,
+  <code>Prototypes.java</code>, <code>ObjectPool.java</code>) and their Python versions in
+  <code>lld-interview/code-py/06-creational-patterns/</code>. Run one with <code>java -ea Singletons.java</code> or
+  <code>python3 singletons.py</code>. The singleton and pool checks start real threads.
+</p>
+<p class="code-title">What Singletons.java prints</p>
+<pre class="code"><code>naive lazy: 2 instances created by 2 threads; both hand out O-1
+synchronized, double-checked + volatile, eager, holder, enum: 1 instance under 16 threads
+enum refuses reflection; holder does not
+injected: each test gets a fresh generator or a fake
+Singletons: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+<p>
+  Creational patterns come up in two ways: as a direct question ("write a thread-safe singleton"), or inside a
+  design problem, when you create payment methods, vehicles or notifications from a type name. In a design round, say
+  the problem first and the pattern second: "the payment type comes from the request, and three places need it, so I
+  put the choice in one factory". Then say when you would not use it.
+</p>
+
+<details class="sol" id="q-thread-safe-singleton"><summary>"Write a thread-safe singleton in Java."</summary>
+<div class="sol-body">
+<p>"I would write the holder idiom, or an enum if nothing stops me. The holder idiom:</p>
+<pre class="code"><code>final class IdGen {
+    private IdGen() {}
+    private static final class Holder {
+        static final IdGen INSTANCE = new IdGen();
+    }
+    static IdGen getInstance() { return Holder.INSTANCE; }
+}</code></pre>
+<p>It is lazy, because the JVM initialises <code>Holder</code> only on the first <code>getInstance()</code> call, and
+thread-safe without a lock in my code, because class initialisation happens once and other threads wait for it. The
+enum version, <code>enum IdGen { INSTANCE; }</code>, is shorter and also survives serialization and reflection. If
+asked for double-checked locking, the field must be <code>volatile</code>; without it another thread can see the
+reference before the constructor's writes and use a half-built object. And I would add: in an application with a DI
+container I would not write any of these. I would make <code>IdGen</code> a normal class, let the container create one
+instance, and inject it, so tests can pass a fake."</p>
+</div></details>
+
+<details class="sol" id="q-fm-vs-af"><summary>"What is the difference between factory method and abstract factory?"</summary>
+<div class="sol-body">
+<p>"A factory method is one method, usually abstract in a base class, that subclasses override to decide which
+<em>one</em> object to create. The base class runs shared steps around it: <code>ReportExporter.export()</code> calls
+<code>createWriter()</code>, and <code>CsvExporter</code> returns a CSV writer. It works through inheritance. An
+abstract factory is an object with several creation methods, one per kind of product, whose job is to make a family
+that matches: <code>PaymentProvider</code> makes a charger, a refunder and a webhook verifier, all for the same
+provider. It works through composition: the client holds a factory object and you swap the whole object to change
+family. Abstract factories are often built out of factory methods. The trade-off: an abstract factory makes new
+families cheap and new kinds of product expensive, because a new kind means a new method on every factory. And the
+everyday 'simple factory', one method with a switch, is neither; it is often all you need."</p>
+</div></details>
+
+<details class="sol" id="q-builder-vs-telescoping"><summary>"Why use a builder instead of telescoping constructors?"</summary>
+<div class="sol-body">
+<p>"With telescoping constructors, each one adds a parameter, so to set the last optional value the caller passes
+every value before it by position, often <code>null</code>s that are easy to swap without the compiler noticing. Every
+mix of optional values would need its own constructor: four optional values give sixteen mixes, and some cannot be
+declared because two parameters share a type. A builder names each part, takes them in any order, keeps defaults in one
+place, and checks the rules that join fields in <code>build()</code>, before the object exists, so the object can be
+immutable and is never seen half-built. The JavaBeans alternative, <code>new</code> then setters, cannot do that. I
+would not use a builder for two or three required fields; a record with a compact constructor is enough. In Python I
+would use keyword arguments with a frozen dataclass and <code>__post_init__</code>, which gives the same benefits
+without a builder class."</p>
+</div></details>
+
+<details class="sol" id="q-singleton-antipattern"><summary>"Why is singleton often called an anti-pattern?"</summary>
+<div class="sol-body">
+<p>"Because of how it is enforced, not because 'one instance' is wrong. A class with a static
+<code>getInstance()</code> is a global variable: any code can reach it, so a class's dependencies are hidden instead of
+being in its constructor. Tests suffer most: the global keeps state between tests, so they pass alone and fail
+together, and you cannot pass a fake because the code fetches the real one itself. Lazy versions also invite race
+conditions; the naive one creates two instances under two threads. And it mixes two jobs into one class: its real work,
+and controlling how many of it exist. The fix keeps the useful part: create one instance at start-up and inject it.
+Spring does exactly that with its default singleton scope: one bean per container, given to everyone who needs it. I
+would still write a real singleton in a small library with no container, using an enum or the holder idiom."</p>
+</div></details>
+
+<details class="sol" id="q-shallow-deep"><summary>"What is the difference between a shallow and a deep copy? Is <code>clone()</code> deep?"</summary>
+<div class="sol-body">
+<p>"A shallow copy is a new object with the same field values, so fields that point at other objects point at the same
+ones. Copy an order shallowly and both orders share one list of lines: adding a line to the copy adds it to the
+original. A deep copy also copies what the fields point at. <code>Object.clone()</code> is shallow, as its documentation
+says, and so are <code>new ArrayList&lt;&gt;(other)</code> and an array's <code>clone()</code>. I avoid
+<code>clone()</code> for new code: <code>Cloneable</code> has no methods, <code>clone()</code> skips the constructor,
+throws a checked exception, and cannot assign fresh values to <code>final</code> fields. I write a copy constructor or a
+<code>copy()</code> method that deep-copies the mutable parts, and where I can I make the parts immutable so there is
+nothing to copy. In Python: <code>copy.copy</code> versus <code>copy.deepcopy</code>, and
+<code>dataclasses.replace</code> for a frozen dataclass."</p>
+</div></details>
+
+<details class="sol" id="q-pool-when"><summary>"Should we pool these objects to reduce garbage collection?"</summary>
+<div class="sol-body">
+<p>"For small Java objects, almost certainly not. Allocating a short-lived object on a modern JVM is cheap, and the
+young-generation collector's cost grows with the objects still alive, not the ones that died. Pooling makes objects
+live long, adds a lock or a concurrent queue, and adds bugs: objects returned in a dirty state, or never returned. I pool
+things that are expensive because of the outside world and limited by it: database connections (HikariCP), platform
+threads (a <code>ThreadPoolExecutor</code>), sometimes large native buffers. Virtual threads in Java 21 should not be
+pooled at all; if the goal is to limit concurrency, a <code>Semaphore</code> does that. Before pooling anything I would
+want a profile showing allocation is the problem."</p>
+</div></details>
+
+<details class="sol" id="q-spring-scopes"><summary>"Is a Spring singleton bean the same as the singleton pattern? What does prototype scope do?"</summary>
+<div class="sol-body">
+<p>"No. The GoF singleton is enforced by the class itself, one instance per class loader, reached through a static
+method. A Spring singleton bean is a normal class; the container makes one instance per bean definition and injects it.
+You can still create another with <code>new</code>, for example in a test, and two containers have two instances.
+Prototype scope is not the prototype pattern either: nothing is copied. The container creates a new instance every
+time the bean is injected or requested with <code>getBean()</code>, and it does not manage that object's destruction.
+A common trap: injecting a prototype bean into a singleton gives the singleton one instance, once, at creation; to get
+a fresh one per use you ask the container each time, for example through an <code>ObjectProvider</code>."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A factory for one class.</strong> <code>WriterFactory.create()</code> that can only return <code>CsvWriter</code>. Write <code>new</code> until a second class exists.</li>
+  <li><strong>Calling a simple factory "the factory method pattern".</strong> One static method with a switch is a simple factory. The GoF factory method is an overridable method in a base class.</li>
+  <li><strong>The naive lazy singleton.</strong> <code>if (instance == null) instance = new ...</code> with no lock creates two instances under a race.</li>
+  <li><strong>Double-checked locking without <code>volatile</code>.</strong> It compiles, passes tests and can hand out a half-built object.</li>
+  <li><strong>Hand-made singletons in a Spring application.</strong> The container already gives you one instance per bean; a static <code>getInstance()</code> only hides the dependency from your tests.</li>
+  <li><strong>A builder with no checks in <code>build()</code>.</strong> Then it is a long way of writing setters. The point is to refuse a bad mix before the object exists.</li>
+  <li><strong>Required parts as builder setters.</strong> Forgetting <code>.url(...)</code> should not compile; take required parts in the builder's constructor.</li>
+  <li><strong>Assuming a copy is deep.</strong> <code>clone()</code>, <code>new ArrayList&lt;&gt;(other)</code>, <code>copy.copy</code> and <code>dict(d)</code> are all shallow.</li>
+  <li><strong>Pooling cheap objects.</strong> It makes the garbage collector's job harder, not easier, and adds reset and leak bugs.</li>
+  <li><strong>Not returning pooled objects on an exception.</strong> Use try-with-resources or <code>with</code>, or the pool drains one failed query at a time.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Three classes each turn a notification type ("email", "sms", "push") into a sender with their own <code>if</code> chain. What is the smallest fix?</summary>
+<p>A simple factory: one method, <code>Senders.create(type)</code>, holds the only switch, and the three classes call it.
+A new channel is then one new class and one line in the factory. A factory method or registry is only worth it if
+there is a base class with shared steps, or channels arrive as plugins.</p></details>
+
+<details class="check"><summary>Why does the holder idiom need no <code>synchronized</code>?</summary>
+<p>Because the JVM initialises the nested <code>Holder</code> class exactly once, the first time it is used, and makes
+any other thread that touches it wait until initialisation is finished. The object is created inside that
+initialisation, so it is created once and every thread sees it complete.</p></details>
+
+<details class="check"><summary>In double-checked locking, what goes wrong if the field is not <code>volatile</code>?</summary>
+<p>Another thread may see the reference stored in the field before it sees the writes made by the constructor. Its
+first check finds a non-null object, it skips the lock, and it uses an object whose fields still hold their default
+values. <code>volatile</code> makes the write of the reference happen after the constructor's writes for every thread
+that reads it.</p></details>
+
+<details class="check"><summary>You copy an order with <code>new Order(other.id, other.lines)</code> and add a line to the copy. What happens to the original, and how do you fix it?</summary>
+<p>The original gets the line too, because both orders hold the same list: that is a shallow copy. Copy the list
+(<code>new ArrayList&lt;&gt;(other.lines)</code>), and if the lines themselves can change, copy each line or make
+<code>OrderLine</code> an immutable record.</p></details>
+
+<details class="check"><summary>A teammate wants a builder for <code>record Point(int x, int y)</code>. What do you say?</summary>
+<p>No. Two required fields of a simple type read fine as <code>new Point(3, 4)</code>. A builder pays off with many
+optional parts or rules across fields; here it doubles the code and lets a caller forget <code>y</code> until run
+time.</p></details>
+
+<details class="check"><summary>When would you choose an abstract factory over several simple factories?</summary>
+<p>When the objects must match each other: a charger, a refunder and a webhook checker that only work with the same
+provider. One factory object per family makes a mixed set impossible. If the objects are independent, separate simple
+factories are enough.</p></details>
+
+<details class="check"><summary>Is it a good idea to pool <code>StringBuilder</code> objects in a busy web service?</summary>
+<p>No. They are cheap to create and die young, which modern garbage collectors handle well. Pooling them adds a shared
+structure that threads contend on, makes the objects long-lived, and risks handing out a builder that still holds the
+last user's text. Pool connections and platform threads, not small objects.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Instantiate / instance</dt><dd>Create an object of a class / the object created.</dd>
+  <dt>Concrete class</dt><dd>A real class you can instantiate, as opposed to an interface.</dd>
+  <dt>Factory / product</dt><dd>A method or object whose job is to create objects / the object it creates.</dd>
+  <dt id="gloss-thread-safe">Thread-safe</dt><dd>Gives correct results when several threads run it at the same time.</dd>
+  <dt>Design pattern</dt><dd>A named, reusable shape for a recurring design problem; a shared vocabulary, not a library.</dd>
+  <dt>Gang of Four (GoF)</dt><dd>The four authors of the 1994 <i>Design Patterns</i> book, which describes 23 patterns in three families.</dd>
+  <dt>Pattern stuffing</dt><dd>Naming or adding patterns before there is a problem for them to solve.</dd>
+  <dt>Simple factory</dt><dd>One method that holds the only switch on a type name and returns the matching object.</dd>
+  <dt>Static factory method</dt><dd>A named static method used instead of a constructor, such as <code>List.of</code>; it may cache or return a hidden subclass.</dd>
+  <dt>Factory method</dt><dd>An overridable method a base class calls to create an object; each subclass decides the class.</dd>
+  <dt>Creator / concrete creator</dt><dd>The base class that declares the factory method / a subclass that overrides it.</dd>
+  <dt>Registry</dt><dd>A map from a name to a way of making an object, filled at start-up.</dd>
+  <dt>Abstract factory</dt><dd>An object with one creation method per kind of product, making a family that matches.</dd>
+  <dt>Telescoping constructors</dt><dd>A chain of constructors, each taking one more parameter than the last.</dd>
+  <dt>Builder</dt><dd>A helper object that collects parts by name and makes the finished object in one checked step.</dd>
+  <dt>Director</dt><dd>In the GoF builder, the object that knows the order of the building steps.</dd>
+  <dt>Fluent API</dt><dd>Methods that return the object itself, so calls chain into one statement.</dd>
+  <dt>Compact constructor</dt><dd>A record constructor with no parameter list, used to check or adjust values.</dd>
+  <dt>Singleton</dt><dd>A class that allows only one instance and gives everyone the same one.</dd>
+  <dt>Initialization-on-demand holder</dt><dd>A nested class whose static field holds the singleton, so it is created on first use.</dd>
+  <dt>Double-checked locking (DCL)</dt><dd>Check without a lock, then lock and check again; needs a <code>volatile</code> field in Java.</dd>
+  <dt>Happens before</dt><dd>The Java memory model's guarantee that one thread's writes are visible to another thread's later reads.</dd>
+  <dt>Hidden dependency</dt><dd>Something a class uses that does not appear in its constructor or parameters.</dd>
+  <dt>Singleton scope / prototype scope</dt><dd>Spring: one bean instance per container / a new instance each time it is requested.</dd>
+  <dt>Multiton</dt><dd>One instance per key, such as one logger per name.</dd>
+  <dt>Prototype</dt><dd>An object that can copy itself; new objects are made by copying it.</dd>
+  <dt>Copy constructor</dt><dd>A constructor that takes an object of the same class and copies its fields.</dd>
+  <dt>Shallow copy / deep copy</dt><dd>Copies the fields, sharing what they point at / also copies what they point at.</dd>
+  <dt>Wither</dt><dd>A method that returns a copy of an immutable object with one value changed.</dd>
+  <dt>Memo (deepcopy)</dt><dd>The record <code>copy.deepcopy</code> keeps of objects already copied.</dd>
+  <dt>Object pool</dt><dd>A set of ready objects that are lent out and returned, instead of being created each time.</dd>
+  <dt>Semaphore</dt><dd>A counter of permits that threads take and give back; it caps how many do something at once.</dd>
+  <dt>Leak (pool)</dt><dd>A borrowed object that is never returned, so the pool slowly runs dry.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="05-design-principles.html"><div class="dir">← Previous</div><div class="name">05 · Design principles</div></a>
+  <a class="next" href="07-structural-patterns.html"><div class="dir">Next →</div><div class="name">07 · Structural patterns</div></a>
+</div>
+
+</div>
+</body>
+</html>

@@ -21,3 +21,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 03 OOP essentials and the language toolkit | `oop_toolkit.py` |
 | 04 Modelling a domain | `library_model.py` |
 | 05 Design principles | `solid_checkout.py`, `more_principles.py` |
+| 06 Creational patterns | `factories.py`, `abstract_factory.py`, `builders.py`, `singletons.py`, `prototypes.py`, `object_pool.py` |
