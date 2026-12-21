@@ -17,3 +17,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | Page | Files |
 |---|---|
 | 00 What LLD is | `checkout_design.py` |
+| 02 How an LLD round works | `parking_lot_demo.py` |
