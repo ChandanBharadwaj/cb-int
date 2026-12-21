@@ -1,0 +1,965 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>26 · Design an LRU/LFU cache with expiry — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/26-lru-cache.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design an LRU/LFU cache with expiry</h1>
+<p class="subtitle">A cache keeps answers you fetched recently in memory, so the next request for them is fast. This
+problem asks for the cache as a small library other teams can use: a clean interface, an eviction rule you can swap,
+entries that expire, safe use from many threads, and numbers that show whether it works.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Caffeine and Guava caches · Spring <code>@Cacheable</code> · Python <code>functools.lru_cache</code> · Redis eviction policies</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design an in-memory cache with LRU eviction and expiry">
+<p><strong>The problem.</strong> Your company's services read the same user profiles, prices and settings from a
+database again and again, and each read takes 5 to 50 ms. Design an in-memory cache library that any service can
+use: it keeps recent values in memory, throws out the right one when it is full, stops serving values that are too
+old, and fetches a missing value for the caller. Several teams will use it from many threads at once.</p>
+<p><strong>Requirements.</strong> What the library must do:</p>
+<ul>
+  <li><code>get(key)</code> and <code>put(key, value)</code> take O(1) time on average.</li>
+  <li>The cache holds at most a fixed number of entries. When it is full, it removes one by a rule chosen when the
+  cache is built: least recently used (LRU) first, and least frequently used (LFU) or first-in first-out (FIFO)
+  must be addable without rewriting the cache.</li>
+  <li>An entry can expire after a time to live (TTL), set for the whole cache or for each entry. An expired value is
+  never returned.</li>
+  <li><code>get(key, loader)</code>: on a miss, the cache calls the loader, stores the result and returns it.</li>
+  <li>Callers can remove one key (invalidate), and can register a listener that hears about every removal and why.</li>
+  <li>Statistics: hits, misses, hit rate, loads, evictions, expirations.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Safe from many threads: no lost or mixed-up entries, and the size never goes above the capacity.</li>
+  <li>When 100 requests miss the same key at the same moment, the database is asked once, not 100 times.</li>
+  <li>Most calls are reads; a read must not wait behind a slow load of another key.</li>
+  <li>Expiry can be tested without waiting for real time to pass.</li>
+</ul>
+<p><strong>Out of scope.</strong> A cache shared by several servers (that is a system-design question), saving the
+cache to disk, and sizing by bytes (it comes back as an extension). The proofs that the eviction structures are O(1)
+belong to the data-structures pages. You have about 45 minutes: questions, the interface, classes, the main flows,
+the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>Callers see a <b>Cache</b> interface. <b>LocalCache</b> implements it with a <b>hash map</b> from key to
+  <b>Entry</b> (the value and the time it <b>expires</b>) and an <b>EvictionPolicy</b>, a <b>strategy</b> that
+  hears about every insert, use and removal and names the <b>victim</b> when the cache is full: LRU, LFU or FIFO.
+  An <b>ExpiryPolicy</b> sets each entry's deadline and an injected <b>Clock</b> says what time it is, so expired
+  entries are dropped <b>lazily on read</b> and by a periodic <b>sweep</b>. One <b>lock</b> guards the map and the
+  policy, because an LRU read moves a key and is therefore a write. A miss is loaded <b>outside</b> the lock, with
+  <b>one future per key</b>, so 100 threads that miss together cause one load. A <b>RemovalListener</b> (observer)
+  hears every removal and its cause after the lock is released, and a <b>Builder</b> puts it all together.</p>
+  <div class="facts">
+    <div class="fact"><b>O(1)</b><span>get and put: a hash map finds the entry, the policy reorders it in a few pointer moves.</span></div>
+    <div class="fact"><b>1 lock</b><span>for the map and the policy; never held while loading or while calling a listener.</span></div>
+    <div class="fact"><b>1 load</b><span>per key at a time, however many threads miss it together.</span></div>
+    <div class="fact"><b>lazy + sweep</b><span>expired entries go on the next read, or on the next sweep if nobody reads them.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-26">LRU and LFU cache</a>
+  (page 01). The algorithms are taught on the DSA track and this page does not derive them again:
+  <a href="../../dsa-interview/pages/24-advanced-structures.html#lru">LRU as a hash map plus a doubly linked list</a>
+  (DSA page 24), and <a href="../../dsa-interview/pages/31-caching-eviction.html#lru">LRU</a>,
+  <a href="../../dsa-interview/pages/31-caching-eviction.html#lfu">LFU in O(1)</a>,
+  <a href="../../dsa-interview/pages/31-caching-eviction.html#expiry">expiry</a> and
+  <a href="../../dsa-interview/pages/31-caching-eviction.html#stampede">stampedes</a> (DSA page 31). Patterns:
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> and <a href="08-behavioural-patterns.html#observer">observer</a>
+  (page 08), <a href="07-structural-patterns.html#decorator">decorator</a> and <a href="07-structural-patterns.html#proxy">proxy</a>
+  (page 07), <a href="06-creational-patterns.html#builder">builder</a> (page 06). Threads:
+  <a href="11-concurrency.html#race-kinds">check-then-act races</a>, <a href="11-concurrency.html#tool-rw">ReadWriteLock</a>,
+  <a href="11-concurrency.html#tool-chm">ConcurrentHashMap</a> and <a href="11-concurrency.html#gran-levels">lock striping</a>
+  (page 11). Testing: <a href="12-contracts-testing.html#deterministic">an injected clock</a> (page 12).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design an LRU cache" can mean a 20-line data-structure exercise or a library like the ones inside every Java and
+  Python service. The questions decide which one you are building (<a href="02-lld-round.html#step-clarify">page 02</a>
+  explains why the round starts this way). Ask them, write the answers down, and say what you assume when the
+  interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Is the capacity a number of entries or a number of bytes?</td><td>Bytes need a weight for every value and may evict several entries for one big value.</td><td>Entries. Bytes as an extension, with a weigher.</td></tr>
+  <tr><td>One TTL for the whole cache, or one per entry? Counted from the write or from the last read?</td><td>Per-entry TTL needs a function, not a number. "After last read" keeps hot entries alive for ever.</td><td>An expiry policy: one TTL or a function of the key and value. Counted from the write.</td></tr>
+  <tr><td>Is it read-heavy?</td><td>Decides whether reads may take a lock, and how much a read may cost.</td><td>Yes, mostly reads. A read takes the lock for a few pointer moves only.</td></tr>
+  <tr><td>Should the cache load a missing value itself?</td><td>A loader inside the cache is what makes "one load per key" possible.</td><td>Yes: <code>get(key, loader)</code>, plus <code>getIfPresent</code> that never loads.</td></tr>
+  <tr><td>Can a value be null? Should "not found" be cached?</td><td>A null in the map cannot be told apart from a miss.</td><td>Null keys and values are refused. A loader that returns null means "no value", and nothing is stored.</td></tr>
+  <tr><td>Which statistics, and who reads them?</td><td>Counters on the hot path must be cheap under many threads.</td><td>Hits, misses, loads, failures, evictions, expirations; read by a metrics endpoint.</td></tr>
+  <tr><td>How many threads? One process or several servers?</td><td>Several servers make it a distributed cache, a different problem.</td><td>Many threads, one process. Several servers is an extension.</td></tr>
+  <tr><td>What happens when the loader fails?</td><td>Caching a failure, or hanging the waiters, are both bugs.</td><td>The caller and everyone waiting get the exception; nothing is cached; the next call tries again.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. For a library the main actor is other code, not a person.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Application code</h4>
+    <ul><li>Build a cache with a size, a policy and a TTL.</li><li>Read a value, loading it on a miss.</li><li>Write or replace a value.</li><li>Invalidate a key when the database row changes.</li></ul></div>
+  <div class="card"><h4>Cache admin (operations)</h4>
+    <ul><li>Watch hit rate, evictions and load time on a dashboard.</li><li>Clear one key or a whole cache after a bad deploy.</li><li>Change the size or TTL in configuration.</li></ul></div>
+  <div class="card"><h4>System actors</h4>
+    <ul><li>The slow source the loader calls (a database, a service).</li><li>A scheduler thread that runs the sweep every few seconds.</li><li>The clock, which decides what has expired.</li></ul></div>
+</div>
+<p>
+  The admin never calls the cache object directly: the service exposes the statistics and an invalidate call through
+  its own endpoints, as the <a href="#storage">last part of the design</a> shows.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  The nouns in the requirements are cache, key, value, entry, capacity, rule, TTL, loader, listener and statistics.
+  Each rule that might change becomes its own interface: <em>which</em> key to evict, <em>how long</em> a value
+  lives, <em>what time</em> it is, <em>how</em> to load a value, <em>who</em> wants to know about removals.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Cache&lt;K, V&gt;</code> (interface)</td><td>nothing</td><td>the methods callers use</td></tr>
+  <tr><td><code>LocalCache&lt;K, V&gt;</code></td><td>the map, the policy, the lock, the in-flight loads, the counters</td><td>every rule of the cache; the only class that takes the lock</td></tr>
+  <tr><td><code>Entry&lt;V&gt;</code> (record)</td><td>the value and <code>expiresAt</code></td><td>"is it expired at time t?"</td></tr>
+  <tr><td><code>EvictionPolicy&lt;K&gt;</code> and <code>LruPolicy</code>, <code>LfuPolicy</code>, <code>FifoPolicy</code></td><td>the order of keys (a list, or groups by use count)</td><td>naming the victim in O(1)</td></tr>
+  <tr><td><code>ExpiryPolicy&lt;K, V&gt;</code></td><td>nothing, or a fixed TTL</td><td>how long a value written now may be served</td></tr>
+  <tr><td><code>Clock</code>, <code>FakeClock</code></td><td>nothing; a test time</td><td>"what time is it?"</td></tr>
+  <tr><td><code>CacheLoader&lt;K, V&gt;</code></td><td>usually a database client</td><td>fetching a missing value</td></tr>
+  <tr><td><code>RemovalListener&lt;K, V&gt;</code>, <code>RemovalCause</code> (enum)</td><td>EXPLICIT, REPLACED, EXPIRED, SIZE</td><td>being told about removals</td></tr>
+  <tr><td><code>CacheStats</code> (record), <code>Builder</code></td><td>counter values; configuration</td><td>reporting; assembling a cache</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p26-classes" data-title="The classes of the cache library"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top: <code>LocalCache</code> implements <code>Cache</code> (dashed line, hollow triangle) and owns
+  its entries (filled diamond: they live and die with it). It points to an <code>EvictionPolicy</code> and an
+  <code>ExpiryPolicy</code>, and depends on a <code>CacheLoader</code> that is passed to <code>get</code>. The three
+  policy classes implement <code>EvictionPolicy</code>.
+</p>
+
+<h3 id="api">The interface callers see</h3>
+<p>
+  Design the interface first, because other teams will code against it for years. Two kinds of read are needed:
+  one that only looks (<code>getIfPresent</code>) and one that loads on a miss (<code>get</code> with a loader).
+  Real libraries have the same pair; Caffeine's documentation describes <code>getIfPresent</code> as "lookup an
+  entry, or null if not found" and recommends <code>get(key, k -&gt; value)</code> to compute and insert in one step.
+</p>
+<p class="code-title">Cache.java: the contract (Java, from LocalCache.java)</p>
+<pre class="code"><code>interface Cache&lt;K, V&gt; {
+    V getIfPresent(K key);                       // null on a miss; never loads
+    V get(K key, CacheLoader&lt;K, V&gt; loader);      // loads on a miss, once per key at a time
+    V get(K key);                                // uses the loader given to the builder
+    void put(K key, V value);
+    void invalidate(K key);
+    long size();                                 // can include expired entries nobody has read yet
+    void cleanUp();                              // removes every expired entry now
+    CacheStats stats();
+}</code></pre>
+<p>
+  Null values are refused with a <code>NullPointerException</code>, the same rule as
+  <code>ConcurrentHashMap</code>. If null were allowed, "the map has null for this key" and "the key is missing"
+  would look the same to <code>getIfPresent</code>. A loader that has nothing to return gives null, and the cache
+  stores nothing; caching "not found" on purpose is a <a href="#q-negative">follow-up</a>.
+</p>
+
+<h3 id="policy-split">Why the policy tracks keys and never sees values</h3>
+<p>
+  The policy keeps its own structure of keys: a list in use order for LRU, groups by use count for LFU. The cache
+  keeps the values. That costs a second hash entry per key, but buys a clean split: the eviction rule can be tested
+  on its own with five lines, and swapping LRU for LFU touches nothing in <code>LocalCache</code>. The other choice,
+  used by the hand-written version on <a href="../../dsa-interview/pages/24-advanced-structures.html#lru">DSA page 24</a>,
+  makes the map's entry and the list's node the same object, which saves memory and ties the cache to one rule.
+  Say which you picked and why; both are acceptable answers.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Three flows cover the
+  requirements. They all start with the same <code>get</code> and split on what the map holds: a fresh entry, no
+  entry, or an entry that is past its deadline.
+</p>
+<figure class="viz" data-viz="p26-flows" data-title="Three ways a get can go"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Hit.</b> Lock, find the entry, check its deadline, tell the policy about the use, unlock, return. The policy
+  call is why a read is a write.</li>
+  <li><b>Miss, load, evict.</b> Lock, miss, unlock. Claim the key's in-flight slot; load without any lock; lock
+  again; the cache is full, so ask the policy for a victim and remove it <em>before</em> inserting; unlock; complete
+  the future; tell the listener.</li>
+  <li><b>Expired read.</b> Lock, find the entry, see that <code>now &gt;= expiresAt</code>, remove it, count an
+  expiration and a miss, unlock, tell the listener, then load as on any miss.</li>
+</ol>
+<div class="warn"><p>
+  <b>Evict before you insert.</b> If <code>put</code> inserts the new key first and then evicts the lowest use count,
+  LFU throws out the key it just added: a new key has a count of 1, the lowest there is. Our first version of the
+  code had this bug, and the LFU check in <code>main</code> caught it ("evicted D" instead of "evicted B"). Making
+  room first works for every policy.
+</p></div>
+
+<h3 id="expiry">Expiry: lazy on read, plus a sweep</h3>
+<p>
+  Each entry stores <code>expiresAt = now + TTL</code> when it is written. "Expired" is never stored as a flag; it
+  is the answer to <code>now &gt;= expiresAt</code>. Two ways remove expired entries
+  (<a href="../../dsa-interview/pages/31-caching-eviction.html#expiry">DSA page 31</a> explains the data structures
+  for large caches):
+</p>
+<ul>
+  <li><dfn>Lazy expiry</dfn>: check the deadline on every read and drop the entry if it has passed. One comparison
+  per read, and an expired value is never served. But a key that nobody reads again stays in memory.</li>
+  <li><dfn>Sweep</dfn> (active expiry): a scheduled task calls <code>cleanUp()</code> every few seconds and removes
+  every expired entry. Our version scans the whole map, which is O(n) per sweep and fine for thousands of entries; a
+  large cache keeps entries in deadline order instead (a queue when every TTL is the same, a timing wheel otherwise).</li>
+</ul>
+<figure class="viz" data-viz="p26-ttl" data-title="Five entries, each with its own TTL"
+        data-hint="Drag Now to the right. Then press get(A) after 10 s, or switch on the sweep."></figure>
+<p>
+  Production libraries combine the two. Caffeine's documentation says it "does not perform cleanup and evict values
+  'automatically' or instantly after a value expires"; it does small amounts of maintenance after writes, and
+  occasionally after reads, and can be given a scheduler for prompt removal. Guava's cache documentation says the
+  same of its own cleanup. Two details matter in the code:
+</p>
+<ul>
+  <li><b>Use a monotonic clock.</b> <code>System.nanoTime()</code> in Java and <code>time.monotonic()</code> in
+  Python only move forward. The wall clock can jump when it is corrected, and an hour's jump would expire a whole
+  cache at once.</li>
+  <li><b>Inject the clock.</b> Tests pass a <code>FakeClock</code> and call <code>advance(10 s)</code>, so a 10-minute
+  TTL is tested in a millisecond (<a href="12-contracts-testing.html#deterministic">page 12</a> shows this seam).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-strategy">Strategy, for eviction and expiry</h3>
+<p>
+  What goes wrong without it: an <code>if (policy == LRU) … else if (policy == LFU) …</code> in <code>get</code>,
+  <code>put</code> and <code>remove</code>, so a new rule means editing all three. The
+  <a href="08-behavioural-patterns.html#strategy">strategy pattern</a> (page 08) puts each rule behind one interface:
+  the cache tells the policy what happened and asks it who should go. A shop with a "last in, first out" shelf and a
+  "best sellers stay" shelf uses the same shelf, with a different rule for what comes off.
+</p>
+<p class="code-title">The eviction strategy and two implementations (Java)</p>
+<pre class="code"><code>interface EvictionPolicy&lt;K&gt; {
+    void onInsert(K key);       // a new key
+    void onAccess(K key);       // a hit, or an overwrite of an existing key
+    void onRemove(K key);       // gone for any reason
+    K victim();                 // the key to evict next
+    int size();
+    String name();
+}
+
+final class LruPolicy&lt;K&gt; implements EvictionPolicy&lt;K&gt; {
+    private final LinkedHashSet&lt;K&gt; order = new LinkedHashSet&lt;&gt;();   // oldest use first
+    public void onInsert(K key) { order.add(key); }
+    public void onAccess(K key) { order.remove(key); order.add(key); }  // to the newest end: O(1)
+    public void onRemove(K key) { order.remove(key); }
+    public K victim() { return order.iterator().next(); }
+    public int size() { return order.size(); }
+    public String name() { return "LRU"; }
+}
+
+final class LfuPolicy&lt;K&gt; implements EvictionPolicy&lt;K&gt; {
+    private final Map&lt;K, Integer&gt; count = new HashMap&lt;&gt;();
+    private final Map&lt;Integer, LinkedHashSet&lt;K&gt;&gt; buckets = new HashMap&lt;&gt;();   // count -&gt; keys, oldest first
+    private int min;                                                          // lowest count present
+    public void onInsert(K key) { count.put(key, 1); bucket(1).add(key); min = 1; }
+    public void onAccess(K key) {
+        int c = count.get(key);
+        leave(key, c);
+        if (c == min &amp;&amp; !buckets.containsKey(c)) min = c + 1;
+        count.put(key, c + 1);
+        bucket(c + 1).add(key);
+    }
+    public K victim() { return buckets.get(min).iterator().next(); }
+    // onRemove, bucket, leave: in the file
+}</code></pre>
+<p>
+  <code>LinkedHashSet</code> is a hash set that also keeps a linked list of its elements in insertion order. Removing
+  a key and adding it again moves it to the end in O(1), which is exactly LRU's "move to the newest end". The
+  hand-built version with sentinel nodes is on <a href="../../dsa-interview/pages/24-advanced-structures.html#lru">DSA
+  page 24</a>, and the proof that LFU's groups make every step O(1) is on
+  <a href="../../dsa-interview/pages/31-caching-eviction.html#lfu">DSA page 31</a>. Try both rules on the same
+  requests:
+</p>
+<figure class="viz" data-viz="p26-play" data-title="Cache playground: the same requests, two eviction rules"
+        data-hint="Press A B C D, then A A E C D F. Then switch between LRU and LFU: the same requests are replayed."></figure>
+<p>
+  With A B C D, A, A, E and capacity 4, LRU evicts B (used longest ago) and LFU evicts B too, because B, C and D
+  were each used once and B got there first. Now press C, D and F: LRU throws out A, the key used three times,
+  because it has not been touched lately; LFU keeps A. Neither rule is always right.
+  <a href="../../dsa-interview/pages/31-caching-eviction.html#lru-scan">DSA page 31</a> shows LRU losing every hot
+  key to one scan, LFU keeping last week's favourite for ever, and the W-TinyLFU design that Caffeine uses to get
+  the best of both. The library's job is to make that choice one line of configuration.
+</p>
+<p>
+  <code>ExpiryPolicy</code> is a strategy too: <code>(key, value) -&gt; milliseconds</code>.
+  <code>afterWrite(Duration.ofMinutes(10))</code> gives every entry the same TTL; a lambda such as
+  <code>k.startsWith("otp:") ? 60_000 : 600_000</code> gives one-time codes a minute and pages ten minutes.
+</p>
+
+<h3 id="pattern-decorator">Decorator or proxy, for putting the cache in front of a slow service</h3>
+<p>
+  The cache is useless until something calls it. The cleanest place is a class with the <em>same interface</em> as
+  the slow service, which wraps it: callers keep calling <code>UserService.find</code> and never learn that a cache
+  exists. That is a <a href="07-structural-patterns.html#decorator">decorator</a> when you think of it as adding a
+  behaviour, or a caching <a href="07-structural-patterns.html#proxy">proxy</a> when you think of it as controlling
+  access to the real object (page 07 builds both, with a caching client among the examples).
+</p>
+<pre class="code"><code>final class CachingUserService implements UserService {
+    private final UserService db;                            // the real, slow one
+    private final Cache&lt;Long, User&gt; cache;
+    CachingUserService(UserService db, Cache&lt;Long, User&gt; cache) { this.db = db; this.cache = cache; }
+
+    public User find(long id) { return cache.get(id, db::find); }      // one load per id at a time
+    public void rename(long id, String name) {
+        db.rename(id, name);
+        cache.invalidate(id);                                // the next read loads the new name
+    }
+}</code></pre>
+<p>
+  Spring's <code>@Cacheable</code> annotation builds the same wrapper for you as a proxy around a bean. Note the
+  order in <code>rename</code>: write the database first, then remove the key. Updating the cache instead of
+  removing it can leave an old value in place when two writes race.
+</p>
+
+<h3 id="pattern-observer">Observer, for removal listeners</h3>
+<p>
+  Some callers need to know when an entry leaves: to close a file handle stored as the value, to count evictions in
+  a metric, or to log why a session disappeared. The <a href="08-behavioural-patterns.html#observer">observer
+  pattern</a> (page 08) lets them register a <code>RemovalListener</code> without the cache knowing who they are. The
+  cause tells them why: <code>EXPLICIT</code> (invalidate), <code>REPLACED</code> (a put over a value),
+  <code>EXPIRED</code>, <code>SIZE</code> (evicted). Caffeine's <code>RemovalCause</code> enum has these four and a
+  fifth, <code>COLLECTED</code>, for values the garbage collector took.
+</p>
+<p>
+  The rule that matters: <b>never call a listener while holding the cache's lock</b>. A listener that logs to disk,
+  or that calls back into the cache, would stall every thread or deadlock. The cache writes removals to a local list
+  under the lock and calls the listeners after releasing it. A listener that throws is caught and logged, so one bad
+  listener cannot break <code>put</code>.
+</p>
+
+<h3 id="pattern-builder">Builder, for configuration</h3>
+<p>
+  The cache has seven settings, most with sensible defaults. A constructor with seven parameters is easy to call in
+  the wrong order. A <a href="06-creational-patterns.html#builder">builder</a> (page 06) reads like a sentence:
+</p>
+<pre class="code"><code>LocalCache&lt;Long, User&gt; users = LocalCache.&lt;Long, User&gt;builder()
+        .maximumSize(10_000)
+        .policy(LfuPolicy::new)                  // a Supplier: every cache gets its own policy object
+        .expireAfterWrite(Duration.ofMinutes(10))
+        .removalListener((id, user, cause) -&gt; metrics.count("users.removed", cause))
+        .build();</code></pre>
+<p>
+  The policy is passed as a <code>Supplier</code>, not an object, because a policy holds state: two caches built from
+  one builder must not share one list. <code>build()</code> also checks the settings once (a size below 1 is refused),
+  so a cache that exists is always valid.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Policy as a strategy object</td><td>LRU, LFU, FIFO and later ones combine freely with TTL and listeners.</td><td>A subclass per rule (<code>LruCache</code>, <code>LfuCache</code>, <code>LruTtlCache</code>, …): every new feature doubles the classes.</td></tr>
+  <tr><td>A <code>Cache</code> interface</td><td>A striped, remote or two-level cache can replace <code>LocalCache</code> without changing callers.</td><td>Extending <code>LinkedHashMap</code>: fine for a warm-up, but it is not thread-safe and exposes every <code>Map</code> method, including ones that skip the rules.</td></tr>
+  <tr><td>Expiry checked against an injected clock</td><td>Lazy expiry costs one comparison; tests run in no time.</td><td>A timer thread per entry: thousands of threads or timers, and a race between the timer and a read.</td></tr>
+  <tr><td>A plain object per use</td><td>Each service builds as many caches as it needs, each with its own size and TTL.</td><td>One global <a href="06-creational-patterns.html#singleton-not">singleton</a> cache: one size for everything, and tests share state.</td></tr>
+  <tr><td>null for a miss from <code>getIfPresent</code></td><td>Matches <code>Map.get</code> and Caffeine; no allocation on the hot path.</td><td>An exception for a miss: a miss is normal, not an error (<a href="12-contracts-testing.html#errors-result">page 12</a>).</td></tr>
+  <tr><td>Counters in <code>LongAdder</code></td><td>Many threads add to them without fighting over one memory location.</td><td>Counting under the lock only: fine, but it makes the stats read take the lock too.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The life of an entry</h2>
+<p>
+  A cache entry is not an order with many states, so the code has no state field. Drawing its life as a small
+  <dfn>state machine</dfn> (a fixed set of states and the events that move between them) still teaches two things:
+  an entry can be <b>Loading</b> before it exists in the map, and it can be <b>Expired</b> while it still uses memory.
+  No code moves it into Expired: the clock does, and the next read or sweep notices.
+</p>
+<figure class="viz" data-viz="p26-states" data-title="The life of one cache entry"
+        data-hint="Press Loaded, then TTL passes, then Read or sweep. Try TTL passes while Loading."></figure>
+<ul>
+  <li><b>Loading</b> is the future in the in-flight map. Other threads that miss the key wait on it.</li>
+  <li><b>Present</b> is an entry in the map whose deadline has not passed. A <code>put</code> keeps it Present with a
+  new value and a new deadline.</li>
+  <li><b>Expired</b> is still in the map. It is never served; it waits for a read, a sweep or a new <code>put</code>.</li>
+  <li><b>Gone</b> is final for this entry. Each way in has its own <code>RemovalCause</code>, which is what the
+  listener receives.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  A web service runs a request per thread, and 200 threads read the user cache at once. What do they share?
+</p>
+<ul>
+  <li><b>The map</b> from key to entry.</li>
+  <li><b>The policy's order</b>: the LRU list or the LFU groups, changed by every hit.</li>
+  <li><b>The in-flight loads</b>, one future per key being loaded.</li>
+  <li><b>The counters.</b></li>
+</ul>
+
+<h3 id="race">The races</h3>
+<ul>
+  <li><b>Size above capacity.</b> Two threads put new keys into a full cache. Both see "3 of 3", both evict, or both
+  see "2 of 3" and neither evicts, and the cache holds 4. This is a
+  <a href="11-concurrency.html#race-kinds">check-then-act race</a> (page 11): a decision based on a value that another
+  thread changes before the action finishes.</li>
+  <li><b>A broken list.</b> Two threads hit A and B at once and both relink the LRU list. Each update is several
+  pointer writes; interleaved, they can leave a node pointing at a node that is no longer in the list. Even reads
+  race, because an LRU read moves a key.</li>
+  <li><b>The stampede.</b> 100 threads miss the same key and each one calls the database.</li>
+</ul>
+
+<h3 id="one-lock">The baseline: one lock</h3>
+<p>
+  One <code>ReentrantLock</code> (a <code>threading.Lock</code> in Python) around every change to the map and the
+  policy makes each <code>get</code> and <code>put</code> happen as one step. It is correct, it is easy to explain,
+  and the work done under it is a few pointer moves, so it is fast enough for most services. Say it first in the
+  interview. Two rules keep it fast: never load under the lock, and never call a listener under it.
+</p>
+<p class="code-title">LocalCache.put: make room first, then insert, all under the lock (Java)</p>
+<pre class="code"><code>public void put(K key, V value) {
+    Objects.requireNonNull(key, "key");
+    Objects.requireNonNull(value, "value");
+    List&lt;Removal&lt;K, V&gt;&gt; out = new ArrayList&lt;&gt;();
+    lock.lock();
+    try {
+        long now = clock.millis(), ttl = expiry.ttlMillis(key, value);
+        long at = ttl &gt;= Long.MAX_VALUE - now ? Long.MAX_VALUE : now + ttl;
+        Entry&lt;V&gt; old = map.get(key);
+        if (old == null) {
+            // make room BEFORE inserting: with LFU a new key has the lowest count and would evict itself
+            while (map.size() &gt;= maxSize) remove(policy.victim(), RemovalCause.SIZE, out);
+            map.put(key, new Entry&lt;&gt;(value, at));
+            policy.onInsert(key);
+        } else {
+            map.put(key, new Entry&lt;&gt;(value, at));
+            policy.onAccess(key);
+            out.add(new Removal&lt;&gt;(key, old.value(), old.expired(now) ? RemovalCause.EXPIRED : RemovalCause.REPLACED));
+        }
+    } finally {
+        lock.unlock();
+    }
+    tell(out);                                   // listeners run after the lock is released
+}</code></pre>
+
+<h3 id="rwlock">Why a ReadWriteLock does not help LRU</h3>
+<p>
+  A <a href="11-concurrency.html#tool-rw"><code>ReadWriteLock</code></a> (page 11) lets many readers in together and
+  one writer alone. It looks perfect for a read-heavy cache. But an LRU hit moves the key to the newest end of the
+  list, and LFU bumps a count: <b>every read is a write</b> to the policy. Reads would need the write lock, and the
+  read lock would never be used. It helps only when reads change nothing: a FIFO cache, or a cache that records reads
+  somewhere else and applies them later, which is the next idea.
+</p>
+
+<h3 id="striping">Lock striping: segments</h3>
+<p>
+  <dfn>Lock striping</dfn> splits the cache into, say, 16 <dfn>segments</dfn>, each a small <code>LocalCache</code>
+  with its own lock, its own list and one sixteenth of the capacity. A key always goes to the segment its hash
+  points to (<a href="11-concurrency.html#gran-levels">page 11</a> explains striping; Java 7's
+  <code>ConcurrentHashMap</code> used 16 segments by default). Threads working on different segments never wait for
+  each other.
+</p>
+<p class="code-title">SegmentedCache: N caches behind one interface (Java)</p>
+<pre class="code"><code>final class SegmentedCache&lt;K, V&gt; implements Cache&lt;K, V&gt; {
+    private final List&lt;LocalCache&lt;K, V&gt;&gt; segments;
+    private LocalCache&lt;K, V&gt; seg(K key) {
+        int h = key.hashCode();
+        return segments.get(Math.floorMod(h ^ (h &gt;&gt;&gt; 16), segments.size()));
+    }
+    public V getIfPresent(K key) { return seg(key).getIfPresent(key); }
+    public void put(K key, V value) { seg(key).put(key, value); }
+    public long size() { return segments.stream().mapToLong(LocalCache::size).sum(); }
+    // get, invalidate, cleanUp, stats: the same one-line delegation
+}</code></pre>
+<p>
+  The price: LRU is now exact inside each segment and only approximate overall. Segment 3 may evict its oldest key
+  while segment 9 holds an even older one. A segment that gets most of the hot keys fills up while others sit half
+  empty. For most services the hit rate barely changes and the throughput goes up; say the trade-off out loud.
+</p>
+
+<h3 id="approximate">ConcurrentHashMap and approximate LRU</h3>
+<p>
+  The libraries used in production go further. They keep the values in a concurrent hash map, so a read is a lookup
+  with no cache lock (<a href="11-concurrency.html#tool-chm">page 11</a> covers <code>ConcurrentHashMap</code>). The
+  order is kept separately and is allowed to lag. As
+  <a href="../../dsa-interview/pages/24-advanced-structures.html#lru">DSA page 24</a> describes, Caffeine records
+  reads in small buffers and applies them to its lists in batches under a lock; Redis keeps no list at all and
+  samples a few keys when it needs a victim. Both give up exact LRU for reads that do not wait. In an interview it is
+  enough to name the idea and say why: "an exact LRU read is a write, so to make reads lock-free you must make the
+  order approximate".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Design</th><th>Reads</th><th>LRU order</th><th>When to pick it</th></tr>
+  <tr><td>One lock</td><td>take the lock for a few pointer moves</td><td>exact</td><td>the default; most services</td></tr>
+  <tr><td>ReadWriteLock</td><td>still the write lock, for LRU and LFU</td><td>exact</td><td>only when reads change nothing (FIFO)</td></tr>
+  <tr><td>Segments (striping)</td><td>lock one segment</td><td>exact per segment</td><td>many threads, measured contention on the one lock</td></tr>
+  <tr><td>Concurrent map + buffered or sampled order</td><td>no cache lock</td><td>approximate</td><td>very hot caches; use a library</td></tr>
+</table>
+</div>
+
+<h3 id="stampede">The stampede: one load per key</h3>
+<p>
+  A <dfn>cache stampede</dfn> (also called a thundering herd) happens when a popular entry is missing, for example
+  just after it expired, and every request that misses it starts the same slow load. The obvious code is
+  "<code>getIfPresent</code>; if null, load and put": a check-then-act race spread over 200 ms.
+</p>
+<figure class="viz" data-viz="p26-stampede" data-title="100 requests miss the same key"
+        data-hint="Play Naive, then One future per key, and watch the queries counter."></figure>
+<p>
+  The fix is <dfn>single flight</dfn>: the first thread to miss a key puts a <dfn>future</dfn> (a holder for a result
+  that will arrive later) in a <code>ConcurrentHashMap</code> of in-flight loads. <code>putIfAbsent</code> is atomic,
+  so exactly one thread wins and runs the loader. The others find the future and wait on it. When the load ends, the
+  value is stored, the future is completed and removed, and every waiter returns the same value.
+</p>
+<p class="code-title">LocalCache.get with a loader (Java)</p>
+<pre class="code"><code>public V get(K key, CacheLoader&lt;K, V&gt; loader) {
+    V v = getIfPresent(key);
+    if (v != null) return v;
+    CompletableFuture&lt;V&gt; mine = new CompletableFuture&lt;&gt;();
+    CompletableFuture&lt;V&gt; theirs = loading.putIfAbsent(key, mine);   // atomic: one loader per key
+    if (theirs != null) return join(theirs);                      // wait for the load in flight
+    try {
+        V again = peek(key);                    // a load may have finished between our miss and putIfAbsent
+        if (again != null) { mine.complete(again); return again; }
+        loads.increment();
+        V loaded;
+        try {
+            loaded = loader.load(key);           // slow call, made WITHOUT the cache's lock
+        } catch (RuntimeException | Error ex) {
+            loadFailures.increment();
+            mine.completeExceptionally(ex);      // waiters fail too, instead of hanging
+            throw ex;
+        }
+        if (loaded != null) put(key, loaded);    // stored before the future is removed
+        mine.complete(loaded);
+        return loaded;
+    } finally {
+        loading.remove(key, mine);               // the next miss starts a fresh load
+    }
+}</code></pre>
+<p>
+  Three details are easy to miss. The second look (<code>peek</code>) covers a thread that missed just before
+  another thread finished and removed its future; without it, that thread would load a second time. The value is
+  stored <em>before</em> the future is removed, so a late thread finds one or the other. And a failed load completes
+  the future with the exception, so waiters do not hang and the next call tries again.
+</p>
+<p>
+  Could you write <code>map.computeIfAbsent(key, loader)</code> on a <code>ConcurrentHashMap</code> instead? It does
+  run the function at most once per key at a time. But its documentation asks for a short and simple function,
+  because other updates to the map may be blocked while it runs, and the function must not change the map. A 200 ms
+  database call is neither. Putting a <em>future</em> in the map with <code>computeIfAbsent</code> is fine, because
+  making a future is instant; it is the same idea as the code above.
+</p>
+<p>
+  <b>The real-thread tests.</b> The <code>main</code> method starts 8 threads that each put 5,000 unique keys into a
+  500-entry cache while reading random keys, and a watcher thread that reads <code>size()</code> the whole time. It
+  asserts that the size never went above 500, that no read returned another key's value, that the removal listener
+  heard about no key twice, and that every key ended either in the cache or in the listener's list, never both and
+  never neither. It runs this for LRU, LFU and a 16-segment cache. The stampede test starts 100 threads on 5 keys
+  with a 100 ms loader and asserts exactly one load per key; the naive version, forced by a barrier to let every
+  thread miss first, makes 100 loads. A loader that fails is shared by 20 waiters, who all get the exception, and
+  the next call loads again.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p26-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Switch LRU to LFU.</b> Nothing changes but one line of configuration: <code>.policy(LfuPolicy::new)</code>.
+  This is the payoff of the strategy, and the answer the interviewer hopes for.</li>
+  <li><b>Size by bytes.</b> A <code>Weigher</code> gives each value a weight; the entry stores it; the cache keeps a
+  total and evicts <em>while</em> the total is above the limit, so one big value can push out several small ones.
+  Guava's and Caffeine's builders both offer a <code>weigher</code> with a maximum weight.</li>
+  <li><b>Refresh ahead.</b> On a hit older than a refresh time, return the current value and start one background
+  reload for that key. Readers of a hot key never wait. Caffeine calls this <code>refreshAfterWrite</code>; its
+  documentation notes that the refresh starts only when the entry is read, and that the old value is kept if the
+  refresh fails.</li>
+  <li><b>Write-through and write-behind.</b> A <code>CacheWriter</code> stores values in the database.
+  <dfn>Write-through</dfn> writes to the database first and caches only on success. <dfn>Write-behind</dfn> caches at
+  once and queues the database write for a background thread: faster, and a crash loses what is queued.</li>
+  <li><b>A cache shared by several servers.</b> A <code>RemoteCache</code> implements the same interface with a Redis
+  or memcached client, and a <code>TwoLevelCache</code> decorator asks a small local cache first. How servers
+  invalidate each other's copies, how keys are spread over cache nodes and what happens when a node dies are
+  system-design questions: see <a href="../../cb-sys-design/docs/system-design/systems/distributed-cache.html">caching
+  patterns</a> in the Design Atlas and <a href="../../docs/sql/caching-architecture.html">caching architecture</a>.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/26-lru-cache/LocalCache.java</code>, and one Python file,
+  <code>lld-interview/code-py/26-lru-cache/local_cache.py</code>. Run them with <code>java -ea LocalCache.java</code>
+  and <code>python3 local_cache.py</code>. The interface, the policies, <code>put</code> and <code>get</code> with a
+  loader are shown above. Here are the read path and the sweep.
+</p>
+<p class="code-title">LocalCache.getIfPresent and cleanUp: lazy expiry and the sweep (Java)</p>
+<pre class="code"><code>public V getIfPresent(K key) {
+    Objects.requireNonNull(key, "key");
+    List&lt;Removal&lt;K, V&gt;&gt; out = new ArrayList&lt;&gt;();
+    V v;
+    lock.lock();
+    try {
+        Entry&lt;V&gt; e = map.get(key);
+        if (e != null &amp;&amp; e.expired(clock.millis())) {   // lazy expiry: found on read
+            remove(key, RemovalCause.EXPIRED, out);
+            e = null;
+        }
+        if (e == null) { misses.increment(); v = null; }
+        else { hits.increment(); policy.onAccess(key); v = e.value(); }   // an LRU read is a write
+    } finally {
+        lock.unlock();
+    }
+    tell(out);
+    return v;
+}
+
+public void cleanUp() {                       // a scheduler calls this every few seconds
+    List&lt;Removal&lt;K, V&gt;&gt; out = new ArrayList&lt;&gt;();
+    lock.lock();
+    try {
+        long now = clock.millis();
+        List&lt;K&gt; dead = new ArrayList&lt;&gt;();
+        for (Map.Entry&lt;K, Entry&lt;V&gt;&gt; e : map.entrySet()) if (e.getValue().expired(now)) dead.add(e.getKey());
+        for (K k : dead) remove(k, RemovalCause.EXPIRED, out);
+    } finally {
+        lock.unlock();
+    }
+    tell(out);
+}</code></pre>
+<details>
+<summary>The same policies and get in Python</summary>
+<pre class="code"><code>class LruPolicy(Generic[K]):
+    name = "LRU"
+
+    def __init__(self) -&gt; None:
+        self._order: OrderedDict[K, None] = OrderedDict()    # oldest use first
+
+    def on_insert(self, key: K) -&gt; None:
+        self._order[key] = None
+
+    def on_access(self, key: K) -&gt; None:
+        self._order.move_to_end(key)                          # O(1): to the newest end
+
+    def on_remove(self, key: K) -&gt; None:
+        self._order.pop(key, None)
+
+    def victim(self) -&gt; K:
+        return next(iter(self._order))
+
+
+class LocalCache(Generic[K, V]):
+    def get(self, key: K, loader: Optional[CacheLoader] = None) -&gt; Optional[V]:
+        loader = loader or self._loader
+        if loader is None:
+            raise RuntimeError("no loader configured")
+        v = self.get_if_present(key)
+        if v is not None:
+            return v
+        mine: Future = Future()
+        with self._loading_lock:                               # one loader per key
+            theirs = self._loading.get(key)
+            if theirs is None:
+                self._loading[key] = mine
+        if theirs is not None:
+            return theirs.result()                             # wait; re-raises the loader's exception
+        try:
+            again = self._peek(key)                            # a load may have finished meanwhile
+            if again is not None:
+                mine.set_result(again)
+                return again
+            with self._lock:
+                self._loads += 1
+            try:
+                loaded = loader(key)                           # slow call, made WITHOUT the cache's lock
+            except BaseException as ex:
+                with self._lock:
+                    self._load_failures += 1
+                mine.set_exception(ex)                         # waiters fail too, instead of hanging
+                raise
+            if loaded is not None:
+                self.put(key, loaded)                          # stored before the future is removed
+            mine.set_result(loaded)
+            return loaded
+        finally:
+            with self._loading_lock:
+                if self._loading.get(key) is mine:
+                    del self._loading[key]</code></pre>
+<p>Python's <code>OrderedDict.move_to_end</code> is the O(1) "move to the newest end" that LRU needs. The in-flight
+map is a plain <code>dict</code> guarded by its own small lock, and the future is a
+<code>concurrent.futures.Future</code>, whose <code>result()</code> waits and re-raises the loader's exception. The
+GIL does not make "look up, then move in the list" one step, so the cache lock is still needed. The policies are
+<code>typing.Protocol</code>s; the loader, the expiry policy and the listener are plain callables.</p>
+</details>
+<p>
+  The demo <code>main</code> checks each behaviour on this page with <code>assert</code>: the same requests through
+  LRU, LFU and FIFO; the classic "A B C, read A, put D evicts B"; replace and invalidate with their causes; a hot LFU
+  key surviving a scan; expiry with a fake clock (lazy at 12 s, the sweep at 16 s, an overwrite restarting the TTL,
+  60-second and 10-minute TTLs side by side); the loader, null results, failed loads and the statistics; the JDK's
+  <code>LinkedHashMap</code> recipe; then the real-thread tests.
+</p>
+<p class="code-title">What LocalCache.java prints</p>
+<pre class="code"><code>policies: same requests evict A (LRU), B (LFU), A (FIFO); A B C, read A, put D evicts B; replace, invalidate, nulls refused; LFU keeps a hot key through a scan: OK
+expiry: A expires at 10 s but stays stored until read at 12 s; B is swept at 16 s; overwrite restarts the TTL; per-entry TTL 60 s vs 10 min: OK
+loading and stats: loader ran once for two gets; null not cached; a failed load caches nothing; hits=1 misses=4 loads=3 failures=1 hit rate=0.20: OK
+LinkedHashMap(accessOrder=true) + removeEldestEntry: A B C, get A, put D -&gt; [C, A, D]: OK
+threads: one lock, LRU: 8 x 5000 puts and reads, capacity 500; largest size seen 500; every key is either cached or removed exactly once: OK
+threads: one lock, LFU: 8 x 5000 puts and reads, capacity 500; largest size seen 500; every key is either cached or removed exactly once: OK
+threads: 16 segments, LRU each: 8 x 5000 puts and reads, capacity 512; largest size seen 512; every key is either cached or removed exactly once: OK
+stampede: 100 threads on 5 keys -&gt; 5 loads (1 per key); naive check-then-load -&gt; 100 loads; a failing load is shared by 20 waiters and retried after; other keys are served during a load: OK
+LocalCache: OK</code></pre>
+<p>
+  The last stampede check proves that the load runs without the cache's lock: while one thread's loader is blocked
+  waiting for a signal, the main thread reads another key and only then sends the signal. If the loader held the
+  lock, the read would block, the loader would time out, and the assertion would fail. The Python file runs the same
+  checks, with 3,000 puts per thread, and also checks <code>functools.lru_cache</code> and
+  <code>OrderedDict.move_to_end</code>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  An in-memory library has no tables: the database is whatever the loader reads, and the cache must never be the
+  only copy of anything. What the service exposes instead is a way to <b>see</b> the cache and a way to <b>clear</b>
+  it.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>What</th><th>How</th><th>Why</th></tr>
+  <tr><td>Metrics</td><td>Publish <code>stats()</code> as gauges and counters (hits, misses, hit rate, evictions, load time) on the service's metrics endpoint, for example through Micrometer and Prometheus.</td><td>A falling hit rate or rising evictions means the cache is too small or the TTL too short. Track the ratio, not only the totals.</td></tr>
+  <tr><td>Admin invalidate</td><td><code>DELETE /admin/caches/{name}/keys/{key}</code> and <code>DELETE /admin/caches/{name}</code>, behind admin authentication, returning 204.</td><td>After a bad data fix, operations can drop stale entries without a restart. Spring Boot's actuator has a <code>caches</code> endpoint that lists caches and clears them with <code>DELETE /actuator/caches</code>.</td></tr>
+  <tr><td>Configuration</td><td>Size, TTL and policy per cache name in the service's configuration file.</td><td>Tuning without a code change.</td></tr>
+</table>
+</div>
+<p>
+  With several servers, an admin invalidate on one server leaves the others stale. That is where a shared cache or an
+  invalidation message comes in: the system-design hand-over in <a href="#extensions">extensions</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Inserting first, then evicting</strong>, so LFU throws out the key it just stored.</li>
+  <li><strong>Forgetting that an LRU read is a write</strong>, and protecting <code>get</code> with a read lock or no lock.</li>
+  <li><strong>Calling the loader while holding the cache's lock</strong>, so one slow query stops every other key.</li>
+  <li><strong>"getIfPresent, then load, then put"</strong> with no single-flight, so a hot key's expiry sends hundreds of identical queries.</li>
+  <li><strong>A failed load that never completes the future</strong>, so every waiter hangs.</li>
+  <li><strong>Calling removal listeners under the lock</strong>, or letting a listener's exception escape from <code>put</code>.</li>
+  <li><strong>Serving an expired value</strong> because expiry only runs in a background sweep.</li>
+  <li><strong>Only lazy expiry</strong>, so keys nobody reads again stay in memory for ever.</li>
+  <li><strong>Reading the wall clock</strong> (<code>System.currentTimeMillis</code>) for deadlines, so a clock correction expires everything, and tests must sleep.</li>
+  <li><strong>Allowing null values</strong>, so a stored null and a miss look the same.</li>
+  <li><strong>A subclass per policy</strong>, or a <code>switch</code> on the policy name inside the cache.</li>
+  <li><strong>Updating the cache on a write</strong> instead of invalidating it, which can leave an old value after two racing writes.</li>
+  <li><strong>Re-deriving the linked list for twenty minutes</strong> in an LLD round, and having no time left for the interface, expiry and threads.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-linkedhashmap"><summary><span class="badge easy">easy</span> Can you build an LRU cache with the standard library alone? · follow-up</summary>
+<div class="sol-body">
+<p>"In Java, yes: <code>LinkedHashMap</code> keeps a doubly linked list through its entries. The constructor flag
+<code>accessOrder = true</code> moves an entry to the end on every <code>get</code>, and overriding
+<code>removeEldestEntry</code> evicts the first one after a put:"</p>
+<pre class="code"><code>Map&lt;String, Integer&gt; lru = new LinkedHashMap&lt;&gt;(16, 0.75f, true) {
+    @Override protected boolean removeEldestEntry(Map.Entry&lt;String, Integer&gt; eldest) {
+        return size() &gt; 3;
+    }
+};
+// put A, B, C; get A; put D  -&gt;  keys in order [C, A, D]: B was evicted</code></pre>
+<p>"In Python, <code>functools.lru_cache(maxsize=…)</code> caches a function's results, and
+<code>cache_info()</code> reports hits and misses. For a key-value cache, an <code>OrderedDict</code> with
+<code>move_to_end(key)</code> on use and <code>popitem(last=False)</code> to evict is the same structure."</p>
+<p>"Both are single-threaded and have no TTL, no loader and no listener. They are a good warm-up answer; the library
+on this page adds the rest. The main method of each file checks these recipes."</p>
+</div></details>
+
+<details class="sol" id="q-access-expiry"><summary><span class="badge easy">easy</span> Expire after write, or after the last access? · follow-up</summary>
+<div class="sol-body">
+<p>"After write bounds how stale a value can be: a price cached at 10:00 with a 10-minute TTL is wrong for at most
+10 minutes. After access keeps an entry alive while it is being used, which suits sessions: log out after 30
+minutes of no activity. Its risk is that a hot key is never reloaded, so its value can be days old."</p>
+<p>"In my design it is one more expiry rule: on each hit, the cache moves <code>expiresAt</code> to
+<code>now + ttl</code>. Caffeine and Guava offer both, <code>expireAfterWrite</code> and
+<code>expireAfterAccess</code>, and you can set both on one cache."</p>
+</div></details>
+
+<details class="sol" id="q-negative"><summary><span class="badge medium">medium</span> A crawler requests user ids that do not exist. Every request reaches the database. What do you do? · follow-up</summary>
+<div class="sol-body">
+<p>"Each miss loads, the loader returns nothing, and nothing is cached, so the next request for the same id goes to
+the database again. I'd cache the 'not found' answer, called <b>negative caching</b>: store a marker value such as
+<code>Optional.empty()</code> or a <code>NotFound</code> object with a short TTL, say 30 seconds, so a user created a
+minute later is not hidden for long. With an expiry policy per entry, that is one lambda:
+<code>(k, v) -&gt; v == NOT_FOUND ? 30_000 : 600_000</code>."</p>
+<p>"That stops repeats of the same id. A stream of different made-up ids needs a different tool: a Bloom filter of
+the ids that exist, in front of the cache (DSA page 31 covers this under cache penetration), or rate limiting the
+client."</p>
+</div></details>
+
+<details class="sol" id="q-rwlock"><summary><span class="badge medium">medium</span> Your read-heavy cache uses one lock. Why not a ReadWriteLock? · follow-up</summary>
+<div class="sol-body">
+<p>"Because an LRU hit changes the list: it moves the key to the newest end. LFU changes a count. So every read is a
+write to the policy and needs the write lock, and the read lock would never be taken. The hit counter changes on
+every read too."</p>
+<p>"If I measured real contention on the one lock, I'd split the cache into segments with their own locks, and accept
+LRU that is exact only per segment. Past that, I'd use a library that keeps values in a concurrent map and applies
+reads to the order in batches, giving up exact LRU so that reads take no lock."</p>
+</div></details>
+
+<details class="sol" id="q-lfu-old"><summary><span class="badge medium">medium</span> LFU kept last month's popular key for ever. How do you fix it? · follow-up</summary>
+<div class="sol-body">
+<p>"Counts only go up, so a key used ten thousand times last month outranks today's hot keys. The usual fix is
+<b>ageing</b>: every so often, halve every count, so old popularity fades. Another is to count only within a window.
+DSA page 31 describes how W-TinyLFU, the policy inside Caffeine, ages its frequency sketch this way and adds a small
+LRU window so a new key gets a chance."</p>
+<p>"In my design both are changes inside <code>LfuPolicy</code> only. Nothing else in the cache knows how counts
+work."</p>
+</div></details>
+
+<details class="sol" id="q-library"><summary><span class="badge easy">easy</span> Would you write this cache at work? · follow-up</summary>
+<div class="sol-body">
+<p>"Usually not. In Java I'd use Caffeine, which has a builder much like this one: <code>maximumSize</code>,
+<code>expireAfterWrite</code>, <code>refreshAfterWrite</code>, a removal listener with a cause, <code>recordStats</code>,
+and <code>get(key, loader)</code> that loads once per key. Guava's cache is the older choice, and its own documentation
+points new code to Caffeine. In Python I'd use <code>functools.lru_cache</code> for function results, or a small class
+like this one when I need a TTL."</p>
+<p>"Writing it in the interview shows that I know what those libraries do for me: the eviction structures, why reads
+need care under threads, lazy expiry, and the stampede. That is what lets me configure them well."</p>
+</div></details>
+
+<details class="sol" id="q-scan"><summary><span class="badge medium">medium</span> A nightly report reads every product once, and the next morning the cache hit rate is terrible. Why? · follow-up</summary>
+<div class="sol-body">
+<p>"That is a <b>scan</b>. Under LRU each product the report reads becomes the newest entry, so the scan pushes out
+every hot key, and the morning traffic misses until they are loaded again. Fixes, from cheapest: let the report
+bypass the cache with <code>getIfPresent</code> plus a direct load that is not stored; give it its own cache; or
+switch the policy to one that resists scans, such as LFU or an admission filter like W-TinyLFU, where a key read once
+does not displace a key read a hundred times."</p>
+<p>"With the policy as a strategy, the last option is a configuration change."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How do you test a cache with threads and time in it? · follow-up</summary>
+<div class="sol-body">
+<p>"Time first: the clock is injected, so the expiry tests use a <code>FakeClock</code> and call
+<code>advance</code>: write at 0, read at 12 seconds with a 10-second TTL, check the entry is gone and the listener
+heard EXPIRED. No sleeps. Each policy gets its own small tests on a known request sequence."</p>
+<p>"For threads I test invariants, not timings: many threads put unique keys and read random ones while a watcher
+reads the size. Afterwards the size never went above capacity, no read returned another key's value, and every key
+is either in the cache or was reported removed exactly once. For the stampede, 100 threads miss 5 keys behind a slow
+loader, and the loader must run exactly 5 times. A barrier in the naive version proves the test can fail."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why does an LRU cache need the write lock even for get?</summary>
+<p>A hit moves the key to the newest end of the recency list. That is several pointer changes to shared state, and
+two threads doing it at once can break the list. So every read changes the policy, and a read lock gives no
+benefit.</p></details>
+
+<details class="check"><summary>Under LFU with capacity 3, A has been used 3 times, B and C twice each. You put D. Which key goes, and what goes wrong if you insert D first?</summary>
+<p>B goes: the lowest count is 2, and B reached it before C. If D were inserted first, it would start at count 1,
+the lowest in the cache, and the policy would pick D itself as the victim: the new value would vanish at once.
+Making room before inserting avoids that for every policy.</p></details>
+
+<details class="check"><summary>An entry's TTL ended 5 minutes ago and nobody has read it. Is it in memory? Is it ever served?</summary>
+<p>With lazy expiry only, it is still in memory, but it is never served: the next read checks the deadline and
+removes it. The sweep exists to remove such entries without waiting for a read.</p></details>
+
+<details class="check"><summary>100 threads miss key K at once. Which single operation decides which of them loads it?</summary>
+<p><code>putIfAbsent(K, future)</code> on the in-flight map. It is atomic, so exactly one thread sees no previous
+value and runs the loader; the other 99 get that thread's future and wait on it.</p></details>
+
+<details class="check"><summary>Why is the removal listener called after the lock is released?</summary>
+<p>A listener is someone else's code. If it is slow (a log write) it would stall every thread waiting for the lock,
+and if it calls back into the cache it could deadlock. The removals are collected under the lock and delivered
+after it.</p></details>
+
+<details class="check"><summary>What changes in the code to switch a cache from LRU to LFU?</summary>
+<p>One argument to the builder: <code>.policy(LfuPolicy::new)</code>. <code>LocalCache</code> only talks to the
+<code>EvictionPolicy</code> interface.</p></details>
+
+<details class="check"><summary>Why does the test clock never go backwards, and why does production use System.nanoTime?</summary>
+<p>Deadlines are "now + TTL", so time going backwards would revive expired entries, and a jump forward would expire
+everything. <code>System.nanoTime</code> is monotonic: it measures elapsed time and ignores changes to the wall
+clock.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Cache</dt><dd>A small, fast store of copies of data whose real home is slower, such as a database.</dd>
+  <dt>Hit, miss</dt><dd>A hit finds the key in the cache; a miss does not, and the value must be loaded.</dd>
+  <dt>Hit rate</dt><dd>Hits divided by all lookups. 0.9 means 9 of 10 reads were served from memory.</dd>
+  <dt>Eviction</dt><dd>Removing an entry because the cache is full.</dd>
+  <dt>LRU, LFU, FIFO</dt><dd>Least recently used, least frequently used, first in first out: three rules for picking the entry to evict.</dd>
+  <dt>Victim</dt><dd>The entry the eviction rule picks to remove.</dd>
+  <dt>TTL (time to live)</dt><dd>How long an entry may be served after it was written.</dd>
+  <dt>Lazy expiry</dt><dd>Checking an entry's deadline when it is read, and removing it then if it has passed.</dd>
+  <dt>Sweep</dt><dd>A periodic task that removes every expired entry, read or not.</dd>
+  <dt>Monotonic clock</dt><dd>A clock that only moves forward, unaffected by changes to the time of day.</dd>
+  <dt>Loader</dt><dd>The function the cache calls to fetch a missing value.</dd>
+  <dt>Future</dt><dd>A holder for a result that will arrive later; threads can wait on it.</dd>
+  <dt>Cache stampede</dt><dd>Many requests missing the same key at once, each starting the same slow load. Also called a thundering herd.</dd>
+  <dt>Single flight</dt><dd>Letting one request load a key while the others wait for its result.</dd>
+  <dt>Negative caching</dt><dd>Caching the answer "this key does not exist", usually with a short TTL.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here the eviction and expiry rules.</dd>
+  <dt>Observer</dt><dd>A pattern where objects register to be told when something happens: here, removals.</dd>
+  <dt>Decorator, proxy</dt><dd>A wrapper with the same interface as the object it wraps, which adds behaviour or controls access: here, a caching layer.</dd>
+  <dt>Builder</dt><dd>An object that collects settings step by step and then creates a valid object.</dd>
+  <dt>Lock striping, segment</dt><dd>Splitting data into parts, each with its own lock; a key's hash picks its part.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Write-through, write-behind</dt><dd>Writing to the database before caching, or caching first and writing to the database later from a queue.</dd>
+  <dt>Refresh ahead</dt><dd>Reloading a value in the background before it expires, while the old value is still served.</dd>
+  <dt>Actor, use case</dt><dd>Someone or something outside the software that uses it; one thing an actor wants done.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="25-room-booking.html"><div class="dir">← Previous</div><div class="name">25 · Design a hotel or meeting-room booking system</div></a>
+  <a class="next" href="27-rate-limiter.html"><div class="dir">Next →</div><div class="name">27 · Rate limiter library</div></a>
+</div>
+
+</div>
+</body>
+</html>

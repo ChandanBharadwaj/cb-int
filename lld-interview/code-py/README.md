@@ -35,3 +35,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 23 Design a parking lot | `parking_lot.py` |
 | 24 Design a movie ticket booking system | `movie_booking.py` |
 | 25 Design a hotel or meeting-room booking system | `room_booking.py` |
+| 26 Design an LRU/LFU cache with expiry | `local_cache.py` |
