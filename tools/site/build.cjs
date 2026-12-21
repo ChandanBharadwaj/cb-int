@@ -165,6 +165,8 @@ function inject() {
     if (rel === 'index.html' || rel.endsWith('404.html')) continue;   // landing loads it itself; 404s are standalone
     let html = fs.readFileSync(f, 'utf8');
     if (html.includes('data-cb-global') || html.includes('data-cb-redirect')) continue;
+    // Runbook pages link to the atlases by repo path (checked locally); point them at the deployed folders.
+    if (/^(dsa|lld)-interview\//.test(rel)) html = html.replace(/(href="(?:\.\.\/)+)docs\//g, '$1atlas/').replace(/(href="(?:\.\.\/)+)cb-sys-design\/docs\//g, '$1cb-sys-design/');
     const src = path.relative(path.dirname(f), nav).split(path.sep).join('/');
     const tag = '<script src="' + src + '" defer data-cb-global></script>';
     const i = html.toLowerCase().lastIndexOf('</body>');
