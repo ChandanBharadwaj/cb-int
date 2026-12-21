@@ -1,0 +1,1263 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>12 · Contracts, errors, extensibility and testing — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/12-contracts-testing.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Contracts, errors, extensibility and testing</h1>
+<p class="subtitle">A wallet that accepts a negative amount, a failure that is reported as success, a new feature that means editing ten classes, a test that needs a real database and waits until midnight. These are four faces of one question: what does each method promise, and how does it say no? This page shows how to write those promises down, how errors should travel, where to leave room for new features, and how to design classes so tests can run in milliseconds.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">wallets and payments · Objects.requireNonNull · sealed results · Spring DataAccessException · ServiceLoader · java.time.Clock · JUnit 5 and Mockito · pytest and unittest.mock</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Give every method a <b>contract</b>: what it needs (<b>preconditions</b>), what it promises (<b>postconditions</b>) and what is always true of its object (<b>invariants</b>). Check inputs <b>at the edges</b> and turn raw data into <b>value objects that cannot be invalid</b>. Return a <b>result</b> for outcomes the business expects ("not enough balance") and <b>throw</b> for bugs and broken infrastructure, <b>translating</b> low-level exceptions at each layer boundary and never swallowing them. Judge a design by "to add a new X, which classes change?". Pass time, ids and the outside world in through <b>seams</b>, so a test can hand in a <b>fake</b>.</p>
+  <div class="facts">
+    <div class="fact"><b>3 promises</b><span>precondition (caller's duty), postcondition (method's duty), invariant (always true).</span></div>
+    <div class="fact"><b>2 error paths</b><span>a result for expected "no"s, an exception for bugs and outages.</span></div>
+    <div class="fact"><b>1 new class</b><span>is what a new channel should cost: no existing class opened.</span></div>
+    <div class="fact"><b>1 ms</b><span>a midnight-reset test with a fake clock; with the real clock, up to a day of waiting.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+<p>
+  You should be able to read Java classes, records and interfaces (<a href="03-oop-essentials.html">page 03</a>). Four
+  earlier ideas come back here, each with a one-line reminder where it is used:
+</p>
+<ul>
+  <li>An <a href="04-modelling-a-domain.html#invariants">invariant</a> (page 04) is a rule that must be true every time anyone looks, such as "a balance is never below zero". A <a href="04-modelling-a-domain.html#value-rules">value object</a> is an object that is only its value, like ₹250.</li>
+  <li>The <a href="05-design-principles.html#lsp-contract">contract rules of Liskov substitution</a> (page 05) say what a subclass may change about its parent's promises. This page is about writing those promises in the first place.</li>
+  <li><a href="09-modern-patterns.html#di">Dependency injection</a> (page 09) means a class receives its helpers through the constructor instead of building them. It is what makes the test seams on this page possible.</li>
+  <li><a href="10-state-lifecycles.html#illegal-refuse">Page 10</a> already compared an exception and a result for one case: refusing an illegal state change. Here the same choice is made for errors in general.</li>
+</ul>
+<p>
+  One example runs through the whole page: <b>a digital wallet</b>. Asha has ₹1,000. She sends ₹250 to Ravi through
+  an app. The request arrives at an API, a <code>TransferService</code> checks the rules, two <code>Wallet</code> objects
+  change, the result is saved, and Asha gets a receipt by SMS. Every idea on the page is shown on that one transfer.
+  The code is in <a href="#run">three runnable Java files and their Python versions</a>.
+</p>
+<p>
+  Related pages in the Interview Atlas go deeper on the language side:
+  <a href="../../docs/java/exceptions.html">Java exceptions done right</a>,
+  <a href="../../docs/java/sealed-pattern-matching.html">sealed types and pattern matching</a>,
+  <a href="../../docs/java/optional.html"><code>Optional</code></a>,
+  <a href="../../docs/python/exceptions-basics.html">Python errors and exceptions</a>,
+  <a href="../../docs/python/errors-logging.html">Python exceptions and logging</a>,
+  <a href="../../docs/python/pytest.html">testing with pytest</a>,
+  <a href="../../docs/spring/errors-validation.html">Spring errors and validation</a> and
+  <a href="../../docs/spring/boot-testing.html">testing in Spring Boot</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="contracts">Method contracts</h2>
+
+<h3 id="contract-words">Preconditions, postconditions and invariants</h3>
+<p>
+  Without written promises, every method has to guess. <code>debit(amount)</code> receives −50. Should it refuse? Add
+  50? Crash? The author of the caller thinks the wallet checks; the author of the wallet thinks the caller checks. In
+  the end nobody checks, and Ravi's balance goes negative three calls later, far from the line that caused it.
+</p>
+<p>
+  A <dfn>contract</dfn> is the written agreement between a method and the code that calls it. The idea, and the name
+  <i>design by contract</i>, come from Bertrand Meyer and his language Eiffel. It has three parts:
+</p>
+<ul>
+  <li>A <dfn>precondition</dfn> is what must be true <b>before</b> the call; it is the caller's duty. "<code>amount</code> is not null, is more than zero, and the wallet holds at least that much."</li>
+  <li>A <dfn>postcondition</dfn> is what the method promises is true <b>after</b> it returns normally; it is the method's duty. "The balance went down by exactly <code>amount</code>."</li>
+  <li>A <dfn>class invariant</dfn> is what is true of the object <b>between</b> any two public calls, whatever was called. "The balance is never below zero, and it equals the sum of the ledger entries."</li>
+</ul>
+<div class="analogy">
+  <div class="ico">🛗</div>
+  <div>
+    <div class="t">A lift in an office building</div>
+    <p>The sign says "at most 8 people": that is a precondition, and it is the passengers' duty. Press 5 and the lift
+    stops at floor 5 with the doors open: that is the postcondition, the lift's duty. And at no moment, whatever anyone
+    presses, do the doors open between floors: that is the invariant. If the ninth person squeezes in, the lift may
+    refuse to move. It does not have to carry them safely anyway.</p>
+  </div>
+</div>
+<p>Here is the wallet with all three written in code, from <code>WalletContracts.java</code>:</p>
+<pre class="code"><code>static final class Wallet {
+    private final AccountId id;
+    private Money balance = Money.ZERO;
+    private final List&lt;Long&gt; ledger = new ArrayList&lt;&gt;();   // + credit, - debit, in paise
+
+    /* precondition: amount is not null, not zero, and canDebit(amount) */
+    void debit(Money amount) {
+        Objects.requireNonNull(amount, "amount");                  // guard clauses first
+        if (amount.isZero()) throw new IllegalArgumentException("amount must be more than zero");
+        if (!canDebit(amount)) throw new IllegalStateException("caller broke the precondition");
+
+        Money before = balance;
+        balance = balance.minus(amount);
+        ledger.add(-amount.paise());
+
+        assert balance.plus(amount).equals(before) : "postcondition";   // checked when run with -ea
+        checkInvariant();
+    }
+
+    /* the class invariant: true after every public method */
+    void checkInvariant() {
+        long sum = 0;
+        for (long e : ledger) sum += e;
+        if (balance.paise() != sum) throw new IllegalStateException("invariant broken");
+    }
+}</code></pre>
+<p>
+  Read it top to bottom. The first three lines are <dfn>guard clauses</dfn>: checks at the very top of a method that
+  leave at once when something is wrong, so the rest of the body can assume everything is fine. Then the work. Then
+  the method checks its own promise (the postcondition) and the object's rule (the invariant). "balance never below
+  zero" needs no line of its own here: <code>Money</code> cannot hold a negative number, as the next sections show.
+</p>
+<p>
+  A broken precondition is <b>the caller's bug</b>, so the method throws, loudly. A broken postcondition or invariant
+  is <b>the method's own bug</b>. Both are programming errors, not business outcomes. That difference decides which
+  error style to use, in <a href="#errors">the next part</a>.
+</p>
+
+<h3 id="contract-edges">Validate at the edges, trust inside</h3>
+<p>
+  Should every method check every argument? If each of the five layers between the API and the wallet checks that
+  the amount is positive, the same rule is written five times and drifts apart. If none of them checks, bad data
+  travels until something breaks in a strange place.
+</p>
+<p>
+  The usual answer: <b>check thoroughly at the edges, and trust inside</b>. An <dfn>edge</dfn> (or boundary) is any
+  place where data enters code you control from code you do not: an HTTP request, a message from a queue, a file, a
+  row read from a database another team writes to, the public methods of a library. At the edge, raw text and numbers
+  are checked once and turned into types that can only hold valid values. Inside, methods receive those types and do
+  not repeat the checks. Constructors and public methods of domain classes are small edges too: they protect the
+  object's own invariant, because they cannot know who will call them next year.
+</p>
+<figure class="fig">
+<svg viewBox="0 0 440 230" role="img" aria-label="Three rings: raw data at the API edge is parsed into value objects; the service checks business rules; the domain objects check preconditions and invariants">
+  <defs><marker id="p12ax" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <rect class="f-box s" x="10" y="10" width="420" height="210" rx="14"/>
+  <text class="f-t" x="24" y="34">API edge</text>
+  <text class="f-s" x="24" y="52">raw text → Money, AccountId</text>
+  <rect class="f-box y" x="40" y="66" width="360" height="146" rx="12"/>
+  <text class="f-t" x="54" y="90">TransferService</text>
+  <text class="f-s" x="54" y="108">business rules → a result</text>
+  <rect class="f-box g" x="70" y="122" width="300" height="80" rx="10"/>
+  <text class="f-t" x="84" y="146">Wallet, Money</text>
+  <text class="f-s" x="84" y="164">preconditions, invariants</text>
+  <text class="f-s" x="84" y="184">only valid types get here</text>
+  <path class="f-line" d="M330,30 L330,140" marker-end="url(#p12ax)"/>
+  <text class="f-s" x="338" y="60">"250"</text>
+</svg>
+<figcaption>Each ring checks a different kind of rule, once. Raw data is turned into types at the outer edge, so inner code never sees a string where it expects money.</figcaption>
+</figure>
+<p>
+  Try it. Type an amount the way a client would send it, pick the payee, and switch between checks at the edges and
+  checks only deep inside. Watch where each bad input is stopped, and how much has changed by then.
+</p>
+<figure class="viz" data-viz="p12-contract" data-title="Contract checker: where is a bad transfer stopped?"
+        data-hint="Asha starts with ₹1,000 and Ravi with ₹0. Try each quick input with checks at the edges, then the same with checks only deep inside."></figure>
+<p>
+  With checks at the edges, every bad input is stopped <b>before anything changed</b>, and each with its own clear
+  answer: 400 for text that is not money, 404 for a missing account, 409 or 422 for a business rule. With checks only
+  deep inside, the same inputs are stopped late (a negative amount gets as far as the invariant, after both balances
+  changed), as a crash (500 for "abc"), or not at all (a ₹0 transfer sails through).
+</p>
+
+<h3 id="contract-guards">Guard clauses, <code>requireNonNull</code> and <code>assert</code></h3>
+<p>Java and Python give you a few tools for writing preconditions. Each has a job:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Tool</th><th>Use it for</th><th>What it throws</th></tr>
+  <tr><td><code>Objects.requireNonNull(x, "x")</code></td><td>"must not be null" on arguments, especially in constructors</td><td><code>NullPointerException</code> with your message, at the line that received the null, not three calls later</td></tr>
+  <tr><td><code>if (…) throw new IllegalArgumentException(…)</code></td><td>a bad argument value: negative amount, empty name</td><td><code>IllegalArgumentException</code></td></tr>
+  <tr><td><code>if (…) throw new IllegalStateException(…)</code></td><td>the object is in the wrong state for this call: debit on a frozen wallet</td><td><code>IllegalStateException</code></td></tr>
+  <tr><td><code>Objects.checkIndex(i, n)</code> (Java 9+)</td><td>an index inside a range</td><td><code>IndexOutOfBoundsException</code></td></tr>
+  <tr><td><code>assert cond : "msg"</code></td><td>your own postconditions and internal "this cannot happen" checks</td><td><code>AssertionError</code>, but <b>only</b> when the JVM runs with <code>-ea</code></td></tr>
+  <tr><td>Python <code>raise ValueError</code> / <code>TypeError</code></td><td>a bad value / a value of the wrong type</td><td>the same idea as the two Java exceptions above</td></tr>
+</table>
+</div>
+<p>
+  Java assertions are <b>off by default</b>, and Python removes <code>assert</code> statements when run with
+  <code>python -O</code>. So never use <code>assert</code> to check arguments of a public method: in production the
+  check silently disappears. Oracle's guide to assertions gives the same advice. Use <code>assert</code> for the method's own promises, which a
+  correct program never breaks; use exceptions for the caller's duties, which a wrong caller will break. (The code
+  files on this page refuse to run without <code>-ea</code> for exactly this reason: their tests are asserts.)
+</p>
+<p>
+  A guard clause is also a style. Compare a method that nests its happy path inside three <code>if</code>s with one that
+  leaves early on each problem: the second reads top to bottom, with the real work unindented at the end.
+</p>
+
+<h3 id="parse">Value objects that cannot be invalid: "parse, don't validate"</h3>
+<p>
+  The checks above still leave one problem. If an amount travels as a <code>long</code>, every method that receives a
+  <code>long</code> must wonder whether someone already checked it. The fix is to give the checked value its own type.
+  A <code>Money</code> can only be built through a constructor that refuses negatives, so any <code>Money</code> you
+  hold is valid. Not because someone remembered to check it, but because no invalid one can exist.
+</p>
+<p>
+  The phrase for this is <dfn>parse, don't validate</dfn>, from Alexis King's well-known 2019 essay. To
+  <i>validate</i> is to check raw data and keep passing the raw data around. To <i>parse</i> is to check it once and
+  return a new, more precise type that carries the proof. After <code>Money.parse("250.50")</code>, the rest of the
+  code holds a <code>Money</code>, not a string it must re-check.
+</p>
+<pre class="code"><code>record Money(long paise) {
+    Money {                                          // compact constructor: the one gate
+        if (paise &lt; 0) throw new IllegalArgumentException("money cannot be negative: " + paise);
+    }
+    static Money parse(String text) {                // raw text in, Money (or an exception) out
+        Objects.requireNonNull(text, "amount text");
+        String t = text.trim();
+        if (!TEXT.matcher(t).matches())              // \d{1,9}(\.\d{1,2})?
+            throw new IllegalArgumentException("not an amount in rupees: '" + text + "'");
+        /* ... split rupees and paise ... */
+    }
+    Money minus(Money o) { return new Money(paise - o.paise); }   // a negative result cannot exist
+}
+
+record AccountId(String value) {
+    AccountId {
+        Objects.requireNonNull(value, "account id");
+        if (!FORM.matcher(value).matches())          // AC-\d{4}
+            throw new IllegalArgumentException("account id must look like AC-1234: '" + value + "'");
+    }
+}
+
+// the service signature now says what it needs, and cannot be called with nonsense
+TransferResult transfer(AccountId from, AccountId to, Money amount)</code></pre>
+<details>
+<summary>The same value objects in Python</summary>
+<pre class="code"><code>@dataclass(frozen=True)
+class Money:
+    paise: int
+
+    def __post_init__(self) -&gt; None:
+        if not isinstance(self.paise, int) or isinstance(self.paise, bool):
+            raise TypeError(f"paise must be an int, got {self.paise!r}")
+        if self.paise &lt; 0:
+            raise ValueError(f"money cannot be negative: {self.paise}")
+
+    @staticmethod
+    def parse(text: str) -&gt; "Money":
+        t = text.strip()
+        if not re.fullmatch(r"\d{1,9}(\.\d{1,2})?", t):
+            raise ValueError(f"not an amount in rupees: {text!r}")
+        whole, _, frac = t.partition(".")
+        return Money(int(whole) * 100 + int((frac + "00")[:2]))</code></pre>
+<p>A frozen dataclass checks its rule in <code>__post_init__</code>, which runs after the generated constructor.
+Python does not check type hints at run time, so the <code>isinstance</code> check is what stops
+<code>Money(2.5)</code>.</p>
+</details>
+<p>
+  This also fixes a smell from <a href="09-modern-patterns.html#smell-primitive">page 09: primitive obsession</a>, where
+  money is a bare <code>double</code> and account ids are bare strings that can be swapped by mistake.
+  <code>transfer(AccountId, AccountId, Money)</code> cannot be called with the amount and the account the wrong way
+  round; <code>transfer(String, String, long)</code> can.
+</p>
+<div class="usedin"><span class="k">Used in</span><span><code>java.time</code>: <code>LocalDate.of(2026, 2, 30)</code> throws, so no invalid date exists</span><span><code>java.util.UUID.fromString</code></span><span><code>List.of(…)</code> refuses null elements</span><span>Spring: <code>@Valid</code> with <code>@NotNull</code>, <code>@Positive</code> on request bodies, which answers 400 at the edge</span><span>FastAPI and pydantic: request models parsed at the edge, 422 on failure</span></div>
+<p>
+  <b>When not to.</b> Do not repeat the same check at every layer "to be safe"; it hides which layer owns the rule.
+  Do not wrap every <code>int</code> in its own type: a value type pays off when the value has rules (money,
+  ids, email addresses, date ranges) or is easy to mix up. And a private helper called only by already-checked code
+  need not re-check its arguments.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="errors">Exceptions or result types</h2>
+
+<h3 id="errors-kinds">Three kinds of failure</h3>
+<p>
+  "Something went wrong" covers very different things. Before choosing how an error travels, sort it into one of
+  three bins:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Kind</th><th>Wallet example</th><th>Who can fix it</th><th>How it travels</th></tr>
+  <tr><td><b>Expected business outcome</b></td><td>not enough balance; daily limit reached; account frozen</td><td>the user, by choosing a smaller amount</td><td>a <b>result</b> value the caller must look at</td></tr>
+  <tr><td><b>Programming error</b> (a bug)</td><td><code>null</code> where an account was required; debit called without checking the balance; invariant broken</td><td>a developer, by changing code</td><td>an <b>unchecked exception</b>, loud and early</td></tr>
+  <tr><td><b>Environment failure</b></td><td>database down; SMS provider timing out; disk full</td><td>nobody right now; retry later, or operations staff</td><td>an <b>exception</b>, translated into a domain one at the layer boundary</td></tr>
+</table>
+</div>
+<p>
+  The test: <b>is this "no" a normal part of the business?</b> Insufficient balance happens many times a day to honest
+  users. It deserves a type in the method's signature and a friendly message. A null account id never happens in a
+  correct program. It deserves a stack trace that leads a developer to the bug.
+</p>
+
+<h3 id="errors-result">A sealed result type</h3>
+<p>
+  A <dfn>result type</dfn> is a return type that can hold either the success value or a description of the refusal.
+  In Java 21 a <dfn>sealed interface</dfn> lists every allowed implementation, so the compiler knows the complete set
+  (reminder: <a href="03-oop-essentials.html#sealed">page 03</a>). Records make each case one line:
+</p>
+<pre class="code"><code>enum Reason { SAME_ACCOUNT, ACCOUNT_FROZEN, INSUFFICIENT_FUNDS }
+
+sealed interface TransferResult permits Done, Rejected {}
+record Done(Money fromBalance, Money toBalance) implements TransferResult {}
+record Rejected(Reason reason, String detail) implements TransferResult {}
+
+TransferResult transfer(AccountId from, AccountId to, Money amount) {
+    Objects.requireNonNull(from, "from");                        // a bug: exception
+    if (from.equals(to)) return new Rejected(Reason.SAME_ACCOUNT, "cannot send money to the same account");
+    Wallet a = wallets.find(from).orElseThrow(() -&gt; new AccountNotFoundException(from));
+    Wallet b = wallets.find(to).orElseThrow(() -&gt; new AccountNotFoundException(to));
+    if (a.frozen()) return new Rejected(Reason.ACCOUNT_FROZEN, from.value() + " is frozen");
+    if (!a.canDebit(amount))                                     // expected: result
+        return new Rejected(Reason.INSUFFICIENT_FUNDS, "balance " + a.balance() + " is less than " + amount);
+    a.debit(amount);
+    b.credit(amount);
+    wallets.save(a);
+    wallets.save(b);
+    return new Done(a.balance(), b.balance());
+}
+
+// the caller: a switch with no default must name every case
+return switch (service.transfer(from, to, amount)) {
+    case Done d -&gt; new Response(200, "sent; your balance is " + d.fromBalance());
+    case Rejected x when x.reason() == Reason.INSUFFICIENT_FUNDS -&gt; new Response(422, x.detail());
+    case Rejected x -&gt; new Response(409, x.detail());
+};</code></pre>
+<details>
+<summary>The same result type in Python</summary>
+<pre class="code"><code>@dataclass(frozen=True)
+class Done:
+    from_balance: Money
+    to_balance: Money
+
+@dataclass(frozen=True)
+class Rejected:
+    reason: Reason
+    detail: str
+
+TransferResult = Done | Rejected
+
+match service.transfer(src, dst, amount):
+    case Done(from_balance=b):
+        return Response(200, f"sent; your balance is {b}")
+    case Rejected(Reason.INSUFFICIENT_FUNDS, detail):
+        return Response(422, detail)
+    case Rejected(_, detail):
+        return Response(409, detail)
+    case other:
+        assert_never(other)      # a type checker (mypy, pyright) flags a missing case here</code></pre>
+<p>Python has no sealed keyword. A union of frozen dataclasses plays the same role, and
+<code>typing.assert_never</code> (Python 3.11+) lets a type checker report a case you forgot. The interpreter itself
+does not check this before running.</p>
+</details>
+<p>
+  Is it better than an exception? It depends on what the caller does. The widget puts the same "₹5,000 from a ₹1,000
+  wallet" through both styles, with a careful caller, a forgetful one and a careless one.
+</p>
+<figure class="viz" data-viz="p12-result" data-title="Exception or result: what happens when the caller forgets?"
+        data-hint="Pick a style, then step the caller from Handles it to Ignores it. Watch the Compiles? and Asha sees boxes."></figure>
+<p>
+  The pattern to remember: a forgotten <b>exception</b> fails loudly (a 500 and a stack trace), and a forgotten case of
+  a <b>sealed result</b> fails at compile time. Both styles fail silently only when the caller actively throws the
+  information away: an empty <code>catch</code>, or a dropped return value. So the guidance is:
+</p>
+<div class="decide">
+  <div><span>The "no" is a normal business answer the user can act on (balance, limit, slot taken)</span><span>→</span><span>a sealed <b>result</b></span></div>
+  <div><span>The "no" means the caller has a bug (null, wrong state, broken invariant)</span><span>→</span><span>an unchecked <b>exception</b></span></div>
+  <div><span>The world failed (database, network, disk)</span><span>→</span><span>an <b>exception</b>, translated at the boundary</span></div>
+  <div><span>"Not found" for a lookup that is often empty</span><span>→</span><span><code>Optional</code> (Java) or <code>X | None</code> (Python)</span></div>
+</div>
+<p>
+  <code>Optional</code> is a small result type for one case: "there may be nothing". It was designed mainly as a return
+  type, not for fields or parameters, and it carries no reason. When the caller needs to know <i>why</i> there is no
+  value, use a result with a reason instead. A service can offer both styles, as <code>transferOrThrow</code> does in the
+  code file: it calls <code>transfer</code> and throws when the answer is <code>Rejected</code>, for callers such as a
+  batch job where a refusal really is a bug.
+</p>
+
+<h3 id="errors-checked">Checked or unchecked exceptions in Java</h3>
+<p>
+  Java has two families of exceptions. A <dfn>checked exception</dfn> is any subclass of <code>Exception</code> that is
+  not a <code>RuntimeException</code>; the compiler forces every caller to either catch it or declare it with
+  <code>throws</code>. An <dfn>unchecked exception</dfn> extends <code>RuntimeException</code> (or <code>Error</code>), and
+  the compiler does not care who handles it.
+</p>
+<pre class="code"><code>static class InsufficientFunds extends Exception { }      // checked
+void transfer(...) throws InsufficientFunds { ... }
+
+void handler() { service.transfer(...); }
+// javac: error: unreported exception InsufficientFunds; must be caught or declared to be thrown</code></pre>
+<p>
+  The debate is old. The case for checked exceptions: the signature tells the truth, and the compiler will not let a
+  caller ignore the failure. The case against: most callers cannot do anything useful with, say, an
+  <code>SQLException</code>, so they write <code>throws</code> on every method up the stack, or wrap it, or swallow it
+  to make the compiler quiet. Checked exceptions also do not fit lambdas: a <code>Function</code> passed to
+  <code>stream().map(…)</code> cannot throw one. Kotlin and C# chose to have no checked exceptions at all.
+</p>
+<p>
+  What large Java code bases do today:
+</p>
+<ul>
+  <li><b>Spring</b> wraps checked exceptions into unchecked ones. JDBC's checked <code>SQLException</code> becomes a <code>DataAccessException</code> (unchecked) with a meaningful subclass, such as <code>DuplicateKeyException</code>. Spring's <code>@Transactional</code> also rolls back by default only on unchecked exceptions (and <code>Error</code>), not on checked ones unless you configure <code>rollbackFor</code>. One more reason domain exceptions there are usually unchecked.</li>
+  <li><b>The JDK</b> itself added <code>UncheckedIOException</code> (Java 8) so that stream code can carry an <code>IOException</code> through a lambda.</li>
+  <li><i>Effective Java</i> advises checked exceptions only for conditions the caller can recover from, and runtime exceptions for programming errors.</li>
+</ul>
+<p>
+  <b>For a domain model, choose:</b> unchecked exceptions for bugs and infrastructure failures, in a small hierarchy
+  rooted in one class per module (<code>WalletException</code>), and a sealed result for expected business outcomes.
+  That gives callers the compiler's help exactly where they can act, which is what checked exceptions were trying to
+  do, without forcing <code>throws</code> clauses through every layer.
+</p>
+<pre class="code"><code>static class WalletException extends RuntimeException {
+    WalletException(String m, Throwable cause) { super(m, cause); }
+}
+static final class AccountNotFoundException extends WalletException { ... }     // → 404
+static final class WalletUnavailableException extends WalletException { ... }  // → 503</code></pre>
+
+<h3 id="errors-python">Exceptions in Python: a hierarchy and <code>raise … from</code></h3>
+<p>
+  Python has only unchecked exceptions, so the checked-or-unchecked question does not arise. Two habits matter more.
+  First, give a module or package its own base exception, so callers can catch "anything from the wallet" with one
+  clause and nothing else:
+</p>
+<pre class="code"><code>class WalletError(Exception):
+    """Base of every error this module raises on purpose."""
+
+class AccountNotFound(WalletError): ...
+class WalletUnavailable(WalletError): ...</code></pre>
+<p>
+  Second, when you catch one exception and raise another, chain them with <code>raise … from e</code>. Python stores the
+  original in <code>__cause__</code> and prints both tracebacks with "The above exception was the direct cause of the
+  following exception". Without <code>from</code>, Python still keeps the original in <code>__context__</code> but
+  prints "During handling of the above exception, another exception occurred", which reads like a second bug.
+  <code>raise … from None</code> hides the original on purpose, for example when a <code>KeyError</code> from a dict lookup
+  is an implementation detail (the registry in <code>notification_channels.py</code> does this).
+</p>
+<pre class="code"><code>def find(self, account: AccountId) -&gt; Wallet | None:
+    try:
+        return self._table.select(account)
+    except sqlite3.Error as e:
+        raise WalletUnavailable(f"could not load {account.value}") from e</code></pre>
+<p>
+  Catch the narrowest class you can handle. A bare <code>except:</code> also catches <code>KeyboardInterrupt</code>
+  and <code>SystemExit</code>, so Ctrl+C stops working; <code>except Exception:</code> is the widest you should go,
+  and only at the outer edge.
+</p>
+
+<h3 id="errors-translate">Exception translation at layer boundaries</h3>
+<p>
+  When the database is down, the JDBC driver throws <code>SQLException</code>. If it travels unchanged up to the
+  service and the controller, three things go wrong. The service now depends on <code>java.sql</code>, so swapping the
+  store means changing the service. The controller must know about SQL errors to choose a status code. And the message
+  ("connection refused to db-prod-3:5432") may end up in front of a user.
+</p>
+<p>
+  <dfn>Exception translation</dfn> means each layer catches the exceptions of the layer below that it understands and
+  re-throws them as exceptions in its own vocabulary, <b>keeping the original as the cause</b>. The repository turns
+  <code>SQLException</code> into <code>WalletUnavailableException</code>. The API turns domain exceptions and results into
+  HTTP status codes. The full technical detail still reaches the log through the cause chain.
+</p>
+<pre class="code"><code>/* storage boundary: SQL words in, wallet words out */
+@Override public Optional&lt;Wallet&gt; find(AccountId id) {
+    try {
+        return Optional.ofNullable(table.select(id));
+    } catch (SQLException e) {
+        throw new WalletUnavailableException("could not load " + id.value(), e);   // e is the cause
+    }
+}
+
+/* API boundary: wallet words in, HTTP out */
+Response post(String from, String to, String amount) {
+    try {
+        TransferResult r = service.transfer(new AccountId(from), new AccountId(to), Money.parse(amount));
+        return switch (r) { /* 200, 422, 409 as above */ };
+    } catch (IllegalArgumentException | NullPointerException e) {
+        return new Response(400, e.getMessage());                  // bad input from outside
+    } catch (AccountNotFoundException e) {
+        return new Response(404, e.getMessage());
+    } catch (WalletUnavailableException e) {
+        log.add("ERROR " + e.getMessage() + " caused by " + e.getCause());   // full detail in the log
+        return new Response(503, "try again later");                         // none of it for the user
+    }
+}</code></pre>
+<p>
+  In Spring the two boundaries have ready-made homes: a <code>@Repository</code> class gets Spring's persistence
+  exception translation into <code>DataAccessException</code>, and a <code>@RestControllerAdvice</code> class with
+  <code>@ExceptionHandler</code> methods maps exceptions to responses in one place for the whole API. Whether
+  "insufficient balance" should be 409 or 422 is a team convention; pick one and use it everywhere.
+</p>
+
+<h3 id="errors-swallow">Never swallow an exception</h3>
+<p>
+  To <dfn>swallow</dfn> an exception is to catch it and do nothing, so the failure disappears. It is the most
+  expensive line of code on this page:
+</p>
+<pre class="code"><code>/* BAD: the store is down, no money moves, and the caller is told it worked */
+boolean transferQuietly(...) {
+    try {
+        service.transfer(a, b, amount);
+    } catch (Exception e) {
+        // nothing here
+    }
+    return true;
+}</code></pre>
+<p>The rules that replace it:</p>
+<ul>
+  <li><b>Handle it, translate it, or let it go.</b> Catch only what you can act on at this level. If you cannot, do not catch.</li>
+  <li><b>Always keep the cause</b> when you translate: <code>new X(message, e)</code> in Java, <code>raise X(...) from e</code> in Python.</li>
+  <li><b>Log once, at the edge that handles it.</b> Logging and re-throwing at every layer prints the same stack trace five times.</li>
+  <li><b>Clean up with <code>finally</code>, try-with-resources or <code>with</code></b>, not with a catch that hides the error.</li>
+  <li><b>If you truly mean to ignore it</b> (closing a stream that is already broken), say why in a comment, and catch the narrowest type.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="defensive">Immutability and defensive APIs</h2>
+<p>
+  A contract is only as strong as the object's protection of its own fields. If <code>Wallet</code> returned its live
+  ledger list, any caller could add an entry and break the invariant without calling a method. Three habits close
+  that door. <a href="03-oop-essentials.html#immutability">Page 03</a> covers them in depth, with the
+  <a href="03-oop-essentials.html#defensive-copy">getter that leaks a mutable list</a>.
+</p>
+<ul>
+  <li><b>Return copies or read-only views.</b> <code>List.copyOf(ledger)</code> returns an unmodifiable copy (a caller's <code>add</code> throws <code>UnsupportedOperationException</code>). <code>Collections.unmodifiableList(ledger)</code> returns a read-only <i>view</i>: cheaper, but it shows later changes. In Python, return a <code>tuple</code> or a <code>frozenset</code>.</li>
+  <li><b>Accept interfaces, store copies.</b> Take a <code>List&lt;Long&gt;</code> or <code>Collection</code> rather than an <code>ArrayList</code>, and copy it in the constructor if you keep it, so the caller cannot change it behind your back.</li>
+  <li><b>Keep the public surface small.</b> Every public method is a promise to keep. <code>Wallet</code> has no <code>setBalance</code>: the only ways to change money are <code>credit</code> and <code>debit</code>, which both check the invariant. Value objects such as <code>Money</code> are immutable records, so they can be shared freely.</li>
+</ul>
+<pre class="code"><code>List&lt;Long&gt; entries() { return List.copyOf(ledger); }        // read-only copy, never the live list
+
+w.entries().add(999L);   // throws UnsupportedOperationException; the wallet is untouched</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="extend">Designing extension points</h2>
+
+<h3 id="extend-test">"Add a new X: which classes change?"</h3>
+<p>
+  The wallet sends receipts by email and SMS. Product asks for WhatsApp. In one design that is a new class. In
+  another it means opening the notifier, the cost report, the settings screen and two tests, and hoping you found
+  every <code>switch</code>. The question <b>"to add a new X, which classes change?"</b> is the most useful single test
+  of a design, and interviewers ask it in almost every LLD round.
+</p>
+<p>
+  An <dfn>extension point</dfn> is a place where the design expects new variants to be added without editing what
+  exists: a new channel, a new payment method, a new pricing rule. It is the
+  <a href="05-design-principles.html#ocp">open/closed principle</a> (page 05) made concrete: open for new variants,
+  closed for edits. Before designing one, name the X: which kind of change do the requirements, or the interviewer,
+  say will keep coming?
+</p>
+
+<h3 id="extend-open">Open points: strategy, registry, plug-ins and hooks</h3>
+<p>
+  The plainest design puts a <code>switch</code> on the channel name in every place that cares. It works, until the
+  second operation appears:
+</p>
+<pre class="code"><code>/* BEFORE: to add WhatsApp, edit send() AND costPaise(), and any other switch on channel names */
+void send(String channel, Receipt r) {
+    switch (channel) {
+        case "email" -&gt; sent.add("email to " + r.user() + "@mail: " + r.text());
+        case "sms"   -&gt; sent.add("sms to " + r.user() + ": " + r.text());
+        default      -&gt; throw new IllegalArgumentException("unknown channel " + channel);
+    }
+}
+long costPaise(String channel) {
+    return switch (channel) { case "email" -&gt; 0; case "sms" -&gt; 25; default -&gt; throw ... };
+}</code></pre>
+<p>
+  The open design makes each channel a class behind one interface (the
+  <a href="08-behavioural-patterns.html#strategy">strategy pattern</a>, page 08), and keeps them in a
+  <dfn>registry</dfn>: a map from a name to an implementation, filled in one place at start-up. Page 08 showed
+  <a href="08-behavioural-patterns.html#strategy-registry">a map in place of a switch</a>; here is the version with its
+  contract written in:
+</p>
+<pre class="code"><code>interface Channel {
+    String name();
+    String send(Receipt r);
+    long costPaise();
+}
+
+static final class ChannelRegistry {
+    private final Map&lt;String, Channel&gt; byName = new LinkedHashMap&lt;&gt;();
+    ChannelRegistry register(Channel c) {
+        Objects.requireNonNull(c, "channel");
+        if (byName.putIfAbsent(c.name(), c) != null)
+            throw new IllegalStateException("channel '" + c.name() + "' registered twice");
+        return this;
+    }
+    String send(String name, Receipt r) { return lookup(name).send(r); }
+    private Channel lookup(String name) {
+        Channel c = byName.get(name);
+        if (c == null) throw new IllegalArgumentException("unknown channel '" + name + "'; known: " + byName.keySet());
+        return c;
+    }
+}
+
+/* AFTER: WhatsApp is one new class and one line in the composition root */
+static final class WhatsAppChannel implements Channel { ... }
+
+static ChannelRegistry channels() {
+    return new ChannelRegistry()
+        .register(new EmailChannel())
+        .register(new SmsChannel())
+        .register(new WhatsAppChannel());    // the only edited line
+}</code></pre>
+<details>
+<summary>The same registry in Python</summary>
+<pre class="code"><code>class Channel(Protocol):
+    name: str
+    def send(self, r: Receipt) -&gt; str: ...
+    def cost_paise(self) -&gt; int: ...
+
+class ChannelRegistry:
+    def __init__(self) -&gt; None:
+        self._by_name: dict[str, Channel] = {}
+
+    def register(self, c: Channel) -&gt; "ChannelRegistry":
+        if c.name in self._by_name:
+            raise ValueError(f"channel {c.name!r} registered twice")
+        self._by_name[c.name] = c
+        return self
+
+    def send(self, name: str, r: Receipt) -&gt; str:
+        try:
+            return self._by_name[name].send(r)
+        except KeyError:
+            raise ValueError(f"unknown channel {name!r}; known: {list(self._by_name)}") from None</code></pre>
+</details>
+<p>Other open extension points, from small to large:</p>
+<ul>
+  <li><b>Strategy passed in</b>: one implementation chosen per call or per object, such as a fee rule. No registry needed when there is only one at a time.</li>
+  <li><b>Events and hooks</b>: the service announces "transfer done" and anyone can subscribe (the <a href="08-behavioural-patterns.html#observer">observer pattern</a>, and <a href="09-modern-patterns.html#events">domain events</a> on page 09). Loyalty points were added to the wallet this way in <code>NotificationChannels.java</code> without touching the transfer code. A <dfn>hook</dfn> is a named place where outside code may plug in behaviour.</li>
+  <li><b>Plug-ins found at run time</b>: Java's <code>java.util.ServiceLoader</code> finds implementations of an interface listed in <code>META-INF/services</code> files on the class path; JDBC 4 drivers are found this way. Python packages announce plug-ins through entry points, read with <code>importlib.metadata.entry_points</code>; pytest finds its plug-ins like this.</li>
+  <li><b>A container does the registering</b>: in Spring, every bean that implements <code>Channel</code> can be injected as a <code>List&lt;Channel&gt;</code> or a <code>Map&lt;String, Channel&gt;</code> keyed by bean name, so adding a channel is adding one annotated class.</li>
+</ul>
+
+<h3 id="extend-closed">Closed points: sealed hierarchies</h3>
+<p>
+  Sometimes the opposite is right. Payment methods in the wallet are card, UPI and wallet balance. A new one arrives
+  perhaps once a year, after a contract with a bank. New <b>operations</b> on them (fees, labels, refunds rules,
+  reports) arrive every month. Then a <b>closed</b> set is better: a sealed interface, and operations as exhaustive
+  switches. A new operation is one new method or class; a new kind makes the compiler list every switch that must
+  handle it.
+</p>
+<pre class="code"><code>sealed interface PaymentMethod permits Card, Upi, WalletBalance {}
+record Card(String last4) implements PaymentMethod {}
+record Upi(String vpa) implements PaymentMethod {}
+record WalletBalance() implements PaymentMethod {}
+
+static long feePaise(PaymentMethod m, long paise) {
+    return switch (m) {               // no default: a fourth kind is a compile error here
+        case Card c -&gt; paise * 2 / 100;
+        case Upi u -&gt; 0;
+        case WalletBalance w -&gt; 0;
+    };
+}</code></pre>
+<p>
+  This is the <a href="08-behavioural-patterns.html#expression-problem">expression problem</a> from page 08: one
+  design makes new kinds cheap, the other makes new operations cheap, and no design makes both free. Compare the
+  three designs on the same two changes:
+</p>
+<figure class="viz" data-viz="p12-ext" data-title="Add a new channel, or a new operation: which classes change?"
+        data-hint="Pick a design, then switch the change between + WhatsApp and + an operation. Count purple (changed) and green (new) boxes."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Design</th><th>+ a new channel</th><th>+ a new operation</th><th>Pick it when</th></tr>
+  <tr><td>switch on a name</td><td>edit every switch; a missed one fails at run time</td><td>one new switch</td><td>two or three cases, one place uses them</td></tr>
+  <tr><td>interface + registry</td><td>one new class + one register line</td><td>edit the interface and every implementation</td><td>new kinds keep coming (channels, providers, rules)</td></tr>
+  <tr><td>sealed + switch</td><td>new record; the compiler lists every switch to fix</td><td>one new switch, checked by the compiler</td><td>kinds are fixed, operations keep coming</td></tr>
+</table>
+</div>
+
+<h3 id="extend-cost">What an extension point costs</h3>
+<p>
+  An extension point is not free. Each one adds an interface, a lookup, an indirection a reader must follow, and a
+  contract you must keep for every future implementation. A registry also moves an error from compile time to run
+  time: a misspelt channel name is found when a message is sent, not when the code is built (which is why the registry
+  above refuses duplicates and names the known channels in its error).
+</p>
+<p>
+  So add one only where change is <b>expected</b>: the requirements say "more channels later", or the interviewer
+  asks. Everywhere else, keep the simple code and refactor when the second or third variant actually arrives. That is
+  <a href="05-design-principles.html#yagni">YAGNI</a> (page 05), and
+  <a href="09-modern-patterns.html#pattern-stuffing">speculative generality</a> (page 09) is the anti-pattern of
+  ignoring it. In an interview, say both halves: "I'd make channels a registry because the brief says more are coming;
+  I'd keep fee rules a sealed switch because there are three and they rarely change."
+</p>
+
+<!-- ============================================================ -->
+<h2 id="testing">Testable design</h2>
+
+<h3 id="seams">Seams: the places a test can swap behaviour</h3>
+<p>
+  Here is a transfer service that is hard to test:
+</p>
+<pre class="code"><code>/* BAD: every dependency is hidden inside */
+class TransferService {
+    private final WalletStore store = new PostgresWalletStore("db.prod:5432");
+    private final Notifier notifier = new TwilioSms(System.getenv("SMS_KEY"));
+
+    Result transfer(String from, String to, long paise) {
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);              // the real clock
+        String id = UUID.randomUUID().toString();                     // a random id
+        ...
+    }
+}</code></pre>
+<p>
+  To test "the daily limit resets at midnight", this class needs a running database, a real SMS account (each test
+  run sends real messages), and a wait until midnight. And the ids differ on every run, so no test can assert on a
+  receipt's text.
+</p>
+<p>
+  A <dfn>seam</dfn> is a place where you can change what the code does without editing that code. The word comes
+  from Michael Feathers' book <i>Working Effectively with Legacy Code</i>. In object-oriented code the most useful seam
+  is a constructor parameter typed as an interface. The service above has four things that touch the outside world,
+  so it gets four seams:
+</p>
+<pre class="code"><code>interface WalletStore { long balance(String a); long sentOn(String a, LocalDate day); void apply(Transfer t) throws StoreException; }
+interface Notifier    { void send(String user, String text); }
+interface IdGenerator { String next(); }
+// and java.time.Clock, which the JDK already provides as an abstract class
+
+static class TransferService {
+    static final long DAILY_LIMIT = 10_000_00;                       // Rs 10,000 in paise
+    TransferService(WalletStore store, Notifier notifier, Clock clock, IdGenerator ids) { ... }
+
+    Result transfer(String from, String to, long paise) {
+        Instant now = clock.instant();                                // never Instant.now() in here
+        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
+        if (store.sentOn(from, today) + paise &gt; DAILY_LIMIT) return new Rejected("daily limit");
+        if (store.balance(from) &lt; paise) return new Rejected("insufficient funds");
+        Transfer t = new Transfer(ids.next(), from, to, paise, now);
+        try { store.apply(t); }
+        catch (StoreException e) { throw new WalletUnavailableException("transfer " + t.id() + " not saved", e); }
+        notifier.send(from, "Sent Rs " + paise / 100 + " to " + to + ", ref " + t.id());
+        return new Done(t);
+    }
+}</code></pre>
+<div class="analogy">
+  <div class="ico">✈️</div>
+  <div>
+    <div class="t">A flight simulator</div>
+    <p>Pilots train for engine failures in a simulator, not by switching off a real engine at 10,000 metres. The cockpit
+    is real; the sky, the weather and the engine are fakes that do exactly what the instructor wants, as often as
+    needed. Seams let a test do the same: the <code>TransferService</code> is real, and the clock, the store and the
+    SMS gateway around it are whatever the test needs.</p>
+  </div>
+</div>
+<p>
+  The production code is unchanged by this: the <a href="09-modern-patterns.html#di-by-hand">composition root</a>
+  (page 09) passes <code>Clock.systemUTC()</code>, the Postgres store and the SMS client. Only tests pass the
+  stand-ins. Here is the clock seam on the midnight test. With the real clock the result depends on when the build
+  runs; with a fake one it never does.
+</p>
+<figure class="viz" data-viz="p12-clock" data-title="The clock seam: testing &quot;the daily limit resets at midnight&quot;"
+        data-hint="With the real clock, drag the start time from 10:00 to the last stop. Then switch to the fake clock and drag again."></figure>
+
+<h3 id="deterministic">Deterministic tests: clocks, ids and randomness</h3>
+<p>
+  A <dfn>deterministic</dfn> test gives the same result every time it runs, on any machine, at any hour. A test that
+  sometimes fails with no code change is called <dfn>flaky</dfn>, and a flaky test is worse than none, because people
+  learn to re-run it instead of reading it. The usual causes are things the code reads from the world:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Source</th><th>Seam in Java</th><th>Seam in Python</th><th>The fake in a test</th></tr>
+  <tr><td>current time</td><td><code>java.time.Clock</code></td><td>a callable returning an aware <code>datetime</code></td><td><code>Clock.fixed(…)</code> or a <code>FakeClock</code> with <code>advance(…)</code></td></tr>
+  <tr><td>ids</td><td>an <code>IdGenerator</code> interface</td><td>a callable returning <code>str</code></td><td>a counter: TX-1, TX-2, …</td></tr>
+  <tr><td>randomness</td><td><code>java.util.random.RandomGenerator</code> or a <code>Random</code> passed in</td><td>a <code>random.Random(seed)</code> instance passed in</td><td>a seeded generator, or one that returns a script of values</td></tr>
+  <tr><td>waiting</td><td>a scheduler or the clock, never <code>Thread.sleep</code> in logic</td><td>the same; never <code>time.sleep</code> in logic</td><td>advance the fake clock</td></tr>
+</table>
+</div>
+<pre class="code"><code>static final class FakeClock extends Clock {
+    private Instant now;
+    FakeClock(String iso) { now = Instant.parse(iso); }
+    void advance(Duration d) { now = now.plus(d); }
+    @Override public Instant instant() { return now; }
+    @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+    @Override public Clock withZone(ZoneId zone) { return this; }
+}
+
+static final class SequenceIds implements IdGenerator {
+    private int n;
+    public String next() { return "TX-" + (++n); }
+}
+
+// the midnight test: runs in about a millisecond, at any hour
+FakeClock clock = new FakeClock("2026-03-02T23:59:00Z");
+TransferService svc = new TransferService(store, new Outbox(), clock, new SequenceIds());
+check(svc.transfer("asha", "ravi", 9_000_00) instanceof Done, "9,000 at 23:59 is fine");
+check(svc.transfer("asha", "ravi", 2_000_00) instanceof Rejected r &amp;&amp; r.reason().equals("daily limit"), "11,000 in one day is not");
+clock.advance(Duration.ofMinutes(1));
+check(svc.transfer("asha", "ravi", 2_000_00) instanceof Done, "a new day, a new limit");</code></pre>
+<p>
+  <a href="10-state-lifecycles.html#expiry-clock">Page 10</a> used the same clock to test a seat hold that expires
+  after 10 minutes, and stored times in UTC so a daylight-saving change cannot move a deadline. When a code base
+  already calls <code>datetime.now()</code> everywhere, third-party Python libraries such as freezegun can patch the
+  time for a test, but a clock passed in is clearer and needs no patching.
+</p>
+
+<h3 id="doubles">Test doubles: dummy, stub, fake, mock and spy</h3>
+<p>
+  Whatever a test passes in at a seam is a <dfn>test double</dfn>, named after a stunt double in a film. Gerard
+  Meszaros' book <i>xUnit Test Patterns</i> named the family, and Martin Fowler's essay "Mocks Aren't Stubs" made the
+  difference between them widely known. The five kinds, in plain words:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Double</th><th>What it is</th><th>In the wallet tests</th><th>The test checks</th></tr>
+  <tr><td><dfn>Dummy</dfn></td><td>fills a parameter the test never uses</td><td>a <code>Notifier</code> passed to a test about bad input, which never reaches it</td><td>nothing about it</td></tr>
+  <tr><td><dfn>Stub</dfn></td><td>returns canned answers so the code can run down one path</td><td><code>DownStore</code>: everyone has ₹5,000, and saving always throws "disk full"</td><td>what the <b>code under test</b> did with those answers</td></tr>
+  <tr><td><dfn>Fake</dfn></td><td>a small, real, working implementation, unfit only for production</td><td><code>InMemoryStore</code>, <code>Outbox</code>, <code>FakeClock</code>, <code>SequenceIds</code></td><td>the fake's <b>state</b> afterwards (state verification)</td></tr>
+  <tr><td><dfn>Mock</dfn></td><td>told in advance which calls to expect; fails on anything else</td><td><code>MockNotifier().expect("asha", "Sent Rs 250 to ravi, ref TX-1")</code></td><td>that the right <b>calls</b> happened (behaviour verification)</td></tr>
+  <tr><td><dfn>Spy</dfn></td><td>wraps a real object or stands in for one, and records every call</td><td><code>SpyNotifier(new Outbox())</code></td><td>whatever the test asserts about the record, afterwards</td></tr>
+</table>
+</div>
+<p>
+  Mocking libraries blur the names: a Mockito <code>mock(...)</code> with only <code>when(...).thenReturn(...)</code>
+  is used as a stub, and becomes a mock the moment you call <code>verify(...)</code> on it. What matters is the role in
+  the test, not the class name. Here is the same receipt test with four of the doubles, run against two bugs a
+  refactor could introduce:
+</p>
+<figure class="viz" data-viz="p12-doubles" data-title="One receipt test, four test doubles, two bugs"
+        data-hint="Set the bug to Sent twice and try each double; then Wrong text. The matrix keeps the score."></figure>
+<p>
+  The matrix is the lesson. A <b>stub</b> catches nothing about the notifier, because the test never asks about it:
+  that is fine when the test is about balances. A <b>fake</b> and a <b>mock</b> catch both bugs. A <b>spy</b> records
+  everything but catches only what the test asserts. These results are asserted in <code>WalletTests.java</code>, which
+  runs each version of the test against both buggy services.
+</p>
+
+<h3 id="doubles-which">Which double, when</h3>
+<ul>
+  <li><b>Prefer fakes for things that hold state</b> (stores, repositories, outboxes, clocks). An <a href="09-modern-patterns.html#repository">in-memory repository</a> (page 09) lets a test assert on the end state, which survives refactoring: the test does not care which methods the service called, only that Ravi has ₹250.</li>
+  <li><b>Use stubs to force a path</b> that is hard to reach for real: a timeout, a "disk full", a third-party API returning 500.</li>
+  <li><b>Use a mock when the call itself is the outcome</b>: "a receipt is sent exactly once", "no payment request is made when the balance is short". These are side effects with no state you can read back.</li>
+  <li><b>Use a spy</b> when you want the real behaviour and a record of it, for example a real event bus whose published events you want to inspect.</li>
+  <li><b>Do not mock value objects</b> (<code>Money</code>, <code>Receipt</code>): create real ones. A mocked <code>Money</code> tests nothing.</li>
+  <li><b>Only mock types you own.</b> This rule comes from the book <i>Growing Object-Oriented Software, Guided by Tests</i>. Mocking a third-party client copies your guess of its behaviour into the test. Wrap the client behind your own interface (a <code>Notifier</code>), mock or fake that, and test the wrapper against the real thing in an integration test.</li>
+  <li><b>A test with ten mocks</b> and long <code>verify</code> lists is usually telling you the class has too many collaborators.</li>
+</ul>
+<p>
+  A <a href="09-modern-patterns.html#null-object">null object</a> (page 09), such as a <code>Notifier</code> that does
+  nothing, looks like a stub but lives in production code: it is a real choice ("this tenant has notifications off"),
+  not a stand-in for tests.
+</p>
+
+<h3 id="pyramid">Unit tests and integration tests</h3>
+<p>
+  A <dfn>unit test</dfn> checks one class or a small group of classes with test doubles at the seams; it runs in
+  milliseconds with no network, database or file system. An <dfn>integration test</dfn> checks that your code works
+  with a real outside thing: the SQL in the repository against a real PostgreSQL, the HTTP client against a real (or
+  recorded) server. An <dfn>end-to-end test</dfn> drives the whole system as a user would.
+</p>
+<p>
+  The <dfn>test pyramid</dfn>, popularised by Mike Cohn, is a rule of thumb for the mix: many fast unit tests at the
+  bottom, fewer integration tests in the middle, a handful of end-to-end tests at the top. The reason is cost: the
+  higher a test sits, the slower it is, the more often it fails for reasons outside your code, and the harder it is to
+  tell which line broke. Domain rules (limits, balances, state changes) belong in unit tests. Whether the repository's
+  SQL really works belongs in integration tests; libraries such as Testcontainers start a real database in a container
+  for them, for Java and Python. The fake <code>InMemoryStore</code> and the real store should pass the same small set
+  of tests, so the fake cannot quietly drift from the real thing.
+</p>
+<p>
+  Two kinds of logic need tests of their own shape:
+</p>
+<ul>
+  <li><b>State machines</b>: test every (state, event) pair against a table of expected answers, including every refusal. <a href="10-state-lifecycles.html#illegal-test">Page 10</a> does this for an order: 42 pairs, 7 allowed.</li>
+  <li><b>Concurrency</b>: a test with two threads that "usually" race proves little. Force the bad interleaving with a latch or barrier, and run the safe version many times with real threads, asserting the invariant. <a href="11-concurrency.html#race-tests">Page 11</a> shows how.</li>
+</ul>
+
+<h3 id="sketches">The same tests in JUnit 5, Mockito and pytest</h3>
+<p>
+  The code files on this page use plain asserts in <code>main</code>, so they run with nothing but a JDK or Python. In a
+  real project you would use a test framework. The two blocks below are <b>sketches</b>: they show the usual shape, but
+  they are not compiled or run here, because JUnit, Mockito and pytest are not part of the JDK or the Python standard
+  library.
+</p>
+<p class="code-title">Sketch: JUnit 5 and Mockito (not run on this site)</p>
+<pre class="code"><code>@ExtendWith(MockitoExtension.class)
+class TransferServiceTest {
+    @Mock Notifier notifier;                                    // a mock (we will verify it)
+    InMemoryStore store = new InMemoryStore().with("asha", 1_000_00);   // a fake
+    Clock clock = Clock.fixed(Instant.parse("2026-03-02T12:00:00Z"), ZoneOffset.UTC);
+
+    @Test
+    void sendsOneReceipt() {
+        var svc = new TransferService(store, notifier, clock, new SequenceIds());
+        svc.transfer("asha", "ravi", 250_00);
+        verify(notifier, times(1)).send("asha", "Sent Rs 250 to ravi, ref TX-1");
+        verifyNoMoreInteractions(notifier);
+    }
+
+    @Test
+    void storeFailureIsTranslated() throws Exception {      // apply() declares a checked exception
+        WalletStore down = mock(WalletStore.class);             // used as a stub
+        when(down.balance("asha")).thenReturn(5_000_00L);
+        doThrow(new StoreException("disk full")).when(down).apply(any());
+        var svc = new TransferService(down, notifier, clock, new SequenceIds());
+        var e = assertThrows(WalletUnavailableException.class, () -&gt; svc.transfer("asha", "ravi", 1_00));
+        assertInstanceOf(StoreException.class, e.getCause());
+        verify(notifier, never()).send(any(), any());
+    }
+}</code></pre>
+<p class="code-title">Sketch: pytest (not run on this site)</p>
+<pre class="code"><code>import pytest
+from unittest import mock
+
+@pytest.fixture
+def clock():
+    return FakeClock("2026-03-02T23:59:00+00:00")
+
+@pytest.fixture
+def svc(clock):
+    store = InMemoryStore().with_("asha", 50_000_00)
+    return TransferService(store, Outbox(), clock, sequence_ids())
+
+def test_daily_limit_resets_at_midnight(svc, clock):
+    assert isinstance(svc.transfer("asha", "ravi", 9_000_00), Done)
+    assert svc.transfer("asha", "ravi", 2_000_00) == Rejected("daily limit")
+    clock.advance(timedelta(minutes=1))
+    assert isinstance(svc.transfer("asha", "ravi", 2_000_00), Done)
+
+def test_store_failure_is_translated():
+    s = TransferService(DownStore(), mock.Mock(spec=Outbox), FakeClock(NOON), sequence_ids())
+    with pytest.raises(WalletUnavailable) as info:
+        s.transfer("asha", "ravi", 100)
+    assert isinstance(info.value.__cause__, StoreError)</code></pre>
+<p>
+  The Python file does run the <code>unittest.mock</code> parts, since that module is in the standard library:
+  <code>mock.Mock(spec=Outbox)</code> with <code>assert_called_once_with(...)</code> as a mock, and
+  <code>mock.Mock(wraps=real_outbox)</code> as a spy.
+</p>
+
+<h3 id="hand-suite">The hand-written suite in the code files</h3>
+<p>
+  Without a framework, a test runner is a few lines: run each test, count passes, collect failures. The doubles are
+  small classes. Writing them by hand once is the best way to see that a mock is "a fake that also checks the calls":
+</p>
+<pre class="code"><code>static final class MockNotifier implements Notifier {
+    private final List&lt;String&gt; expected = new ArrayList&lt;&gt;();
+    private int calls;
+    MockNotifier expect(String user, String text) { expected.add(user + ": " + text); return this; }
+    public void send(String user, String text) {
+        String got = user + ": " + text;
+        if (calls &gt;= expected.size()) throw new AssertionError("unexpected call " + (calls + 1) + ": " + got);
+        if (!expected.get(calls).equals(got)) throw new AssertionError("expected " + expected.get(calls) + " but got " + got);
+        calls++;
+    }
+    void verify() {
+        if (calls != expected.size()) throw new AssertionError("expected " + expected.size() + " call(s), got " + calls);
+    }
+}
+
+static final class SpyNotifier implements Notifier {
+    final Notifier real;
+    final List&lt;String&gt; calls = new ArrayList&lt;&gt;();
+    SpyNotifier(Notifier real) { this.real = real; }
+    public void send(String user, String text) { calls.add(user + ": " + text); real.send(user, text); }
+}
+
+static void test(String name, Runnable body) {
+    try { body.run(); passed++; }
+    catch (AssertionError e) { failures.add(name + ": " + e.getMessage()); }
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="packages">Package structure and visibility</h2>
+<p>
+  Contracts are also about what callers <b>cannot</b> see. A class nobody outside can reach can change freely; a public
+  class is a promise to everyone. The package layout decides how many classes have to be public.
+</p>
+<ul>
+  <li><dfn>Package by layer</dfn> groups classes by technical role: all controllers in <code>web</code>, all services in <code>service</code>, all repositories in <code>repository</code>. It is the default in many tutorials.</li>
+  <li><dfn>Package by feature</dfn> groups them by what they are about: everything for transfers in <code>transfer</code>, everything for refunds in <code>refund</code>.</li>
+</ul>
+<figure class="viz" data-viz="p12-pkg" data-title="Package by layer or by feature: what a change touches, and what must be public"
+        data-hint="Compare the two layouts for each change. Filled dots are public classes, hollow dots are package-private."></figure>
+<p>
+  The reason visibility follows the layout: Java's default access, <dfn>package-private</dfn> (no modifier at all),
+  means "visible only inside this package". In a by-layer layout the controller in <code>web</code> must call the
+  service in <code>service</code>, which must call the repository in <code>repository</code>, so all of them must be
+  public, and anything in the code base can call the repository directly, skipping the service and its rules. In a
+  by-feature layout, <code>TransferRepository</code>, <code>LimitPolicy</code> and the <code>Transfer</code> entity can be
+  package-private; other features must go through <code>TransferService</code>, so its contract is the only door.
+</p>
+<pre class="code"><code>package com.example.wallet.transfer;
+
+public final class TransferService { ... }     // the feature's front door
+final class LimitPolicy { ... }                  // package-private: no modifier
+interface TransferRepository { ... }             // package-private
+final class Transfer { ... }                     // package-private</code></pre>
+<p>
+  Packages are a weak boundary (any class can be put in the same package name). For stronger ones, Java 9 modules let
+  a <code>module-info.java</code> list exactly which packages it <code>exports</code>, and a test library such as
+  ArchUnit can fail the build when, say, a class in <code>refund</code> imports from <code>transfer</code>'s
+  internals. Many teams mix the two layouts: features at the top, a few layers inside each feature. That is how the
+  <a href="09-modern-patterns.html#layers">layers</a> and <a href="09-modern-patterns.html#hexagonal">ports and
+  adapters</a> of page 09 usually look in a real repository.
+</p>
+<p>
+  <b>Python</b> has no <code>private</code> or package-private. It has conventions that tools and readers respect:
+</p>
+<ul>
+  <li>A leading underscore marks a name as internal: <code>_ledger</code>, <code>_require_positive</code>, a module <code>_storage.py</code>. Nothing stops access, but linters and readers treat it as "not part of the contract", and <code>from module import *</code> skips it.</li>
+  <li><code>__all__ = ["TransferService", "Done", "Rejected"]</code> lists a module's public names. It controls what <code>import *</code> brings in, and documents the intended surface.</li>
+  <li>A package's <code>__init__.py</code> can re-export only the public classes, so callers write <code>from wallet.transfer import TransferService</code> and never reach into the private modules.</li>
+</ul>
+<p>
+  A <dfn>module boundary</dfn> is the line around a group of code that others may only cross through its public
+  surface. Drawing it around features rather than layers keeps each change inside one boundary, as the widget showed.
+  How those boundaries map to database tables and services is the subject of
+  <a href="13-classes-to-tables.html">page 13</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  Three Java files in <code>lld-interview/code/12-contracts-testing/</code> and their Python versions in
+  <code>lld-interview/code-py/12-contracts-testing/</code> check every claim on this page with asserts.
+  <code>WalletContracts.java</code> holds the value objects, the wallet's contract, the sealed result, exception
+  translation and the API edge. <code>NotificationChannels.java</code> holds the switch, the registry, the sealed
+  payment methods and the hooks. <code>WalletTests.java</code> holds the testable service, the doubles and the test
+  runner. Run one with <code>java -ea WalletTests.java</code> or <code>python3 wallet_tests.py</code>.
+</p>
+<p class="code-title">What the three Java files print</p>
+<pre class="code"><code>value objects: '250.5' -&gt; Rs 250.50; '-5', '12.345', 'abc', null refused
+wallet: debit 600 from 500 refused by the precondition; corrupted ledger caught by the invariant
+transfer: 250 Done; 5000 Rejected(INSUFFICIENT_FUNDS); same account and frozen Rejected; null 'to' throws
+api: 200, 422, 409, 400, 400, 404, 503 (SQLException kept as the cause in the log)
+swallowed exception: reported success, balance unchanged at Rs 650.00
+WalletContracts: OK
+
+switch: whatsapp unknown in send() and cost(); 1 class, 2 places to edit
+registry: whatsapp = 1 new class + 1 register line; registry, email, sms unchanged
+sealed: 3 kinds, 2 exhaustive switches; a 4th kind is a compile error in both until handled
+hooks: audit and loyalty points both ran for one transfer
+NotificationChannels: OK
+
+10 tests passed against the real service
+receipt sent twice: stub test passes (misses it); fake, mock and spy tests fail (catch it)
+receipt without its ref: stub and spy (count only) tests pass; fake and mock tests fail
+WalletTests: OK</code></pre>
+<p>
+  The Python <code>wallet_tests.py</code> runs 12 tests: the same 10, plus the receipt test written with
+  <code>unittest.mock</code> as a mock and as a spy.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+<p>
+  These topics rarely get a question of their own. They come as follow-ups once the class diagram is on the board:
+  "what if the balance is too low?", "how would you test this?", "now add WhatsApp". Interviewers listen for three
+  things: a clear rule for errors (which outcomes are results and which are exceptions), seams named without being
+  asked (clock, ids, store, notifier), and an honest count of the classes a change touches.
+</p>
+
+<details class="sol" id="q-insufficient-balance"><summary>"Exception or return value for insufficient balance?"</summary>
+<div class="sol-body">
+<p>"A return value. Insufficient balance is an expected business outcome: honest users hit it every day, and the
+caller should show a message and let them try a smaller amount. So I'd make <code>transfer</code> return a sealed
+<code>TransferResult</code> with two cases, <code>Done</code> and <code>Rejected</code>, where <code>Rejected</code>
+carries a reason enum: insufficient funds, daily limit, frozen account. The type tells every caller the transfer can be
+refused, and a pattern <code>switch</code> with no default won't compile if a caller forgets the refusal.</p>
+<p>Exceptions stay for two other kinds of failure. Bugs, like a null account id or calling <code>debit</code> without
+checking the balance first, throw unchecked exceptions such as <code>IllegalArgumentException</code> or
+<code>IllegalStateException</code>, loudly. Infrastructure failures, like the database being down, are exceptions too,
+translated at the repository from <code>SQLException</code> into a domain <code>WalletUnavailableException</code> with the
+original as the cause. At the API, results map to 409 or 422, and exceptions to 400, 404 or 503 in one handler.</p>
+<p>One trade-off to name: a caller can still drop a return value without the compiler noticing, while an unhandled
+exception at least fails loudly. For a batch job where a refusal really is a bug, I'd offer <code>transferOrThrow</code>,
+which calls <code>transfer</code> and throws on <code>Rejected</code>."</p>
+</div></details>
+
+<details class="sol" id="q-test-no-db-clock"><summary>"How would you test this without a database or a real clock?"</summary>
+<div class="sol-body">
+<p>"By designing seams in from the start. The service gets everything that touches the outside world through its
+constructor, as interfaces: a <code>WalletStore</code>, a <code>Notifier</code>, a <code>java.time.Clock</code> and an
+<code>IdGenerator</code>. Production wiring passes the Postgres store, the SMS client, <code>Clock.systemUTC()</code> and
+UUIDs. Tests pass an in-memory store, an outbox list, a fake clock they can move, and a counter that gives TX-1,
+TX-2.</p>
+<p>Then the hard tests become fast and deterministic. 'The daily limit resets at midnight': set the clock to 23:59,
+send ₹9,000 and ₹2,000 (refused), advance one minute, send ₹2,000 (allowed). That runs in about a millisecond at any
+hour, where the real clock would mean waiting for midnight, or a test that fails only when the build runs near it.
+'The receipt text includes the reference': with sequence ids the expected text is exact. 'A store failure sends no
+receipt': a stub store that throws, and an assert that the outbox is empty.</p>
+<p>The database is not forgotten, it moves to a different test: a small integration suite runs the real repository
+against a real PostgreSQL (for example with Testcontainers), and I'd run the same contract tests against the fake
+and the real store so they can't drift apart."</p>
+</div></details>
+
+<details class="sol" id="q-mock-vs-fake"><summary>"What's the difference between a mock and a fake? Which do you prefer?"</summary>
+<div class="sol-body">
+<p>"A fake is a small working implementation: an in-memory repository, an outbox that keeps messages in a list, a
+clock the test controls. The test runs the code and then checks the fake's state, for example that Ravi's balance is
+₹250 and the outbox holds one receipt. A mock is set up with expectations before the run, 'send must be called once
+with these arguments', and fails on anything else. It checks behaviour, the calls themselves.</p>
+<p>I prefer fakes for anything that holds state, because state checks survive refactoring: if I change how the
+service loads and saves wallets, the test still only asks about the end result. I use a mock when the call is the
+outcome and leaves no state to read, like 'exactly one SMS' or 'no call to the payment gateway when the balance is
+short'. A stub, for completeness, only returns canned answers to drive a path, like a store that always fails; a spy
+records calls on a real object. I don't mock value objects, and I only mock interfaces I own: a third-party SMS client
+goes behind my own <code>Notifier</code>, and the wrapper gets an integration test."</p>
+</div></details>
+
+<details class="sol" id="q-checked-unchecked"><summary>"Checked or unchecked exceptions?"</summary>
+<div class="sol-body">
+<p>"Mostly unchecked, plus result types for expected outcomes. Checked exceptions were meant to force callers to deal
+with failures, and the idea is good, but in practice most callers can't recover from an <code>SQLException</code>, so
+they add <code>throws</code> to every method up the stack, or wrap it, or swallow it to quiet the compiler. They also
+don't work with lambdas: a function passed to <code>stream().map</code> can't throw one.</p>
+<p>So I'd follow what Spring does: translate low-level checked exceptions at the boundary into unchecked ones with
+meaning, like Spring's <code>DataAccessException</code> hierarchy, keeping the cause. Domain exceptions get one
+unchecked base class per module. Spring's <code>@Transactional</code> also rolls back by default only on unchecked
+exceptions, which fits. Where I want the compiler to force handling, it's for business outcomes, and a sealed result
+type does that better than a checked exception: the refusal is a value with a reason, and an exhaustive
+<code>switch</code> must handle it. I'd keep a checked exception only for a rare, recoverable condition at a library
+edge, where the caller really has a choice to make."</p>
+</div></details>
+
+<details class="sol" id="q-new-channel"><summary>"How do you add a new notification channel without touching existing code?"</summary>
+<div class="sol-body">
+<p>"Make channels an extension point. A <code>Channel</code> interface with <code>name()</code>, <code>send(receipt)</code>
+and <code>cost()</code>; one class per channel; and a <code>ChannelRegistry</code> that maps names to channels, filled in
+the composition root. The service only talks to the registry. Adding WhatsApp is one new class,
+<code>WhatsAppChannel</code>, plus one <code>register</code> line in the configuration. The service, the registry and the
+existing channels aren't opened. In Spring I wouldn't even need the line: inject <code>List&lt;Channel&gt;</code> and
+every annotated channel bean is picked up. For third-party plug-ins, <code>ServiceLoader</code> does the same across
+jars.</p>
+<p>I'd make the registry's contract strict: refuse two channels with the same name at start-up, and on an unknown
+name throw with the list of known ones, because a registry moves 'unknown channel' from a compile error to a run-time
+one. And I'd say the trade-off: this design makes new channels cheap, but a new operation on every channel, like a
+message preview, now changes the interface and every implementation. If channels were fixed and operations kept
+coming, I'd use a sealed interface with exhaustive switches instead. The brief says channels will grow, so the
+registry wins here."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Checking arguments with <code>assert</code> in public methods.</strong> Assertions are off by default in Java and stripped by <code>python -O</code>; the check disappears in production.</li>
+  <li><strong>Passing money as <code>double</code> and ids as bare strings</strong>, so every method re-checks, or none does.</li>
+  <li><strong>The same validation in five layers</strong>, slightly different in each, instead of parsing once at the edge.</li>
+  <li><strong>Throwing an exception for "insufficient balance"</strong> and catching it as normal control flow in every caller; or the opposite, returning <code>false</code> for a null argument that is really a bug.</li>
+  <li><strong>Returning <code>null</code> to mean "failed"</strong>, so the reason is lost and the caller gets a <code>NullPointerException</code> later.</li>
+  <li><strong>An empty <code>catch</code> block</strong>, or <code>except Exception: pass</code>. The failure becomes a false success.</li>
+  <li><strong>Translating without the cause</strong> (<code>throw new X(e.getMessage())</code>), so the original stack trace is gone.</li>
+  <li><strong>Leaking <code>SQLException</code> or a provider's error text</strong> to the API response.</li>
+  <li><strong>Logging and re-throwing at every layer</strong>, so one failure prints five stack traces.</li>
+  <li><strong>Returning the live internal list</strong> from a getter, so callers can break the invariant.</li>
+  <li><strong>Adding interfaces and registries for changes nobody asked for</strong>; or the opposite, a <code>switch</code> on type copied into eight classes.</li>
+  <li><strong>Calling <code>Instant.now()</code>, <code>UUID.randomUUID()</code> or <code>new Random()</code> inside domain logic</strong>, so tests cannot control them.</li>
+  <li><strong><code>Thread.sleep</code> in a test</strong> to wait for time to pass. Slow, and still flaky.</li>
+  <li><strong>Mocking everything</strong>, including value objects and the class under test's own helpers, so tests break on every refactor and prove little.</li>
+  <li><strong>A spy or mock test that asserts only a call count</strong> when the arguments matter.</li>
+  <li><strong>Package-by-layer with every class public</strong>, so any code can call the repository and skip the service's rules.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Name the precondition, postcondition and invariant of <code>Wallet.debit(amount)</code>.</summary>
+<p>Precondition (the caller's duty): <code>amount</code> is not null, is more than zero, the wallet is not frozen and
+holds at least <code>amount</code>. Postcondition (the method's duty): the balance went down by exactly
+<code>amount</code> and one ledger entry was added. Invariant (always): the balance is at least zero and equals the sum
+of the ledger.</p></details>
+
+<details class="check"><summary>Why is <code>assert amount &gt; 0</code> a bad way to check an argument of a public method?</summary>
+<p>Java runs with assertions off unless started with <code>-ea</code>, and Python removes asserts under <code>-O</code>.
+In production the check vanishes, and a negative amount goes through. Throw
+<code>IllegalArgumentException</code> (or <code>ValueError</code>) instead, and keep <code>assert</code> for the method's
+own promises.</p></details>
+
+<details class="check"><summary>What does "parse, don't validate" change about the signature <code>transfer(String from, String to, long amount)</code>?</summary>
+<p>It becomes <code>transfer(AccountId from, AccountId to, Money amount)</code>. The edge turns raw text into those types
+once; their constructors refuse invalid values, so the service can trust any argument it receives, and the amount
+and an account can no longer be swapped by mistake.</p></details>
+
+<details class="check"><summary>Sort these into result or exception: daily limit reached; <code>from</code> is null; database connection refused; seat already taken; ledger sum differs from balance.</summary>
+<p>Results: daily limit reached, seat already taken (expected business outcomes the user can act on). Exceptions:
+<code>from</code> is null and ledger mismatch (bugs: a broken precondition and a broken invariant), and connection
+refused (an environment failure, translated at the repository into a domain exception with the cause kept).</p></details>
+
+<details class="check"><summary>A repository does <code>catch (SQLException e) { throw new WalletUnavailableException("db error"); }</code>. What is lost, and what is the fix?</summary>
+<p>The cause: the original exception, its SQL state and its stack trace are gone, so nobody can tell why the database
+failed. Pass it on: <code>new WalletUnavailableException("could not load " + id, e)</code>, or
+<code>raise WalletUnavailable(...) from e</code> in Python.</p></details>
+
+<details class="check"><summary>Channels are a registry. The product team now wants a "preview" of every message. What changes, and would a sealed hierarchy have been cheaper?</summary>
+<p>The <code>Channel</code> interface gets a new method, and every channel class must implement it (a default method can
+soften this). With a sealed interface and switches, a new operation is one new switch, so yes, cheaper for this
+change; but adding a channel would then touch every switch. Pick by which kind of change keeps coming.</p></details>
+
+<details class="check"><summary>A test sends a receipt through a <code>SpyNotifier</code> and asserts <code>spy.calls.size() == 1</code>. Which bug does it miss?</summary>
+<p>A receipt with the wrong text, such as a missing reference number: one call is still made. A spy records
+everything, but the test checks only what it asserts. Add an assert on the call's arguments, or use a mock with the
+exact expected call, or a fake outbox compared to the expected list.</p></details>
+
+<details class="check"><summary>Why can most classes in a package-by-feature layout be package-private, but not in a package-by-layer layout?</summary>
+<p>Package-private means visible only inside the same package. By feature, the controller, service, repository and
+entity of one feature share a package, so only the feature's front door must be public. By layer, each call goes from
+one package to another (web to service to repository), so every class on the way must be public.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Contract</dt><dd>The written agreement between a method and its callers: what it needs, what it promises, what stays true.</dd>
+  <dt>Precondition</dt><dd>What must be true before a call; the caller's duty.</dd>
+  <dt>Postcondition</dt><dd>What the method promises is true after it returns normally.</dd>
+  <dt>Class invariant</dt><dd>A rule about an object that is true between any two public calls, such as "balance never below zero".</dd>
+  <dt>Guard clause</dt><dd>A check at the top of a method that leaves at once when something is wrong.</dd>
+  <dt>Edge (boundary)</dt><dd>Where data enters your code from code you do not control: an HTTP request, a queue message, a file, a library's public method.</dd>
+  <dt>Value object</dt><dd>An immutable object that is only its value, such as <code>Money</code>; two with the same value are equal.</dd>
+  <dt>Parse, don't validate</dt><dd>Check raw data once and turn it into a type that cannot hold invalid values, instead of re-checking raw data everywhere.</dd>
+  <dt>Result type</dt><dd>A return type that holds either the success value or a refusal with its reason.</dd>
+  <dt>Sealed interface</dt><dd>A Java interface that lists every class allowed to implement it, so the compiler knows the full set.</dd>
+  <dt>Exhaustive switch</dt><dd>A switch that must handle every case of a sealed type or enum; a missing case is a compile error.</dd>
+  <dt>Checked exception</dt><dd>A Java exception the compiler forces callers to catch or declare; any <code>Exception</code> that is not a <code>RuntimeException</code>.</dd>
+  <dt>Unchecked exception</dt><dd>A Java exception the compiler does not track: a <code>RuntimeException</code> or <code>Error</code>.</dd>
+  <dt>Exception chaining (cause)</dt><dd>Keeping the original exception inside the new one: <code>new X(msg, e)</code> in Java, <code>raise X from e</code> in Python.</dd>
+  <dt>Exception translation</dt><dd>Catching a lower layer's exception and re-throwing it in this layer's vocabulary, with the original as the cause.</dd>
+  <dt>Swallowing an exception</dt><dd>Catching it and doing nothing, so the failure disappears.</dd>
+  <dt>Defensive copy</dt><dd>A copy made when taking in or handing out a mutable object, so the other side cannot change your state.</dd>
+  <dt>Extension point</dt><dd>A place in a design where new variants can be added without editing existing classes.</dd>
+  <dt>Registry</dt><dd>A map from a name or key to an implementation, filled in one place.</dd>
+  <dt>Hook</dt><dd>A named place where outside code may plug in extra behaviour, such as a listener for "transfer done".</dd>
+  <dt>Plug-in</dt><dd>An implementation found and loaded at run time, for example through Java's <code>ServiceLoader</code> or Python entry points.</dd>
+  <dt>Composition root</dt><dd>The one place, at start-up, where the real objects are created and wired together.</dd>
+  <dt>Seam</dt><dd>A place where a test can change what code does without editing that code; usually a constructor parameter typed as an interface.</dd>
+  <dt>Deterministic test</dt><dd>A test that gives the same result on every run, on any machine, at any hour.</dd>
+  <dt>Flaky test</dt><dd>A test that sometimes fails with no change in the code.</dd>
+  <dt>Test double</dt><dd>Any object that stands in for a real one in a test.</dd>
+  <dt>Dummy</dt><dd>A double that only fills a parameter the test never uses.</dd>
+  <dt>Stub</dt><dd>A double that returns canned answers so the code runs down one path.</dd>
+  <dt>Fake</dt><dd>A small working implementation, such as an in-memory repository; the test checks its state afterwards.</dd>
+  <dt>Mock</dt><dd>A double told in advance which calls to expect; it fails on any other call, and verifies the expected ones happened.</dd>
+  <dt>Spy</dt><dd>A double that records every call, often while passing it on to a real object.</dd>
+  <dt>Unit test</dt><dd>A fast test of one class or a few, with doubles at the seams and no network, database or files.</dd>
+  <dt>Integration test</dt><dd>A test of your code together with a real outside thing, such as a database.</dd>
+  <dt>End-to-end test</dt><dd>A test that drives the whole system as a user would.</dd>
+  <dt>Test pyramid</dt><dd>Many unit tests, fewer integration tests, a few end-to-end tests.</dd>
+  <dt>Package by layer / by feature</dt><dd>Grouping classes by technical role (all controllers together) or by what they are about (all of transfers together).</dd>
+  <dt>Package-private</dt><dd>Java's default access, with no modifier: visible only inside the same package.</dd>
+  <dt>Module boundary</dt><dd>The line around a group of code that others may cross only through its public surface.</dd>
+  <dt><code>__all__</code></dt><dd>A Python module's list of public names; it controls <code>from module import *</code>.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="11-concurrency.html"><div class="dir">← Previous</div><div class="name">11 · Concurrency in LLD</div></a>
+  <a class="next" href="13-classes-to-tables.html"><div class="dir">Next →</div><div class="name">13 · From classes to tables, APIs and services</div></a>
+</div>
+
+</div>
+</body>
+</html>
