@@ -1,0 +1,1168 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>31 · Design a task scheduler — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/31-task-scheduler.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a task scheduler</h1>
+<p class="subtitle">"Send the invoice in 10 minutes", "refresh the cache every 30 seconds", "run the report every
+weekday at 9". A scheduler keeps a list of such jobs, wakes up when the next one is due, hands it to a worker thread,
+and retries it when it fails. This problem tests whether you can wait for time correctly, keep slow jobs from
+blocking quick ones, and stop a cancelled job from running.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">ScheduledThreadPoolExecutor · Spring @Scheduled · Quartz · cron · Celery beat</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a task scheduler">
+<p><strong>The problem.</strong> An online shop runs many small jobs that are not triggered by a customer. It must email a
+receipt 10 minutes after an order unless it was cancelled, clear expired carts every minute and build the sales report
+every weekday at 09:00 India time. It must also retry a failed call to the delivery partner a few times. Today each team starts
+its own thread with a <code>sleep</code> loop. Design one task scheduler library that every team can use inside
+their service, with many threads scheduling and cancelling jobs at the same time.</p>
+<p><strong>Requirements.</strong> What the scheduler must do:</p>
+<ul>
+  <li>Run a task once, after a delay or at a given time.</li>
+  <li>Run a task again and again: every N seconds, N seconds after the previous run ends, or on a calendar rule such
+  as "weekdays at 09:00" in a given time zone.</li>
+  <li>Never start a task before its due time. Start it as soon after as a worker is free.</li>
+  <li>Run tasks on a pool of worker threads, so many tasks can run at once.</li>
+  <li>Retry a failing task a limited number of times, with growing waits, then give up and keep a record of it.</li>
+  <li>Cancel a job. A job cancelled before it starts must never start. Pause and resume a recurring job.</li>
+  <li>Let a caller ask a job's status, and let other code be told when jobs start, succeed or fail.</li>
+  <li>When two jobs are due at the same moment, the one with the higher priority starts first.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Thousands of jobs waiting, and many threads calling <code>schedule</code> and <code>cancel</code> at the same
+  time, without losing or doubling a job.</li>
+  <li>A slow task must not delay other tasks that are due.</li>
+  <li>A task that throws must not kill a worker thread or stop the scheduler.</li>
+  <li>No busy waiting: an idle scheduler uses no CPU.</li>
+  <li>Testable without real waiting: a test of "every weekday at 09:00" must not take a week.</li>
+  <li>New kinds of schedule and new retry rules can be added without editing the core.</li>
+</ul>
+<p><strong>Out of scope.</strong> Running across several servers, storing jobs in a database, and a web screen for
+operators: discuss them at the end as extensions. The tasks themselves (what "send the receipt" does). Precision
+below a few milliseconds. You have about 45 minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>Each <b>Job</b> wraps a <b>Task</b> (the work, as a command object), a <b>Trigger</b> (a strategy that answers
+  "when next?": OneShot, FixedRate, FixedDelay or Cron) and a <b>RetryPolicy</b> (another strategy: exponential
+  backoff with jitter). Jobs wait in a <b>priority queue ordered by next run time</b>. One <b>dispatcher</b> thread
+  looks only at the head: it sleeps on a <b>condition</b> until the head is due (<code>awaitNanos</code>), and
+  <code>schedule</code> wakes it early when an earlier job arrives. The dispatcher never runs a task: it hands it to
+  a <b>worker pool</b>, so a slow task delays nobody else. After a run, the trigger plans the next one; after a
+  failure, the retry policy plans a retry, or the job goes to <b>dead letters</b>. A <b>transition table</b> refuses
+  illegal moves, which is how a cancelled job is kept from starting. Time comes from an injected <b>Clock</b>, so
+  tests use a fake one.</p>
+  <div class="facts">
+    <div class="fact"><b>1 lock</b><span>guards the queue and every job's status; tasks run outside it.</span></div>
+    <div class="fact"><b>1 head</b><span>is all the dispatcher looks at: the job due soonest.</span></div>
+    <div class="fact"><b>O(log n)</b><span>to schedule, because a heap re-sorts one path from leaf to root.</span></div>
+    <div class="fact"><b>7 states</b><span>Scheduled, Running, RetryWait, Paused, Succeeded, Dead, Cancelled.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-31">task
+  scheduler</a> (page 01). Patterns, each with a one-line reminder where it is used:
+  <a href="08-behavioural-patterns.html#command">command</a> and <a href="08-behavioural-patterns.html#command-queue">commands
+  in a queue</a>, <a href="08-behavioural-patterns.html#strategy">strategy</a> and
+  <a href="08-behavioural-patterns.html#observer">observer</a> (page 08). Lifecycles:
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a>,
+  <a href="10-state-lifecycles.html#illegal-refuse">refusing illegal events</a>,
+  <a href="10-state-lifecycles.html#idempotency">idempotency</a> and <a href="10-state-lifecycles.html#expiry">expiry
+  and time</a> (page 10). Threads: <a href="11-concurrency.html#tool-exec">executors and thread pools</a>,
+  <a href="11-concurrency.html#tool-queue">BlockingQueue and producer-consumer</a>,
+  <a href="11-concurrency.html#py-tools">condition variables</a> and
+  <a href="11-concurrency.html#opt-db">locking in the database</a> (page 11). Testing:
+  <a href="12-contracts-testing.html#deterministic">an injected clock</a> (page 12). Algorithms:
+  <a href="../../dsa-interview/pages/12-heaps.html">heaps</a> (DSA page 12), and
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#timers">timers at scale</a>,
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#wheel">timing wheels</a> and
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#backoff">backoff with jitter</a> (DSA page 32).
+  The Interview Atlas has <a href="../../docs/java/threads-executors.html">threads and executors</a> and
+  <a href="../../docs/spring/async-scheduling.html">Spring @Async and @Scheduled</a>; the Design Atlas has the
+  distributed <a href="../../cb-sys-design/docs/system-design/systems/job-scheduler.html">job scheduler</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a scheduler" can mean a 30-line timer or a service like a distributed cron. The answers below decide which
+  (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with questions). Write them
+  down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>One-off, delayed, or recurring?</td><td>Recurring jobs need a rule for the next time.</td><td>All three, behind one <code>Trigger</code> interface.</td></tr>
+  <tr><td>Recurring how: fixed rate, fixed delay, or calendar (cron)?</td><td>They give different start times as soon as a run is slow.</td><td>All three; the code shows how they differ.</td></tr>
+  <tr><td>Priorities?</td><td>Decides how the queue orders jobs that are due together.</td><td>Earliest first; equal times by priority, then first come.</td></tr>
+  <tr><td>How many jobs? How often?</td><td>Thousands fit a heap; millions of short timers want a timing wheel.</td><td>Up to tens of thousands waiting, in memory.</td></tr>
+  <tr><td>How precise must the start be?</td><td>Milliseconds is easy; microseconds is a different problem.</td><td>Never early; late by a few milliseconds is fine.</td></tr>
+  <tr><td>Retries? How many, how spaced?</td><td>A failing call retried at once makes an outage worse.</td><td>A retry policy per job: exponential backoff with jitter, then dead letter.</td></tr>
+  <tr><td>Cancellation? Of a running task too?</td><td>A running task cannot be stopped safely from outside.</td><td>Cancel before start: never runs. While running: the run finishes, no next run (or an interrupt, if asked).</td></tr>
+  <tr><td>What if a run takes longer than its period?</td><td>Overlap, queue up, or skip: each is a real policy.</td><td>Runs of one job never overlap; missed fixed-rate runs catch up or are skipped, by option.</td></tr>
+  <tr><td>One process or many workers on many machines?</td><td>Many machines need a shared store and a way to claim a job.</td><td>One process in code; many machines as an <a href="#extensions">extension</a>.</td></tr>
+  <tr><td>Must jobs survive a restart?</td><td>Then every change must be written somewhere.</td><td>A <code>JobStore</code> interface, in memory here, with a recovery method.</td></tr>
+</table>
+</div>
+<p>
+  The overrun question is the one interviewers come back to. If a job runs every 10 seconds and one run takes 25,
+  what happens to the runs due at 10 and 20? Have an answer before you draw anything: this page says "never two at
+  once; catch up or skip, chosen per job".
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid2">
+  <div class="card"><h4>Application code</h4>
+    <ul><li>Schedule a task: once, every N seconds, or by a calendar rule.</li><li>Get back a handle to ask the status or cancel.</li><li>Say how to retry, and how important the job is.</li></ul></div>
+  <div class="card"><h4>Worker threads</h4>
+    <ul><li>Run the task they are handed.</li><li>Report success or failure.</li><li>Never die because a task threw.</li></ul></div>
+  <div class="card"><h4>Operator</h4>
+    <ul><li>Pause and resume a recurring job ("stop the report during the migration").</li><li>Cancel a job.</li><li>Look at dead letters and run one again.</li></ul></div>
+  <div class="card"><h4>The clock</h4>
+    <ul><li>Not a person, but the actor that makes jobs due.</li><li>Real time in production; a fake clock in tests.</li><li>Moves forward only.</li></ul></div>
+</div>
+<p>
+  Seeing the clock as an actor is what makes the design testable. Code that calls
+  <code>System.currentTimeMillis()</code> or <code>time.time()</code> inside can only be tested by waiting.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: task, job, delay, schedule (rule), retry, priority, status, worker, time
+  (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). Then name the decisions that will
+  change: "when does it run next?" and "when do we try again?". Each becomes an interface.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Scheduler</code> (interface)</td><td>nothing</td><td>what callers see: <code>schedule</code>, <code>cancel</code>, <code>pause</code>, <code>resume</code>, <code>status</code></td></tr>
+  <tr><td><code>TaskScheduler</code></td><td>the queue, all jobs by id, one lock and its conditions, the dispatcher thread, the worker pool</td><td>keeping jobs in time order, waking at the right moment, handing jobs to workers, applying results</td></tr>
+  <tr><td><code>Task</code> (interface)</td><td>whatever the caller put in it</td><td>the work: <code>void run() throws Exception</code></td></tr>
+  <tr><td><code>Job</code></td><td>id, name, task, trigger, retry policy, priority, status, planned time, next run time, failures, version</td><td>one scheduled thing and where it is in its life</td></tr>
+  <tr><td><code>Trigger</code> (sealed interface): <code>OneShot</code>, <code>FixedRate</code>, <code>FixedDelay</code>, <code>Cron</code></td><td>the delay, period or cron fields and time zone</td><td>the first run time, and the next one after each run</td></tr>
+  <tr><td><code>RetryPolicy</code> (interface): <code>ExponentialBackoff</code></td><td>base, cap, maximum attempts, jitter on or off</td><td>how long to wait after the n-th failure, or "give up"</td></tr>
+  <tr><td><code>JobStatus</code> (enum)</td><td>the seven states and a transition table</td><td>refusing illegal moves</td></tr>
+  <tr><td><code>JobHandle</code> (record)</td><td>the job id, its first run time</td><td>what <code>schedule</code> returns: <code>cancel()</code>, <code>status()</code></td></tr>
+  <tr><td><code>JobListener</code> (interface)</td><td>nothing</td><td>being told about every job event</td></tr>
+  <tr><td><code>JobStore</code> (interface)</td><td>job records</td><td>keeping jobs across a restart</td></tr>
+  <tr><td><code>Clock</code> (interface)</td><td>nothing, or a fake time</td><td>"what time is it?", the only source of time</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p31-classes" data-title="The classes of the task scheduler"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. <code>TaskScheduler</code> implements <code>Scheduler</code> and returns a
+  <code>JobHandle</code>. It owns a <code>PriorityQueue</code> of entries and an <code>ExecutorService</code> of
+  workers (filled diamonds: they live and die with it), and reads time from a <code>Clock</code>. The queue points at
+  <code>Job</code>s; each job holds its <code>Task</code>, its <code>Trigger</code> and its <code>RetryPolicy</code>.
+  The scheduler also tells <code>JobListener</code>s about events and writes each change to a <code>JobStore</code>;
+  those two lines are left out to keep the picture readable.
+</p>
+
+<h3 id="queue">The queue: a heap ordered by next run time</h3>
+<p>
+  The scheduler's main question is "which job is due soonest?". A sorted list answers it at once, but inserting into
+  the middle of a list of 10,000 jobs moves thousands of entries. A <dfn>heap</dfn> (a tree kept in an array, where
+  every parent is due no later than its children) keeps the soonest job at the root. Adding a job or removing the
+  root costs O(log n), because only one path from a leaf to the root is re-ordered: about 14 steps for 10,000 jobs.
+  <a href="../../dsa-interview/pages/12-heaps.html">DSA page 12</a> builds one step by step. Java's
+  <code>PriorityQueue</code> and Python's <code>heapq</code> are heaps.
+</p>
+<p>
+  Each entry holds <code>(runAt, priority, seq, job, version)</code> and compares in that order: earlier first, then
+  higher priority, then the one scheduled first (<code>seq</code> is a counter, so equal entries keep their order).
+  The <code>version</code> solves a heap's weak spot: removing an entry from the middle costs O(n), because the heap
+  must first find it. So cancel does not remove anything. It increases the job's version, and the old entry becomes
+  <dfn>stale</dfn>: when it reaches the top, the dispatcher sees that its version is old and throws it away. This is
+  called <dfn>lazy deletion</dfn>.
+</p>
+
+<h3 id="triggers">Triggers: fixed rate, fixed delay and cron</h3>
+<p>
+  A <dfn>trigger</dfn> answers one question: after a run that was planned for time P, started at S and ended at E,
+  when is the next run? The interface has that one method, <code>next(planned, start, end)</code>, plus
+  <code>first(now)</code>.
+</p>
+<ul>
+  <li><b>OneShot</b>: no next run.</li>
+  <li><b><dfn>Fixed rate</dfn></b>: the next run is P + period. Starts stay on a grid (0, 1, 2, 3 s), however long
+  each run takes. If a run <dfn>overruns</dfn> (takes longer than the period), the next planned time is already in
+  the past. Either the missed runs start at once, one after another, to <b>catch up</b>, or they are
+  <b>skipped</b> and the job waits for the next grid point.</li>
+  <li><b><dfn>Fixed delay</dfn></b>: the next run is E + delay, measured from the end. A run that takes long pushes
+  every later run back. The gap between runs is fixed; the starts drift.</li>
+  <li><b><dfn>Cron</dfn></b>: a calendar rule in five fields (minute, hour, day of month, month, day of week), such as
+  <code>0 9 * * 1-5</code> for "09:00 on Monday to Friday", in a named time zone. It is the format of the Unix
+  <code>cron</code> program. A run that overruns a slot skips it.</li>
+</ul>
+<figure class="viz" data-viz="p31-rate" data-title="The same job under fixed rate, fixed rate with skipping, and fixed delay"
+        data-hint="Drag the second run's length past 1 s and watch the three rows split apart."></figure>
+<p>
+  With the defaults (period 1 s, runs of 0.1 s, the second run 2.5 s) the code prints the same start times as the widget.
+  Fixed rate catching up starts at 0, 1, 3.5, 3.6, 4, 5, 6 s; fixed rate skipping at 0, 1, 4, 5, 6 s; fixed
+  delay at 0, 1.1, 4.6, 5.7 s. Use fixed rate for "every minute on the minute" (metrics, polling a feed), fixed delay
+  for "pause between batches" (cleanup that must not pile up), and cron for anything a person describes with a clock
+  or a calendar.
+</p>
+<p class="code-title">The three recurring triggers (Java, from TaskScheduler.java)</p>
+<pre class="code"><code>record FixedRate(long initialDelayMs, long periodMs, boolean skipMissed) implements Trigger {
+    public long first(long now) { return now + initialDelayMs; }
+    public OptionalLong next(long planned, long start, long end) {
+        long n = planned + periodMs;
+        if (skipMissed &amp;&amp; n &lt; end) n = planned + (end - planned + periodMs - 1) / periodMs * periodMs;
+        return OptionalLong.of(n);
+    }
+}
+
+record FixedDelay(long initialDelayMs, long delayMs) implements Trigger {
+    public long first(long now) { return now + initialDelayMs; }
+    public OptionalLong next(long planned, long start, long end) { return OptionalLong.of(end + delayMs); }
+}
+
+/* Cron: the first matching minute after t, in the job's own time zone */
+long after(long t) {
+    LocalDate d = Instant.ofEpochMilli(t).atZone(zone).toLocalDate();
+    for (int i = 0; i &lt; 366 * 8; i++, d = d.plusDays(1)) {
+        if (!months.get(d.getMonthValue()) || !dayMatches(d)) continue;
+        for (int h = hours.nextSetBit(0); h &gt;= 0; h = hours.nextSetBit(h + 1))
+            for (int m = minutes.nextSetBit(0); m &gt;= 0; m = minutes.nextSetBit(m + 1)) {
+                long at = ZonedDateTime.of(d, LocalTime.of(h, m), zone).toInstant().toEpochMilli();
+                if (at &gt; t) return at;
+            }
+    }
+    throw new IllegalArgumentException("cron never fires: " + expr);
+}</code></pre>
+<p>
+  Cron works in <b>local time of a named zone</b>, and that is where <dfn>daylight saving time</dfn> (DST: clocks
+  jump forward an hour in spring and back in autumn in many countries) bites. On 8 March 2026 New York skips from
+  02:00 to 03:00, so "02:30" does not exist; <code>ZonedDateTime.of</code> moves it forward by the gap, to 03:30. On
+  1 November 2026, 01:30 happens twice; the code takes the first and runs once. And "every 24 hours" is not "every
+  day at 09:00": a 24-hour fixed rate started at 09:00 on 7 March lands at 10:00 local time the next day. The code
+  checks all three. India has no DST, which is one reason a team in India can miss this until its first job for a
+  customer in New York or London.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the
+  requirements.
+</p>
+<figure class="viz" data-viz="p31-flows" data-title="Four flows through the scheduler"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Schedule and run.</b> The application calls <code>schedule</code>. Under the lock, the job gets an id and a
+  run time, and an entry goes into the heap. If it is now the earliest, <code>schedule</code> signals the condition,
+  so a dispatcher sleeping until a later time wakes up and sleeps again until this one. When the head is due, the
+  dispatcher takes it, marks it Running, and hands it to a free worker.</li>
+  <li><b>A recurring run.</b> The worker runs the task outside the lock, then takes the lock again and asks the
+  trigger for the next time. The job goes back into the heap as Scheduled. A run of the same job can never overlap
+  the next, because the next entry exists only after this run finished.</li>
+  <li><b>Failure, retry, dead letter.</b> The task throws. The worker catches it, counts a failure, and asks the retry
+  policy how long to wait. The job waits in RetryWait and goes back into the heap. When the policy says "give up",
+  the job becomes Dead and a <dfn>dead letter</dfn> (a record of a job that failed every try, kept for a person to
+  look at and maybe run again) is stored.</li>
+  <li><b>Cancel.</b> Before the start, cancel marks the job Cancelled and makes its heap entry stale; it never runs.
+  While it runs, cancel marks it Cancelled; the run finishes (or is interrupted, if asked), and its result is thrown
+  away, so no next run is planned.</li>
+</ol>
+
+<h3 id="dispatcher">The dispatcher loop, live</h3>
+<p>
+  The heart of the design is a loop that waits for time without wasting it. A <dfn>dispatcher</dfn> is the one
+  thread that watches the queue and hands due jobs to <dfn>workers</dfn> (the threads that run tasks). Its loop:
+  look at the head; if nothing is queued, wait until <code>schedule</code> signals; if the head is due in 4 seconds,
+  wait at most 4 seconds; if it is due, take it. Then go round again.
+</p>
+<figure class="viz" data-viz="p31-timeline" data-title="A scheduler at work: the queue, the dispatcher and the workers"
+        data-hint="Add a slow task with 1 worker and watch the others turn red. Then switch to 2 workers."></figure>
+<p>
+  Three things to see. Every task starts at or after its due time, never before: the chips cross the "now" line
+  before they move to a worker. With one worker, the 6-second slow task makes every other task wait, and they
+  start late (red). With two or three workers, the others carry on. And adding a one-off task due before the current
+  head changes what the dispatcher waits for: it was woken early.
+</p>
+<p class="code-title">The dispatcher: wait for the head, take it, hand it over (Java)</p>
+<pre class="code"><code>private void dispatchLoop() {
+    try {
+        while (!stopping) {
+            freeWorkers.acquire();                                  // hold a free worker before taking a job
+            Job j = null;
+            List&lt;JobEvent&gt; out = new ArrayList&lt;&gt;();
+            lock.lock();
+            try {
+                while (j == null &amp;&amp; !stopping) {
+                    j = takeDue(out);                               // drops stale entries; marks the job RUNNING
+                    if (j != null) break;
+                    OptionalLong next = queue.isEmpty() ? OptionalLong.empty() : OptionalLong.of(queue.peek().runAt());
+                    if (next.isEmpty()) changed.await();             // nothing at all: sleep until schedule()
+                    else changed.awaitNanos(TimeUnit.MILLISECONDS.toNanos(Math.max(1, next.getAsLong() - clock.millis())));
+                }
+            } finally {
+                lock.unlock();
+            }
+            fire(out);
+            if (j == null) { freeWorkers.release(); break; }
+            Job run = j;
+            workers.execute(() -&gt; { try { runJob(run); } finally { freeWorkers.release(); } });
+        }
+    } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+    }
+}</code></pre>
+<p>
+  Three details matter. The wait is in a <code>while</code> loop that looks at the head again after every wake-up,
+  because a wait can end early (a signal, or a <dfn>spurious wake-up</dfn>: a return from waiting that nobody asked
+  for, which Java and Python both allow). The dispatcher takes a worker permit <em>before</em> it takes a job, so
+  due jobs stay in the heap, in time and priority order, until a worker is free; otherwise they would pile up in the
+  pool's own first-come queue and priority would be lost. And it takes nothing while holding a task: tasks run on
+  workers, outside the lock.
+</p>
+
+<h3 id="retry">Retries with backoff and jitter</h3>
+<p>
+  The delivery partner's API is down for 4 seconds. A hundred jobs that call it fail at once. When should each try
+  again? <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#backoff">DSA page 32</a> works through
+  the maths; here is what it means for a scheduler.
+</p>
+<ul>
+  <li><b>Retry every second</b>: every job comes back at the same moments, while the API is still down, and burns
+  its attempts.</li>
+  <li><b><dfn>Exponential backoff</dfn></b>: wait 1, 2, 4, 8, 16 s (doubling, up to a cap). Fewer wasted calls, but
+  all hundred jobs still come back in the same instant, so each wave is a spike.</li>
+  <li><b>Backoff with full <dfn>jitter</dfn></b> (random spread added on purpose): wait a random time between 0 and
+  that doubling ceiling. Jobs that failed together come back spread out.</li>
+</ul>
+<figure class="viz" data-viz="p31-retry" data-title="A hundred jobs fail at once: when do their retries arrive?"
+        data-hint="Compare the three policies with 100 jobs, then try 20 and 300."></figure>
+<p>
+  In the widget the API is down for the first 4 seconds and then serves 12 calls per half second; extra calls in the
+  same half second fail too. Each job may try 6 times. Without jitter the retries arrive as spikes far above what the
+  API serves, so most jobs use up their tries and end as dead letters. With jitter almost all of them succeed. A
+  <dfn>retry storm</dfn> is this effect at scale: retries that arrive together keep a recovering service down.
+</p>
+<p class="code-title">ExponentialBackoff (Java)</p>
+<pre class="code"><code>record ExponentialBackoff(long baseMs, long capMs, int maxAttempts, boolean jitter) implements RetryPolicy {
+    public OptionalLong delayAfter(int failures, Random random) {
+        if (failures &gt;= maxAttempts) return OptionalLong.empty();             // give up: dead letter
+        int shift = failures - 1;
+        long ceiling = shift &gt;= 62 || baseMs &gt; (capMs &gt;&gt; shift) ? capMs : baseMs &lt;&lt; shift;   // no overflow
+        return OptionalLong.of(jitter ? random.nextLong(ceiling + 1) : ceiling);
+    }
+}</code></pre>
+<p>
+  Retry only work that is safe to repeat. A task that charges a card must carry an
+  <a href="10-state-lifecycles.html#idem-keys">idempotency key</a> (a value that marks a request as "the same one
+  again", so the server can ignore a repeat), because a failure after the charge went through looks exactly like a
+  failure before it.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-command">Command, for the task</h3>
+<p>
+  What goes wrong without it: the scheduler would need a method per kind of work (<code>sendReceipt</code>,
+  <code>clearCarts</code>), and every new job would edit the scheduler. The
+  <a href="08-behavioural-patterns.html#command">command</a> pattern (page 08) turns a piece of work into an object
+  with one method, so it can be stored, queued, retried and run later by someone who does not know what it does: a
+  restaurant order slip that any cook can pick up. <code>Task</code> is that object, and the heap is a
+  <a href="08-behavioural-patterns.html#command-queue">queue of commands</a>. Java's <code>Runnable</code> and
+  <code>Callable</code> and Python's plain functions are commands too.
+</p>
+
+<h3 id="pattern-strategy">Strategy, for "when next" and "when to retry"</h3>
+<p>
+  Two decisions have several good answers and must be swappable without touching the scheduler. A
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08) puts each behind an interface.
+  <code>Trigger</code> answers "when next?"; <code>RetryPolicy</code> answers "how long until the next try?". Adding
+  "the last Friday of the month" is a new trigger class, and "retry at once for a 429 with Retry-After" is a new
+  retry policy; neither edits <code>TaskScheduler</code>. Java's <code>sealed</code> keyword lists the triggers in one
+  line, so a <code>switch</code> over them is checked by the compiler.
+</p>
+
+<h3 id="pattern-observer">Observer, for job events</h3>
+<p>
+  Metrics, logs and alerts all want to know "job 42 failed". The scheduler should not call each of them. The
+  <a href="08-behavioural-patterns.html#observer">observer</a> pattern (page 08) gives it a list of
+  <code>JobListener</code>s and one call per event. The scheduler collects events while it holds the lock and calls
+  the listeners <em>after</em> releasing it, so a slow listener cannot hold up scheduling, and a listener that calls
+  back into the scheduler cannot deadlock. The real-thread test uses a listener to check that no job starts early.
+</p>
+
+<h3 id="pattern-pc">Producer-consumer, between the dispatcher and the workers</h3>
+<p>
+  Many threads produce jobs (<code>schedule</code>); a fixed pool of workers consumes them. That is the
+  <a href="11-concurrency.html#tool-queue">producer-consumer</a> shape from page 11, with one twist: an item becomes
+  available at a time, not at once. Java has this exact structure: <code>DelayQueue</code>, a blocking queue whose
+  <code>take()</code> waits until the head's delay has passed. The design on this page writes the same idea by hand,
+  with a dispatcher in front, because it needs things a <code>DelayQueue</code> does not give: statuses, versions,
+  priorities and a worker permit.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>One heap ordered by run time</td><td>O(log n) to add and to take the next; the dispatcher only looks at the root.</td><td>Scanning every job every second: O(n) per tick, and up to a second late.</td></tr>
+  <tr><td>A dispatcher that waits on a condition with a timeout</td><td>Sleeps exactly until the next job; woken early by a new earlier job; no CPU when idle.</td><td>A <code>sleep(1000)</code> polling loop: up to a second late, and it wakes 86,400 times a day for nothing.</td></tr>
+  <tr><td>Tasks run on a worker pool</td><td>A slow task holds one worker, not the scheduler.</td><td>Running tasks on the dispatcher thread: one slow task delays every other job.</td></tr>
+  <tr><td>A thread per job (like <code>java.util.Timer</code> per task, or Python's <code>threading.Timer</code>)</td><td>Simple for three timers.</td><td>Ten thousand jobs would be ten thousand sleeping threads.</td></tr>
+  <tr><td>Re-enqueue a recurring job after its run ends</td><td>Runs of one job never overlap.</td><td>Re-enqueue at the start: two runs of a slow job at once, sharing data they do not expect to share.</td></tr>
+  <tr><td>Lazy deletion with a version</td><td>Cancel is O(1) and never searches the heap.</td><td>Removing from the heap at once: O(n) to find the entry (fine for a small heap, and Java's <code>ScheduledThreadPoolExecutor</code> can do it with <code>setRemoveOnCancelPolicy</code>).</td></tr>
+  <tr><td>Clock passed in</td><td>A week of cron runs is tested in milliseconds (<a href="12-contracts-testing.html#deterministic">page 12</a>).</td><td>Reading the system clock inside: tests must sleep, and are flaky.</td></tr>
+  <tr><td>Results in a status, failures in dead letters</td><td>A failed job is data an operator can see and replay.</td><td>Letting the exception escape: in a thread pool it disappears silently.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The life of a job</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; a <dfn>guard</dfn> is
+  a condition in square brackets that must be true for an arrow to be taken
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). A job has seven states. Try the
+  events below, and try the illegal ones too: resume a job that is not paused, cancel a finished one.
+</p>
+<figure class="viz" data-viz="p31-states" data-title="The life of a job"
+        data-hint="Press start, then fail three times. Then reset, pick a recurring job, and pause while it runs."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>State \ event</th><th>start</th><th>succeed</th><th>fail</th><th>cancel</th><th>pause</th><th>resume</th></tr>
+  <tr><td><b>Scheduled</b></td><td>→ Running</td><td>refused</td><td>refused</td><td>→ Cancelled</td><td>→ Paused</td><td>refused</td></tr>
+  <tr><td><b>Running</b></td><td>refused</td><td>→ Scheduled [recurring], → Succeeded [one-off]</td><td>→ RetryWait [tries left], → Dead [none left]</td><td>→ Cancelled</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>RetryWait</b></td><td>→ Running</td><td>refused</td><td>refused</td><td>→ Cancelled</td><td>→ Paused</td><td>refused</td></tr>
+  <tr><td><b>Paused</b></td><td>refused</td><td>refused</td><td>refused</td><td>→ Cancelled</td><td>refused</td><td>→ Scheduled</td></tr>
+  <tr><td><b>Succeeded, Dead, Cancelled</b></td><td colspan="6">final: every event refused</td></tr>
+</table>
+</div>
+<ul>
+  <li><b>Failure is an event, not a state.</b> A failed run goes to RetryWait or straight to Dead; there is no state
+  "failed" to get stuck in.</li>
+  <li><b>Pausing a running job is refused</b> in this design: say "pause after this run" if the interviewer wants
+  it, and add a flag that the end of the run reads.</li>
+  <li><b>Resume after a long pause runs once, now.</b> A recurring job missed several runs while paused; running all
+  of them at once on resume is almost never wanted. Quartz calls this choice a <dfn>misfire</dfn> policy.</li>
+  <li><b>Enforced in one place.</b> <code>JobStatus.on(event)</code> looks the move up in a table and throws if it
+  is missing. Every status change in the scheduler goes through it, so a bug that tries to start a cancelled job
+  fails loudly instead of running it. The code checks all 7 × 8 pairs: 13 legal moves, 43 refused.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: many callers, one dispatcher, many workers</h2>
+<p>
+  Eight request threads schedule and cancel jobs, one dispatcher takes them, four workers run them. What do they
+  share?
+</p>
+<ul>
+  <li><b>The heap</b>: written by <code>schedule</code>, <code>resume</code> and finished runs; read and emptied by
+  the dispatcher.</li>
+  <li><b>Each job's status, version and counters</b>: changed by the dispatcher (start), a worker (finish), and any
+  thread that cancels or pauses.</li>
+  <li><b>The "head changed" signal</b>, between <code>schedule</code> and the sleeping dispatcher.</li>
+</ul>
+<p>
+  One <code>ReentrantLock</code> guards all of it (Python: one <code>threading.Condition</code>). Every operation
+  under it is short: a heap push or pop and a few fields. Tasks never run under it. With one lock, "is the job still
+  Scheduled? then mark it Running" is one step that no cancel can split, which is what makes the cancel rule hold.
+</p>
+
+<h3 id="wait-notify">Waiting for the earliest deadline</h3>
+<p>
+  A <dfn>condition variable</dfn> is a lock plus a waiting room: a thread holding the lock can wait until another
+  thread signals, and the lock is released while it waits (<a href="11-concurrency.html#py-tools">page 11</a>
+  shows one in Python). Java's <code>Condition.awaitNanos(n)</code> waits until signalled or until n nanoseconds
+  pass, whichever is first, and returns roughly how much time was left. That is the exact tool for "sleep until the
+  head is due, unless an earlier job arrives".
+</p>
+<ul>
+  <li><b>The lost wake-up.</b> If the dispatcher read the head, released the lock, and then slept, a
+  <code>schedule</code> in between would signal nobody, and the new earlier job would wait behind the old head. The
+  fix is that the check and the wait happen under the same lock: <code>awaitNanos</code> releases it only once the
+  thread is already waiting.</li>
+  <li><b>Signal only when needed.</b> <code>schedule</code> signals only when the new entry is the new head. A job
+  due later than the head cannot change what the dispatcher waits for.</li>
+  <li><b>Always re-check.</b> After any wake-up, look at the head again: it may be stale, not yet due, or gone.</li>
+</ul>
+<p>
+  <code>DelayQueue</code> does all three for you and adds the <dfn>leader-follower</dfn> idea (its source comment
+  names the pattern). When several threads wait in <code>take()</code>, only one, the leader, waits with a timeout
+  for the head; the others wait without one, so they do not all wake at every deadline.
+  <code>ScheduledThreadPoolExecutor</code> works this way: its worker threads take directly from a delayed queue of
+  its own, with no separate dispatcher.
+</p>
+
+<h3 id="slow-tasks">A slow task must not delay the others</h3>
+<p>
+  If the dispatcher ran tasks itself, a 6-second report would delay every job due during those 6 seconds. That is the
+  first thing the <a href="#dispatcher">timeline widget</a> shows with one worker. Workers fix it for as long as one
+  is free. When all are busy, due jobs wait in the heap and start late; the only real fixes are more workers, or
+  separate pools per kind of work, so long reports cannot take every worker from short emails. Separate pools are
+  called <dfn>bulkheads</dfn>, after the walls that stop one flooded room from sinking a ship.
+</p>
+
+<h3 id="overlap">Overlapping runs of one recurring job</h3>
+<p>
+  A job runs every 10 seconds; one run takes 25. Three policies, and the code shows the first two:
+</p>
+<ul>
+  <li><b>Queue (catch up)</b>: never two at once; the missed runs start one after another as soon as the slow one
+  ends. The JDK's <code>scheduleAtFixedRate</code> (on <code>ScheduledThreadPoolExecutor</code>) behaves this way.</li>
+  <li><b>Skip</b>: never two at once; missed runs are dropped and the job waits for its next grid point. Right for
+  "refresh the cache": three refreshes in a row are no better than one.</li>
+  <li><b>Allow overlap</b>: start the next run on time on another worker. Only for tasks that share no state, and
+  with a limit, or one stuck run per period fills the pool. Quartz has an annotation for the opposite,
+  <code>@DisallowConcurrentExecution</code>.</li>
+</ul>
+<p>
+  In this design overlap cannot happen by accident, because the next entry is created after the run ends.
+</p>
+
+<h3 id="cancel-race">Cancellation races</h3>
+<p>
+  Cancel can arrive at any moment: while the job waits, while the dispatcher is taking it, after a worker received it
+  but before the task starts, or while the task runs. The rule "a job cancelled before it starts never starts" needs
+  two checks, both under the lock:
+</p>
+<ul>
+  <li><b>The dispatcher</b> moves a job from Scheduled to Running only if it is still Scheduled (the state table
+  refuses Cancelled → Running), and drops entries whose version is old.</li>
+  <li><b>The worker</b> takes the lock once more right before calling the task. If the job is no longer Running, a
+  cancel came in between, and the task is skipped. Only after that check does it set <code>bodyStarted</code>.</li>
+</ul>
+<p>
+  <code>cancel</code> reads <code>bodyStarted</code> under the same lock and reports what happened:
+  <code>BEFORE_START</code> (it will never run), <code>WHILE_RUNNING</code> (it started; its result will be thrown
+  away and no next run planned) or <code>TOO_LATE</code> (already finished). A running task cannot be stopped safely
+  from outside. <code>cancel(id, true)</code> interrupts the worker thread, which only helps if the task checks for
+  interrupts or blocks in a method that does; the same holds for <code>Future.cancel(true)</code>. In Python there is
+  no interrupt at all, so long tasks check an <code>Event</code>.
+</p>
+<p class="code-title">The worker's re-check and the cancel (Java)</p>
+<pre class="code"><code>private void runJob(Job j) {
+    long start;
+    lock.lock();
+    try {
+        if (j.status != JobStatus.RUNNING) return;                 // cancelled after it was handed over: never starts
+        j.bodyStarted = true;
+        j.runner = Thread.currentThread();
+        start = clock.millis();
+    } finally {
+        lock.unlock();
+    }
+    Throwable error = null;
+    try { j.task.run(); } catch (Throwable t) { error = t; }      // a failing task never kills the worker
+    finish(j, start, clock.millis(), error);
+}
+
+public CancelResult cancel(long id, boolean interruptIfRunning) {
+    ...
+        if (!j.status.allows(JobEventType.CANCEL)) return CancelResult.TOO_LATE;
+        boolean started = j.status == JobStatus.RUNNING &amp;&amp; j.bodyStarted;
+        move(j, JobEventType.CANCEL, out, started ? "cancelled while running" : "cancelled before it started");
+        j.version++;                                            // its queue entry, if any, is now stale
+        if (started &amp;&amp; interruptIfRunning &amp;&amp; j.runner != null) j.runner.interrupt();
+    ...
+}</code></pre>
+
+<h3 id="many-nodes">Several scheduler nodes, one job</h3>
+<p>
+  Run the service on three machines and each has its own in-memory scheduler. A job scheduled on machine A exists
+  only there, and dies with it. Put the jobs in a shared database instead, and the opposite problem appears: three
+  dispatchers see the same due row, and the invoice is sent three times. The usual answers, from simple to
+  sturdier:
+</p>
+<ul>
+  <li><b>A row lock with <code>FOR UPDATE SKIP LOCKED</code></b>: each node claims due rows inside a transaction,
+  and rows another node has locked are skipped, not waited for
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a> and
+  <a href="11-concurrency.html#opt-db">page 11</a>). The query is in <a href="#storage">tables and endpoints</a>.</li>
+  <li><b>A <dfn>lease</dfn></b>: the claim writes "owned by node B until 10:00:30". The node renews it while the task
+  runs. If node B dies, the lease runs out and another node may take the job. Finishing checks that the lease is
+  still yours, so a node that paused for a minute cannot overwrite the new owner's result (this check is called
+  <dfn>fencing</dfn>).</li>
+  <li><b>One leader</b>: only one node dispatches, chosen by a lock in the database or a coordination service; the
+  others wait to take over.</li>
+</ul>
+<p>
+  Any of these gives <b>at-least-once</b>: a node that dies after the work but before recording it makes the job run
+  again. So tasks must be idempotent (<a href="10-state-lifecycles.html#idem-delivery">page 10</a>). This is where an
+  LLD round hands over to system design: the Design Atlas page on the distributed
+  <a href="../../cb-sys-design/docs/system-design/systems/job-scheduler.html">job scheduler</a> goes on from here.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Exactly once, never early:</b> 8 threads wait on a
+  latch, then each schedules 250 one-off jobs with random delays up to 150 ms, on 4 workers. Every one of the 2,000
+  jobs must run exactly once, and none may start before its due time (a listener compares the start with the due
+  time, and each task compares the clock with a time read before it was scheduled). <b>Cancel race:</b> 2,000 jobs
+  due within 65 ms while 4 threads cancel random jobs; every job that <code>cancel</code> reported as
+  <code>BEFORE_START</code> must have run zero times, and every other job exactly once. <b>Slow task:</b> with 2
+  workers, a slow task waits for 20 fast tasks to finish; if the dispatcher ran tasks itself, it would wait forever.
+  <b>Wake early:</b> the dispatcher sleeps until a job due in 2 s; a job due in 30 ms is added and must run long
+  before 2 s. The Python file runs the same tests with 800 jobs.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p31-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Cron expressions.</b> New: <code>Cron</code>, one more trigger. Changed: the clock must give wall time
+  (epoch milliseconds), not only a monotonic count, and every cron job stores its time zone. The scheduler does not
+  change. The code on this page already has it.</li>
+  <li><b>Persistence across restarts.</b> New: a database-backed <code>JobStore</code> and a registry from task name
+  to code (a task object cannot be stored, its name and arguments can). Changed: <code>TaskScheduler</code> writes
+  every status change and rebuilds from the store at start; a job found Running was cut off by the crash and runs
+  again. The code's <code>recover</code> does this with the in-memory store.</li>
+  <li><b>Distributed workers with leases.</b> New: <code>Lease</code> (owner, expiry) and a reaper that frees expired
+  ones. Changed: the store gets the claim query; the dispatcher becomes a poller that claims a batch of due rows;
+  finishing checks the lease. See <a href="#many-nodes">several nodes</a>.</li>
+  <li><b>Priorities under load.</b> Today, priority only breaks ties at the same time, so an overdue low-priority
+  job beats a just-due urgent one. New: a ready queue ordered by priority. The dispatcher moves due jobs from the
+  time heap into it, and workers take from it. Changed: <code>TaskScheduler</code>.</li>
+  <li><b>Rate limits per task type.</b> "At most 5 calls per second to the SMS provider." New: a
+  <code>RateLimiter</code> per task type (<a href="27-rate-limiter.html">page 27</a>). Changed: the dispatcher asks it
+  before handing over; when refused, the job goes back into the heap at the time the limiter says it may pass.</li>
+  <li><b>DAG dependencies.</b> "Build the report after both imports finish." The jobs form a <dfn>DAG</dfn> (a
+  directed acyclic graph: arrows between jobs with no loop). New: <code>Workflow</code>, holding each job's
+  prerequisites. Changed: <code>Job</code> gets a count of unfinished prerequisites and a Blocked state; on success
+  the scheduler lowers its dependents' counts and schedules any that reach zero. That is Kahn's algorithm,
+  <a href="../../dsa-interview/pages/16-graphs-advanced.html#topo">topological sort</a> (DSA page 16), run as jobs
+  finish; <a href="../../dsa-interview/pages/48-scheduling-allocation.html#dag">DSA page 48</a> adds critical paths.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/31-task-scheduler/TaskScheduler.java</code>, and one
+  Python file, <code>lld-interview/code-py/31-task-scheduler/task_scheduler.py</code>. Run them with <code>java -ea
+  TaskScheduler.java</code> and <code>python3 task_scheduler.py</code>. The triggers, the retry policy, the dispatcher,
+  the worker and cancel are shown above. Here are the queue, the state table and what happens after a run.
+</p>
+<p class="code-title">The queue entry, schedule and enqueue (Java)</p>
+<pre class="code"><code>private record Entry(long runAt, int priority, long seq, Job job, long version) implements Comparable&lt;Entry&gt; {
+    public int compareTo(Entry o) {
+        if (runAt != o.runAt) return Long.compare(runAt, o.runAt);              // earliest first
+        if (priority != o.priority) return Integer.compare(o.priority, priority); // then higher priority
+        return Long.compare(seq, o.seq);                                         // then first come
+    }
+}
+
+public JobHandle schedule(String name, Task task, Trigger trigger, RetryPolicy retry, int priority) {
+    List&lt;JobEvent&gt; out = new ArrayList&lt;&gt;();
+    Job j;
+    lock.lock();
+    try {
+        j = new Job(++lastId, name, task, trigger, retry, priority);
+        j.plannedAt = j.runAt = trigger.first(clock.millis());
+        jobs.put(j.id, j);
+        active++;
+        enqueue(j);
+        save(j);
+        out.add(new JobEvent(j.id, name, null, JobStatus.SCHEDULED, clock.millis(), j.runAt, "scheduled"));
+    } finally {
+        lock.unlock();
+    }
+    fire(out);                                                  // listeners run outside the lock
+    return new JobHandle(j.id, j.runAt, this);
+}
+
+private void enqueue(Job j) {                                  // lock held
+    j.version++;
+    Entry e = new Entry(j.runAt, j.priority, seq++, j, j.version);
+    Entry head = queue.peek();
+    queue.add(e);
+    if (head == null || e.compareTo(head) &lt; 0) changed.signal();   // wake the dispatcher: a new earliest job
+}</code></pre>
+<p class="code-title">The state table (Java)</p>
+<pre class="code"><code>enum JobStatus {
+    SCHEDULED, RUNNING, RETRY_WAIT, PAUSED, SUCCEEDED, DEAD, CANCELLED;
+    static {
+        allow(SCHEDULED, START, RUNNING);
+        allow(RETRY_WAIT, START, RUNNING);
+        allow(RUNNING, SUCCEED_AGAIN, SCHEDULED);       // recurring: the next run is planned
+        allow(RUNNING, SUCCEED_LAST, SUCCEEDED);
+        allow(RUNNING, FAIL_RETRY, RETRY_WAIT);
+        allow(RUNNING, FAIL_GIVE_UP, DEAD);
+        for (JobStatus s : new JobStatus[] { SCHEDULED, RETRY_WAIT, PAUSED, RUNNING }) allow(s, CANCEL, CANCELLED);
+        allow(SCHEDULED, PAUSE, PAUSED);
+        allow(RETRY_WAIT, PAUSE, PAUSED);
+        allow(PAUSED, RESUME, SCHEDULED);
+    }
+    JobStatus on(JobEventType e) {
+        JobStatus to = T.getOrDefault(this, Map.of()).get(e);
+        if (to == null) throw new IllegalStateException("no " + e + " from " + this);
+        return to;
+    }
+}</code></pre>
+<p class="code-title">After a run: plan the next one, a retry, or a dead letter (Java)</p>
+<pre class="code"><code>private void finish(Job j, long start, long end, Throwable error) {
+    List&lt;JobEvent&gt; out = new ArrayList&lt;&gt;();
+    lock.lock();
+    try {
+        Thread.interrupted();                                   // a cancel's interrupt must not leak into the next task
+        j.runner = null;
+        j.bodyStarted = false;
+        if (j.status != JobStatus.RUNNING) return;              // cancelled while running: no next run
+        j.runs++;
+        if (error == null) {
+            j.failures = 0;
+            OptionalLong next = j.trigger.next(j.plannedAt, start, end);
+            if (next.isPresent()) {
+                j.plannedAt = j.runAt = next.getAsLong();
+                move(j, JobEventType.SUCCEED_AGAIN, out, "succeeded; next run planned");
+                enqueue(j);
+            } else {
+                move(j, JobEventType.SUCCEED_LAST, out, "succeeded");
+            }
+        } else {
+            j.failures++;
+            OptionalLong wait = j.retry.delayAfter(j.failures, random);
+            if (wait.isPresent()) {
+                j.runAt = end + wait.getAsLong();
+                move(j, JobEventType.FAIL_RETRY, out, "failed; retry in " + wait.getAsLong() + " ms");
+                enqueue(j);
+            } else {
+                move(j, JobEventType.FAIL_GIVE_UP, out, "failed " + j.failures + " times: dead letter");
+                deadLetters.add(new DeadLetter(j.id, j.name, j.failures, String.valueOf(error.getMessage()), end));
+            }
+        }
+        save(j);
+    } finally {
+        lock.unlock();
+        fire(out);
+    }
+}</code></pre>
+<p>
+  A retry keeps <code>plannedAt</code>, so a fixed-rate job that needed two retries still plans its next run from the
+  original grid point. The test of a deterministic scenario drives a <code>FakeClock</code>: <code>runUntil</code>
+  jumps the clock to each due time and calls <code>runDue()</code>, which runs due jobs on the test's own thread. A
+  task "takes 2.5 seconds" by moving the fake clock forward 2,500 ms. The real dispatcher and workers are used only in
+  the thread tests.
+</p>
+<p class="code-title">A deterministic test with the fake clock (Java)</p>
+<pre class="code"><code>static void runUntil(TaskScheduler s, FakeClock c, long until) {
+    for (OptionalLong n; (n = s.nextRunAt()).isPresent() &amp;&amp; n.getAsLong() &lt;= until; ) {
+        c.setAtLeast(n.getAsLong());
+        s.runDue();
+    }
+    c.setAtLeast(until);
+}
+
+long[] d = { 100, 2500, 100 };                                  // the second run overruns the 1-second period
+List&lt;Long&gt; rate = starts(new FixedRate(0, 1000, false), d);
+assert rate.equals(List.of(0L, 1000L, 3500L, 3600L, 4000L, 5000L, 6000L)) : rate;   // two missed runs, back to back</code></pre>
+<details>
+<summary>The dispatcher, the worker and cancel in Python</summary>
+<pre class="code"><code>class TaskScheduler:
+    def _enqueue(self, j: Job) -&gt; None:              # lock held
+        j.version += 1
+        entry = (j.run_at, -j.priority, self._seq, j.version, j)
+        self._seq += 1
+        earlier = not self._heap or entry[:3] &lt; self._heap[0][:3]
+        heapq.heappush(self._heap, entry)
+        if earlier:
+            self._cond.notify()                      # wake the dispatcher: a new earliest job
+
+    def _dispatch_loop(self) -&gt; None:
+        while not self._stopping:
+            self._free.acquire()                     # hold a free worker before taking a job
+            out: list[JobEvent] = []
+            j = None
+            with self._cond:
+                while j is None and not self._stopping:
+                    j = self._take_due(out)
+                    if j is not None:
+                        break
+                    nxt = self._next_run_at_locked()
+                    if nxt is None:
+                        self._cond.wait()            # nothing at all: sleep until schedule()
+                    else:
+                        self._cond.wait(max(0.001, (nxt - self.clock.millis()) / 1000))
+            self._fire(out)
+            if j is None:
+                self._free.release()
+                return
+            self._workers.submit(self._worker, j)
+
+    def _run_job(self, j: Job) -&gt; None:
+        with self._cond:
+            if j.status is not S.RUNNING:            # cancelled after it was handed over: never starts
+                return
+            j.body_started = True
+            start = self.clock.millis()
+        error = None
+        try:
+            j.task()
+        except Exception as e:                       # a failing task never kills the worker
+            error = e
+        self._finish(j, start, self.clock.millis(), error)
+
+    def cancel(self, job_id: int, interrupt: bool = False) -&gt; CancelResult:
+        out: list[JobEvent] = []
+        with self._cond:
+            j = self._jobs.get(job_id)
+            if j is None:
+                return CancelResult.NO_SUCH_JOB
+            if not j.status.allows(Ev.CANCEL):
+                return CancelResult.TOO_LATE
+            started = j.status is S.RUNNING and j.body_started
+            self._move(j, Ev.CANCEL, out, "cancelled while running" if started else "cancelled before it started")
+            j.version += 1                           # its heap entry, if any, is now stale
+            self._save(j)
+        self._fire(out)
+        return CancelResult.WHILE_RUNNING if started else CancelResult.BEFORE_START</code></pre>
+<p>Three Python details. One <code>threading.Condition</code> is both the lock and the signal, and
+<code>wait(timeout)</code> plays <code>awaitNanos</code>; a second condition on the same lock tells the tests when
+nothing is left to run. <code>heapq</code> compares tuples, so the entry is <code>(run_at, -priority, seq, version,
+job)</code> and <code>seq</code> is unique, so two jobs are never compared. And a Python thread cannot be
+interrupted, so <code>cancel(..., interrupt=True)</code> only marks the job; a long task checks an
+<code>Event</code>.</p>
+</details>
+<p>
+  The demo <code>main</code> runs the deterministic scenarios with a fake clock, then the real-thread tests:
+</p>
+<p class="code-title">What TaskScheduler.java prints</p>
+<pre class="code"><code>one-off: due at 1000 ms, ran once at 1000; two at 500 ms ran high, then low priority: OK
+fixed rate (catch up) [0, 1000, 3500, 3600, 4000, 5000, 6000], fixed rate (skip) [0, 1000, 4000, 5000, 6000], fixed delay [0, 1100, 4600, 5700]: OK
+retries: attempts at [0, 100, 300, 700] then dead letter sync-crm after 4; flaky job succeeded on try 3; first retry of 200 jobs: 1 instant without jitter, 10 of 11 tenth-second slots with full jitter: OK
+cancel before start: never ran; cancel while running: run finished, no next run; pause/resume ran once; 13 legal moves, the other 43 refused: OK
+cron: Fri 10:00 -&gt; Mon 09:00 (weekdays); 02:30 in the spring gap -&gt; 03:30 EDT; 01:30 twice in autumn -&gt; once; 24 h fixed rate lands at 10:00 after the change: OK
+restart: the store said bill was RUNNING, so it ran again (2 runs, at-least-once); later still ran once: OK
+threads: 8 threads scheduled 2000 jobs, 4 workers; each ran exactly once, none early (latest start 9 ms after due, varies): OK
+threads, cancel race: 1096 cancelled before start (none ran), 9 while running, 895 ran normally (numbers vary): OK
+threads: a slow job held one of 2 workers while 20 fast jobs ran on the other; a job due in 30 ms woke the dispatcher early: OK
+TaskScheduler: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="storage">Tables and endpoints, if jobs must survive</h2>
+<p>
+  With a database, the jobs table <em>is</em> the queue: an index on the next run time replaces the heap, and a row
+  lock replaces the in-memory lock (<a href="13-classes-to-tables.html#mapping">page 13</a> shows the mapping from
+  classes to tables).
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE jobs (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name         text   NOT NULL,
+  task_type    text   NOT NULL,                     -- which code runs it: 'send-receipt'
+  payload      jsonb  NOT NULL DEFAULT '{}',        -- its arguments: {"orderId": 42}
+  trigger_kind text   NOT NULL CHECK (trigger_kind IN ('ONE_SHOT','FIXED_RATE','FIXED_DELAY','CRON')),
+  trigger_spec text   NOT NULL,                     -- '60000' or '0 9 * * 1-5'
+  time_zone    text   NOT NULL DEFAULT 'UTC',       -- 'Asia/Kolkata': cron needs it
+  priority     int    NOT NULL DEFAULT 0,
+  status       text   NOT NULL CHECK (status IN ('SCHEDULED','RUNNING','RETRY_WAIT','PAUSED','SUCCEEDED','DEAD','CANCELLED')),
+  next_run_at  timestamptz,                         -- NULL once finished
+  attempts     int    NOT NULL DEFAULT 0,
+  max_attempts int    NOT NULL DEFAULT 5,
+  lease_owner  text,                                -- which node runs it now
+  lease_until  timestamptz,                         -- after this, another node may take it
+  last_error   text
+);
+CREATE INDEX jobs_due ON jobs (next_run_at) WHERE status IN ('SCHEDULED', 'RETRY_WAIT');
+
+CREATE TABLE job_runs (                             -- one row per attempt: history and dead-letter detail
+  job_id      bigint NOT NULL REFERENCES jobs,
+  attempt     int    NOT NULL,
+  started_at  timestamptz NOT NULL,
+  finished_at timestamptz,
+  node        text   NOT NULL,
+  outcome     text   CHECK (outcome IN ('SUCCEEDED','FAILED','LEASE_LOST')),
+  error       text,
+  PRIMARY KEY (job_id, attempt)
+);</code></pre>
+<p class="code-title">Claiming due jobs, renewing, finishing (several nodes)</p>
+<pre class="code"><code>-- each node, every second or so: claim up to 10 due jobs; rows another node has locked are skipped
+UPDATE jobs SET status = 'RUNNING', lease_owner = :node, lease_until = now() + interval '30 seconds',
+                attempts = attempts + 1
+ WHERE id IN (SELECT id FROM jobs
+               WHERE status IN ('SCHEDULED', 'RETRY_WAIT') AND next_run_at &lt;= now()
+               ORDER BY next_run_at, priority DESC
+               LIMIT 10
+               FOR UPDATE SKIP LOCKED)
+RETURNING id, task_type, payload, attempts;
+
+-- while the task runs: renew the lease (0 rows = you lost it: stop and do not record a result)
+UPDATE jobs SET lease_until = now() + interval '30 seconds' WHERE id = :id AND lease_owner = :node;
+
+-- finish: only the current owner may record the result (fencing)
+UPDATE jobs SET status = 'SUCCEEDED', next_run_at = NULL, lease_owner = NULL
+ WHERE id = :id AND lease_owner = :node AND status = 'RUNNING';
+
+-- a reaper: leases that ran out belong to dead or stuck nodes
+UPDATE jobs SET status = 'SCHEDULED', next_run_at = now(), lease_owner = NULL
+ WHERE status = 'RUNNING' AND lease_until &lt; now();</code></pre>
+<p>
+  The <code>SKIP LOCKED</code> line is the idea to say out loud: three nodes run the claim at the same moment, and
+  each gets different rows instead of queueing behind one another's locks
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>). The partial index keeps the claim fast when
+  millions of finished jobs sit in the same table.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /jobs</code></td><td>application</td><td>Body: task type, payload, trigger <code>{"kind": "CRON", "spec": "0 9 * * 1-5", "zone": "Asia/Kolkata"}</code>, retry policy, priority. 201 with <code>Location: /jobs/42</code>. An <code>Idempotency-Key</code> header makes a repeated request create one job (<a href="13-classes-to-tables.html#rest-idem">page 13</a>).</td></tr>
+  <tr><td><code>GET /jobs/{id}</code></td><td>application, operator</td><td>Status, next run time, attempts, last error.</td></tr>
+  <tr><td><code>POST /jobs/{id}/cancel</code></td><td>application, operator</td><td>200 with <code>BEFORE_START</code> or <code>WHILE_RUNNING</code>; 409 Conflict if it already finished.</td></tr>
+  <tr><td><code>POST /jobs/{id}/pause</code>, <code>/resume</code></td><td>operator</td><td>409 Conflict when the state table refuses (resume a job that is not paused).</td></tr>
+  <tr><td><code>GET /jobs/{id}/runs</code></td><td>operator</td><td>Every attempt with its node, times and error.</td></tr>
+  <tr><td><code>GET /jobs?status=DEAD</code>, <code>POST /jobs/{id}/retry</code></td><td>operator</td><td>The dead letters, and running one again from scratch.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A <code>Thread.sleep</code> polling loop</strong> ("check every second"): late by up to the poll
+  interval, and awake all day for nothing. Wait on a condition until the next due time.</li>
+  <li><strong>Sleeping without the lock, then acting</strong>: a job added during the sleep is not seen until the
+  sleep ends (the lost wake-up). Check and wait under the same lock.</li>
+  <li><strong>One thread that both waits and runs tasks</strong>, so one slow task delays every other job.</li>
+  <li><strong>A thread per job</strong>, which works for ten jobs and falls over at ten thousand.</li>
+  <li><strong>Fixed rate computed as "now + period" after each run</strong>: that is fixed delay in disguise, and the
+  starts drift later and later.</li>
+  <li><strong>Overlapping runs nobody chose</strong>: re-enqueueing a recurring job when it starts, so a slow run and
+  the next one run at once.</li>
+  <li><strong>Retries with no backoff, or backoff with no jitter</strong>: every failed job comes back at the same
+  moment, a retry storm that keeps the other service down.</li>
+  <li><strong>Retrying work that is not idempotent</strong>, so a timeout after a successful charge charges twice.</li>
+  <li><strong>Ignoring time zones and DST for cron</strong>: storing "09:00" with no zone, or using a 24-hour fixed
+  rate for "every day at 9", which moves by an hour twice a year.</li>
+  <li><strong>Letting task exceptions escape</strong>: in <code>scheduleAtFixedRate</code> a single exception stops
+  the job for good, silently.</li>
+  <li><strong>Checking for cancel only in the dispatcher</strong>, so a job cancelled after hand-off still runs.</li>
+  <li><strong>Reading the system clock inside the scheduler</strong>, so tests of "every Monday" sleep or flake.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-stpe"><summary><span class="badge medium">medium</span> How do <code>scheduleAtFixedRate</code> and <code>scheduleWithFixedDelay</code> differ, and what happens when the task throws? · follow-up</summary>
+<div class="sol-body">
+<p>"Both are on <code>ScheduledExecutorService</code>, implemented by <code>ScheduledThreadPoolExecutor</code>. With
+fixed rate, the next start is the previous <em>planned</em> start plus the period; with fixed delay, it is the
+previous <em>end</em> plus the delay. If a fixed-rate run takes longer than the period, the Javadoc says later runs
+may start late but never run at the same time. I checked it with a 100 ms period where the second run took 350 ms:
+the starts were 0, 101, 452, 472, 492, 512, then 601, 701, 801. The missed runs started back to back to catch up,
+then it was on the grid again. Fixed delay gave 0, 120, 571, 691, 812: the whole grid moved."</p>
+<p>"If the task throws, the next runs are suppressed, silently: nothing is logged, the future's
+<code>isDone()</code> becomes true, and only <code>get()</code> shows the exception, wrapped in an
+<code>ExecutionException</code>. The pool thread survives. That is why recurring tasks should catch their own
+exceptions, or why the scheduler on this page catches them and keeps the job going. Its worker threads take jobs
+straight from a delayed work queue, a heap like <code>DelayQueue</code>; there is no separate dispatcher."</p>
+</div></details>
+
+<details class="sol" id="q-spring"><summary><span class="badge easy">easy</span> How does Spring's <code>@Scheduled</code> fit in? · follow-up</summary>
+<div class="sol-body">
+<p>"<code>@EnableScheduling</code> plus <code>@Scheduled(fixedRate = …)</code>, <code>fixedDelay</code>, or
+<code>cron = "0 0 9 * * MON-FRI", zone = "Asia/Kolkata"</code> on a bean method. Spring's cron has six fields: it
+starts with seconds. Two things catch people. In Spring Boot the auto-configured
+<code>ThreadPoolTaskScheduler</code> uses one thread by default (<code>spring.task.scheduling.pool.size</code>
+raises it), so one slow scheduled method delays all the others: the 'dispatcher runs the tasks' mistake. And it runs
+on every instance of the service, so three pods send three reports unless something like a database lock (ShedLock is
+a common library for this) or Quartz in cluster mode makes one of them win."</p>
+<p>"Fixed rate and fixed delay go to a <code>ScheduledThreadPoolExecutor</code> underneath, with the same overrun
+rules. One difference: Spring wraps repeating tasks with an error handler that logs the exception and keeps the task
+scheduled, so a <code>@Scheduled</code> method that throws runs again next time. With virtual threads enabled, Boot
+uses a <code>SimpleAsyncTaskScheduler</code> instead, which ignores the pool settings. The Interview Atlas page on
+<a href="../../docs/spring/async-scheduling.html">@Async and @Scheduled</a> covers the configuration."</p>
+</div></details>
+
+<details class="sol" id="q-quartz"><summary><span class="badge medium">medium</span> Would you use Quartz instead of building this? · follow-up</summary>
+<div class="sol-body">
+<p>"For a real service that needs persistence and several nodes, probably yes, or a database-backed job library. As
+far as I know Quartz separates jobs (what to run) from triggers (when) and keeps them in a job store (in memory, or in
+database tables through JDBC). In clustered mode it lets several nodes share those tables, using database locks so
+one node fires each trigger. It has misfire instructions for runs missed while the scheduler was down, and an
+annotation, <code>@DisallowConcurrentExecution</code>, to stop two runs of one job overlapping. I would check the
+current documentation for the details before relying on them."</p>
+<p>"The design on this page is the same shape: trigger strategies, a job store, statuses, misfire handling on
+resume. In an interview, building it shows you understand what such a library does for you."</p>
+</div></details>
+
+<details class="sol" id="q-python"><summary><span class="badge medium">medium</span> What does Python give you: <code>sched</code>, <code>threading.Timer</code>, asyncio? · follow-up</summary>
+<div class="sol-body">
+<p>"<code>sched.scheduler</code> is a heap of events with a time function and a delay function. <code>run()</code>
+runs each action on the calling thread, so a slow action delays the rest, and it sleeps for the full gap to the
+head: an event added from another thread during that sleep, even one due sooner, waits until the sleep ends. It does
+not catch exceptions either. <code>threading.Timer</code> is one thread per timer, waiting on an event;
+<code>cancel()</code> only works before it fires. Fine for a few timers, not for thousands."</p>
+<p>"In asyncio, <code>loop.call_later</code> and <code>call_at</code> put timer handles in a heap that the event
+loop checks between callbacks, and <code>asyncio.sleep</code> in a task is the usual way to repeat. It is cheap,
+but every callback runs on the loop's one thread, so blocking work must go to <code>run_in_executor</code>. For
+recurring work across processes, teams use Celery beat or APScheduler; the design questions are the ones on this
+page."</p>
+</div></details>
+
+<details class="sol" id="q-million"><summary><span class="badge hard">hard</span> A million timers that are almost always cancelled (connection timeouts). Is a heap still right? · follow-up</summary>
+<div class="sol-body">
+<p>"Not really. Every add is O(log n) and a heap's cancel is O(n) to find the entry, or it leaves a million stale
+entries with lazy deletion, while almost none of the timers ever fire. A hashed timing wheel is the usual answer:
+an array of slots in a circle and a hand that moves one slot per tick. Adding is O(1): put the timer in slot
+(now + delay) mod slots, with a count of full turns. Cancelling is O(1): unlink it. The price is precision of one
+tick and a hand that moves even when nothing is due. Netty's <code>HashedWheelTimer</code> and Kafka's purgatory use
+wheels. <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#wheel">DSA page 32</a> builds one, with
+hierarchical wheels for long delays."</p>
+</div></details>
+
+<details class="sol" id="q-exactly-once"><summary><span class="badge hard">hard</span> Three nodes, and the invoice job must run exactly once. How? · follow-up</summary>
+<div class="sol-body">
+<p>"Exactly-once execution is not something I can promise: a node can send the invoice and die before it records
+that it did. What I can get is at-least-once claiming plus an idempotent task. Claiming: the jobs table with
+<code>FOR UPDATE SKIP LOCKED</code> and a lease with an expiry; finishing only if the lease is still mine. The task:
+the invoice id is the idempotency key at the email or payment provider, or the task writes 'invoice 42 sent' in the
+same transaction as its own change, and skips if it is already there."</p>
+<p>"Then the remaining risk is a node that paused (a long garbage collection) past its lease while another node took
+over. The finish query's <code>lease_owner = :node</code> condition stops the late node from recording a result, and
+the idempotency key stops a second effect."</p>
+</div></details>
+
+<details class="sol" id="q-long-task"><summary><span class="badge medium">medium</span> A task runs for two hours. What changes? · follow-up</summary>
+<div class="sol-body">
+<p>"Three things. It should run on its own pool, so it cannot take workers from short jobs. It needs a heartbeat: a
+lease that it renews every few seconds, so a crash is noticed in seconds, not two hours. And cancel must be
+cooperative: the task checks a flag or the interrupt between chunks of work and stops cleanly. I would also make it
+resumable, by saving progress ('processed up to order 18,000'), so a retry starts from there instead of from zero."</p>
+</div></details>
+
+<details class="sol" id="q-clock"><summary><span class="badge medium">medium</span> The server's clock jumps back an hour. What does your scheduler do? · follow-up</summary>
+<div class="sol-body">
+<p>"Delays should not care: a job due in 10 minutes is due 10 minutes later, whatever the wall clock says. So the
+waiting uses a monotonic clock (<code>System.nanoTime</code>, <code>time.monotonic</code>), which never goes back.
+My <code>SystemClock</code> reads the wall clock once at start and adds the monotonic time since, so it never jumps.
+Cron is the exception: 'every day at 09:00' means wall time in a zone, so a long-running process should
+re-compute the next cron time from the wall clock now and then, rather than trust a time computed days ago. Time
+zone rule changes are the same problem: a cron job's next time is computed again after each run, never stored
+forever."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test a scheduler without waiting? · follow-up</summary>
+<div class="sol-body">
+<p>"Inject the clock. With a fake clock and a way to run due jobs on the test thread, a test is: schedule, move the
+clock, run what is due, assert. A slow task moves the fake clock forward itself. That covers one-off times, fixed
+rate against fixed delay with an overrun, retries ending in a dead letter, cancel, pause and resume, priorities,
+cron across a DST change, and recovery after a crash. Every (state, event) pair is checked against the table."</p>
+<p>"Then a few tests with real threads that assert invariants, not timings: many threads scheduling, every job runs
+exactly once and never early; cancels racing with dispatch, and a job cancelled before start never runs; a slow task
+does not block the others. Timing numbers are printed, not asserted, except one generous bound for the early
+wake-up."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A job runs every 10 s at fixed rate, and its run at 20 s takes 25 s. When do the next runs start, if missed runs catch up? If they are skipped? With a 10 s fixed delay instead?</summary>
+<p>Catch up: the run planned for 30 starts at 45 (when the slow one ends), the one for 40 starts right after it, then
+50, 60 on the grid. Skip: the next start is 50, the first grid point after 45. Fixed delay: 45 + 10 = 55, then every
+10 s plus the run time.</p></details>
+
+<details class="check"><summary>Why does the dispatcher wait with a timeout instead of sleeping until the head is due?</summary>
+<p>Because a job due sooner can arrive while it waits. <code>schedule</code> signals the condition when the new job
+is the new head, the wait ends early, and the dispatcher looks at the new head. A plain sleep would wake only at the
+old time.</p></details>
+
+<details class="check"><summary>The dispatcher runs each task itself instead of handing it to a worker. What breaks?</summary>
+<p>A task that takes a minute delays every job due during that minute, and a task that hangs stops the scheduler.
+Workers keep the dispatcher free to keep time.</p></details>
+
+<details class="check"><summary>Cancel does not remove the job from the heap. Why does the job not run anyway?</summary>
+<p>Cancel bumps the job's version and sets it to Cancelled under the lock. The old heap entry now has an old version,
+so the dispatcher throws it away when it reaches the top; and Cancelled → Running is not in the state table.</p></details>
+
+<details class="check"><summary>A cancel arrives after the dispatcher handed the job to a worker but before the task started. What happens?</summary>
+<p>The job is Running but <code>bodyStarted</code> is false, so cancel reports <code>BEFORE_START</code>. The worker
+takes the lock before calling the task, sees the job is no longer Running, and skips it.</p></details>
+
+<details class="check"><summary>A hundred jobs fail at the same second. Why does exponential backoff alone not stop a retry storm?</summary>
+<p>They all wait exactly 1, 2, 4, 8 s, so they still come back together, in fewer but equally tall spikes. Full
+jitter picks a random wait between 0 and that ceiling, so the retries spread out.</p></details>
+
+<details class="check"><summary>Why is "every 24 hours from 09:00" not the same as the cron rule <code>0 9 * * *</code>?</summary>
+<p>24 hours is a fixed length of time. Across a DST change, a local day is 23 or 25 hours long, so the fixed rate lands
+at 08:00 or 10:00 local time. Cron computes "09:00 in this zone" for each day.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Scheduler</dt><dd>The component that keeps jobs and runs each one when it is due.</dd>
+  <dt>Task, job</dt><dd>The work itself (a command object); a task plus when to run it, its retries and its status.</dd>
+  <dt>Due</dt><dd>A job whose run time has come: its time is at or before now.</dd>
+  <dt>Trigger</dt><dd>The rule for when a job runs next: once, fixed rate, fixed delay, or cron.</dd>
+  <dt>Fixed rate</dt><dd>Starts on a fixed grid: the previous planned start plus the period.</dd>
+  <dt>Fixed delay</dt><dd>The next start is a fixed time after the previous run ends.</dd>
+  <dt>Overrun</dt><dd>A run that takes longer than the job's period.</dd>
+  <dt>Cron</dt><dd>A five-field calendar rule (minute, hour, day of month, month, day of week), as in the Unix cron program.</dd>
+  <dt>Daylight saving time (DST)</dt><dd>Moving clocks forward in spring and back in autumn, which makes some local times not exist and others happen twice.</dd>
+  <dt>Heap, priority queue</dt><dd>A tree in an array where each parent comes before its children, so the first item is always at the root.</dd>
+  <dt>Stale entry, lazy deletion</dt><dd>A queue entry left behind by a cancel or a change, recognised by its old version and thrown away when it reaches the top.</dd>
+  <dt>Dispatcher</dt><dd>The one thread that waits for the next due job and hands it to a worker.</dd>
+  <dt>Worker, thread pool</dt><dd>A thread that runs tasks; a fixed set of them, reused.</dd>
+  <dt>Condition variable</dt><dd>A lock plus a waiting room: wait until signalled or until a timeout, with the lock released while waiting.</dd>
+  <dt>Spurious wake-up</dt><dd>A wait that ends with no signal and no timeout; the reason every wait sits in a loop that checks again.</dd>
+  <dt>Lost wake-up</dt><dd>A signal sent between a thread's check and its wait, so the thread sleeps through it.</dd>
+  <dt>Leader-follower</dt><dd>Of several waiting threads, only one waits for the next deadline; the others wait to be told.</dd>
+  <dt>Exponential backoff</dt><dd>Waiting longer after each failure, doubling up to a cap.</dd>
+  <dt>Jitter</dt><dd>Randomness added to a wait so that clients that failed together do not retry together.</dd>
+  <dt>Retry storm</dt><dd>Many retries arriving together and keeping a recovering service down.</dd>
+  <dt>Dead letter</dt><dd>A record of a job that failed every try, kept for a person to look at or run again.</dd>
+  <dt>Idempotent, idempotency key</dt><dd>Safe to do twice with the effect of once; a value that marks a request as a repeat.</dd>
+  <dt>Misfire</dt><dd>A run that was missed (the scheduler was down or the job paused), and the rule for what to do about it.</dd>
+  <dt>Bulkhead</dt><dd>A separate pool per kind of work, so one kind cannot take every thread.</dd>
+  <dt>Lease</dt><dd>A claim on a job that expires unless renewed, so a dead node's job is taken over.</dd>
+  <dt>Fencing</dt><dd>Refusing a result from a node that no longer holds the lease.</dd>
+  <dt>DAG</dt><dd>A directed acyclic graph: jobs with "must finish before" arrows and no loops.</dd>
+  <dt>Command, strategy, observer</dt><dd>The page 08 patterns used here: work as an object; a swappable rule; listeners told about events.</dd>
+  <dt>Actor, use case</dt><dd>Someone or something outside the software that uses it; one thing an actor wants done.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine, guard</dt><dd>A fixed set of states and the events between them; a condition that must hold for an arrow.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="30-kv-store.html"><div class="dir">← Previous</div><div class="name">30 · In-memory key-value store</div></a>
+  <a class="next" href="32-notification-service.html"><div class="dir">Next →</div><div class="name">32 · Notification service</div></a>
+</div>
+
+</div>
+</body>
+</html>
