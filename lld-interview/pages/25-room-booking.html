@@ -1,0 +1,1081 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>25 · Design a hotel or meeting-room booking system — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/25-room-booking.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a hotel or meeting-room booking system</h1>
+<p class="subtitle">People book a room for a stretch of time: a meeting room from 14:00 to 15:00, or a hotel room from
+the 9th to the 12th. The question is never "is this room free?" but "is it free for this whole range?". It tests
+one small rule about time ranges, a data structure that answers it fast, and a lock or database constraint that
+keeps two people out of the same room at the same time.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Meeting rooms in calendar apps · hotel booking sites · clinic, gym and sports-court slots</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a meeting-room booking system">
+<p><strong>The problem.</strong> Design the booking part of an office's meeting-room system. Employees search for a
+free room by time, size and equipment, book it, and cancel it. Some meetings repeat every week. Rooms are in several
+buildings, and some buildings are in other countries. Then the interviewer asks how the same design would book hotel
+rooms by the night.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Buildings have rooms. Each room has a number of seats and some equipment (projector, video, whiteboard).</li>
+  <li>An employee can search for rooms that are free for a whole time range and match filters: "at least 8 seats and
+  a projector, Monday 14:00 to 15:00". Results come in a sensible order.</li>
+  <li>An employee can book a room for a time range, and cancel the booking before it starts. A meeting may start the
+  minute the previous one ends.</li>
+  <li>A booking can repeat ("every Monday 10:00 to 11:00 for 4 weeks"). If one week clashes, the organiser chooses:
+  book nothing, or book the free weeks.</li>
+  <li>A room that nobody checks in to within 10 minutes of the start is released for others.</li>
+  <li>Rules: a booking lasts at most 4 hours and starts at most 90 days ahead.</li>
+  <li>Calendars and e-mail are told about every booking and cancellation.</li>
+  <li>Variation: a hotel sells rooms of a type (deluxe, suite) by the night, may sell a few more than it has, and
+  charges a fee for late cancellations.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Two bookings for the same room never overlap, even when many people book at the same second.</li>
+  <li>Checking a room for a clash stays fast when the room has thousands of bookings.</li>
+  <li>Times are right across time zones and clock changes.</li>
+  <li>Policies (ranking, cancellation, overbooking) can change without rewriting the core. Time can be faked in tests.</li>
+</ul>
+<p><strong>Out of scope.</strong> Payments, the user interface, the calendar products' own internals, room photos,
+loyalty schemes and seasonal pricing. One service in memory for the code; database tables and an API in brief.
+You have about 45 minutes: questions, classes, the overlap rule, the main flows, the race, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A booking covers a <b>half-open interval</b> [start, end): the start belongs to it and the end does not, so two
+  bookings clash exactly when <code>a.start &lt; b.end &amp;&amp; b.start &lt; a.end</code>, and back-to-back
+  meetings are fine. Each <b>Room</b> has a <b>RoomSchedule</b>: its active bookings in a <b>sorted map</b> by start
+  time, plus the room's lock. Because those bookings never overlap, only two of them can clash with a new one, the
+  <em>floor</em> and the <em>ceiling</em> of its start, so a clash check is O(log n). <b>BookingService</b> searches
+  with <b>specification</b> filters and a ranking <b>strategy</b> (smallest room that fits), then books with a
+  fresh check under the room's lock. A <b>Recurrence</b> expands into intervals in the building's time zone and
+  is checked under one lock. In the database, the same rule is an <b>exclusion constraint</b>. Hotels use dates
+  instead of minutes and sell a <b>count per night</b> per room type, up to an <b>overbooking policy</b>'s limit.</p>
+  <div class="facts">
+    <div class="fact"><b>[start, end)</b><span>clash ⇔ a.start &lt; b.end and b.start &lt; a.end; touching is allowed.</span></div>
+    <div class="fact"><b>2 neighbours</b><span>floor and ceiling in a sorted map: O(log n), not a scan.</span></div>
+    <div class="fact"><b>1 lock per room</b><span>or <code>EXCLUDE USING gist</code> in PostgreSQL across servers.</span></div>
+    <div class="fact"><b>nights = dates</b><span>a hotel counts rooms sold per type per night, up to a limit.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page builds on page 24 and does not repeat it: holds that expire, the
+  double-booking race and its three fixes are taught there. The short card for this problem:
+  <a href="01-topic-guide.html#t-25">room booking</a> (page 01). Movie booking:
+  <a href="24-movie-booking.html#race">the race</a>, <a href="24-movie-booking.html#fix-lock">a lock per show</a>,
+  <a href="24-movie-booking.html#fix-unique">a constraint in the database</a> and
+  <a href="24-movie-booking.html#expiry">holds that expire</a> (page 24). Lifecycles:
+  <a href="10-state-lifecycles.html#sm-booking">a booking's states</a> and
+  <a href="10-state-lifecycles.html#expiry-lazy">lazy expiry</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">check-then-act races</a> and
+  <a href="11-concurrency.html#gran-order">lock ordering</a> (page 11). Databases:
+  <a href="13-classes-to-tables.html#lock-constraints">unique and exclusion constraints</a> (page 13). Patterns:
+  <a href="08-behavioural-patterns.html#strategy">strategy</a>, <a href="08-behavioural-patterns.html#observer">observer</a>
+  (page 08) and <a href="09-modern-patterns.html#specification">specification</a> (page 09). Interval algorithms:
+  <a href="../../dsa-interview/pages/21-greedy-intervals.html#intervals">touching ends</a> and
+  <a href="../../dsa-interview/pages/21-greedy-intervals.html#rooms">counting rooms</a> (DSA page 21).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  A booking prompt sounds like a list of screens, but the answers to a few questions change the classes. Ask them
+  first and write down the answers (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round
+  starts this way). The first one decides the whole data model.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>What is the unit of booking: minutes or nights?</td><td>Meeting rooms take any start and end; hotels sell whole nights. It decides between time ranges and dates.</td><td>Meeting rooms: 15-minute steps. Hotels: nights, as dates.</td></tr>
+  <tr><td>A specific room, or any room of a kind?</td><td>A meeting room is chosen by name; a hotel guest buys "a deluxe room" and gets a number on arrival.</td><td>Meeting rooms: a specific room. Hotels: a room type, counted.</td></tr>
+  <tr><td>Can a meeting start when the previous one ends?</td><td>Decides whether the end time belongs to the booking.</td><td>Yes: half-open intervals.</td></tr>
+  <tr><td>Do meetings repeat? What if one week clashes?</td><td>Adds a recurrence rule, a series id, and a choice between all or nothing.</td><td>Weekly and daily series; the organiser picks the mode.</td></tr>
+  <tr><td>What do people search by?</td><td>Seats and equipment become filters; their order becomes a ranking rule.</td><td>Seats, equipment, building. Smallest fitting room first.</td></tr>
+  <tr><td>Which time zone are times in?</td><td>"10:00" means a different instant in Bengaluru and London, and clocks change.</td><td>Store UTC; each building has a zone; a series is expanded in local time.</td></tr>
+  <tr><td>What if people book and never come?</td><td>Empty booked rooms are the common complaint in offices.</td><td>No check-in by 10 minutes after the start: released.</td></tr>
+  <tr><td>Hotels: may we sell more rooms than we have?</td><td>Overbooking changes the "is it full?" test and adds what happens on the night.</td><td>Up to a percentage per room type, as a policy.</td></tr>
+  <tr><td>One server or many?</td><td>A lock in memory protects one process only.</td><td>One in the code; the database constraint for many, in <a href="#concurrency">concurrency</a>.</td></tr>
+</table>
+</div>
+<p>
+  One question shows you have built this before: "Can a booking be <em>tentative</em>, holding the room while the
+  organiser waits for answers?" It brings the hold from page 24 into this problem. This page supports it in the code
+  and points to <a href="24-movie-booking.html#expiry">page 24</a> for the depth.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Employee (or hotel guest)</h4>
+    <ul><li>Search free rooms by time, seats, equipment.</li><li>Book a room, or the best free one.</li><li>Book a weekly series.</li><li>Cancel; check in at the room.</li></ul></div>
+  <div class="card"><h4>Room admin</h4>
+    <ul><li>Add buildings, rooms, seats and equipment.</li><li>Set the rules: longest booking, how far ahead.</li><li>Take a room out of use for repairs.</li><li>See usage and no-shows.</li></ul></div>
+  <div class="card"><h4>Calendar integration</h4>
+    <ul><li>Hear about every booking and cancellation.</li><li>Put the event in the organiser's and attendees' calendars.</li><li>Send invitations and reminders.</li></ul></div>
+</div>
+<p>
+  There is also a <b>system actor</b>: the clock. Nobody presses "no-show". A scheduled job, the <dfn>sweeper</dfn>,
+  runs every minute, releases rooms nobody checked in to, closes finished meetings and drops tentative holds that ran
+  out. That is why the service takes a clock as a parameter and has a <code>sweep()</code> method.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the requirements and keep the ones that hold data or rules
+  (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). Two of them need more thought than
+  the rest: the time range, and where a room's bookings live.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Building</code></td><td>name, time zone</td><td>where rooms are; the zone for local times</td></tr>
+  <tr><td><code>Room</code></td><td>seats, equipment</td><td>the physical room; no booking status at all</td></tr>
+  <tr><td><code>Interval</code></td><td>start, end in UTC minutes</td><td>the half-open range and the overlap test</td></tr>
+  <tr><td><code>RoomSchedule</code></td><td>a sorted map of active bookings, a lock</td><td>one room's calendar: clash checks, insert, remove</td></tr>
+  <tr><td><code>Booking</code></td><td>room, organiser, interval, status, series id</td><td>one claim on a room; its own lifecycle</td></tr>
+  <tr><td><code>SearchCriteria</code>, <code>RoomSpec</code></td><td>interval, seats, equipment, building</td><td>which rooms qualify (specification)</td></tr>
+  <tr><td><code>RoomChooser</code></td><td>nothing</td><td>the order to offer free rooms in (strategy)</td></tr>
+  <tr><td><code>Recurrence</code></td><td>first local start, length, every N days, count</td><td>expanding a series into intervals in a zone</td></tr>
+  <tr><td><code>BookingPolicy</code>, <code>CancellationPolicy</code></td><td>limits; fee rules</td><td>the house rules, kept out of the booking code</td></tr>
+  <tr><td><code>BookingListener</code></td><td>(calendar sync, e-mail)</td><td>hearing about changes (observer)</td></tr>
+  <tr><td><code>BookingService</code></td><td>schedules, bookings, clock, policies</td><td>the one entry point: every use case is one method</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p25-classes" data-title="The classes of the room booking system"
+        data-hint="Tap a class to see its job and its closest partners. Start with RoomSchedule and Interval."></figure>
+<p>
+  As in the movie booking problem, the physical thing (the room) has no status; what is booked belongs to something
+  per time. There it was a ShowSeat per show (<a href="24-movie-booking.html#seat-vs-showseat">page 24</a>). Here time
+  is not cut into shows in advance, so there is nothing to create per slot. A room's schedule holds only the bookings
+  that exist, each with its own range.
+</p>
+
+<h3 id="interval">The time range: half-open, and the overlap test</h3>
+<p>
+  Asha has Maple from 14:00 to 15:00. Dev wants it from 15:00 to 16:00. Everyone in an office expects that to work:
+  Asha's meeting is over at 15:00. So the end time is not part of the booking. A range whose start belongs to it and
+  whose end does not is called <dfn>half-open</dfn> and is written [14:00, 15:00). The other kind, <dfn>closed</dfn>
+  [14:00, 15:00], includes both ends, so two meetings that touch at 15:00 would share that instant and clash.
+</p>
+<p>
+  When do two half-open ranges A and B overlap? Read it as: <b>each one starts before the other one ends</b>.
+</p>
+<pre class="code"><code>record Interval(long start, long end) {          // [start, end), minutes since 1970, UTC
+    Interval {
+        if (start &gt;= end) throw new IllegalArgumentException("start must be before end");
+    }
+    boolean overlaps(Interval o) { return start &lt; o.end &amp;&amp; o.start &lt; end; }
+    long minutes() { return end - start; }
+}</code></pre>
+<p>
+  Two comparisons cover every case. If B is entirely before A, then B ends at or before A starts, so
+  <code>A.start &lt; B.end</code> is false. If B is entirely after A, <code>B.start &lt; A.end</code> is false. Every
+  other position (partial, inside, around, identical) makes both true. The tempting version, "does B's start or B's
+  end fall inside A?", misses the case where B is around A. Try the four cases, then switch to the closed rule and
+  look at the touching case.
+</p>
+<figure class="viz" data-viz="p25-overlap" data-title="When do two bookings clash?"
+        data-hint="Press Touching, then switch the rule to Closed. Then drag B around A."></figure>
+<p>
+  Half-open ranges have two more advantages. The length is <code>end - start</code> with no "+1", and ranges laid end
+  to end cover a day with no gap and no double counting. The DSA page on intervals uses the same rule for meeting
+  rooms and shows the closed version for problems where touching does count
+  (<a href="../../dsa-interview/pages/21-greedy-intervals.html#intervals">DSA page 21</a>).
+</p>
+<p>
+  Times are stored as <b>UTC</b> minutes (a <code>long</code> counting minutes since 1 January 1970 in UTC), not as
+  local clock times. Two bookings can then be compared without knowing any time zone. Only the edges convert: the
+  app sends "Monday 14:00 in Bengaluru", the service turns it into UTC with the building's zone, and the screen turns
+  it back. The code uses Java's <code>ZoneId</code> and <code>ZonedDateTime</code> (Python's
+  <code>zoneinfo</code>) for that.
+</p>
+
+<h3 id="schedule">One room's calendar: a sorted map, and why two neighbours are enough</h3>
+<p>
+  Maple has 9 bookings today, or 2,000 over the next 90 days. Ravi asks for 14:30 to 15:30. The plain way is to apply
+  the overlap test to every booking of the room: O(n), because each one is looked at. For one request that is fine.
+  But search asks this question for every room in the building, for every request, and a free room (the answer search
+  hopes for) can only be confirmed by looking at all of them.
+</p>
+<p>
+  The bookings in one room's calendar have a property to use: they <b>never overlap each other</b>, because the
+  calendar never accepts a clash. So if you sort them by start time, they are also sorted by end time, and they sit
+  on the day like beads on a string. Now look at the request's start time, 14:30:
+</p>
+<ul>
+  <li>The <dfn>floor</dfn> is the last booking that starts at or before 14:30. Every booking further left ends before
+  the floor starts, so it ends before 14:30 and cannot clash. Only the floor itself might still be running at
+  14:30: check <code>floor.end &gt; 14:30</code>.</li>
+  <li>The <dfn>ceiling</dfn> is the first booking that starts at or after 14:30. Every booking further right starts
+  after the ceiling starts. If the ceiling starts at or after 15:30, so do they all. Check
+  <code>ceiling.start &lt; 15:30</code>.</li>
+</ul>
+<p>
+  So two lookups decide it. A <dfn>sorted map</dfn> keeps its keys in order and finds the floor and ceiling of any
+  value by halving: Java's <code>TreeMap</code> is a balanced tree (a red-black tree) whose
+  <code>floorEntry</code> and <code>ceilingEntry</code> take O(log n), because each step down the tree halves what is
+  left. In Python, a list of start times kept sorted plus the <code>bisect</code> module does the same search.
+</p>
+<p class="code-title">RoomSchedule.conflict: only the floor and the ceiling can clash (Java)</p>
+<pre class="code"><code>/** The booking that clashes with iv, or null. Only the two neighbours can clash: O(log n). Call under the lock. */
+Booking conflict(Interval iv, long now) {
+    while (true) {
+        Map.Entry&lt;Long, Booking&gt; before = byStart.floorEntry(iv.start());    // last booking starting at or before iv
+        Booking hit = null;
+        if (before != null &amp;&amp; before.getValue().when.end() &gt; iv.start()) hit = before.getValue();
+        else {
+            Map.Entry&lt;Long, Booking&gt; after = byStart.ceilingEntry(iv.start()); // first booking starting at or after iv
+            if (after != null &amp;&amp; after.getKey() &lt; iv.end()) hit = after.getValue();
+        }
+        if (hit == null || !expireIfStale(hit, now)) return hit;          // a stale hold is not a clash: drop it, look again
+    }
+}</code></pre>
+<p>
+  The loop at the end handles tentative holds (an extension): a hold whose time ran out is removed when the check
+  meets it, and the check looks again. That is lazy expiry from <a href="10-state-lifecycles.html#expiry-lazy">page
+  10</a>, at O(log n) per stale hold. Step through both ways of finding a clash below and compare the counts.
+</p>
+<figure class="viz" data-viz="p25-tree" data-title="Two neighbours in a sorted map, or every booking in turn"
+        data-hint="Play the sorted map, then switch to Scan every booking and play again. Move the request onto a booking."></figure>
+<div class="cx">
+  <div class="c"><div class="k">Scan the list</div><div class="v">O(n)</div><div class="d">every booking is tested, and a "free" answer always needs all of them</div></div>
+  <div class="c"><div class="k">Sorted map, check</div><div class="v">O(log n)</div><div class="d">halving finds floor and ceiling; then 2 tests</div></div>
+  <div class="c"><div class="k">Sorted map, insert / remove</div><div class="v">O(log n)</div><div class="d">a balanced tree stays balanced (Python's list insert is O(n))</div></div>
+</div>
+<p>
+  The key is the start time, which is unique in a room because two bookings cannot start at the same moment without
+  overlapping. When not to bother: a room with a handful of bookings a day and nobody searching many rooms. A list
+  and a scan are fine there, and the interface (<code>conflict</code>, <code>insert</code>, <code>remove</code>) lets
+  you switch later. An <dfn>interval tree</dfn>, a tree that answers "which ranges overlap this one?" for ranges
+  that <em>may</em> overlap each other, is not needed: the no-overlap rule is what makes a plain sorted map enough.
+</p>
+
+<h3 id="granularity">Hotel nights: the same core with dates</h3>
+<p>
+  A hotel guest books from Monday the 9th to Thursday the 12th. Those are three <b>nights</b>: the 9th, 10th and
+  11th. The stay is a half-open range of dates [check-in, check-out), and leaving on the 12th frees the room for
+  someone arriving on the 12th, which is the touching case again. Two things change from meeting rooms:
+</p>
+<ul>
+  <li><b>The grain is coarse and fixed.</b> A night is a date, so the hotel can keep one counter per date and per
+  room type. There are no partial overlaps to compute: a stay uses some whole nights.</li>
+  <li><b>Guests buy a type, not a room.</b> A deluxe room is a deluxe room, so the hotel sells a <b>count</b>: "6 of
+  10 deluxe rooms are sold for the night of the 10th". Room numbers are assigned on the day. A stay fits if every one
+  of its nights has a count below the limit, and is all or nothing across its nights.</li>
+</ul>
+<div class="versus">
+  <div><h4>Meeting rooms: minutes</h4>
+    <ul><li>A specific room, any start and end on a 15-minute grid.</li>
+    <li>Per room: a sorted map of non-overlapping bookings.</li>
+    <li>Clash: the overlap test on two neighbours.</li></ul></div>
+  <div><h4>Hotels: nights</h4>
+    <ul><li>A room type, whole nights as dates.</li>
+    <li>Per type: a count sold per night, and a limit.</li>
+    <li>Full: any night of the stay at its limit.</li></ul></div>
+</div>
+<p>
+  The code has both: <code>RoomSchedule</code> for meeting rooms and <code>RoomType</code> with a map from date to
+  rooms sold for the hotel. Overbooking, which only makes sense for counts, is in the
+  <a href="#patterns">patterns</a> and <a href="#extensions">extensions</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the
+  requirements. In each, watch where the service takes the room's lock: search reads without holding it for long,
+  and every decision that writes is made inside it.
+</p>
+<figure class="viz" data-viz="p25-flows" data-title="Four flows: book, clash, cancel, a weekly series"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Search and book.</b> Filter rooms by seats and equipment, keep the ones with no clash, rank smallest first.
+  Then book: under the room's lock, check the policy and the clash again, insert, and tell the listeners.</li>
+  <li><b>Clash.</b> A request that overlaps is refused with the booking it hits; nothing changes. <code>bookBest</code>
+  runs the search and tries rooms in rank order, so losing a race for one room moves on to the next.</li>
+  <li><b>Cancel.</b> Under the lock, ask the cancellation policy, mark the booking cancelled and remove it from the
+  sorted map. The slot is free the moment the lock is released.</li>
+  <li><b>Weekly series.</b> Expand the rule in the building's zone, then check every occurrence and write them under
+  the room's one lock: all or nothing, or the free weeks plus a list of the clashes.</li>
+</ol>
+<p>
+  Search can be wrong a second later, and that is fine. Its answer is advice; the check inside <code>book</code> is
+  the decision. Try it on a real day below: pick a room and a slot, press Book, and tap a booking to cancel it.
+</p>
+<figure class="viz" data-viz="p25-day" data-title="Monday in four meeting rooms"
+        data-hint="Maple 14:30 to 15:30 clashes: press Book. Then set From to 16:00 and book it. Tap Asha's 14:00 booking to cancel it."></figure>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-spec">Specification, for the search filters</h3>
+<p>
+  What goes wrong without it: <code>search</code> grows a parameter for every filter (seats, projector, video,
+  building, floor, wheelchair access), and an <code>if</code> for each, and the same rules are written again for
+  "notify me when a matching room frees up". A <a href="09-modern-patterns.html#specification">specification</a>
+  (page 09) is one small object per rule that answers "does this room qualify?", and rules combine with
+  <code>and</code>. A recruiter's checklist is the everyday version: each line is one test, and the list is the
+  filter.
+</p>
+<p class="code-title">Filters as specifications, ranking as a strategy (Java)</p>
+<pre class="code"><code>interface RoomSpec {
+    boolean test(Room r);
+    default RoomSpec and(RoomSpec o) { return r -&gt; test(r) &amp;&amp; o.test(r); }
+    static RoomSpec minSeats(int n) { return r -&gt; r.seats() &gt;= n; }
+    static RoomSpec has(Set&lt;Equipment&gt; need) { return r -&gt; r.equipment().containsAll(need); }
+    static RoomSpec inBuilding(String id) { return r -&gt; id == null || r.building().id().equals(id); }
+}
+
+interface RoomChooser { List&lt;Room&gt; rank(List&lt;Room&gt; free, SearchCriteria c); }
+
+/** The smallest room that fits first, so a 20-seat room is not used by 3 people. */
+static final RoomChooser SMALLEST_FIT = (free, c) -&gt; free.stream()
+    .sorted(Comparator.comparingInt(Room::seats).thenComparing(Room::id)).toList();</code></pre>
+<p>
+  The specification tests only the room's own data, so search runs it first, with no lock. Only rooms that pass get
+  the clash check against their schedule. In a database the same specifications become <code>WHERE</code> clauses;
+  Spring Data JPA has a <code>Specification</code> interface for exactly that (page 09 shows it). When not to use it:
+  with two fixed filters that never change, two parameters are clearer.
+</p>
+
+<h3 id="pattern-strategy">Strategy, for ranking, cancellation and overbooking</h3>
+<p>
+  Three decisions are business rules that differ between companies and change over time, so each sits behind an
+  interface (<a href="08-behavioural-patterns.html#strategy">strategy</a>, page 08). The service asks; it does not
+  know how the answer is made.
+</p>
+<ul>
+  <li><b><code>RoomChooser</code></b>: in which order to offer free rooms. <code>SMALLEST_FIT</code> keeps big rooms
+  for big groups. Others: nearest to the organiser's floor, the room they used last time.</li>
+  <li><b><code>CancellationPolicy</code></b>: may this booking be cancelled now, and at what fee? Meeting rooms: free
+  until the start, then refused. Hotels: free until 2 days before check-in, then the first night is charged.</li>
+  <li><b><code>OverbookingPolicy</code></b> (hotels): how many rooms of a type may be sold for one night.
+  <code>NO_OVERBOOKING</code> returns the number of rooms; <code>PercentOver(10)</code> returns 11 for 10 rooms.</li>
+</ul>
+<p class="code-title">Overbooking as a policy, checked for every night of a stay (Java)</p>
+<pre class="code"><code>interface OverbookingPolicy { int limit(int rooms); }
+
+record PercentOver(int percent) implements OverbookingPolicy {
+    public int limit(int rooms) { return rooms + rooms * percent / 100; }
+}
+
+/** Every night must have room, or nothing is sold: checked and written under the type's lock. */
+Stay reserve(String guest, String type, LocalDate in, LocalDate out) {
+    RoomType t = types.get(type);
+    Stay s = new Stay("H" + ids.incrementAndGet(), guest, type, in, out);
+    t.lock.lock();
+    try {
+        int limit = t.overbooking.limit(t.rooms);
+        for (LocalDate d : s.nights())
+            if (t.soldOn(d) &gt;= limit) throw new IllegalStateException(type + " is full on " + d + " (" + t.soldOn(d) + " of " + limit + ")");
+        for (LocalDate d : s.nights()) t.sold.merge(d, 1, Integer::sum);
+        stays.put(s.id(), s);
+        return s;
+    } finally {
+        t.lock.unlock();
+    }
+}</code></pre>
+<p>
+  Why would a hotel sell 11 rooms when it has 10? Because some guests cancel late or never arrive, and an empty room
+  earns nothing that night. Many hotels and airlines overbook a little for this reason; how much is a business choice
+  each one makes from its own cancellation and no-show history, not something the design decides. The design's job
+  is to make the limit a policy and to say <b>what happens on the night</b>: count the guests who arrive and need a
+  bed. If there are more than rooms, the extra guests are <dfn>walked</dfn>: the hotel books them into a similar
+  hotel nearby, usually at its own cost. The code's <code>night(type, date, noShows)</code> reports exactly that: 11
+  sold, 1 no-show, everyone fits; 11 sold, nobody missing, 1 guest walked.
+</p>
+
+<h3 id="pattern-observer">Observer, for calendars and notifications</h3>
+<p>
+  Every booking, cancellation and released no-show must reach calendars, e-mail and, later, a waitlist. If
+  <code>book</code> called each of them, the booking code would change every time a new consumer appeared, and a slow
+  e-mail server would slow down booking. With the <a href="08-behavioural-patterns.html#observer">observer</a>
+  pattern (page 08), the service keeps a list of <code>BookingListener</code>s and tells each of them
+  <code>on("booked", b)</code>. In a real service the listeners should run after the lock is released, or receive
+  events through a queue, so that a slow listener never holds a room's lock; page 09's
+  <a href="09-modern-patterns.html#events">domain events</a> cover the outbox version that survives a crash.
+</p>
+
+<h3 id="other-patterns">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Half-open intervals [start, end)</td><td>Back-to-back meetings work; length is end − start.</td><td>Closed intervals: 14:00–15:00 and 15:00–16:00 clash, so people book 14:00–14:59 and the off-by-one bugs start.</td></tr>
+  <tr><td>A sorted map per room</td><td>Clash check, insert and remove in O(log n).</td><td>One list of all bookings scanned for every check: O(all bookings in the building) per room searched.</td></tr>
+  <tr><td>A slot table per room (one cell per 15 minutes)</td><td>Rejected here; see the right column.</td><td>Works on a fixed grid and is natural for hotel nights, but a 90-day calendar is 8,640 cells per room, and any time off the grid breaks it.</td></tr>
+  <tr><td>Times in UTC, a zone per building</td><td>Comparisons never involve zones; display converts.</td><td>Local times without a zone: a London 09:00 and a Bengaluru 09:00 look equal, and clock changes shift meetings.</td></tr>
+  <tr><td>A lock per room</td><td>Bookings in different rooms never wait for each other.</td><td>One lock for the whole service: every room in every building queues behind every other.</td></tr>
+  <tr><td>Search outside the lock, re-check inside <code>book</code></td><td>Search touches many rooms and should not block bookings.</td><td>Holding every room's lock during search: one search stops the building.</td></tr>
+  <tr><td>Hotels sell counts per room type</td><td>Matches how guests buy and lets the hotel move people between rooms.</td><td>Booking room 412 at reservation time: the calendar fragments, and one broken shower means re-booking guests by hand.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them. Each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> in square brackets is a condition that must be true for the arrow to
+  be taken (<a href="10-state-lifecycles.html#sm-words">page 10</a>). A meeting-room booking has six states, and only
+  three of them hold the room: tentative, confirmed and checked in. Those three are "active": they are in the room's
+  sorted map and they block other bookings.
+</p>
+<figure class="viz" data-viz="p25-states" data-title="A booking from tentative to completed"
+        data-hint="Press Confirm, Check in, then Cancel. Reset, then Confirm and Nobody came, then Check in."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Event</th><th>From</th><th>To</th><th>And the room's calendar</th></tr>
+  <tr><td>book</td><td>(new)</td><td>Confirmed</td><td>inserted, if nothing clashes</td></tr>
+  <tr><td>hold</td><td>(new)</td><td>Tentative</td><td>inserted, with <code>expiresAt</code> = now + 15 minutes</td></tr>
+  <tr><td>confirm [before expiry]</td><td>Tentative</td><td>Confirmed</td><td>unchanged: the slot was already held</td></tr>
+  <tr><td>expire</td><td>Tentative</td><td>Cancelled</td><td>removed (lazily, or by the sweeper)</td></tr>
+  <tr><td>cancel [before start]</td><td>Tentative or Confirmed</td><td>Cancelled</td><td>removed</td></tr>
+  <tr><td>check in [5 min before to 10 min after start]</td><td>Confirmed</td><td>Checked in</td><td>unchanged</td></tr>
+  <tr><td>no check-in [start + 10 min]</td><td>Confirmed</td><td>No-show</td><td>removed: the rest of the slot is free</td></tr>
+  <tr><td>end [now ≥ end]</td><td>Checked in</td><td>Completed</td><td>removed (it is in the past anyway)</td></tr>
+</table>
+</div>
+<p>
+  The code holds the allowed moves in one table, an <code>EnumMap</code> from each status to the statuses it may move
+  to, and <code>Booking.move</code> refuses anything else; the demo checks all 36 pairs. An enum with a table fits
+  because the states differ in what they allow, not in how they behave
+  (<a href="10-state-lifecycles.html#impl-compare">page 10</a> compares this with a class per state). Cancelled,
+  no-show and completed bookings leave the sorted map but stay in the bookings table, so history and "who never shows
+  up" reports keep working.
+</p>
+<p>
+  A hotel stay has a similar life with different words: reserved, checked in, checked out, cancelled, no-show. A
+  hotel no-show is decided the morning after the night, not 10 minutes after a start, and usually costs the first
+  night under the cancellation policy.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  Monday, 09:00. The weekly planning e-mail goes out and twenty people open the room app at once. Ravi asks for Maple
+  14:00 to 15:00 and Meera asks for Maple 14:30 to 15:30 in the same second. What do the requests share?
+</p>
+<ul>
+  <li><b>Each room's sorted map of active bookings.</b> Book, hold, series, cancel and the sweeper all read and write
+  it.</li>
+  <li><b>Each booking's status.</b> A cancel, a check-in and the sweeper can reach the same booking at once.</li>
+  <li><b>For hotels, each room type's count per night.</b> Every reservation and cancellation changes it.</li>
+</ul>
+
+<h3 id="race">The race, and what is different from seats</h3>
+<p>
+  The natural code is "if nothing clashes, insert": a check and then a write. Both requests can pass the check before
+  either inserts, and Maple ends up with 14:00–15:00 and 14:30–15:30. That is the
+  <a href="11-concurrency.html#race-kinds">check-then-act race</a>, the same one
+  <a href="24-movie-booking.html#race">page 24</a> plays on a seat map, and the same three fixes apply. What is new is
+  <b>what the two requests collide on</b>. Two seat holds collide on the same seat id, so a unique index on (show,
+  seat) catches them. Ravi and Meera do not ask for the same thing: they ask for different ranges that overlap.
+  There is no shared key, and that changes the database fix.
+</p>
+
+<h3 id="fix-lock">Fix 1: a lock per room</h3>
+<p>
+  Each <code>RoomSchedule</code> has a <code>ReentrantLock</code> (a <code>threading.Lock</code> in Python). "Does
+  anything clash? Then insert" happens inside it, so no other request for that room can come between the check and
+  the insert. Different rooms have different locks and never wait for each other. A series in one room is checked
+  and written under that room's lock, held once, so a series is all or nothing without extra work.
+</p>
+<p class="code-title">BookingService.create: policy, clash check and insert, under the room's lock (Java)</p>
+<pre class="code"><code>private Booking create(String organizer, String roomId, Interval when, Status status) {
+    RoomSchedule s = schedule(roomId);
+    s.lock.lock();
+    try {
+        long now = clock.getAsLong();
+        policy.check(when, now);
+        Booking clash = s.conflict(when, now);
+        if (clash != null) throw new ConflictException(when, clash);     // nothing has changed
+        Booking b = new Booking("B" + ids.incrementAndGet(), roomId, organizer, when, status, null);
+        if (status == Status.TENTATIVE) b.expiresAt = now + HOLD_MINUTES;
+        s.insert(b);
+        bookings.put(b.id, b);
+        tell(status == Status.TENTATIVE ? "held" : "booked", b);
+        return b;
+    } finally {
+        s.lock.unlock();
+    }
+}</code></pre>
+<p>
+  The listeners are told inside the lock here to keep the code short; with real calendar calls, collect the events
+  and send them after <code>unlock</code>. A booking that spans several rooms (a series that moves between rooms, or
+  two rooms joined by a folding wall) takes their locks in a fixed order, by room id, so two such bookings cannot
+  deadlock (<a href="11-concurrency.html#gran-order">page 11</a>, and the multi-seat version on
+  <a href="24-movie-booking.html#multi-seat">page 24</a>).
+</p>
+
+<h3 id="why-not-unique">Why a unique index cannot stop an overlap</h3>
+<p>
+  With several servers, the rule must live in the database (<a href="24-movie-booking.html#fix-unique">page 24</a>
+  explains why a Java lock is not enough). For seats, a unique index did it. A unique index refuses a row whose key
+  <b>equals</b> an existing row's key. Overlap is not equality: 14:00–15:00 and 14:30–15:30 have different starts and
+  different ends, so <code>UNIQUE (room_id, start)</code> lets both in. Move B below and watch which rules hold.
+</p>
+<figure class="viz" data-viz="p25-unique" data-title="Which database rule stops B?"
+        data-hint="Put B at 14:30, then at 14:00, then at 15:00. Read the last column."></figure>
+<p>
+  One unique index does work, if you change the data: store <b>one row per 15-minute slot</b>, with
+  <code>UNIQUE (room_id, slot_start)</code>. Two overlapping bookings on a grid must share a slot, so the second
+  insert fails. That is the right model for hotel nights (one row per room type per night, as in
+  <a href="#storage">the tables</a>), but for meeting rooms it writes a row per quarter hour and breaks as soon as a
+  time is off the grid. Two better fixes state the real rule.
+</p>
+
+<h3 id="fix-conditional">Fix 2: a conditional insert, with the right lock</h3>
+<p>
+  "Insert this booking only if no active booking for the room overlaps it" can be one SQL statement:
+</p>
+<pre class="code"><code>INSERT INTO bookings (room_id, starts_at, ends_at)
+SELECT $room, $start, $end
+ WHERE NOT EXISTS (SELECT 1 FROM bookings
+                    WHERE room_id = $room AND active AND starts_at &lt; $end AND $start &lt; ends_at);</code></pre>
+<p>
+  Whether one statement is enough depends on the database. <b>SQLite</b> lets one writer in at a time: inside
+  <code>BEGIN IMMEDIATE</code>, which takes that write lock at once, the check and the insert cannot be split. The
+  Python file runs exactly this with 8 threads, one connection each, and checks that no two active rows overlap.
+  <b>PostgreSQL</b> does not serialise writers like that. Under its default isolation level each transaction checks
+  against a snapshot that cannot see the other's uncommitted row, so both <code>NOT EXISTS</code> checks can pass and
+  both rows go in. There you make it safe in one of two ways. Lock the room's row first with
+  <code>SELECT … FROM rooms WHERE id = $room FOR UPDATE</code>, which is the lock per room inside the database
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>). Or run the transaction at
+  <code>SERIALIZABLE</code> isolation, which makes one of the two fail with a serialization error that you retry.
+</p>
+
+<h3 id="fix-exclude">Fix 3: an exclusion constraint in PostgreSQL</h3>
+<p>
+  PostgreSQL can state the overlap rule itself. An <dfn>exclusion constraint</dfn> says: no two rows may match on
+  <em>all</em> of these operators. Here, the same room (<code>=</code>) and overlapping time ranges
+  (<code>&amp;&amp;</code>). The booking's time is one column of type <code>tstzrange</code>, a range of timestamps
+  with time zone, whose default bounds are <code>[)</code>: half-open, exactly the rule on this page
+  (<a href="13-classes-to-tables.html#lock-constraints">page 13</a> introduces it for shows on a screen):
+</p>
+<pre class="code"><code>CREATE EXTENSION IF NOT EXISTS btree_gist;     -- lets a GiST index compare bigint with "="
+
+ALTER TABLE bookings ADD CONSTRAINT no_overlap_per_room
+  EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;)
+  WHERE (status IN ('TENTATIVE', 'CONFIRMED', 'CHECKED_IN'));
+
+-- Maple has [14:00, 15:00). Then:
+INSERT ... during = tstzrange('2026-03-02 14:30+05:30', '2026-03-02 15:30+05:30');  -- ERROR, SQLSTATE 23P01
+INSERT ... during = tstzrange('2026-03-02 15:00+05:30', '2026-03-02 16:00+05:30');  -- accepted: touching</code></pre>
+<p>
+  The <code>WHERE</code> clause makes cancelled and finished bookings stop counting, the same job as the partial
+  unique index on page 24. Two transactions that insert overlapping rows at the same moment are handled like two
+  unique inserts: the second waits for the first, then fails with an exclusion violation (SQLSTATE
+  <code>23P01</code>) if the first commits. Your code turns that error into "Maple is taken from 14:00 to 15:00". The
+  constraint's GiST index also serves search: "rooms with no active booking where <code>during &amp;&amp;
+  $want</code>" can use it.
+</p>
+<div class="versus">
+  <div><h4>In the service: a lock per room</h4>
+    <ul><li>Fast; a friendly answer before the database is touched.</li>
+    <li>Protects one process only.</li>
+    <li>The sorted map gives O(log n) checks in memory.</li></ul></div>
+  <div><h4>In the database: exclusion constraint</h4>
+    <ul><li>Holds across every server and every script.</li>
+    <li>States the real rule, overlap, not equality.</li>
+    <li>PostgreSQL only; elsewhere, a row lock on the room plus a conditional insert.</li></ul></div>
+</div>
+<p>
+  As on page 24, use both: the service checks first so most requests get a clear answer quickly, and the constraint
+  makes an overlap impossible whatever the code does. For hotels the database version is simpler: one row per room
+  type per night with <code>CHECK (sold &lt;= sell_limit)</code>, and one conditional <code>UPDATE</code> over the
+  nights of the stay (<a href="#storage">below</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  Name the classes that change and the ones that do not, before writing code
+  (<a href="02-lld-round.html#step-extend">page 02</a>). The diagram does that for six common extensions.
+</p>
+<figure class="viz" data-viz="p25-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Recurring meetings.</b> A <code>Recurrence</code> expanded in the building's zone, a series id on each
+  booking, and <code>bookSeries</code>, which checks every occurrence under the room's lock. Edit "this and following"
+  by ending the old series at a date and starting a new one. The calendar world's standard for this is the iCalendar
+  <code>RRULE</code> (RFC 5545), for example <code>FREQ=WEEKLY;BYDAY=MO;COUNT=4</code>; storing the rule and
+  expanding it is what the code does.</li>
+  <li><b>Hotel overbooking.</b> An <code>OverbookingPolicy</code> per room type, a count per night, and a report for
+  the night that says who is walked. The limit is a business setting; the design keeps it out of the code.</li>
+  <li><b>Waitlist.</b> One more <code>BookingListener</code> that hears "cancelled" and "released" and offers the slot
+  to the first person in line, with a short tentative hold so two people on the list cannot both take it.</li>
+  <li><b>Room types and rate plans.</b> Hotels: a <code>RoomType</code> and a <code>RatePlan</code> strategy (flexible,
+  non-refundable, with breakfast). The price is fixed at booking time and stored on the booking, as on
+  <a href="24-movie-booking.html#money-time">page 24</a>.</li>
+  <li><b>Time zones.</b> Already in the core: UTC intervals, a zone per building, series expanded in local time. The
+  demo books a 09:00 London meeting across the UK clock change on 29 March 2026: it stays 09:00 in London, moves from
+  14:30 to 13:30 for Bengaluru, and adding 7 × 24 hours in UTC would have shifted it to 10:00.</li>
+  <li><b>Holds.</b> A tentative booking with <code>expiresAt</code>, dropped lazily by the clash check and by the
+  sweeper. For payment while a hotel room is held, and payments that arrive late, follow
+  <a href="24-movie-booking.html#expiry">page 24</a>.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/25-room-booking/RoomBooking.java</code>, and one Python
+  file, <code>lld-interview/code-py/25-room-booking/room_booking.py</code>. Run them with
+  <code>java -ea RoomBooking.java</code> and <code>python3 room_booking.py</code>. <code>Interval</code>,
+  <code>conflict</code>, <code>create</code>, the specifications and the hotel's <code>reserve</code> are above;
+  these are the series and the sweeper.
+</p>
+<p class="code-title">bookSeries: every occurrence checked and written under one lock (Java)</p>
+<pre class="code"><code>record Recurrence(LocalDateTime firstStart, Duration length, int everyDays, int count) {
+    List&lt;Interval&gt; expand(ZoneId zone) {
+        List&lt;Interval&gt; out = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; count; i++) {
+            ZonedDateTime s = ZonedDateTime.of(firstStart.plusDays((long) i * everyDays), zone);
+            long start = s.toEpochSecond() / 60;
+            out.add(new Interval(start, start + length.toMinutes()));
+        }
+        return out;
+    }
+}
+
+SeriesResult bookSeries(String organizer, String roomId, Recurrence rec, SeriesMode mode) {
+    RoomSchedule s = schedule(roomId);
+    List&lt;Interval&gt; all = rec.expand(s.room.building().zone());
+    s.lock.lock();
+    try {
+        long now = clock.getAsLong();
+        List&lt;Interval&gt; free = new ArrayList&lt;&gt;(), clashes = new ArrayList&lt;&gt;();
+        for (Interval iv : all) {
+            policy.check(iv, now);
+            (s.conflict(iv, now) == null ? free : clashes).add(iv);
+        }
+        if (mode == SeriesMode.ALL_OR_NOTHING &amp;&amp; !clashes.isEmpty()) return new SeriesResult(List.of(), clashes);
+        String series = "S" + ids.incrementAndGet();
+        List&lt;Booking&gt; made = new ArrayList&lt;&gt;();
+        for (Interval iv : free) {
+            Booking b = new Booking("B" + ids.incrementAndGet(), roomId, organizer, iv, Status.CONFIRMED, series);
+            s.insert(b);
+            bookings.put(b.id, b);
+            made.add(b);
+            tell("booked", b);
+        }
+        return new SeriesResult(made, clashes);
+    } finally {
+        s.lock.unlock();
+    }
+}</code></pre>
+<p>
+  <code>plusDays</code> on a <code>LocalDateTime</code> moves the calendar date and keeps 10:00; the zone is applied
+  after. Adding <code>7 * 24 * 60</code> minutes to a UTC instant instead keeps the gap in hours, and a weekly meeting
+  drifts by an hour when the clocks change.
+</p>
+<p class="code-title">The sweeper: no-shows, finished meetings, stale holds (Java)</p>
+<pre class="code"><code>int sweep() {
+    long now = clock.getAsLong();
+    int changed = 0;
+    for (RoomSchedule s : rooms.values()) {
+        s.lock.lock();
+        try {
+            for (Booking b : new ArrayList&lt;&gt;(s.byStart.headMap(now, true).values())) {   // only bookings that have started
+                if (s.expireIfStale(b, now)) { changed++; tell("expired", b); }
+                else if (b.status == Status.CONFIRMED &amp;&amp; now &gt;= b.when.start() + CHECK_IN_GRACE) {
+                    b.move(Status.NO_SHOW); s.remove(b); changed++; tell("released", b);
+                } else if (b.status == Status.CHECKED_IN &amp;&amp; now &gt;= b.when.end()) {
+                    b.move(Status.COMPLETED); s.remove(b); changed++;
+                }
+            }
+        } finally {
+            s.lock.unlock();
+        }
+    }
+    return changed;
+}</code></pre>
+<p>
+  <code>headMap(now, true)</code> is the part of the sorted map with start ≤ now, so the sweeper never walks future
+  bookings. Each room is swept under its own lock, one room at a time.
+</p>
+<details>
+<summary>The same conflict check and database fix in Python</summary>
+<pre class="code"><code>class RoomSchedule:
+    """The active bookings of one room, sorted by start, and the lock that guards them."""
+
+    def __init__(self, room: Room) -&gt; None:
+        self.room = room
+        self.lock = threading.Lock()
+        self.starts: list[int] = []                  # sorted; parallel to self.items
+        self.items: list[Booking] = []
+
+    def conflict(self, iv: Interval, now: int) -&gt; Booking | None:
+        """The booking that clashes with iv, or None. Only the two neighbours can clash: O(log n). Call under the lock."""
+        while True:
+            i = bisect.bisect_right(self.starts, iv.start)       # items[i-1] starts at or before iv; items[i] after
+            hit = None
+            if i &gt; 0 and self.items[i - 1].when.end &gt; iv.start:
+                hit = self.items[i - 1]
+            elif i &lt; len(self.items) and self.starts[i] &lt; iv.end:
+                hit = self.items[i]
+            if hit is None or not self.expire_if_stale(hit, now):
+                return hit                                       # a stale hold is not a clash: drop it, look again
+
+
+CONDITIONAL_INSERT = """INSERT INTO bookings (room_id, starts, ends)
+SELECT ?, ?, ? WHERE NOT EXISTS (
+  SELECT 1 FROM bookings WHERE room_id = ? AND active AND starts &lt; ? AND ? &lt; ends)"""
+
+
+def book_in_db(con: sqlite3.Connection, room: str, iv: Interval) -&gt; bool:
+    """One conditional insert inside BEGIN IMMEDIATE, which takes SQLite's single write lock first."""
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        cur = con.execute(CONDITIONAL_INSERT, (room, iv.start, iv.end, room, iv.end, iv.start))
+        con.execute("COMMIT")
+        return cur.rowcount == 1
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise</code></pre>
+<p>Python has no sorted map in the standard library, so the schedule keeps two parallel lists sorted by start and
+uses <code>bisect</code>. The search is O(log n); inserting into a list shifts the items after it, O(n), which is
+fine for one room's calendar. Times come from <code>zoneinfo</code>. The policies are <code>typing.Protocol</code>s,
+and the listeners are plain callables. The connections are opened with <code>isolation_level=None</code>, so the
+code controls <code>BEGIN</code> and <code>COMMIT</code> itself.</p>
+</details>
+<p>
+  The demo <code>main</code> runs every flow on this page and checks each result with <code>assert</code>. It
+  covers the six overlap cases, and the sorted-map check against a full scan on 30,000 random queries. Then search,
+  ranking, back-to-back bookings, an overlap refused, <code>bookBest</code>, cancel and rebook. Then the policies, a
+  hold that lapses, a series with one clashing week in both modes, check-in, no-shows and completion, and the London
+  series across the clock change. Last come all 36 status pairs and the hotel: overbooking, all-or-nothing stays,
+  walked guests and cancellation fees.
+</p>
+<p class="code-title">What RoomBooking.java prints</p>
+<pre class="code"><code>overlap rule: before, touching ends allowed, partial, inside, around; tree check = full scan on 30000 random queries: OK
+flows: search 8+ seats with projector 14:00-15:00 -&gt; Maple, Oak, Teak; book Maple; 13:00-14:00 and 15:00-16:00 back-to-back accepted; 14:30-15:30 refused; bookBest -&gt; Oak; cancel frees 14:00 for Meera: OK
+policies and holds: past, 5 hours, July, unknown room refused; a hold blocks 11:15 until 09:15, then lapses; a second hold is confirmed: OK
+series: Mondays 10:00 x 4, 16 Mar clashes; all-or-nothing books none, skip-conflicts books 2, 9 and 23 Mar and reports 16 Mar: OK
+check-in: early refused, 3 minutes early allowed; at 14:10 the sweeper marks 4 no-shows and 1 completed; Maple 14:15 rebooked; no cancel after the start: OK
+time zones: London 09:00 every Monday stays 09:00 local; Bengaluru sees 14:30, 14:30, 13:30, 13:30; adding 7x24 hours in UTC would drift to 10:00: OK
+booking table: 36 pairs checked, 6 legal moves: OK
+hotel: 10 deluxe rooms with 10% overbooking sell 11 for 10 Mar and refuse a 12th guest; a 3-night stay is all or nothing; 1 no-show fits, 0 no-shows walks 1; cancel free 3 days before, first night 1 day before: OK
+threads: 16 x 3000 requests on 4 rooms (book, bookBest, 3-day series, cancel), 8232 checker passes: 5382 single bookings, 457 series, 32640 refused, 6680 cancelled; no two active bookings overlap in any room: OK
+threads: 16 x 2000 hotel reservations and cancellations on 20 deluxe rooms (limit 22): every night sold = stays that cover it, never above 22; 9 nights full: OK
+for contrast, check then insert with no lock: 442 bookings overlapped another one in this run (not asserted; usually above 0)
+RoomBooking: OK</code></pre>
+<p>
+  The meeting-room test starts 16 threads together (a <code>CountDownLatch</code> releases them at once). Each makes
+  3,000 requests for random 15-to-90-minute slots between 08:00 and 18:00 in four rooms, so most requests overlap
+  something. Half are plain bookings, some go through <code>bookBest</code>, and some are 3-day series. The rest
+  cancel one of the thread's own bookings, so slots keep coming free. Meanwhile a checker thread takes each room's
+  lock in turn and asserts that its sorted map holds only active bookings that do not overlap. At the end the test
+  compares every pair of bookings in each room, and checks that the counts of confirmed and cancelled bookings match
+  what the threads did. We moved the clash check in <code>create</code> outside the lock as an experiment: the
+  checker found an overlap on the first run. The hotel test does the same with 16 threads reserving and cancelling
+  stays, and asserts that no night is sold above its limit and that each night's count equals the stays that cover
+  it. Numbers change from run to run. The Python file runs the same tests with fewer rounds, plus the sqlite3 test.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  A sketch for PostgreSQL (<a href="13-classes-to-tables.html">page 13</a> covers the mapping rules used here). One
+  <code>tstzrange</code> column holds the booking's time, so the exclusion constraint and range operators work on
+  it directly.
+</p>
+<pre class="code"><code>CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+CREATE TABLE buildings (
+  id        bigint PRIMARY KEY,
+  name      text NOT NULL,
+  time_zone text NOT NULL                          -- 'Asia/Kolkata', 'Europe/London'
+);
+CREATE TABLE rooms (
+  id          bigint PRIMARY KEY,
+  building_id bigint NOT NULL REFERENCES buildings,
+  name        text   NOT NULL,
+  seats       int    NOT NULL CHECK (seats &gt; 0),
+  equipment   text[] NOT NULL DEFAULT '{}'         -- {PROJECTOR,VIDEO}
+);
+CREATE TABLE series (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  organizer   bigint NOT NULL,
+  rrule       text   NOT NULL,                     -- 'FREQ=WEEKLY;BYDAY=MO;COUNT=4'
+  first_start timestamp NOT NULL,                  -- local time, no zone: 2026-03-02 10:00
+  time_zone   text   NOT NULL
+);
+CREATE TABLE bookings (
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  room_id    bigint    NOT NULL REFERENCES rooms,
+  organizer  bigint    NOT NULL,
+  during     tstzrange NOT NULL CHECK (NOT isempty(during)),
+  status     text      NOT NULL CHECK (status IN ('TENTATIVE', 'CONFIRMED', 'CHECKED_IN', 'COMPLETED', 'CANCELLED', 'NO_SHOW')),
+  series_id  bigint    REFERENCES series,
+  expires_at timestamptz,                          -- only while TENTATIVE
+  CONSTRAINT no_overlap_per_room EXCLUDE USING gist (room_id WITH =, during WITH &amp;&amp;)
+    WHERE (status IN ('TENTATIVE', 'CONFIRMED', 'CHECKED_IN'))
+);
+
+-- search: free rooms for 8+ with a projector, smallest first
+SELECT r.* FROM rooms r
+ WHERE r.building_id = $b AND r.seats &gt;= 8 AND r.equipment @&gt; '{PROJECTOR}'
+   AND NOT EXISTS (SELECT 1 FROM bookings x
+                    WHERE x.room_id = r.id AND x.during &amp;&amp; $want
+                      AND x.status IN ('TENTATIVE', 'CONFIRMED', 'CHECKED_IN'))
+ ORDER BY r.seats, r.id;
+
+-- hotels: one row per room type per night
+CREATE TABLE inventory (
+  room_type_id bigint NOT NULL REFERENCES room_types,
+  night        date   NOT NULL,
+  sold         int    NOT NULL DEFAULT 0,
+  sell_limit   int    NOT NULL,                    -- rooms plus the overbooking allowance
+  PRIMARY KEY (room_type_id, night),
+  CHECK (sold &lt;= sell_limit)
+);
+-- reserve 9 to 12 March (3 nights), in one transaction:
+UPDATE inventory SET sold = sold + 1
+ WHERE room_type_id = $t AND night &gt;= '2026-03-09' AND night &lt; '2026-03-12' AND sold &lt; sell_limit;
+-- 3 rows changed: insert the stay and commit. Fewer: a night is full, so roll back.</code></pre>
+<p>
+  The hotel update is the conditional update from page 24. Under PostgreSQL's default isolation, an
+  <code>UPDATE</code> that waited for another transaction's lock on a row checks its <code>WHERE</code> again on the
+  new value. A night that filled up meanwhile is skipped, and the row count comes up short. The <code>CHECK</code>
+  is the backstop. A tentative booking whose <code>expires_at</code> has passed still counts for the exclusion
+  constraint until something cancels it, so the booking transaction first cancels stale holds that overlap the
+  request.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>GET /rooms/availability?building=&amp;from=&amp;to=&amp;seats=&amp;equipment=</code></td><td>employee app</td><td>Free rooms for the whole range, ranked. Times carry their offset or zone.</td></tr>
+  <tr><td><code>POST /rooms/{id}/bookings</code></td><td>employee app</td><td>Body: start, end. 201 with the booking; 409 with the clashing range; 422 if a policy refuses it (<a href="13-classes-to-tables.html#rest-status">page 13</a>).</td></tr>
+  <tr><td><code>POST /bookings</code></td><td>employee app</td><td>Body: search criteria instead of a room: book the best free room, or 409 if none.</td></tr>
+  <tr><td><code>POST /series</code></td><td>employee app</td><td>Body: room, rule, zone, mode. 201 with the booked occurrences and the clashing ones.</td></tr>
+  <tr><td><code>POST /bookings/{id}/cancellation</code></td><td>employee app</td><td>Cancel before the start; returns the fee. 409 once it has started.</td></tr>
+  <tr><td><code>POST /bookings/{id}/check-in</code></td><td>room panel</td><td>Allowed from 5 minutes before to 10 minutes after the start.</td></tr>
+  <tr><td><code>POST /hotels/{id}/stays</code></td><td>guest app</td><td>Room type, check-in and check-out dates, with an <code>Idempotency-Key</code> header (<a href="13-classes-to-tables.html#rest-idem">page 13</a>). 409 if a night is full.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Closed intervals</strong>, so 14:00–15:00 and 15:00–16:00 clash; then people book 14:00–14:59 and
+  every length is off by one minute.</li>
+  <li><strong>An overlap test that misses a case</strong>, usually "does B's start or end fall inside A?", which lets
+  a longer booking around A through.</li>
+  <li><strong>Local times without a zone</strong>, so a London 09:00 and a Bengaluru 09:00 compare as equal, and a
+  weekly meeting moves by an hour at the clock change.</li>
+  <li><strong>Expanding a series by adding 7 × 24 hours in UTC</strong> instead of adding a calendar week in local
+  time.</li>
+  <li><strong>An O(n) scan everywhere</strong>: every clash check, every search and every sweep walks all bookings of
+  all rooms.</li>
+  <li><strong>A "booked" flag on Room</strong>, or a booking list on Room with no idea of time.</li>
+  <li><strong>"Is it free? Then insert" with no lock</strong>, or with the search result trusted as the check.</li>
+  <li><strong>A unique index on (room, start)</strong> as the database guard, which stops only identical starts.</li>
+  <li><strong>A series checked week by week without one lock</strong>, so another booking slips in halfway and the
+  series is half booked.</li>
+  <li><strong>Hotel stays checked night by night</strong> and written night by night, so a full night in the middle
+  leaves the other nights sold.</li>
+  <li><strong>Overbooking with no plan for the night</strong>: the limit is in the code, but nobody decided who is
+  walked.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer below is the length you would say out
+  loud.
+</p>
+
+<details class="sol" id="q-one-lookup"><summary><span class="badge easy">easy</span> Can the clash check use one lookup instead of two? · follow-up</summary>
+<div class="sol-body">
+<p>"Yes. Ask for the last booking that starts <em>before the request's end</em>: <code>lowerEntry(end)</code>. Every
+later booking starts at or after the request's end, so it cannot clash. That one booking clashes exactly when its end
+is after the request's start. If it ends at or before the start, then every earlier booking does too, because
+bookings in a room never overlap and so are sorted by end as well. Two neighbours or one, it is O(log n); I'd write
+the two-neighbour version in an interview because it is easier to explain, then mention this."</p>
+</div></details>
+
+<details class="sol" id="q-count-rooms"><summary><span class="badge easy">easy</span> How many meeting rooms does the office need for tomorrow's meetings? · follow-up</summary>
+<div class="sol-body">
+<p>"That is the classic Meeting Rooms II question: the most meetings running at the same moment. Sort the meetings by
+start, and keep a min-heap of end times of the meetings in progress. For each meeting, pop every end that is at or
+before its start (half-open, so a room that frees at 15:00 can host a 15:00 meeting), push its end, and track the
+largest heap size. O(n log n). A sweep line over +1 at each start and −1 at each end gives the same answer.
+<a href="../../dsa-interview/pages/21-greedy-intervals.html#rooms">DSA page 21</a> steps through both."</p>
+</div></details>
+
+<details class="sol" id="q-common-slot"><summary><span class="badge medium">medium</span> Find the first time this week when five people and a room are all free for an hour. · follow-up</summary>
+<div class="sol-body">
+<p>"Each person's calendar is a sorted list of busy ranges. Merge the five lists into one busy timeline: sort all
+the ranges by start and merge the ones that overlap or touch, the Merge Intervals pattern. The gaps between merged
+ranges, inside working hours, are when all five are free. Walk the gaps in time order; for each gap at least an hour
+long, run the room search for that hour and stop at the first room found. With k people and n busy ranges in all,
+the merge is O(n log n). If people are in different zones, do it all in UTC and only convert working hours per
+person."</p>
+</div></details>
+
+<details class="sol" id="q-series-edit"><summary><span class="badge medium">medium</span> The organiser moves one week of a series, then changes "this and all following". How? · follow-up</summary>
+<div class="sol-body">
+<p>"Each occurrence is its own booking with the series id, so moving one week is cancelling that booking and
+booking a new range, marked as an exception of the series; iCalendar calls this a recurrence id. 'This and
+following' ends the old series at that date, by cancelling its future bookings, and creates a new series from that
+date with the new rule, both under the room's lock so the new series is checked as a whole. I keep the rule on the
+series row so the calendar can show it, but the bookings are the truth for clashes."</p>
+<p>"Series that never end are the catch. I would expand only the policy window, 90 days, and let a nightly job extend
+each open series by one more occurrence, checking it like any booking. A clash found then becomes a message to the
+organiser, not a silent double booking."</p>
+</div></details>
+
+<details class="sol" id="q-overbooking"><summary><span class="badge medium">medium</span> Why would a hotel sell more rooms than it has, and what happens when everyone comes? · follow-up</summary>
+<div class="sol-body">
+<p>"Because some guests cancel late or never arrive, and an empty room earns nothing that night. So a hotel may sell
+a few rooms more than it has, based on its own history; that number is a business decision, and in the design it is
+a policy per room type, <code>limit(rooms)</code>. The reservation check is 'sold is below the limit for every night
+of the stay', all or nothing."</p>
+<p>"On the night, the hotel counts guests who need a bed. If there are more than rooms, it walks the extra ones: books
+them into a similar hotel nearby and usually pays for it. Who is walked is another policy, for example the latest
+booking on the cheapest rate, never a guest staying several nights. Hotels also lower the limit as the date gets
+close, since late cancellations become rarer. Meeting rooms never overbook: there is no money to win and an angry
+meeting to lose."</p>
+</div></details>
+
+<details class="sol" id="q-many-rooms"><summary><span class="badge hard">hard</span> Search over 5,000 rooms in 40 buildings is slow. What do you change? · follow-up</summary>
+<div class="sol-body">
+<p>"First, filter before checking: building, seats and equipment cut 5,000 rooms to a few dozen, and only those need
+a clash check, each O(log n). Index the static filters: rooms by building, sorted by seats. Second, in the database,
+the exclusion constraint's GiST index on (room, range) answers 'is anything overlapping?' per room with an index
+lookup."</p>
+<p>"If that is still not enough, for example 'any free room in the company, any time this afternoon', keep a
+per-room, per-day bitmap of 15-minute slots: 96 bits a day. 'Free from 14:00 to 15:00' is one mask check, and many
+rooms can be checked fast. The bitmap is a cache that the booking path updates; the sorted map or the database
+constraint stays the truth, because search is advice and booking decides. That is where this turns into the
+system design question: the <a href="../../cb-sys-design/docs/system-design/systems/hotel-booking.html">hotel
+booking</a> and <a href="../../cb-sys-design/docs/system-design/systems/calendar.html">calendar</a> designs in the
+Design Atlas go further."</p>
+</div></details>
+
+<details class="sol" id="q-interval-tree"><summary><span class="badge medium">medium</span> Why not an interval tree? · follow-up</summary>
+<div class="sol-body">
+<p>"An interval tree finds all stored ranges that overlap a query range, even when the stored ranges overlap each
+other, in O(log n + k) for k results. A room's calendar never holds overlapping bookings, so its ranges are sorted by
+start and by end at the same time, and a plain sorted map's floor and ceiling answer the question. I'd reach for an
+interval tree when the stored ranges may overlap: a person's calendar with double-booked meetings, or a hotel room
+type where many stays overlap and I want to list them. For the count per night, a map from date to count is
+simpler still."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How would you show that two bookings never overlap in a room? · follow-up</summary>
+<div class="sol-body">
+<p>"Two kinds of test. For the rule: the six positions of two ranges, including both touching cases, and then
+random calendars where the sorted-map check is compared with a scan of every booking, thousands of times. For the
+race: many real threads released together by a latch book random overlapping slots in a few rooms, with series and
+cancellations mixed in. Meanwhile a checker thread takes each room's lock and asserts the invariant: every booking
+in the map is active and ends at or before the next one starts. At the end, compare every pair."</p>
+<p>"Then break the code on purpose, by moving the clash check outside the lock, and confirm the test fails. A test
+that cannot fail proves nothing. <a href="12-contracts-testing.html#deterministic">Page 12</a> covers injected
+clocks, which is how the no-show and time-zone tests run without waiting."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Do [10:00, 11:00) and [11:00, 12:00) clash? And [10:00, 11:00] and [11:00, 12:00]?</summary>
+<p>The half-open pair does not: <code>11:00 &lt; 11:00</code> is false, so a meeting can start when the previous one
+ends. The closed pair does: both include 11:00, and the test with <code>&lt;=</code> is true.</p></details>
+
+<details class="check"><summary>A is 10:00 to 11:00 and B is 09:00 to 12:00. Neither of B's ends is inside A. Do they clash, and what does the overlap test say?</summary>
+<p>They clash: B is around A. <code>B.start &lt; A.end</code> (09:00 &lt; 11:00) and <code>A.start &lt; B.end</code>
+(10:00 &lt; 12:00) are both true. A test that only asks "is one of B's ends inside A?" would miss this.</p></details>
+
+<details class="check"><summary>Why is it enough to check only the floor and the ceiling of the new start in a room's sorted map?</summary>
+<p>Because the bookings in one room never overlap, so sorted by start they are also sorted by end. Every booking left
+of the floor ends before the floor starts, which is at or before the new start; every booking right of the ceiling
+starts after the ceiling, which already starts at or after the new start. If the ceiling does not clash, nothing
+later can.</p></details>
+
+<details class="check"><summary>Why can a unique index on (room_id, starts_at) not stop two overlapping bookings?</summary>
+<p>A unique index refuses equal keys. 14:00–15:00 and 14:30–15:30 have different starts, so both rows are accepted.
+Overlap needs an exclusion constraint (<code>room_id WITH =, during WITH &amp;&amp;</code>), a lock on the room's row
+plus a conditional insert, or one row per time slot.</p></details>
+
+<details class="check"><summary>A weekly 09:00 London meeting is expanded by adding 7 × 24 hours to the first instant in UTC. What goes wrong?</summary>
+<p>After the UK clocks go forward (29 March 2026), 09:00 London is 08:00 UTC, not 09:00 UTC. The UTC instants keep
+their spacing, so from that week the meeting shows at 10:00 London time. Add a week to the local date and time, then
+apply the zone.</p></details>
+
+<details class="check"><summary>A hotel has 10 deluxe rooms and sells up to 10% more. 11 stays cover tonight and nobody cancels or fails to come. What happens?</summary>
+<p>11 guests arrive for 10 rooms, so one guest is walked: the hotel finds a similar room elsewhere and usually pays
+for it. With one no-show, everyone fits. Which guest is walked is a policy too.</p></details>
+
+<details class="check"><summary>A series of 4 weeks is booked "all or nothing", and week 3 clashes. What is in the room's calendar afterwards, and why does one lock matter?</summary>
+<p>Nothing from the series: all four checks ran first, week 3 failed, so nothing was written. The checks and the
+writes run under the room's one lock, so no other booking can slip in after week 1 is checked and before it is
+written.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: an employee, an admin, a calendar system.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "book a room for an hour".</dd>
+  <dt>Half-open interval</dt><dd>A range [start, end) that includes its start and not its end, so ranges can touch without overlapping.</dd>
+  <dt>Closed interval</dt><dd>A range [start, end] that includes both ends.</dd>
+  <dt>Overlap test</dt><dd>Two half-open ranges clash when each starts before the other ends: <code>a.start &lt; b.end &amp;&amp; b.start &lt; a.end</code>.</dd>
+  <dt>UTC</dt><dd>The world's reference time, with no time zone and no clock changes; bookings are stored in it.</dd>
+  <dt>Time zone</dt><dd>The rules that turn UTC into local clock time for a place, including clock changes, such as Europe/London.</dd>
+  <dt>Sorted map</dt><dd>A map that keeps its keys in order and finds the nearest key below or above any value quickly; Java's <code>TreeMap</code>.</dd>
+  <dt>Floor / ceiling</dt><dd>The largest key at or below a value, and the smallest key at or above it.</dd>
+  <dt>Interval tree</dt><dd>A tree that finds all stored ranges overlapping a query range, even when the stored ranges overlap each other.</dd>
+  <dt>Recurrence</dt><dd>A rule that repeats a booking, such as every Monday at 10:00 for four weeks.</dd>
+  <dt>Specification</dt><dd>An object for one rule that something meets or not, combinable with "and": here a room filter.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here ranking, cancellation and overbooking.</dd>
+  <dt>Observer</dt><dd>A pattern where objects register to be told when something happens, such as a booking.</dd>
+  <dt>Sweeper</dt><dd>A scheduled job that finds bookings whose time has come (no-shows, finished meetings, stale holds) and moves them on.</dd>
+  <dt>No-show</dt><dd>A booking nobody checked in to; the room is released for the rest of the slot.</dd>
+  <dt>Overbooking</dt><dd>Selling more rooms than exist for a night, expecting some guests to cancel or not come.</dd>
+  <dt>Walked guest</dt><dd>A guest with a reservation who is sent to another hotel because every room is taken.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition in square brackets that must be true for a transition to happen.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Exclusion constraint</dt><dd>A PostgreSQL rule that no two rows may match on all listed operators, such as the same room and overlapping ranges.</dd>
+  <dt>tstzrange</dt><dd>A PostgreSQL range of timestamps with time zone; by default it includes its start and excludes its end.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="24-movie-booking.html"><div class="dir">← Previous</div><div class="name">24 · Design a movie ticket booking system</div></a>
+  <a class="next" href="26-lru-cache.html"><div class="dir">Next →</div><div class="name">26 · LRU and LFU cache with expiry</div></a>
+</div>
+
+</div>
+</body>
+</html>
