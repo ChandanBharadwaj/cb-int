@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>27 · Design a rate limiter library — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/27-rate-limiter.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a rate limiter library</h1>
+<p class="subtitle">A rate limiter answers one question for every request: has this caller sent too much recently?
+This problem asks for it as a small library: one interface in front of several algorithms, a limit per user or API
+key, safe use from many threads on the same key, and a filter that turns a "no" into an HTTP 429.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Guava <code>RateLimiter</code> · Resilience4j and Bucket4j · API gateways that answer HTTP 429</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a rate limiter library">
+<p><strong>The problem.</strong> Your company sells an API. Last month one customer's script had a bug and called
+it 5,000 times a second in a loop; the database connection pool filled up and every other customer's requests
+timed out. Design a rate limiter library that every Java service can use, both from its own code ("may this user
+send another SMS?") and as a filter in front of its HTTP endpoints. Many threads will ask about the same key at the
+same moment.</p>
+<p><strong>Requirements.</strong> What the library must do:</p>
+<ul>
+  <li><code>tryAcquire(key)</code> and <code>tryAcquire(key, permits)</code> answer at once: allowed or not, how
+  many permits are left, and, when refused, how long to wait before trying again.</li>
+  <li>A limit applies per key. The key can be a user id, an API key, an IP address, or one of these plus an
+  endpoint.</li>
+  <li>A rule says "at most N per time window". Different rules can use different algorithms: one that allows short
+  bursts and ones that count requests in a window. A new algorithm can be added without editing the limiter.</li>
+  <li>One key can be under several rules at once, for example 10 per second <em>and</em> 1,000 per day.</li>
+  <li>Operators can change the limits while the service runs.</li>
+  <li>As HTTP middleware: refuse with the right status code, tell the client when to retry, and report the quota
+  left on normal responses.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Every request passes through it, so a decision takes microseconds and does no network or disk work.</li>
+  <li>When 50 threads ask about one key at the same moment, the limit holds exactly: never one request too many.</li>
+  <li>A million different keys may appear in a day; memory for keys that went quiet must be given back.</li>
+  <li>Tests can move time forward without sleeping.</li>
+</ul>
+<p><strong>Out of scope.</strong> A limit shared by many servers (that is a system-design question, and it comes back
+as an extension), billing, and blocking attackers. You have about 45 minutes: questions, the interface, classes, the
+main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>Callers see a <b>RateLimiter</b> interface whose <code>tryAcquire(key, permits)</code> returns a
+  <b>Decision</b> (allowed, remaining, retry after). A <b>Rule</b> says "N per window" and names an
+  <b>Algorithm</b>, a <b>strategy</b> and <b>factory</b> that makes the <b>KeyState</b> for one key: a
+  <b>TokenBucket</b>, <b>FixedWindow</b>, <b>SlidingLog</b> or <b>SlidingCounter</b>. A
+  <b>KeyedRateLimiter</b> keeps one state per key in a <code>ConcurrentHashMap</code>, made <b>lazily</b> with
+  <code>computeIfAbsent</code> and <b>evicted</b> when idle; the rule sits in a <code>volatile</code> field so it can
+  be <b>reloaded</b>. Each state updates itself with a <b>compare-and-set loop</b> on an immutable record, so many
+  threads on one key never let an extra request through. A <b>CompositeLimiter</b> applies several rules and refunds
+  the others when one says no, and a <b>RateLimitFilter</b> (a decorator around the HTTP handler, picking the key
+  with a <b>KeyResolver</b>) answers <b>429</b> with <code>Retry-After</code>. Time comes from an injected
+  <b>Clock</b> built on <code>System.nanoTime</code>.</p>
+  <div class="facts">
+    <div class="fact"><b>O(1)</b><span>per request for three of the four algorithms: a map lookup and a few arithmetic steps.</span></div>
+    <div class="fact"><b>0 locks</b><span>in a token bucket's update: one CAS, retried only when another thread changed the same key.</span></div>
+    <div class="fact"><b>1 state</b><span>per active key, created on its first request and removed after it has been idle for a window.</span></div>
+    <div class="fact"><b>429</b><span>"Too Many Requests", with <code>Retry-After</code> in whole seconds, rounded up.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-27">rate limiter
+  library</a> (page 01). The algorithms are taught on the DSA track and this page does not derive them again:
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#fixed-window">fixed window</a>,
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#sliding-log">sliding log</a>,
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#sliding-counter">sliding counter</a>,
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#token-bucket">token bucket</a> and
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#leaky-bucket">leaky bucket</a> (DSA page 32).
+  Patterns: <a href="08-behavioural-patterns.html#strategy">strategy</a> and
+  <a href="08-behavioural-patterns.html#chain">chain of responsibility</a> (page 08),
+  <a href="07-structural-patterns.html#decorator">decorator</a>, <a href="07-structural-patterns.html#proxy">proxy</a>
+  and <a href="07-structural-patterns.html#composite">composite</a> (page 07),
+  <a href="06-creational-patterns.html#factory">factory</a> (page 06). Threads:
+  <a href="11-concurrency.html#tool-atomic">atomics and compare-and-set</a>,
+  <a href="11-concurrency.html#tool-chm">ConcurrentHashMap's compute methods</a>,
+  <a href="11-concurrency.html#optimistic">optimistic updates</a> and <a href="11-concurrency.html#gran-levels">lock
+  striping</a> (page 11). Testing: <a href="12-contracts-testing.html#deterministic">an injected clock</a> (page 12).
+  The cache on <a href="26-lru-cache.html">page 26</a> has the same per-key map and the same idle-entry problem.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a rate limiter" can mean an algorithm question, a distributed system, or a library. The questions decide
+  which one you are building (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts this
+  way). Write the answers down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Limit per what: user, API key, IP address, endpoint?</td><td>The key decides who shares a limit. An IP address is shared by a whole office.</td><td>A <code>KeyResolver</code> turns a request into a string key: the API key if there is one, else the IP address.</td></tr>
+  <tr><td>Are bursts allowed? "100 per minute" as an average, or a hard cap in any minute?</td><td>An average with bursts is a token bucket; a hard cap is a window algorithm.</td><td>Both: the algorithm is chosen per rule.</td></tr>
+  <tr><td>Refuse at once, or make the caller wait?</td><td>Waiting holds a thread; refusing needs a "retry after" answer.</td><td>Refuse at once and say how long to wait. Waiting is an extension.</td></tr>
+  <tr><td>One server, or one limit across many servers?</td><td>Twenty servers each allowing 100 is 2,000.</td><td>One process. Many servers is an extension handed over to system design.</td></tr>
+  <tr><td>Can one request cost more than one permit?</td><td>An export of 10,000 rows should not cost the same as a ping.</td><td>Yes: <code>tryAcquire(key, permits)</code>.</td></tr>
+  <tr><td>Several limits on one key?</td><td>"10 per second and 1,000 per day" is common in paid plans.</td><td>Yes, all must allow. A refusal must not use up the others.</td></tr>
+  <tr><td>Can limits change without a restart?</td><td>Operators raise a customer's limit during an incident.</td><td>Yes; each key moves to the new rule on its next request.</td></tr>
+  <tr><td>What does the caller get back?</td><td>A boolean cannot fill a <code>Retry-After</code> header.</td><td>A <code>Decision</code>: allowed, remaining, retry after, and which rule decided.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. A library's main actors are other programs.
+</p>
+<div class="grid3">
+  <div class="card"><h4>HTTP middleware (API gateway, filter)</h4>
+    <ul><li>Find the key of each request.</li><li>Ask the limiter before the endpoint runs.</li><li>Answer 429 with <code>Retry-After</code>, or pass the request on and add quota headers.</li></ul></div>
+  <div class="card"><h4>Application code</h4>
+    <ul><li>Build a limiter for a rule: "5 password resets per hour per user".</li><li>Ask before an expensive action: send an SMS, call a paid API.</li><li>Charge more permits for heavier work.</li></ul></div>
+  <div class="card"><h4>Operator</h4>
+    <ul><li>Change a rule while the service runs.</li><li>Watch how many requests each rule refuses.</li><li>Give one customer a higher plan.</li></ul></div>
+</div>
+<p>
+  Two system actors matter as well: the <b>clock</b>, which decides when a window ends or a token arrives, and the
+  <b>client being limited</b>, which reads the headers and, if it is well written, waits as told.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  The nouns in the requirements are limiter, key, request, rule, limit, window, algorithm, permit, decision and time.
+  Each rule that might change gets its own interface: <em>which</em> key a request belongs to, <em>how</em> requests
+  are counted, <em>what time</em> it is, and <em>how many</em> rules apply.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>RateLimiter</code> (interface)</td><td>nothing</td><td>the one method callers use: <code>tryAcquire(key, permits)</code></td></tr>
+  <tr><td><code>Decision</code> (record)</td><td>allowed, rule, remaining, retry-after in nanoseconds</td><td>everything a caller or a filter needs to answer</td></tr>
+  <tr><td><code>Rule</code> (record)</td><td>name, limit, window, algorithm</td><td>the configuration of one limit ("RuleConfig" or "policy")</td></tr>
+  <tr><td><code>Algorithm</code> (interface)</td><td>nothing</td><td>making a fresh state for one key: a strategy and a factory in one method</td></tr>
+  <tr><td><code>KeyState</code> (interface) and <code>TokenBucket</code>, <code>FixedWindow</code>, <code>SlidingLog</code>, <code>SlidingCounter</code></td><td>the numbers for one key: tokens and a time, or counts and a window start, or a queue of times</td><td>deciding one request, thread-safely</td></tr>
+  <tr><td><code>KeyedRateLimiter</code></td><td>a <code>ConcurrentHashMap</code> from key to <code>KeyState</code>, the current rule, the clock</td><td>finding or creating a key's state, reloads, evicting idle keys</td></tr>
+  <tr><td><code>CompositeLimiter</code></td><td>a list of keyed limiters</td><td>"all of these rules must allow"</td></tr>
+  <tr><td><code>KeyResolver</code> (interface)</td><td>nothing</td><td>request → key</td></tr>
+  <tr><td><code>RateLimitFilter</code></td><td>the next handler, a limiter, a key resolver, a cost function</td><td>putting the limit in front of HTTP endpoints</td></tr>
+  <tr><td><code>Clock</code>, <code>FakeClock</code></td><td>nothing; a test time</td><td>"what time is it?", in nanoseconds</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p27-classes" data-title="The classes of the rate limiter library"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. <code>RateLimitFilter</code> uses a <code>KeyResolver</code> and a <code>RateLimiter</code>.
+  Two classes implement <code>RateLimiter</code> (dashed line, hollow triangle): <code>KeyedRateLimiter</code> for one
+  rule and <code>CompositeLimiter</code> for several. The keyed limiter owns one <code>KeyState</code> per key (filled
+  diamond), and its <code>Rule</code> names the <code>Algorithm</code> that makes those states. The four algorithm
+  classes implement <code>KeyState</code>.
+</p>
+
+<h3 id="api">The interface callers see</h3>
+<p>
+  Design the interface first, because every service will code against it. Two details matter. The answer is a
+  <code>Decision</code>, not a boolean, because a filter must fill <code>Retry-After</code>. And the method is called
+  <em>try</em>Acquire because it never waits: the same name Guava and many Java APIs use for "answer now".
+</p>
+<p class="code-title">RateLimiter and Decision (Java, from RateLimiterLibrary.java)</p>
+<pre class="code"><code>interface RateLimiter {
+    Decision tryAcquire(String key, int permits);
+    default Decision tryAcquire(String key) { return tryAcquire(key, 1); }
+}
+
+record Decision(boolean allowed, Rule rule, long remaining, long retryAfterNanos) {
+    /** Retry-After is a whole number of seconds: round UP, or the client comes back too early. */
+    long retryAfterSeconds() { return allowed ? 0 : (retryAfterNanos + 999_999_999L) / 1_000_000_000L; }
+}
+
+record Rule(String name, long limit, Duration window, Algorithm algorithm) { }
+
+interface Algorithm {                        // strategy + factory: how to make one key's state
+    KeyState newState(Rule rule, long now);
+    Algorithm TOKEN_BUCKET = TokenBucket::new;
+    Algorithm FIXED_WINDOW = FixedWindow::new;
+    Algorithm SLIDING_LOG = SlidingLog::new;
+    Algorithm SLIDING_COUNTER = SlidingCounter::new;
+}
+
+interface KeyState {                         // the limit state of ONE key; thread-safe
+    Decision tryAcquire(int permits, long now);
+    void refund(int permits, long now);
+    long lastUsed();
+    Rule rule();
+}</code></pre>
+<p>
+  Asking for more permits than the rule's limit throws <code>IllegalArgumentException</code>: such a request could
+  never pass, so it is a bug in the caller, not a "try later".
+</p>
+
+<h3 id="algorithms">The four strategies, one line each</h3>
+<p>
+  DSA page 32 derives each algorithm and its costs. For the design you need one sentence each and the one fact that
+  decides between them:
+</p>
+<ul>
+  <li><b>Token bucket</b>: a bucket of at most N tokens fills at N per window; a request takes tokens. It allows a
+  burst of N after a quiet spell, and N per window on average. State: two numbers.</li>
+  <li><b>Fixed window</b>: one counter per clock-aligned window, reset at each edge. State: two numbers. Its flaw is
+  the edge, shown below.</li>
+  <li><b>Sliding log</b>: the time of every allowed request in the last window. Exact. State: up to N numbers per
+  key.</li>
+  <li><b>Sliding counter</b>: this window's count plus a fading share of the previous window's count. State: three
+  numbers. An estimate that assumes the previous window's requests were spread evenly.</li>
+</ul>
+<figure class="viz" data-viz="p27-edge" data-title="The fixed window's edge: twice the limit in 0.2 seconds"
+        data-hint="Limit 5 per 10 s. Five requests come at 9.9 s and five more a moment later. Drag the gap, then switch the algorithm."></figure>
+<p>
+  The fixed window lets 10 through in 0.2 seconds because each clock window saw only 5. The sliding counter at
+  10.1 s still counts 99% of the previous window's 5 (5 × 9.9 / 10 = 4.95), so it refuses the second burst; the
+  sliding log refuses it because all 5 earlier times are still inside the last 10 seconds. The full comparison table
+  is <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#choose-limiter">"Which limiter?"</a> on DSA
+  page 32.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the requirements:
+  a request that passes, one that is refused, the first request of a new key, and a rule changed while the service
+  runs.
+</p>
+<figure class="viz" data-viz="p27-flows" data-title="Four flows through the limiter"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Allowed.</b> The filter turns the request into a key, asks the limiter, the key's bucket refills and takes a
+  token with one CAS, the handler runs, and the response carries the quota headers.</li>
+  <li><b>Rejected.</b> Same start, but the bucket is empty. Nothing is written. The filter answers 429 with
+  <code>Retry-After</code> rounded up to whole seconds, and the handler never runs.</li>
+  <li><b>First request of a key.</b> <code>computeIfAbsent</code> finds no state, so it calls
+  <code>rule.algorithm().newState(rule, now)</code> once and stores it. A new key starts with a full bucket or an
+  empty window.</li>
+  <li><b>Rule reload.</b> The operator's change writes a new <code>Rule</code> into a <code>volatile</code> field.
+  Each key notices on its next request that its state belongs to the old rule and gets a fresh state for the new
+  one.</li>
+</ol>
+<div class="warn"><p>
+  <b>A rejection writes nothing.</b> If a refused request also counted, a client that keeps hammering would keep itself
+  locked out for ever, and the sliding log would fill with times of requests that never ran. Only allowed permits are
+  recorded, in all four algorithms.
+</p></div>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-strategy">Strategy, for the algorithm</h3>
+<p>
+  What goes wrong without it: a <code>switch (rule.type)</code> inside <code>tryAcquire</code>, with four sets of
+  fields in one class, most of them unused for any given key. A fifth algorithm means editing the busiest method in
+  the library. The <a href="08-behavioural-patterns.html#strategy">strategy pattern</a> (page 08) puts each algorithm
+  behind <code>KeyState</code>: the limiter asks "may these permits pass now?" and does not know how the answer is
+  worked out. A turnstile at a stadium and a ticket counter both let people in; the gate keeper does not care which
+  one is installed.
+</p>
+<figure class="viz" data-viz="p27-sim" data-title="Live limiter: the same traffic, four strategies"
+        data-hint="Limit 6 per 3 s. Set the request rate, press Burst, and switch the algorithm. Green dots passed, red were refused."></figure>
+<p>
+  Leave the rate at 1 per second and press Burst: the token bucket lets 6 through at once and then one every half
+  second; the fixed window lets through whatever is left in the current 3-second window, and the count drops to zero
+  at each edge; the sliding log and counter look back exactly 3 seconds from now. The library's job is to make that
+  choice one argument in a <code>Rule</code>.
+</p>
+
+<h3 id="pattern-factory">Factory and per-key registry, for one state per key</h3>
+<p>
+  Each key needs its own bucket, and the keys are not known in advance: they arrive with the requests. Two choices
+  make that clean. <code>Algorithm</code> is a <a href="06-creational-patterns.html#factory">factory</a> (page 06):
+  <code>newState(rule, now)</code> makes a ready state, so the limiter never names a concrete class. And
+  <code>KeyedRateLimiter</code> is a registry: a map from key to state that creates an entry on first use.
+</p>
+<p class="code-title">KeyedRateLimiter.tryAcquire (Java)</p>
+<pre class="code"><code>public Decision tryAcquire(String key, int permits) {
+    Objects.requireNonNull(key, "key");
+    Rule r = rule;                                              // read the volatile once
+    if (permits &lt; 1 || permits &gt; r.limit()) throw new IllegalArgumentException("permits must be 1.." + r.limit() + ", was " + permits);
+    long now = clock.nanos();
+    KeyState s = states.computeIfAbsent(key, k -&gt; r.algorithm().newState(r, now));   // made once per key, lazily
+    if (s.rule() != r) {                                        // the rule was reloaded: move this key to it
+        s = states.compute(key, (k, old) -&gt; old == null || old.rule() != r ? r.algorithm().newState(r, now) : old);
+    }
+    return s.tryAcquire(permits, now);
+}</code></pre>
+<p>
+  <code>computeIfAbsent</code> on a <code>ConcurrentHashMap</code> runs the function at most once per key, even when
+  two threads see the key missing at the same moment, so both threads get the <em>same</em> bucket
+  (<a href="11-concurrency.html#tool-chm">page 11</a> covers the compute methods). The function here only builds a
+  small object, which is the kind of short function the JDK documentation asks for. The slow-looking
+  <code>tryAcquire</code> on the state runs <em>outside</em> the map's internal lock.
+</p>
+
+<h3 id="pattern-decorator">Decorator and middleware chain, for applying the limit</h3>
+<p>
+  The limiter is useless until something calls it before the real work. Writing
+  <code>if (!limiter.tryAcquire(...)) return 429;</code> at the top of every endpoint repeats the same lines in a
+  hundred places and forgets the headers in half of them. Instead, <code>RateLimitFilter</code> has the same interface
+  as the handler it wraps: a <a href="07-structural-patterns.html#decorator">decorator</a> (page 07). It is also one
+  link in a <a href="08-behavioural-patterns.html#chain">chain of responsibility</a> (page 08): authentication runs
+  first, then the limit, then logging and the endpoint, and any link can stop the chain by answering itself. A servlet
+  filter, a Spring <code>HandlerInterceptor</code> and an API gateway plugin are all this shape.
+</p>
+<p class="code-title">RateLimitFilter.handle (Java)</p>
+<pre class="code"><code>public Response handle(Request req) {
+    Decision d = limiter.tryAcquire(keys.keyFor(req), cost.applyAsInt(req));
+    Map&lt;String, String&gt; h = new LinkedHashMap&lt;&gt;();
+    Rule r = d.rule();
+    h.put("RateLimit-Policy", "\"" + r.name() + "\";q=" + r.limit() + ";w=" + r.window().toSeconds());   // IETF draft
+    h.put("RateLimit", "\"" + r.name() + "\";a=" + d.remaining());                                      // IETF draft
+    h.put("X-RateLimit-Limit", String.valueOf(r.limit()));                                                // common, not a standard
+    h.put("X-RateLimit-Remaining", String.valueOf(d.remaining()));
+    if (!d.allowed()) {
+        h.put("Retry-After", String.valueOf(d.retryAfterSeconds()));                                     // RFC 9110: seconds
+        return new Response(429, h, "Too Many Requests");                                                 // RFC 6585
+    }
+    Response res = next.handle(req);
+    Map&lt;String, String&gt; all = new LinkedHashMap&lt;&gt;(res.headers());
+    all.putAll(h);
+    return new Response(res.status(), all, res.body());
+}</code></pre>
+<p>
+  The key comes from a <code>KeyResolver</code>, a one-method interface. The default reads the API key and falls back
+  to the IP address, because limiting by IP alone punishes a whole office or mobile network that shares one address.
+  The cost function is how a weighted endpoint charges more: <code>/export</code> costs 5 permits, a lookup 1. When the
+  limit should apply to a Java method rather than an HTTP route, the same wrapper is a
+  <a href="07-structural-patterns.html#proxy">proxy</a>: Resilience4j offers a <code>@RateLimiter</code> annotation for
+  Spring that, like other Spring annotations of this kind, works through a proxy around the bean.
+</p>
+
+<h3 id="pattern-composite">Composite, for several rules on one key</h3>
+<p>
+  A paid plan says "10 per second and 1,000 per day". A <a href="07-structural-patterns.html#composite">composite</a>
+  (page 07) is a group that has the same interface as one member, so callers cannot tell them apart:
+  <code>CompositeLimiter</code> implements <code>RateLimiter</code> and asks each of its limiters in turn. The detail
+  that makes it correct is the refund.
+</p>
+<p class="code-title">CompositeLimiter.tryAcquire (Java)</p>
+<pre class="code"><code>public Decision tryAcquire(String key, int permits) {
+    List&lt;KeyedRateLimiter&gt; took = new ArrayList&lt;&gt;();
+    Decision tightest = null;
+    for (KeyedRateLimiter l : limiters) {
+        Decision d = l.tryAcquire(key, permits);
+        if (!d.allowed()) {
+            for (KeyedRateLimiter t : took) t.refund(key, permits);   // a refused request must not use up the other rules
+            return d;
+        }
+        took.add(l);
+        if (tightest == null || d.remaining() &lt; tightest.remaining()) tightest = d;
+    }
+    return tightest;
+}</code></pre>
+<p>
+  Without the refund, a client that has used its 1,000 for the day keeps spending its per-second tokens on requests
+  that are refused anyway, and a client refused by the per-second rule loses daily quota for nothing. The refund is
+  not atomic with the take: for a moment, another thread can see the per-second bucket one token lower than it ends
+  up. That errs on the strict side, never the generous one, and is accepted here. The demo checks it: 5 requests a
+  second against 3/s and 10/min pass 3, 3, 3, 1, 0, 0, and afterwards the per-second bucket is full again.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Algorithm as a strategy object per key</td><td>Each key carries only its own algorithm's fields; a new algorithm is a new class.</td><td>One class with a <code>switch</code> on the type: every algorithm's fields in every key, and edits in the hottest code.</td></tr>
+  <tr><td>A <code>Decision</code> record</td><td>The filter needs remaining and retry-after; tests can assert on them.</td><td>A <code>boolean</code>: the caller cannot say when to retry, and must ask again to fill headers.</td></tr>
+  <tr><td>Lazy refill from a stored time</td><td>An idle bucket costs nothing; no background thread.</td><td>A timer that adds tokens to every bucket every tick: a million writes per tick, almost all to idle keys (DSA page 32 shows the arithmetic).</td></tr>
+  <tr><td>Refuse at once</td><td>No thread is held; the client decides what to do.</td><td>Block until a permit is free: right for a background job (Guava's <code>acquire</code> does this), wrong for a request thread that holds a connection.</td></tr>
+  <tr><td>One limiter object per rule, built by the service</td><td>Each rule has its own map, rule and metrics.</td><td>One global singleton limiter: every rule in one map, and tests share state (<a href="06-creational-patterns.html#singleton-not">page 06</a>).</td></tr>
+  <tr><td>An injected <code>Clock</code></td><td>Tests move time with <code>setMillis</code>; production uses a monotonic clock.</td><td><code>System.currentTimeMillis()</code> inside the algorithms: tests must sleep, and a wall-clock correction breaks the arithmetic.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">States: none worth a machine</h2>
+<p>
+  A rate limiter has no lifecycle in the sense of page 10: there is no "pending, paid, shipped". A key's state is a
+  pair of numbers that changes on every request, and every request is decided the same way. So this design has no
+  state machine, and drawing one would be decoration. Two small facts are still worth saying out loud:
+</p>
+<ul>
+  <li>A key's state is <b>absent</b> until its first request, <b>active</b> while requests come, and <b>idle</b> once
+  they stop. Idle for longer than one window, it is removed, and nothing is lost: a bucket idle that long would be
+  full anyway, and a window that long would be empty.</li>
+  <li>A state belongs to one <code>Rule</code>. After a reload it is replaced, not edited, which is why a
+  <code>KeyState</code> can keep its rule in a final field.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: the hot path</h2>
+<p>
+  Every request of every user passes through the limiter, so it is the most contended code in the service. Fifty
+  request threads can ask about the same API key in the same millisecond when one customer's batch job starts. What
+  do they share?
+</p>
+<ul>
+  <li><b>The map</b> from key to state, read by every request and written when a new key appears.</li>
+  <li><b>One key's state</b>: tokens and a time, or a count and a window start. Every request for that key reads it
+  and changes it.</li>
+  <li><b>The rule</b>, read by every request and replaced by a reload.</li>
+</ul>
+
+<h3 id="race">The race: a lost update</h3>
+<p>
+  A token bucket's update is "read tokens, decide, write tokens minus one". If two threads both read 1 token, both
+  decide yes, and both write 0, two requests passed on one token. The second write did not add to the first; it
+  replaced it. That is a <dfn>lost update</dfn>, a kind of <a href="11-concurrency.html#race-kinds">check-then-act
+  race</a> (page 11). Under load it is not rare: the demo forces 8 threads to read before any of them writes, and all
+  8 pass with 5 tokens.
+</p>
+<figure class="viz" data-viz="p27-cas" data-title="Two threads, one token: three ways to update one bucket"
+        data-hint="Pick a way, then step through. Watch the shared bucket and the allowed count."></figure>
+
+<h3 id="cas">The fix chosen: a CAS loop on an immutable state</h3>
+<p>
+  <dfn>Compare-and-set</dfn> (CAS) is one step the CPU guarantees: "if this variable still holds what I read, replace
+  it with my new value, and tell me whether it worked" (<a href="11-concurrency.html#tool-atomic">page 11</a>). A token
+  bucket has two numbers that must change together, tokens and the time of the last refill, so they go into one small
+  <dfn>immutable</dfn> record (it never changes after it is built). An <code>AtomicReference</code> points at the
+  current record. A request reads it, works out the next record on the side, and swaps the reference with one CAS. If
+  another thread swapped first, the CAS fails, and the request reads the new record and decides again on fresh data.
+  This is <a href="11-concurrency.html#optimistic">optimistic</a> concurrency in memory.
+</p>
+<p class="code-title">TokenBucket: lazy refill and the CAS loop (Java)</p>
+<pre class="code"><code>final class TokenBucket implements KeyState {
+    private record State(long tokens, long last) {}           // immutable: a CAS swaps both numbers together
+    private final AtomicReference&lt;State&gt; state;
+    // rule, capacity, nanosPerToken, lastUsed: in the file
+
+    private State refill(State s, long now) {
+        if (now &lt;= s.last()) return s;                        // another thread already moved time on: never go back
+        long earned = (now - s.last()) / nanosPerToken;
+        if (earned == 0) return s;
+        if (s.tokens() + earned &gt;= capacity) return new State(capacity, now);
+        return new State(s.tokens() + earned, s.last() + earned * nanosPerToken);   // keep the part-token's time
+    }
+
+    public Decision tryAcquire(int permits, long now) {
+        lastUsed = now;
+        while (true) {
+            State seen = state.get();                         // 1. read the current state
+            State full = refill(seen, now);                   // 2. compute, on a private copy
+            if (full.tokens() &lt; permits) {                    //    not enough: nothing is written
+                return Decision.reject(rule, full.last() + (permits - full.tokens()) * nanosPerToken - now);
+            }
+            State next = new State(full.tokens() - permits, full.last());
+            if (state.compareAndSet(seen, next)) {            // 3. swap only if nobody changed it since step 1
+                return Decision.allow(rule, next.tokens());
+            }
+            // another thread won the race: loop, read its state, and decide again on fresh data
+        }
+    }
+}</code></pre>
+<p>
+  <code>compareAndSet</code> on an <code>AtomicReference</code> compares references, not contents: it succeeds only
+  if the field still points at the very record this thread read. Because every change makes a new record, "same
+  reference" means "nobody changed it". <code>FixedWindow</code> and <code>SlidingCounter</code> use the same loop on
+  their own small records.
+</p>
+
+<h3 id="lock-per-key">The other options: one lock, a lock per key, and when each fits</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Design</th><th>How it works</th><th>Cost</th><th>Pick it when</th></tr>
+  <tr><td>One lock for the whole limiter</td><td><code>synchronized</code> around every <code>tryAcquire</code>.</td><td>Correct and easy; every request of every user queues on one lock.</td><td>A small service, or the first answer in an interview before you improve it.</td></tr>
+  <tr><td>A lock per key</td><td>Each <code>KeyState</code> has its own lock (<code>synchronized</code> methods).</td><td>Different keys never wait for each other; threads on one hot key take turns.</td><td>The state is too big to copy for a CAS: the sliding log's queue.</td></tr>
+  <tr><td>CAS loop on an immutable record</td><td>Read, compute a new record, <code>compareAndSet</code>, retry on failure.</td><td>No thread ever sleeps; under heavy contention on one key, retries burn some CPU, and each request makes one small object.</td><td>The state is two or three numbers: token bucket, fixed window, sliding counter.</td></tr>
+  <tr><td>Lock striping</td><td>N locks; a key's hash picks one (<a href="11-concurrency.html#gran-levels">page 11</a>).</td><td>Fewer lock objects than keys; unrelated keys sometimes share a lock.</td><td>Millions of keys where a lock object each costs too much memory.</td></tr>
+</table>
+</div>
+<p>
+  <code>SlidingLog</code> shows the second row: its state is a queue of up to N timestamps, and copying it on every
+  request to make a CAS work would cost O(N) per request. Its methods are <code>synchronized</code>, which locks only
+  that key's object. Saying why you picked different tools for different algorithms is exactly what this part of the
+  interview checks.
+</p>
+
+<h3 id="lazy-create">Creating a key's state once</h3>
+<p>
+  The obvious code is "<code>get</code>; if null, create and <code>put</code>". Two threads that both see null both
+  create a bucket, and the second <code>put</code> replaces the first, together with the token the first thread
+  already took: another lost update. <code>computeIfAbsent</code> does the look-up and the create as one atomic step
+  for that key. <code>putIfAbsent(key, new TokenBucket(...))</code> is also correct, but it builds a throw-away bucket
+  on every request for a key that already exists.
+</p>
+
+<h3 id="memory">Memory: idle keys and their eviction</h3>
+<p>
+  A public API sees new IP addresses all day. With one state per key and no removal, the map grows until the service
+  runs out of memory. <code>evictIdle(idle)</code> walks the map and removes every state not used for
+  <code>idle</code>; a scheduled task calls it every minute. Iterating a <code>ConcurrentHashMap</code> while other
+  threads write is safe (its iterators are weakly consistent: they never throw and may or may not see recent
+  changes), and <code>remove(key, state)</code> removes only if the entry is still that exact state.
+</p>
+<pre class="code"><code>int evictIdle(Duration idle) {
+    if (idle.compareTo(rule.window()) &lt; 0) throw new IllegalArgumentException("idle time shorter than the window would forget recent requests");
+    long now = clock.nanos(), limit = idle.toNanos();
+    int removed = 0;
+    for (Map.Entry&lt;String, KeyState&gt; e : states.entrySet()) {   // weakly consistent: safe while others write
+        if (now - e.getValue().lastUsed() &gt;= limit &amp;&amp; states.remove(e.getKey(), e.getValue())) removed++;
+    }
+    return removed;
+}</code></pre>
+<p>
+  The rule "idle for at least one window" is what makes eviction harmless: by then a token bucket would be full and a
+  window would be empty, so a fresh state is identical to the one thrown away. A shorter idle time would forget recent
+  requests and hand the client a fresh quota. One small race remains: a thread that fetched a state just before it
+  was evicted uses the orphan once. At most the requests in flight at that instant can slip through, and only for a
+  key that was idle a whole window; that is accepted. The alternative is a bounded cache with expiry, which
+  <a href="26-lru-cache.html">page 26</a> designs: Caffeine with <code>expireAfterAccess</code> is a common choice
+  in real services.
+</p>
+
+<h3 id="clock">The clock: monotonic, and never backwards</h3>
+<ul>
+  <li><b>Use a monotonic clock.</b> <code>System.currentTimeMillis()</code> follows the wall clock, which can be
+  corrected forwards or backwards. A step back makes "elapsed" negative; a step forward refills every bucket at once.
+  <code>System.nanoTime()</code> only measures elapsed time and is not tied to the time of day, which is exactly what a
+  limiter needs. In Python, <code>time.monotonic_ns()</code> is the same idea.</li>
+  <li><b>Time can look backwards between threads.</b> Thread A reads <code>now = 100</code>, is paused, and thread B
+  reads <code>now = 105</code> and stores <code>last = 105</code>. When A resumes, its <code>now</code> is older than
+  <code>last</code>. <code>refill</code> therefore treats <code>now &lt;= last</code> as "no time has passed" instead
+  of computing a negative refill, and the sliding log moves such a time up to its newest entry.</li>
+  <li><b>Inject it.</b> Every class takes a <code>Clock</code>; tests pass a <code>FakeClock</code> and call
+  <code>setMillis(10_500)</code> (<a href="12-contracts-testing.html#deterministic">page 12</a>).</li>
+</ul>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests assert invariants, not timings. <b>Phases with a frozen clock:</b> for each algorithm, 16 threads make 100
+  attempts each on one key, the clock moves forward a quarter window, and this repeats 12 times. With the clock still
+  during a phase, the number that may pass is fixed, so the test also runs the same schedule on one thread and
+  asserts the counts are identical, phase by phase. It also asserts that no four phases in a row (one window) pass
+  more than the rule allows. <b>A moving clock:</b> 8 threads hammer a 100-per-second bucket while another thread
+  moves the fake clock 2 seconds forward in 1 ms steps; at most 100 + 200 may pass. <b>The real clock:</b> 8 threads
+  for 0.3 s on <code>System.nanoTime</code>, bounded by capacity plus rate times elapsed time. <b>The lost
+  update:</b> the naive read-decide-write bucket, with a barrier between its read and its write, lets 8 of 8 through
+  with 5 tokens, which proves the test can fail; the CAS version lets exactly 5.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p27-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>One limit across many servers.</b> The state moves to a shared store, most often Redis, and the read,
+  decision and write run as one atomic step there, usually a small Lua script that Redis runs without interleaving
+  other commands (DSA page 32 shows <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#distributed">such
+  a script</a>). In this design that is a new <code>KeyState</code>, a <code>RedisTokenBucket</code>, made by a new
+  <code>Algorithm</code>; the filter and callers do not change. The store's own clock replaces the servers' clocks,
+  and key expiry in the store replaces <code>evictIdle</code>. What to do when the store is slow or down (fail open or
+  fail closed), how to avoid a network round trip per request, and how to shard the store are system-design questions:
+  see the <a href="../../cb-sys-design/docs/system-design/systems/rate-limiter.html">rate limiter</a> in the Design
+  Atlas.</li>
+  <li><b>Tiered plans.</b> Free users get 100 per minute, pro users 1,000. A <code>LimiterRegistry</code> maps a plan
+  name to its limiter, and the filter asks it for the limiter of the request's plan. The algorithms do not change.</li>
+  <li><b>Weighted costs per endpoint.</b> Already supported: <code>tryAcquire</code> takes permits, and the filter has a
+  cost function. A <code>CostFunction</code> class with a table per route replaces the lambda. Nothing else
+  changes.</li>
+  <li><b>Wait instead of refusing.</b> A <code>WaitingLimiter</code> decorator implements <code>RateLimiter</code>:
+  on a refusal it sleeps for <code>retryAfter</code>, up to a maximum wait, and tries again. The leaky bucket as a
+  queue on DSA page 32 is the same idea for a stream of work. Use it for background jobs, not request threads.</li>
+  <li><b>Adaptive limits.</b> A <code>LoadMonitor</code> watches latency or error rate and calls
+  <code>reload</code> with a lower limit when the backend struggles, and raises it again later. The one change: a reload
+  should carry each key's count over instead of starting fresh, or lowering the limit would hand everyone a new
+  quota.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/27-rate-limiter/RateLimiterLibrary.java</code>, and one
+  Python file, <code>lld-interview/code-py/27-rate-limiter/rate_limiter.py</code>. Run them with
+  <code>java -ea RateLimiterLibrary.java</code> and <code>python3 rate_limiter.py</code>. The interface, the keyed
+  limiter, the token bucket, the composite and the filter are shown above. Here are the sliding log, which takes a
+  lock per key, and the sliding counter's estimate.
+</p>
+<p class="code-title">SlidingLog: exact, with a lock per key (Java)</p>
+<pre class="code"><code>public synchronized Decision tryAcquire(int permits, long now) {
+    lastUsed = now;
+    if (!log.isEmpty() &amp;&amp; now &lt; log.peekLast()) now = log.peekLast();   // keep the log in time order
+    while (!log.isEmpty() &amp;&amp; log.peekFirst() &lt;= now - w) log.pollFirst();   // forget what left the window
+    if (log.size() + permits &gt; rule.limit()) {
+        long mustLeave = log.size() + permits - rule.limit();          // this many old permits must expire first
+        Iterator&lt;Long&gt; it = log.iterator();
+        long t = 0;
+        for (long i = 0; i &lt; mustLeave; i++) t = it.next();
+        return Decision.reject(rule, t + w - now);
+    }
+    for (int i = 0; i &lt; permits; i++) log.addLast(now);
+    return Decision.allow(rule, rule.limit() - log.size());
+}</code></pre>
+<p class="code-title">SlidingCounter: the weighted estimate inside the CAS loop (Java)</p>
+<pre class="code"><code>while (true) {
+    State seen = state.get(), cur = roll(seen, now);
+    long elapsed = Math.max(0, Math.min(w, now - cur.start()));
+    double estimate = cur.prev() * (double) (w - elapsed) / w + cur.curr();   // read it out: prev fades as the window fills
+    if (estimate + permits &gt; rule.limit()) return Decision.reject(rule, waitNanos(cur, elapsed, permits));
+    State next = new State(cur.start(), cur.prev(), cur.curr() + permits);
+    if (state.compareAndSet(seen, next)) return Decision.allow(rule, (long) Math.floor(rule.limit() - estimate - permits));
+}</code></pre>
+<p>
+  In words: the previous window's count, times the share of the previous window still inside the last
+  <code>w</code> nanoseconds, plus this window's count. <code>roll</code> moves "current" into "previous" when a new
+  window starts, and clears both after two quiet windows.
+</p>
+<details>
+<summary>The same token bucket and keyed limiter in Python</summary>
+<pre class="code"><code>class TokenBucket:
+    def __init__(self, rule: Rule, now: int) -&gt; None:
+        self.rule = rule
+        self._capacity = rule.limit
+        self._nanos_per_token = max(1, rule.window_ns // rule.limit)
+        self._tokens = self._capacity          # a new key starts with a full bucket
+        self._last = now
+        self._used = now
+        self._lock = threading.Lock()          # lock per key: Python has no compare-and-set
+
+    def try_acquire(self, permits: int, now: int) -&gt; Decision:
+        with self._lock:
+            self._used = now
+            self._refill(now)
+            if self._tokens &lt; permits:
+                return Decision.reject(self.rule, self._last + (permits - self._tokens) * self._nanos_per_token - now)
+            self._tokens -= permits
+            return Decision.allow(self.rule, self._tokens)
+
+
+class KeyedRateLimiter:
+    def try_acquire(self, key: str, permits: int = 1) -&gt; Decision:
+        r = self._rule                          # read once: a reload may swap it at any moment
+        if not 1 &lt;= permits &lt;= r.limit:
+            raise ValueError(f"permits must be 1..{r.limit}, was {permits}")
+        now = self._clock.nanos()
+        s = self._states.get(key)
+        if s is None or s.rule is not r:
+            with self._create:                   # created once per key, lazily; moved to a reloaded rule
+                s = self._states.get(key)
+                if s is None or s.rule is not r:
+                    s = r.algorithm(r, now)
+                    self._states[key] = s
+        return s.try_acquire(permits, now)</code></pre>
+<p>Python's standard library has no compare-and-set, so each state takes its own small <code>threading.Lock</code>:
+the lock-per-key row of the table above. The GIL does not make "read tokens, decide, write tokens" one step; the
+file's <code>NaiveTokenBucket</code> test shows 8 threads passing on 5 tokens. Creating a key's state uses a
+double-checked look-up under one creation lock, the Python stand-in for <code>computeIfAbsent</code>. An algorithm is
+any callable <code>(rule, now) -&gt; KeyState</code>, so the class itself is the factory.</p>
+</details>
+<p>
+  The demo <code>main</code> asserts each behaviour on this page: the four algorithms on one scripted timeline, the
+  edge burst, composite rules with refunds, idle-key eviction, a reload, the HTTP filter with costs and headers, and
+  the real-thread tests.
+</p>
+<p class="code-title">What RateLimiterLibrary.java prints</p>
+<pre class="code"><code>timeline (5 per 10 s; 6 at 0 s, 1 at 4 s, 3 at 10.5 s, 1 at 12 s): {token bucket=5/6, 1/1, 3/3, 1/1, fixed window=5/6, 0/1, 3/3, 1/1, sliding log=5/6, 0/1, 3/3, 1/1, sliding counter=5/6, 0/1, 0/3, 1/1}; first Retry-After in ms {token bucket=2000, fixed window=10000, sliding log=10000, sliding counter=12000}: OK
+edge burst (5 at 9.9 s, 5 at 10.1 s): passed {token bucket=5, fixed window=10, sliding log=5, sliding counter=5}: OK
+composite (3/s AND 10/min, 5 requests a second): allowed per second [3, 3, 3, 1, 0, 0]; then refused by per-minute, Retry-After 55 s; per-second refunded: OK
+eviction: 1000 keys, 500 idle for 70 s removed; a returning key starts full; idle time below the window refused: OK
+reload: free 5/10 s -&gt; pro 20/10 s with a different algorithm, no restart; 21 permits refused as an error: OK
+http: 200 with RateLimit "api";a=9; export costs 5; 429 with Retry-After: 6; same IP without a key is a separate key: OK
+lost update: naive read-decide-write lets 8 of 8 through with 5 tokens; the CAS loop lets exactly 5: OK
+threads: 16 threads x 100 tries on one key, 12 phases, each algorithm: same counts as one thread; never above the limit in a window: OK
+moving clock: 8 threads while the fake clock runs 2 s; allowed never above 100 + 200 = 300: OK
+real clock: 8 threads for 0.3 s at 200/s; allowed within capacity + rate x time: OK
+RateLimiterLibrary: OK</code></pre>
+<p>
+  Read the timeline line slowly; it is the four algorithms side by side. At 4 s the token bucket has earned 2 tokens
+  (one per 2 s) and lets the request through; the three window algorithms refuse it. At 10.5 s the fixed window and
+  the sliding log have forgotten the burst at 0 s, but the sliding counter still counts 5 × 0.95 = 4.75 of it and
+  refuses all three. The first refusal's wait differs too: 2 s for the bucket (one token), 10 s for the windows, and
+  12 s for the sliding counter, which must wait until the old burst has faded enough.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">HTTP responses, headers and configuration storage</h2>
+<p>
+  The limiter keeps its counters in memory, never in a database: a database write per request would cost more than
+  the request it protects. What needs care is the HTTP contract and where the rules live.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Header or status</th><th>Status of the standard</th><th>What it says</th></tr>
+  <tr><td><code>429 Too Many Requests</code></td><td>Standard: defined in RFC 6585.</td><td>"You, this client, sent too much." Use <code>503 Service Unavailable</code> for "the service is overloaded, whoever you are" (<a href="13-classes-to-tables.html#rest-status">page 13</a> covers status codes).</td></tr>
+  <tr><td><code>Retry-After: 6</code></td><td>Standard: RFC 9110. The value is a number of seconds or an HTTP date.</td><td>When to try again. Send whole seconds, rounded up, so a client that obeys is not refused again.</td></tr>
+  <tr><td><code>RateLimit-Policy: "api";q=10;w=60</code> and <code>RateLimit: "api";a=9</code></td><td>Not yet a standard: an Internet-Draft of the IETF HTTPAPI working group (draft-ietf-httpapi-ratelimit-headers), still changing when this page was written.</td><td>The policy (quota <code>q</code> per window <code>w</code> seconds) and the quota available now (<code>a</code>). Earlier versions of the draft used other names and formats, so check the current draft before you rely on it.</td></tr>
+  <tr><td><code>X-RateLimit-Limit</code>, <code>X-RateLimit-Remaining</code>, <code>X-RateLimit-Reset</code></td><td>Not a standard: a common convention.</td><td>The draft itself lists them as widely used and notes that APIs disagree on what <code>Reset</code> means (seconds left, or a Unix time). If you send them, document the meaning.</td></tr>
+</table>
+</div>
+<p class="code-title">A refused request, as the filter answers it</p>
+<pre class="code"><code>HTTP/1.1 429 Too Many Requests
+Retry-After: 6
+RateLimit-Policy: "api";q=10;w=60
+RateLimit: "api";a=0
+X-RateLimit-Limit: 10
+X-RateLimit-Remaining: 0
+Content-Type: text/plain
+
+Too Many Requests</code></pre>
+<p>
+  <b>Where the rules live.</b> Rules are configuration, so they live in the service's configuration file or, when
+  operators change them at run time, in a small table that a background task reads every few seconds and passes to
+  <code>reload</code>:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>rate_limit_rule</th><th>Example</th><th>Why</th></tr>
+  <tr><td><code>name</code> (primary key)</td><td><code>api-free</code></td><td>The policy name in headers and metrics.</td></tr>
+  <tr><td><code>key_type</code></td><td><code>API_KEY</code>, <code>IP</code>, <code>USER</code></td><td>Which <code>KeyResolver</code> to use.</td></tr>
+  <tr><td><code>limit_count</code>, <code>window_seconds</code></td><td>100, 60</td><td>"100 per minute".</td></tr>
+  <tr><td><code>algorithm</code></td><td><code>TOKEN_BUCKET</code></td><td>Which strategy builds the states.</td></tr>
+  <tr><td><code>updated_at</code>, <code>updated_by</code></td><td>2026-03-02, an operator id</td><td>Who changed a limit, and when, for the incident review.</td></tr>
+</table>
+</div>
+<p>
+  The admin side is two endpoints behind admin authentication: <code>GET /admin/rate-limits</code> lists the rules,
+  and <code>PUT /admin/rate-limits/{name}</code> changes one and returns 200 with the stored rule. Publish counters of
+  allowed and refused requests per rule as metrics: a sudden rise in 429s is either an abusive client or a limit set
+  too low, and the dashboard is how you tell which.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A plain read-decide-write</strong> on a shared counter, so two threads pass on the last token.</li>
+  <li><strong>"get, if null create and put"</strong> for a new key, so two threads build two buckets and one request's token is lost.</li>
+  <li><strong>Returning a boolean</strong>, so the filter cannot say when to retry.</li>
+  <li><strong>Counting refused requests</strong>, so a client that keeps retrying locks itself out for ever.</li>
+  <li><strong>Using <code>System.currentTimeMillis()</code></strong>, so a clock correction refills or freezes every bucket, and tests must sleep.</li>
+  <li><strong>Never removing idle keys</strong>, so the map grows by every IP address that ever called.</li>
+  <li><strong>Evicting keys idle for less than a window</strong>, which hands a fresh quota to a client that is still being limited.</li>
+  <li><strong>A timer thread that refills every bucket</strong>, instead of computing the refill when a request arrives.</li>
+  <li><strong>Several rules without refunds</strong>, so a request refused by one rule still uses up the others.</li>
+  <li><strong>Limiting by IP address only</strong>, which punishes everyone behind one office or mobile network address.</li>
+  <li><strong>Rounding <code>Retry-After</code> down</strong>, so an obedient client comes back 0.4 s early and is refused again.</li>
+  <li><strong>Re-deriving all five algorithms</strong> for twenty minutes, and having no time left for the interface, the key store and the threads.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-which-algorithm"><summary><span class="badge easy">easy</span> Which algorithm would you make the default, and why? · follow-up</summary>
+<div class="sol-body">
+<p>"The token bucket. It has two numbers per key, costs O(1) per request, allows the short bursts that real clients
+make (an app opening and firing eight requests at once), and caps the long-run rate. Its refusal also gives a precise
+retry time: when the missing tokens will have dripped in."</p>
+<p>"I'd switch to the sliding window counter when the contract says 'N per minute' in any minute, as public API
+documentation often does, and to the sliding log for low limits that must be exact, such as 5 login attempts per 15
+minutes. The fixed window only as a rough outer guard, because of its 2× burst at the edge."</p>
+</div></details>
+
+<details class="sol" id="q-distributed"><summary><span class="badge medium">medium</span> You now have 20 servers behind a load balancer. What changes? · follow-up</summary>
+<div class="sol-body">
+<p>"Twenty local limiters of 100 per minute allow 2,000. The state has to be shared, usually in Redis, and the
+read-decide-write must run as one atomic step there: a Lua script per request, reading Redis's own clock so that 20
+server clocks cannot disagree, and setting an expiry on each key so idle keys cost nothing."</p>
+<p>"In my classes that is a new <code>KeyState</code>, a <code>RedisTokenBucket</code> that calls the script, made by
+a new <code>Algorithm</code>. <code>RateLimiter</code>, the filter and the callers stay the same. The harder questions
+are system design: one network round trip per request, what to do when Redis is down (fail open with a local
+fallback limit for most endpoints, fail closed for login), and spreading the keys over several Redis nodes. I'd hand
+those over to the system-design discussion rather than solve them in the class diagram."</p>
+</div></details>
+
+<details class="sol" id="q-libraries"><summary><span class="badge easy">easy</span> Would you write this at work? · follow-up</summary>
+<div class="sol-body">
+<p>"Usually not. Guava's <code>RateLimiter</code> is a smooth token bucket for one JVM: <code>acquire()</code>
+waits until a permit is free, <code>tryAcquire()</code> answers at once, and <code>setRate</code> changes the rate
+at run time. Its documentation points out a detail worth knowing: the permits a request asks for do not throttle
+that request but the <em>next</em> one, so an expensive request on an idle limiter goes through at once and the next
+caller pays for it."</p>
+<p>"Resilience4j's rate limiter hands out a fixed number of permits per refresh period, configured with
+<code>limitForPeriod</code>, <code>limitRefreshPeriod</code> and a <code>timeoutDuration</code> for how long a caller
+may wait, and it is common in Spring Boot services. Bucket4j is a token bucket library for Java that can also keep
+its buckets in a shared store for the many-servers case. I'd check each one's current documentation for the exact
+API. Writing the design in an interview shows I know what they do for me: per-key state, lazy refill, atomic updates
+and eviction."</p>
+</div></details>
+
+<details class="sol" id="q-block"><summary><span class="badge medium">medium</span> A batch job should slow down, not fail. How? · follow-up</summary>
+<div class="sol-body">
+<p>"Wrap the limiter in a decorator, a <code>WaitingLimiter</code> that implements the same interface. On a
+refusal it sleeps for the decision's <code>retryAfter</code> and tries again, up to a maximum total wait, after which
+it gives up and reports the refusal. Nothing inside the algorithms changes, because the decision already says how
+long to wait."</p>
+<p>"I would not do this on a request thread: a web server has a few hundred threads, and parking them in a limiter
+takes the whole server down. For a stream of work the cleaner shape is a queue drained at a fixed rate, the leaky
+bucket as a queue from DSA page 32."</p>
+</div></details>
+
+<details class="sol" id="q-key"><summary><span class="badge medium">medium</span> Everyone at one company is getting 429s, but each person sends few requests. Why? · follow-up</summary>
+<div class="sol-body">
+<p>"They share one public IP address, and the limit is keyed by IP. The fix is a better key: the API key or user id
+for authenticated requests, and IP only for requests that carry no identity yet, such as the login page. In my
+design that is a different <code>KeyResolver</code>; the limiter does not change."</p>
+<p>"The opposite problem exists too: an attacker with many addresses gets the limit once per address. Per-IP limits
+are a coarse first line; identity-based limits do the real work."</p>
+</div></details>
+
+<details class="sol" id="q-retry-storm"><summary><span class="badge medium">medium</span> After a 30-second outage, all clients come back at the same second and are refused again. What helps? · follow-up</summary>
+<div class="sol-body">
+<p>"Clients that all received the same <code>Retry-After</code> retry together, and the limiter sees a wall of
+requests. On the server side, the token bucket's capacity absorbs a burst of its size and then admits the rest at the
+refill rate, so the backend is protected. On the client side, the fix is exponential backoff with random jitter, so
+retries spread out; DSA page 32 covers backoff. A server can also add a little random time to
+<code>Retry-After</code>."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How do you test a limiter with threads and time in it? · follow-up</summary>
+<div class="sol-body">
+<p>"Time first: the clock is injected, so each algorithm gets a scripted timeline with a <code>FakeClock</code>: 6
+requests at 0 s, 1 at 4 s, 3 at 10.5 s, and asserts on exactly what passes and on each <code>Retry-After</code>. No
+sleeps."</p>
+<p>"For threads I test invariants. Many threads hammer one key while the fake clock is frozen, and the number that
+pass must equal what one thread gets on the same schedule, and must never exceed the limit in any window. Then the
+clock moves while they hammer, and the total must stay under capacity plus rate times elapsed time. And I keep a
+naive version with a barrier between read and write, to prove the test catches the lost update."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why does tryAcquire return a Decision and not a boolean?</summary>
+<p>The HTTP filter must send <code>Retry-After</code> and the remaining quota, and the composite limiter must know which
+rule refused. A boolean throws that information away, and asking again would change the state.</p></details>
+
+<details class="check"><summary>Two threads both read a bucket with 1 token, and both CAS a new state with 0 tokens. What happens?</summary>
+<p>The first CAS succeeds and its request passes. The second CAS fails, because the reference no longer points at the
+record it read. That thread reads again, sees 0 tokens, and refuses its request. Exactly one passes.</p></details>
+
+<details class="check"><summary>Why does SlidingLog use a lock per key instead of a CAS loop?</summary>
+<p>Its state is a queue of up to N timestamps. A CAS needs an immutable state, so every request would copy the whole
+queue: O(N) work and garbage per request. A lock on that one key's object costs much less, and other keys are not
+affected.</p></details>
+
+<details class="check"><summary>Is it safe to evict a token bucket that has been idle for half a window?</summary>
+<p>No. It may still be partly empty, so a fresh, full bucket would give the client extra permits. After at least one
+full window idle, the bucket would be full anyway, so the fresh one is identical.</p></details>
+
+<details class="check"><summary>A composite of "3 per second" and "10 per minute" refuses a request on the per-minute rule. What must happen to the per-second rule?</summary>
+<p>Its token must be refunded. The request did not run, so it must not use up the per-second quota.</p></details>
+
+<details class="check"><summary>The limit is 5 per 10 s. Five requests come at 9.9 s and five at 10.1 s. How many pass with a fixed window, and with a sliding counter?</summary>
+<p>Ten with a fixed window, because each clock window sees five. Five with a sliding counter, because at 10.1 s it still
+counts 5 × 9.9 / 10 = 4.95 of the earlier window, and 4.95 + 1 is more than 5.</p></details>
+
+<details class="check"><summary>Why must Retry-After be rounded up?</summary>
+<p>It is a whole number of seconds. If the real wait is 5.2 s and you send 5, an obedient client returns 0.2 s too
+early and is refused again.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Rate limiter</dt><dd>A check that refuses requests from a caller who has sent too many recently.</dd>
+  <dt>Key</dt><dd>What a limit is counted per: a user id, an API key, an IP address, or one of these plus an endpoint.</dd>
+  <dt>Permit</dt><dd>One unit of allowance. A cheap request takes one; an expensive one can take several.</dd>
+  <dt>Rule, policy</dt><dd>"At most N permits per window", plus the algorithm that enforces it.</dd>
+  <dt>Window</dt><dd>The span of time a limit is counted over, such as one minute.</dd>
+  <dt>Token bucket</dt><dd>A bucket of at most N tokens that refills at a steady rate; each permit takes a token. Allows a burst of N.</dd>
+  <dt>Fixed window</dt><dd>One counter per clock-aligned window, reset at each edge. Can pass twice the limit across an edge.</dd>
+  <dt>Sliding log</dt><dd>The time of every allowed permit in the last window. Exact, and memory grows with the limit.</dd>
+  <dt>Sliding counter</dt><dd>This window's count plus a fading share of the previous window's count. An estimate.</dd>
+  <dt>Lazy refill</dt><dd>Working out the tokens earned since the last request when a request arrives, instead of adding them with a timer.</dd>
+  <dt>Decision</dt><dd>The answer to one request: allowed or not, permits left, and how long to wait.</dd>
+  <dt>429, Retry-After</dt><dd>The HTTP status for "too many requests", and the header that says how many seconds to wait.</dd>
+  <dt>Compare-and-set (CAS)</dt><dd>One atomic step: replace a value only if it is still the value you read, and report whether it worked.</dd>
+  <dt>Immutable</dt><dd>An object that never changes after it is built; a change makes a new object.</dd>
+  <dt>Lost update</dt><dd>Two threads read the same value and both write; the second write replaces the first, so one change is lost.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Lock per key, lock striping</dt><dd>A separate lock for each key's state; or a fixed number of locks, with a key's hash picking one.</dd>
+  <dt>Monotonic clock</dt><dd>A clock that only moves forward, unaffected by changes to the time of day.</dd>
+  <dt>Weakly consistent iterator</dt><dd>An iterator that is safe while other threads change the collection; it may or may not show their recent changes.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here, the algorithm.</dd>
+  <dt>Factory</dt><dd>A method or object whose job is to make other objects, so callers do not name concrete classes.</dd>
+  <dt>Decorator, middleware</dt><dd>A wrapper with the same interface as what it wraps, which adds behaviour before or after: here, the limit check.</dd>
+  <dt>Chain of responsibility</dt><dd>A line of handlers that each may answer a request or pass it on.</dd>
+  <dt>Composite</dt><dd>A group with the same interface as one member: here, several rules acting as one limiter.</dd>
+  <dt>Actor, use case</dt><dd>Someone or something outside the software that uses it; one thing an actor wants done.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="26-lru-cache.html"><div class="dir">← Previous</div><div class="name">26 · Design an LRU/LFU cache with expiry</div></a>
+  <a class="next" href="28-logging-framework.html"><div class="dir">Next →</div><div class="name">28 · Logging framework</div></a>
+</div>
+
+</div>
+</body>
+</html>
