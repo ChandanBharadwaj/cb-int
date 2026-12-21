@@ -18,3 +18,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 |---|---|
 | 00 What LLD is | `checkout_design.py` |
 | 02 How an LLD round works | `parking_lot_demo.py` |
+| 03 OOP essentials and the language toolkit | `oop_toolkit.py` |
