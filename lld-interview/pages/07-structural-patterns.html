@@ -1,0 +1,1430 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>07 · Structural patterns — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/07-structural-patterns.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Structural patterns: how objects fit together</h1>
+<p class="subtitle">Real code is assembled from pieces that were not made for each other: a payment SDK with the wrong method names, a client that sometimes needs logging and sometimes caching, a service that must run inside a transaction, folders inside folders. Structural patterns are the standard ways to fit such pieces together without editing them. For each of the seven you see the code that hurts, the idea, its class diagram, Java and Python code, where the JDK, Spring and Python use it, and when to leave it out.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">java.io streams · Arrays.asList · Spring AOP proxies and @Transactional · JdbcTemplate · Integer.valueOf · Python io and functools</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Most structural patterns put one object in front of another. An <b>adapter</b> changes the shape of an interface, a <b>decorator</b> adds behaviour and stacks, a <b>proxy</b> controls access to one object, and a <b>facade</b> gives a whole subsystem one simple entry point. A <b>composite</b> lets a group be used like a single item, a <b>flyweight</b> shares the parts that repeat, and a <b>bridge</b> splits two things that vary independently into two small hierarchies.</p>
+  <div class="facts">
+    <div class="fact"><b>7 patterns</b><span>adapter, decorator, proxy, composite, facade, flyweight, bridge.</span></div>
+    <div class="fact"><b>1 trick</b><span>under most of them: hold another object and pass calls to it.</span></div>
+    <div class="fact"><b>Same shape</b><span>decorator and proxy look identical on a diagram; only the intent differs.</span></div>
+    <div class="fact"><b>Self-calls skip proxies</b><span>so <code>@Transactional</code> on a method called from its own class is ignored.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+<p>
+  <a href="06-creational-patterns.html#patterns">Page 06</a> explains what a design pattern is, where the classic
+  list of 23 comes from, and why naming patterns before there is a problem hurts in an interview. This page is the
+  second of the three families. You also need an <a href="03-oop-essentials.html#interface-vs-abstract">interface</a>
+  (what an object can do, without saying which class does it), <a href="03-oop-essentials.html#polymorphism">polymorphism</a>
+  (one call runs different code depending on the object) and <a href="03-oop-essentials.html#composition">composition</a>
+  (an object holds other objects and uses them). Page 05's rule <a href="05-design-principles.html#composition">favour
+  composition over inheritance</a> is the reason most of this page exists, and the
+  <a href="05-design-principles.html#ocp">open/closed principle</a> (add new behaviour as new code, without editing
+  code that works) is what each pattern buys you.
+</p>
+<p>A few words appear on every line of this page:</p>
+<ul>
+  <li>The <dfn>client</dfn> is the code that uses an object: the caller.</li>
+  <li>A <dfn>wrapper</dfn> is an object that holds another object and stands in front of it. The object inside is the <dfn>wrapped</dfn> object.</li>
+  <li><dfn>Delegation</dfn> means passing a call on: the wrapper's <code>pay()</code> does a little work, then calls a method of the wrapped object to do the rest.</li>
+  <li>A <dfn>subsystem</dfn> is a group of classes that work together on one job, such as everything that takes part in checkout.</li>
+  <li><dfn>Intent</dfn> is what a pattern is for. Several patterns here have the same classes and arrows and differ only in intent.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="wrapping">One trick under most of them: hold an object and pass calls on</h2>
+<p>
+  Four of the seven patterns are wrappers. They all look like this: a class implements some interface, holds a
+  reference to another object, and in each method does a bit of work and delegates the rest. What changes is the
+  reason. Ask what the wrapper is for, and the name follows:
+</p>
+<ul>
+  <li>The wrapped object has the <b>wrong interface</b> for the client: an <a href="#adapter">adapter</a> translates.</li>
+  <li>You want to <b>add behaviour</b>, maybe several behaviours in any mix: a <a href="#decorator">decorator</a>.</li>
+  <li>You want to <b>control access</b> to one object: check, delay, cache, count or start a transaction first: a <a href="#proxy">proxy</a>.</li>
+  <li>Callers use <b>many objects in a fixed sequence</b>: a <a href="#facade">facade</a> wraps them all behind one method.</li>
+</ul>
+<p>
+  The other three are about how objects are arranged. A <a href="#composite">composite</a> builds trees whose groups
+  behave like single items. A <a href="#flyweight">flyweight</a> shares identical parts between many objects. A
+  <a href="#bridge">bridge</a> joins two hierarchies with one reference so each can grow alone.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="adapter">Adapter: make an interface you cannot change fit the one you need</h2>
+
+<h3 id="adapter-problem">What goes wrong without it</h3>
+<p>
+  The shop's own code wants to pay with one call: <code>pay(orderId, paise)</code>, where a <dfn>paisa</dfn> is one
+  hundredth of a rupee, kept as a whole number so no rounding creeps in. The payment provider, AcmePay (a made-up
+  name; real SDKs look much like it), ships an SDK, a library you call but cannot edit. Its method wants a map of
+  parameters, an amount in <em>rupees</em> written as text such as "499.00", and it throws a checked exception
+  when the network fails. Without a pattern, every place that takes money talks to the SDK and converts for itself:
+</p>
+<pre class="code"><code>static long checkoutBefore(AcmePaySdk sdk, long paise) throws AcmePaySdk.AcmeException {
+    Map&lt;String, String&gt; p = new HashMap&lt;&gt;();
+    p.put("amount", String.format(Locale.ROOT, "%d.%02d", paise / 100, paise % 100));
+    p.put("currency", "INR");
+    return sdk.createCharge(p).amountChargedPaise();
+}
+
+static long renewSubscriptionBefore(AcmePaySdk sdk, long paise) throws AcmePaySdk.AcmeException {
+    Map&lt;String, String&gt; p = new HashMap&lt;&gt;();
+    p.put("amount", String.valueOf(paise));            // bug: paise sent where rupees are expected
+    p.put("currency", "INR");
+    return sdk.createCharge(p).amountChargedPaise();
+}</code></pre>
+<p>
+  The renewal sends 49900 as the amount, so a ₹499 plan is charged ₹49,900: the code file asserts exactly that. The
+  unit conversion, the parameter names and the exception handling are copied into every caller, and each copy can
+  be wrong in its own way. Switching to another provider means editing all of them, because every caller depends on
+  AcmePay's classes by name.
+</p>
+
+<h3 id="adapter-idea">The idea</h3>
+<p>
+  <b>An adapter is a small class that implements the interface your code wants and translates each call into the
+  calls the other object understands.</b> A travel plug adapter is the picture: neither the wall socket nor your
+  charger changes; a small piece between them makes the pins fit. You write the adapter once, and the conversion
+  lives in one place.
+</p>
+
+<h3 id="adapter-structure">Its shape</h3>
+<p>
+  The book's role names: the <dfn>target</dfn> is the interface the client wants (<code>PaymentGateway</code>), the
+  <dfn>adaptee</dfn> is the class with the wrong shape (<code>AcmePaySdk</code>), and the <dfn>adapter</dfn> sits
+  between them.
+</p>
+<figure class="viz" data-viz="p07-uml-adapter" data-title="Adapter: one small translator per provider"
+        data-hint="Tap a class for its role. Switch to Class adapter to see the other way to build it, and what it exposes."></figure>
+
+<h3 id="adapter-object-class">Object adapter or class adapter</h3>
+<p>
+  There are two ways to write an adapter. An <dfn>object adapter</dfn> holds the adaptee in a field and calls it: it
+  uses composition. A <dfn>class adapter</dfn> extends the adaptee's class and implements the target: it uses
+  inheritance, so it calls the SDK's methods on itself.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Object adapter (holds the SDK)</th><th>Class adapter (extends the SDK)</th></tr>
+  <tr><td>Works when the SDK class is <code>final</code>, or you only get an SDK object from its own factory</td><td>Yes</td><td>No: there is nothing to extend</td></tr>
+  <tr><td>Can adapt any subclass of the SDK, or a fake in a test</td><td>Yes, pass any instance</td><td>No, it is tied to one class</td></tr>
+  <tr><td>What callers can reach</td><td>Only the target's methods</td><td>Every public SDK method too: the code file calls <code>deleteAllCustomers()</code> on it</td></tr>
+  <tr><td>In Java, the target must be</td><td>An interface or a class</td><td>An interface, since the one superclass is taken</td></tr>
+  <tr><td>Extra object at run time</td><td>One</td><td>None</td></tr>
+</table>
+</div>
+<p>
+  Prefer the object adapter. The class adapter only wins when you need to override one of the adaptee's
+  <code>protected</code> methods, which is rare. In Python, multiple inheritance makes a class adapter possible with
+  any number of bases, with the same leak.
+</p>
+
+<h3 id="adapter-code">The code</h3>
+<p class="code-title">The target, and the object adapter (Java)</p>
+<pre class="code"><code>interface PaymentGateway {
+    PaymentResult pay(String orderId, long paise);
+}
+
+static final class AcmePayAdapter implements PaymentGateway {
+    private final AcmePaySdk sdk;
+
+    AcmePayAdapter(AcmePaySdk sdk) { this.sdk = sdk; }
+
+    @Override
+    public PaymentResult pay(String orderId, long paise) {
+        Map&lt;String, String&gt; params = new HashMap&lt;&gt;();
+        params.put("amount", String.format(Locale.ROOT, "%d.%02d", paise / 100, paise % 100));
+        params.put("currency", "INR");
+        params.put("metadata[order_id]", orderId);
+        try {
+            AcmePaySdk.ChargeResponse r = sdk.createCharge(params);
+            return r.status().equals("succeeded")
+                    ? PaymentResult.paid(r.id())
+                    : PaymentResult.failed("declined");
+        } catch (AcmePaySdk.AcmeException e) {
+            return PaymentResult.failed("acme: " + e.getMessage());
+        }
+    }
+}
+
+/* The client knows only the target. */
+Checkout shop = new Checkout(new AcmePayAdapter(sdk));
+shop.placeOrder("O-1", 49_900);                     // "PAID acme_ch_1"; the SDK saw "499.00"
+Checkout other = new Checkout(new ZetaAdapter(zeta)); // another provider; Checkout is not edited</code></pre>
+<p>
+  An adapter translates more than names. This one converts units (paise to a rupee string), data shapes (a map in,
+  a record out), status words ("succeeded" to a boolean) and the error style (a checked exception becomes a failed
+  result). When the next provider arrives, it gets its own adapter, <code>ZetaAdapter</code>, and
+  <code>Checkout</code> stays as it is.
+</p>
+<p class="code-title">The class adapter, for comparison (Java)</p>
+<pre class="code"><code>static final class AcmePayClassAdapter extends AcmePaySdk implements PaymentGateway {
+    @Override
+    public PaymentResult pay(String orderId, long paise) {
+        ...
+        ChargeResponse r = createCharge(params);           // inherited, called on this
+        ...
+    }
+}
+
+AcmePayClassAdapter ca = new AcmePayClassAdapter();
+ca.deleteAllCustomers();                                // compiles: the adapter is an SDK too</code></pre>
+<details>
+<summary>The same adapter in Python</summary>
+<pre class="code"><code>class PaymentGateway(Protocol):
+    def pay(self, order_id: str, paise: int) -&gt; PaymentResult: ...
+
+
+class AcmePayAdapter:
+    def __init__(self, sdk: AcmePaySdk) -&gt; None:
+        self._sdk = sdk
+
+    def pay(self, order_id: str, paise: int) -&gt; PaymentResult:
+        params = {
+            "amount": f"{paise // 100}.{paise % 100:02d}",
+            "currency": "INR",
+            "metadata[order_id]": order_id,
+        }
+        try:
+            r = self._sdk.create_charge(params)
+        except AcmeError as e:
+            return PaymentResult(False, error=f"acme: {e}")
+        return PaymentResult(True, r.id) if r.status == "succeeded" else PaymentResult(False, error="declined")
+
+
+# class adapter: multiple inheritance
+class AcmePayClassAdapter(AcmePaySdk):
+    def pay(self, order_id: str, paise: int) -&gt; PaymentResult: ...</code></pre>
+<p>
+  Python's <code>Protocol</code> means any object with a matching <code>pay()</code> fits without declaring it. That
+  does not remove the need for an adapter: an SDK almost never has your method name, your units and your error
+  style.
+</p>
+</details>
+
+<h3 id="adapter-real">Where you see it</h3>
+<ul>
+  <li><b><code>Arrays.asList(array)</code>:</b> shows an array through the <code>List</code> interface. It is a view, not a copy: <code>set(0, "cup")</code> writes into the array, and <code>add</code> throws <code>UnsupportedOperationException</code> because an array cannot grow. Both are asserted in the code file.</li>
+  <li><b><code>InputStreamReader</code>:</b> adapts a stream of bytes (<code>InputStream</code>) to a stream of characters (<code>Reader</code>), decoding with a charset. The letter "é" is two bytes in UTF-8 and comes out as one <code>char</code>. <code>OutputStreamWriter</code> does the reverse.</li>
+  <li><b>Spring MVC's <code>HandlerAdapter</code>:</b> Spring's documentation says it helps the <code>DispatcherServlet</code> invoke a handler "regardless of how the handler is actually invoked". An annotated controller method, an <code>HttpRequestHandler</code> and other handler types each have an adapter, so the servlet calls them all the same way.</li>
+  <li><b>Python's <code>io.TextIOWrapper</code>:</b> wraps a binary stream and gives you text. <code>open(path)</code> in text mode returns one, and its <code>.buffer</code> attribute is the binary stream underneath.</li>
+</ul>
+
+<h3 id="adapter-not">When not to use it</h3>
+<p>
+  If you own both sides and both are young, change one of them to fit the other; an adapter between two of your own
+  classes is usually a sign that one interface was badly named. Do not let an adapter grow business rules: it should
+  translate, not decide (refund policy belongs in your code, not in <code>AcmePayAdapter</code>). And an adapter
+  cannot fix a real mismatch in meaning: if the SDK cannot refund at all, no adapter can offer <code>refund()</code>
+  honestly. Page 05's <a href="05-design-principles.html#lsp">Liskov rule</a> applies: an adapter that throws
+  "not supported" for half the target's methods is lying about its type.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="decorator">Decorator: add behaviour in layers you can stack</h2>
+
+<h3 id="decorator-problem">What goes wrong without it</h3>
+<p>
+  A <code>PriceClient</code> asks a remote service for a product's price. Some services need each call logged. Some
+  need a retry when the network times out. Some need answers cached for a minute. Many need two of these, and the
+  order matters. The first attempt adds each behaviour with a subclass:
+</p>
+<pre class="code"><code>static class LoggingRemoteClient extends PriceClientBase {
+    @Override
+    public long price(String sku) {
+        log.add("price(" + sku + ")");
+        return super.price(sku);
+    }
+}
+
+static class RetryingLoggingRemoteClient extends LoggingRemoteClient {   // and Caching..., CachingRetrying...
+    @Override
+    public long price(String sku) {
+        try { return super.price(sku); } catch (IllegalStateException e) { return super.price(sku); }
+    }
+}</code></pre>
+<p>
+  What hurts: three optional behaviours give 2<sup>3</sup> − 1 = 7 combinations, so up to 7 subclasses, and each
+  fixes one order forever (this one logs every attempt; logging once per request needs yet another class). A second
+  base class, say a stub price client for tests, doubles the count. The behaviour is chosen at compile time, so a
+  service cannot switch caching on from its configuration.
+</p>
+
+<h3 id="decorator-idea">The idea</h3>
+<p>
+  <b>A decorator is an object with the same interface as the object it wraps; it does its own small job and passes
+  the call on, so you can wrap a wrapper and build any stack of behaviours at run time.</b> Think of a phone in a
+  case, in a waterproof pouch: each layer adds one thing (grip, then water protection), the phone inside does not
+  change, and you still make calls the same way. You can take a layer off, or put them on in another order.
+</p>
+
+<h3 id="decorator-structure">Its shape</h3>
+<figure class="viz" data-viz="p07-uml-decorator" data-title="Decorator: every layer is a PriceClient and holds a PriceClient"
+        data-hint="Tap a class for its role. The diamond is the field that holds the next layer."></figure>
+<p>
+  The book's roles: the <dfn>component</dfn> is the shared interface (<code>PriceClient</code>), the
+  <dfn>concrete component</dfn> does the real work (<code>RemotePriceClient</code>), and each <dfn>concrete
+  decorator</dfn> adds one behaviour. The one detail that makes stacking work: the field <code>inner</code> has the
+  interface type, not a concrete class, so a decorator can hold the real client or another decorator.
+</p>
+
+<h3 id="decorator-code">The code</h3>
+<p class="code-title">Three decorators, each one job (Java)</p>
+<pre class="code"><code>abstract static class ClientDecorator implements PriceClient {
+    protected final PriceClient inner;
+    ClientDecorator(PriceClient inner) { this.inner = inner; }
+}
+
+static final class LoggingClient extends ClientDecorator {
+    ...
+    public long price(String sku) {
+        try {
+            long p = inner.price(sku);
+            log.add("price(" + sku + ") = " + p);
+            return p;
+        } catch (RuntimeException e) {
+            log.add("price(" + sku + ") failed: " + e.getMessage());
+            throw e;
+        }
+    }
+}
+
+static final class RetryingClient extends ClientDecorator {
+    ...
+    public long price(String sku) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return inner.price(sku);
+            } catch (IllegalStateException e) {        // only timeouts are worth retrying
+                if (attempt == maxAttempts) throw e;
+            }
+        }
+    }
+}
+
+static final class CachingClient extends ClientDecorator {
+    private final Map&lt;String, Long&gt; cache = new HashMap&lt;&gt;();
+    ...
+    public long price(String sku) {
+        Long hit = cache.get(sku);
+        if (hit != null) return hit;
+        long p = inner.price(sku);                       // a failure is not cached
+        cache.put(sku, p);
+        return p;
+    }
+}
+
+// any stack, any order, chosen at run time
+PriceClient client = new LoggingClient(new RetryingClient(new CachingClient(remote), 3), log);</code></pre>
+
+<h3 id="decorator-order">Why the order of the layers matters</h3>
+<p>
+  The same three layers in a different order behave differently, and the code file asserts each case. In the demo
+  the remote service times out on the first call for each product. Build a stack, send <code>price(tea)</code> a few
+  times, and watch where each call goes and which log lines appear.
+</p>
+<figure class="viz" data-viz="p07-stack" data-title="Decorator stack builder: one request through every layer and back"
+        data-hint="Switch layers on or off, pick an order, then Send. The sequence diagram plays the call down through each layer and the answer back up. Send twice to see the cache."></figure>
+<ul>
+  <li><b>Logging outside Retry</b> writes one line per request and never shows the timeout. Good for counting requests, useless for seeing a flaky network.</li>
+  <li><b>Logging inside Retry</b> writes one line per attempt, failures included.</li>
+  <li><b>Cache outside Logging</b> answers hits before Logging runs, so the log undercounts real traffic.</li>
+  <li><b>Cache outside Retry</b> (in the first two orders) means a hit skips the retry logic entirely, which is usually what you want.</li>
+</ul>
+<p>
+  There is no single right order. Decide what each layer must see, then put it where it sees exactly that. Spring
+  faces the same question when several behaviours wrap one bean. Its documentation (Spring Framework 7) says that
+  when <code>@Retryable</code> and <code>@Transactional</code> are combined, the retry advice is applied outermost,
+  so each attempt runs in its own transaction.
+</p>
+
+<h3 id="decorator-python">Python: <code>@decorator</code> is not quite the decorator pattern</h3>
+<p>
+  Python has a language feature with the same name. Writing <code>@log_calls</code> above <code>def gst(...)</code>
+  means <code>gst = log_calls(gst)</code>: the function is replaced, once, when the <code>def</code> runs, by
+  whatever <code>log_calls</code> returns, usually a new function that calls the old one. It shares the GoF idea (the
+  same call shape, extra work around it, stackable) but not the mechanism. A function decorator wraps a
+  <em>function</em> at definition time and applies to every call everywhere; the GoF decorator wraps an
+  <em>object</em> at run time, so two services can hold differently decorated clients.
+</p>
+<pre class="code"><code>def log_calls(fn):
+    @functools.wraps(fn)                 # copy fn's name and docstring onto the wrapper
+    def wrapper(*args):
+        CALLS.append(fn.__name__)
+        return fn(*args)
+    return wrapper
+
+
+@log_calls
+def gst_b(paise: int) -&gt; int:
+    """Add 18% GST."""
+    return paise * 118 // 100
+
+gst_b.__name__       # "gst_b"; without functools.wraps it would be "wrapper", and __doc__ None
+gst_b.__wrapped__    # the original function, set by functools.wraps</code></pre>
+<p>
+  <code>functools.wraps</code> matters more than it looks: without it, every decorated function reports the name
+  <code>wrapper</code> in stack traces, logs and documentation tools. The GoF version in Python is the same as in
+  Java, with a <code>Protocol</code> for the interface:
+</p>
+<pre class="code"><code>class CachingClient:
+    def __init__(self, inner: PriceClient) -&gt; None:
+        self._inner = inner
+        self._cache: dict[str, int] = {}
+
+    def price(self, sku: str) -&gt; int:
+        if sku in self._cache:
+            return self._cache[sku]
+        p = self._inner.price(sku)
+        self._cache[sku] = p
+        return p
+
+client = LoggingClient(RetryingClient(CachingClient(remote), 3), log)</code></pre>
+
+<h3 id="decorator-real">Where you see it</h3>
+<ul>
+  <li><b>Java I/O streams</b>, the classic example. <code>BufferedInputStream</code>, <code>DataInputStream</code> and <code>GZIPInputStream</code> are each an <code>InputStream</code> that holds an <code>InputStream</code> (through the shared parent <code>FilterInputStream</code>). <code>new DataInputStream(new BufferedInputStream(in))</code> adds buffering, then "read an int". The code file wraps a stream in a home-made counting decorator and shows the buffered layer reading all five bytes at once.</li>
+  <li><b><code>Collections.unmodifiableList(list)</code></b> returns a <code>List</code> that wraps yours and refuses changes; it is a view, so it still sees changes made to the original. <code>Collections.synchronizedList</code> wraps every method in a lock, and <code>Collections.checkedList</code> checks element types at run time. Asserted in the code file.</li>
+  <li><b>Python:</b> <code>functools.lru_cache</code> is a caching function decorator. <code>io.BufferedReader</code> wraps a raw binary stream and adds buffering, like its Java cousin.</li>
+</ul>
+
+<h3 id="decorator-not">When not to use it</h3>
+<p>
+  If the behaviour is always on and has one right place, put it in the class: a decorator that every caller must
+  remember to add will be forgotten somewhere. Deep stacks are hard to debug (a stack trace six wrappers deep, and
+  "which layer swallowed my exception?"), so keep them short and build them in one place, such as a factory or the
+  DI configuration. A decorator only sees calls through the interface: if the wrapped object calls its own methods,
+  the decorator does not see those calls, which is the same trap as the <a href="#self-invocation">proxy
+  self-call</a> below. And identity breaks: <code>decorated.equals(original)</code> is usually false.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="proxy">Proxy: a stand-in that controls access to the real object</h2>
+
+<h3 id="proxy-problem">What goes wrong without it</h3>
+<p>
+  The order service must write an order row and an audit row together: both or neither. That needs a
+  <dfn>transaction</dfn>, a group of database writes that is saved all at once (a <dfn>commit</dfn>) or thrown away
+  all at once (a <dfn>rollback</dfn>). Without a pattern, every method that writes opens and closes one by hand:
+</p>
+<pre class="code"><code>public void saveOrder(String id) {
+    tx.begin();
+    try {
+        write("order " + id);
+        write("audit " + id);
+        tx.commit();
+    } catch (RuntimeException e) {
+        tx.rollback();
+        throw e;
+    }
+}
+// ... and the same eight lines around every other method that writes</code></pre>
+<p>
+  The real work is two lines; the rest is copied into every service, and one copy that forgets the
+  <code>rollback</code> leaves half an order in the database. The same hurt appears with security checks
+  ("is the caller allowed?") at the top of every method, or with an expensive object created up front even when
+  nobody uses it.
+</p>
+
+<h3 id="proxy-idea">The idea</h3>
+<p>
+  <b>A proxy has the same interface as the real object and stands in front of it, deciding whether, when and how a
+  call reaches it.</b> A receptionist at an office is a proxy: you ask for the manager, the receptionist checks your
+  appointment, maybe tells you to wait, and only then lets you through. You talk to the receptionist exactly as you
+  would to the manager. The service code keeps only its two real lines; the proxy owns the transaction.
+</p>
+
+<h3 id="proxy-structure">Its shape</h3>
+<figure class="viz" data-viz="p07-uml-proxy" data-title="Proxy: same interface, and the client is handed the proxy"
+        data-hint="Tap a class for its role in the pattern."></figure>
+<p>
+  The roles: the <dfn>subject</dfn> is the shared interface, the <dfn>real subject</dfn> does the work, and the
+  <dfn>proxy</dfn> holds a reference to it. The diagram is the decorator's, box for box. The difference is intent,
+  and it shows in who builds the wrapper: you stack decorators yourself to add features; a proxy usually comes from a
+  framework or a factory, wraps one particular object, and the client often never knows it is there.
+</p>
+
+<h3 id="proxy-kinds">Four kinds of proxy</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Kind</th><th>What it controls</th><th>In the code file</th><th>Real example</th></tr>
+  <tr><td><b>Virtual</b> (lazy)</td><td>When the real object is created: only on first real use.</td><td><code>LazyReport</code> answers <code>title()</code> itself and builds the <code>RealReport</code> on the first <code>render()</code>. Three reports listed, one built.</td><td>Hibernate gives you a proxy for a lazily loaded entity and runs the query when you first touch it.</td></tr>
+  <tr><td><b>Protection</b></td><td>Who may call: checks a role or permission first.</td><td><code>GuardedPayroll</code> throws <code>SecurityException</code> unless the caller has the HR role.</td><td>Spring Security's method security (<code>@PreAuthorize</code>) runs through a proxy. Python's <code>types.MappingProxyType</code> is a read-only view of a dict.</td></tr>
+  <tr><td><b>Remote</b></td><td>Where the real object lives: in another process. The proxy turns a method call into a network message and the reply into a return value.</td><td><code>StockServiceStub.available("tea")</code> sends the text <code>AVAILABLE tea</code> and parses <code>OK 12</code>.</td><td>Java RMI stubs and generated gRPC client stubs.</td></tr>
+  <tr><td><b>Caching</b></td><td>Whether the real object is asked at all: repeated questions are answered from memory.</td><td><code>CachedExchangeRates</code>: five questions, one slow call.</td><td>Spring's <code>@Cacheable</code>, which also works through a proxy.</td></tr>
+</table>
+</div>
+<p class="code-title">A virtual proxy and a protection proxy (Java)</p>
+<pre class="code"><code>static final class LazyReport implements Report {
+    private final String title;
+    private RealReport real;                            // null until first needed
+
+    LazyReport(String title) { this.title = title; }
+
+    public String title() { return title; }             // cheap: answered without the real object
+
+    public String render() {
+        if (real == null) real = new RealReport(title);
+        return real.render();
+    }
+}
+
+static final class GuardedPayroll implements Payroll {
+    private final Payroll real;
+    private final Set&lt;String&gt; roles;
+    ...
+    public long salaryOf(String employee) {
+        if (!roles.contains("HR")) throw new SecurityException("HR role needed");
+        return real.salaryOf(employee);
+    }
+}</code></pre>
+<p>
+  The lazy version is not thread-safe: two threads can both see <code>null</code> and build two reports, the same
+  race as the lazy singleton on <a href="06-creational-patterns.html#singleton-race">page 06</a>. Guard it the same
+  way if the proxy is shared.
+</p>
+
+<h3 id="dynamic-proxy">Dynamic proxies: one handler, any interface</h3>
+<p>
+  Writing a proxy class per interface gets old fast. Java can write the class for you at run time.
+  <code>java.lang.reflect.Proxy.newProxyInstance</code> takes a list of interfaces and an
+  <dfn>InvocationHandler</dfn>, an object with one method, <code>invoke(proxy, method, args)</code>, that receives
+  every call made on the proxy. You decide in that one method what happens before and after the real call:
+</p>
+<pre class="code"><code>static final class TimingHandler implements InvocationHandler {
+    private final Object target;
+    final List&lt;String&gt; calls = new ArrayList&lt;&gt;();
+    ...
+    @Override
+    public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        long start = System.nanoTime();
+        try {
+            return method.invoke(target, args);
+        } catch (InvocationTargetException e) {
+            throw e.getCause();                         // rethrow what the real method threw
+        } finally {
+            calls.add(method.getName());
+            micros.add((System.nanoTime() - start) / 1_000);
+        }
+    }
+}
+
+Payroll timedPayroll = (Payroll) Proxy.newProxyInstance(
+        Payroll.class.getClassLoader(), new Class&lt;?&gt;[] {Payroll.class}, new TimingHandler(new RealPayroll()));
+timedPayroll.salaryOf("ravi");                          // goes through invoke(...)</code></pre>
+<p>What the generated class is, checked by the code file on Java 21:</p>
+<ul>
+  <li>Its name is generated (<code>$Proxy0</code> in this run), it extends <code>java.lang.reflect.Proxy</code>, and it implements the interfaces you listed.</li>
+  <li>It is <b>not</b> the real class. Casting it to <code>RealPayroll</code> throws <code>ClassCastException</code>. This is why a Spring bean proxied this way cannot be injected by its class, only by its interface.</li>
+  <li>It needs interfaces. Passing a class fails with "is not an interface". To proxy a class, a library must generate a <em>subclass</em> instead.</li>
+  <li>The handler also receives <code>toString</code>, <code>hashCode</code> and <code>equals</code>, so a careless handler can break them.</li>
+</ul>
+<details>
+<summary>Proxies in Python: <code>__getattr__</code> delegation</summary>
+<p>
+  Python has no <code>java.lang.reflect.Proxy</code>, and does not need one. A class can define
+  <code>__getattr__</code>, which Python calls only when normal lookup fails. So every method the proxy does not
+  define itself is fetched from the target, and the proxy can wrap it:
+</p>
+<pre class="code"><code>class TimingProxy:
+    def __init__(self, target: object) -&gt; None:
+        self._target = target
+        self.calls: list[str] = []
+        self.seconds: list[float] = []
+
+    def __getattr__(self, name: str) -&gt; Any:
+        attr = getattr(self._target, name)  # only reached for names the proxy lacks
+        if not callable(attr):
+            return attr
+
+        def timed(*args: Any, **kwargs: Any) -&gt; Any:
+            start = time.perf_counter()
+            try:
+                return attr(*args, **kwargs)
+            finally:
+                self.calls.append(name)
+                self.seconds.append(time.perf_counter() - start)
+
+        return timed</code></pre>
+<p>
+  One trap, asserted in <code>proxies.py</code>: special methods such as <code>len()</code>, <code>==</code> and
+  iteration are looked up on the <em>type</em>, not the instance, so they never reach <code>__getattr__</code>.
+  <code>TimingProxy([1, 2, 3]).count(2)</code> works; <code>len(TimingProxy([1, 2, 3]))</code> raises
+  <code>TypeError</code> until the proxy defines <code>__len__</code> itself. The standard library has ready-made
+  proxies: <code>types.MappingProxyType</code> (a read-only, live view of a dict) and <code>weakref.proxy</code> (a
+  stand-in that does not keep its target alive).
+</p>
+</details>
+
+<h3 id="spring-aop">How Spring uses proxies: <code>@Transactional</code>, JDK proxies and CGLIB</h3>
+<p>
+  Spring's <dfn>AOP</dfn> (aspect-oriented programming: adding the same behaviour, such as transactions or caching,
+  around many methods without writing it in each one) is built on proxies. When a bean has a method annotated with
+  <code>@Transactional</code>, <code>@Cacheable</code>, <code>@Async</code> or <code>@PreAuthorize</code>, the
+  container does not hand out your object. It creates a proxy around it, and that proxy is what every other bean
+  receives. For <code>@Transactional</code>, the proxy's handler does what the eight copied lines above did: begin,
+  call the real method, commit, or roll back on an exception.
+</p>
+<p>Spring can generate the proxy in two ways, as its documentation describes:</p>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>JDK dynamic proxy</th><th>CGLIB proxy</th></tr>
+  <tr><td>How</td><td><code>java.lang.reflect.Proxy</code>, as above: a new class that implements the bean's interfaces.</td><td>A generated <em>subclass</em> of the bean's class (CGLIB is a code generation library, repackaged inside Spring).</td></tr>
+  <tr><td>Used when</td><td>Spring Framework's default, if the bean implements at least one interface.</td><td>The bean has no interface, or class-based proxies are forced. Spring Boot forces them by default: its property <code>spring.aop.proxy-target-class</code> defaults to <code>true</code>.</td></tr>
+  <tr><td>Can be injected as</td><td>The interface only (the cast to the class fails).</td><td>The interface or the class.</td></tr>
+  <tr><td>Cannot intercept</td><td>Methods that are not on an interface.</td><td><code>final</code> classes and methods and <code>private</code> methods, because a subclass cannot override them.</td></tr>
+</table>
+</div>
+<p>
+  Either way, the proxy holds a reference to a separate target object, your real bean, and calls it. That detail is
+  the cause of the most common Spring transaction bug.
+</p>
+
+<h3 id="self-invocation">The self-invocation pitfall: why <code>@Transactional</code> is ignored on an internal call</h3>
+<p>
+  <code>OrderServiceImpl</code> has two public methods. <code>saveOrder</code> is <code>@Transactional</code>.
+  <code>placeOrder</code> is not, and it calls <code>saveOrder</code>:
+</p>
+<pre class="code"><code>public void placeOrder(String id, boolean auditFails) {
+    // validation, pricing ...
+    saveOrder(id, auditFails);                        // means this.saveOrder(...): the proxy is not involved
+}
+
+@Tx                                                   // our stand-in for @Transactional
+public void saveOrder(String id, boolean auditFails) {
+    sawTransaction = tx.active();
+    tx.write("order " + id);
+    if (auditFails) throw new IllegalStateException("audit table is full");
+    tx.write("audit " + id);
+}</code></pre>
+<p>
+  A controller calls <code>placeOrder</code> on the proxy. The proxy sees no annotation on
+  <code>placeOrder</code> and forwards the call. Inside the real object, <code>saveOrder(...)</code> means
+  <code>this.saveOrder(...)</code>, and <code>this</code> is the real object, not the proxy. The call never passes
+  through the proxy, so no transaction starts. Spring's reference documentation states it plainly: in proxy mode,
+  only external method calls coming in through the proxy are intercepted, and self-invocation "does not lead to an
+  actual transaction at runtime even if the invoked method is marked with <code>@Transactional</code>". It compiles,
+  it runs, and the happy path looks right. The damage shows only when something fails:
+</p>
+<figure class="viz" data-viz="p07-selfcall" data-title="One call through a transaction proxy, and one that goes around it"
+        data-hint="Pick who calls saveOrder, and whether the audit write fails, then press Play. Watch for begin(); the chips show the transaction and the rows that reached the table."></figure>
+<p>
+  <code>SelfInvocation.java</code> rebuilds this without Spring: a <code>@Tx</code> annotation, a
+  <code>java.lang.reflect.Proxy</code> handler that begins and commits, and a hand-written subclass proxy that
+  delegates to a separate target the way Spring's CGLIB proxies do. Its asserts show four things. An outside call
+  runs in a transaction, and a failure rolls back both rows. The internal call runs in none, and a failure leaves
+  <code>order O-4</code> in the table without its audit row. The subclass proxy has the same blind spot. And both
+  fixes work:
+</p>
+<ul>
+  <li><b>Move the method to another bean</b> (the fix Spring's documentation calls the best approach): <code>CheckoutService</code> calls <code>OrderWriter.saveOrder</code>, and since it holds <code>OrderWriter</code>'s proxy, the call goes through it.</li>
+  <li><b>Call yourself through the proxy:</b> inject a reference to your own proxy (often called <code>self</code>) and write <code>self.saveOrder(...)</code>. It works, but readers find it odd.</li>
+  <li>Spring also offers <code>AopContext.currentProxy()</code>, which its documentation discourages because it ties your class to Spring AOP, and AspectJ weaving, which changes the class's bytecode instead of using a proxy, so self-calls are covered too.</li>
+</ul>
+<p>
+  The same rule explains three related surprises. <code>@Transactional</code> on a <code>private</code> method does
+  nothing (a proxy cannot override it). On an interface-based proxy, only public methods declared in the interface
+  are transactional; since Spring 6.0, class-based proxies also cover <code>protected</code> and package-visible
+  methods. And Spring's documentation warns not to rely on it in the bean's own initialisation code, such as a
+  <code>@PostConstruct</code> method, because the proxy must be fully set up first. The <a href="../../docs/spring/aop-proxies.html">Atlas page on AOP and
+  proxies</a> and the one on <a href="../../docs/spring/transactions-propagation.html">transactions and
+  propagation</a> go further.
+</p>
+
+<h3 id="proxy-real">Where you see it</h3>
+<ul>
+  <li><b>JDK:</b> <code>java.lang.reflect.Proxy</code>, used by many libraries to implement an interface at run time. Spring Data, for example, gives you a working repository for an interface you only declared; what you receive is a proxy.</li>
+  <li><b>Spring:</b> every <code>@Transactional</code>, <code>@Cacheable</code>, <code>@Async</code> and method-security bean is reached through a proxy, as above.</li>
+  <li><b>Hibernate / JPA:</b> lazy associations and <code>EntityManager.getReference</code> return proxies that load the row on first access.</li>
+  <li><b>Remote calls:</b> RMI stubs and generated gRPC client stubs are remote proxies.</li>
+  <li><b>Python:</b> <code>types.MappingProxyType</code>, <code>weakref.proxy</code>, and <code>__getattr__</code>-based wrappers in many libraries.</li>
+</ul>
+
+<h3 id="proxy-not">When not to use it</h3>
+<p>
+  If a plain method call does the job, a proxy only adds a layer to every stack trace and a class nobody sees in the
+  source. Hidden proxies surprise people: the self-invocation bug above, a <code>ClassCastException</code> when code
+  expects the concrete class, and <code>getClass()</code> returning a generated name. Do not write a hand-made proxy
+  for something your framework already proxies. And remember that a remote proxy makes a network call look like a
+  local one: it can be slow and can fail halfway, so give it timeouts and do not call it in a tight loop.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="composite">Composite: treat a group like a single item</h2>
+
+<h3 id="composite-problem">What goes wrong without it</h3>
+<p>
+  A disk-usage tool shows the size of folders. A folder holds files and other folders. The first version keeps two
+  lists and makes the caller tell them apart:
+</p>
+<pre class="code"><code>static final class OldFolder {
+    final List&lt;OldFile&gt; files = new ArrayList&lt;&gt;();
+    final List&lt;OldFolder&gt; folders = new ArrayList&lt;&gt;();
+}
+
+static long sizeBefore(OldFolder f) {
+    long total = 0;
+    for (OldFile file : f.files) total += file.bytes;
+    for (OldFolder sub : f.folders) total += sizeBefore(sub);
+    return total;
+}
+
+static int countBefore(OldFolder f) {                     // the same walk, written again
+    int n = f.files.size();
+    for (OldFolder sub : f.folders) n += countBefore(sub);
+    return n;
+}</code></pre>
+<p>
+  Every operation (size, count, search, delete) repeats the walk and the "file or folder?" split. A caller holding a
+  selection of "one file and one folder" needs special code for each. Adding a third kind of node, such as a
+  shortcut, means editing every one of those walks.
+</p>
+
+<h3 id="composite-idea">The idea</h3>
+<p>
+  <b>Give single items and groups one shared interface, and let a group answer each call by asking its children, so
+  callers treat one item and a whole tree the same way.</b> Ask a manager how many people are in their team: they ask
+  each of their direct reports, who ask theirs, and the numbers add up on the way back. You asked one question of
+  one person and did not care how deep the tree was.
+</p>
+
+<h3 id="composite-structure">Its shape</h3>
+<figure class="viz" data-viz="p07-uml-composite" data-title="Composite: a Folder is an FsNode and holds FsNodes"
+        data-hint="Tap a class for its role. The triangle means is-a; the diamond means holds."></figure>
+<p>
+  The roles: the <dfn>component</dfn> is the shared interface, a <dfn>leaf</dfn> has no children, and the
+  <dfn>composite</dfn> holds components. The two arrows between <code>Folder</code> and <code>FsNode</code> are the
+  whole pattern: a folder <em>is</em> a node and <em>holds</em> nodes.
+</p>
+
+<h3 id="composite-code">The code</h3>
+<pre class="code"><code>interface FsNode {
+    String name();
+    long size();
+    int fileCount();
+}
+
+record FileNode(String name, long bytes) implements FsNode {
+    public long size() { return bytes; }
+    public int fileCount() { return 1; }
+}
+
+static final class Folder implements FsNode {
+    private final String name;
+    private final List&lt;FsNode&gt; children = new ArrayList&lt;&gt;();
+    ...
+    Folder add(FsNode child) {
+        if (child == this) throw new IllegalArgumentException("a folder cannot hold itself");
+        children.add(child);
+        return this;
+    }
+
+    public long size() {
+        long total = 0;
+        for (FsNode c : children) total += c.size();      // a file answers; a folder recurses
+        return total;
+    }
+    ...
+}
+
+List&lt;FsNode&gt; selection = List.of(new FileNode("cv.pdf", 2), root);
+long selected = 0;
+for (FsNode n : selection) selected += n.size();          // 17: one file and a whole tree, treated alike</code></pre>
+<p>
+  Build a tree below and call <code>size()</code> on any folder. Each folder waits for its children's answers, then
+  adds them up; the call count is one per node under the folder you picked.
+</p>
+<figure class="viz" data-viz="p07-tree" data-title="Build a folder tree and watch size() run down and back up"
+        data-hint="Tap a folder to select it, add files and folders, then press Play: size() starts at the selected folder and visits every node under it."></figure>
+<p>
+  The same shape prices a shop's bundles. An <code>Item</code> has a price; a <code>Bundle</code> holds items and
+  other bundles and takes a discount off the sum of its parts. The code file prices a gift box that holds a tea set
+  (tea and a mug, 10% off) and a spoon, with 20% off the whole: ₹508.
+</p>
+<pre class="code"><code>interface Priced { long price(); }
+
+record Item(String name, long price) implements Priced {}
+
+record Bundle(String name, int discountPercent, List&lt;Priced&gt; parts) implements Priced {
+    public long price() {
+        long sum = 0;
+        for (Priced p : parts) sum += p.price();
+        return sum * (100 - discountPercent) / 100;
+    }
+}</code></pre>
+<details>
+<summary>The same in Python, and the Java 21 alternative</summary>
+<pre class="code"><code>class Folder(FsNode):
+    def __init__(self, name: str) -&gt; None:
+        self._name = name
+        self._children: list[FsNode] = []
+
+    def add(self, child: FsNode) -&gt; Folder:
+        if child is self:
+            raise ValueError("a folder cannot hold itself")
+        self._children.append(child)
+        return self
+
+    def size(self) -&gt; int:
+        return sum(c.size() for c in self._children)</code></pre>
+<p>
+  Java 21 offers another way to write the same tree: a <a href="03-oop-essentials.html#sealed">sealed interface</a>
+  with record types, and one function with a <code>switch</code> over them.
+</p>
+<pre class="code"><code>sealed interface Node permits Leaf, Dir {}
+record Leaf(long bytes) implements Node {}
+record Dir(List&lt;Node&gt; kids) implements Node {}
+
+static long sizeOf(Node n) {
+    return switch (n) {
+        case Leaf l -&gt; l.bytes();
+        case Dir d -&gt; d.kids().stream().mapToLong(Composite::sizeOf).sum();
+    };
+}</code></pre>
+<p>
+  The trade-off: with the composite, a new <em>kind of node</em> is one new class, but a new <em>operation</em> means
+  a method in every class. With sealed types and a switch, a new operation is one new function, and the compiler
+  points at every switch when a new kind of node is added. Pick by which list changes more often. Page
+  <a href="08-behavioural-patterns.html">08</a>'s visitor pattern is the classic answer to the same question.
+</p>
+</details>
+
+<h3 id="composite-real">Where you see it</h3>
+<ul>
+  <li><b>UI toolkits:</b> in AWT, <code>Container</code> extends <code>Component</code> and holds <code>Component</code>s (checked with reflection on Java 21); a panel is laid out and painted the same way as a button. Swing, Android's <code>ViewGroup</code> and the browser's DOM have the same shape.</li>
+  <li><b>XML and HTML trees:</b> in the W3C DOM, an element and a text node are both a <code>Node</code>. Python's <code>xml.etree.ElementTree.Element</code> holds child elements, and <code>iter()</code> walks every depth from any node.</li>
+  <li><b>File systems, menus, org charts, pricing bundles, and expression trees</b> in compilers and spreadsheets (a sum holds cells and other sums). Problem <a href="42-file-system.html">42</a> builds the file system in full.</li>
+</ul>
+
+<h3 id="composite-not">When not to use it</h3>
+<p>
+  If there is no nesting, a list is enough. The pattern also pushes you to put group-only methods such as
+  <code>add()</code> somewhere: on the shared interface (then a file must refuse <code>add()</code> at run time) or
+  only on <code>Folder</code> (then callers must check the type before adding). This page keeps <code>add()</code>
+  on <code>Folder</code>, which is the safer choice. Watch for cycles: a folder added inside itself makes
+  <code>size()</code> recurse until the stack overflows, which is why <code>add()</code> checks. And on a deep or
+  huge tree, recalculating <code>size()</code> every time is slow; cache it in each folder and invalidate it on
+  change.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="facade">Facade: one simple entry point to a subsystem</h2>
+
+<h3 id="facade-problem">What goes wrong without it</h3>
+<p>
+  Placing an order touches four classes: <code>Inventory</code>, <code>Payments</code>, <code>Shipping</code> and
+  <code>Notifier</code>. The steps must run in one order (reserve stock, charge, create a label, send a message),
+  and if the card is declined the reserved stock must be released. The web controller and the mobile controller each
+  run the steps themselves:
+</p>
+<pre class="code"><code>static String mobileCheckout(Inventory inv, Payments pay, Shipping ship, Notifier note, ...) {
+    if (!inv.reserve(sku, qty)) return "OUT_OF_STOCK";
+    try {
+        pay.charge(card, qty * 25_000L);
+    } catch (IllegalStateException e) {
+        return "PAYMENT_FAILED";                          // ...and forgotten here: stock leaks
+    }
+    ship.createLabel(id, address);
+    note.send(address, "order " + id + " placed");
+    return "PLACED";
+}</code></pre>
+<p>
+  The web version releases the stock; the mobile copy forgot. In the code file, one declined card on mobile makes
+  one packet of tea disappear from stock forever. Every caller also depends on four classes and must know their order.
+</p>
+
+<h3 id="facade-idea">The idea</h3>
+<p>
+  <b>A facade is one class with a few simple methods that run a subsystem's steps in the right order, so callers make
+  one call instead of ten.</b> A hotel concierge is a facade: you say "a table for two at eight", and the concierge
+  phones the restaurant, books the taxi and tells the front desk. You could do each step yourself; you do not have
+  to.
+</p>
+
+<h3 id="facade-structure">Its shape</h3>
+<figure class="viz" data-viz="p07-uml-facade" data-title="Facade: two callers, one entry point, four subsystem classes"
+        data-hint="Tap a class for its role."></figure>
+
+<h3 id="facade-code">The code</h3>
+<pre class="code"><code>static final class CheckoutFacade {
+    private final Inventory inventory;
+    private final Payments payments;
+    private final Shipping shipping;
+    private final Notifier notifier;
+    ...
+    String placeOrder(String id, String sku, int qty, String card, String address) {
+        if (!inventory.reserve(sku, qty)) return "OUT_OF_STOCK";
+        try {
+            payments.charge(card, qty * 25_000L);
+        } catch (IllegalStateException e) {
+            inventory.release(sku, qty);
+            return "PAYMENT_FAILED";
+        }
+        shipping.createLabel(id, address);
+        notifier.send(address, "order " + id + " placed");
+        return "PLACED";
+    }
+}</code></pre>
+<p>
+  Notice what the facade does not do. It does not hide or replace the four classes: a warehouse restock job still
+  calls <code>Inventory</code> directly, and the code file does exactly that. A facade is a shortcut for the common
+  case, not a wall. It also adds no new ability: everything it does, the subsystem could already do. In Python the
+  class is the same, and a facade is often a plain module-level function.
+</p>
+
+<h3 id="facade-vs-adapter">Facade or adapter?</h3>
+<p>
+  Both put a class in front of other code, and both make it easier to use. The questions that separate them:
+</p>
+<div class="versus">
+  <div>
+    <h4>Adapter</h4>
+    <ul>
+      <li>Wraps <b>one</b> object.</li>
+      <li>Implements an interface that <b>already exists</b> and that the client expects (<code>PaymentGateway</code>).</li>
+      <li>Goal: make something fit. The adapter is as detailed as the target.</li>
+    </ul>
+    <div class="pick">Signal: "this almost fits, but the names, units or errors are wrong".</div>
+  </div>
+  <div>
+    <h4>Facade</h4>
+    <ul>
+      <li>Wraps <b>many</b> objects.</li>
+      <li>Defines a <b>new</b>, smaller interface that did not exist before (<code>placeOrder</code>).</li>
+      <li>Goal: make something simple. The facade is less detailed than what it covers.</li>
+    </ul>
+    <div class="pick">Signal: "every caller repeats the same steps in the same order".</div>
+  </div>
+</div>
+<p>
+  Real libraries mix them. SLF4J's name means "Simple Logging Facade for Java", yet it works mostly like a common
+  interface with one adapter per logging library behind it (Logback, Log4j, java.util.logging). That is fine: the
+  names describe intent, and one class can have two.
+</p>
+
+<h3 id="facade-real">Where you see it</h3>
+<ul>
+  <li><b>Spring's <code>JdbcTemplate</code>:</b> one <code>query(sql, rowMapper, args)</code> call gets a connection, prepares the statement, runs it, walks the result set, translates <code>SQLException</code> into Spring's exceptions and closes everything. It is the usual example of a facade over JDBC.</li>
+  <li><b>Python's <code>subprocess.run</code>:</b> creates a <code>Popen</code> object, waits, collects the output and returns one <code>CompletedProcess</code>. <code>facade.py</code> checks that <code>run</code> is written on top of <code>Popen</code>.</li>
+  <li><b>Service classes in a layered application:</b> an application service such as <code>OrderService.placeOrder</code> is often a facade over repositories, payment clients and message publishers.</li>
+</ul>
+
+<h3 id="facade-not">When not to use it</h3>
+<p>
+  If callers need the fine control the subsystem offers (a special shipping option, a partial refund), a facade that
+  hides it gets in the way, and it starts growing a parameter for every case. Watch for the facade that becomes a
+  <dfn>god class</dfn>, one class that knows and does too much: when it has thirty methods for unrelated jobs, split
+  it by use case. And a facade with one method that calls one method is noise.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="wrappers">Adapter, decorator, proxy and facade compared</h2>
+<p>
+  These four are the ones interviewers ask you to tell apart, because three of them look the same on a class
+  diagram: a class that implements an interface and holds an object. Pick each one below and compare what the
+  wrapper points at.
+</p>
+<figure class="viz" data-viz="p07-shapes" data-title="Four wrappers on one layout: what changes is the intent"
+        data-hint="Pick a pattern. The purple box is the wrapper; green boxes share its interface, amber boxes have a different one."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Adapter</th><th>Decorator</th><th>Proxy</th><th>Facade</th></tr>
+  <tr><td><b>Intent</b></td><td>Change the shape</td><td>Add behaviour</td><td>Control access</td><td>Simplify</td></tr>
+  <tr><td><b>Interface the client sees</b></td><td>A different one from the wrapped object's</td><td>The same as the wrapped object's</td><td>The same as the real object's</td><td>A new, smaller one</td></tr>
+  <tr><td><b>Wraps</b></td><td>One object</td><td>One object, often another decorator</td><td>One particular object</td><td>Many objects</td></tr>
+  <tr><td><b>Stacking</b></td><td>Rare</td><td>The point of it</td><td>Possible, not the aim</td><td>No</td></tr>
+  <tr><td><b>Who builds it</b></td><td>Your wiring code</td><td>The caller or its configuration, layer by layer</td><td>Often a framework or factory; the client may not know</td><td>Your code, once</td></tr>
+  <tr><td><b>Example</b></td><td><code>InputStreamReader</code></td><td><code>BufferedInputStream</code></td><td>Spring's <code>@Transactional</code> proxy</td><td><code>JdbcTemplate</code></td></tr>
+</table>
+</div>
+<p>
+  A quick test for decorator versus proxy: if you could put two of them around the same object in either order and
+  both would make sense, it is a decorator. If the wrapper's job is to decide whether the real object is reached at
+  all (or created at all), it is a proxy.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flyweight">Flyweight: share the parts that repeat</h2>
+
+<h3 id="flyweight-problem">What goes wrong without it</h3>
+<p>
+  A map shows 10,000 trees of three species. Each species has a name, a colour and a texture, an image of 4 KB. The
+  first version gives every tree its own copy:
+</p>
+<pre class="code"><code>static final class HeavyTree {
+    final int x, y;
+    final String species, colour;
+    final byte[] texture;
+
+    HeavyTree(int x, int y, String species, String colour) {
+        ...
+        this.texture = new byte[TEXTURE_BYTES];           // loaded again for every tree
+    }
+}</code></pre>
+<p>
+  10,000 trees × 4 KB is about 40 MB of texture bytes, for three distinct images. The code file counts 10,000
+  texture arrays. A million trees would need about 4 GB, and the program dies long before the map is drawn.
+</p>
+
+<h3 id="flyweight-idea">The idea</h3>
+<p>
+  <b>Split each object's data into the part that is the same for many objects and the part that differs, store the
+  shared part once, and let every object point at it.</b> The shared, unchanging part is the <dfn>intrinsic
+  state</dfn> (species, colour, texture). The part that differs per object is the <dfn>extrinsic state</dfn> (the
+  position), kept by each tree or passed in when needed. A font works this way: the shape of the letter "a" is
+  stored once, and each "a" on the page is only a position and a reference to that shape.
+</p>
+
+<h3 id="flyweight-structure">Its shape</h3>
+<figure class="viz" data-viz="p07-uml-flyweight" data-title="Flyweight: many Trees, few TreeTypes"
+        data-hint="Tap a class for its role. The * to 1 arrow is the sharing."></figure>
+
+<h3 id="flyweight-code">The code</h3>
+<pre class="code"><code>/* The shared part: immutable, one per species. */
+record TreeType(String species, String colour, byte[] texture) {
+    String draw(int x, int y) { return species + "@" + x + "," + y; }   // extrinsic state passed in
+}
+
+/* The factory that makes sure each species exists once. */
+static final class TreeTypes {
+    private final Map&lt;String, TreeType&gt; cache = new HashMap&lt;&gt;();
+
+    TreeType of(String species, String colour) {
+        return cache.computeIfAbsent(species + "|" + colour,
+                k -&gt; new TreeType(species, colour, new byte[TEXTURE_BYTES]));
+    }
+}
+
+/* Each tree: only what differs, plus a reference to the shared part. */
+record Tree(int x, int y, TreeType type) {
+    String draw() { return type.draw(x, y); }
+}
+
+/* The client asks the factory; it never writes new TreeType(...). */
+static final class Forest {
+    final List&lt;Tree&gt; trees = new ArrayList&lt;&gt;();
+    ...
+    void plant(int x, int y, String species, String colour) {
+        trees.add(new Tree(x, y, types.of(species, colour)));
+    }
+}
+// 10,000 plant(...) calls: 10,000 Trees, 3 TreeType objects</code></pre>
+<p>
+  Two rules make it safe. The flyweight must be <a href="03-oop-essentials.html#immutability">immutable</a>: if one
+  tree could recolour its <code>TreeType</code>, every oak on the map would change. And callers must get flyweights
+  from the factory, never with <code>new</code>, or nothing is shared. In Python, add <code>__slots__</code> to the
+  per-tree class, which removes each object's attribute dictionary, often the bigger saving when you keep many small
+  objects.
+</p>
+<figure class="viz" data-viz="p07-flyweight" data-title="Where the bytes go: one texture per tree, or one per species"
+        data-hint="Switch between copies and sharing, then change the number of trees and species. The chips count texture copies and bytes."></figure>
+
+<h3 id="flyweight-real">Where you see it</h3>
+<ul>
+  <li><b><code>Integer.valueOf</code>:</b> returns a cached object for every value from -128 to 127, so <code>Integer.valueOf(127) == Integer.valueOf(127)</code> is <code>true</code> and the same test with 128 is <code>false</code>. Autoboxing (<code>Integer a = 127</code>) calls <code>valueOf</code>. The JVM option <code>-XX:AutoBoxCacheMax</code> raises the upper bound for <code>Integer</code> only (checked: <code>Long</code> keeps -128 to 127). <code>Boolean.valueOf</code>, and <code>Character.valueOf</code> for 0 to 127, are cached too.</li>
+  <li><b>The string pool:</b> string literals are interned, and <code>s.intern()</code> returns the one shared copy of that text. A string built at run time from "ord" and "er" is a new object, so <code>built == "order"</code> is <code>false</code>; <code>built.intern() == "order"</code> is <code>true</code>. The <a href="../../docs/java/strings-interning.html">Atlas page on strings and interning</a> has more.</li>
+  <li><b>Python:</b> <code>sys.intern(s)</code> does the same for strings. CPython keeps one object for each small integer from -5 to 256, an implementation detail other Pythons need not share.</li>
+  <li><b>Games and editors:</b> particle systems, tile maps and text editors' glyph caches use the textbook form.</li>
+</ul>
+<p>
+  The caches above are also why comparing boxed numbers or strings with <code>==</code> is a classic bug: it works
+  for small values and literals and fails for others. Compare values with <code>equals</code> in Java and
+  <code>==</code> (not <code>is</code>) in Python.
+</p>
+
+<h3 id="flyweight-not">When not to use it</h3>
+<p>
+  If you have thousands of objects, not millions, or the shared part is small, the factory and the split state cost
+  more in clarity than they save in memory. Measure first: a heap histogram (for example
+  <code>jcmd &lt;pid&gt; GC.class_histogram</code>) shows which class actually fills the heap. Do not use it when the
+  "shared" part changes per object: then it is not intrinsic state, and sharing it is a bug. And a flyweight factory
+  that never forgets keeps every flyweight alive; bound it if the set of keys can grow without limit.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="bridge">Bridge: two things that vary independently, joined by one reference</h2>
+
+<h3 id="bridge-problem">What goes wrong without it</h3>
+<p>
+  The shop sends three kinds of notification (an alert, a reminder, a promotion) over three channels (email, SMS,
+  push). The first design makes one subclass per pair:
+</p>
+<pre class="code"><code>static final class AlertEmail extends OldNotification {
+    void send(String to) { outbox.add("email " + to + ": [ALERT] Your card was used abroad"); }
+}
+
+static final class AlertSms extends OldNotification {
+    void send(String to) { outbox.add("sms " + to + ": [ALERT] Your card was used abroad"); }   // the alert text, copied
+}
+// ... AlertPush, ReminderEmail, ReminderSms, ReminderPush, PromoEmail, PromoSms, PromoPush</code></pre>
+<p>
+  That is 3 × 3 = 9 classes. The alert's wording is copied into three of them, and the SMS length rule into three
+  others. Adding Slack means three new classes, one per notification type; adding a receipt type means one per
+  channel. Two lists that grow for different reasons, owned by different teams, are welded into one hierarchy.
+</p>
+
+<h3 id="bridge-idea">The idea</h3>
+<p>
+  <b>Split the two dimensions into two hierarchies, "what" and "how", and let the "what" side hold a reference to the
+  "how" side; that reference is the bridge.</b> A TV remote and the TV are the picture: the remote decides what you
+  want (louder, next channel), the TV decides how to do it, and a new remote works with any TV that understands the
+  same signals. Remotes and TVs are designed and sold separately.
+</p>
+
+<h3 id="bridge-structure">Its shape</h3>
+<figure class="viz" data-viz="p07-uml-bridge" data-title="Bridge: notifications hold a channel"
+        data-hint="Tap a class for its role."></figure>
+<p>
+  The book's names are confusing at first: the "what" side is the <dfn>abstraction</dfn>
+  (<code>Notification</code> and its <dfn>refined abstractions</dfn> <code>Alert</code>, <code>Promo</code>), and
+  the "how" side is the <dfn>implementor</dfn> (<code>Channel</code> and its concrete implementors). "Implementor"
+  here does not mean "implements the abstraction"; it means "does the low-level work".
+</p>
+
+<h3 id="bridge-code">The code</h3>
+<pre class="code"><code>interface Channel {
+    void deliver(String to, String text);
+}
+
+abstract static class Notification {
+    protected final Channel channel;                      // the bridge: one reference
+
+    Notification(Channel channel) { this.channel = channel; }
+
+    abstract String compose();
+
+    final void send(String to) { channel.deliver(to, compose()); }
+}
+
+static final class Alert extends Notification {
+    ...
+    String compose() { return "[ALERT] " + what; }
+}
+
+static final class SmsChannel implements Channel {
+    public void deliver(String to, String text) {
+        String body = text.length() &lt;= LIMIT ? text : text.substring(0, LIMIT - 3) + "...";
+        outbox.add("sms " + to + ": " + body);
+    }
+}
+
+new Alert(sms, "Your card was used abroad").send("98450");
+new Reminder(slack, "Stand-up", "10am").send("team");    // Slack: one new class, no notification edited</code></pre>
+<p>
+  Move the sliders to see how the two designs grow. The gap is a product against a sum, so it widens with every
+  type and every channel.
+</p>
+<figure class="viz" data-viz="p07-bridge" data-title="Classes needed: one per pair, or a bridge"
+        data-hint="Move a slider to add a notification type or a channel. Green boxes are the classes that one change added in each design."></figure>
+<details>
+<summary>The same in Python</summary>
+<pre class="code"><code>class Channel(Protocol):
+    def deliver(self, to: str, text: str) -&gt; None: ...
+
+
+class Notification(ABC):
+    def __init__(self, channel: Channel) -&gt; None:
+        self._channel = channel  # the bridge
+
+    @abstractmethod
+    def compose(self) -&gt; str: ...
+
+    def send(self, to: str) -&gt; None:
+        self._channel.deliver(to, self.compose())
+
+
+class Alert(Notification):
+    def __init__(self, channel: Channel, what: str) -&gt; None:
+        super().__init__(channel)
+        self._what = what
+
+    def compose(self) -&gt; str:
+        return f"[ALERT] {self._what}"</code></pre>
+</details>
+<p>
+  Bridge versus strategy (page <a href="08-behavioural-patterns.html">08</a>): the code is nearly the same, an
+  object holding an interface. The difference is that in a bridge <em>both</em> sides are hierarchies that grow,
+  and the split is planned up front; a strategy is one swappable algorithm inside one class. If only one side
+  varies, call it a strategy and stop there.
+</p>
+
+<h3 id="bridge-real">Where you see it</h3>
+<ul>
+  <li><b>JDBC</b> is the usual example: your code is written against <code>Connection</code>, <code>Statement</code> and <code>ResultSet</code>, and each database vendor's driver supplies the low-level side. Applications and drivers are written by different people and change independently.</li>
+  <li><b><code>java.util.logging</code>:</b> a <code>Handler</code> decides where records go (console, file, socket) and holds a <code>Formatter</code> that decides how they look. Destinations and formats vary independently.</li>
+  <li><b>Notification services</b> (problem <a href="32-notification-service.html">32</a>), and drawing code where shapes and rendering back ends vary separately.</li>
+</ul>
+
+<h3 id="bridge-not">When not to use it</h3>
+<p>
+  If only one dimension varies, a bridge is a strategy with a grander name, or plain inheritance. If the two
+  dimensions are not really independent (every channel needs its own wording for every type), the split leaks:
+  you end up with <code>if (channel instanceof SmsChannel)</code> inside the notifications, which is worse than
+  the nine classes. Introduce a bridge when the second dimension is real, not because a third channel might arrive one
+  day (<a href="05-design-principles.html#yagni">YAGNI</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="compare">The seven patterns side by side</h2>
+<div class="tablewrap">
+<table>
+  <tr><th>Problem</th><th>Pattern</th><th>Signal in the code</th></tr>
+  <tr><td>A class you cannot change has the wrong interface for your code.</td><td><a href="#adapter"><b>Adapter</b></a></td><td>The same unit conversion and SDK calls copied into several callers.</td></tr>
+  <tr><td>Optional behaviours (logging, retry, caching) in any mix and order.</td><td><a href="#decorator"><b>Decorator</b></a></td><td>Subclasses named after combinations: <code>RetryingLoggingClient</code>.</td></tr>
+  <tr><td>Calls to one object must be checked, delayed, cached, sent elsewhere or wrapped in a transaction.</td><td><a href="#proxy"><b>Proxy</b></a></td><td>The same "before and after" lines at the top and bottom of many methods.</td></tr>
+  <tr><td>Things contain things of the same kind, and callers want to treat both alike.</td><td><a href="#composite"><b>Composite</b></a></td><td>Separate lists for items and groups, and the same recursive walk written for each operation.</td></tr>
+  <tr><td>Callers repeat a sequence of calls across several classes.</td><td><a href="#facade"><b>Facade</b></a></td><td>The same five calls, in the same order, in two controllers that have already drifted.</td></tr>
+  <tr><td>Millions of objects repeat the same heavy data.</td><td><a href="#flyweight"><b>Flyweight</b></a></td><td>A heap histogram dominated by one class whose fields are mostly identical.</td></tr>
+  <tr><td>Two dimensions vary independently.</td><td><a href="#bridge"><b>Bridge</b></a></td><td>Class names that combine two words from two lists: <code>AlertSms</code>, <code>PromoPush</code>.</td></tr>
+  <tr><td>You own both sides, nothing repeats, and there is no nesting.</td><td><b>No pattern</b></td><td>Nothing hurts. Leave it.</td></tr>
+</table>
+</div>
+<p>Try the table on concrete scenarios. Several of them sit between two patterns on purpose.</p>
+<figure class="viz" data-viz="p07-quiz" data-title="Which structural pattern? Twelve scenarios" data-tag="quiz"
+        data-hint="Read the scenario, pick a pattern, then read why. Next scenario moves on; the score counts your first answer to each."></figure>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  Every behaviour this page claims is checked by an assert in eight Java files in
+  <code>lld-interview/code/07-structural-patterns/</code> (<code>Adapters.java</code>, <code>Decorators.java</code>,
+  <code>Proxies.java</code>, <code>SelfInvocation.java</code>, <code>Composite.java</code>, <code>Facade.java</code>,
+  <code>Flyweight.java</code>, <code>Bridge.java</code>) and their Python versions in
+  <code>lld-interview/code-py/07-structural-patterns/</code>. Run one with <code>java -ea SelfInvocation.java</code>
+  or <code>python3 self_invocation.py</code>.
+</p>
+<p class="code-title">What SelfInvocation.java prints</p>
+<pre class="code"><code>outside call to saveOrder: begin, commit; a failure rolls back both rows
+placeOrder -&gt; this.saveOrder: no transaction; a failure leaves 'order O-4' behind
+subclass proxy: same result, the call on `this` reaches the target directly
+fix: another bean, or a self reference to the proxy: transaction again
+SelfInvocation: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+<p>
+  Structural patterns come up in three ways: as a direct question ("decorator versus proxy?"), as a Spring question
+  ("how does <code>@Transactional</code> work?"), or inside a design problem, where a payment provider, a file system
+  or a notification service calls for one. As with every pattern, say the problem first: "the SDK uses rupees and
+  throws checked exceptions, and three places call it, so I put one adapter behind a <code>PaymentGateway</code>
+  interface". Then say what you would not do.
+</p>
+
+<details class="sol" id="q-decorator-vs-inheritance"><summary>"Why use a decorator instead of inheritance to add behaviour?"</summary>
+<div class="sol-body">
+<p>"Inheritance fixes the behaviour at compile time and multiplies classes. With three optional behaviours, logging,
+retry and caching, subclassing needs a class per combination, up to seven, and each one hard-codes an order. A second
+base class doubles that. A decorator is an object with the same interface that holds another object of that
+interface, does its one job and delegates. So I write three small classes, and any service builds the stack it needs
+at run time: <code>new LoggingClient(new RetryingClient(new CachingClient(remote), 3), log)</code>. The order is
+visible and changeable in one line, and it matters: logging outside the retry writes one line per request, inside it
+one per attempt. The costs: deep stacks are harder to debug, object identity changes, and a decorator only sees calls
+that come through the interface, not calls the wrapped object makes on itself. If a behaviour is always on, I put it in
+the class. <code>java.io</code> is the textbook example: <code>new DataInputStream(new BufferedInputStream(in))</code>."</p>
+</div></details>
+
+<details class="sol" id="q-transactional-self-invocation"><summary>"How does Spring's <code>@Transactional</code> work, and why doesn't it work when a method calls another method in the same class?"</summary>
+<div class="sol-body">
+<p>"Spring does not change my class. When a bean has <code>@Transactional</code> methods, the container wraps it in a
+proxy and injects the proxy everywhere. The proxy is either a JDK dynamic proxy, a generated class that implements the
+bean's interfaces, or a CGLIB proxy, a generated subclass; Spring Boot uses class-based proxies by default. When a call
+arrives, the proxy's interceptor looks up the transaction settings for that method, asks the transaction manager to
+begin, calls the real bean, and commits, or rolls back on a runtime exception by default.</p>
+<p>The proxy holds a reference to a separate target object, my real bean. When <code>placeOrder</code>, which has no
+annotation, calls <code>saveOrder</code> inside the same class, that is <code>this.saveOrder()</code>, and
+<code>this</code> is the real bean. The call never passes the proxy, so no transaction starts, and the annotation is
+silently ignored. Spring's documentation says only external calls through the proxy are intercepted. It shows up when
+something fails: the first write stays committed and the second is missing. The same reasoning explains why
+<code>@Transactional</code> on a private method does nothing, and why <code>@Cacheable</code> and <code>@Async</code>
+have the same trap.</p>
+<p>Fixes, in order of preference: move the transactional method to another bean and call it through that bean's
+proxy; or make the outer method the transactional one if that is the right boundary; or inject a reference to my own
+proxy and call through it. <code>AopContext.currentProxy()</code> works but ties the class to Spring AOP. AspectJ
+weaving avoids proxies altogether, at the cost of build or load-time weaving."</p>
+</div></details>
+
+<details class="sol" id="q-adapter-vs-facade"><summary>"What is the difference between an adapter and a facade?"</summary>
+<div class="sol-body">
+<p>"An adapter makes one existing object fit an interface the client already expects: <code>AcmePayAdapter</code>
+implements our <code>PaymentGateway</code> and translates each call into the SDK's map of parameters, rupee strings
+and checked exceptions. It is about shape; it is roughly as detailed as the interface it implements. A facade
+defines a new, simpler interface over many objects: <code>CheckoutFacade.placeOrder</code> runs inventory, payment,
+shipping and notification in the right order and cleans up when payment fails. It is about simplicity, and it
+leaves the subsystem usable directly. Short version: adapter, one object, existing interface, change the shape;
+facade, many objects, new interface, reduce the steps. In practice they mix: SLF4J calls itself a facade but works
+through one adapter per logging library."</p>
+</div></details>
+
+<details class="sol" id="q-composite-size"><summary>"Design a file system's <code>size()</code> using composite."</summary>
+<div class="sol-body">
+<p>"I'd have one interface, <code>FsNode</code>, with <code>name()</code> and <code>size()</code>. <code>FileNode</code>
+is a leaf: <code>size()</code> returns its bytes. <code>Folder</code> implements <code>FsNode</code> and holds a
+<code>List&lt;FsNode&gt;</code>; its <code>size()</code> returns the sum of its children's <code>size()</code>. Because
+children are typed as the interface, a folder holds files and folders alike, and a caller can sum a selection of one
+file and one folder without checking types. The call visits each node once, so it is O(n) in the number of nodes
+below, with recursion depth equal to the tree's depth. I'd keep <code>add()</code> on <code>Folder</code> only, so a
+file cannot be asked to hold children, and I'd refuse cycles in <code>add()</code>, since a folder inside itself makes
+<code>size()</code> recurse forever. For a large tree that is read often, each folder can cache its size and
+invalidate the cache up the parent chain on every change. If new operations (search, permissions, delete) arrive more
+often than new node types, I'd consider a visitor or, in Java 21, sealed types with a switch."</p>
+</div></details>
+
+<details class="sol" id="q-decorator-vs-proxy"><summary>"Decorator and proxy have the same class diagram. What is the difference?"</summary>
+<div class="sol-body">
+<p>"The intent, and it shows in how they are used. A decorator adds a behaviour, and decorators are meant to stack in
+any order around any object of the interface: the client or its configuration builds the stack. A proxy controls
+access to one particular object: it decides whether, when and how the call reaches it. A lazy proxy creates the real
+object on first use, a protection proxy checks permissions, a remote proxy sends the call over the network, and
+Spring's transaction proxy opens and closes a transaction. A proxy is usually created by a framework or factory and
+the client does not know it is there. My test: if two of them could wrap the same object in either order and both
+would make sense, it is a decorator. If the wrapper may stop the call or decide when the real object exists, it is a
+proxy."</p>
+</div></details>
+
+<details class="sol" id="q-jdk-vs-cglib"><summary>"What is the difference between a JDK dynamic proxy and a CGLIB proxy?"</summary>
+<div class="sol-body">
+<p>"A JDK dynamic proxy is created with <code>java.lang.reflect.Proxy.newProxyInstance</code>: a generated class that
+extends <code>Proxy</code> and implements the interfaces you list, sending every call to one
+<code>InvocationHandler</code>. It can only proxy interfaces, so the bean can be injected by its interface but not by
+its class; a cast to the class throws <code>ClassCastException</code>. CGLIB generates a subclass of the target class
+at run time, so it works without an interface and the proxy is an instance of the class. Because it overrides methods,
+it cannot intercept <code>final</code> classes or methods, or <code>private</code> methods. Spring Framework uses JDK
+proxies when the bean implements an interface and CGLIB otherwise; Spring Boot sets
+<code>spring.aop.proxy-target-class=true</code> by default, so it uses CGLIB. Both hold a separate target object, so
+neither intercepts self-invocation."</p>
+</div></details>
+
+<details class="sol" id="q-flyweight-integer"><summary>"Why does <code>Integer a = 127, b = 127; a == b</code> print true, but false for 128?"</summary>
+<div class="sol-body">
+<p>"Autoboxing calls <code>Integer.valueOf</code>, which is a flyweight factory: it returns a cached object for every
+value from -128 to 127, so both variables point at the same object and <code>==</code>, which compares references,
+says true. 128 is outside the default cache, so <code>valueOf</code> makes two new objects and <code>==</code> says
+false. The upper bound can be raised with <code>-XX:AutoBoxCacheMax</code>, for <code>Integer</code> only. The lesson
+is not the cache: compare boxed values with <code>equals</code>, or unbox them. The same pattern is behind the string
+pool: literals are interned, so <code>==</code> on strings sometimes works by accident, which is why it should never be
+used to compare text."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Calling a self-invoked method <code>@Transactional</code> and trusting it.</strong> A call on <code>this</code> skips the proxy; move the method to another bean.</li>
+  <li><strong>Putting <code>@Transactional</code> on a <code>private</code> method.</strong> A proxy cannot override it, so nothing happens.</li>
+  <li><strong>Injecting a JDK-proxied bean by its class.</strong> The proxy implements the interface only; depend on the interface.</li>
+  <li><strong>Letting an adapter make business decisions.</strong> It should translate; rules belong in your own classes.</li>
+  <li><strong>A class adapter where an object adapter would do.</strong> It leaks every method of the adapted class and cannot adapt a <code>final</code> class or a fake.</li>
+  <li><strong>Decorators stacked in the wrong order.</strong> Logging inside the cache never sees hits; retry outside logging hides failures. Decide what each layer must see.</li>
+  <li><strong>Forgetting <code>functools.wraps</code></strong> in a Python function decorator, so every wrapped function is named <code>wrapper</code>.</li>
+  <li><strong>A facade that hides what callers need</strong>, or grows into a god class with thirty unrelated methods.</li>
+  <li><strong>A mutable flyweight.</strong> One change shows up in every object that shares it.</li>
+  <li><strong>Comparing <code>Integer</code> or <code>String</code> with <code>==</code></strong> because it worked for small values in a test.</li>
+  <li><strong>A bridge with one dimension.</strong> If only channels vary, it is a strategy; do not build two hierarchies.</li>
+  <li><strong>A composite without a cycle check</strong>, so one bad <code>add()</code> makes <code>size()</code> overflow the stack.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Your code wants <code>Storage.put(key, bytes)</code>. A cloud SDK offers <code>uploadObject(UploadRequest)</code> and throws a checked exception. Which pattern, and what goes inside it?</summary>
+<p>An object adapter: a class that implements <code>Storage</code> and holds the SDK client. Its <code>put</code> builds
+the <code>UploadRequest</code>, calls <code>uploadObject</code>, and turns the checked exception into your own error
+type. Nothing else in your code names the SDK.</p></details>
+
+<details class="check"><summary>A service calls <code>this.refund()</code>, and <code>refund()</code> is <code>@Transactional</code>. A failure halfway leaves a partial refund in the database. Why, and what is the fix?</summary>
+<p>The call is on <code>this</code>, the real object, so it does not go through Spring's proxy and no transaction
+starts; each write is committed on its own. Move <code>refund()</code> to another bean and call it through the injected
+reference, or make the outer method the transactional one.</p></details>
+
+<details class="check"><summary>Logging, caching and retry are all wanted around a client. Where should logging go if you want to count every request the client receives, cache hits included?</summary>
+<p>Outermost, outside the cache: <code>Logging(Cache(Retry(remote)))</code> or <code>Logging(Retry(Cache(remote)))</code>.
+If the cache is outside the logger, hits are answered before the logger runs and never appear in the log.</p></details>
+
+<details class="check"><summary>What does <code>Arrays.asList(arr).add("x")</code> do, and why?</summary>
+<p>It throws <code>UnsupportedOperationException</code>. <code>Arrays.asList</code> is an adapter that shows the array
+through the <code>List</code> interface without copying it; writes with <code>set</code> go through to the array, but
+an array cannot grow. Copy it into a <code>new ArrayList&lt;&gt;(...)</code> if you need to add.</p></details>
+
+<details class="check"><summary>A bundle contains a tea set (tea ₹250 + mug ₹400, 10% off) and a spoon (₹50), with 20% off the whole. What is its price, and which pattern computes it?</summary>
+<p>The tea set is ₹650 less 10% = ₹585. With the spoon that is ₹635, less 20% = ₹508. Composite: a bundle and an item
+share <code>price()</code>, and a bundle asks its parts, some of which are bundles.</p></details>
+
+<details class="check"><summary>A teammate proposes <code>EmailAlert</code>, <code>SmsAlert</code>, <code>EmailReceipt</code>, <code>SmsReceipt</code>. Product says WhatsApp and a weekly digest are coming. What do you suggest?</summary>
+<p>A bridge: a <code>Notification</code> hierarchy (alert, receipt, digest) that holds a <code>Channel</code>
+(email, SMS, WhatsApp). With subclasses, three types on three channels need 9 classes; with a bridge, 6, and each
+new channel or type is one class.</p></details>
+
+<details class="check"><summary>Why must a flyweight be immutable?</summary>
+<p>Because many objects share it. If one tree could change its <code>TreeType</code>'s colour, every tree of that
+species would change at once. The per-object data (position) lives outside the flyweight for exactly this
+reason.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Client</dt><dd>The code that uses an object; the caller.</dd>
+  <dt>Wrapper / wrapped object</dt><dd>An object that holds another and stands in front of it / the object inside.</dd>
+  <dt>Delegation</dt><dd>Passing a call on to another object to do the work.</dd>
+  <dt>Subsystem</dt><dd>A group of classes that work together on one job.</dd>
+  <dt>Intent</dt><dd>What a pattern is for; patterns with the same diagram can have different intents.</dd>
+  <dt>Paisa / paise</dt><dd>One hundredth of a rupee; amounts are kept in paise as whole numbers.</dd>
+  <dt>SDK</dt><dd>A library a company ships so you can call its service; you use it but cannot edit it.</dd>
+  <dt>Target / adaptee / adapter</dt><dd>The interface the client wants / the class with the wrong shape / the class that translates between them.</dd>
+  <dt>Object adapter / class adapter</dt><dd>An adapter that holds the adaptee / one that extends the adaptee's class.</dd>
+  <dt>Component / concrete component / decorator</dt><dd>The shared interface / the class doing the real work / a wrapper with the same interface that adds one behaviour.</dd>
+  <dt>Function decorator (Python)</dt><dd>The <code>@name</code> syntax: <code>f = name(f)</code>, applied once when <code>def</code> runs.</dd>
+  <dt>Subject / real subject / proxy</dt><dd>The shared interface / the object doing the work / the stand-in that controls access to it.</dd>
+  <dt>Virtual, protection, remote, caching proxy</dt><dd>Creates the real object late / checks permission / sends the call to another process / answers repeats from memory.</dd>
+  <dt>Dynamic proxy</dt><dd>A proxy class generated at run time, such as by <code>java.lang.reflect.Proxy</code>.</dd>
+  <dt>InvocationHandler</dt><dd>The object that receives every call made on a JDK dynamic proxy.</dd>
+  <dt>CGLIB proxy</dt><dd>A proxy made by generating a subclass of the target class at run time.</dd>
+  <dt>AOP</dt><dd>Aspect-oriented programming: adding the same behaviour around many methods without writing it in each.</dd>
+  <dt>Transaction / commit / rollback</dt><dd>A group of writes that succeed or fail together / save them all / discard them all.</dd>
+  <dt id="gloss-self-invocation">Self-invocation</dt><dd>An object calling one of its own methods through <code>this</code>; such calls skip any proxy in front of it.</dd>
+  <dt>Leaf / composite</dt><dd>A node with no children / a node that holds other nodes and answers by asking them.</dd>
+  <dt>Facade</dt><dd>One class with a few simple methods in front of a subsystem.</dd>
+  <dt>God class</dt><dd>One class that knows and does too much.</dd>
+  <dt>Flyweight</dt><dd>A shared, immutable object that holds the data many objects have in common.</dd>
+  <dt>Intrinsic / extrinsic state</dt><dd>The shared part stored in the flyweight / the part that differs per object, kept outside it.</dd>
+  <dt>Interning</dt><dd>Keeping one shared copy of each distinct value, such as Java's string pool or <code>sys.intern</code>.</dd>
+  <dt>Abstraction / implementor (bridge)</dt><dd>The "what" hierarchy / the "how" hierarchy it holds a reference to.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="06-creational-patterns.html"><div class="dir">← Previous</div><div class="name">06 · Creational patterns</div></a>
+  <a class="next" href="08-behavioural-patterns.html"><div class="dir">Next →</div><div class="name">08 · Behavioural patterns</div></a>
+</div>
+
+</div>
+</body>
+</html>

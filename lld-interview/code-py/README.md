@@ -22,3 +22,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 04 Modelling a domain | `library_model.py` |
 | 05 Design principles | `solid_checkout.py`, `more_principles.py` |
 | 06 Creational patterns | `factories.py`, `abstract_factory.py`, `builders.py`, `singletons.py`, `prototypes.py`, `object_pool.py` |
+| 07 Structural patterns | `adapters.py`, `decorators.py`, `proxies.py`, `self_invocation.py`, `composite.py`, `facade.py`, `flyweight.py`, `bridge.py` |
