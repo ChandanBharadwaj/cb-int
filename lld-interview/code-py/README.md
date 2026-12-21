@@ -29,3 +29,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 11 Concurrency in LLD | `seat_booking.py`, `bank_transfer.py`, `counters.py`, `producer_consumer.py`, `parking_lot.py`, `optimistic_wallet.py` |
 | 12 Contracts, errors, extensibility and testing | `wallet_contracts.py`, `notification_channels.py`, `wallet_tests.py` |
 | 13 From classes to tables, APIs and services | `booking_schema.py`, `booking_api.py` |
+| 20 Design a vending machine | `vending_machine.py` |

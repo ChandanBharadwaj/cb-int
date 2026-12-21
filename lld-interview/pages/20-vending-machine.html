@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>20 · Design a vending machine — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/20-vending-machine.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a vending machine</h1>
+<p class="subtitle">The usual first low-level design problem: a machine that takes coins, sells a snack and gives change. It looks small, but it tests whether you can make an object refuse actions in the wrong order and handle money without losing a paisa.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge easy">easy</span>
+  <span class="badge prod">Vending machines · ticket and parking pay stations · self-service kiosks</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a vending machine">
+<p><strong>The problem.</strong> Design the software for a snack vending machine. A customer inserts coins, picks a
+product by its slot code (A1, A2, …), and gets the product and any change. The machine must never lose money, never
+sell something it does not have, and never act on a button pressed at the wrong moment.</p>
+<p><strong>Requirements.</strong> What the machine must do:</p>
+<ul>
+  <li>The machine has slots. Each slot holds one product with a price and a count.</li>
+  <li>It accepts ₹1, ₹2, ₹5 and ₹10 coins and shows the credit so far.</li>
+  <li>When the customer selects a slot, it sells if the slot is not empty and the credit covers the price, and it returns the change.</li>
+  <li>The customer can cancel before a sale and gets the coins back. If nobody presses anything for 30 seconds, the machine does the same.</li>
+  <li>Sold out, not enough money and "cannot make change" each give a clear message, and no money is lost.</li>
+  <li>An operator restocks slots, collects coins and changes prices.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Money is exact: no rounding errors, ever.</li>
+  <li>One customer uses the panel at a time, but a remote link (price changes, sales reports) runs on another thread at the same time.</li>
+  <li>New payment methods (card, UPI) and new reports can be added without rewriting the core.</li>
+  <li>The design can be tested without hardware.</li>
+</ul>
+<p><strong>Out of scope.</strong> Recognising coins and driving motors: assume a hardware layer that reports "₹5
+coin inserted" and "product dropped". Notes and cards in the first version (they come back as an extension), the
+network protocol, and any screen beyond a one-line display. You have about 45 minutes: questions, classes, the main
+flows, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p><b>VendingMachine</b> is the object the hardware talks to. It owns an <b>Inventory</b> of slots, a <b>CashBox</b>
+  of coin tubes, a <b>ChangeMaker</b> strategy and its current <b>state object</b>: Idle, HasMoney, Dispensing or
+  OutOfService. Every button becomes a method call that the machine hands to its current state, and each state
+  either acts or refuses. Inserted coins wait in an <b>escrow</b> until a sale, so a refund always returns the same
+  coins. Change is worked out <em>before</em> anything is sold, with a method that respects how many of each coin
+  the tubes really hold; if no mix works, the customer is refunded. Money is whole paise in a <code>long</code>.
+  One lock covers every entry point, because a remote thread shares the slots and the cash box.</p>
+  <div class="facts">
+    <div class="fact"><b>4 states</b><span>Idle, HasMoney, Dispensing, OutOfService. Each refuses what it does not allow.</span></div>
+    <div class="fact"><b>0 floats</b><span>Prices, credit and coins are whole paise.</span></div>
+    <div class="fact"><b>1 lock</b><span>around every public method, shared by the panel and the remote thread.</span></div>
+    <div class="fact"><b>change × coins</b><span>steps to find the fewest coins with limited tubes (bounded coin change).</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page uses earlier pages and does not teach them again; each link has a one-line
+  reminder where it is used. The round itself: <a href="02-lld-round.html#flow">how an LLD round runs</a> (page 02).
+  Patterns: <a href="08-behavioural-patterns.html#state">state</a> and
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08). Lifecycles:
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a> and
+  <a href="10-state-lifecycles.html#illegal-refuse">refusing illegal events</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a> (page 11). Algorithms:
+  <a href="../../dsa-interview/pages/18-dp-1d.html#coins">coin change and why greedy fails</a> (DSA page 18).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  A vending machine prompt is short on purpose. The first few minutes go on questions, because each answer changes a
+  class or a state (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts this way).
+  Ask, write the answer down, and say which one you assume if the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which coins and notes? Cards?</td><td>Decides the money types and whether change is needed at all.</td><td>₹1, ₹2, ₹5, ₹10 coins. Card and UPI later, as an extension.</td></tr>
+  <tr><td>One product per purchase, or a basket?</td><td>A basket adds a cart and a checkout step.</td><td>One product. Several products is an extension.</td></tr>
+  <tr><td>What if the machine cannot make change?</td><td>Selling anyway would keep the customer's money.</td><td>Refuse the sale and refund the coins.</td></tr>
+  <tr><td>Does leftover credit stay for a second purchase?</td><td>Changes what happens after a sale.</td><td>No. Change comes back after every sale.</td></tr>
+  <tr><td>What if the customer walks away?</td><td>Coins must not sit in the machine forever.</td><td>After 30 seconds with no button, refund.</td></tr>
+  <tr><td>Who changes prices, and when does a new price apply?</td><td>A price can change in the middle of a sale.</td><td>The operator or a remote server; the price is read once, when the customer selects.</td></tr>
+  <tr><td>One machine or a fleet?</td><td>A fleet brings a server, tables and an API.</td><td>One machine in code; the fleet back end in brief, in <a href="#storage">tables and endpoints</a>.</td></tr>
+  <tr><td>Is anything multi-threaded?</td><td>Decides whether you need locks.</td><td>The panel and a remote link run on two threads.</td></tr>
+</table>
+</div>
+<p>
+  Good follow-up questions show you think about failure: "What happens if the product gets stuck?" and "What if the
+  power fails during a sale?" Note them and answer them at the end; this page does so in the
+  <a href="#follow-ups">follow-ups</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. Listing them first stops you from designing classes that nobody calls.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Customer</h4>
+    <ul><li>Insert coins and see the credit.</li><li>Select a slot and get the product and change.</li><li>Cancel and get the coins back.</li><li>Be told why a sale was refused.</li></ul></div>
+  <div class="card"><h4>Operator (restocker)</h4>
+    <ul><li>Open the door: the machine stops selling.</li><li>Refill slots.</li><li>Collect coins, leaving some for change.</li><li>Close the door: selling starts again.</li></ul></div>
+  <div class="card"><h4>Admin (remote)</h4>
+    <ul><li>Change a price for one machine or many.</li><li>See sales, stock and coin levels per machine.</li><li>Get an alert when a slot or a coin tube runs low.</li></ul></div>
+</div>
+<p>
+  There are also <b>system actors</b>: the coin acceptor ("₹5 coin in"), the drop sensor ("product dropped") and a
+  timer that ticks every second. They are why the machine's methods are events such as <code>insert(coin)</code> and
+  <code>dropped()</code>, and not one big <code>buy()</code> method: the hardware reports each step as it happens.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the requirements (machine, slot, product, price, coin, credit, change, operator) and keep the
+  ones that hold data or rules (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). The
+  operator and the customer are actors, not classes: the machine does not need to know who they are.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>VendingMachine</code></td><td>the parts below, the escrow, the current state</td><td>the one entry point; takes the lock and hands each event to the state</td></tr>
+  <tr><td><code>Inventory</code>, <code>Slot</code></td><td>code, product, price, count per slot</td><td>finding a slot; "is everything sold out?"</td></tr>
+  <tr><td><code>CashBox</code></td><td>a count per coin (the change tubes)</td><td>adding and taking coins, never below zero</td></tr>
+  <tr><td><code>ChangeMaker</code></td><td>nothing</td><td>which coins pay a given amount, or "impossible"</td></tr>
+  <tr><td><code>MachineState</code> and its four classes</td><td>only their own data (the product being dropped)</td><td>what each event does in that state</td></tr>
+  <tr><td><code>Coin</code> (enum), <code>Reply</code> (record)</td><td>a value in paise; ok and a message</td><td>values with no identity</td></tr>
+</table>
+</div>
+<p>
+  The <dfn>escrow</dfn> is a holding area for the current customer's coins. Real coin mechanisms have one: the coins
+  sit there until the sale is decided, then drop into the tubes or back to the customer. In the design it is a list
+  on the machine. It buys two things: a refund returns the very coins that went in, so a refund can never fail for
+  lack of change, and the inserted coins can be used as change for this same sale.
+</p>
+<figure class="viz" data-viz="p20-classes" data-title="The classes of the vending machine"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read the diagram from the top: <code>VendingMachine</code> owns the inventory and the cash box (a filled diamond
+  means the part lives and dies with its owner) and points to one current <code>MachineState</code>. Each of the four
+  states implements that interface. <code>ChangeMaker</code> is an interface too, with <code>GreedyChange</code> and
+  <code>BoundedChange</code> behind it; the machine is built with one of them.
+</p>
+
+<h3 id="money">Money as whole paise, never a float</h3>
+<p>
+  Floating-point numbers (<code>double</code> in Java, <code>float</code> in Python) store most decimal fractions
+  approximately. <code>0.1 + 0.2</code> is <code>0.30000000000000004</code> in both languages. A machine that adds
+  ₹0.10 three hundred times and compares with ₹30.00 will one day say "insert ₹0.00 more".
+</p>
+<p>
+  The fix is to count in the smallest unit: <dfn>paise</dfn> (1 rupee = 100 paise), or cents for dollars. A price of
+  ₹12 is <code>1200</code>, stored in a <code>long</code> in Java and an <code>int</code> in Python. Addition,
+  subtraction and comparison are then exact. Format as rupees only when you show the number to a person. If you need
+  a decimal type, Java's <code>BigDecimal</code> and Python's <code>decimal.Decimal</code> are exact too; paise in an
+  integer are simpler and faster for a machine that only adds and subtracts.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the
+  requirements. They start the same way (two coins, then select) and split at two checks: is the slot in stock, and
+  can the machine make the change?
+</p>
+<figure class="viz" data-viz="p20-flows" data-title="Four ways a purchase can go"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Exact money.</b> Coins go to the escrow; select checks stock, then credit, then change (₹0); the sale is committed in one step; the motor drops the product; back to Idle.</li>
+  <li><b>With change.</b> Same, but the change maker must find ₹8 from the tubes plus the escrow. The answer comes back <em>before</em> the sale is committed.</li>
+  <li><b>Sold out, then cancel.</b> Select is refused but the credit stays, so the customer can choose again. Cancel returns the escrow coins.</li>
+  <li><b>Cannot make change.</b> Stock and credit are fine, but no mix of the coins on hand pays ₹3. The machine refunds and stays honest.</li>
+</ol>
+<p>
+  The order of the checks matters. Stock first, because it is cheap and needs no money; credit second; change last,
+  because it is the most expensive and depends on the price. And nothing changes until all three pass, so a refused
+  select never needs undoing.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-state">State, for what each button does</h3>
+<p>
+  What goes wrong without it: every method starts with <code>if (state == HAS_MONEY) … else if (state ==
+  DISPENSING) …</code>. "What does the machine do with a coin while dispensing?" has no single place in the code, and
+  a new state means editing every method. The <a href="08-behavioural-patterns.html#state">state pattern</a> (page 08)
+  makes each state an object that answers every event; the machine keeps one current state and hands it each call. A
+  turnstile works this way: a push does nothing until you pay, and paying does nothing extra once it is unlocked.
+</p>
+<p>
+  The interface gives each event a default that refuses it, so a state class writes only the events it allows.
+  <code>Dispensing</code> overrides one method; a coin pushed in while the motor turns hits the default, which drops
+  the coin back into the tray and says why.
+</p>
+
+<h3 id="enum-or-state">State objects or an enum with a transition table</h3>
+<p>
+  The other common answer is an <code>enum Status</code> plus a table from (state, event) to the next state, as on
+  <a href="10-state-lifecycles.html#impl-enum">page 10</a>. Both are correct in an interview if you can say why you
+  chose one (<a href="08-behavioural-patterns.html#state-enum">page 08</a> and
+  <a href="10-state-lifecycles.html#impl-compare">page 10</a> compare them in full).
+</p>
+<div class="versus">
+  <div><h4>State objects (this page)</h4>
+    <ul><li>Each state's behaviour is very different (HasMoney's select is twenty lines; Dispensing's is none).</li>
+    <li>A state can carry its own data: <code>Dispensing("Cola")</code>, <code>OutOfService("sold out")</code>.</li>
+    <li>A new state is a new class; Java's <code>sealed</code> list shows every state in one line.</li></ul></div>
+  <div><h4>Enum plus table</h4>
+    <ul><li>The whole lifecycle is one table: easy to draw, test and store in a column.</li>
+    <li>Behaviour lives in the machine, in a <code>switch</code> on the state.</li>
+    <li>Pick it when states differ only in which events they allow, as in an order lifecycle.</li></ul></div>
+</div>
+
+<h3 id="change">Strategy, for making change</h3>
+<p>
+  The machine needs one decision: which coins pay back ₹8? It is a rule you might swap (a different coin set, a rule
+  that prefers to keep ₹1 coins), so it sits behind a <a href="08-behavioural-patterns.html#strategy">strategy</a>
+  interface: <code>ChangeMaker.change(due, available)</code> returns the coins, or nothing. The state calls it and does
+  not care how it works.
+</p>
+<p>
+  The obvious method is the one a shopkeeper uses: take the largest coin that fits, repeat. A method that always takes
+  the best-looking choice now and never goes back is called <dfn>greedy</dfn>. Two things break it.
+</p>
+<ul>
+  <li><b>Some coin systems.</b> Greedy gives the fewest coins for ₹1/2/5/10 and for US 1/5/10/25-cent coins, when you
+  have plenty of each. Coin systems with that property are called <dfn>canonical</dfn>. For coins 4, 3 and 1, greedy
+  pays 6 as 4 + 1 + 1 (three coins), but 3 + 3 is two. <a href="../../dsa-interview/pages/18-dp-1d.html#coins">DSA
+  page 18</a> works through this example.</li>
+  <li><b>Limited coins, even in a canonical system.</b> The tubes hold one ₹5 and three ₹2 coins, and ₹6 is due.
+  Greedy takes the ₹5, then needs ₹1 and has none: stuck. Yet 2 + 2 + 2 works. A machine never has unlimited coins, so
+  this is the case that matters.</li>
+</ul>
+<p>
+  And sometimes no method can help. The tubes hold one ₹5 coin, the customer pays ₹15 for a ₹12 cola: ₹3 is due, the
+  machine holds ₹20 in total, and no mix of ₹10 and ₹5 coins makes ₹3. Having enough money is not the same as being
+  able to pay an exact amount.
+</p>
+<figure class="viz" data-viz="p20-change" data-title="Making change: greedy against fewest coins with real tubes"
+        data-hint="Start with the example loaded: greedy gets stuck on ₹6. Then tap tubes, or switch to coins 4 3 1."></figure>
+<p>
+  The method that always finds an answer when one exists is <dfn>bounded coin change</dfn>: coin change where each
+  coin can be used only as many times as you have it. It is the coin change table from DSA page 18 with one twist.
+  <code>best[a]</code> is the fewest coins that make amount <code>a</code>. Take the coin types one at a time; for
+  each amount, try using 1, 2, … up to the number in the tube of that coin, and keep the smallest total. Going down
+  through the amounts means <code>best[a − k × v]</code> still holds the answer without this coin, so a coin is never
+  counted more times than the tube holds.
+</p>
+<p class="code-title">Fewest coins with limited counts (Java, from VendingMachine.java)</p>
+<pre class="code"><code>static int[] fewestCoins(long amount, int[] values, int[] counts) {
+    int g = 0;
+    for (int v : values) g = gcd(g, v);
+    if (amount % g != 0) return null;
+    int n = (int) (amount / g), INF = Integer.MAX_VALUE / 2;
+    int[] best = new int[n + 1];                  // best[a] = fewest coins for a * g paise
+    Arrays.fill(best, INF);
+    best[0] = 0;
+    int[][] take = new int[values.length][n + 1]; // how many of coin i the best mix for a uses
+    for (int i = 0; i &lt; values.length; i++) {
+        int v = values[i] / g;
+        for (int a = n; a &gt;= 1; a--)              // downwards: best[a - k*v] still means "coins before i"
+            for (int k = 1; k &lt;= counts[i] &amp;&amp; k * v &lt;= a; k++)
+                if (best[a - k * v] + k &lt; best[a]) { best[a] = best[a - k * v] + k; take[i][a] = k; }
+    }
+    if (best[n] &gt;= INF) return null;
+    int[] used = new int[values.length];
+    for (int i = values.length - 1, a = n; i &gt;= 0; i--) { used[i] = take[i][a]; a -= used[i] * (values[i] / g); }
+    return used;
+}</code></pre>
+<p>
+  Money is in paise, so ₹8 is 800. Dividing every value by their greatest common divisor (100 for whole-rupee coins)
+  shrinks the table from 801 cells to 9. The cost is about (change ÷ g) × (number of coins in the tubes) steps,
+  because each amount tries each coin up to its count. For ₹8 and a few dozen coins that is a few hundred steps, far
+  below anything a person notices. <code>take</code> records the choice in each cell so the method can return the
+  coins and not only their number (<a href="../../dsa-interview/pages/18-dp-1d.html#reconstruct">DSA page 18</a>
+  explains this reconstruction).
+</p>
+<div class="note"><p>
+  Greedy is still a fine <em>first</em> answer in the interview if you say its limits: "Greedy is optimal for
+  canonical coin systems like ours when the tubes are full. With limited tubes it can fail where a mix exists, so the
+  machine uses a bounded coin-change method, and the strategy interface lets me swap it." That sentence shows the
+  trade-off without spending ten minutes on the algorithm.
+</p></div>
+
+<h3 id="other-patterns">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>One <code>VendingMachine</code> object as the only entry point</td><td>The hardware and the remote link see one small set of methods; the lock lives in one place.</td><td>Letting the panel call <code>Inventory</code> and <code>CashBox</code> directly: every caller would need to know the rules and the lock.</td></tr>
+  <tr><td>Refusals as a <code>Reply</code> result</td><td>"Sold out" is a normal outcome, not a failure (<a href="12-contracts-testing.html#errors-result">page 12</a>).</td><td>Throwing an exception for every refused button: control flow by exception, and callers forget to catch.</td></tr>
+  <tr><td>A plain object, built with its parts</td><td>Tests build as many machines as they like, each with its own tubes and clock.</td><td>A <a href="06-creational-patterns.html#singleton-not">singleton</a> "because there is one machine": one per process today, but it blocks tests and a second machine.</td></tr>
+  <tr><td>Clock passed in (<code>LongSupplier</code>, a callable in Python)</td><td>The 30-second timeout is tested in no time (<a href="12-contracts-testing.html#deterministic">page 12</a>).</td><td>Calling <code>System.currentTimeMillis()</code> inside: a test would have to sleep 30 seconds.</td></tr>
+  <tr><td>Price stored on the slot</td><td>Two slots can sell the same can at different prices.</td><td>A subclass per product type (<code>Drink</code>, <code>Snack</code>): products differ in data only, so subclasses add nothing.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> is a condition written in square brackets that must be true for the
+  arrow to be taken (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). Try it: the
+  machine below runs the same rules as the code, with Cola at ₹12, Chips at ₹20 and Water sold out.
+</p>
+<figure class="viz" data-viz="p20-sim" data-title="A working vending machine"
+        data-hint="Insert ₹10 + ₹10 and buy a cola, twice. The second time the tubes cannot make ₹8."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>State \ event</th><th>coin</th><th>select</th><th>cancel / timeout</th><th>dropped</th><th>open door</th><th>close door</th></tr>
+  <tr><td><b>Idle</b></td><td>→ HasMoney</td><td>refused</td><td>refused</td><td>refused</td><td>→ OutOfService</td><td>refused</td></tr>
+  <tr><td><b>HasMoney</b></td><td>stay, credit grows</td><td>→ Dispensing [stock, credit, change]; else refused or refunded</td><td>→ Idle, refund</td><td>refused</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>Dispensing</b></td><td>refused, coin back</td><td>refused</td><td>refused</td><td>→ Idle, or → OutOfService [all sold]</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>OutOfService</b></td><td>refused, coin back</td><td>refused</td><td>refused</td><td>refused</td><td>stay</td><td>→ Idle [some stock]</td></tr>
+</table>
+</div>
+<p>
+  Three rules make this table safe:
+</p>
+<ul>
+  <li><b>Refuse, never ignore.</b> An illegal event gets a reply that says why, and a refused coin goes back to the
+  customer at once (<a href="10-state-lifecycles.html#illegal-refuse">page 10</a>). Silently swallowing a coin is the
+  worst bug a vending machine can have.</li>
+  <li><b>Refuse with an allow-list.</b> The defaults refuse; each state lists what it allows. A new event is refused
+  everywhere until someone decides otherwise.</li>
+  <li><b>Test every cell.</b> Four states and six events are 24 pairs; the code checks all of them against this
+  table (<a href="10-state-lifecycles.html#illegal-test">page 10</a> shows the technique).</li>
+</ul>
+<p>
+  "Cannot make change" is not its own state: it is a refused select followed by a refund, so the machine goes from
+  HasMoney back to Idle. A sold-out <em>slot</em> is not a state either: the slot count says so, and the machine can
+  still sell other slots. Only "every slot is empty" closes the machine, as OutOfService with the reason "sold out".
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  A physical machine has one panel and one customer, and its controller usually handles one input at a time. So where
+  is the shared data? In the remote link: a thread that receives price changes from a server and sends sales and
+  stock reports back. That thread reads and writes the same slots and cash box as the panel's thread.
+</p>
+<ul>
+  <li><b>Shared:</b> each slot's price and count, the coin tubes, the sales counters.</li>
+  <li><b>The race:</b> a sale reads the price to check the credit and work out change, and reads it again to record
+  the revenue. A remote <code>setPrice</code> between the two reads makes them disagree. Telemetry reading halfway
+  through a sale sees coins already moved but the sale not yet counted. Both are
+  <a href="11-concurrency.html#race-kinds">check-then-act races</a> (page 11): a decision based on a value that
+  another thread changes before the action finishes.</li>
+  <li><b>The fix:</b> one lock around every public method. The sale, the price change and the snapshot each run
+  whole, one at a time. Inside the sale, read the price once into a local variable too: with the lock this is tidy,
+  without it it would still leave the snapshot torn.</li>
+</ul>
+<figure class="viz" data-viz="p20-race" data-title="A price change in the middle of a sale"
+        data-hint="Play No lock, then One lock, and watch the books."></figure>
+<p>
+  This is not a guess. With the lock removed from <code>setPrice</code> only, the real-thread test in
+  <code>VendingMachine.java</code> reports thousands of snapshots where cash and revenue disagree, on every run we
+  tried. With the lock, none. In Python the GIL does not prevent it either: a thread can be switched out between
+  any two lines of <code>select</code> (<a href="11-concurrency.html#py-gil">page 11</a> explains what the GIL does
+  and does not protect).
+</p>
+<p>
+  One coarse lock is right here: a sale takes microseconds, and only two threads compete. A finer design (a lock per
+  slot) would add the risk of <a href="11-concurrency.html#gran-deadlock">deadlock</a> for no gain. The other good
+  answer is to have no shared state at all: every input, local or remote, becomes a message on one queue, and a single
+  thread applies them in order (<a href="11-concurrency.html#tool-queue">page 11</a>). Embedded controllers are often
+  built this way. Say both in the interview, and say why you picked one.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of most rounds is "now add …". A good answer names the classes that change and the ones that do not,
+  before writing code (<a href="02-lld-round.html#step-extend">page 02</a>). The diagram does that for the four usual
+  extensions.
+</p>
+<figure class="viz" data-viz="p20-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Card or UPI payment.</b> Add a <code>Payment</code> interface with a coin version and a card/UPI version. A
+  card payment is <em>authorised</em> first (the bank holds the money), then <em>captured</em> after the product
+  drops, or <em>released</em> if it jams or the customer cancels. That is its own small lifecycle
+  (<a href="10-state-lifecycles.html#sm-payment">page 10</a>), and each call to the bank needs an
+  <a href="10-state-lifecycles.html#idem-keys">idempotency key</a> so a retry never charges twice. No change is due,
+  so <code>ChangeMaker</code> is not involved.</li>
+  <li><b>Several products in one order.</b> A <code>Cart</code> of lines, a checkout event in HasMoney, stock
+  checked for every line before taking money, change made once for the total, and Dispensing drops items one at a
+  time, refunding any that jam.</li>
+  <li><b>Price changes.</b> A <code>PriceBook</code> with a version per price. The sale reads the price once at
+  select; a change applies from the next select. A remote push carries the version, so an old message arriving late
+  cannot undo a newer price.</li>
+  <li><b>Remote monitoring.</b> A <code>SaleListener</code> interface: the <a href="08-behavioural-patterns.html#observer">observer
+  pattern</a>. A reporter writes each sale to a local queue and sends it when the network is up, so a dead network
+  never blocks a sale. Call listeners after releasing the machine's lock, or make them only enqueue, so a slow
+  listener cannot hold up the panel.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/20-vending-machine/VendingMachine.java</code>, and one
+  Python file, <code>lld-interview/code-py/20-vending-machine/vending_machine.py</code>. Run them with
+  <code>java -ea VendingMachine.java</code> and <code>python3 vending_machine.py</code>. These are the parts worth
+  showing in an interview.
+</p>
+<p class="code-title">The state interface: every event refused by default (Java)</p>
+<pre class="code"><code>sealed interface MachineState permits Idle, HasMoney, Dispensing, OutOfService {
+    String name();
+    default Reply insert(VendingMachine m, Coin c) {
+        m.tray.coins.add(c);                      // a refused coin drops straight back
+        return Reply.no("coin returned: machine is " + name());
+    }
+    default Reply select(VendingMachine m, String code) { return Reply.no("cannot select while " + name()); }
+    default Reply cancel(VendingMachine m) { return Reply.no("nothing to cancel while " + name()); }
+    default Reply dropped(VendingMachine m) { return Reply.no("no sale in progress while " + name()); }
+    default Reply openService(VendingMachine m) { return Reply.no("cannot open the door while " + name()); }
+    default Reply closeService(VendingMachine m) { return Reply.no("the door is not open while " + name()); }
+}
+
+record Dispensing(String product) implements MachineState {   // data only this state has
+    public String name() { return "Dispensing"; }
+    public Reply dropped(VendingMachine m) {
+        m.tray.products.add(product);
+        m.state = m.inventory.allEmpty() ? new OutOfService("sold out") : new Idle();
+        return Reply.ok(product + " dropped");
+    }
+}</code></pre>
+<p class="code-title">HasMoney.select: three checks, then one commit (Java)</p>
+<pre class="code"><code>public Reply select(VendingMachine m, String code) {
+    Slot s = m.inventory.get(code);
+    if (s == null) return Reply.no("no slot " + code);
+    if (s.count == 0) return Reply.no(code + " is sold out: pick another or cancel");
+    long credit = m.credit();
+    if (credit &lt; s.price) return Reply.no("insert " + rs(s.price - credit) + " more");
+    long due = credit - s.price;
+    Map&lt;Coin, Integer&gt; pool = m.cash.counts();
+    for (Coin c : m.escrow) pool.merge(c, 1, Integer::sum);   // inserted coins can go back as change
+    Optional&lt;Map&lt;Coin, Integer&gt;&gt; change = m.changeMaker.change(due, pool);
+    if (change.isEmpty()) {
+        m.refund();
+        m.state = new Idle();
+        return Reply.no("cannot make " + rs(due) + " change: coins returned");
+    }
+    m.commitSale(s, change.get());
+    m.state = new Dispensing(s.product);
+    return Reply.ok(s.product + ", change " + rs(due));
+}</code></pre>
+<p class="code-title">The machine: one lock around every entry point (Java)</p>
+<pre class="code"><code>public synchronized Reply insert(Coin c) { return state.insert(this, c); }
+public synchronized Reply select(String code) { return state.select(this, code); }
+public synchronized Reply cancel() { return state.cancel(this); }
+public synchronized Reply dropped() { return state.dropped(this); }
+
+/** Called by a timer every second or so. */
+public synchronized Reply checkTimeout() {
+    if (!(state instanceof HasMoney) || clock.getAsLong() - lastTouch &lt; TIMEOUT_MS) return Reply.no("no timeout");
+    refund();
+    state = new Idle();
+    return Reply.ok("timed out: coins returned");
+}
+
+/** A remote price change: allowed in any state, used by the next select. */
+public synchronized Reply setPrice(String code, long paise) {
+    Slot s = inventory.get(code);
+    if (s == null || paise &lt;= 0) return Reply.no("bad price");
+    s.price = paise;
+    return Reply.ok(code + " now " + rs(paise));
+}</code></pre>
+<details>
+<summary>The same states and select in Python</summary>
+<pre class="code"><code>class MachineState:
+    name = "?"
+
+    def insert(self, m: VendingMachine, c: Coin) -&gt; Reply:
+        m.tray.coins.append(c)                   # a refused coin drops straight back
+        return Reply(False, f"coin returned: machine is {self.name}")
+
+    def select(self, m: VendingMachine, code: str) -&gt; Reply:
+        return Reply(False, f"cannot select while {self.name}")
+    # cancel, dropped, open_service, close_service: the same refusals
+
+
+class HasMoney(MachineState):
+    name = "HasMoney"
+
+    def select(self, m: VendingMachine, code: str) -&gt; Reply:
+        s = m.inventory.get(code)
+        if s is None:
+            return Reply(False, f"no slot {code}")
+        if s.count == 0:
+            return Reply(False, f"{code} is sold out: pick another or cancel")
+        credit = m.credit()
+        if credit &lt; s.price:
+            return Reply(False, f"insert {rs(s.price - credit)} more")
+        due = credit - s.price
+        pool = m.cash.counts()
+        for c in m.escrow:                       # inserted coins can go back as change
+            pool[c] += 1
+        change = m.change_maker.change(due, pool)
+        if change is None:
+            m.refund()
+            m.state = Idle()
+            return Reply(False, f"cannot make {rs(due)} change: coins returned")
+        m.commit_sale(s, change)
+        m.state = Dispensing(s.product)
+        return Reply(True, f"{s.product}, change {rs(due)}")
+
+
+@dataclass(frozen=True)
+class Dispensing(MachineState):
+    product: str                                 # data only this state has
+    name = "Dispensing"
+
+    def dropped(self, m: VendingMachine) -&gt; Reply:
+        m.tray.products.append(self.product)
+        m.state = OutOfService("sold out") if m.inventory.all_empty() else Idle()
+        return Reply(True, f"{self.product} dropped")
+
+
+class VendingMachine:
+    def select(self, code: str) -&gt; Reply:
+        with self._lock:                         # one threading.Lock for every entry point
+            return self.state.select(self, code)</code></pre>
+<p>Python has no sealed types, so the file lists the four classes in a union alias for type checkers. The change
+maker is a <code>typing.Protocol</code>, and <code>fewest_coins</code> is the same table as the Java method.</p>
+</details>
+<p>
+  The demo <code>main</code> runs every flow on this page and checks each result with <code>assert</code>: exact
+  money, ₹8 change as ₹5 + ₹2 + ₹1, sold out with the credit kept, cancel, short credit, the 30-second timeout with a
+  fake clock, a price change, the last item closing the machine, restock and coin collection, and the
+  cannot-make-change refund. It then checks all 24 (state, event) pairs against the table, the greedy counter-examples,
+  and runs two real threads.
+</p>
+<p class="code-title">What VendingMachine.java prints</p>
+<pre class="code"><code>flows: exact, change 5+2+1, sold out kept credit, short credit, timeout, price change: OK
+change: refund when impossible; greedy fails on {5x1, 2x3} for 6, bounded gives 2+2+2; 4-3-1 counter-example: OK
+sold out -&gt; OutOfService, restock, collect: OK
+every pair: 4 states x 6 events match the table: OK
+threads: 3000 sales during 10936 price changes and snapshots; money and stock add up in every snapshot: OK
+VendingMachine: OK</code></pre>
+<p>
+  The thread test: one thread buys 3,000 colas with ₹20 each while another flips the price between ₹12 and ₹15 and
+  takes a snapshot each time. It asserts that every snapshot adds up (items left + sold = items loaded; cash +
+  collected = starting cash + revenue; no tube below zero), that revenue equals the prices the customer actually paid,
+  and that the coin return holds exactly the rest. The number of price changes differs from run to run. The Python
+  file runs the same test with 1,500 sales.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  One machine keeps everything in memory. A company with five hundred machines needs a server that knows prices,
+  stock and sales for each. The machine stays the source of truth for its own sales, because it must keep selling
+  when the network is down; it sends what happened, and the server stores it. (<a href="13-classes-to-tables.html">Page 13</a>
+  covers the mapping rules used here.)
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE machines (
+  id           uuid PRIMARY KEY,
+  location     text NOT NULL,
+  status       text NOT NULL CHECK (status IN ('IN_SERVICE', 'OUT_OF_SERVICE')),
+  last_seen_at timestamptz
+);
+CREATE TABLE products (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL);
+CREATE TABLE slots (
+  machine_id  uuid   NOT NULL REFERENCES machines,
+  code        text   NOT NULL,                         -- 'A1'
+  product_id  bigint REFERENCES products,
+  price_paise bigint NOT NULL CHECK (price_paise &gt; 0),  -- whole paise, never a float
+  count       int    NOT NULL CHECK (count &gt;= 0),
+  version     int    NOT NULL DEFAULT 0,               -- bumped on every price or stock change
+  PRIMARY KEY (machine_id, code)
+);
+CREATE TABLE sales (
+  machine_id   uuid   NOT NULL REFERENCES machines,
+  seq          bigint NOT NULL,                        -- the machine's own counter: 1, 2, 3 ...
+  slot_code    text   NOT NULL,
+  price_paise  bigint NOT NULL,
+  paid_paise   bigint NOT NULL,
+  change_paise bigint NOT NULL CHECK (change_paise = paid_paise - price_paise),
+  sold_at      timestamptz NOT NULL,
+  PRIMARY KEY (machine_id, seq)                        -- an upload sent twice is stored once
+);
+CREATE TABLE coin_levels (
+  machine_id uuid NOT NULL REFERENCES machines,
+  coin_paise int  NOT NULL,
+  count      int  NOT NULL CHECK (count &gt;= 0),
+  PRIMARY KEY (machine_id, coin_paise)
+);</code></pre>
+<p>
+  The key on <code>sales</code> is the idea to say out loud. Each machine numbers its own sales. When it uploads a
+  batch and the reply is lost, it sends the batch again; the server's primary key on <code>(machine_id, seq)</code>
+  makes the second insert a no-op (<code>ON CONFLICT DO NOTHING</code>). The sequence number is an
+  <a href="10-state-lifecycles.html#idem-keys">idempotency key</a> that the machine already has.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /machines/{id}/sales</code></td><td>the machine</td><td>Upload a batch of sales with their <code>seq</code>. Replays are ignored. 200 with the highest <code>seq</code> stored, so the machine can drop what is safe.</td></tr>
+  <tr><td><code>PUT /machines/{id}/heartbeat</code></td><td>the machine</td><td>Stock per slot, coin levels, state. Updates <code>last_seen_at</code>; a machine not seen for an hour raises an alert.</td></tr>
+  <tr><td><code>PUT /machines/{id}/slots/{code}/price</code></td><td>admin</td><td>New price with <code>If-Match</code> on the slot version: 412 if someone changed it first (<a href="13-classes-to-tables.html#rest-status">page 13</a>). The machine picks it up on its next poll.</td></tr>
+  <tr><td><code>POST /machines/{id}/restocks</code></td><td>operator's app</td><td>Records what was loaded and collected, so stock and cash can be reconciled.</td></tr>
+  <tr><td><code>GET /machines?lowStock=true</code></td><td>admin</td><td>Machines with a slot or a coin tube below its threshold: tomorrow's restock route.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Money in a <code>double</code></strong>, or rupees in an <code>int</code> that cannot hold ₹12.50 later.</li>
+  <li><strong>One <code>buy(slot, coins)</code> method</strong>, which hides the states the hardware really goes through and cannot refuse a coin during dispensing.</li>
+  <li><strong>A <code>switch</code> on a status string in every method</strong>, with no single place that says what each state allows.</li>
+  <li><strong>Ignoring an illegal event</strong> instead of refusing it, so a coin inserted while dispensing is swallowed.</li>
+  <li><strong>Committing the sale before checking the change</strong>, then having to undo the stock count and the cash box when the change fails.</li>
+  <li><strong>Greedy change without a word about its limits</strong>, or believing "enough money in the box" means "can make change".</li>
+  <li><strong>Forgetting that inserted coins can be paid back as change</strong>, which refuses sales that could have worked.</li>
+  <li><strong>Refunding by making change</strong> from the tubes instead of returning the escrow coins, so a refund can fail.</li>
+  <li><strong>No timeout</strong>, so a customer who walks away leaves the machine in HasMoney for the next person.</li>
+  <li><strong>"It is one machine, so no threads"</strong>, without asking about the remote link that changes prices and reads stock.</li>
+  <li><strong>Reading the price twice in one sale</strong>, once for the check and once for the record.</li>
+  <li><strong>A singleton machine</strong> that tests cannot build twice, and a clock read from the system so the timeout needs a real 30-second wait.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer below is the length you would say out
+  loud.
+</p>
+
+<details class="sol" id="q-stuck"><summary><span class="badge easy">easy</span> The product gets stuck and never drops. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"The sale is already committed when the motor starts, so a jam means the customer paid for nothing. I'd add a
+timer to Dispensing, the same way HasMoney has one: if the drop sensor does not fire within, say, five seconds, the
+machine fires a <code>dropTimeout</code> event. Dispensing handles it by refunding the price, from the tubes this
+time since the escrow is gone, putting the slot count back or marking the slot faulty, and moving to OutOfService
+with the reason 'jam' so nobody else loses money on that slot."</p>
+<p>"If the tubes cannot make the refund, it records an IOU with the sale number and shows a phone number. Many real
+machines check the drop with a sensor for exactly this case."</p>
+</div></details>
+
+<details class="sol" id="q-power-cut"><summary><span class="badge medium">medium</span> The power fails in the middle of a sale. What does the machine remember? · follow-up</summary>
+<div class="sol-body">
+<p>"Everything on this page is in memory, so it would forget the escrow and any sale in progress. I'd keep a small
+append-only log on flash storage: 'coin ₹10 in', 'sale 41 committed: A1, ₹8 change', 'sale 41 dropped'. On start-up
+the machine replays the log. A sale that was committed but never dropped is treated like a jam and refunded; coins
+in the escrow of an unfinished session are returned."</p>
+<p>"The key is writing the log entry <em>before</em> moving coins or starting the motor, so after a crash the log
+says at least as much as happened. That is the same idea as a database's write-ahead log, and it is also how the
+machine knows which sales it has not uploaded yet."</p>
+</div></details>
+
+<details class="sol" id="q-no-change-policy"><summary><span class="badge easy">easy</span> Why refund when you cannot make change? Why not keep the credit? · follow-up</summary>
+<div class="sol-body">
+<p>"Both are defensible, and I'd ask the interviewer. Refunding is the simplest rule that never keeps the customer's
+money. Keeping the credit lets the customer pick a cheaper item or add a coin to pay exactly, which sells more.
+The change is small in my design: instead of refunding, HasMoney returns 'cannot make ₹3 change: add coins or pick
+another' and stays in HasMoney; cancel and the timeout still refund."</p>
+<p>"Either way, I'd add an 'exact change only' light: before the customer pays, the machine can check whether its
+tubes could make change for every price, and warn when they cannot."</p>
+</div></details>
+
+<details class="sol" id="q-greedy"><summary><span class="badge medium">medium</span> When is greedy change correct? · follow-up</summary>
+<div class="sol-body">
+<p>"Greedy gives the fewest coins when two things hold: the coin system is canonical, and every tube has enough
+coins. ₹1/2/5/10 and US 1/5/10/25 cents are canonical. 4/3/1 is not: greedy makes 6 as 4+1+1, the best is 3+3. You
+can test a coin system for this with a known check over small amounts, but a machine's tubes run low anyway, so
+greedy can get stuck even with ₹ coins: one ₹5 and three ₹2 for ₹6."</p>
+<p>"So I use bounded coin change: a table over amounts, trying each coin up to its count. It costs amount × coins
+steps, tiny for a vending machine, and it fails only when no answer exists."</p>
+</div></details>
+
+<details class="sol" id="q-enum"><summary><span class="badge easy">easy</span> Why state classes and not an enum? · follow-up</summary>
+<div class="sol-body">
+<p>"Because the states behave very differently. HasMoney.select has all the sale logic, Dispensing allows one event
+and carries the product being dropped, OutOfService carries a reason. With classes each state holds only its own
+data and its own rules, and the sealed interface lists all four."</p>
+<p>"If the states only differed in which events they allow, I'd use an enum and a transition table, which is easier
+to store in a database column and to draw. Here, with four states, either is fine; I'd say the trade-off and move on
+rather than spend time on it."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test this without a machine? · follow-up</summary>
+<div class="sol-body">
+<p>"The hardware is behind events: <code>insert(coin)</code>, <code>dropped()</code>, a timer calling
+<code>checkTimeout()</code>. A test is a list of those calls and asserts on the replies, the tray and the state. The
+clock is passed in, so the 30-second timeout is two lines with a fake clock. I'd test every (state, event) pair
+against the table, the change maker on its own with the counter-examples, and one test with real threads that checks
+money and stock add up."</p>
+</div></details>
+
+<details class="sol" id="q-fleet-price"><summary><span class="badge medium">medium</span> Head office changes the price of cola on 500 machines. How? · follow-up</summary>
+<div class="sol-body">
+<p>"Machines are often offline, so the server does not push and wait. It stores the new price with a version per
+slot, and each machine pulls changes when it next connects, applying a price only if its version is newer than the
+one it has. A sale in progress keeps the price it read at select; the next select uses the new one."</p>
+<p>"On the machine, the price change goes through the same lock as a sale, so a sale never reads two different
+prices. The machine reports the version it applied in its heartbeat, and the admin screen shows which machines are
+still on the old price."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why do inserted coins wait in an escrow instead of going straight into the tubes?</summary>
+<p>So a cancel, a timeout or a "cannot make change" refund returns the very same coins and never needs change-making,
+which could fail. And because the escrow coins are still known one by one, they can be used as change for this
+sale.</p></details>
+
+<details class="check"><summary>The customer drops a ₹5 coin in while the machine is Dispensing. What happens, and which code decides it?</summary>
+<p>Dispensing does not override <code>insert</code>, so the interface's default runs: the coin goes straight to the
+coin return and the reply says the machine is dispensing. The state stays Dispensing.</p></details>
+
+<details class="check"><summary>The tubes hold one ₹5 and three ₹2. ₹6 is due. What do greedy and bounded coin change return?</summary>
+<p>Greedy takes the ₹5, then needs ₹1 and has none, so it fails. Bounded coin change returns ₹2 + ₹2 + ₹2. Coins
+₹1/2/5/10 are canonical, so greedy would be right with full tubes; the limited counts break it.</p></details>
+
+<details class="check"><summary>Why does select check stock, then credit, then change, and only then change anything?</summary>
+<p>Cheapest check first, and nothing to undo: if any check fails, no count, coin or state has moved yet. Committing
+first and rolling back on a failed change is where money goes missing.</p></details>
+
+<details class="check"><summary>Only one customer can use the panel. Why does the machine still need a lock?</summary>
+<p>A remote thread changes prices and reads stock and cash for reports. Without a lock it can change the price
+between a sale's two reads of it, or read a snapshot halfway through a sale, so cash and revenue disagree.</p></details>
+
+<details class="check"><summary>Is "Water is sold out" a state of the machine?</summary>
+<p>No. It is a slot count of zero; the machine can still sell other slots, and select refuses only that slot while
+keeping the credit. The machine itself goes to OutOfService only when every slot is empty.</p></details>
+
+<details class="check"><summary>The server receives the same batch of sales twice. Why are they stored once?</summary>
+<p>Each sale carries the machine's own sequence number, and <code>(machine_id, seq)</code> is the primary key, so the
+second insert conflicts and is skipped. The sequence number is the idempotency key.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a customer, an operator, a sensor.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "buy a cola".</dd>
+  <dt>Paise</dt><dd>Hundredths of a rupee. Storing money as whole paise in an integer keeps every sum exact.</dd>
+  <dt>Escrow</dt><dd>A holding area for the current customer's coins until the sale is decided.</dd>
+  <dt>Coin tube</dt><dd>A stack of one kind of coin inside the machine, used to pay change.</dd>
+  <dt>Context</dt><dd>In the state pattern, the object that keeps the current state and hands each call to it: here <code>VendingMachine</code>.</dd>
+  <dt>State pattern</dt><dd>Each state is an object that answers every event; the context delegates to the current one.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here <code>ChangeMaker</code>.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition in square brackets that must be true for a transition to happen.</dd>
+  <dt>Greedy</dt><dd>A method that always takes the best-looking choice now and never goes back.</dd>
+  <dt>Canonical coin system</dt><dd>A set of coin values for which greedy always gives the fewest coins, given enough of each.</dd>
+  <dt>Bounded coin change</dt><dd>Fewest coins for an amount when each coin can be used only as many times as you have it.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Lock</dt><dd>Something only one thread can hold at a time; <code>synchronized</code> in Java, <code>threading.Lock</code> in Python.</dd>
+  <dt>Snapshot</dt><dd>A copy of several values taken at one moment, so they agree with each other.</dd>
+  <dt>Observer</dt><dd>A pattern where objects register to be told when something happens, such as a sale.</dd>
+  <dt>Idempotency key</dt><dd>A value that marks a request as "the same one again", so repeating it has no extra effect.</dd>
+  <dt>Heartbeat</dt><dd>A small regular message that says "I am alive", with current status.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="13-classes-to-tables.html"><div class="dir">← Previous</div><div class="name">13 · From classes to tables, APIs and services</div></a>
+  <a class="next" href="21-atm.html"><div class="dir">Next →</div><div class="name">21 · Design an ATM</div></a>
+</div>
+
+</div>
+</body>
+</html>
