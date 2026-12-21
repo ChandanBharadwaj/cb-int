@@ -1,0 +1,969 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>24 · Design a movie ticket booking system — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/24-movie-booking.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a movie ticket booking system</h1>
+<p class="subtitle">Customers pick seats for a show, the seats are kept for them for a few minutes while they pay, and
+then they are theirs. It tests two things above all: that two people who tap the same seat in the same second can
+never both get it, and that seats held by someone who never pays come back on sale, without losing anyone's money.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">Cinema, concert and sports ticketing · airline seat selection · any "hold, then pay" checkout with a countdown</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a movie ticket booking system">
+<p><strong>The problem.</strong> Design the booking part of a movie ticket app. Customers find a movie in their city,
+choose a show (one movie on one screen at one time), see which seats are free, pick one or more seats and pay. The
+app shows a countdown while they pay; if they do not finish in time, the seats go back on sale. Theatre staff set up
+screens, shows and prices.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Theatres are in cities. Each theatre has screens, and each screen has a fixed layout of seats in rows, in
+  categories (regular, premium, recliner).</li>
+  <li>A show is one movie on one screen at a start time. Customers can list the shows of a movie in a city and see
+  the seat map of a show: which seats are free, held or sold.</li>
+  <li>A customer can select up to 10 seats of one show and hold them for 10 minutes while paying. Holding is all or
+  nothing: if any seat is taken, none is held.</li>
+  <li>Payment goes through an outside payment gateway, which can succeed, decline or not answer in time.</li>
+  <li>When payment succeeds in time the booking is confirmed and the customer gets a ticket. When the 10 minutes
+  pass without payment, the seats are released.</li>
+  <li>A customer can release seats before paying, and cancel a confirmed booking before the show for a refund.</li>
+  <li>Price depends on the seat category and on the show time (morning shows are cheaper).</li>
+  <li>Theatre admins add screens, shows and prices.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>A seat is never sold twice, even when many people tap it at the same moment.</li>
+  <li>No money is kept for seats the customer did not get, and no customer is charged twice for one booking.</li>
+  <li>Holds expire on time even if nobody looks at the show again.</li>
+  <li>New rules (coupons, refund rules, dynamic prices, food) can be added without rewriting the core. Time and the
+  gateway can be faked in tests.</li>
+</ul>
+<p><strong>Out of scope.</strong> Recommendations, reviews, the payment provider's internals, ticket printing and QR
+scanning at the door, and the user interface. One service in memory for the code; database tables and an API in
+brief. Scaling to millions of users is a system design question, touched on at the end. You have about 45 to 60
+minutes: questions, classes, the main flows, the race, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>Keep the <b>physical</b> things (Theatre, Screen, Seat) apart from the things that exist <b>per show</b>: a
+  <b>Show</b> owns one <b>ShowSeat</b> per seat, and only the ShowSeat has a status: available, held or booked. A
+  <b>Booking</b> in the state <i>pending payment</i> <em>is</em> the hold: it lists its seats and an
+  <code>expiresAt</code> ten minutes ahead. <b>BookingService</b> is the one entry point. A hold takes the show's
+  lock, checks that <em>every</em> seat is available, and only then marks them all held, so a hold is all or nothing
+  and two users can never hold one seat. Payment goes to a <b>PaymentGateway</b> with an <b>idempotency key</b>,
+  outside the lock; the confirm re-checks under the lock that the hold is still live, and a payment that arrives too
+  late is refunded. Expiry is lazy (a stale hold reads as free) plus a sweeper. Prices come from a
+  <b>PricingStrategy</b>. When the service runs on many servers, the same rule moves into the database: a version
+  column, or a unique index that allows one active booking per show seat.</p>
+  <div class="facts">
+    <div class="fact"><b>Seat ≠ ShowSeat</b><span>the chair is shared by every show; the status belongs to one show.</span></div>
+    <div class="fact"><b>1 lock per show</b><span>"all free? then hold all" in one step; other shows never wait.</span></div>
+    <div class="fact"><b>3 fixes</b><span>lock per show, optimistic version per seat, unique constraint in the database.</span></div>
+    <div class="fact"><b>10 minutes</b><span>a hold ends at <code>expiresAt</code>; money after that is refunded.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page applies earlier pages and does not teach them again; each link has a one-line
+  reminder where it is used. The short card for this problem: <a href="01-topic-guide.html#t-24">movie booking</a>
+  (page 01). Lifecycles: <a href="10-state-lifecycles.html#sm-booking">the seat-hold lifecycle</a>,
+  <a href="10-state-lifecycles.html#expiry">expiry</a> and <a href="10-state-lifecycles.html#idempotency">idempotency</a>
+  (page 10). Threads: <a href="11-concurrency.html#race-seat">the double-booking race</a> and
+  <a href="11-concurrency.html#optimistic">optimistic versus pessimistic locking</a> (page 11). Databases:
+  <a href="13-classes-to-tables.html#locking">version columns, <code>FOR UPDATE</code> and unique constraints</a>
+  (page 13). Patterns: <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08) and
+  <a href="07-structural-patterns.html#decorator">decorator</a> (page 07). Money as integers:
+  <a href="20-vending-machine.html#money">page 20</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  Booking prompts hide their hard part. Ask questions that show you have seen it: who can race for what, and what
+  happens to money when time runs out. Write each answer down; when the interviewer says "your call", say which one
+  you assume (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts this way).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Do customers pick exact seats, or a number of seats?</td><td>Exact seats create the race on one seat; "best available" is a search over free seats.</td><td>Exact seats, picked on a seat map.</td></tr>
+  <tr><td>How many seats in one booking?</td><td>Several seats bring the all-or-nothing problem and deadlock risk.</td><td>1 to 10 seats of one show.</td></tr>
+  <tr><td>How long is a seat kept while the customer pays?</td><td>Too short loses sales; too long blocks seats from other buyers.</td><td>10 minutes, a setting.</td></tr>
+  <tr><td>What if the card is declined?</td><td>Decides whether a failed payment frees the seats.</td><td>The hold stays until it expires; the customer may try another card.</td></tr>
+  <tr><td>What if the payment gateway does not answer, or answers late?</td><td>A timeout is not a "no": the money may have been taken.</td><td>The booking stays pending; a late "paid" after expiry is refunded.</td></tr>
+  <tr><td>Can a confirmed booking be cancelled? With what refund?</td><td>Adds states after confirmed and a refund rule.</td><td>Before the show, full refund. Refund rules are an extension.</td></tr>
+  <tr><td>How do prices vary?</td><td>Decides where pricing lives.</td><td>By seat category and show time; a strategy, so dynamic pricing fits later.</td></tr>
+  <tr><td>One server or many? How busy?</td><td>A lock in memory protects one process only.</td><td>One process in the code; many servers and flash sales in <a href="#concurrency">concurrency</a> and the <a href="#follow-ups">follow-ups</a>.</td></tr>
+</table>
+</div>
+<p>
+  Two questions show you have built this before. "Is the price fixed when the seats are held, or when the payment
+  arrives?" This page fixes it when held and stores it on the booking. "Can someone hold every seat and never pay?"
+  This page limits seats per hold and holds per user; more in the <a href="#q-bots">follow-ups</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. Three actors matter here, and one of them is another computer.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Customer</h4>
+    <ul><li>Find shows of a movie in a city.</li><li>See the seat map of a show.</li><li>Hold seats, then pay.</li><li>Release seats, or cancel a booking for a refund.</li></ul></div>
+  <div class="card"><h4>Theatre admin</h4>
+    <ul><li>Add screens and their seat layouts.</li><li>Add shows: movie, screen, start time.</li><li>Set prices per category and time.</li><li>See sales per show.</li></ul></div>
+  <div class="card"><h4>Payment gateway</h4>
+    <ul><li>Answer a charge: succeeded, declined, or nothing in time.</li><li>Call back later with a result (a webhook).</li><li>Refund a payment.</li></ul></div>
+</div>
+<p>
+  There is also a <b>system actor</b>: the clock. Nobody presses a button when a hold runs out; a scheduled job (the
+  <dfn>sweeper</dfn>) and every read of the show notice that the time has passed. That is why the service has an
+  <code>expireDue()</code> method and takes a clock as a parameter.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the requirements and keep the ones that hold data or rules
+  (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). The one decision that shapes
+  everything else comes first.
+</p>
+
+<h3 id="seat-vs-showseat">A seat in a hall, and a seat for one show</h3>
+<p>
+  Seat D4 in Audi 1 is a chair. It is the same chair at the 15:00 show and the 18:00 show. But it can be free at
+  15:00 and sold at 18:00. So "booked" cannot be a field of <code>Seat</code>. The design needs two classes:
+</p>
+<ul>
+  <li><b>Seat</b>: the physical chair. Id, row, number, category. Created once per screen; never changes.</li>
+  <li><b>ShowSeat</b>: that chair for one show. Its status (available, held, booked) and the booking that holds it.
+  A show with 40 seats has 40 ShowSeats, created when the show is added.</li>
+</ul>
+<p>
+  The same split appears wherever one physical thing is sold per time slot: a flight seat per flight, a hotel room per
+  night (<a href="25-room-booking.html">page 25</a>), a court per hour. Interviewers often wait to see whether you
+  make it without being asked.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Theatre</code>, <code>Screen</code>, <code>Seat</code></td><td>city; screens; seat layout with categories</td><td>the physical catalogue, set up by the admin</td></tr>
+  <tr><td><code>Movie</code></td><td>title, length</td><td>what is playing</td></tr>
+  <tr><td><code>Show</code></td><td>movie, screen, start time, a <code>ShowSeat</code> per seat, a lock</td><td>one screening; the unit of locking</td></tr>
+  <tr><td><code>ShowSeat</code></td><td>status, booking id</td><td>the thing two users race for</td></tr>
+  <tr><td><code>Booking</code></td><td>user, show, seat ids, amount, status, <code>expiresAt</code>, payment id</td><td>the hold while pending, then the ticket; its own lifecycle</td></tr>
+  <tr><td><code>Payment</code></td><td>gateway payment id, amount, captured or refunded</td><td>a record of money in and out</td></tr>
+  <tr><td><code>PricingStrategy</code></td><td>nothing, or a price table</td><td>the price of one seat at one show</td></tr>
+  <tr><td><code>PaymentGateway</code></td><td>(outside system)</td><td>charge with an idempotency key; refund</td></tr>
+  <tr><td><code>BookingService</code></td><td>shows, bookings, the clock, the gateway, the pricing</td><td>the one entry point: every use case is one method</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p24-classes" data-title="The classes of the booking system"
+        data-hint="Tap a class to see its job and its closest partners. Start with Seat and ShowSeat."></figure>
+<p>
+  Read the diagram top to bottom: a theatre <em>owns</em> its screens and a screen its seats (a filled diamond means
+  the part lives and dies with its owner). A show points to a movie and a screen and owns its ShowSeats; each ShowSeat
+  points to its physical seat. A booking points to its show and its payments. The service uses the two interfaces at
+  the bottom.
+</p>
+
+<h3 id="hold-is-booking">Is the hold its own class?</h3>
+<p>
+  Many designs draw a separate <code>SeatHold</code> (or <code>Reservation</code>) that becomes a
+  <code>Booking</code> on payment. This page folds it into one class: a booking in the state <i>pending payment</i>
+  is the hold. The hold and the booking have the same seats, the same customer and the same price, and they are
+  never both alive, so two classes would copy the same fields and need a step that moves data from one to the other.
+  One class with a lifecycle keeps one id from the seat map to the refund, which is also what the customer sees ("your
+  booking B7 is waiting for payment"). A separate hold class is a fine answer too, if you say why; it earns its place
+  when holds live somewhere else (for example in a fast cache while bookings live in the database).
+</p>
+
+<h3 id="money-time">Money and time as integers</h3>
+<p>
+  Prices are whole paise in a <code>long</code> (₹300 is <code>30000</code>), for the reasons on
+  <a href="20-vending-machine.html#money">page 20</a>. The price of each seat is worked out <em>when the seats are
+  held</em> and stored on the booking, so a price change, or dynamic pricing, cannot change what the countdown screen
+  promised. Time is seconds from an injected clock (a <code>LongSupplier</code> in Java, a callable in Python), so a
+  test can move to 15:09:59 and 15:10:00 without waiting (<a href="10-state-lifecycles.html#expiry-clock">page 10</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the requirements.
+  Watch two things in each: where the service takes the show's lock, and where it calls the bank (always outside the
+  lock).
+</p>
+<figure class="viz" data-viz="p24-flows" data-title="Four ways a booking can go"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Pay in time.</b> Browse, seat map, hold (check every seat and hold every seat under the show's lock), pay
+  with an idempotency key outside the lock, then confirm under the lock after checking again that the hold is live.</li>
+  <li><b>Hold expires.</b> The sweeper, or the next read of the show, finds the booking past its <code>expiresAt</code>,
+  frees the seats and marks it expired. A late tap on Pay is refused <em>before</em> any money moves.</li>
+  <li><b>Card declined.</b> The hold survives. A second card is a new attempt with a new idempotency key.</li>
+  <li><b>Late payment.</b> The bank times out, the hold expires, the seats go back on sale, and then the bank says
+  "paid". The service must not confirm; it refunds, once.</li>
+</ol>
+<p>
+  The second check in step 1 is the point. Between "is the hold live?" and "the bank said yes" there can be seconds,
+  and the clock does not stop. Only the final, locked check decides. <a href="10-state-lifecycles.html#expiry-race">Page
+  10</a> plays this confirm-against-expire race on one hold; here it is part of the normal flow.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-pricing">Strategy and decorator, for prices</h3>
+<p>
+  What goes wrong without it: <code>hold</code> grows a <code>switch</code> on category, then an <code>if</code> for
+  morning shows, then one for weekends, then one for a festival. Every price rule edits the booking code. With a
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08), the service asks one interface,
+  <code>PricingStrategy.price(show, seat)</code>, and does not care how the answer is made. A shop's price list is the
+  everyday version: the cashier reads it; head office prints a new one.
+</p>
+<p>
+  Rules that <em>adjust</em> a price stack well as <a href="07-structural-patterns.html#decorator">decorators</a> (page
+  07): <code>MorningDiscount</code> wraps any strategy and takes 20% off shows before noon. A weekend surcharge or a
+  festival price is another wrapper, and the order of wrapping is the order the rules apply.
+</p>
+<p class="code-title">Prices: a strategy and a decorator (Java)</p>
+<pre class="code"><code>interface PricingStrategy { long price(Show show, Seat seat); }
+
+record CategoryPricing(Map&lt;SeatCategory, Long&gt; paise) implements PricingStrategy {
+    public long price(Show show, Seat seat) { return paise.get(seat.category()); }
+}
+
+/** A decorator: shows that start before noon cost percentOff less. */
+record MorningDiscount(PricingStrategy inner, int percentOff) implements PricingStrategy {
+    public long price(Show show, Seat seat) {
+        long p = inner.price(show, seat);
+        return hourOf(show.startsAt) &lt; 12 ? p * (100 - percentOff) / 100 : p;
+    }
+}</code></pre>
+<p>
+  When not to use it: if prices really are one number per category and nobody has asked for more, a
+  <code>Map&lt;SeatCategory, Long&gt;</code> is enough; the interface costs little to add later.
+</p>
+
+<h3 id="pattern-state">A status enum with a table, for the booking</h3>
+<p>
+  The booking's states differ in which events they allow, not in how they behave, so an enum plus a table of allowed
+  moves fits better than a class per state (<a href="10-state-lifecycles.html#impl-compare">page 10</a> compares the
+  two). The table is five lines, easy to test pair by pair, and maps to one database column. The
+  <a href="#states">state machine</a> below shows it.
+</p>
+<p class="code-title">The allowed moves (Java)</p>
+<pre class="code"><code>static final Map&lt;BookingStatus, Set&lt;BookingStatus&gt;&gt; ALLOWED = new EnumMap&lt;&gt;(Map.of(
+    BookingStatus.PENDING_PAYMENT, EnumSet.of(BookingStatus.CONFIRMED, BookingStatus.EXPIRED, BookingStatus.CANCELLED),
+    BookingStatus.CONFIRMED, EnumSet.of(BookingStatus.CANCELLED),
+    BookingStatus.CANCELLED, EnumSet.of(BookingStatus.REFUNDED),
+    BookingStatus.EXPIRED, EnumSet.noneOf(BookingStatus.class),
+    BookingStatus.REFUNDED, EnumSet.noneOf(BookingStatus.class)));</code></pre>
+
+<h3 id="pattern-gateway">An interface for the payment gateway, with idempotency keys</h3>
+<p>
+  The gateway is an outside system, so it sits behind an interface: tests pass a fake that can succeed, decline or
+  time out on demand, and a second provider is a second class (an <a href="07-structural-patterns.html#adapter">adapter</a>
+  around its SDK). Every charge carries an <dfn>idempotency key</dfn>: a value the client makes up once per payment
+  attempt, so that the same request sent twice is carried out once (<a href="10-state-lifecycles.html#idem-keys">page
+  10</a>). Payment providers such as Stripe accept one in an <code>Idempotency-Key</code> header. The service keeps
+  its own map from key to answer too, so a double tap on Pay returns the first answer and calls the bank once.
+</p>
+
+<h3 id="other-patterns">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Status on <code>ShowSeat</code>, not on <code>Seat</code></td><td>One chair, many shows.</td><td>A <code>booked</code> flag on Seat: the 18:00 sale blocks the 21:00 show.</td></tr>
+  <tr><td>A lock per show</td><td>All the seats a hold touches belong to one show, so one lock covers a multi-seat hold, and different shows never wait for each other.</td><td>One lock for the whole service: every show in every city waits for every other. A lock per seat: works, but needs lock ordering (below).</td></tr>
+  <tr><td>The bank called outside the lock</td><td>A bank call can take seconds; nobody should wait for it.</td><td>Holding the show's lock while paying: one slow card blocks the whole show.</td></tr>
+  <tr><td>Price fixed at hold time, stored on the booking</td><td>The customer pays what the countdown screen showed.</td><td>Pricing again at payment: a dynamic price can change under the customer.</td></tr>
+  <tr><td><code>expiresAt</code> stored, checked lazily, plus a sweeper</td><td>Correct the moment anyone looks; rows tidy even if nobody does (<a href="10-state-lifecycles.html#expiry-lazy">page 10</a>).</td><td>A timer thread per hold: thousands of threads, lost on restart.</td></tr>
+  <tr><td>A plain service built with its clock, gateway and pricing</td><td>Tests build as many as they like, with fakes.</td><td>A singleton service that reads the system clock: tests must sleep ten minutes.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machines</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> in square brackets is a condition that must be true for the arrow to
+  be taken (<a href="10-state-lifecycles.html#sm-words">page 10</a>). This problem has two, and they move together.
+</p>
+<ul>
+  <li><b>A show seat:</b> available → held → booked; held → available when the hold expires or is released; booked →
+  available when the booking is cancelled.</li>
+  <li><b>A booking:</b> pending payment → confirmed, expired or cancelled; confirmed → cancelled → refunded. Expired
+  and refunded are final.</li>
+</ul>
+<figure class="viz" data-viz="p24-states" data-title="A show seat and a booking, step by step"
+        data-hint="On the seat, press Hold twice. On the booking, press Time out, then Pay OK."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Booking event</th><th>From</th><th>To</th><th>And the seats</th></tr>
+  <tr><td>hold</td><td>(new)</td><td>Pending payment</td><td>all available → held, or nothing changes</td></tr>
+  <tr><td>pay ok [live]</td><td>Pending payment</td><td>Confirmed</td><td>held → booked</td></tr>
+  <tr><td>declined</td><td>Pending payment</td><td>Pending payment</td><td>stay held</td></tr>
+  <tr><td>timeout (now ≥ expiresAt)</td><td>Pending payment</td><td>Expired</td><td>held → available</td></tr>
+  <tr><td>release</td><td>Pending payment</td><td>Cancelled</td><td>held → available</td></tr>
+  <tr><td>cancel [before show]</td><td>Confirmed</td><td>Cancelled, then Refunded</td><td>booked → available</td></tr>
+  <tr><td>late payment</td><td>Expired</td><td>Expired</td><td>unchanged; the money is refunded</td></tr>
+</table>
+</div>
+<p>
+  Each row changes the booking and its seats under the same show lock, so nobody can ever see a confirmed booking with
+  a seat that is still held, or a held seat whose booking has expired. The code checks exactly that, while 16 threads
+  race (<a href="#code">below</a>). A seat that is "held" for a second user is not a state: the arrow does not exist,
+  so the second hold is refused. That refusal is the whole double-booking fix, seen from the state machine's side.
+</p>
+
+<h3 id="expiry">Holds that expire, and payments that arrive late</h3>
+<p>
+  The rules come from <a href="10-state-lifecycles.html#expiry-holds">page 10</a>: store <code>expiresAt</code>, treat
+  a hold as ended when <code>now ≥ expiresAt</code>, expire lazily on every read and write of the show, and run a
+  sweeper so rows are tidy even for shows nobody opens. Here they meet a slow bank. Move the three times and watch
+  what the seats and the money do.
+</p>
+<figure class="viz" data-viz="p24-expiry" data-title="Ravi holds A5 and A6 at 15:00: when does the money arrive?"
+        data-hint="Drag Now across 15:10. Then set Pay at 15:08 and drag Bank answers after past 2 minutes."></figure>
+<p>
+  Three outcomes, and the code handles each in one place:
+</p>
+<ul>
+  <li><b>Pay pressed after <code>expiresAt</code>:</b> <code>payOnce</code> checks the booking under the lock first,
+  finds it expired, and returns "refused" <em>without calling the bank</em>.</li>
+  <li><b>Money arrives in time:</b> <code>settle</code> finds the booking pending and live, and confirms.</li>
+  <li><b>Money arrives after <code>expiresAt</code>:</b> <code>settle</code> finds it expired (or expires it on the
+  spot), and refunds. The seats may already be someone else's, so confirming is never an option. Each payment id is
+  settled once, so a webhook that arrives twice refunds once.</li>
+</ul>
+<div class="note"><p>
+  Can you avoid the refund? Mostly. Ask the bank to <dfn>authorise</dfn> (reserve the money on the card) instead of
+  charging, and <dfn>capture</dfn> (take it) only after the confirm wins; a late authorisation is then
+  <em>voided</em> (the reservation dropped), and nothing reaches the customer's statement as a charge. Not every
+  payment method supports a separate capture, so the refund path stays.
+  <a href="10-state-lifecycles.html#sm-payment">Page 10</a> has the payment lifecycle.
+</p></div>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  At 20:00 on a Friday, tickets for a big release open. Many phones send "hold D4" in the same second. What do their
+  requests share?
+</p>
+<ul>
+  <li><b>Each ShowSeat's status and booking id.</b> Holds read and write them; confirms, releases, expiry and
+  cancellations write them.</li>
+  <li><b>Each booking's status.</b> The customer's payment, the bank's webhook and the sweeper can all reach one
+  booking at once.</li>
+  <li><b>The maps of bookings and idempotency keys.</b> Every request adds to them.</li>
+</ul>
+
+<h3 id="race">The double-booking race</h3>
+<p>
+  The natural code is "if every seat I want is free, mark them mine": a check and then a write. Two requests can both
+  pass the check before either writes. That is a <a href="11-concurrency.html#race-kinds">check-then-act race</a>, and
+  <a href="11-concurrency.html#race-seat">page 11</a> steps through it on one seat with two threads. Here it is on a
+  real seat map, with two seats per person and a shared one. Tap seats to change your request; Meera's request always
+  shares one seat with yours.
+</p>
+<figure class="viz" data-viz="p24-race" data-title="You and Meera press Hold in the same second"
+        data-hint="Play None and watch the shared seat turn red. Then the three fixes. Tap seats to change your request."></figure>
+<p>
+  The same race runs for real in the code. We replaced the locked check in <code>hold</code> with a check made before
+  taking the lock: the 16-thread test failed on its first run, the invariant check finding a seat held by one booking
+  while listed by another. And the <code>UnsafeGuard</code> in the file, which is the bare "check, then write", sells
+  thousands of seats twice in every run of its test.
+</p>
+
+<h3 id="fix-lock">Fix 1: a lock per show</h3>
+<p>
+  The service gives each <code>Show</code> a <code>ReentrantLock</code> (a <code>threading.Lock</code> in Python), and
+  every change to the show's seats or bookings happens inside it. "Are all these seats available? Then hold them all"
+  becomes one step that no other request can split. Because all the seats of a hold belong to one show, one lock
+  covers them all, so the hold is all or nothing with no extra work: nothing is written until every seat has passed.
+</p>
+<p class="code-title">BookingService.hold: check every seat, then hold every seat, under the show's lock (Java)</p>
+<pre class="code"><code>Booking hold(String userId, String showId, List&lt;String&gt; seatIds) {
+    Show sh = show(showId);
+    if (seatIds.isEmpty() || seatIds.size() &gt; MAX_SEATS) throw new IllegalArgumentException("pick 1 to " + MAX_SEATS + " seats");
+    if (new HashSet&lt;&gt;(seatIds).size() != seatIds.size()) throw new IllegalArgumentException("a seat is listed twice");
+    for (String id : seatIds) if (!sh.seats.containsKey(id)) throw new IllegalArgumentException("no seat " + id);
+    sh.lock.lock();
+    try {
+        long now = clock.getAsLong();
+        if (now &gt;= sh.startsAt) throw new IllegalStateException("the show has started");
+        expireStale(sh, now);
+        List&lt;String&gt; taken = seatIds.stream().filter(id -&gt; sh.seats.get(id).status != SeatStatus.AVAILABLE).sorted().toList();
+        if (!taken.isEmpty()) throw new SeatsTakenException(taken);   // nothing has changed yet
+        long amount = 0;
+        for (String id : seatIds) amount += pricing.price(sh, sh.seats.get(id).seat);
+        Booking b = new Booking("B" + ids.incrementAndGet(), userId, sh, List.copyOf(seatIds), amount, now + HOLD_SECONDS);
+        for (String id : seatIds) { ShowSeat ss = sh.seats.get(id); ss.status = SeatStatus.HELD; ss.bookingId = b.id; }
+        bookings.put(b.id, b);
+        return b;
+    } finally {
+        sh.lock.unlock();
+    }
+}</code></pre>
+<p>
+  Why per show and not one lock for everything? Two customers at different shows, or different cities, have nothing to
+  share, and should not wait for each other. Why not per seat? Because a hold touches several seats, and that needs the
+  next idea. A lock per show is the right first answer: a hold takes microseconds, and even a busy show sees a few
+  hundred holds a second at most.
+</p>
+
+<h3 id="multi-seat">Several seats at once: all or nothing, without deadlock</h3>
+<p>
+  If you lock each seat on its own, a hold of D4 and D5 must take two locks. You take D4 then D5; Meera, who listed her
+  seats as D5 and D4, takes D5 then D4. Each now holds one lock and waits for the other forever. That is a
+  <dfn>deadlock</dfn>: two threads each waiting for a lock the other holds. The cure from
+  <a href="11-concurrency.html#gran-order">page 11</a> is to take locks in one fixed order everyone agrees on: sort the
+  seat ids and lock in that order. Then whoever gets D4 first also gets D5 first, and the other waits instead of
+  holding half.
+</p>
+<p class="code-title">A lock per seat, taken in seat-id order (Java)</p>
+<pre class="code"><code>public boolean claim(List&lt;String&gt; seats, String who) {
+    List&lt;String&gt; sorted = seats.stream().sorted().toList();    // the fixed order
+    for (String s : sorted) locks.get(s).lock();
+    try {
+        for (String s : sorted) if (owner.containsKey(s)) return false;
+        for (String s : sorted) owner.put(s, who);
+        return true;
+    } finally {
+        for (int i = sorted.size() - 1; i &gt;= 0; i--) locks.get(sorted.get(i)).unlock();
+    }
+}</code></pre>
+<p>
+  The other way to get all or nothing is to make the whole claim <b>one atomic step</b>: a single conditional update in
+  the database (<a href="#storage">below</a>), or the show lock above. And a claim that takes seats one at a time
+  without locks must <b>undo</b> what it already took when a later seat fails, as the optimistic version does next.
+  The thread tests check after every refused claim that none of its seats is left held: a partial hold never leaks.
+</p>
+
+<h3 id="fix-optimistic">Fix 2: an optimistic version on each show seat</h3>
+<p>
+  <dfn>Optimistic locking</dfn> takes no lock while reading. Each show seat carries a <dfn>version</dfn> number that
+  goes up by one on every write. A claim says "set this seat to held by me, <em>if</em> its version is still the one I
+  read". If someone wrote in between, the version has moved, the write changes nothing, and the claim knows it lost
+  (<a href="11-concurrency.html#opt-memory">page 11</a> shows the in-memory version and
+  <a href="13-classes-to-tables.html#lock-version">page 13</a> the <code>@Version</code> column). In Java the seat is
+  an immutable record <code>(owner, version)</code> inside an <code>AtomicReference</code>, and the claim is one
+  <dfn>compare-and-set</dfn> (CAS): "replace the value only if it is still the one I saw".
+</p>
+<p class="code-title">Claim in seat order; on a conflict, give back what you took (Java)</p>
+<pre class="code"><code>public boolean claim(List&lt;String&gt; seats, String who) {
+    List&lt;String&gt; sorted = seats.stream().sorted().toList();
+    List&lt;String&gt; won = new ArrayList&lt;&gt;();
+    for (String s : sorted) {
+        AtomicReference&lt;Cell&gt; ref = cells.get(s);
+        while (true) {
+            Cell seen = ref.get();                                        // read owner and version
+            if (seen.owner() != null) { undo(won, who); return false; }   // taken: give back what we won
+            if (ref.compareAndSet(seen, new Cell(who, seen.version() + 1))) { won.add(s); break; }
+            conflicts.incrementAndGet();                                  // someone wrote first: read again
+        }
+    }
+    return true;
+}</code></pre>
+<p>
+  Nobody waits. The loser does a little wasted work and its request is refused; the app says "D4 was just taken".
+  Optimistic wins when conflicts are rare, which is most shows most of the time. On the hottest show of the year,
+  thousands of people want the same front rows, most claims conflict, and a lock that queues them wastes less work
+  (<a href="11-concurrency.html#opt-when">page 11</a> lets you move that slider).
+</p>
+
+<h3 id="fix-unique">Fix 3: a unique constraint in the database</h3>
+<p>
+  A lock in a Java process protects that process only. With ten servers behind a load balancer, two holds for D4 can
+  run on two machines. The rule must then live where all of them meet: the database. The strongest form is a
+  <dfn>constraint</dfn>, a rule the database checks on every write. Each held or sold seat is one row in
+  <code>booking_seats</code>, and a <dfn>partial unique index</dfn> allows at most one <em>active</em> row per show
+  seat (<a href="13-classes-to-tables.html#lock-constraints">page 13</a> explains partial indexes):
+</p>
+<pre class="code"><code>CREATE UNIQUE INDEX one_active_booking_per_seat
+  ON booking_seats (show_id, seat_id) WHERE active;</code></pre>
+<p>
+  A hold inserts all its rows in one transaction. If a second transaction inserts the same (show, seat) while the
+  first has not committed, PostgreSQL makes it wait, then fails it with a unique violation when the first commits.
+  The second transaction rolls back, taking its other rows with it, so the hold is all or nothing again. Expiry,
+  release and cancel set <code>active</code> to false, and the seat can be sold again. The Python file runs this
+  against a real partial unique index in <code>sqlite3</code>, with one connection per thread; the Java file, which has
+  no database in its standard library, simulates the index with <code>putIfAbsent</code>.
+</p>
+<div class="versus">
+  <div><h4>In the service: lock per show, or version</h4>
+    <ul><li>Fast, and gives a friendly answer before touching the database.</li>
+    <li>Protects one process only.</li>
+    <li>Gone if someone writes to the table another way.</li></ul></div>
+  <div><h4>In the database: conditional update, row locks, unique index</h4>
+    <ul><li>Holds across every server and every script.</li>
+    <li>The unique index is the last line of defence: even a bug cannot sell a seat twice.</li>
+    <li>Every hold is a database write; the hottest show is limited by one database.</li></ul></div>
+</div>
+<p>
+  In practice you use both: the service checks first so most requests get a quick, clear answer, and the database
+  constraint makes double selling impossible whatever the code does. Say that sentence in the interview.
+</p>
+<p>
+  <b>In Python</b> the same three fixes run with real threads. The GIL does not make "check, then write" one step,
+  because a thread can be switched out between them (<a href="11-concurrency.html#py-gil">page 11</a>). Python has no
+  compare-and-set on an attribute, so <code>OptimisticSeats</code> does what a database does for <code>UPDATE … WHERE
+  version = ?</code>: the compare and the write happen together under a tiny lock, and nothing is held between the
+  read and the write.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of most rounds is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>). The diagram does that for six common extensions.
+</p>
+<figure class="viz" data-viz="p24-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Dynamic pricing.</b> One more <code>PricingStrategy</code>, <code>DemandPricing</code>, that reads how full
+  the show is. Nothing else changes, because the price is fixed at hold time.</li>
+  <li><b>Coupons.</b> A <code>Coupon</code> with a rule and a number of uses. The booking stores the amount before and
+  after. A coupon with 100 uses has the same race as a seat: claim a use with a conditional update, never "read the
+  count, then write it".</li>
+  <li><b>Cancellations with refund rules.</b> A <code>RefundPolicy</code> strategy ("100% until 24 hours before, 50%
+  until 2 hours, then nothing") that <code>cancel</code> asks for the amount. The states stay the same.</li>
+  <li><b>Food and drink add-ons.</b> <code>AddOn</code> lines owned by the booking; the amount becomes seats plus
+  add-ons. No new race unless stock is limited.</li>
+  <li><b>Waitlist.</b> A <code>Waitlist</code> per show, told whenever seats come back (release, expiry, cancel): the
+  <a href="08-behavioural-patterns.html#observer">observer pattern</a>. The first person in line can be offered the
+  seat with a short hold of their own.</li>
+  <li><b>Many cities and search.</b> A <code>ShowSearch</code> index by city, film, date and language. Search reads
+  and booking writes; they can be separate services with separate stores, which is the system design version of this
+  problem.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/24-movie-booking/MovieBooking.java</code>, and one Python
+  file, <code>lld-interview/code-py/24-movie-booking/movie_booking.py</code>. Run them with
+  <code>java -ea MovieBooking.java</code> and <code>python3 movie_booking.py</code>. The hold, the prices and the
+  three fixes are above; these are the payment parts.
+</p>
+<p class="code-title">Pay outside the lock, then settle under it (Java)</p>
+<pre class="code"><code>PayResult pay(String bookingId, String idempotencyKey) {
+    PayResult r = once(byKey, idempotencyKey, () -&gt; payOnce(bookingId, idempotencyKey));
+    if (r.outcome() == Outcome.PENDING) byKey.remove(idempotencyKey);   // not final: a retry asks the bank again
+    return r;
+}
+
+private PayResult payOnce(String bookingId, String key) {
+    Booking b = booking(bookingId);
+    Show sh = b.show;
+    sh.lock.lock();
+    try {
+        expireIfDue(b, clock.getAsLong());
+        if (b.status != BookingStatus.PENDING_PAYMENT) return new PayResult(Outcome.REFUSED, "booking " + b.id + " is " + b.status + ": nothing charged");
+    } finally {
+        sh.lock.unlock();
+    }
+    Charge c = gateway.charge(key, b.amount);     // a slow remote call: never under the show lock
+    return switch (c.status()) {
+        case DECLINED -&gt; new PayResult(Outcome.DECLINED, "declined: seats stay held until the hold ends");
+        case UNKNOWN -&gt; new PayResult(Outcome.PENDING, "no answer from the bank yet");
+        case SUCCEEDED -&gt; settle(b, c.paymentId());
+    };
+}
+
+/** The gateway's callback for a charge that timed out and later succeeded. */
+PayResult onPaymentSucceeded(String bookingId, String paymentId) { return settle(booking(bookingId), paymentId); }
+
+/** Money has arrived. Confirm if the hold is still live; otherwise give the money back. Once per payment. */
+private PayResult settle(Booking b, String paymentId) {
+    return once(byPayment, paymentId, () -&gt; {
+        Show sh = b.show;
+        sh.lock.lock();
+        try {
+            expireIfDue(b, clock.getAsLong());
+            if (b.status == BookingStatus.PENDING_PAYMENT) {
+                for (String id : b.seatIds) sh.seats.get(id).status = SeatStatus.BOOKED;
+                b.paymentId = paymentId;
+                b.move(BookingStatus.CONFIRMED);
+                payments.add(new Payment(paymentId, b.id, b.amount, PaymentStatus.CAPTURED));
+                return new PayResult(Outcome.CONFIRMED, "confirmed " + b.seatIds);
+            }
+        } finally {
+            sh.lock.unlock();
+        }
+        gateway.refund(paymentId, b.amount);        // the hold ended first: the seats may be someone else's
+        payments.add(new Payment(paymentId, b.id, b.amount, PaymentStatus.REFUNDED));
+        return new PayResult(Outcome.EXPIRED_REFUNDED, "booking " + b.id + " is " + b.status + ": " + rs(b.amount) + " refunded");
+    });
+}</code></pre>
+<p>
+  <code>once</code> runs the work once per key: the first caller puts a <code>CompletableFuture</code> in a
+  <code>ConcurrentHashMap</code> with <code>putIfAbsent</code>, and a second caller with the same key waits for that
+  future instead of charging again. A "pending" answer is removed, so a retry with the same key asks the bank again;
+  the bank, seeing the same key, returns its first charge and never takes the money twice.
+</p>
+<details>
+<summary>The same hold and settle in Python</summary>
+<pre class="code"><code>def hold(self, user_id: str, show_id: str, seat_ids: list[str]) -&gt; Booking:
+    sh = self.show(show_id)
+    if not 1 &lt;= len(seat_ids) &lt;= self.MAX_SEATS:
+        raise ValueError(f"pick 1 to {self.MAX_SEATS} seats")
+    if len(set(seat_ids)) != len(seat_ids):
+        raise ValueError("a seat is listed twice")
+    for sid in seat_ids:
+        if sid not in sh.seats:
+            raise ValueError(f"no seat {sid}")
+    with sh.lock:
+        now = self.clock()
+        if now &gt;= sh.starts_at:
+            raise RuntimeError("the show has started")
+        self._expire_stale(sh, now)
+        taken = sorted(s for s in seat_ids if sh.seats[s].status is not SeatStatus.AVAILABLE)
+        if taken:
+            raise SeatsTakenError(taken)          # nothing has changed yet
+        amount = sum(self.pricing.price(sh, sh.seats[s].seat) for s in seat_ids)
+        with self._books:
+            b = Booking(f"B{next(self._ids)}", user_id, sh, tuple(seat_ids), amount, now + self.HOLD_SECONDS)
+            self.bookings[b.id] = b
+        for s in seat_ids:
+            sh.seats[s].status, sh.seats[s].booking_id = SeatStatus.HELD, b.id
+        return b
+
+def _settle(self, b: Booking, payment_id: str) -&gt; PayResult:
+    """Money has arrived. Confirm if the hold is still live; otherwise give it back. Once per payment."""
+    def work() -&gt; PayResult:
+        with b.show.lock:
+            self._expire_if_due(b, self.clock())
+            if b.status is B.PENDING_PAYMENT:
+                for s in b.seat_ids:
+                    b.show.seats[s].status = SeatStatus.BOOKED
+                b.payment_id = payment_id
+                b.move(B.CONFIRMED)
+                self.payments.append(Payment(payment_id, b.id, b.amount, PaymentStatus.CAPTURED))
+                return PayResult(Outcome.CONFIRMED, f"confirmed {list(b.seat_ids)}")
+        self.gateway.refund(payment_id, b.amount)  # the hold ended first: the seats may be someone else's
+        self.payments.append(Payment(payment_id, b.id, b.amount, PaymentStatus.REFUNDED))
+        return PayResult(Outcome.EXPIRED_REFUNDED, f"booking {b.id} is {b.status.name}: {rs(b.amount)} refunded")
+    return self._once(self._by_payment, payment_id, work)</code></pre>
+<p>Python uses a <code>threading.Lock</code> per show and <code>with</code> blocks. <code>PricingStrategy</code> and
+<code>PaymentGateway</code> are <code>typing.Protocol</code>s, so any class with the right methods fits, and the
+one-answer-per-key helper uses a <code>threading.Event</code> instead of a future.</p>
+</details>
+<p>
+  The demo <code>main</code> runs every flow on this page and checks each result with <code>assert</code>. It covers
+  browsing, prices by category and time, hold and pay, a retry with the same key charging once, and an overlapping
+  hold refused with its free seat untouched. It checks the hold alive at 15:09:59 and gone at 15:10:00, a late Pay
+  charging nothing, and a declined card keeping the hold. Then a bank timeout answered after expiry (refunded once,
+  even when the webhook comes twice) and in time (confirmed), release, cancel with refund, all 25 pairs of the
+  booking table, and bad seat lists.
+</p>
+<p class="code-title">What MovieBooking.java prints</p>
+<pre class="code"><code>flows: browse 2 shows, prices ₹200/₹300/₹500 (₹160 at 10:00), hold D4 D5, pay ₹600, retry same key, overlap D5 refused and D6 untouched: OK
+expiry and declines: live at 15:09:59, gone at 15:10:00, E1 sold again, late Pay refused with no charge; declined card keeps the hold, second card confirms: OK
+timeouts: answer after expiry -&gt; EXPIRED and ₹400 refunded once; answer in time -&gt; CONFIRMED by retrying the same key: OK
+release, cancel ₹600 refunded, second cancel refused, EXPIRED -&gt; CONFIRMED refused, bad seat lists refused, no hold after the start: OK
+booking table: 25 pairs checked, 5 legal moves: OK
+optimistic and unique index: bot's A3 is undone when A4 fails (A3 version 2), and the rolled-back insert leaves no row: OK
+threads: 16 users x 600 tries on 40 seats, a sweeper checking as it goes: 391 confirmed, 8961 holds refused, 39 late payments refunded; no seat sold twice, no partial hold, money kept = confirmed bookings: OK
+threads: 8 x 20000 claims per fix: one lock per show 72025 won; seat locks in id order 75141 won; optimistic version (CAS) 79599 won; unique constraint 73259 won; none sold twice, no partial claims: OK
+for contrast, no protection: 27722 seats sold twice in this run (not asserted; usually far above 0)
+MovieBooking: OK</code></pre>
+<p>
+  The service test starts 16 user threads together (a <code>CountDownLatch</code> releases them at once). Each makes
+  600 holds of 1 to 4 adjacent seats of one 40-seat show, so most requests collide. After a hold it pays, pays with a
+  card that is declined and walks away, pays through a bank that times out (and half the time answers after the hold
+  has ended), or releases; most confirmed bookings are cancelled again so seats keep coming back. Meanwhile a sweeper
+  thread moves the clock, expires holds and checks the invariants <em>during</em> the race: every held or booked seat
+  belongs to a live booking that lists it, and every live booking owns all its seats. At the end the test asserts that
+  its own ledger never saw a seat confirmed to two bookings, that booked seats equal the seats of confirmed bookings,
+  and that the money the gateway kept equals the amounts of the confirmed bookings. The guard test runs each fix with 8
+  threads and 20,000 claims each, and after every refused claim checks that none of its seats is left held. Numbers
+  change from run to run; the Python file runs the same tests with fewer rounds.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  With several servers the database is where the seat rule must hold (<a href="13-classes-to-tables.html">page 13</a>
+  covers the mapping rules used here). A sketch for PostgreSQL:
+</p>
+<pre class="code"><code>CREATE TABLE show_seats (                      -- one row per seat per show, created with the show
+  show_id    bigint NOT NULL REFERENCES shows,
+  seat_id    text   NOT NULL,                  -- 'D4'
+  category   text   NOT NULL,
+  status     text   NOT NULL CHECK (status IN ('AVAILABLE', 'HELD', 'BOOKED')),
+  booking_id bigint REFERENCES bookings,
+  held_until timestamptz,                      -- copy of the booking's expires_at while HELD
+  version    int    NOT NULL DEFAULT 0,
+  PRIMARY KEY (show_id, seat_id)
+);
+CREATE TABLE bookings (
+  id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id      bigint NOT NULL,
+  show_id      bigint NOT NULL REFERENCES shows,
+  status       text   NOT NULL CHECK (status IN ('PENDING_PAYMENT', 'CONFIRMED', 'EXPIRED', 'CANCELLED', 'REFUNDED')),
+  amount_paise bigint NOT NULL CHECK (amount_paise &gt;= 0),   -- fixed at hold time
+  expires_at   timestamptz NOT NULL,
+  version      int    NOT NULL DEFAULT 0
+);
+CREATE TABLE booking_seats (
+  booking_id bigint  NOT NULL REFERENCES bookings,
+  show_id    bigint  NOT NULL,
+  seat_id    text    NOT NULL,
+  active     boolean NOT NULL DEFAULT true,     -- false after expiry, release or cancel
+  PRIMARY KEY (booking_id, seat_id)
+);
+CREATE UNIQUE INDEX one_active_booking_per_seat ON booking_seats (show_id, seat_id) WHERE active;
+CREATE TABLE payments (
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  booking_id      bigint NOT NULL REFERENCES bookings,
+  amount_paise    bigint NOT NULL,
+  status          text   NOT NULL CHECK (status IN ('PENDING', 'CAPTURED', 'DECLINED', 'REFUNDED')),
+  idempotency_key text   NOT NULL UNIQUE,      -- one row per attempt, whatever the retries
+  gateway_ref     text   UNIQUE                -- the gateway's payment id: each webhook settles once
+);
+
+-- hold, in one transaction: lock the rows in seat order, check, write
+SELECT seat_id, status, held_until FROM show_seats
+ WHERE show_id = $show AND seat_id = ANY($seats) ORDER BY seat_id FOR UPDATE;
+-- every row AVAILABLE, or HELD with held_until &lt;= now()?  else ROLLBACK and answer 409
+UPDATE show_seats SET status = 'HELD', booking_id = $b, held_until = $exp, version = version + 1
+ WHERE show_id = $show AND seat_id = ANY($seats);
+INSERT INTO booking_seats ...;                -- the unique index refuses a second active row
+
+-- confirm: a conditional update; 0 rows means the hold ended first, so refund
+UPDATE bookings SET status = 'CONFIRMED', version = version + 1
+ WHERE id = $b AND status = 'PENDING_PAYMENT' AND expires_at &gt; now();</code></pre>
+<p>
+  The hold locks the rows with <code>SELECT … ORDER BY seat_id FOR UPDATE</code>, which is the lock-ordering rule in
+  SQL (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>): two holds that share seats lock them in the same
+  order, so they queue instead of deadlocking. If they still deadlock, for example because some other code locks in a
+  different order, PostgreSQL detects it and aborts one transaction, which you retry. The check
+  <code>held_until &lt;= now()</code> is lazy expiry inside the query. Without the <code>SELECT</code>, one
+  <code>UPDATE … WHERE status = 'AVAILABLE'</code> over all the seats works too: compare the row count with the
+  number of seats, and roll back if it is smaller. Under PostgreSQL's default isolation, an <code>UPDATE</code> that
+  waited for another transaction's row re-checks its <code>WHERE</code> on the new row, so a seat taken meanwhile is
+  skipped and the count comes up short.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>GET /shows?city=&amp;movie=&amp;date=</code></td><td>customer app</td><td>Shows of a movie in a city, by start time. Cacheable.</td></tr>
+  <tr><td><code>GET /shows/{id}/seats</code></td><td>customer app</td><td>The seat map. Expired holds read as available. A few seconds stale is fine: the hold decides.</td></tr>
+  <tr><td><code>POST /shows/{id}/holds</code></td><td>customer app</td><td>Body: seat ids. 201 with booking id, amount and <code>expiresAt</code>; 409 with the seats that are taken (<a href="13-classes-to-tables.html#rest-status">page 13</a>).</td></tr>
+  <tr><td><code>POST /bookings/{id}/payments</code></td><td>customer app</td><td>With an <code>Idempotency-Key</code> header (<a href="13-classes-to-tables.html#rest-idem">page 13</a>): a retry returns the first answer. 200 confirmed, 202 pending, 402 declined, 409 hold expired.</td></tr>
+  <tr><td><code>POST /payments/webhook</code></td><td>payment gateway</td><td>A late result. Checks the gateway's signature; settles once per gateway payment id; confirms or refunds.</td></tr>
+  <tr><td><code>DELETE /bookings/{id}/hold</code></td><td>customer app</td><td>Release before paying. 204, or 409 if it is no longer pending.</td></tr>
+  <tr><td><code>POST /bookings/{id}/cancellation</code></td><td>customer app</td><td>Cancel a confirmed booking before the show; starts the refund.</td></tr>
+  <tr><td><code>POST /theatres/{id}/shows</code></td><td>theatre admin</td><td>Add a show; creates its <code>show_seats</code> rows. Overlapping shows on one screen are refused (page 13's <a href="13-classes-to-tables.html#lock-constraints">exclusion constraint</a>).</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A status field on <code>Seat</code></strong>, so a seat sold at 18:00 is sold for every show.</li>
+  <li><strong>"Is it free? Then book it" in two steps</strong> with no lock, no version and no constraint.</li>
+  <li><strong>A lock that covers one seat at a time</strong> for a multi-seat hold, so a hold can stop halfway and leave some seats held.</li>
+  <li><strong>Per-seat locks taken in the order the user listed them</strong>, which deadlocks two holds that share seats.</li>
+  <li><strong>Holding a lock (or a database transaction) while calling the bank</strong>, so one slow card blocks a whole show.</li>
+  <li><strong>Confirming without checking the hold again</strong> after the bank answers, which sells seats that already expired and went to someone else.</li>
+  <li><strong>Treating a gateway timeout as a decline</strong> and freeing the seats, then keeping the money when it arrives.</li>
+  <li><strong>No idempotency key</strong>, so a double tap or a retry charges twice; or one key reused for a second card, which returns the first card's "declined".</li>
+  <li><strong>A timer thread per hold</strong> instead of a stored <code>expiresAt</code> checked lazily plus a sweeper.</li>
+  <li><strong>Pricing again at payment time</strong>, so the customer pays a different amount from the one shown.</li>
+  <li><strong>Only an in-memory lock</strong> when the service runs on several servers, with no rule in the database.</li>
+  <li><strong>A test that runs one thread</strong> and calls the design thread-safe.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer below is the length you would say out
+  loud.
+</p>
+
+<details class="sol" id="q-hold-length"><summary><span class="badge easy">easy</span> How long should a hold last? · follow-up</summary>
+<div class="sol-body">
+<p>"Long enough for most people to finish paying, including a bank's one-time password, and no longer, because every
+held seat is a seat nobody else can buy. I'd make it a setting, start around 8 to 10 minutes, and tune it from data:
+how long successful payments take, and how many holds expire unpaid. A popular show can use a shorter hold than a
+quiet one."</p>
+<p>"Two details matter more than the number. The client shows a countdown from the server's <code>expiresAt</code>,
+not its own timer, so the customer sees the real deadline. And extending a hold, if allowed at all, is limited, for
+example once, so a script cannot keep seats forever."</p>
+</div></details>
+
+<details class="sol" id="q-late-payment"><summary><span class="badge medium">medium</span> What if the payment succeeds after the hold expired? · follow-up</summary>
+<div class="sol-body">
+<p>"The money is real but the seats may not be: after expiry they went back on sale and someone else may hold them. So
+the confirm is a conditional write: <code>UPDATE bookings SET status = 'CONFIRMED' WHERE id = ? AND status =
+'PENDING_PAYMENT' AND expires_at &gt; now()</code>. If it changes 0 rows, I refund that payment and tell the customer
+the hold ran out. Each gateway payment id is settled once, so a repeated webhook does not refund twice."</p>
+<p>"Two ways to make it rarer. If the seats are still free, I could re-hold them and confirm, as long as the price
+has not changed; that is a product decision. And I'd authorise the card first and capture only after the confirm
+wins, so a late payment becomes a voided authorisation instead of a refund."</p>
+</div></details>
+
+<details class="sol" id="q-flash-sale"><summary><span class="badge hard">hard</span> How does this scale to a flash sale, with a million people opening one show at 20:00? · follow-up</summary>
+<div class="sol-body">
+<p>"Then the problem moves from classes to the system, so I'd say what changes and hand over. One show's 300 seats
+live in one database row set, and every hold for that show writes to it; a million people cannot all write. So I'd put
+things in front of booking. A <b>virtual waiting room</b> lets people into the seat map at the rate the show can take.
+The seat map comes from a cache that may be a few seconds stale, because the hold decides, not the map. Rate limits
+and a cap on holds apply per user. The booking core stays the same: conditional updates on <code>show_seats</code> and the unique
+index, with the show's rows on one database shard so a hold never spans shards."</p>
+<p>"If even that is too much for one row set, the seats of the hottest show can be handed out by a single writer per
+show reading a queue of requests, which removes the races instead of fighting them. The System Design Atlas walks
+through this as <a href="../../cb-sys-design/docs/system-design/systems/ticket-booking.html">ticket booking and flash
+sales</a>."</p>
+</div></details>
+
+<details class="sol" id="q-many-servers"><summary><span class="badge hard">hard</span> The service runs on ten servers. Your Java lock no longer helps. What now? · follow-up</summary>
+<div class="sol-body">
+<p>"Right, a <code>ReentrantLock</code> lives in one process. The rule moves to the database, which all ten servers
+share. For the hold: lock the seat rows in seat order with <code>SELECT … FOR UPDATE</code>, check, update, in one
+transaction; or one conditional <code>UPDATE … WHERE status = 'AVAILABLE'</code> and compare the row count. For
+safety: the partial unique index on active booking seats, so a bug cannot sell a seat twice. For the confirm: a
+conditional update on the booking status, or a version column."</p>
+<p>"Some teams put holds in Redis with <code>SET key value NX PX 600000</code>, which sets a key only if it does not
+exist and gives it a time to live, so expiry is free. That is fast, but the hold and the database can disagree, so I'd
+still keep the database constraint as the final word."</p>
+</div></details>
+
+<details class="sol" id="q-optimistic-or-lock"><summary><span class="badge medium">medium</span> Optimistic version or a lock: which would you pick for seats? · follow-up</summary>
+<div class="sol-body">
+<p>"It depends on contention. For a normal show, two people rarely want the same seat in the same second, so optimistic
+wins: no waiting, and a conflict costs one refused request. For the first minute of a blockbuster, most requests
+collide on the front rows; with optimistic most of them do work and fail, while a lock, or <code>FOR UPDATE</code>,
+queues them and each gets a clean yes or no. Either way the loser's answer is the same, 'pick other seats', so I'd
+start with the simple lock per show in memory or the conditional update in SQL, and keep the unique index under
+both."</p>
+</div></details>
+
+<details class="sol" id="q-bots"><summary><span class="badge medium">medium</span> Someone holds every seat with a script and never pays. How do you stop it? · follow-up</summary>
+<div class="sol-body">
+<p>"Holds are free to make and block real buyers, so they need limits: at most 10 seats per hold, a small number of
+live holds per user and per show, sign-in before holding, and rate limits per account and per device. Holds that
+expire unpaid count against the user, and repeat offenders get a shorter hold or a challenge. None of this changes the
+classes much: a check in <code>hold</code> that counts the user's live bookings for the show, under the same lock."</p>
+</div></details>
+
+<details class="sol" id="q-gaps"><summary><span class="badge medium">medium</span> The theatre says: never leave a single empty seat between two bookings. Where does that rule go? · follow-up</summary>
+<div class="sol-body">
+<p>"It is a rule about a whole row, checked at hold time, so it goes inside the hold, under the same show lock. After
+'all free' and before 'hold all', look at the row as it would be after this hold, and refuse if any single free seat
+is left between taken ones. I'd put it behind a <code>SeatRule</code> interface so theatres can switch it off, the
+same way pricing is a strategy. It must run under the lock, because two holds that are each fine alone can together
+leave a gap."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How would you show that no seat is ever sold twice? · follow-up</summary>
+<div class="sol-body">
+<p>"With a test that tries hard to break it. Many real threads, released together by a latch, all hold overlapping
+runs of seats of one small show, then pay, decline, time out or release, while another thread moves a fake clock and
+runs the sweeper. The test keeps its own ledger of confirmed seats and counts any seat confirmed to a second booking.
+Every few milliseconds it checks the invariants: each held or booked seat belongs to a live booking that lists it,
+and each live booking owns all its seats. At the end, money kept by the fake gateway must equal the confirmed
+bookings."</p>
+<p>"Then I'd break the code on purpose, by moving the check outside the lock, and confirm the test fails. A test
+that cannot fail proves nothing. <a href="12-contracts-testing.html#deterministic">Page 12</a> covers fakes and
+injected clocks."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why can "booked" not be a field of <code>Seat</code>?</summary>
+<p>Because a seat is a physical chair shared by every show on that screen. D4 can be sold for 18:00 and free for
+21:00. The status belongs to <code>ShowSeat</code>, the seat for one show.</p></details>
+
+<details class="check"><summary>You and Meera both ask for D4 at the same moment, with a lock per show. What happens, step by step?</summary>
+<p>One request takes the show's lock first, checks that D4 is available and marks it held. The other waits for the
+lock, then checks, finds D4 held, and is refused without changing anything.</p></details>
+
+<details class="check"><summary>Meera asks for D3 and D4; D4 is taken. With the optimistic version, she already won D3. What must happen to D3?</summary>
+<p>Her claim gives D3 back (a compare-and-set to empty, which bumps its version again) before reporting the failure.
+Otherwise a partial hold would leak: D3 held for a request that the user was told failed.</p></details>
+
+<details class="check"><summary>Why sort the seat ids before taking per-seat locks?</summary>
+<p>So every hold takes shared locks in the same order. Without it, one hold can take D4 and wait for D5 while another
+holds D5 and waits for D4: a deadlock. With a fixed order, the second hold waits for D4 before it holds anything.</p></details>
+
+<details class="check"><summary>The bank answers "paid" at 15:10:00 for a hold with <code>expiresAt</code> 15:10:00. Confirmed or refunded?</summary>
+<p>Refunded. A hold is live while now is before <code>expiresAt</code>, so at exactly 15:10:00 it has ended. Pick one
+boundary rule and test it, as the code does at 15:09:59 and 15:10:00.</p></details>
+
+<details class="check"><summary>Why does the service not hold the show's lock while calling the bank?</summary>
+<p>A bank call can take seconds. Every other hold, confirm and expiry for that show would wait behind it. The service
+checks under the lock, calls the bank without it, then takes the lock again and checks once more before
+confirming.</p></details>
+
+<details class="check"><summary>The app sends Pay twice with the same idempotency key. How many charges?</summary>
+<p>One. The service's map from key to answer returns the first answer to the second call, and the gateway also
+recognises the key. A second card is a new attempt and gets a new key.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a customer, an admin, a payment gateway.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "book two seats".</dd>
+  <dt>Show</dt><dd>One movie on one screen at one start time.</dd>
+  <dt>Seat / ShowSeat</dt><dd>A physical chair in a screen, and that chair for one show, which is where the status lives.</dd>
+  <dt>Hold</dt><dd>Seats kept for one customer for a short time while they pay. Here, a booking in the state pending payment.</dd>
+  <dt>expiresAt</dt><dd>The moment a hold ends, stored with it. The hold is live while now is before it.</dd>
+  <dt>Sweeper</dt><dd>A scheduled job that finds holds past their <code>expiresAt</code> and expires them.</dd>
+  <dt>Lazy expiry</dt><dd>Treating a stale hold as expired at the moment someone reads it, without waiting for the sweeper.</dd>
+  <dt>Payment gateway</dt><dd>The outside service that charges cards and other payment methods, and refunds them.</dd>
+  <dt>Webhook</dt><dd>A call from an outside system to yours when something happens, such as "payment succeeded".</dd>
+  <dt>Idempotency key</dt><dd>A value that marks a request as "the same one again", so repeating it has no extra effect.</dd>
+  <dt>Authorise / capture</dt><dd>Reserve money on a card, then take it later; an authorisation that is never captured is voided.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here <code>PricingStrategy</code>.</dd>
+  <dt>Decorator</dt><dd>A wrapper with the same interface that adds behaviour: here <code>MorningDiscount</code>.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition in square brackets that must be true for a transition to happen.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Deadlock</dt><dd>Two threads each waiting for a lock the other holds, so neither moves.</dd>
+  <dt>Optimistic locking</dt><dd>Read without a lock, and write only if a version number is still the one you read.</dd>
+  <dt>Version</dt><dd>A number that goes up by one on every write, so a writer can tell whether anyone wrote since it read.</dd>
+  <dt>Compare-and-set (CAS)</dt><dd>One atomic step: replace a value only if it is still the one you expected.</dd>
+  <dt>Constraint</dt><dd>A rule the database checks on every write, such as "unique".</dd>
+  <dt>Partial unique index</dt><dd>A unique index over only the rows that match a condition, such as active bookings.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="23-parking-lot.html"><div class="dir">← Previous</div><div class="name">23 · Design a parking lot</div></a>
+  <a class="next" href="25-room-booking.html"><div class="dir">Next →</div><div class="name">25 · Hotel and meeting-room booking</div></a>
+</div>
+
+</div>
+</body>
+</html>
