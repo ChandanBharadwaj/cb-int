@@ -31,3 +31,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 13 From classes to tables, APIs and services | `booking_schema.py`, `booking_api.py` |
 | 20 Design a vending machine | `vending_machine.py` |
 | 21 Design an ATM | `atm.py` |
+| 22 Design an elevator system | `elevator_system.py` |

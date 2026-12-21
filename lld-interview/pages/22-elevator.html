@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>22 · Design an elevator system — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/22-elevator.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design an elevator system</h1>
+<p class="subtitle">A building with several lifts, buttons on every floor and inside every car. It tests two decisions that
+are easy to mix up (which car answers a call, and in what order one car makes its stops), a car that must refuse to
+move with its doors open, and buttons pressed on many threads while the cars run on their own.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">Lift controllers in office and residential towers · the same "send a worker" shape in delivery, taxi and warehouse-robot dispatch</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design an elevator system">
+<p><strong>The problem.</strong> Design the control software for the lifts in one building. People press ▲ or ▼ in
+the hall of their floor, a car comes, they step in and press the floor they want. The system decides which car
+answers each call and the order in which each car makes its stops, so that people do not wait long and cars do not
+run up and down for nothing.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>The building has N floors (say 10) and M cars (say 3). Each car serves every floor.</li>
+  <li>A <em>hall call</em> is ▲ or ▼ pressed on a floor. Exactly one car is sent, and the button stays lit until a car opens its doors there going that way.</li>
+  <li>A <em>car call</em> is a floor button pressed inside a car. Only that car serves it.</li>
+  <li>A car never moves with its doors open, and never opens its doors between floors.</li>
+  <li>An emergency stop halts a moving car until it is reset. A car can be taken out of service for maintenance.</li>
+  <li>In fire mode, every car returns to the lobby and waits there with its doors open; hall buttons stop working.</li>
+  <li>The rule for choosing a car can change without rewriting the cars.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Buttons are pressed on many threads at once while every car runs on its own thread. No request may be lost or served twice.</li>
+  <li>Low average waiting time, and no call may wait forever.</li>
+  <li>The logic can be tested without hardware and without real time passing.</li>
+</ul>
+<p><strong>Out of scope.</strong> Motors, brakes, speed curves and door motors: assume a hardware layer that moves a
+car one floor when asked and reports "doors closed". Optimal scheduling (it is a hard problem; a good, swappable
+rule is enough). Displays beyond "which floor, which way". You have about 45 minutes: questions, classes, the main
+flows, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A <b>Building</b> owns the cars, a hall panel per floor and a <b>Dispatcher</b>. A hall press becomes a
+  <b>HallCall</b> (floor and direction); the dispatcher lights the button with one atomic <code>putIfAbsent</code>, so
+  two presses make one request, then asks a <b>DispatchStrategy</b> which car should take it and drops the call into
+  that car's <b>inbox</b>. Each <b>ElevatorCar</b> owns a <b>CarScheduler</b>: two sorted maps, stops to make going up
+  and stops to make going down, served in <b>LOOK</b> order (sweep one way, turn round at the last request). A car's
+  state has two halves, <b>motion</b> and <b>doors</b>, and each refuses illegal moves: no "go" while the doors are
+  open, no "open" while moving. Only the car's own thread touches its stops; everything else sends it commands.</p>
+  <div class="facts">
+    <div class="fact"><b>2 decisions</b><span>which car (the dispatcher's strategy) and which stop next (each car's scheduler).</span></div>
+    <div class="fact"><b>2 sorted maps</b><span>per car: up stops and down stops, so "next stop above" is one lookup.</span></div>
+    <div class="fact"><b>6 + 4 states</b><span>motion (idle, moving up, moving down, stopped, emergency, maintenance) and doors (closed, opening, open, closing).</span></div>
+    <div class="fact"><b>1 writer per car</b><span>other threads talk to a car only through its queue.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page uses earlier pages and does not teach them again; each link has a one-line
+  reminder where it is used. The round: <a href="02-lld-round.html#flow">how an LLD round runs</a> (page 02), and
+  the short card for this problem, <a href="01-topic-guide.html#t-22">elevator system</a> (page 01). Patterns:
+  <a href="08-behavioural-patterns.html#strategy">strategy</a>, <a href="08-behavioural-patterns.html#state">state</a>,
+  <a href="08-behavioural-patterns.html#observer">observer</a> and <a href="08-behavioural-patterns.html#command">command</a>
+  (page 08). Lifecycles: <a href="10-state-lifecycles.html#sm-words">states, events and guards</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a> and <a href="11-concurrency.html#tool-queue">blocking
+  queues</a> (page 11). Testing with a fake clock: <a href="12-contracts-testing.html#deterministic">deterministic
+  tests</a> (page 12). Heaps, for the request queues: <a href="../../dsa-interview/pages/12-heaps.html#median">two
+  heaps facing each other</a> (DSA page 12).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design an elevator" is one of the vaguest prompts in an LLD round. Spend the first minutes on questions: each
+  answer changes a class or a rule (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts
+  this way). Write the answers down, and say which one you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>How many floors and cars? Does every car serve every floor?</td><td>Decides whether you need a dispatcher at all, and whether some cars skip floors (zones, express cars).</td><td>10 floors (0 is the lobby), 3 cars, every car serves every floor.</td></tr>
+  <tr><td>Hall buttons ▲▼, or a keypad where you type your floor?</td><td>▲▼ means the system learns the destination only after boarding. A keypad (destination dispatch) knows it before.</td><td>▲▼ in the hall, floor buttons in the car. The keypad is an <a href="#extensions">extension</a>.</td></tr>
+  <tr><td>What is the capacity of a car? Is there a weight sensor?</td><td>A full car should pass hall calls by.</td><td>Ignore capacity in the core; the weight sensor is an extension.</td></tr>
+  <tr><td>Any express or service cars? A VIP mode?</td><td>Some cars then refuse some calls.</td><td>All cars equal. Service/VIP mode is an extension; maintenance mode is in.</td></tr>
+  <tr><td>What traffic matters most? Morning rush, lunch, evenings?</td><td>In a morning rush most people start at the lobby going up; a good rule for that is not the best rule at 3 p.m.</td><td>Mixed traffic, with the morning rush in the simulation.</td></tr>
+  <tr><td>What do we optimise: average wait, longest wait, energy?</td><td>Picks the cost function of the strategy.</td><td>Average wait first, and no call waits forever.</td></tr>
+  <tr><td>Emergencies: emergency stop, fire?</td><td>Adds states and a building-wide mode.</td><td>Both are in.</td></tr>
+  <tr><td>Threads: do buttons and cars run concurrently?</td><td>Decides how cars receive calls.</td><td>Yes. Each car has its own thread; presses arrive on any thread.</td></tr>
+</table>
+</div>
+<p>
+  A good follow-up question shows you think about failure: "What if a car breaks down while it holds calls?" Note it
+  and answer it later; this page does so in the <a href="#flows">emergency-stop flow</a> and the
+  <a href="#follow-ups">follow-ups</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. Listing them first keeps you from designing classes that nobody calls.
+</p>
+<div class="grid2">
+  <div class="card"><h4>Passenger in the hall</h4>
+    <ul><li>Press ▲ or ▼ and see it light.</li><li>See which car is coming (a lantern over its door).</li><li>Board a car going the right way.</li></ul></div>
+  <div class="card"><h4>Passenger in the car</h4>
+    <ul><li>Press a floor button; press "door open" to hold the doors.</li><li>See the floor and the direction on the display.</li><li>Press the alarm or the emergency stop.</li></ul></div>
+  <div class="card"><h4>Building operator and fire service</h4>
+    <ul><li>Switch the dispatch rule (rush hour, night).</li><li>Start fire recall, or the alarm starts it: every car to the lobby.</li><li>See live car positions and waiting times.</li></ul></div>
+  <div class="card"><h4>Maintenance engineer</h4>
+    <ul><li>Take a car out of service (only when it is idle and empty).</li><li>Reset an emergency stop.</li><li>Read the fault and maintenance log.</li></ul></div>
+</div>
+<p>
+  There are also <b>system actors</b>: the floor sensor ("car is level with floor 5"), the door sensor ("doors
+  closed", "something is in the way") and a clock that ticks. They are why the car's methods are small events such
+  as <code>arrive</code> and <code>closed</code>, and not one big <code>goTo(floor)</code>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the requirements (building, floor, car, button, call, door, direction) and keep the ones
+  that hold data or rules (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). A floor
+  holds nothing a car needs beyond its number, so it stays an <code>int</code>, not a class.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Building</code></td><td>cars, hall panels, the dispatcher, the clock</td><td>one tick for every car; fire recall</td></tr>
+  <tr><td><code>HallPanel</code></td><td>its floor</td><td>turn a ▲ or ▼ press into a hall call</td></tr>
+  <tr><td><code>Request</code>: <code>HallCall</code>, <code>CarCall</code></td><td>id, floor, (direction), time pressed</td><td>a stop someone asked for; the command object that travels to a car</td></tr>
+  <tr><td><code>Dispatcher</code></td><td>the lit buttons, calls waiting for a free car</td><td><b>which car</b> answers a hall call</td></tr>
+  <tr><td><code>DispatchStrategy</code></td><td>nothing (or a turn counter)</td><td>score the cars for one call</td></tr>
+  <tr><td><code>ElevatorCar</code></td><td>floor, heading, motion, doors, inbox</td><td>one step per tick; refuses illegal moves</td></tr>
+  <tr><td><code>CarScheduler</code></td><td>the stops: up map and down map</td><td><b>which stop next</b> for one car</td></tr>
+  <tr><td><code>Door</code></td><td>closed, opening, open, closing</td><td>its own small state machine</td></tr>
+  <tr><td><code>CarListener</code></td><td>whatever the display needs</td><td>be told of each floor and door change</td></tr>
+</table>
+</div>
+<p>
+  The two kinds of request differ in one field, and it matters. A <dfn>hall call</dfn> is pressed on a floor and has
+  a direction: "someone on 6 wants to go down". Any car may answer it, but only while going down, or when turning
+  round at 6. A <dfn>car call</dfn> is pressed inside a car and has only a floor: "stop at 1". Only that car can serve
+  it, so it never goes through the dispatcher.
+</p>
+<figure class="viz" data-viz="p22-classes" data-title="The classes of the elevator system"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read the diagram by columns. On the left, the classes that <b>choose</b>: a hall panel calls the dispatcher, which
+  asks its strategy. In the middle, the classes that <b>move</b>: the building owns the cars, and each car owns its
+  scheduler and its door. On the right, what a car <b>tells</b> (listeners) and <b>holds</b> (requests). Keep the two
+  decisions in two places: the dispatcher never orders a car's stops, and a car never picks which hall calls it gets.
+</p>
+
+<h3 id="queues">The request queue of one car: two sorted maps</h3>
+<p>
+  A car going up at floor 3 needs one answer again and again: "what is my next stop above 3?" A plain list of
+  requests answers it by scanning every entry. A list sorted by time (first come, first served) answers the wrong
+  question, as the <a href="#stop-order">next section</a> shows.
+</p>
+<p>
+  So each car keeps two <dfn>sorted maps</dfn> (maps whose keys stay in order, so "the next key above 3" is one
+  lookup): <code>up</code>, floor to the requests to serve while going up, and <code>down</code>, the same for going
+  down. A hall call goes into the map of its direction. A car call goes into <code>up</code> if its floor is above the
+  car, <code>down</code> if below. In Java the map is a <code>TreeMap</code>, a red-black tree, so
+  <code>higherKey(3)</code> costs O(log n), because it walks one path from the root down. With ten floors any
+  structure is fast; the point is that the code reads like the rule.
+</p>
+<p>
+  The other classic answer is a <dfn>min-heap</dfn> of up stops and a <dfn>max-heap</dfn> of down stops (a heap is a
+  tree that keeps its smallest, or largest, item on top). The car going up pops the smallest floor above it. It is the
+  same "two heaps facing each other" shape as the running median on
+  <a href="../../dsa-interview/pages/12-heaps.html#median">DSA page 12</a>, and Java's
+  <a href="../../dsa-interview/pages/12-heaps.html#java"><code>PriorityQueue</code></a> provides it. Heaps are fine when
+  you only ever take the next stop; sorted maps also answer "is there anything above me at all?", "remove floor 5"
+  and "what is the farthest stop?", which this design needs.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the requirements.
+  Watch which actors take part: a hall call goes through the dispatcher and its strategy; a car call goes straight to
+  one car.
+</p>
+<figure class="viz" data-viz="p22-flows" data-title="Four flows through the system"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Hall call.</b> The button is lit in one atomic step; the strategy scores the cars from snapshots; the call goes into the chosen car's inbox; the car files it in its down map and serves it.</li>
+  <li><b>Car call.</b> No dispatcher. The car files the floor by comparing it with its own floor, closes its doors, and only then moves.</li>
+  <li><b>Call on this floor.</b> The car checks "a stop where I stand?" before "work above or below?", so it opens instead of leaving.</li>
+  <li><b>Emergency stop.</b> The car freezes and hands its hall calls back to the dispatcher; its car calls stay, because the people are inside.</li>
+</ol>
+<p>
+  Notice that the dispatcher sends a command and returns. It does not wait for the car and does not edit the car's
+  maps. That one rule is what makes the <a href="#concurrency">concurrency</a> simple.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="stop-order">Which stop next: FCFS, SCAN and LOOK</h3>
+<p>
+  Start with one car. Six people have pressed buttons: floors 6, 1, 5, 2, 0 and 3, in that order, and the car stands
+  at 4. In what order should it stop?
+</p>
+<ul>
+  <li><dfn>FCFS</dfn> (first come, first served) visits them in the order pressed: 4 → 6 → 1 → 5 → 2 → 0 → 3. It
+  sounds fair, but it rides past floor 5 on the way to 6 and comes back for it later. 19 floors of travel.</li>
+  <li><dfn>SCAN</dfn> sweeps one way to the <em>end of the building</em>, then sweeps back. It never zig-zags, but it
+  rides up to floor 9 although nobody asked for 7, 8 or 9. 14 floors.</li>
+  <li><dfn>LOOK</dfn> sweeps one way and <em>turns round at the last request</em> in that direction. Up to 6, then
+  down to 0. 8 floors.</li>
+</ul>
+<figure class="viz" data-viz="p22-orders" data-title="One car, one request list, three stop orders"
+        data-hint="Play LOOK, then pick FCFS and watch it pass floors it will come back for."></figure>
+<p>
+  The names come from disk scheduling, where a read head serves requests for tracks; SCAN is often called "the
+  elevator algorithm" for that reason. Lifts use the LOOK idea: they do not ride to the roof for nobody. On this
+  list, the average wait drops from 17.5 ticks with FCFS to 10.8 with LOOK (a <dfn>tick</dfn> is one step of the
+  simulation: one floor of travel, or one door step).
+</p>
+<p>
+  <b>Why FCFS is bad.</b> It wastes floors, and it is not even fair in the way it promises. The person on floor 5,
+  who pressed third, watches the car go past their floor twice. And under steady traffic FCFS keeps the car crossing
+  the whole building, so everyone waits longer. LOOK does not make anyone wait forever: every sweep ends, and each request is
+  reached on the sweep that heads its way. Its weak spot is the far end of the building, which waits for a whole
+  round trip; a dispatcher with several cars fixes that, as the next section shows.
+</p>
+<p>
+  Each order is a class behind one interface, <code>CarScheduler</code>: <code>Look</code> (with a SCAN flag) and
+  <code>Fcfs</code>. That is the <a href="08-behavioural-patterns.html#strategy">strategy pattern</a> (page 08): an
+  interface for one decision, so the way it is made can be swapped. The comparison above runs the real classes.
+</p>
+
+<h3 id="dispatch">Which car: dispatch strategies</h3>
+<p>
+  With three cars, a hall call needs a car before it needs a stop order. The <code>Dispatcher</code> asks a
+  <code>DispatchStrategy</code>, which scores every available car and returns the cheapest. Three versions:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Strategy</th><th>Cost of sending car c to a call at floor f</th><th>Where it goes wrong</th></tr>
+  <tr><td><b>Nearest car</b></td><td>|c.floor − f|</td><td>Ignores where the car is going. A car one floor below you but heading down to the basement with three stops is "nearest".</td></tr>
+  <tr><td><b>Same direction</b> (nearest car moving the right way)</td><td>Idle car: the distance. Car already heading to f, the same way as the call: the distance. Any other car: floors to finish its run and come back. Plus 2 ticks for every stop it has planned.</td><td>It is an estimate. A call can be given to a car that then picks up many car calls on the way.</td></tr>
+  <tr><td><b>Round robin</b></td><td>none: the next car in turn</td><td>Ignores positions entirely. A baseline to beat, and sometimes not as bad as it sounds, because it spreads work.</td></tr>
+</table>
+</div>
+<p>
+  The second one is the shape interviewers hope to hear. It is an <dfn>estimated time of arrival</dfn>: the cost of
+  each car is how many ticks until it could open its doors at your floor, following the route it already has.
+  A car moving up from 3 is cheap for a ▲ call at 7, and expensive for a ▼ call at 2, because it must finish going up
+  first.
+</p>
+<figure class="viz" data-viz="p22-sim" data-title="A live building: ten floors, three cars"
+        data-hint="Watch the mixed traffic, then switch to Morning rush and compare the strategies in the table."></figure>
+<p>
+  The table under the simulation runs 300 ticks of the same riders for each strategy, so the comparison is fair. In
+  the Java demo (one seed, 600 ticks of mixed traffic), the average wait is 8.6 ticks for nearest car, 6.8 for round
+  robin and 5.1 for same direction. Nearest car loses even to round robin there, because it keeps sending the same
+  car, which is often nearest only because it is busy nearby. Same direction travels more floors than nearest car:
+  shorter waits cost energy, a trade-off worth saying out loud.
+</p>
+<div class="note"><p>
+  Real group controllers in large buildings use richer cost functions than these, and some re-assign a call while it
+  waits if a better car becomes free. You do not need that in the interview. Say "the strategy is an interface; this
+  one estimates arrival time; I can swap it" and move on.
+</p></div>
+
+<h3 id="pattern-state">State, for the car</h3>
+<p>
+  What goes wrong without it: <code>moveUp()</code>, <code>openDoors()</code> and <code>emergencyStop()</code> each
+  start with a tangle of <code>if (moving &amp;&amp; !doorsOpen &amp;&amp; !inService …)</code>, and "can the doors
+  open now?" has no single answer in the code. The <a href="08-behavioural-patterns.html#state">state pattern</a>
+  (page 08) and a transition table (<a href="10-state-lifecycles.html#impl-enum">page 10</a>) both fix it by naming
+  the states and listing the legal moves.
+</p>
+<p>
+  This design uses <b>enums with a transition table</b>, not a class per state. The car's behaviour hardly differs by
+  state (every state moves, opens or waits, driven by the scheduler); what differs is which moves are allowed. That
+  is the case page 10 recommends a table for (<a href="10-state-lifecycles.html#impl-compare">page 10 compares the
+  two</a>). The state machine itself is in <a href="#states">its own section</a>.
+</p>
+
+<h3 id="other-patterns">Observer, command, and alternatives rejected</h3>
+<ul>
+  <li><b>Observer, for displays.</b> The floor display inside the car, the lantern over each hall door and a
+  telemetry logger all want to hear "car B reached 5, going up". The car keeps a list of <code>CarListener</code>s
+  and calls each one (<a href="08-behavioural-patterns.html#observer">page 08</a>). Adding a display touches no car
+  code.</li>
+  <li><b>Command, for requests.</b> A press becomes an object (<code>Assign</code>, <code>Press</code>,
+  <code>EmergencyStop</code>) put in the car's queue and executed later by the car's own thread
+  (<a href="08-behavioural-patterns.html#command-queue">page 08, commands in a queue</a>). The caller and the car
+  never run the car's code at the same time.</li>
+</ul>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Two places for two decisions: dispatcher (which car) and scheduler (which stop)</td><td>Each can change alone: a new dispatch rule does not touch stop order.</td><td>One big <code>ElevatorController</code> with every rule: each change risks every other rule.</td></tr>
+  <tr><td>Commands into a per-car queue</td><td>One writer per car; no locks around the stop maps.</td><td>A lock on each car taken by the dispatcher and the button threads: works, but every caller must get it right, and a slow listener holds up presses.</td></tr>
+  <tr><td>The building's clock is a <code>tick()</code> method</td><td>Tests run 600 ticks in milliseconds and give the same result every time (<a href="12-contracts-testing.html#deterministic">page 12</a>).</td><td><code>Thread.sleep</code> and the wall clock inside the car: slow, flaky tests.</td></tr>
+  <tr><td>A floor is an <code>int</code></td><td>It has no behaviour of its own.</td><td>A <code>Floor</code> class holding its buttons and cars: two-way links that every move must update.</td></tr>
+  <tr><td>A plain <code>Building</code> object</td><td>Tests build as many as they like.</td><td>A <a href="06-creational-patterns.html#singleton-not">singleton</a> "because there is one building".</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine of a car</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> is a condition that must be true for the arrow to be taken
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary).
+</p>
+<p>
+  A car's state has two halves that change at different times: its <b>motion</b> and its <b>doors</b>. Drawing them
+  as one machine gives 6 × 4 combinations, most of them illegal. Drawing them as two small machines that check each
+  other is clearer, and the safety rules become two guards:
+</p>
+<ul>
+  <li>The motion arrows "go up", "go down" and "no work" need <b>[doors closed]</b>.</li>
+  <li>The door arrow "open" needs <b>[car stopped]</b>.</li>
+</ul>
+<figure class="viz" data-viz="p22-states" data-title="Motion and doors: two machines that check each other"
+        data-hint="Do a full stop: Call, Open, Opened, Close, Closed, Go up. Then try Go up with the doors open."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Motion state</th><th>Meaning</th><th>Legal next states</th></tr>
+  <tr><td><b>Idle</b></td><td>parked at a floor, no work, doors closed</td><td>Stopped (a call arrives), Maintenance</td></tr>
+  <tr><td><b>Stopped</b></td><td>at a floor with work to do; the only state in which doors may open</td><td>Moving up, Moving down [doors closed]; Idle [doors closed, no work]</td></tr>
+  <tr><td><b>Moving up / Moving down</b></td><td>between floors</td><td>Stopped (arrive), Emergency</td></tr>
+  <tr><td><b>Emergency</b></td><td>halted by the stop switch; doors stay shut</td><td>Stopped (reset)</td></tr>
+  <tr><td><b>Maintenance</b></td><td>out of service; the dispatcher skips it</td><td>Idle (release)</td></tr>
+</table>
+</div>
+<p>
+  The doors cycle Closed → Opening → Open → Closing → Closed, and Closing → Opening when the door sensor sees
+  something in the way. Moving up never goes straight to Moving down: a car stops before it reverses.
+</p>
+<p>
+  Three rules make these tables safe (<a href="10-state-lifecycles.html#illegal-refuse">page 10</a> explains each):
+  <b>refuse, never ignore</b> (an illegal event returns a reason that is logged); <b>allow-list, not deny-list</b> (a
+  move not in the table is refused); <b>test every pair</b>. The Java and Python files try all 36 motion pairs and 16
+  door pairs against the tables, and 36 of the 52 are refused.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  Picture the real thing. People on every floor press buttons whenever they like; that is many threads. Each car runs
+  its own loop on its own thread: read commands, take one step, repeat. What is shared?
+</p>
+<ul>
+  <li><b>The lit buttons.</b> Many threads press, and cars turn lights off.</li>
+  <li><b>Each car's stop maps.</b> Button threads add stops; the car's thread reads and removes them every tick.</li>
+  <li><b>The dispatcher's view of the cars.</b> The strategy reads every car's floor and heading while the cars move.</li>
+</ul>
+<h3 id="race-button">Race 1: two presses of the same button</h3>
+<p>
+  "Is 7▲ lit? If not, light it and send a car" is two steps. Two people pressing at once can both see "not lit", and
+  two cars come. That is a <a href="11-concurrency.html#race-kinds">check-then-act race</a> (page 11). The fix is to
+  make the check and the light one atomic step: <code>ConcurrentHashMap.putIfAbsent</code> returns the request already
+  there, or stores yours (<a href="11-concurrency.html#tool-chm">page 11</a> covers the class). In Python, a lock
+  around both steps.
+</p>
+<figure class="viz" data-viz="p22-race" data-title="Two threads press 7▲ at the same moment"
+        data-hint="Play Check, then light, then putIfAbsent, and count the cars sent."></figure>
+<h3 id="race-maps">Race 2: a button thread editing a car's stops</h3>
+<p>
+  If the dispatcher wrote into car B's <code>TreeMap</code> while B's thread walks it, Java throws
+  <code>ConcurrentModificationException</code> on a good day and corrupts the tree on a bad one. The fix is a
+  <dfn>single writer</dfn>: only the car's own thread touches its maps. Everyone else puts a command in the car's
+  <code>BlockingQueue</code> (a thread-safe queue a consumer can wait on), and the car drains the queue at the start
+  of each tick. This is the producer-consumer shape from <a href="11-concurrency.html#tool-queue">page 11</a>: many
+  producers (buttons), one consumer per car.
+</p>
+<h3 id="race-stale">Race 3: the dispatcher's view is old</h3>
+<p>
+  The strategy reads car A at floor 4 going up and sends it a 5▲ call. By the time A drains its queue, it has moved
+  through 5. Nothing is lost: the car files the call using its <em>own, current</em> floor and heading, not the
+  dispatcher's guess, so 5▲ stays in its up map and is served on the next upward sweep. Only the choice was worse
+  than it looked. Each car publishes an immutable <code>Status</code> snapshot (a record in a <code>volatile</code>
+  field) after every tick, so the strategy always reads a consistent floor, heading and stop count, even if a tick
+  old. If a car becomes unavailable before it reads the call (an emergency stop), it hands the call back to the
+  dispatcher.
+</p>
+<p>
+  The rule behind all three: <b>a decision made on old data may be worse, but must never be wrong</b>. Correctness
+  lives with the owner of the data (the car places its own stops); the dispatcher only gives advice.
+</p>
+<p>
+  This is checked, not assumed. The real-thread test in <code>ElevatorSystem.java</code> starts three car threads and
+  six button threads that make 2,400 random presses (hall and car calls). It asserts that every request id was
+  served, none twice, nothing extra, and every hall light went out. With <code>putIfAbsent</code> replaced by "get,
+  then put", it failed on three of five runs we tried, with "two requests were live for button 6 DOWN". With the
+  queue bypassed (the button thread adding to the car's map directly), every run we tried died with
+  <code>ConcurrentModificationException</code>. The Python file runs the same test with four threads; the GIL does
+  not make "check, then light" atomic (<a href="11-concurrency.html#py-gil">page 11</a> explains why).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of most rounds is "now add …". A good answer names the classes that change and the ones that do not,
+  before writing code (<a href="02-lld-round.html#step-extend">page 02</a>). The diagram does that for five common
+  extensions.
+</p>
+<figure class="viz" data-viz="p22-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Destination dispatch.</b> Destination dispatch systems exist in many modern high-rise buildings: you type
+  your floor on a keypad in the lobby, and a screen tells you which car to take. The dispatcher now knows each
+  rider's destination before boarding, so it can group people going to nearby floors into one car. A hall call
+  becomes a <code>DestinationCall(from, to)</code>; the cars and their schedulers do not change.</li>
+  <li><b>Service or VIP mode.</b> A <code>CarMode</code> enum on the car. In SERVICE the car ignores hall calls and
+  answers only its own panel; in VIP it takes one rider non-stop. The dispatcher already skips unavailable cars, so
+  the strategies do not change.</li>
+  <li><b>Energy-saving parking.</b> A <code>ParkingPolicy</code> strategy decides where idle cars wait: at the lobby
+  before a morning rush, spread over the building at midday, or where they are, to save energy at night. The
+  dispatcher sends a parked car a plain stop.</li>
+  <li><b>Weight sensor.</b> A <code>LoadSensor</code> per car. Nearly full: the car passes hall calls and hands them
+  back to the dispatcher. Overloaded: the door refuses to close (one more guard). The strategy's cost adds a penalty
+  for full cars.</li>
+  <li><b>Fire mode.</b> Many countries' lift codes require something like it, so expect it in a "hard" round. A
+  <code>FireService</code> listens to the alarm (an observer) and starts recall: hall buttons go dark, each car cancels
+  its stops, goes to the lobby without stopping (reversing at the next floor if it was heading away) and holds its
+  doors open. This page's code already does it.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/22-elevator/ElevatorSystem.java</code>, and one Python
+  file, <code>lld-interview/code-py/22-elevator/elevator_system.py</code>. Run them with
+  <code>java -ea ElevatorSystem.java</code> and <code>python3 elevator_system.py</code>. These are the parts worth
+  showing in an interview.
+</p>
+<p class="code-title">LOOK: two sorted maps, and the rules that use them (Java)</p>
+<pre class="code"><code>static final class Look implements CarScheduler {
+    final TreeMap&lt;Integer, List&lt;Request&gt;&gt; up = new TreeMap&lt;&gt;(), down = new TreeMap&lt;&gt;();
+
+    public void add(Request r, int floor, Direction heading, boolean passing) {
+        Direction s;
+        if (r instanceof HallCall h) s = h.dir();                     // a hall call is served going its way
+        else if (r.floor() &gt; floor) s = Direction.UP;
+        else if (r.floor() &lt; floor) s = Direction.DOWN;
+        else if (passing) s = heading.flip();                         // too late to stop: on the way back
+        else s = heading == null ? Direction.UP : heading;            // this floor: open again
+        side(s).computeIfAbsent(r.floor(), k -&gt; new ArrayList&lt;&gt;()).add(r);
+    }
+
+    public boolean workAhead(int f, Direction h) {
+        if (h == null) return false;
+        return h == Direction.UP ? up.higherKey(f) != null || down.higherKey(f) != null
+                                 : up.lowerKey(f) != null || down.lowerKey(f) != null;
+    }
+
+    /** The car has just moved into floor f: stop if someone wants this floor going our way,
+        or if we turn round here and someone wants the other way. */
+    public boolean stopHere(int f, Direction h) {
+        return side(h).containsKey(f) || (turnsHere(f, h) &amp;&amp; side(h.flip()).containsKey(f));
+    }
+
+    public Decision decide(int f, Direction h) {
+        if (isEmpty()) return new Decision(Action.REST, null);
+        if (h == null) { /* idle: open here, or head for the oldest request */ }
+        if (side(h).containsKey(f)) return new Decision(Action.OPEN, h);
+        if (keepGoing(f, h)) return new Decision(Action.MOVE, h);
+        Direction o = h.flip();
+        if (side(o).containsKey(f)) return new Decision(Action.OPEN, o);
+        return new Decision(Action.MOVE, o);                          // what is left lies the other way
+    }
+}</code></pre>
+<p>
+  <code>turnsHere</code> is the only line that differs between LOOK and SCAN: LOOK turns when there is no work
+  ahead, SCAN when it reaches the end floor. Notice the order in <code>decide</code>: "a stop where I stand" is
+  checked before "work ahead", which is what handles a call on the car's own floor.
+</p>
+<p class="code-title">The car: guarded state changes and one tick (Java)</p>
+<pre class="code"><code>boolean setMotion(Motion to) {
+    String why = null;
+    if (!MOTION.get(motion).contains(to)) why = "no " + motion + " -&gt; " + to + " transition";
+    else if ((to == Motion.MOVING_UP || to == Motion.MOVING_DOWN || to == Motion.IDLE || to == Motion.MAINTENANCE)
+             &amp;&amp; doors != Doors.CLOSED) why = to + " refused: doors are " + doors;
+    if (why != null) { lastRefusal = why; return false; }
+    motion = to;
+    return true;
+}
+
+boolean setDoors(Doors to) {
+    String why = null;
+    if (!DOORS.get(doors).contains(to)) why = "no " + doors + " -&gt; " + to + " transition";
+    else if (to == Doors.OPENING &amp;&amp; motion != Motion.STOPPED) why = "doors stay shut while " + motion;
+    if (why != null) { lastRefusal = why; return false; }
+    doors = to;
+    for (CarListener l : b.listeners) l.onDoors(this, to);
+    return true;
+}
+
+/* ----- one tick: read the inbox, then take one step ----- */
+void tick() {
+    for (Command c; (c = inbox.poll()) != null; ) handle(c);
+    switch (motion) {
+        case EMERGENCY, MAINTENANCE -&gt; { }
+        case MOVING_UP, MOVING_DOWN -&gt; moveOneFloor();
+        case STOPPED, IDLE -&gt; atFloor();
+    }
+    assert !(motion == Motion.MOVING_UP || motion == Motion.MOVING_DOWN) || doors == Doors.CLOSED : "moving with doors " + doors;
+    publish();
+}</code></pre>
+<p class="code-title">The dispatcher: one lit button is one request (Java)</p>
+<pre class="code"><code>HallCall hallCall(int floor, Direction dir, Rider rider) {
+    if (fireMode || floor &lt; 0 || floor &gt;= b.floors) return null;
+    if ((dir == Direction.UP &amp;&amp; floor == b.floors - 1) || (dir == Direction.DOWN &amp;&amp; floor == 0)) return null;
+    HallCall fresh = new HallCall(b.ids.incrementAndGet(), floor, dir, b.now, new CopyOnWriteArrayList&lt;&gt;());
+    if (rider != null) fresh.riders().add(rider);
+    HallCall old = lit.putIfAbsent(new Button(floor, dir), fresh);
+    if (old != null) {                                               // already lit: same request
+        if (rider != null) old.riders().add(rider);
+        return old;
+    }
+    assign(fresh);
+    return fresh;
+}
+
+void assign(HallCall call) {
+    if (fireMode) return;
+    List&lt;Car.Status&gt; view = new ArrayList&lt;&gt;();
+    for (Car c : b.cars) view.add(c.status);                        // snapshots: may be a tick old
+    int id = strategy.choose(call, view);
+    if (id &lt; 0) waiting.add(call);
+    else b.cars.get(id).send(new Assign(call));
+}</code></pre>
+<p class="code-title">Same direction: an estimate of arrival time (Java)</p>
+<pre class="code"><code>static int cost(Car.Status c, HallCall call) {
+    int f = call.floor(), cur = c.floor(), dist;
+    Direction h = c.heading();
+    boolean moving = c.motion() == Motion.MOVING_UP || c.motion() == Motion.MOVING_DOWN;
+    if (h == null) dist = Math.abs(f - cur);
+    else if (h == call.dir() &amp;&amp; (h == Direction.UP ? f &gt; cur || (f == cur &amp;&amp; !moving) : f &lt; cur || (f == cur &amp;&amp; !moving)))
+        dist = Math.abs(f - cur);                                   // on the way
+    else {
+        Integer far = c.farthest();
+        int turn = h == Direction.UP ? Math.max(far == null ? cur : far, Math.max(f, cur))
+                                     : Math.min(far == null ? cur : far, Math.min(f, cur));
+        dist = Math.abs(turn - cur) + Math.abs(turn - f);           // finish the run, then come back
+    }
+    return dist + 2 * c.pending();
+}</code></pre>
+<details>
+<summary>The same scheduler, car tick and dispatcher in Python</summary>
+<pre class="code"><code>class Look:
+    def add(self, r: Request, floor: int, heading: Direction | None, passing: bool) -&gt; None:
+        if isinstance(r, HallCall):
+            s = r.dir                                   # a hall call is served going its way
+        elif r.floor &gt; floor:
+            s = Direction.UP
+        elif r.floor &lt; floor:
+            s = Direction.DOWN
+        elif passing:
+            s = heading.flip()                          # too late to stop: on the way back
+        else:
+            s = heading or Direction.UP                 # this floor: open again
+        self.side(s).setdefault(r.floor, []).append(r)
+
+    def stop_here(self, f: int, h: Direction) -&gt; bool:
+        return f in self.side(h) or (self.turns_here(f, h) and f in self.side(h.flip()))
+
+
+class Car:
+    def set_motion(self, to: Motion) -&gt; bool:
+        why = None
+        if to not in MOTION_NEXT[self.motion]:
+            why = f"no {self.motion.name} -&gt; {to.name} transition"
+        elif to in (*MOVING, Motion.IDLE, Motion.MAINTENANCE) and self.doors is not Doors.CLOSED:
+            why = f"{to.name} refused: doors are {self.doors.name}"
+        if why:
+            self.last_refusal = why
+            return False
+        self.motion = to
+        return True
+
+
+class Dispatcher:
+    def hall_call(self, floor: int, d: Direction, rider: Rider | None = None) -&gt; HallCall | None:
+        ...
+        with self.lock:                                 # check and light in one step
+            old = self.lit.get((floor, d))
+            if old is not None:                         # already lit: same request
+                if rider:
+                    old.riders.append(rider)
+                return old
+            call = HallCall(next(b.ids), floor, d, b.now, [rider] if rider else [])
+            self.lit[(floor, d)] = call
+        self.assign(call)
+        return call</code></pre>
+<p>Python has no <code>TreeMap</code>, so the up and down maps are plain dicts and "is there a stop above f?" scans
+the keys: at most ten here. For a very tall building, keep sorted key lists with <code>bisect</code>, or a min-heap
+and a max-heap with <code>heapq</code>. The car's inbox is a <code>queue.SimpleQueue</code>, and
+<code>match</code> on the command dataclasses plays the part of Java's sealed <code>switch</code>.</p>
+</details>
+<p>
+  The demo <code>main</code> runs, with a deterministic clock (ticks, never the wall clock): the hall-call flow with
+  exact tick numbers; a call on the floor of an idle car (doors open, zero floors travelled); a duplicate press; a car
+  call for the floor the car is passing (served after the turn); an emergency stop that freezes the car and moves its
+  hall call to another car; every pair of both transition tables; fire recall; FCFS, SCAN and LOOK on the list from
+  this page; the three strategies on the same random traffic; and the real-thread test.
+</p>
+<p class="code-title">What ElevatorSystem.java prints</p>
+<pre class="code"><code>flow: 6 down goes to B (idle, 2 floors away); doors open at tick 3; rider reaches 1 at tick 10: OK
+edge cases: call on this floor, duplicate press, passing floor, emergency stop, 36 illegal transitions refused, fire recall: OK
+  FCFS floors 19  average wait 17.5 ticks  last stop at tick 30
+  SCAN floors 14  average wait 14.8 ticks  last stop at tick 25
+  LOOK floors  8  average wait 10.8 ticks  last stop at tick 19
+stop order: start 4, requests 6 1 5 2 0 3; FCFS 19 floors, SCAN 14, LOOK 8: OK
+  nearest car     riders 156  average wait 8.6  average ride 8.3  floors 614
+  same direction  riders 156  average wait 5.1  average ride 7.4  floors 758
+  round robin     riders 156  average wait 6.8  average ride 6.9  floors 916
+dispatch: same riders for each strategy; same direction waits least: OK
+threads: 2400 presses from 6 threads became 1492 requests; 3 car threads served each exactly once: OK
+ElevatorSystem: OK</code></pre>
+<p>
+  The number of requests in the thread test changes from run to run: how many presses join an already-lit button
+  depends on timing. The Python file prints the same lines; its random numbers come from a different generator, so
+  the strategy figures differ a little, while every deterministic figure (ticks, floors, the FCFS/SCAN/LOOK table)
+  is identical. The widgets on this page run the same rules in JavaScript and give the same FCFS/SCAN/LOOK numbers.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  The controller runs in the building and keeps its live state in memory: it must keep working when the network is
+  down. What goes to a server is history and commands: telemetry for "how long do people wait at 9 a.m.?",
+  maintenance logs, and a building-management API. (<a href="13-classes-to-tables.html">Page 13</a> covers the mapping
+  rules used here.)
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE buildings (id uuid PRIMARY KEY, name text NOT NULL, floors int NOT NULL CHECK (floors &gt; 1));
+CREATE TABLE cars (
+  building_id uuid NOT NULL REFERENCES buildings,
+  car         text NOT NULL,                                   -- 'A'
+  mode        text NOT NULL DEFAULT 'NORMAL' CHECK (mode IN ('NORMAL', 'MAINTENANCE', 'SERVICE')),
+  PRIMARY KEY (building_id, car)
+);
+CREATE TABLE hall_calls (                                      -- one row per request, for wait-time reports
+  building_id uuid   NOT NULL REFERENCES buildings,
+  id          bigint NOT NULL,                                 -- the controller's own request id
+  floor       int    NOT NULL,
+  direction   text   NOT NULL CHECK (direction IN ('UP', 'DOWN')),
+  pressed_at  timestamptz NOT NULL,
+  car         text,
+  served_at   timestamptz,
+  PRIMARY KEY (building_id, id)                                -- an upload sent twice is stored once
+);
+CREATE INDEX ON hall_calls (building_id, pressed_at);
+CREATE TABLE car_events (                                      -- telemetry: append-only
+  building_id uuid NOT NULL, car text NOT NULL, seq bigint NOT NULL,
+  at          timestamptz NOT NULL,
+  floor       int  NOT NULL,
+  motion      text NOT NULL,
+  doors       text NOT NULL,
+  PRIMARY KEY (building_id, car, seq)
+);
+CREATE TABLE maintenance_log (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  building_id uuid NOT NULL, car text NOT NULL,
+  opened_at   timestamptz NOT NULL,
+  closed_at   timestamptz,
+  kind        text NOT NULL,                                   -- 'EMERGENCY_STOP', 'SERVICE', 'DOOR_FAULT'
+  notes       text,
+  FOREIGN KEY (building_id, car) REFERENCES cars
+);</code></pre>
+<p>
+  The keys are the idea to say out loud. The controller numbers its own requests and events; when an upload is
+  retried after a lost reply, the primary key turns the second insert into a no-op (<code>ON CONFLICT DO
+  NOTHING</code>). That sequence number is an <a href="10-state-lifecycles.html#idem-keys">idempotency key</a> the
+  controller already has.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>GET /buildings/{id}/cars</code></td><td>lobby screen, operator</td><td>Live floor, heading, motion and doors per car.</td></tr>
+  <tr><td><code>POST /buildings/{id}/cars/{car}/service</code></td><td>engineer</td><td>Ask to take a car out of service. 202 Accepted: the controller does it when the car is idle and empty; the reply links to the request's status. 409 if the car is in emergency stop.</td></tr>
+  <tr><td><code>POST /buildings/{id}/fire-recall</code></td><td>fire panel, operator</td><td>Start or end recall. Carries an <code>Idempotency-Key</code>, so a repeated click does not toggle it twice (<a href="13-classes-to-tables.html#rest-idem">page 13</a>).</td></tr>
+  <tr><td><code>PUT /buildings/{id}/dispatch-strategy</code></td><td>operator</td><td>Switch the strategy, for example to a morning-rush rule at 8 a.m.</td></tr>
+  <tr><td><code>POST /buildings/{id}/telemetry</code></td><td>the controller</td><td>Batches of hall calls and car events with their sequence numbers. Replays are ignored.</td></tr>
+  <tr><td><code>GET /buildings/{id}/waits?from=&amp;to=</code></td><td>building manager</td><td>Average and 95th-percentile wait per hour, from <code>hall_calls</code>.</td></tr>
+  <tr><td><code>GET</code> / <code>POST /buildings/{id}/cars/{car}/maintenance-log</code></td><td>engineer</td><td>Read and add entries.</td></tr>
+</table>
+</div>
+<p>
+  Notice that no endpoint presses a hall button or moves a car. Commands that change a car's behaviour go in as
+  requests the controller accepts or refuses by the same state rules; the API never reaches past them.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>One class for both decisions</strong>, so changing "which car" breaks "which stop next".</li>
+  <li><strong>A single FIFO list of floors per car</strong>, which makes the car zig-zag and pass floors it later comes back for.</li>
+  <li><strong>Treating hall calls and car calls alike</strong>: forgetting that a hall call has a direction (the ▼ caller must not board a car going up) and a car call does not.</li>
+  <li><strong>"Nearest car" as the only strategy</strong>, without noticing that the nearest car may be moving away.</li>
+  <li><strong>No guard between motion and doors</strong>: nothing in the code stops "move" while the doors are open.</li>
+  <li><strong>Checking "work ahead?" before "a stop where I stand?"</strong>, so an idle car called to its own floor leaves, or never opens.</li>
+  <li><strong>A light that two presses can light twice</strong>: check-then-act on the lit buttons, two cars for one call.</li>
+  <li><strong>Button threads editing a car's stop list</strong> while the car's thread walks it.</li>
+  <li><strong>Trusting the dispatcher's view</strong> to place a stop, when the car has moved since.</li>
+  <li><strong>Losing hall calls when a car stops for an emergency</strong>, instead of handing them back.</li>
+  <li><strong><code>Thread.sleep</code> and the wall clock in the car</strong>, so tests are slow and flaky; a <code>tick()</code> is enough.</li>
+  <li><strong>Over-building physics</strong>: speed curves, acceleration and motor control are out of scope.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer below is the length you would say out
+  loud.
+</p>
+
+<details class="sol" id="q-starvation"><summary><span class="badge medium">medium</span> Can a call wait forever? · follow-up</summary>
+<div class="sol-body">
+<p>"Not with LOOK in one car: every sweep ends at the last request that way, and each request is reached on the
+first sweep heading its way, so the wait is bounded by about two trips across the building plus the stops. With
+several cars, the dispatcher assigns every call to some car, and a call whose car becomes unavailable is handed
+back and assigned again; calls with no free car wait in a queue that is retried every tick."</p>
+<p>"Long waits are still possible at rush hour. I would watch the age of the oldest waiting call and, past a limit,
+give it a high cost penalty in the strategy, or re-assign it to an idle car. And I would report the 95th-percentile
+wait, not only the average."</p>
+</div></details>
+
+<details class="sol" id="q-heap-vs-tree"><summary><span class="badge easy">easy</span> Why sorted maps and not two heaps? · follow-up</summary>
+<div class="sol-body">
+<p>"A min-heap of up stops and a max-heap of down stops gives the next stop in O(log n), which is the main
+question. But the car also asks 'is there anything above me?', 'what is my farthest stop?' for the cost estimate,
+and 'remove the hall calls' after an emergency stop. A heap answers the first, but removing an arbitrary element is
+O(n). A TreeMap answers all of them in O(log n), and it groups several requests for the same floor under one key.
+With ten floors either is fast; I pick the one that makes the code read like the rule."</p>
+</div></details>
+
+<details class="sol" id="q-car-full"><summary><span class="badge medium">medium</span> A full car is sent to a hall call. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"With a weight sensor, the car knows it is nearly full before it reaches the floor. It should not stop: the
+people in the hall cannot get in. So, when full, the car passes hall calls without stopping and hands them back to
+the dispatcher, the same path as an emergency stop uses. Its car calls are unaffected. The strategy's cost also adds
+a load term, so a full car is rarely chosen in the first place. If the car is overloaded at a floor, the door
+refuses to close: one more guard on Open → Closing."</p>
+</div></details>
+
+<details class="sol" id="q-destination"><summary><span class="badge hard">hard</span> How would destination dispatch change the design? · follow-up</summary>
+<div class="sol-body">
+<p>"The input changes: instead of ▲ at floor 0, the rider types 14 and gets told 'car C'. So the request becomes
+DestinationCall(from, to), and the dispatcher must answer at once, because the screen shows the car letter. The
+strategy can now group riders: send everyone going to 12 to 15 in the same car, so each car makes fewer stops.
+There are no hall direction buttons to light, so the lit-button map becomes a list of open assignments per car."</p>
+<p>"Nothing below the dispatcher changes: the car still receives 'stop at 0' and 'stop at 14'. That is the payoff of
+keeping 'which car' and 'which stop' apart."</p>
+</div></details>
+
+<details class="sol" id="q-many-cars"><summary><span class="badge medium">medium</span> 50 floors and 12 cars. What changes? · follow-up</summary>
+<div class="sol-body">
+<p>"The classes stay. Three things change. Tall buildings often split cars into zones (low-rise and high-rise
+banks), so each car gets a set of floors it serves and the strategy filters by it. The strategy's cost estimate
+matters more, because a wrong car can be thirty floors away; I would add the stop penalty and an age penalty for
+old calls. And the parking policy matters: where idle cars wait before a rush changes average wait more than any
+clever cost function."</p>
+<p>"The concurrency design scales as it is: one thread or one actor per car, a queue each, and a dispatcher that
+reads snapshots. The dispatcher itself is quick (12 cost calculations per call), so one instance is fine."</p>
+</div></details>
+
+<details class="sol" id="q-test-it"><summary><span class="badge easy">easy</span> How do you test it without a building? · follow-up</summary>
+<div class="sol-body">
+<p>"Time is a <code>tick()</code> method, so a test is a script: press these buttons at these ticks, run N ticks,
+assert the floors, the doors and the wait times. A whole morning of traffic runs in milliseconds and gives the same
+answer every time, because the random traffic comes from a fixed seed. I test the edge cases one by one (call on
+the current floor, passing floor, emergency stop, fire recall), every pair of the transition tables, and one
+real-thread test that checks each request is served exactly once."</p>
+</div></details>
+
+<details class="sol" id="q-door-blocked"><summary><span class="badge easy">easy</span> Someone puts an arm in the closing doors. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"The door sensor sends a DoorBlocked event. In the door machine, Closing → Opening is a legal arrow, so the
+doors reopen, and the car stays Stopped because its 'go' arrows need [doors closed]. After the usual open time they
+try to close again. If it keeps happening, a real controller would sound a buzzer and close slowly; I would count
+the reopenings and log a door fault after, say, ten."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>What are the two decisions in this design, and which class makes each?</summary>
+<p>Which car answers a hall call: the <code>Dispatcher</code>, through its <code>DispatchStrategy</code>. In what
+order one car makes its stops: that car's <code>CarScheduler</code> (LOOK). Car calls skip the first decision
+entirely.</p></details>
+
+<details class="check"><summary>A car is at 4 going up. Requests: car call 7, hall call 6▼, hall call 2▲. In what order does LOOK serve them?</summary>
+<p>7 first (up map, ahead). Nothing is planned above 7, so it turns round there. 6▼ next, on the way down. Then
+it goes down to 2: 2▲ is in the up map, but 2 is the last request below, so the car turns round at 2 and the ▲
+caller boards.</p></details>
+
+<details class="check"><summary>Why does SCAN travel more floors than LOOK on the page's example?</summary>
+<p>SCAN rides to the end floor before turning, even when nobody asked for the floors on the way: from 6 it carries
+on to 9. LOOK turns round at the last request, 6.</p></details>
+
+<details class="check"><summary>Why can nearest car be worse than round robin?</summary>
+<p>It ignores heading and load. A car that is busy near a crowded floor keeps being "nearest", so calls pile onto it
+while other cars stand idle. Round robin at least spreads the work.</p></details>
+
+<details class="check"><summary>What stops a car from moving with its doors open, in the code?</summary>
+<p><code>setMotion</code> refuses any move to Moving up, Moving down, Idle or Maintenance unless the doors are
+Closed, and <code>setDoors</code> refuses Opening unless the motion is Stopped. Each car's tick also asserts the
+rule.</p></details>
+
+<details class="check"><summary>Two threads press 7▲ at the same instant. Why is only one car sent?</summary>
+<p>The dispatcher lights the button with <code>putIfAbsent</code>, which checks and stores in one atomic step. The
+second thread gets the existing request back and sends nothing.</p></details>
+
+<details class="check"><summary>The dispatcher sent a call to a car that has since passed the floor. Is the call lost?</summary>
+<p>No. The car files the call itself, using its current floor and heading, so it lands in the right map and is
+served on the next sweep that way. The choice of car was worse than planned, but nothing is lost.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a passenger, an engineer, a door sensor.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "go from 6 to 1".</dd>
+  <dt>Hall call</dt><dd>▲ or ▼ pressed on a floor: a floor and a direction. Any car may answer it.</dd>
+  <dt>Car call</dt><dd>A floor button pressed inside a car. Only that car serves it.</dd>
+  <dt>Dispatcher</dt><dd>The part that decides which car answers a hall call.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here, choosing a car and ordering stops.</dd>
+  <dt>FCFS</dt><dd>First come, first served: requests handled in the order they arrived.</dd>
+  <dt>SCAN</dt><dd>Sweep one way to the end, then back. Also called the elevator algorithm in disk scheduling.</dd>
+  <dt>LOOK</dt><dd>Sweep one way, turn round at the last request in that direction.</dd>
+  <dt>Tick</dt><dd>One step of the simulation: one floor of travel or one door step.</dd>
+  <dt>Estimated time of arrival</dt><dd>How many ticks until a car could open its doors at a floor, following its planned route.</dd>
+  <dt>Sorted map</dt><dd>A map that keeps its keys in order, so "next key above 3" is one quick lookup. Java's <code>TreeMap</code>.</dd>
+  <dt>Min-heap, max-heap</dt><dd>A tree that keeps its smallest (or largest) item on top, ready to take in O(log n).</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition that must be true for a transition to happen, written in square brackets.</dd>
+  <dt>Observer</dt><dd>A pattern where objects register to be told when something happens, such as a car reaching a floor.</dd>
+  <dt>Command</dt><dd>A request turned into an object, so it can be queued and run later by someone else.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Single writer</dt><dd>A rule that only one thread ever changes some data; others send it messages.</dd>
+  <dt>BlockingQueue</dt><dd>A thread-safe queue; a consumer can wait on it until an item arrives.</dd>
+  <dt>Snapshot</dt><dd>A copy of several values taken at one moment, so they agree with each other.</dd>
+  <dt>Destination dispatch</dt><dd>Riders enter their floor before boarding and are told which car to take.</dd>
+  <dt>Fire recall</dt><dd>A mode in which every car returns to a set floor and waits with its doors open, for firefighters.</dd>
+  <dt>Idempotency key</dt><dd>A value that marks a request as "the same one again", so repeating it has no extra effect.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="21-atm.html"><div class="dir">← Previous</div><div class="name">21 · Design an ATM</div></a>
+  <a class="next" href="23-parking-lot.html"><div class="dir">Next →</div><div class="name">23 · Design a parking lot</div></a>
+</div>
+
+</div>
+</body>
+</html>
