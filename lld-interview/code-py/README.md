@@ -42,3 +42,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 30 Design an in-memory key-value store | `kv_store.py` |
 | 31 Design a task scheduler | `task_scheduler.py` |
 | 32 Design a notification service | `notification_service.py` |
+| 33 Design Splitwise (expense sharing) | `splitwise.py` |

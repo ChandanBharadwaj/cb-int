@@ -1,0 +1,1021 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>33 · Design Splitwise (expense sharing) — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/33-splitwise.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design Splitwise (expense sharing)</h1>
+<p class="subtitle">Four friends go on a trip. One pays the hotel, one pays dinner, one pays for scuba for two of
+them. At the end, who owes whom, and what is the shortest list of payments that settles everyone? This problem tests
+whether you can keep money exact to the paisa, keep balances right when people edit and add expenses at the same
+time, and explain a small greedy algorithm honestly.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Splitwise and other bill-splitting apps · shared-expense features in some payment apps · any ledger of who owes whom</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design Splitwise (expense sharing)">
+<p><strong>The problem.</strong> Design the core of an app like Splitwise. People record shared expenses ("I paid
+₹6,000 for the hotel, for all four of us"). The app works out each person's share, keeps a running balance of who
+owes whom, lets people record a payment when they settle up, and suggests a short list of payments that clears
+every debt in a group.</p>
+<p><strong>Requirements.</strong> What the app must do:</p>
+<ul>
+  <li>Users, and groups of users (a trip, a flat). An expense belongs to one group.</li>
+  <li>Add an expense: who paid, the amount, the people it is for, and how it is split: equally, by exact amounts, by
+  percent, or by shares ("Asha 2, Ben 1").</li>
+  <li>Reject a split that does not add up: exact amounts that do not sum to the total, percents that do not sum to 100.</li>
+  <li>Show balances: how much each person owes each other person, and each person's total, in a group and across all
+  groups.</li>
+  <li>Record a payment ("Dev paid Asha ₹1,500"), which reduces what Dev owes Asha.</li>
+  <li>Edit or delete an expense later; balances must follow.</li>
+  <li>Suggest payments that settle a group with as few transfers as is practical.</li>
+  <li>A member may leave a group only when they owe nothing and are owed nothing there.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Money is exact. Shares always add up to the total, to the last paisa, and the same expense always splits the
+  same way.</li>
+  <li>Several people add and edit expenses in the same group at the same moment; no change may be lost.</li>
+  <li>Every change can be traced: "why do I owe ₹900?" has an answer.</li>
+  <li>New split types can be added without rewriting the core.</li>
+</ul>
+<p><strong>Out of scope.</strong> Moving real money (the app only records payments made elsewhere; paying inside the
+app is an extension), sign-up and login, receipt scanning, the screens, and running on many servers beyond a sketch
+of tables and endpoints. You have about 45 minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>Money is whole <b>paise</b> in a <code>long</code>. A <b>SplitStrategy</b> turns a total into shares; there is
+  one per split type (equal, exact, percent, shares), each validates its own input, and leftover paise go one each to
+  the largest remainders, ties to the earlier name, so shares always add up and never change between runs. Each
+  <b>Group</b> keeps an append-only <b>Ledger</b> of entries (expense recorded, expense reversed, payment recorded)
+  and a <b>BalanceSheet</b> derived from it: a balance per pair of people and a <b>net balance</b> per person. An edit
+  is a reversal plus a new version, a delete is a reversal, and nothing is overwritten. One lock per group covers every
+  change, so two expenses added at once never lose an update. To settle up, a <b>DebtSimplifier</b> takes the net
+  balances and repeatedly lets the biggest debtor pay the biggest creditor, using two heaps.</p>
+  <div class="facts">
+    <div class="fact"><b>0 floats</b><span>every amount is whole paise; shares always sum to the total.</span></div>
+    <div class="fact"><b>4 split types</b><span>equal, exact, percent, shares: four small strategies.</span></div>
+    <div class="fact"><b>1 lock per group</b><span>groups do not block each other; changes in one group take turns.</span></div>
+    <div class="fact"><b>n − 1 payments</b><span>at most, for n people with a balance, after simplifying.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-33">Splitwise</a>
+  (page 01). Patterns, each with a one-line reminder where it is used: <a href="08-behavioural-patterns.html#strategy">strategy</a>
+  and <a href="08-behavioural-patterns.html#command">command</a> (page 08). Lifecycles and history:
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a>,
+  <a href="10-state-lifecycles.html#audit-log">audit logs</a> and
+  <a href="10-state-lifecycles.html#event-sourcing">event sourcing</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a> and <a href="11-concurrency.html#tool-sync">synchronized</a>
+  (page 11). Tables: <a href="13-classes-to-tables.html#lock-for-update">row locks</a> (page 13). Algorithms, from the
+  DSA Runbook: <a href="../../dsa-interview/pages/21-greedy-intervals.html#concepts">what a greedy algorithm is</a>
+  (DSA page 21) and <a href="../../dsa-interview/pages/12-heaps.html#concepts">how a heap works</a> (DSA page 12).
+  Money as whole paise is explained on <a href="20-vending-machine.html#money">the vending machine page</a> (page 20).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design Splitwise" sounds like one screen, but each answer below changes a class or a rule
+  (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with questions). Ask, write the
+  answer down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which split types?</td><td>Each one is a rule with its own validation.</td><td>Equal, exact amounts, percent, shares. More later.</td></tr>
+  <tr><td>One payer per expense, or several?</td><td>Several payers change how an expense turns into debts.</td><td>One payer. Several payers is an extension.</td></tr>
+  <tr><td>When ₹100 is split three ways, who gets the extra paisa?</td><td>₹33.33 × 3 is ₹99.99. Someone must take the leftover paisa, and the rule must be fixed.</td><td>Leftover paise go one each to the largest remainders, ties to the person earlier in the list.</td></tr>
+  <tr><td>Groups only, or also expenses between two friends?</td><td>Decides where an expense lives.</td><td>Every expense is in a group; two friends without a group get a hidden two-person group.</td></tr>
+  <tr><td>Does the app move money?</td><td>Moving money brings payment providers and failures.</td><td>No: it records payments made in cash or another app. Paying in the app is an extension.</td></tr>
+  <tr><td>Can expenses be edited or deleted? By whom?</td><td>An edit must undo the old effect exactly.</td><td>Any group member can; the history keeps every version.</td></tr>
+  <tr><td>Should the app suggest fewer payments than the raw debts?</td><td>Simplifying can make Asha pay Dev, whom she never shared a bill with.</td><td>Yes, as a suggestion per group, based on net balances.</td></tr>
+  <tr><td>One currency or several?</td><td>Adding rupees to dollars is meaningless without a rate.</td><td>One currency per group; several is an extension.</td></tr>
+  <tr><td>How many users and expenses? Concurrent edits?</td><td>Decides locks and tables.</td><td>Groups of 2 to 50 people; several members may add expenses at the same moment.</td></tr>
+</table>
+</div>
+<p>
+  The rounding question is the one most candidates forget. Asking it early shows that you think about money as
+  something that must add up, not as a number on a screen.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Group member</h4>
+    <ul><li>Add an expense and choose how to split it.</li><li>Edit or delete an expense.</li><li>See balances: per person, per group, overall.</li><li>Record a payment ("I paid Asha").</li><li>Ask for suggested payments.</li></ul></div>
+  <div class="card"><h4>Group owner</h4>
+    <ul><li>Create a group and add members.</li><li>Remove a member, or leave, once balances are settled.</li><li>Switch "simplify debts" on or off for the group.</li></ul></div>
+  <div class="card"><h4>Other systems</h4>
+    <ul><li>A notification service tells members about new expenses (<a href="32-notification-service.html">page 32</a>).</li><li>A payment app, in the extension, reports a payment as done or failed.</li><li>A scheduler adds recurring expenses such as rent.</li></ul></div>
+</div>
+<p>
+  Notice what the members do <em>not</em> do: they never type a balance. Balances are always worked out from
+  expenses and payments. That one fact drives most of the design.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: user, group, expense, payer, amount, split, share, balance, payment
+  (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). Then ask which ones change by
+  kind. "How is it split?" has four answers today and more tomorrow, so it becomes an interface.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>SplitService</code></td><td>users, groups, an id counter</td><td>the entry point; overall balances across groups; asking for suggested payments</td></tr>
+  <tr><td><code>Group</code></td><td>members, the ledger, the balance sheet, the live version of each expense</td><td>every change to the group, under one lock; refusing non-members and a leave with balances</td></tr>
+  <tr><td><code>Expense</code> (record)</td><td>id, version, payer, amount in paise, split rule, computed shares</td><td>turning itself into debts: "each participant owes the payer their share"</td></tr>
+  <tr><td><code>SplitStrategy</code> (interface) and four records</td><td>the participants and their values (amounts, percents, shares)</td><td>validating the values and computing shares that sum to the total</td></tr>
+  <tr><td><code>Ledger</code>, <code>Entry</code> (sealed)</td><td>an append-only list: expense recorded, expense reversed, payment recorded</td><td>the full history; rebuilding the balances from nothing</td></tr>
+  <tr><td><code>BalanceSheet</code></td><td>a balance per pair of people, a net balance per person</td><td>applying a debt; answering "how much does Ben owe Asha?"</td></tr>
+  <tr><td><code>DebtSimplifier</code></td><td>nothing</td><td>turning net balances into a short list of payments</td></tr>
+  <tr><td><code>User</code></td><td>id, name</td><td>a value the others refer to by id</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p33-classes" data-title="The classes of the expense-sharing app"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. <code>SplitService</code> holds the groups. Each <code>Group</code> owns its
+  <code>Ledger</code> and its <code>BalanceSheet</code> (filled diamonds: they live and die with the group) and refers
+  to its members. The ledger holds <code>Expense</code> versions and <code>Payment</code>s. Each expense keeps the
+  <code>SplitStrategy</code> it was split with, and four records implement that interface. The
+  <code>DebtSimplifier</code> reads the net balances only.
+</p>
+
+<h3 id="money">Money as whole paise</h3>
+<p>
+  A <code>double</code> stores most decimal fractions approximately: <code>0.1 + 0.2</code> is
+  <code>0.30000000000000004</code> in Java and Python. Splitting makes it worse. ₹100 ÷ 3 as a double is
+  <code>33.333333333333336</code>; round each share to two places and you store ₹33.33 three times, which adds up to
+  ₹99.99. A paisa has gone, and the group's balances no longer sum to zero.
+</p>
+<p>
+  The fix is the one from <a href="20-vending-machine.html#money">page 20</a>: count in the smallest unit.
+  <dfn>Paise</dfn> are hundredths of a rupee (cents for dollars), so ₹100 is <code>10000</code> in a
+  <code>long</code>. Integer addition and subtraction are exact, so balances add up exactly. Division is where the
+  remainder appears, and the split rule below decides who takes it. Java's <code>BigDecimal</code> and Python's
+  <code>decimal.Decimal</code> are exact too, and are a fine answer; you still have to choose a rounding rule when you
+  divide, so the remainder question does not go away.
+</p>
+
+<h3 id="splits">Split rules, and who gets the extra paisa</h3>
+<p>
+  There are four ways to say how a bill is shared. Each needs different input and different checks:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Split type</th><th>Input, for ₹100 between Asha, Ben, Chen</th><th>Validation</th></tr>
+  <tr><td><b>Equal</b></td><td>the people</td><td>at least one person, nobody twice</td></tr>
+  <tr><td><b>Exact</b></td><td>₹50, ₹30, ₹20</td><td>no negative amount; the amounts add up to ₹100 exactly</td></tr>
+  <tr><td><b>Percent</b></td><td>50%, 30%, 20%</td><td>no negative percent; they add up to 100%</td></tr>
+  <tr><td><b>Shares</b></td><td>2, 1, 1 ("Asha had two nights")</td><td>whole numbers, none negative, not all zero</td></tr>
+</table>
+</div>
+<p>
+  Equal, percent and shares all divide. So they share one method: split the total <em>in proportion to weights</em>
+  (equal is weights 1, 1, 1; percent is the percent; shares are the shares). Everyone first gets the rounded-down
+  share. The paise left over are always fewer than the number of people, and they go one each to the people whose
+  exact share had the largest fractional part. When fractions tie, as they always do for an equal split, the person
+  earlier in the list wins. This is called the <dfn>largest remainder method</dfn>; election systems use the same idea
+  to hand out seats.
+</p>
+<figure class="viz" data-viz="p33-split" data-title="Split a bill, and watch where the leftover paise go"
+        data-hint="Start with ₹100 split equally. Then try percent 33.33 33.33 33.34, and exact amounts that do not add up."></figure>
+<p>
+  Why not "round each share to the nearest paisa"? Because rounded shares need not add up: ₹100 three ways rounds
+  to ₹33.33 × 3 = ₹99.99, and 20 paise three ways rounds to 7 + 7 + 7 = 21 paise. Why not "the payer absorbs the
+  difference"? That also works, and some teams prefer it; the important part is that the rule is written down,
+  <dfn>deterministic</dfn> (the same input always gives the same output), and tested. A rule that depends on hash-map
+  order or on the time of day will give two different shares for the same expense, on two servers or after an edit.
+  Bill-splitting apps do not all use the same rule, so in the interview, name yours and say why.
+</p>
+<p class="code-title">Shares in proportion to weights, adding up exactly (Java, from Splitwise.java)</p>
+<pre class="code"><code>/** Shares in proportion to the weights, in whole paise, adding up to total exactly.
+    Everyone first gets floor(total * w / W). The paise left over (fewer than the number of people) go one
+    each to the largest remainders; a tie goes to the person earlier in the list. Same input, same output. */
+static LinkedHashMap&lt;String, Long&gt; byWeights(long total, List&lt;String&gt; ids, long[] w) {
+    int n = ids.size();
+    long sumW = 0;
+    for (long x : w) sumW += x;
+    long[] share = new long[n], rem = new long[n];
+    long given = 0;
+    for (int i = 0; i &lt; n; i++) {
+        long p = Math.multiplyExact(total, w[i]);
+        share[i] = p / sumW;
+        rem[i] = p % sumW;
+        given += share[i];
+    }
+    Integer[] order = new Integer[n];
+    for (int i = 0; i &lt; n; i++) order[i] = i;
+    Arrays.sort(order, Comparator.&lt;Integer&gt;comparingLong(i -&gt; -rem[i]).thenComparingInt(i -&gt; i));
+    for (int k = 0; k &lt; total - given; k++) share[order[k]]++;
+    LinkedHashMap&lt;String, Long&gt; out = new LinkedHashMap&lt;&gt;();
+    for (int i = 0; i &lt; n; i++) out.put(ids.get(i), share[i]);
+    return out;
+}</code></pre>
+<p>
+  Percent is stored in <dfn>basis points</dfn> (hundredths of a percent), so 33.33% is the whole number
+  <code>3333</code> and 100% is <code>10000</code>; no fraction is ever stored. <code>Math.multiplyExact</code> throws
+  instead of silently wrapping round if <code>total × weight</code> ever overflowed a <code>long</code>.
+</p>
+<p class="code-title">Two of the four split records (Java)</p>
+<pre class="code"><code>sealed interface SplitStrategy permits EqualSplit, ExactSplit, PercentSplit, ShareSplit {
+    List&lt;String&gt; participants();
+    LinkedHashMap&lt;String, Long&gt; shares(long total);
+}
+
+/** Percent in basis points (hundredths of a percent): 33.33% is 3333. They must add up to 10000 (100%). */
+record PercentSplit(List&lt;String&gt; participants, List&lt;Integer&gt; basisPoints) implements SplitStrategy {
+    PercentSplit { participants = checked(participants); basisPoints = List.copyOf(basisPoints); sameSize(participants, basisPoints); }
+    public LinkedHashMap&lt;String, Long&gt; shares(long total) {
+        long sum = 0;
+        for (int b : basisPoints) {
+            if (b &lt; 0) throw new InvalidSplit("a percent is negative");
+            sum += b;
+        }
+        if (sum != 10_000) throw new InvalidSplit("percents add up to " + sum / 100 + "." + (sum % 100 &lt; 10 ? "0" : "") + sum % 100 + "%, not 100%");
+        return byWeights(total, participants, basisPoints.stream().mapToLong(Integer::longValue).toArray());
+    }
+}
+
+record EqualSplit(List&lt;String&gt; participants) implements SplitStrategy {
+    EqualSplit { participants = checked(participants); }
+    public LinkedHashMap&lt;String, Long&gt; shares(long total) {
+        long[] ones = new long[participants.size()];
+        Arrays.fill(ones, 1);
+        return byWeights(total, participants, ones);   // every remainder is equal: the earlier names get +1 paisa
+    }
+}</code></pre>
+
+<h3 id="balances">Balances: per pair and net</h3>
+<p>
+  An expense means "each participant owes the payer their share". The payer's own share is not a debt. Take the
+  trip: Asha pays the hotel, ₹6,000, split equally between Asha, Ben, Chen and Dev. That adds three debts: Ben, Chen
+  and Dev each owe Asha ₹1,500. Ben then pays dinner, ₹2,400, also four ways: Asha, Chen and Dev each owe Ben ₹600.
+  Chen pays ₹3,000 for scuba, split exactly as Chen ₹1,000 and Dev ₹2,000.
+</p>
+<p>
+  There are two useful views of the result:
+</p>
+<ul>
+  <li>A <dfn>pairwise balance</dfn> is the amount one person owes another, after the debts in both directions cancel.
+  Ben owes Asha ₹1,500 for the hotel and Asha owes Ben ₹600 for dinner, so the pair's balance is "Ben owes Asha ₹900".
+  It is stored once per pair, with a sign.</li>
+  <li>A <dfn>net balance</dfn> is one number per person: everything they are owed minus everything they owe. Asha's
+  is +₹3,900: she is owed that much in total. The nets of a group always add up to zero, because every rupee one
+  person owes, another is owed.</li>
+</ul>
+<div class="tablewrap">
+<table>
+  <tr><th>Pair</th><th>Balance</th><th></th><th>Person</th><th>Net</th></tr>
+  <tr><td>Ben → Asha</td><td>₹900</td><td></td><td>Asha</td><td>+₹3,900</td></tr>
+  <tr><td>Chen → Asha</td><td>₹1,500</td><td></td><td>Ben</td><td>+₹300</td></tr>
+  <tr><td>Dev → Asha</td><td>₹1,500</td><td></td><td>Chen</td><td>−₹100</td></tr>
+  <tr><td>Chen → Ben</td><td>₹600</td><td></td><td>Dev</td><td>−₹4,100</td></tr>
+  <tr><td>Dev → Ben</td><td>₹600</td><td></td><td></td><td></td></tr>
+  <tr><td>Dev → Chen</td><td>₹2,000</td><td></td><td>Sum</td><td>₹0</td></tr>
+</table>
+</div>
+<p>
+  Adding an expense updates both views with the same small step for each debt "X owes Y ₹s": X's net goes down by s,
+  Y's net goes up by s, and the pair (X, Y) moves by s towards "X owes Y". A <dfn>payment</dfn> ("Dev paid Asha
+  ₹1,500") is the same step the other way: it is recorded as "Asha owes Dev ₹1,500", which cancels the debt. The
+  pairwise view answers "what do I owe Ben?"; the net view answers "am I up or down overall?" and is what
+  simplification starts from.
+</p>
+<p class="code-title">One debt, two views (Java)</p>
+<pre class="code"><code>void apply(Debt d) {
+    net.merge(d.from(), -d.amount(), Long::sum);
+    net.merge(d.to(), d.amount(), Long::sum);
+    if (d.from().compareTo(d.to()) &lt; 0) pair.merge(d.from() + "|" + d.to(), d.amount(), Long::sum);
+    else pair.merge(d.to() + "|" + d.from(), -d.amount(), Long::sum);
+}</code></pre>
+
+<h3 id="groups">Groups and overall balances</h3>
+<p>
+  Asha and Ben are on the Goa trip together, and they also share a flat. In the Goa group Ben owes Asha ₹1,000; in
+  the flat group Asha owes Ben ₹15,000 for rent. Each group keeps its own balances, because a group's members settle
+  up with each other and leave the group when they are done. The <dfn>overall balance</dfn> between two people is the
+  sum of their balances across every group they share: Asha owes Ben ₹14,000 overall. The code works it out by asking
+  each group, so it never needs its own copy that could drift.
+</p>
+<p>
+  <b>Leaving a group</b> is refused while the person owes or is owed anything there. Careful: a net balance of zero
+  is not enough. If Ben owes Asha ₹20 and Chen owes Ben ₹20, Ben's net is zero, but if he leaves, Asha is owed ₹20 by
+  someone who is no longer in the group. The check is "no non-zero pair involves this person". Expenses between two
+  friends outside any group go into a hidden two-person group, so every rule above still applies.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the
+  requirements.
+</p>
+<figure class="viz" data-viz="p33-flows" data-title="Four flows through the app"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Add an expense.</b> The group takes its lock, checks that the payer and every participant are members, asks
+  the split rule for the shares (which may refuse), then appends one ledger entry and applies its debts to the
+  balance sheet. Nothing changes until every check has passed.</li>
+  <li><b>Settle up.</b> A payment is a ledger entry like any other. "Dev paid Asha ₹1,500" cancels ₹1,500 of what Dev
+  owes Asha.</li>
+  <li><b>Edit an expense.</b> The new version is validated first. Then two entries are appended: a reversal of
+  version 1 and the new version 2. The old version is never changed, so the history shows both.</li>
+  <li><b>Leave with a balance.</b> Dev still owes Chen ₹2,000, so the group refuses, and the app answers "settle up
+  first".</li>
+</ol>
+
+<h3 id="simplify">Suggesting fewer payments</h3>
+<p>
+  The pairwise view of the trip has six debts. Six bank transfers is a lot for four friends. But the net balances say
+  something simpler: Asha is up ₹3,900, Ben is up ₹300, Chen is down ₹100, Dev is down ₹4,100. Any set of payments
+  that brings every net to zero settles the group, even if it is not the same people who shared each bill.
+  <dfn>Debt simplification</dfn> means finding such a set with few payments.
+</p>
+<p>
+  The usual method is <dfn>greedy</dfn>: at each step it takes the choice that looks best now and never goes back
+  (<a href="../../dsa-interview/pages/21-greedy-intervals.html#concepts">DSA page 21</a> explains the idea and how it
+  can fail). Here the step is: the person who owes the most pays the person who is owed the most, as much as one of
+  them needs. That settles at least one of the two, so each step removes at least one person, and n people with a
+  balance need at most n − 1 payments. To find "the most" quickly at every step, keep the creditors in one
+  <dfn>max-heap</dfn> and the debtors in another. A max-heap is a structure that hands back its largest item in
+  O(log n) time, because it keeps the items in a tree whose height is log n
+  (<a href="../../dsa-interview/pages/12-heaps.html#concepts">DSA page 12</a>;
+  <a href="../../dsa-interview/pages/12-heaps.html#java">its Java section</a> covers <code>PriorityQueue</code>).
+</p>
+<figure class="viz" data-viz="p33-simplify" data-title="Raw debts against simplified payments"
+        data-hint="Play the trip: eight debts become three payments. Then pick 'Greedy is not minimal'."></figure>
+<p class="code-title">Greedy with two heaps (Java)</p>
+<pre class="code"><code>static final Comparator&lt;Bal&gt; BIGGEST_FIRST = Comparator.comparingLong(Bal::amount).reversed().thenComparing(Bal::user);
+
+/** Greedy: the biggest debtor pays the biggest creditor as much as one of them needs, repeat.
+    Each step settles at least one person, so n people with a balance need at most n - 1 payments. */
+static List&lt;Transfer&gt; simplify(Map&lt;String, Long&gt; net) {
+    PriorityQueue&lt;Bal&gt; creditors = new PriorityQueue&lt;&gt;(BIGGEST_FIRST), debtors = new PriorityQueue&lt;&gt;(BIGGEST_FIRST);
+    net.forEach((u, v) -&gt; {
+        if (v &gt; 0) creditors.add(new Bal(u, v));
+        else if (v &lt; 0) debtors.add(new Bal(u, -v));
+    });
+    List&lt;Transfer&gt; out = new ArrayList&lt;&gt;();
+    while (!creditors.isEmpty() &amp;&amp; !debtors.isEmpty()) {
+        Bal c = creditors.poll(), d = debtors.poll();
+        long m = Math.min(c.amount(), d.amount());
+        out.add(new Transfer(d.user(), c.user(), m));
+        if (c.amount() &gt; m) creditors.add(new Bal(c.user(), c.amount() - m));
+        if (d.amount() &gt; m) debtors.add(new Bal(d.user(), d.amount() - m));
+    }
+    return out;
+}</code></pre>
+<p>
+  The cost is O(n log n) for n people with a balance: at most n − 1 rounds, and each round does a constant number of
+  heap operations of O(log n) each. The tie-break by user id makes the answer the same on every run.
+</p>
+<p>
+  <b>Is it the fewest payments possible?</b> Not always. The widget's second example has nets of −₹90, −₹80, +₹20,
+  +₹70 and +₹80. Greedy pays four times. Three is enough: Ben pays Esha ₹80, Asha pays Dev ₹70 and Chen ₹20. The trick
+  is that {Ben, Esha} and {Asha, Chen, Dev} each sum to zero on their own. In general, the minimum number of payments
+  is the number of people with a balance minus the largest number of separate groups whose balances each sum to zero.
+  Finding that largest number is known to be NP-hard in general, which means no method is known that is fast for
+  every large input (subset sum, a classic hard problem, is hidden inside it). For a dozen people you can try every
+  subset (2<sup>12</sup> = 4,096 of them), and the code does that in its tests; this is also LeetCode 465, "Optimal
+  Account Balancing". Greedy never uses more than n − 1 payments, and in the code's test of 3,000 random small groups
+  it matched the minimum in most of them.
+</p>
+<div class="note"><p>
+  Two honest points for the interview. First, simplified payments can connect people who never shared a bill: Dev may
+  be asked to pay Ben, whom he hardly knows. That is why it is a suggestion, and a setting the group can turn off.
+  Splitwise offers a "simplify debts" setting for groups; this page does not claim to know which method it uses.
+  Second, simplify inside one group. Simplifying across all of a person's groups would mix friends who do not know
+  each other.
+</p></div>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-strategy">Strategy, for the split rules</h3>
+<p>
+  What goes wrong without it: one <code>split(type, values)</code> method with a <code>switch</code> on
+  <code>"EQUAL"</code>, <code>"EXACT"</code>, <code>"PERCENT"</code>, each case with its own checks. Adding
+  "split by items on the receipt" means editing that method and every test of it. A
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08) is an interface for one decision, with one
+  class per way of making it. Here the decision is "what is each person's share?", and the four split types are four
+  small records. It is like choosing how to pay at a shop: the shop asks for "a payment", and you decide whether it is
+  cash or card.
+</p>
+<p>
+  Two details make it fit this problem. The records are also the <em>data</em>: the expense stores its rule
+  (<code>PercentSplit([asha, ben], [6000, 4000])</code>), so an edit or a later recompute uses the same rule, and the
+  rule's fields map straight to a table. And the interface is <code>sealed</code>, so Java lists the four in one line
+  and a <code>switch</code> over them is checked by the compiler
+  (<a href="../../docs/java/sealed-pattern-matching.html">sealed types</a>, in the Interview Atlas).
+</p>
+
+<h3 id="ledger">An append-only ledger, and balances as a cache</h3>
+<p>
+  The obvious design keeps one table of balances and changes it in place: add an expense, add to the balances. It
+  works until someone edits an expense. To undo the old version you must know exactly what it added, so you must have
+  kept it anyway. And when a balance looks wrong, there is no way to see how it got there.
+</p>
+<p>
+  The design here keeps a <dfn>ledger</dfn>: an append-only list of entries, never edited, never removed. An entry is
+  "expense 7, version 1, recorded", "expense 7, version 1, reversed", or "Dev paid Asha ₹1,500". An edit appends a
+  reversal of the old version and the new version; a delete appends a reversal. Every entry knows the debts it adds,
+  and a reversal adds the same debts the other way round. The balances are then a <dfn>cache</dfn>, a copy kept for
+  speed: you can always rebuild them by replaying the ledger from the start, and the tests check that the cache equals
+  the replay after every flow. This is the idea behind
+  <a href="10-state-lifecycles.html#event-sourcing">event sourcing</a> (page 10), used here in a small way. Accounting
+  has done the same for centuries: you never rub out a line in the books, you add a correcting one.
+</p>
+<div class="versus">
+  <div><h4>Ledger plus a balance cache (this page)</h4>
+    <ul><li>Edit and delete are exact: reverse what was recorded.</li>
+    <li>"Why do I owe ₹900?" is a list of entries.</li>
+    <li>A bug in the cache can be fixed by replaying the ledger.</li>
+    <li>Costs more storage, and the cache must be kept in step (same lock, same transaction).</li></ul></div>
+  <div><h4>Mutable balances only</h4>
+    <ul><li>Fewer rows and a simpler first version.</li>
+    <li>An edit must recompute "old minus new" by hand; a mistake is permanent.</li>
+    <li>No history, so no audit and no undo.</li>
+    <li>Fine for a toy; not for money people argue about.</li></ul></div>
+</div>
+<p>
+  Each entry is also a small <a href="08-behavioural-patterns.html#command">command</a> (page 08): an object that
+  describes a change and can be stored, replayed, or reversed. That is how "undo delete" comes for free: append the
+  deleted version again.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Whole paise in a <code>long</code></td><td>Exact, fast, maps to <code>bigint</code>.</td><td><code>double</code>: ₹33.33 × 3 = ₹99.99, and balances stop summing to zero.</td></tr>
+  <tr><td>Largest remainder, ties by list order</td><td>Shares always sum to the total; same input, same output.</td><td>Rounding each share: the sum can be off. A random winner: two servers disagree.</td></tr>
+  <tr><td>Balances derived from expenses and payments</td><td>One source of truth; nothing to keep in step by hand.</td><td>Letting a client send "set Ben's balance to ₹900": no history, and two clients overwrite each other.</td></tr>
+  <tr><td>Both pairwise and net balances</td><td>Pairwise answers "what do I owe Ben?"; net feeds simplification.</td><td>Net only: cannot answer per person, and cannot check "leave with a balance" correctly.</td></tr>
+  <tr><td>One lock per group</td><td>Groups never block each other; inside a group, changes take turns.</td><td>One global lock: every group in the app waits on every other.</td></tr>
+  <tr><td>Refusals as an exception with a reason (<code>Refused</code>)</td><td>A bad split is the caller's error, answered with 400 and the reason.</td><td>Returning <code>false</code>: the caller cannot tell "percents add to 95%" from "not a member". (<a href="12-contracts-testing.html#errors-kinds">Page 12</a> compares the options.)</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> is a condition in square brackets that must be true for the arrow to
+  be taken (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). Be honest about this
+  problem: its core has very little lifecycle. An expense is active or deleted, and an edit keeps it active with a new
+  version. The real lifecycle appears in the extension where people pay inside the app, because a payment through a
+  bank can wait, succeed or fail.
+</p>
+<figure class="viz" data-viz="p33-states" data-title="The life of an expense, and of a payment made in the app"
+        data-hint="Try 'delete' twice on an expense. Then switch to the payment and try to complete a failed one."></figure>
+<ul>
+  <li><b>Expense.</b> <code>edit</code> is a self-loop: Active stays Active, with version + 1, and only if the new
+  split is valid. <code>delete</code> moves to Deleted by appending a reversal. <code>restore</code> appends the last
+  version again. Editing a deleted expense is refused.</li>
+  <li><b>Payment in the app.</b> Created, then Pending while the payment provider works, then Completed or Failed.
+  Only <code>complete</code> writes a <code>PaymentRecorded</code> entry to the ledger, so a failed payment never
+  changes a balance. A late "completed" message for a payment already marked Failed is refused, and the provider's
+  message id is the <a href="10-state-lifecycles.html#idem-keys">idempotency key</a> that stops a repeated message from
+  recording the payment twice.</li>
+</ul>
+<p>
+  A cash payment needs no states: it is recorded at once, because the app only writes down what already happened.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: two expenses at once</h2>
+<p>
+  Ben and Chen are both in the Goa group. At the same second, Ben adds "Lunch, ₹300, Ben and Asha" (Asha owes Ben
+  ₹150) and Chen adds "Cab, ₹200, Chen and Asha" (Asha owes Chen ₹100). Two request threads now change the same
+  group. What do they share?
+</p>
+<ul>
+  <li><b>The group's balance sheet:</b> Asha's net balance is changed by both.</li>
+  <li><b>The group's ledger:</b> both append to it.</li>
+  <li><b>The members list:</b> read by both, and changed by a leave.</li>
+</ul>
+<p>
+  <b>The race.</b> Updating Asha's net is read, add, write. Thread 1 reads ₹0 and computes −₹150. Thread 2 reads ₹0
+  too, before thread 1 has written, and computes −₹100. Thread 1 writes −₹150; thread 2 writes −₹100 over it. Asha's
+  balance should be −₹250 and is −₹100. This is a <dfn>lost update</dfn>: two read-modify-write steps overlap and one
+  write overwrites the other (<a href="11-concurrency.html#race-kinds">page 11</a> lists it among the kinds of race).
+  Worse, Ben's +₹150 and Chen's +₹100 were both written, so the group's nets now sum to +₹150, not zero. Money has
+  appeared from nowhere.
+</p>
+<figure class="viz" data-viz="p33-race" data-title="Two expenses added at the same moment"
+        data-hint="Play 'No lock' and watch Asha's balance and the sum of nets. Then the three fixes."></figure>
+<p>
+  There are three good fixes, and it helps to say all three:
+</p>
+<ol class="steps">
+  <li><b>One lock per group.</b> Every change to a group (add, edit, delete, settle, leave) runs while holding that
+  group's lock, so they take turns. In Java the group's methods are <code>synchronized</code>
+  (<a href="11-concurrency.html#tool-sync">page 11</a>); in a database, the same effect comes from
+  <code>SELECT … FROM groups WHERE id = ? FOR UPDATE</code> at the start of the transaction
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>). Different groups do not wait for each other. This
+  is what the code does.</li>
+  <li><b>Atomic updates.</b> Make each update one step that cannot be split: <code>ConcurrentHashMap.merge</code> in
+  memory, <code>UPDATE balances SET amount = amount + :d</code> in SQL. No update is lost. But one expense updates
+  several numbers (Asha's net, Ben's net, their pair), so they must still change together, inside one transaction, or a
+  reader can see the nets summing to something other than zero for a moment.</li>
+  <li><b>Derive balances from an append-only ledger.</b> Each request only <em>appends</em> its entry; appends do not
+  overwrite each other. Balances are computed by summing the ledger (or kept up to date by one thread that reads the
+  ledger in order). There is nothing to lose. The cost is reading time: summing a long ledger on every page view is
+  slow, so real systems keep a cache and update it in the same transaction as the append.</li>
+</ol>
+<p>
+  The design here uses the ledger <em>and</em> one lock per group: the lock keeps the ledger and its cache in step.
+  A group is small and a change takes microseconds, so one lock per group costs nothing that matters.
+  Overall balances read each group under its own lock, one after another; they are exact per group, but a change in
+  another group can land between two reads. If a screen needs one exact moment across groups, it reads from one
+  database snapshot instead.
+</p>
+<p>
+  <b>The leave race.</b> Dev settles his last debt and taps "leave" just as Asha adds a taxi that includes him. If
+  "check Dev's balances" and "remove Dev" were two steps without the lock, Dev could leave owing ₹100. With the lock,
+  either the taxi comes first and the leave is refused, or the leave comes first and the taxi is refused because Dev is
+  no longer a member.
+</p>
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Many writers, one group:</b> 8 threads wait on a
+  latch, then each adds 2,000 expenses with random payers and amounts to the same group. Each thread also adds up, on
+  its own, what the expenses should do to each person's net. At the end the ledger must hold all 16,000 entries, every
+  net must equal the sum of the threads' own tallies, the nets must add up to zero, and the cache must equal a replay
+  of the ledger. <b>Leave against add:</b> one thread keeps settling Dev's debts and trying to leave while another adds
+  expenses that include him; if Dev leaves, he must have a zero balance. The Python file runs the same tests with fewer
+  expenses.
+</p>
+<p>
+  For comparison, the Java file also runs the update with no lock: 8 threads doing read-then-write on a plain array.
+  On our runs the nets ended thousands of paise away from zero, a different amount every run. The Python version
+  needs a <code>time.sleep(0)</code> between the read and the write to show the loss reliably, because a CPython thread
+  is switched out less often; the GIL does not make "read, add, write" one step
+  (<a href="11-concurrency.html#py-gil">page 11</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p33-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Several currencies.</b> A group pays a hotel in euros and lunch in rupees. New: a <code>Money</code> value
+  (amount in minor units plus a currency code; note that not every currency has two decimal places) and an
+  <code>FxRates</code> source of exchange rates. Changed: <code>Expense</code> carries a currency, and
+  <code>BalanceSheet</code> keeps balances <em>per currency</em>. The safe rule is to never add amounts in different
+  currencies: convert only when someone settles, at a rate recorded with the payment, because a rate changes every
+  day and an old expense converted at today's rate changes old balances. Apps differ in how they handle this, so treat
+  it as a design choice to explain, not a known product behaviour.</li>
+  <li><b>Split by items.</b> "Asha had the pasta, Ben and Chen shared the pizza, tax and tip shared by everyone."
+  New: <code>ItemizedSplit</code>, a fifth strategy that splits each item and adds the results. No other class
+  changes: this is what the strategy bought.</li>
+  <li><b>Several payers.</b> Asha paid ₹4,000 and Ben ₹2,000 for one ₹6,000 dinner. Changed: <code>Expense</code>
+  holds a map of payers. Each person's net change is "paid minus share", which is exact; turning that into pairwise
+  debts needs a rule, for example each person who underpaid owes each payer in proportion to what the payer
+  overpaid.</li>
+  <li><b>Recurring expenses.</b> Rent on the 1st of every month. New: a <code>RecurringExpense</code> template that
+  the <a href="31-task-scheduler.html">task scheduler</a> (page 31) turns into a normal <code>addExpense</code> call,
+  with an idempotency key such as <code>rent-2026-12</code> so a repeated run does not add rent twice. No core class
+  changes.</li>
+  <li><b>Activity feed and notifications.</b> "Ben added Lunch, you owe ₹150." New: an <code>ActivityFeed</code>
+  listener (the <a href="08-behavioural-patterns.html#observer">observer</a> pattern, page 08) that the group calls
+  after an entry is committed, and that passes it to the <a href="32-notification-service.html">notification
+  service</a>. Changed: <code>Group</code> publishes each entry, after releasing its lock, so a slow listener never
+  holds up the group.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/33-splitwise/Splitwise.java</code>, and one Python file,
+  <code>lld-interview/code-py/33-splitwise/splitwise.py</code>. Run them with <code>java -ea Splitwise.java</code> and
+  <code>python3 splitwise.py</code>. The split method, the balance step and the simplifier are shown above. Here is
+  the group: one lock, validate first, then append and apply.
+</p>
+<p class="code-title">The group: add, edit, leave, and the ledger entries (Java)</p>
+<pre class="code"><code>sealed interface Entry permits ExpenseRecorded, ExpenseReversed, PaymentRecorded {
+    List&lt;Debt&gt; debts();   // what this entry changes in the balances
+}
+record ExpenseRecorded(Expense expense) implements Entry {
+    public List&lt;Debt&gt; debts() { return expense.debts(); }
+}
+record ExpenseReversed(Expense expense, String why) implements Entry {
+    public List&lt;Debt&gt; debts() { return expense.debts().stream().map(Debt::reversed).toList(); }
+}
+/** "from paid to": it cancels that much of what from owed to. */
+record PaymentRecorded(String from, String to, long amount) implements Entry {
+    public List&lt;Debt&gt; debts() { return List.of(new Debt(to, from, amount)); }
+}
+
+/** Validate, then append to the ledger and update the cache, all under this group's lock. */
+synchronized Expense add(long id, String description, String paidBy, long amount, SplitStrategy rule) {
+    Expense e = build(id, 1, description, paidBy, amount, rule);
+    record(new ExpenseRecorded(e));
+    live.put(id, e);
+    return e;
+}
+
+/** An edit never changes the old version: it reverses it and records the new one. */
+synchronized Expense edit(long id, String description, String paidBy, long amount, SplitStrategy rule) {
+    Expense old = live.get(id);
+    if (old == null) throw new Refused("no expense " + id + " in " + name);
+    Expense e = build(id, old.version() + 1, description, paidBy, amount, rule);   // validate before touching anything
+    record(new ExpenseReversed(old, "edited to version " + e.version()));
+    record(new ExpenseRecorded(e));
+    live.put(id, e);
+    return e;
+}
+
+/** Refused while the person owes or is owed anything in this group, even if their net is zero. */
+synchronized void leave(String user) {
+    member(user);
+    if (!balances.settled(user)) throw new Refused(user + " still has balances in " + name + ": settle up first");
+    members.remove(user);
+}
+
+private Expense build(long id, int version, String description, String paidBy, long amount, SplitStrategy rule) {
+    if (amount &lt;= 0) throw new Refused("an expense must be more than zero");
+    member(paidBy);
+    rule.participants().forEach(this::member);
+    Map&lt;String, Long&gt; shares = rule.shares(amount);   // throws InvalidSplit
+    return new Expense(id, version, description, paidBy, amount, rule, Map.copyOf(shares));
+}
+private void record(Entry e) {
+    ledger.append(e);
+    e.debts().forEach(balances::apply);
+}</code></pre>
+<p>
+  <code>build</code> runs every check and computes the shares before <code>record</code> is called, so a refused edit
+  leaves the ledger and the balances exactly as they were; the tests check that the ledger did not grow. The cache
+  and the ledger change together, inside the same lock.
+</p>
+<details>
+<summary>The same split method, simplifier and group in Python</summary>
+<pre class="code"><code>def by_weights(total: int, ids: tuple[str, ...], w: list[int]) -&gt; dict[str, int]:
+    """Shares in proportion to the weights, in whole paise, adding up to total exactly.
+    Everyone first gets floor(total * w / W). The paise left over (fewer than the number of people) go one
+    each to the largest remainders; a tie goes to the person earlier in the list. Same input, same output."""
+    sum_w = sum(w)
+    share = [total * x // sum_w for x in w]
+    rem = [total * x % sum_w for x in w]
+    order = sorted(range(len(ids)), key=lambda i: (-rem[i], i))
+    for k in range(total - sum(share)):
+        share[order[k]] += 1
+    return dict(zip(ids, share))
+
+
+def simplify(net: dict[str, int]) -&gt; list[Transfer]:
+    """Greedy: the biggest debtor pays the biggest creditor as much as one of them needs, repeat.
+    Each step settles at least one person, so n people with a balance need at most n - 1 payments."""
+    creditors = [(-v, u) for u, v in net.items() if v &gt; 0]   # heapq is a min-heap: store -amount
+    debtors = [(v, u) for u, v in net.items() if v &lt; 0]      # v is already negative
+    heapq.heapify(creditors)
+    heapq.heapify(debtors)
+    out: list[Transfer] = []
+    while creditors and debtors:
+        c, cu = heapq.heappop(creditors)
+        d, du = heapq.heappop(debtors)
+        m = min(-c, -d)
+        out.append(Transfer(du, cu, m))
+        if -c &gt; m:
+            heapq.heappush(creditors, (c + m, cu))
+        if -d &gt; m:
+            heapq.heappush(debtors, (d + m, du))
+    return out
+
+
+class Group:
+    def add(self, eid: int, description: str, paid_by: str, amount: int, rule: Rule) -&gt; Expense:
+        """Validate, then append to the ledger and update the cache, all under this group's lock."""
+        with self._lock:
+            e = self._build(eid, 1, description, paid_by, amount, rule)
+            self._record(ExpenseRecorded(e))
+            self._live[eid] = e
+            return e</code></pre>
+<p>Python's <code>heapq</code> is a min-heap, so the creditors' heap stores <code>-amount</code> to pop the biggest
+first, and a tie compares the user id, which keeps the answer the same on every run. Integers never overflow in
+Python, so there is no <code>multiplyExact</code>. The four split types are frozen dataclasses, and a
+<code>typing.Protocol</code> plays the part of the sealed interface.</p>
+</details>
+<p class="code-title">What Splitwise.java prints</p>
+<pre class="code"><code>splits: Rs 100 / 3 = 33.34 + 33.33 + 33.33; percent and shares by largest remainder; exact, percent and empty shares refused; doubles lose a paisa: OK
+flows: 3 expenses (equal, shares, exact) -&gt; nets asha +Rs 3900.00, ben +Rs 300.00, chen -Rs 100.00, dev -Rs 4100.00; pairwise and net agree: OK
+flows: settle up, edit as reversal + version 2, delete as reversal; cache == fold(ledger): OK
+leave: refused while owing, and while net is 0 but pairwise is not; allowed after settling: OK
+groups: Goa says Ben owes Asha Rs 1000, Flat says Asha owes Ben Rs 15000; overall Asha owes Ben Rs 14000.00: OK
+simplify: greedy 4 payments vs minimum 3 on {-90,-80,+20,+70,+80}; trip: 6 pairwise debts -&gt; 3 payments; 3000 random groups, greedy above the minimum in 113: OK
+threads: 8 threads added 16000 expenses to one group: every net matches, nets sum to 0, cache == ledger: OK
+threads: leave raced 20000 adds; dev left, and only with a zero balance; nobody left owing: OK
+for comparison: no lock, 8 threads -&gt; nets sum to -8700 paise instead of 0 (varies run to run)
+Splitwise: OK</code></pre>
+<p>
+  In the random test, groups have 2 to 8 people with small balances; greedy used more payments than the minimum in
+  113 of 3,000 groups, and never more than n − 1. Those numbers describe this test only, not real groups.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  In production the ledger becomes a table that only ever gets inserts, and the balance sheet becomes a table kept in
+  step inside the same transaction (<a href="13-classes-to-tables.html#mapping">page 13</a> shows the mapping from
+  classes to tables).
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE users  (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL);
+CREATE TABLE groups (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL,
+                     currency char(3) NOT NULL DEFAULT 'INR', simplify boolean NOT NULL DEFAULT true);
+CREATE TABLE group_members (
+  group_id bigint NOT NULL REFERENCES groups, user_id bigint NOT NULL REFERENCES users,
+  left_at  timestamptz,
+  PRIMARY KEY (group_id, user_id)
+);
+CREATE TABLE expenses (                                 -- one row per version, never updated
+  id           bigint NOT NULL,
+  version      int    NOT NULL,
+  group_id     bigint NOT NULL REFERENCES groups,
+  description  text   NOT NULL,
+  paid_by      bigint NOT NULL REFERENCES users,
+  amount_paise bigint NOT NULL CHECK (amount_paise &gt; 0),   -- whole paise, never a float
+  split_type   text   NOT NULL CHECK (split_type IN ('EQUAL','EXACT','PERCENT','SHARES')),
+  created_by   bigint NOT NULL REFERENCES users,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (id, version)
+);
+CREATE TABLE expense_shares (
+  expense_id bigint NOT NULL, version int NOT NULL, user_id bigint NOT NULL REFERENCES users,
+  input       bigint,                                  -- the exact amount, basis points or share count
+  share_paise bigint NOT NULL CHECK (share_paise &gt;= 0),
+  PRIMARY KEY (expense_id, version, user_id),
+  FOREIGN KEY (expense_id, version) REFERENCES expenses
+);
+CREATE TABLE ledger_entries (                           -- append-only: the history
+  seq        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  group_id   bigint NOT NULL REFERENCES groups,
+  kind       text   NOT NULL CHECK (kind IN ('EXPENSE','REVERSAL','PAYMENT')),
+  expense_id bigint, version int,                       -- for EXPENSE and REVERSAL
+  from_user  bigint, to_user bigint, amount_paise bigint,  -- for PAYMENT
+  request_key text UNIQUE,                               -- idempotency key from the client
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE balances (                                 -- the cache: one row per pair, user_a &lt; user_b
+  group_id bigint NOT NULL REFERENCES groups,
+  user_a   bigint NOT NULL, user_b bigint NOT NULL,
+  amount_paise bigint NOT NULL,                         -- + means user_a owes user_b
+  CHECK (user_a &lt; user_b),
+  PRIMARY KEY (group_id, user_a, user_b)
+);</code></pre>
+<p class="code-title">Adding an expense in one transaction</p>
+<pre class="code"><code>BEGIN;
+SELECT id FROM groups WHERE id = :group FOR UPDATE;      -- the per-group lock
+-- check membership, compute shares in the application, then:
+INSERT INTO expenses (...) VALUES (...);
+INSERT INTO expense_shares (...) VALUES (...), (...);
+INSERT INTO ledger_entries (group_id, kind, expense_id, version, request_key)
+VALUES (:group, 'EXPENSE', :id, 1, :key);                -- a repeated request fails on request_key
+INSERT INTO balances (group_id, user_a, user_b, amount_paise) VALUES (:group, :a, :b, :d)
+ON CONFLICT (group_id, user_a, user_b) DO UPDATE SET amount_paise = balances.amount_paise + EXCLUDED.amount_paise;
+COMMIT;</code></pre>
+<p>
+  The <code>FOR UPDATE</code> on the group row is the database form of the group lock: two transactions for the same
+  group take turns, and other groups do not wait (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>).
+  The <code>request_key</code> is an <a href="13-classes-to-tables.html#rest-idem">idempotency key</a>: a phone that
+  retries "add expense" after a timeout does not add it twice. Net balances need no table: they are a
+  <code>SUM</code> over the pairs a person appears in. If <code>balances</code> is ever wrong, it can be rebuilt from
+  <code>ledger_entries</code>.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /groups/{id}/expenses</code></td><td>member</td><td>Body: description, payer, amount in paise, split type and values. Header <code>Idempotency-Key</code>. 201 with the expense and its shares; 400 with the reason ("percents add up to 95.00%"); 403 if the caller is not a member.</td></tr>
+  <tr><td><code>PUT /groups/{id}/expenses/{eid}</code></td><td>member</td><td>A new version, with <code>If-Match</code> on the version the editor saw: 412 if someone else edited first (<a href="13-classes-to-tables.html#rest-status">page 13</a>).</td></tr>
+  <tr><td><code>DELETE /groups/{id}/expenses/{eid}</code></td><td>member</td><td>Appends a reversal. <code>POST …/{eid}/restore</code> undoes it.</td></tr>
+  <tr><td><code>POST /groups/{id}/payments</code></td><td>member</td><td>"from paid to, amount". 201.</td></tr>
+  <tr><td><code>GET /groups/{id}/balances</code></td><td>member</td><td>Pairwise balances, net per person, and the suggested payments if the group has simplify on.</td></tr>
+  <tr><td><code>GET /users/{id}/balances</code></td><td>the user</td><td>Overall: per friend, summed across groups.</td></tr>
+  <tr><td><code>GET /groups/{id}/activity</code></td><td>member</td><td>The ledger, newest first, paged: "why do I owe ₹900?"</td></tr>
+  <tr><td><code>DELETE /groups/{id}/members/{uid}</code></td><td>member, owner</td><td>Leave or remove. 409 Conflict with the open balances if not settled.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Money in a <code>double</code></strong>, so ₹100 split three ways stores ₹99.99 and balances drift.</li>
+  <li><strong>No rule for the leftover paisa</strong>, or a rule that depends on map order, so the same expense splits
+  differently after an edit or on another server.</li>
+  <li><strong>Not validating the split</strong>: exact amounts that add up to ₹90 of a ₹100 bill, percents that add to
+  95%.</li>
+  <li><strong>A <code>switch</code> on the split type</strong> inside the service instead of one strategy per type.</li>
+  <li><strong>Counting the payer's own share as a debt</strong> ("Asha owes Asha ₹1,500").</li>
+  <li><strong>Only net balances</strong>, so "what do I owe Ben?" has no answer, and a person with net zero but open
+  pairs can leave.</li>
+  <li><strong>Editing an expense by overwriting it</strong>, then recomputing balances by hand and getting the
+  difference wrong; no history to find the mistake.</li>
+  <li><strong>Read, add, write on a balance without a lock or an atomic update</strong>, so two expenses at the same
+  moment lose one.</li>
+  <li><strong>One global lock</strong> for the whole app instead of one per group.</li>
+  <li><strong>Claiming greedy simplification is optimal</strong>, or claiming the true minimum is easy to compute.</li>
+  <li><strong>Simplifying across groups</strong>, so strangers are asked to pay each other.</li>
+  <li><strong>Adding amounts in different currencies</strong> as if they were the same unit.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-extra-paisa"><summary><span class="badge easy">easy</span> ₹100 split three ways. Who pays the extra paisa, and why does it matter? · follow-up</summary>
+<div class="sol-body">
+<p>"₹100 is 10,000 paise, and 10,000 ÷ 3 is 3,333 with 1 left over. Somebody must take that paisa, or the shares add
+up to ₹99.99 and the group's balances no longer sum to zero. My rule: everyone gets the rounded-down share, and the
+leftover paise go one each to the largest fractional parts, ties to the person earlier in the list. For an equal
+split that means the first person pays ₹33.34."</p>
+<p>"What matters most is that the rule is fixed and tested. If it depended on hash-map order, the same expense could
+split differently after an edit or on another server, and a reversal would not cancel the original exactly. Another
+valid rule is that the payer absorbs the leftover; I'd ask which the product wants."</p>
+</div></details>
+
+<details class="sol" id="q-min-payments"><summary><span class="badge hard">hard</span> Does your simplification give the fewest payments? · follow-up</summary>
+<div class="sol-body">
+<p>"Not always. Greedy, biggest debtor pays biggest creditor, needs at most n − 1 payments for n people with a
+balance, because each step settles at least one of them. But the true minimum is n minus the largest number of
+separate groups whose balances each sum to zero, and finding that is NP-hard in general; subset sum is hidden inside
+it. Example: nets −90, −80, +20, +70, +80. Greedy makes four payments; three are enough, because {−80, +80} and
+{−90, +20, +70} each sum to zero."</p>
+<p>"For small groups, say up to a dozen people with a balance, I can find the exact minimum by trying every subset:
+that is 2<sup>n</sup> subsets, a few thousand. Above that I'd use greedy, and I'd first pull out any pairs that cancel
+exactly, which catches the common cases. In practice fewer payments matter less than payments people understand, so
+I'd keep it a suggestion."</p>
+</div></details>
+
+<details class="sol" id="q-net-zero-leave"><summary><span class="badge medium">medium</span> Ben's net balance is zero. Can he leave the group? · follow-up</summary>
+<div class="sol-body">
+<p>"Not if any pair involving him is open. If Ben owes Asha ₹20 and Chen owes Ben ₹20, his net is zero, but Asha is
+still owed ₹20 by Ben. So the check is 'no non-zero pairwise balance involves Ben', not 'net is zero'."</p>
+<p>"There is a nice option when the group has simplify on: the app can offer to re-route, so Chen pays Asha ₹20
+directly. In the ledger that is one new kind of entry, a debt transfer, which moves ₹20 of Chen's debt from Ben to Asha.
+After that Ben's pairs are all zero and he can leave. It needs Asha's and Chen's agreement, so it's a suggestion, not
+something the app does silently."</p>
+</div></details>
+
+<details class="sol" id="q-concurrent-edit"><summary><span class="badge medium">medium</span> Two people edit the same expense at the same time. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"The group lock makes the two edits run one after the other, so the balances stay correct: each edit reverses the
+version that is current at that moment. But the second editor may have been looking at version 1 and overwrite
+version 2 without knowing. So the edit request carries the version the editor saw, as <code>If-Match</code>. If the
+current version is different, I answer 412 and the app shows the new version. That is optimistic locking on top of
+the group lock (<a href="13-classes-to-tables.html#lock-version">page 13</a>)."</p>
+</div></details>
+
+<details class="sol" id="q-currency"><summary><span class="badge medium">medium</span> The trip has expenses in euros and in rupees. How do balances work? · follow-up</summary>
+<div class="sol-body">
+<p>"I keep a balance per person, per pair and per currency, and never add euros to rupees. Every amount is a
+<code>Money</code>: minor units plus a currency code, and the number of decimal places comes from the currency,
+because not every currency has two. Simplification runs per currency."</p>
+<p>"Conversion happens only when someone chooses to settle in one currency. Then I record the rate used with the
+payment, as a fact in the ledger. I would not re-convert old expenses at today's rate, because that changes balances
+nobody touched. Some apps offer to convert a whole group into one currency; that is a product decision, and I'd ask
+which the interviewer wants."</p>
+</div></details>
+
+<details class="sol" id="q-scale"><summary><span class="badge hard">hard</span> Millions of users. Where does this design strain? · follow-up</summary>
+<div class="sol-body">
+<p>"Most groups are small and independent, so the data splits cleanly by group: shard by <code>group_id</code>, and
+the per-group lock stays a row lock in one shard. The hot spot is a huge group, say a company with thousands of
+members, where every expense locks the same row. There I'd keep appends to the ledger lock-free and update the
+balance cache from the ledger in order, by one consumer per group, so writers never wait on each other."</p>
+<p>"Overall balances for a user cross shards. I'd keep a per-user summary table updated from the same ledger events,
+accepting that it can lag a second behind the groups. And the ledger only grows, so for old groups I'd store a
+checkpoint of the balances and replay only entries after it."</p>
+</div></details>
+
+<details class="sol" id="q-audit"><summary><span class="badge easy">easy</span> A user says "I don't owe Ben ₹900". How do you answer? · follow-up</summary>
+<div class="sol-body">
+<p>"From the ledger. Every balance is the sum of entries, so I can list exactly the entries that touch the pair Ben
+and this user: the hotel added ₹1,500 one way, dinner ₹600 the other, an edit reversed version 1 and recorded
+version 2. That list is the activity screen. Because nothing is ever overwritten, the answer is the same tomorrow,
+and if the cached balance ever disagreed with the ledger, the ledger wins and the cache is rebuilt."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test this? · follow-up</summary>
+<div class="sol-body">
+<p>"Each split rule on its own: shares sum to the total for many totals, the leftover rule, and every refusal.
+Then flows on a group, asserting both pairwise and net balances and that the nets sum to zero. After every flow I
+replay the ledger into a fresh balance sheet and assert it equals the cache. For simplification: every suggestion
+settles everyone, never more than n − 1 payments, and on small random groups never fewer than the brute-force
+minimum. Then real threads: many writers on one group, checking each net against what the threads added up on
+their own."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why does ₹100 split three ways with doubles lose money, and what fixes it?</summary>
+<p>100 ÷ 3 is not exact in binary or decimal; rounding each share to two places stores ₹33.33 three times, ₹99.99 in
+total. Store whole paise in an integer, and give the leftover paisa to someone by a fixed rule, so the shares add up
+to exactly 10,000 paise.</p></details>
+
+<details class="check"><summary>Asha paid ₹6,000 for four people, equally. What does that add to the balances?</summary>
+<p>Three debts: Ben, Chen and Dev each owe Asha ₹1,500. Asha's own ₹1,500 share is not a debt. Asha's net goes up by
+₹4,500, and each of the others' nets goes down by ₹1,500; the nets still sum to zero.</p></details>
+
+<details class="check"><summary>What is the difference between a pairwise balance and a net balance, and which one does simplification use?</summary>
+<p>A pairwise balance is what one person owes one other person after both directions cancel. A net balance is one
+number per person: owed minus owing. Simplification uses net balances, because any payments that bring every net to
+zero settle the group.</p></details>
+
+<details class="check"><summary>How does an edit change the balances in this design?</summary>
+<p>It appends two ledger entries: a reversal of the current version, which adds the same debts the other way round,
+and the new version. Both are applied to the balance cache under the group lock. The old version stays in the
+ledger.</p></details>
+
+<details class="check"><summary>Two threads add expenses to the same group at once without a lock. What can go wrong?</summary>
+<p>A lost update: both read Asha's net, both add their own debt, and the second write overwrites the first. Asha's
+balance is wrong, and the group's nets no longer sum to zero. Fix it with a per-group lock, atomic updates in one
+transaction, or by only appending to a ledger and deriving balances from it.</p></details>
+
+<details class="check"><summary>Nets are −90, −80, +20, +70, +80. How many payments does greedy make, and what is the minimum?</summary>
+<p>Greedy makes four: −90 pays +80, then −80 pays +70, then the two leftovers of 10 pay +20. The minimum is three:
+−80 pays +80, and −90 pays +70 and +20, because those two groups each sum to zero.</p></details>
+
+<details class="check"><summary>Why is a net balance of zero not enough to let someone leave a group?</summary>
+<p>They can owe one person and be owed by another, with the two cancelling. Leaving would leave the first person
+owed money by a non-member. The check is that every pairwise balance involving them is zero.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a member, a payment app, a scheduler.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "add an expense".</dd>
+  <dt>Paise</dt><dd>Hundredths of a rupee. Storing money as whole paise in an integer keeps every sum exact.</dd>
+  <dt>Basis point</dt><dd>One hundredth of a percent. 33.33% is 3,333 basis points; 100% is 10,000.</dd>
+  <dt>Largest remainder method</dt><dd>Give everyone the rounded-down share, then hand the leftover units one each to the largest fractional parts.</dd>
+  <dt>Deterministic</dt><dd>The same input always gives the same output, on every run and every server.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, with one class per way of making it: here, the split rules.</dd>
+  <dt>Pairwise balance</dt><dd>What one person owes one other person, after debts in both directions cancel.</dd>
+  <dt>Net balance</dt><dd>One number per person: everything owed to them minus everything they owe. A group's nets sum to zero.</dd>
+  <dt>Overall balance</dt><dd>A person's balance summed across all their groups.</dd>
+  <dt>Payment (settle up)</dt><dd>A recorded transfer, "Dev paid Asha ₹1,500", which cancels that much debt.</dd>
+  <dt>Ledger</dt><dd>An append-only list of entries; nothing in it is edited or removed.</dd>
+  <dt>Cache</dt><dd>A copy kept for speed that can always be rebuilt from the source: here, the balances from the ledger.</dd>
+  <dt>Reversal</dt><dd>A ledger entry that cancels an earlier one by adding the same debts the other way round.</dd>
+  <dt>Event sourcing</dt><dd>Storing the history of changes as the source of truth and deriving current state from it.</dd>
+  <dt>Command</dt><dd>A pattern where a change is an object that can be stored, replayed or undone.</dd>
+  <dt>Debt simplification</dt><dd>Replacing many debts with a few payments that leave every net balance at zero.</dd>
+  <dt>Greedy</dt><dd>A method that always takes the choice that looks best now and never goes back.</dd>
+  <dt>Max-heap</dt><dd>A structure that returns its largest item in O(log n) time; Java's <code>PriorityQueue</code> with a reversed order.</dd>
+  <dt>NP-hard</dt><dd>A class of problems for which no method is known that is fast on every large input.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition in square brackets that must be true for a transition to happen.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>Lost update</dt><dd>Two read-modify-write steps overlap, and the second write overwrites the first.</dd>
+  <dt>Lock</dt><dd>Something only one thread can hold at a time; <code>synchronized</code> in Java, <code>threading.Lock</code> in Python.</dd>
+  <dt>Idempotency key</dt><dd>A value that marks a request as "the same one again", so repeating it has no extra effect.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="32-notification-service.html"><div class="dir">← Previous</div><div class="name">32 · Design a notification service</div></a>
+  <a class="next" href="34-cart-pricing.html"><div class="dir">Next →</div><div class="name">34 · Design a shopping cart and pricing engine</div></a>
+</div>
+
+</div>
+</body>
+</html>
