@@ -11,7 +11,7 @@ One page = three things you own:
 Shared files are **read-only for page authors**: `assets/style.css`, `assets/app.js`, `assets/viz.js`, `index.html`, `README.md`, `tools/*`. If the kit lacks something, build it inside your own viz file and mention it in your report.
 
 Reference material, read before writing:
-- `pages/kit-gallery.html` + `assets/viz/kit-gallery.js`: seven working widgets and every static block. Open the page, read the source.
+- `pages/kit-gallery.html` + `assets/viz/kit-gallery.js`: ten working widgets (including the three UML diagrams) and every static block. Open the page, read the source.
 - `assets/viz.js`: the kit. Each primitive has a comment block with its full API.
 - `assets/style.css`: sections "Infographic blocks" and "Viz kit".
 
@@ -84,6 +84,9 @@ The old site pushed every algorithm through one grey-box stepper. Do the opposit
 | Systems (rate limiter, cache, LSM tree, hash ring, Raft) | a live simulation (`k.loop`) or a poke-at-it widget with buttons and sliders |
 | Growth, trade-offs | a small chart drawn in SVG; sliders that move it |
 | Structure, layers, pipelines, decision flow | a static `<figure class="fig">` SVG, or `.steps`, `.versus`, `.decide` |
+| Classes and their relations (LLD) | `k.classDiagram`; colour what a change touches (changed / new / untouched) |
+| Who calls whom, in what order | `k.sequence` / `k.sequencePlayer`, stepped one message at a time |
+| Objects with a lifecycle (order, ticket, vending machine, connection) | `k.stateMachine` + `k.stateButtons`, so the reader can try an illegal event |
 
 **Requirements**
 - No legacy stepper: no `class="anim"`, no `new Stepper(`.
@@ -101,6 +104,14 @@ The old site pushed every algorithm through one grey-box stepper. Do the opposit
 - Widget ids are `pNN-name` (for example `p06-merge`), unique across the site.
 - Field and widget labels (`.viz-field`, `.viz-label`) are uppercased by CSS, except anything inside `<code>`.
 - A widget must not throw for any input the reader can type. Validate with `k.ints` and mark bad input with `field.bad(true)`.
+
+**Design diagrams (UML)**: three primitives for low-level design pages. Full API in the comment above each in `assets/viz.js`; working examples `ex-classes`, `ex-sequence`, `ex-vending` in the gallery. All three size their own text: on a narrow screen they redraw with larger text and larger boxes, so text never drops under 11.5 px and app.js never has to enlarge it. Positions are box **centres** in viewBox units; keep the viewBox 440 wide.
+- `k.classDiagram({ classes, relations, width, layout, cols, compact, maxBox })` → `{ el, set(states), highlight(ids, state, rest), onClass(fn), compact() }`. Class: `{ id, name, kind: 'interface'|'abstract'|'enum'|'record', fields: ['- id: String'], methods: ['+ park(v): Ticket'], x, y }`; `layout: 'grid'` places boxes in rows instead. Relation: `{ from, to, type, label, fromMult, toMult, directed, via }`. Direction rule: `inherits` / `implements` go child → parent (triangle at the parent); `composition` / `aggregation` go whole → part (diamond at the whole); `dependency` goes user → used (dashed open arrow); `association` is a plain line (`directed: true` adds an arrow). `set({ Level: 'active', EVSpot: 'done', Lot: 'dim', 'EVSpot-Spot': 'done' })` colours boxes and relations (a relation key is `from-to`); `'gone'` hides a class that a toggle will add later.
+  Phone: on a screen under 520 px the diagram goes **compact** by itself (stereotype and name only; members stay in the hover title), because member lines do not fit there at a readable size. So never put the lesson only in the member lines: say it in the caption too. Boxes cap at 42% of the width and cut longer lines with …; keep member lines to about 24 characters. Plan 2 to 3 boxes per row and about 120 units between rows when boxes show members.
+- `k.sequence({ actors: [{ id, name, short }], messages: [{ from, to, text, kind: 'call'|'return'|'async'|'self', note }], future: 'hide'|'dim' })` → `{ el, show(i) }`. Calls open an activation bar on the callee; a return closes it. The quickest use is `k.sequencePlayer(spec, { interval, intro })`, which adds the diagram and a player in one line; each `note` becomes the caption (write it as the usual "what happened and why" sentence).
+  Phone: at most **5 actors**. At 5, an actor name gets about 7 characters per line on two lines (it wraps at spaces or camelCase; give `short` for longer names) and a message about 14 characters; at 3 actors, about 12 and 25.
+- `k.stateMachine({ states: [{ id, name, x, y, initial, final }], transitions: [{ from, to, event, guard, guardText, action, note, side }], current })` → `{ el, fire(event, arg), current(), name(id), legal(), reset(), on(fn) }`. `fire` returns `{ ok, from, to, reason }`; an event with no arrow from the current state is refused (`reason: 'No "pay" transition from Idle'`) and the state flashes red. `guard` is a string to show or a function (give it `guardText`); `action` updates your own variables. Two arrows between the same pair curve apart; self-loops go on `side` top / bottom / right / left. Pair it with `k.stateButtons(sm, [['coin', 'Insert coin'], 'refund'], { name, help })` → `{ row, note }`: one explained row of event buttons plus Reset (one control for the checker) and a caption that reports every move and every refusal.
+  Phone: 3 to 5 states in 440 units, at least about 150 units apart; keep `event [guard]` labels under about 20 characters, since a label sits beside its arrow and grows on a phone.
 
 **Static blocks** (see the gallery for markup): `.tldr` + `.facts` (the page in one breath, right under the badges), `.analogy`, `ol.steps`, `.cx` cost tiles, `.versus`, `.decide`, `.usedin`, `dl.gloss`, `details.check`, `figure.fig`, plus the callouts `.note` `.tip` `.warn` `.why`, tables in `.tablewrap`, and `.card` / `.grid2` / `.grid3`. Use them when they carry information better than a paragraph. Do not use them as decoration, and do not force every section into the same blocks.
 

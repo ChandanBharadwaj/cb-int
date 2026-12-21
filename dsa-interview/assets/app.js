@@ -201,7 +201,10 @@
    and the reading position is saved as the last section heading passed.
    Index: ticks on topic cards, per-part progress bars, resume link, review queue. */
 (function () {
-  var KEY = 'dsa-progress';
+  /* One runtime serves several tracks (DSA, LLD): <html data-track="lld"> keeps each track's
+     progress under its own key, so marking a page done in one track never touches the other. */
+  var TRACK = document.documentElement.getAttribute('data-track') || 'dsa';
+  var KEY = TRACK + '-progress';
   function load() { try { var o = JSON.parse(localStorage.getItem(KEY)) || {}; o.done = o.done || {}; o.seen = o.seen || {}; o.rev = o.rev || {}; return o; } catch (e) { return { done: {}, seen: {}, rev: {} }; } }
   function save(o) { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) { /* private mode or full: progress is optional */ } }
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
@@ -286,9 +289,13 @@
   function onIndex(panel) {
     var o = load();
     var cards = [].slice.call(document.querySelectorAll('.topic-card[data-topic]'));
-    var part2 = document.getElementById('production');
-    var parts = [{ name: 'Part 1 · Interview core', total: 0, done: 0 }, { name: 'Part 2 · Production algorithms', total: 0, done: 0 }];
-    cards = cards.filter(function (c) { return c.getAttribute('data-topic') !== '27-problem-map'; }); // the map has no "done" state
+    // Part 2 starts at the heading marked data-part2 (DSA: #production); part names come from
+    // the panel's data-parts="Part 1 name|Part 2 name" when a track sets them.
+    var part2 = document.querySelector('[data-part2]') || document.getElementById('production');
+    var names = (panel.getAttribute('data-parts') || 'Part 1 · Interview core|Part 2 · Production algorithms').split('|');
+    var parts = [{ name: names[0], total: 0, done: 0 }, { name: names[1] || 'Part 2', total: 0, done: 0 }];
+    // pages with no "done" state (the DSA problem map, guides) carry data-nodone
+    cards = cards.filter(function (c) { return c.getAttribute('data-topic') !== '27-problem-map' && !c.hasAttribute('data-nodone'); });
     cards.forEach(function (c) {
       var slug = c.getAttribute('data-topic'), isDone = !!o.done[slug];
       var p = part2 && (part2.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING) ? parts[1] : parts[0];
@@ -428,15 +435,18 @@
 
   function rowsOf(scope, level) {
     var p2 = document.getElementById('part2'), out = [];
+    var inPages = /\/pages\//.test(location.pathname);
     [].forEach.call(document.querySelectorAll('tr[data-k]'), function (tr) {
       var a = tr.querySelector('td a'), badge = tr.querySelector('.badge'); if (!a || !badge) return;
       var isP2 = p2 && (p2.compareDocumentPosition(tr) & Node.DOCUMENT_POSITION_FOLLOWING);
-      var lv = badge.textContent.trim(), kind = isP2 ? 'design' : 'problem';
-      if (isP2 && /interview problem/.test(tr.textContent)) kind = 'problem';
+      var lv = badge.textContent.trim(), kind = tr.getAttribute('data-kind') || (isP2 ? 'design' : 'problem');
+      if (!tr.hasAttribute('data-kind') && isP2 && /interview problem/.test(tr.textContent)) kind = 'problem';
       if (scope !== 'any' && scope !== kind) return;
       if (level !== 'any' && lv !== level) return;
       var sec = tr.closest('.map-sec'), h = sec && sec.querySelector('h3');
-      out.push({ key: a.getAttribute('href'), href: 'pages/' + a.getAttribute('href'), title: a.textContent.trim(), level: lv, kind: kind, page: h ? h.textContent.trim() : '' });
+      // on the DSA map (inside pages/) links are page-relative; on a track index they already start with pages/
+      var ref = a.getAttribute('href');
+      out.push({ key: ref, href: inPages ? 'pages/' + ref : ref, title: a.textContent.trim(), level: lv, kind: kind, page: h ? h.textContent.trim() : '' });
     });
     return out;
   }
@@ -447,12 +457,15 @@
       html += '<div class="mock-now"><span class="k">In progress</span> <a href="' + a.href.replace(/^pages\//, '') + '">' + escH(a.title) + '</a> · ' + escH(a.level) +
         '<p class="small muted">Use the timer chip at the bottom right to record the result or cancel.</p></div>';
     } else {
+      // a track can fix the scope (data-scope="lld") and its own hint (data-hint)
+      var fixed = panel.getAttribute('data-scope');
       html += '<div class="mock-form">' +
-        '<label>What<select id="mock-scope"><option value="problem">Coding problem</option><option value="design">System design question</option><option value="any">Either</option></select></label>' +
+        (fixed ? '<input type="hidden" id="mock-scope" value="' + escH(fixed) + '">' :
+        '<label>What<select id="mock-scope"><option value="problem">Coding problem</option><option value="design">System design question</option><option value="any">Either</option></select></label>') +
         '<label>Level<select id="mock-level"><option value="any">Any</option><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="hard">Hard</option></select></label>' +
         '<label>Minutes<select id="mock-mins"><option>15</option><option selected>25</option><option>35</option><option>45</option></select></label>' +
         '<button type="button" class="viz-btn primary" id="mock-go">Start</button></div>' +
-        '<p class="small muted" id="mock-hint">Coding: 25 minutes is about one interview problem. Design: try 35 to 45 and sketch the answer first.</p>';
+        '<p class="small muted" id="mock-hint">' + escH(panel.getAttribute('data-hint') || 'Coding: 25 minutes is about one interview problem. Design: try 35 to 45 and sketch the answer first.') + '</p>';
     }
     var h = m.hist;
     if (h.length) {
@@ -485,21 +498,32 @@
   function brief() {
     var a = state().mock.active; if (!a) return;
     var id = a.key.split('#')[1], d = id && document.getElementById(id);
-    if (!d || !d.classList.contains('sol') || location.pathname.indexOf(a.key.split('#')[0]) < 0) return;
+    var page = d && d.hasAttribute('data-mock-page');
+    if (!d || !(d.classList.contains('sol') || page) || location.pathname.indexOf(a.key.split('#')[0].replace(/^pages\//, '')) < 0) return;
     d.open = false;
-    var parts = [], body = d.querySelector('.sol-body');
-    if (body) for (var n = body.firstElementChild; n && n.tagName === 'P'; n = n.nextElementSibling) {
+    var parts = [], body = page ? d : d.querySelector('.sol-body');
+    // a list straight after a labelled paragraph (e.g. the requirements) belongs to it
+    if (body) for (var n = body.firstElementChild; n && (n.tagName === 'P' || (n.tagName === 'UL' && parts.length)); n = n.nextElementSibling) {
+      if (n.tagName === 'UL') { parts.push(n.outerHTML); continue; }
       var lab = n.querySelector('strong'), t = lab ? lab.textContent : '';
-      if (!/^(The problem|Problem|Example|Examples|Constraints|Requirements|What is being asked)/i.test(t)) break;
+      if (!/^(The problem|Problem|Example|Examples|Constraints|Requirements|What is being asked|Scope|Out of scope)/i.test(t)) break;
       parts.push(n.outerHTML);
     }
     var sum = d.querySelector('summary'); if (sum) { sum = sum.cloneNode(true); [].forEach.call(sum.querySelectorAll('.badge'), function (b) { b.remove(); }); }
     var q = sum ? sum.textContent.replace(/\s*·\s*system design\s*$/, '').trim() : a.title;
+    if (page) q = d.getAttribute('data-mock-page') || a.title;
     var card = el('div', 'mock-brief', '<div class="k">Your mock ' + (a.kind === 'design' ? 'question' : 'problem') + ' · ' + a.mins + ' minutes</div>' +
       '<p class="q">' + escH(q) + '</p>' + parts.join('') +
-      '<p class="small muted">The worked answer below stays closed. Work it out first, then open it and record the result with the timer chip.</p>');
+      (page ? '<p class="small muted">The rest of the page is the worked design, hidden for now. Sketch your classes and code first, then show it and record the result with the timer chip.</p>' +
+        '<button type="button" class="viz-btn mock-reveal">Show the worked design</button>'
+        : '<p class="small muted">The worked answer below stays closed. Work it out first, then open it and record the result with the timer chip.</p>'));
     card.id = 'mock-brief';
     d.parentNode.insertBefore(card, d);
+    // whole-page mock: hide everything after the brief until the reader asks for it
+    if (page) {
+      document.body.classList.add('mock-cover');
+      card.querySelector('.mock-reveal').addEventListener('click', function () { document.body.classList.remove('mock-cover'); this.remove(); });
+    }
     // point the address at the brief, so the anchor fix-up after load aligns to it, not to the answer
     if (history.replaceState) history.replaceState(null, '', '#mock-brief');
   }

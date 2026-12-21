@@ -3,7 +3,8 @@
 # Each file checks itself with assert when run as a script; asserts must be on (no -O).
 # Exits non-zero if any file fails.
 set -u
-cd "$(dirname "$0")/.."
+# ROOT=<track folder> runs another track (e.g. ROOT=lld-interview); default: this DSA folder
+if [ -n "${ROOT:-}" ]; then cd "$ROOT" || exit 2; else cd "$(dirname "$0")/.."; fi
 pass=0; fail=0
 for f in code-py/*/*.py; do
   [ -e "$f" ] || continue

@@ -25,6 +25,7 @@ const TRACKS = [
   ['cb-nlp', 'cb-nlp'],
   ['cb-sys-design/docs', 'cb-sys-design'],
   ['dsa-interview', 'dsa-interview'],
+  ['lld-interview', 'lld-interview'],
 ];
 
 function copyDir(src, dst) {

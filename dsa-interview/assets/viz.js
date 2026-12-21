@@ -469,6 +469,565 @@
       return L;
     };
 
+    /* ---------- text that stays readable on a phone (used by the UML primitives) ----------
+       A drawing shrinks with the screen, so a 12-unit label in a 440-unit viewBox is about
+       8 px on a phone. k.classDiagram, k.sequence and k.stateMachine therefore redraw
+       themselves whenever their on-screen scale changes and size every label (and every
+       box around a label) with fs(n): the font size, in viewBox units, that keeps n-unit
+       text at least MIN_TEXT_PX on screen. Boxes grow with their text instead of app.js
+       enlarging the text inside a box that is too small.                                  */
+    var MIN_TEXT_PX = 11.5, CH = 0.6; // CH: width of one monospace character, in ems
+    function tw(t, f) { return String(t).length * f * CH; }
+    function cut(t, f, maxW) { t = String(t); var n = Math.max(2, Math.floor(maxW / (f * CH))); return t.length <= n ? t : t.slice(0, n - 1) + '…'; }
+    function unit(ax, ay, bx, by) { var dx = bx - ax, dy = by - ay, d = Math.sqrt(dx * dx + dy * dy) || 1; return { x: dx / d, y: dy / d }; }
+    /* point where the ray from the centre of box b towards (tx, ty) leaves the box */
+    function rim(b, tx, ty) {
+      var dx = tx - b.x, dy = ty - b.y; if (!dx && !dy) return { x: b.x, y: b.y };
+      var t = Math.min(dx ? (b.w / 2) / Math.abs(dx) : Infinity, dy ? (b.h / 2) / Math.abs(dy) : Infinity);
+      return { x: b.x + dx * t, y: b.y + dy * t };
+    }
+    /* label: <text> with an inline size; too-long text is cut with … and keeps the full text in a <title> */
+    function stext(parent, str, x, y, f, cls, anchor, maxW) {
+      str = String(str);
+      var shown = maxW ? cut(str, f, maxW) : str;
+      var t = s('text', { x: x, y: y, class: cls, 'text-anchor': anchor || 'middle', style: 'font-size:' + f + 'px' });
+      if (shown !== str) t.appendChild(s('title', { text: str }));
+      t.appendChild(document.createTextNode(shown));
+      parent.appendChild(t);
+      return t;
+    }
+    k._fit = function (svg, vbW, render) {
+      var key = null;
+      function run() {
+        var w = svg.isConnected ? svg.getBoundingClientRect().width : 0;
+        if (!w) { var vw = window.innerWidth || 1280; w = vw < 700 ? vw - 98 : Math.min(640, vw * 0.6); } // a guess until it is on screen
+        var sc = w / vbW, kk = Math.ceil(Math.max(12, MIN_TEXT_PX / sc) * 4) + ':' + (w < 520 ? 1 : 0);
+        if (kk === key) return; key = kk;
+        render({ px: w, scale: sc, fs: function (n) { return Math.ceil(Math.max(n, MIN_TEXT_PX / sc) * 10) / 10; } });
+      }
+      run();
+      if ('ResizeObserver' in window) new ResizeObserver(run).observe(svg);
+      return run;
+    };
+
+    /* ---------- UML class diagram ----------
+       k.classDiagram({ classes, relations, width = 440, layout, cols, compact = 'auto', maxBox, label })
+         class    { id, name, kind: 'class'|'interface'|'abstract'|'enum'|'record',
+                    fields: ['- id: String'], methods: ['+ park(v): Ticket'], x, y }
+                  x, y = CENTRE of the box in viewBox units (like k.graph nodes). Leave room:
+                  boxes size themselves from their longest line (monospace estimate), capped at
+                  maxBox (default 42% of width); longer lines end in … and show in full on hover.
+                  layout: 'grid' (or any class without x/y) places every box in rows, cols per row.
+         relation { from, to, type, label, fromMult, toMult, id, directed, via: 'straight'|'hv'|'vh' }
+                  inherits / implements : from = child, to = parent  (hollow triangle at to;
+                                          solid line / dashed line)
+                  composition           : from = whole, to = part    (filled diamond at from)
+                  aggregation           : from = whole, to = part    (hollow diamond at from)
+                  association           : plain line; directed: true adds an open arrow at to
+                  dependency            : from uses to               (dashed, open arrow at to)
+                  Edges run border to border; when a straight edge would cross another box the
+                  kit tries an elbow (vh, then hv). via forces a route.
+         compact  true: name boxes only (stereotype + name). 'auto' (default): compact when the
+                  drawing is under 520 px wide on screen AND its 12-unit text would have to grow
+                  to stay readable, which is every phone. Members are still in the hover title.
+                  false: always full; then plan the layout for the text growing (about 1.4x).
+       Returns { el, svg, set(states), highlight(ids, state, rest), onClass(fn), compact() }
+         set({ Lot: 'active', EVSpot: 'done', Ticket: 'dim', 'EVSpot-Charger': 'done' })
+           replaces all states. Classes get s-<state>; 'gone' hides a class (keep it in the
+           layout and reveal it later). A relation takes its own key (id, or 'from-to') if
+           given, else: gone/dim if an end is gone/dim, else the from-state when both ends
+           have a state, else nothing.
+         highlight(['Lot', 'Level'], 'active', 'dim') = those get 'active', every other class 'dim'. */
+    k.classDiagram = function (o) {
+      var W = o.width || 440, LH = 1.3;
+      var STEREO = { interface: '«interface»', abstract: '«abstract»', enum: '«enum»', record: '«record»' };
+      var svg = s('svg', { viewBox: '0 0 ' + W + ' 200', role: 'img', 'aria-label': o.label || 'class diagram', class: 'uml' });
+      var gR = s('g'), gB = s('g');
+      svg.appendChild(gR); svg.appendChild(gB);
+      var classes = o.classes || [], rels = o.relations || [], st = {}, B = {}, R = [], click = null, compact = false;
+
+      function route(A, Z, via) {
+        var others = Object.keys(B).filter(function (id) { return B[id] !== A && B[id] !== Z; }).map(function (id) {
+          var b = B[id]; return { x0: b.x - b.w / 2 - 3, x1: b.x + b.w / 2 + 3, y0: b.y - b.h / 2 - 3, y1: b.y + b.h / 2 + 3 };
+        });
+        function hits(p, q, rc) { // Liang-Barsky: does segment p-q cross rectangle rc?
+          var t0 = 0, t1 = 1, dx = q.x - p.x, dy = q.y - p.y, P = [-dx, dx, -dy, dy], Q = [p.x - rc.x0, rc.x1 - p.x, p.y - rc.y0, rc.y1 - p.y];
+          for (var i = 0; i < 4; i++) {
+            if (P[i] === 0) { if (Q[i] < 0) return false; continue; }
+            var t = Q[i] / P[i];
+            if (P[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+          }
+          return t0 < t1;
+        }
+        function clear(pts) { for (var i = 0; i + 1 < pts.length; i++) for (var j = 0; j < others.length; j++) if (hits(pts[i], pts[i + 1], others[j])) return false; return true; }
+        var sx = Math.sign(Z.x - A.x) || 1, sy = Math.sign(Z.y - A.y) || 1, straight;
+        var ox0 = Math.max(A.x - A.w / 2, Z.x - Z.w / 2), ox1 = Math.min(A.x + A.w / 2, Z.x + Z.w / 2);
+        var oy0 = Math.max(A.y - A.h / 2, Z.y - Z.h / 2), oy1 = Math.min(A.y + A.h / 2, Z.y + Z.h / 2);
+        if (ox1 - ox0 > 24) { var mx = (ox0 + ox1) / 2; straight = [{ x: mx, y: A.y + sy * A.h / 2 }, { x: mx, y: Z.y - sy * Z.h / 2 }]; }
+        else if (oy1 - oy0 > 16) { var my = (oy0 + oy1) / 2; straight = [{ x: A.x + sx * A.w / 2, y: my }, { x: Z.x - sx * Z.w / 2, y: my }]; }
+        else straight = [rim(A, Z.x, Z.y), rim(Z, A.x, A.y)];
+        var cand = {
+          straight: straight,
+          vh: Math.abs(Z.y - A.y) > A.h / 2 + 10 && Math.abs(Z.x - A.x) > Z.w / 2 + 10 ? [{ x: A.x, y: A.y + sy * A.h / 2 }, { x: A.x, y: Z.y }, { x: Z.x - sx * Z.w / 2, y: Z.y }] : null,
+          hv: Math.abs(Z.x - A.x) > A.w / 2 + 10 && Math.abs(Z.y - A.y) > Z.h / 2 + 10 ? [{ x: A.x + sx * A.w / 2, y: A.y }, { x: Z.x, y: A.y }, { x: Z.x, y: Z.y - sy * Z.h / 2 }] : null
+        };
+        if (via && cand[via]) return cand[via];
+        var order = ['straight', 'vh', 'hv'];
+        for (var i = 0; i < order.length; i++) if (cand[order[i]] && clear(cand[order[i]])) return cand[order[i]];
+        return straight;
+      }
+      /* UML end shapes; d = unit vector pointing into the box at E. Returns how far the line must stop short. */
+      function end(g, kind, E, d, z) {
+        if (!kind) return 0;
+        var nx = -d.y, ny = d.x;
+        function P(a, b) { return (E.x - d.x * a + nx * b).toFixed(1) + ',' + (E.y - d.y * a + ny * b).toFixed(1); }
+        if (kind === 'tri') { g.appendChild(s('path', { class: 'uml-end hollow', d: 'M' + P(0, 0) + 'L' + P(14 * z, 8 * z) + 'L' + P(14 * z, -8 * z) + 'Z' })); return 14 * z; }
+        if (kind === 'open') { g.appendChild(s('path', { class: 'uml-end open', d: 'M' + P(11 * z, 6.5 * z) + 'L' + P(0, 0) + 'L' + P(11 * z, -6.5 * z) })); return 0; }
+        g.appendChild(s('path', { class: 'uml-end ' + (kind === 'dia' ? 'solid' : 'hollow'), d: 'M' + P(0, 0) + 'L' + P(10 * z, 6.5 * z) + 'L' + P(20 * z, 0) + 'L' + P(10 * z, -6.5 * z) + 'Z' }));
+        return 20 * z;
+      }
+
+      function render(ctx) {
+        compact = o.compact === true || (o.compact !== false && ctx.px < 520 && ctx.fs(12) > 12);
+        var fN = ctx.fs(13), fM = ctx.fs(12), padX = Math.max(8, fM * 0.6), padY = 4, z = fM / 12;
+        var cap = o.maxBox || Math.round(W * 0.42);
+        gR.textContent = ''; gB.textContent = ''; B = {}; R = [];
+        classes.forEach(function (c) {
+          var stereo = STEREO[c.kind], fields = compact ? [] : (c.fields || []), methods = compact ? [] : (c.methods || []);
+          var need = Math.max(tw(c.name, fN), stereo ? tw(stereo, fM) : 0);
+          fields.concat(methods).forEach(function (l) { need = Math.max(need, tw(l, fM)); });
+          var w = Math.min(cap, Math.max(o.minBox || 76, need + 2 * padX));
+          var hh = (stereo ? fM * LH : 0) + fN * LH + 2 * padY;
+          var hf = fields.length ? fields.length * fM * LH + 2 * padY : 0, hm = methods.length ? methods.length * fM * LH + 2 * padY : 0;
+          B[c.id] = { c: c, stereo: stereo, fields: fields, methods: methods, w: w, hh: hh, hf: hf, hm: hm, h: hh + hf + hm, x: c.x, y: c.y };
+        });
+        if (o.layout === 'grid' || classes.some(function (c) { return c.x == null || c.y == null; })) {
+          var maxW = Math.max.apply(null, classes.map(function (c) { return B[c.id].w; }).concat([1]));
+          var cols = o.cols || Math.max(1, Math.floor((W + 24) / (maxW + 24))), y = 8;
+          for (var r0 = 0; r0 * cols < classes.length; r0++) {
+            var row = classes.slice(r0 * cols, r0 * cols + cols), rh = Math.max.apply(null, row.map(function (c) { return B[c.id].h; }));
+            row.forEach(function (c, i) { B[c.id].x = (i + 0.5) * W / cols; B[c.id].y = y + rh / 2; });
+            y += rh + 44;
+          }
+        }
+        var minY = 0, maxY = 0;
+        classes.forEach(function (c) {
+          var b = B[c.id];
+          b.x = k.clamp(b.x, b.w / 2 + 2, W - b.w / 2 - 2);
+          minY = Math.min(minY, b.y - b.h / 2 - 4); maxY = Math.max(maxY, b.y + b.h / 2 + 4);
+          var x0 = b.x - b.w / 2, y0 = b.y - b.h / 2, rr = 5, x1 = x0 + b.w;
+          var g = s('g', { class: 'uml-box' });
+          g.appendChild(s('title', { text: [(b.stereo ? b.stereo + ' ' : '') + c.name].concat(c.fields || [], c.methods || []).join('\n') }));
+          g.appendChild(s('rect', { class: 'uml-body', x: x0, y: y0, width: b.w, height: b.h, rx: rr }));
+          g.appendChild(s('path', { class: 'uml-head', d: 'M' + x0 + ',' + (y0 + b.hh) + 'V' + (y0 + rr) + 'Q' + x0 + ',' + y0 + ' ' + (x0 + rr) + ',' + y0 + 'H' + (x1 - rr) + 'Q' + x1 + ',' + y0 + ' ' + x1 + ',' + (y0 + rr) + 'V' + (y0 + b.hh) + 'Z' }));
+          if (b.hf || b.hm) g.appendChild(s('line', { class: 'uml-sep', x1: x0, x2: x1, y1: y0 + b.hh, y2: y0 + b.hh }));
+          if (b.hf && b.hm) g.appendChild(s('line', { class: 'uml-sep', x1: x0, x2: x1, y1: y0 + b.hh + b.hf, y2: y0 + b.hh + b.hf }));
+          g.appendChild(s('rect', { class: 'uml-frame', x: x0, y: y0, width: b.w, height: b.h, rx: rr }));
+          var ty = y0 + padY, inner = b.w - 2 * padX;
+          if (b.stereo) { stext(g, b.stereo, b.x, ty + fM * LH / 2, fM, 'uml-st', 'middle', inner); ty += fM * LH; }
+          stext(g, c.name, b.x, ty + fN * LH / 2, fN, 'uml-name' + (c.kind === 'abstract' ? ' it' : ''), 'middle', inner);
+          ty = y0 + b.hh + padY;
+          b.fields.forEach(function (l) { stext(g, l, x0 + padX, ty + fM * LH / 2, fM, 'uml-mem', 'start', inner); ty += fM * LH; });
+          if (b.hf) ty += 2 * padY;
+          b.methods.forEach(function (l) { stext(g, l, x0 + padX, ty + fM * LH / 2, fM, 'uml-mem', 'start', inner); ty += fM * LH; });
+          g.addEventListener('click', function () { click && click(c.id); });
+          b.g = g; gB.appendChild(g);
+        });
+        rels.forEach(function (r) {
+          var A = B[r.from], Z = B[r.to]; if (!A || !Z || A === Z) return;
+          var pts = route(A, Z, r.via), n = pts.length, g = s('g', { class: 'uml-rel' });
+          var E0 = { x: pts[0].x, y: pts[0].y }, E1 = { x: pts[n - 1].x, y: pts[n - 1].y };
+          var d0 = unit(pts[1].x, pts[1].y, E0.x, E0.y), d1 = unit(pts[n - 2].x, pts[n - 2].y, E1.x, E1.y);
+          var ty = r.type || 'association';
+          var atTo = ty === 'inherits' || ty === 'implements' ? 'tri' : ty === 'dependency' || (ty === 'association' && r.directed) ? 'open' : null;
+          var atFrom = ty === 'composition' ? 'dia' : ty === 'aggregation' ? 'odia' : null;
+          var line = s('path', { class: 'uml-line' + (ty === 'implements' || ty === 'dependency' ? ' dash' : '') });
+          g.appendChild(line);
+          var b1 = end(g, atTo, E1, d1, z), b0 = end(g, atFrom, E0, d0, z);
+          var p = pts.map(function (q) { return { x: q.x, y: q.y }; });
+          p[0] = { x: E0.x - d0.x * b0, y: E0.y - d0.y * b0 }; p[n - 1] = { x: E1.x - d1.x * b1, y: E1.y - d1.y * b1 };
+          line.setAttribute('d', 'M' + p.map(function (q) { return q.x.toFixed(1) + ',' + q.y.toFixed(1); }).join('L'));
+          gR.insertBefore(g, null);
+          function mult(txt, E, d, headLen) {
+            if (txt == null || txt === '') return;
+            var w = tw(txt, fM), nx = -d.y, ny = d.x;
+            var along = headLen + Math.abs(d.x) * (w / 2 + 4) + Math.abs(d.y) * (fM * 0.6 + 3);
+            var side = Math.abs(nx) * (w / 2 + 6) + Math.abs(ny) * (fM * 0.6 + 6);
+            stext(g, txt, E.x - d.x * along + nx * side, E.y - d.y * along + ny * side, fM, 'uml-lbl', 'middle');
+          }
+          mult(r.fromMult, E0, d0, b0 ? b0 * 0.5 : 0);
+          mult(r.toMult, E1, d1, b1 ? b1 * 0.5 : 0);
+          if (r.label) { // midpoint by length along the route
+            var segs = [], tot = 0;
+            for (var i = 0; i + 1 < n; i++) { var L = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y); segs.push(L); tot += L; }
+            var half = tot / 2, j = 0; while (j < segs.length - 1 && half > segs[j]) { half -= segs[j]; j++; }
+            var t = segs[j] ? half / segs[j] : 0.5, mx = pts[j].x + (pts[j + 1].x - pts[j].x) * t, my = pts[j].y + (pts[j + 1].y - pts[j].y) * t;
+            var lw = Math.min(tw(r.label, fM), W * 0.5);
+            stext(g, r.label, k.clamp(mx, lw / 2 + 2, W - lw / 2 - 2), my, fM, 'uml-lbl', 'middle', W * 0.5);
+          }
+          R.push({ r: r, g: g, key: r.id || (r.from + '-' + r.to) });
+        });
+        svg.setAttribute('viewBox', '0 ' + minY.toFixed(1) + ' ' + W + ' ' + (maxY - minY).toFixed(1));
+        paint();
+      }
+      function paint() {
+        classes.forEach(function (c) { if (B[c.id]) setState(B[c.id].g, 'uml-box' + (click ? ' click' : ''), st[c.id]); });
+        R.forEach(function (x) {
+          var a = st[x.r.from], b = st[x.r.to], v = st[x.key];
+          if (v == null) v = a === 'gone' || b === 'gone' ? 'gone' : a === 'dim' || b === 'dim' ? 'dim' : (a && b ? a : null);
+          setState(x.g, 'uml-rel', v);
+        });
+      }
+      k._fit(svg, W, render);
+      return {
+        el: svg, svg: svg,
+        set: function (map) { st = Object.assign({}, map || {}); paint(); },
+        highlight: function (ids, state, rest) {
+          var m = {}; ids = [].concat(ids || []);
+          classes.forEach(function (c) { if (ids.indexOf(c.id) >= 0) m[c.id] = state || 'active'; else if (rest) m[c.id] = rest; });
+          st = m; paint();
+        },
+        onClass: function (fn) { click = fn; paint(); },
+        compact: function () { return compact; }
+      };
+    };
+
+    /* ---------- UML sequence diagram ----------
+       k.sequence({ actors: [{ id, name, short }], messages: [{ from, to, text, kind, note }], width = 440, future, label })
+         kind  'call' (default; solid line, filled head; opens an activation bar on `to`)
+               'return' (dashed line, open head; closes the latest bar of `from`)
+               'async' (solid line, open head; no bar)
+               'self' (or from === to: a loop back into the same lifeline)
+         The first sender's bar is open from the start.
+         future 'hide' (default): messages after i are not drawn; 'dim': drawn faded.
+       Returns { el, svg, show(i) }: messages 0..i drawn, message i in s-active, and the two
+         actors it connects marked s-active. show(-1) shows only the actors.
+       Phone: up to 5 actors in the default 440 width. Actor names wrap onto two lines
+         (at spaces or camelCase), about 7 characters per line at 5 actors; a name that
+         still does not fit uses actor.short if given, else it is cut with … (full name on
+         hover). Message text is cut to about two columns (about 14 characters at 5 actors,
+         25 at 3). More than 5 actors: widen the viewBox and accept smaller boxes, or split
+         the diagram.
+       k.sequencePlayer(spec, { interval, intro }) adds the diagram (in a k.stage) and a
+         k.player whose frame i shows message i; the caption is message.note, or a plain
+         sentence built from the message. Returns { seq, player }.                          */
+    k.sequence = function (o) {
+      var W = o.width || 440, A = o.actors || [], M = o.messages || [], n = Math.max(1, A.length), idx = {}, cur = -1;
+      A.forEach(function (a, i) { idx[a.id] = i; });
+      var svg = s('svg', { viewBox: '0 0 ' + W + ' 100', role: 'img', 'aria-label': o.label || 'sequence diagram', class: 'sq' });
+      var bars = [], stack = {}, heads = [], rows = [], msgEls = [], barEls = [], lay = null;
+      A.forEach(function (a) { stack[a.id] = []; });
+      function isSelf(m) { return m.kind === 'self' || m.from === m.to; }
+      if (M.length && stack[M[0].from]) { var root = { a: M[0].from, s: -1, e: M.length - 1, d: 0 }; bars.push(root); stack[M[0].from].push(root); }
+      M.forEach(function (m, j) {
+        var kd = m.kind || 'call';
+        if (!stack[m.from] || !stack[m.to]) return;
+        if (isSelf(m)) bars.push({ a: m.from, s: j, e: j, d: stack[m.from].length, self: true });
+        else if (kd === 'call') { var b = { a: m.to, s: j, e: M.length - 1, d: stack[m.to].length }; bars.push(b); stack[m.to].push(b); }
+        else if (kd === 'return' && stack[m.from].length) stack[m.from].pop().e = j;
+      });
+      function wrap(t, f, maxW) {
+        t = String(t); if (tw(t, f) <= maxW) return [t];
+        var best = null;
+        for (var p = 1; p < t.length; p++) {
+          if (t[p] === ' ' || (/[a-z0-9]/.test(t[p - 1]) && /[A-Z]/.test(t[p]))) {
+            var a = t.slice(0, p).trim(), b = t.slice(p).trim(), sc = Math.max(a.length, b.length);
+            if (!best || sc < best.sc) best = { sc: sc, l: [a, b] };
+          }
+        }
+        return (best ? best.l : [t]).map(function (x) { return cut(x, f, maxW); });
+      }
+      function depthAt(a, j) { var d = -1; bars.forEach(function (b) { if (b.a === a && b.s <= j && j <= b.e) d = Math.max(d, b.d); }); return d; }
+      function render(ctx) {
+        var f = ctx.fs(12), m = 3, colW = (W - 2 * m) / n, bw = Math.max(10, f * 0.75), z = f / 12;
+        var xs = A.map(function (a, i) { return m + colW * (i + 0.5); });
+        svg.textContent = ''; heads = []; rows = []; msgEls = []; barEls = [];
+        var names = A.map(function (a) { var l = wrap(a.name, f, colW - 12); return a.short && l.join('').indexOf('…') >= 0 ? wrap(a.short, f, colW - 12) : l; }), nl = Math.max.apply(null, names.map(function (l) { return l.length; }).concat([1]));
+        var headH = nl * f * 1.25 + 12, top = 2, y = top + headH + 10;
+        M.forEach(function (msg) {
+          var self = isSelf(msg), ly = y + f * 0.6, ay = y + f * 1.2 + 6;
+          rows.push({ ly: ly, ay: ay, self: self });
+          y = ay + (self ? 16 : 0) + 10;
+        });
+        var H = y + 4, gL = s('g'), gBar = s('g'), gM = s('g');
+        A.forEach(function (a, i) {
+          gL.appendChild(s('line', { class: 'sq-life', x1: xs[i], x2: xs[i], y1: top + headH, y2: H }));
+          var g = s('g', { class: 'sq-head' });
+          g.appendChild(s('title', { text: a.name }));
+          g.appendChild(s('rect', { x: xs[i] - colW / 2 + 4, y: top, width: colW - 8, height: headH, rx: 7 }));
+          names[i].forEach(function (ln, r) { stext(g, ln, xs[i], top + 6 + f * 1.25 * (r + 0.5) + (nl - names[i].length) * f * 0.625, f, 'sq-name', 'middle'); });
+          heads.push(g); gL.appendChild(g);
+        });
+        bars.forEach(function (b) {
+          var i = idx[b.a]; if (i == null) return;
+          var r = s('rect', { class: 'sq-bar', x: xs[i] - bw / 2 + b.d * bw * 0.55, width: bw, rx: 2 });
+          barEls.push({ b: b, el: r }); gBar.appendChild(r);
+        });
+        M.forEach(function (msg, j) {
+          var g = s('g', { class: 'sq-msg' }), R0 = rows[j], i0 = idx[msg.from], i1 = idx[msg.to], kd = msg.kind || 'call';
+          msgEls.push(g); gM.appendChild(g);
+          if (i0 == null || i1 == null) return;
+          function off(a) { var d = depthAt(a, j); return d < 0 ? 0 : bw / 2 + d * bw * 0.55; }
+          var head = kd === 'call' || R0.self ? 'solid' : 'open', y0 = R0.ay, tip, dir, x0, lx, maxW;
+          if (R0.self) {
+            x0 = xs[i0] + off(msg.from); var loop = 26 * z;
+            g.appendChild(s('path', { class: 'sq-line', d: 'M' + x0 + ',' + (y0 - 4) + 'H' + (x0 + loop) + 'V' + (y0 + 14) + 'H' + (x0 + 9 * z) }));
+            tip = { x: x0, y: y0 + 14 }; dir = -1;
+            maxW = colW * 1.8; lx = null; // left edge sits just right of the bar
+          } else {
+            dir = xs[i1] > xs[i0] ? 1 : -1;
+            x0 = xs[i0] + dir * off(msg.from); var x1 = xs[i1] - dir * off(msg.to);
+            g.appendChild(s('path', { class: 'sq-line' + (kd === 'return' ? ' dash' : ''), d: 'M' + x0 + ',' + y0 + 'H' + (x1 - dir * (head === 'solid' ? 9 * z : 0)) }));
+            tip = { x: x1, y: y0 };
+            maxW = Math.min(W - 2 * m, Math.max(Math.abs(x1 - x0) + colW * 0.6, colW * 1.7)); lx = (x0 + x1) / 2;
+          }
+          var hx = tip.x - dir * 10 * z;
+          g.appendChild(s('path', { class: 'sq-end ' + head, d: 'M' + hx + ',' + (tip.y - 5.5 * z) + 'L' + tip.x + ',' + tip.y + 'L' + hx + ',' + (tip.y + 5.5 * z) + (head === 'solid' ? 'Z' : '') }));
+          var lw = Math.min(tw(msg.text, f), maxW);
+          if (lx == null) lx = x0 + 3 + lw / 2;
+          stext(g, msg.text, k.clamp(lx, lw / 2 + m, W - m - lw / 2), R0.ly, f, 'sq-txt', 'middle', maxW);
+        });
+        svg.appendChild(gL); svg.appendChild(gBar); svg.appendChild(gM);
+        svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H.toFixed(1));
+        lay = { top: top, headH: headH };
+        paint();
+      }
+      function paint() {
+        if (!lay) return;
+        var m0 = M[cur];
+        heads.forEach(function (g, i) { setState(g, 'sq-head', m0 && (idx[m0.from] === i || idx[m0.to] === i) ? 'active' : null); });
+        msgEls.forEach(function (g, j) { g.setAttribute('class', 'sq-msg' + (j === cur ? ' s-active' : j > cur ? (o.future === 'dim' ? ' s-dim' : ' sq-hide') : '')); });
+        barEls.forEach(function (x) {
+          var b = x.b, show = b.s <= cur || o.future === 'dim';
+          var last = o.future === 'dim' ? b.e : Math.min(b.e, cur);
+          var y0 = b.s < 0 ? lay.top + lay.headH + 4 : rows[b.s].ay - 6;
+          var y1 = last < 0 ? y0 + 8 : rows[last].ay + (rows[last].self ? 20 : 6) + (b.e > last ? 8 : 0);
+          x.el.style.display = show ? '' : 'none';
+          x.el.setAttribute('y', y0); x.el.setAttribute('height', Math.max(6, y1 - y0));
+          x.el.setAttribute('class', 'sq-bar' + (o.future === 'dim' && b.s > cur ? ' s-dim' : ''));
+        });
+      }
+      k._fit(svg, W, render);
+      return {
+        el: svg, svg: svg,
+        show: function (i) { cur = Math.max(-1, Math.min(M.length - 1, i)); paint(); return M[cur]; }
+      };
+    };
+    k.sequencePlayer = function (spec, opt) {
+      opt = opt || {};
+      var seq = k.sequence(spec), nm = {};
+      (spec.actors || []).forEach(function (a) { nm[a.id] = a.name; });
+      function say(m) {
+        var a = '<b>' + esc(nm[m.from]) + '</b>', b = '<b>' + esc(nm[m.to]) + '</b>', t = '<code>' + esc(m.text) + '</code>', kd = m.kind || 'call';
+        if (m.kind === 'self' || m.from === m.to) return a + ' calls its own ' + t + '.';
+        if (kd === 'return') return a + ' returns ' + t + ' to ' + b + '.';
+        if (kd === 'async') return a + ' sends ' + t + ' to ' + b + ' and does not wait for an answer.';
+        return a + ' calls ' + t + ' on ' + b + ' and waits.';
+      }
+      body.appendChild(k.stage(seq.el));
+      var frames = (spec.messages || []).map(function (m, i) { return { i: i, note: m.note || say(m) }; });
+      if (opt.intro) frames.unshift({ i: -1, note: opt.intro });
+      var player = k.player({ frames: frames, draw: function (fr) { seq.show(fr.i); }, interval: opt.interval || 1500 });
+      return { seq: seq, player: player };
+    };
+
+    /* ---------- state machine ----------
+       k.stateMachine({ states: [{ id, name, x, y, initial, final }],
+                        transitions: [{ from, to, event, guard, guardText, action, note, side }],
+                        current, width = 440, label })
+         x, y   CENTRE of the state box, viewBox units. Boxes size themselves from the name.
+         initial  draws the start dot (left of the box, or above when there is no room).
+         final    draws a double border, and the state shows as s-done when reached.
+         guard  a string (shown as [guard], always passes) or fn(arg, sm) → true/false;
+                give a function a guardText to show. action(arg, sm) runs when it fires.
+         Two transitions between the same pair curve apart; a self-loop sits on `side`
+         ('top' | 'bottom' | 'right' | 'left'; default top, then bottom, ...). Labels read
+         "event [guard]" and sit beside their arrow, away from the middle of the drawing.
+       Returns { el, svg, fire(event, arg), current(), name(id), reset(), on(fn), legal() }
+         fire → { ok: true, from, to, event, transition } and the machine moves (a dot runs
+                along the arrow unless k.reduced), or
+                { ok: false, from, event, reason: 'No "pay" transition from Idle' } and the
+                current state flashes s-bad. A failing guard gives reason 'Guard [..] is false in X'.
+         on(fn) fn(result) after every fire, and fn({ reset: true, ok: true, to }) after reset().
+         legal() events that have a transition out of the current state.
+         Arrows leaving the current state are drawn at full strength; the rest are faded.
+       k.stateButtons(sm, events, { name, help, say(res), intro, reset = true })
+         events: ['coin', ['select', 'Select'], ...]. Builds ONE explained row of event buttons
+         (one entry in "What the controls do", so it counts as one control) plus a Reset,
+         and a caption that reports every result, refusals included.
+         Returns { row, note }: append row above the stage and note below it.             */
+    k.stateMachine = function (o) {
+      var W = o.width || 440, SS = o.states || [], TT = (o.transitions || []).map(function (t, i) { return Object.assign({ _i: i }, t); });
+      var byId = {}; SS.forEach(function (x) { byId[x.id] = x; });
+      var init = (SS.filter(function (x) { return x.initial; })[0] || SS[0] || {}).id;
+      var start = o.current || init, cur = start, shown = start, last = null, bad = false, badT = 0, anim = 0, fns = [];
+      var svg = s('svg', { viewBox: '0 0 ' + W + ' 200', role: 'img', 'aria-label': o.label || 'state machine', class: 'sm' });
+      var G = {}, E = [], token = s('circle', { class: 'sm-token', r: 6, style: 'display:none' });
+      function gtext(t) { var g = typeof t.guard === 'string' ? t.guard : (t.guardText || ''); return String(g).replace(/^\s*\[|\]\s*$/g, ''); }
+      function ltext(t) { var g = gtext(t); return t.event + (g ? ' [' + g + ']' : ''); }
+      function nm(id) { return byId[id] ? byId[id].name : id; }
+      function render(ctx) {
+        var fS = ctx.fs(13), fE = ctx.fs(12), z = fE / 12, minY = 0, maxY = 0;
+        anim++; token.style.display = 'none'; shown = cur;
+        svg.textContent = ''; G = {}; E = [];
+        var gE = s('g'), gS = s('g'), gT = s('g');
+        function grow(y0, y1) { minY = Math.min(minY, y0); maxY = Math.max(maxY, y1); }
+        SS.forEach(function (x) {
+          var w = Math.max(fS * 4.2, tw(x.name, fS) + fS * 1.8), h = fS * 1.3 + 16;
+          G[x.id] = { x: k.clamp(x.x, w / 2 + 4, W - w / 2 - 4), y: x.y, w: w, h: h };
+        });
+        var cx0 = 0, cy0 = 0; SS.forEach(function (x) { cx0 += G[x.id].x / SS.length; cy0 += G[x.id].y / SS.length; });
+        var pairs = {}, selfN = {};
+        TT.forEach(function (t) { if (t.from !== t.to) { var kk = [t.from, t.to].sort().join('\u0001'); (pairs[kk] = pairs[kk] || []).push(t); } });
+        TT.forEach(function (t) {
+          var A = G[t.from], Z = G[t.to]; if (!A || !Z) return;
+          var g = s('g', { class: 'sm-edge' }), path = s('path', { class: 'sm-line' }), txt = ltext(t), lw = tw(txt, fE), P1, dir, d, lx, ly;
+          g.appendChild(path);
+          if (t.from === t.to) {
+            var kq = selfN[t.from] || 0; selfN[t.from] = kq + 1;
+            var side = t.side || ['top', 'bottom', 'right', 'left'][kq % 4], a = Math.min(16, A.w * 0.2), Lh = 34 * z;
+            var sg = side === 'top' || side === 'left' ? -1 : 1, vert = side === 'top' || side === 'bottom', P0, C0, C1;
+            if (vert) {
+              var ey = A.y + sg * A.h / 2;
+              P0 = { x: A.x - a, y: ey }; P1 = { x: A.x + a, y: ey }; C0 = { x: A.x - a - 24 * z, y: ey + sg * Lh * 1.33 }; C1 = { x: A.x + a + 24 * z, y: ey + sg * Lh * 1.33 };
+              lx = A.x; ly = ey + sg * (Lh + fE * 0.75);
+              grow(Math.min(ly - fE, ey), Math.max(ly + fE, ey));
+            } else {
+              var ex = A.x + sg * A.w / 2;
+              P0 = { x: ex, y: A.y - a * 0.6 }; P1 = { x: ex, y: A.y + a * 0.6 }; C0 = { x: ex + sg * Lh * 1.33, y: A.y - a - 18 * z }; C1 = { x: ex + sg * Lh * 1.33, y: A.y + a + 18 * z };
+              lx = ex + sg * (Lh + 6 + lw / 2); ly = A.y;
+            }
+            d = unit(C1.x, C1.y, P1.x, P1.y);
+            var back = 10 * z, Q1 = { x: P1.x - d.x * back, y: P1.y - d.y * back };
+            path.setAttribute('d', 'M' + P0.x + ',' + P0.y + 'C' + C0.x + ',' + C0.y + ' ' + C1.x + ',' + C1.y + ' ' + Q1.x + ',' + Q1.y);
+          } else {
+            var pk = [t.from, t.to].sort(), grp = pairs[pk.join('\u0001')], j = grp.indexOf(t), p = G[pk[0]], q = G[pk[1]];
+            var u = unit(p.x, p.y, q.x, q.y), nx = -u.y, ny = u.x, sep = Math.max(30, fE * 2.6), offv = (j - (grp.length - 1) / 2) * sep;
+            var mx = (A.x + Z.x) / 2, my = (A.y + Z.y) / 2, C = { x: mx + nx * offv * 2, y: my + ny * offv * 2 };
+            var P0b = offv ? rim(A, C.x, C.y) : rim(A, Z.x, Z.y);
+            P1 = offv ? rim(Z, C.x, C.y) : rim(Z, A.x, A.y);
+            d = offv ? unit(C.x, C.y, P1.x, P1.y) : unit(P0b.x, P0b.y, P1.x, P1.y);
+            var back2 = 10 * z, E1 = { x: P1.x - d.x * back2, y: P1.y - d.y * back2 };
+            path.setAttribute('d', 'M' + P0b.x + ',' + P0b.y + (offv ? 'Q' + C.x + ',' + C.y + ' ' : 'L') + E1.x + ',' + E1.y);
+            var apx = offv ? (P0b.x + 2 * C.x + P1.x) / 4 : (P0b.x + P1.x) / 2, apy = offv ? (P0b.y + 2 * C.y + P1.y) / 4 : (P0b.y + P1.y) / 2;
+            var sgn = offv ? Math.sign(offv) : ((nx * (apx - cx0) + ny * (apy - cy0)) >= 0 ? 1 : -1);
+            var ox = nx * sgn, oy = ny * sgn, dist = Math.abs(ox) * (lw / 2 + 5) + Math.abs(oy) * (fE * 0.6 + 4);
+            lx = apx + ox * dist; ly = apy + oy * dist;
+          }
+          var hx = P1.x - d.x * 11 * z, hy = P1.y - d.y * 11 * z;
+          g.appendChild(s('path', { class: 'sm-end', d: 'M' + P1.x + ',' + P1.y + 'L' + (hx - d.y * 5.5 * z) + ',' + (hy + d.x * 5.5 * z) + 'L' + (hx + d.y * 5.5 * z) + ',' + (hy - d.x * 5.5 * z) + 'Z' }));
+          lx = k.clamp(lx, lw / 2 + 2, W - lw / 2 - 2);
+          stext(gT, txt, lx, ly, fE, 'sm-lbl', 'middle').__edge = g;
+          grow(ly - fE, ly + fE);
+          E.push({ t: t, g: g, path: path, lbl: gT.lastChild });
+          gE.appendChild(g);
+        });
+        SS.forEach(function (x) {
+          var b = G[x.id], g = s('g', { class: 'sm-state' }), x0 = b.x - b.w / 2, y0 = b.y - b.h / 2;
+          g.appendChild(s('rect', { class: 'sm-box', x: x0, y: y0, width: b.w, height: b.h, rx: 12 }));
+          if (x.final) g.appendChild(s('rect', { class: 'sm-ring', x: x0 + 4, y: y0 + 4, width: b.w - 8, height: b.h - 8, rx: 9 }));
+          stext(g, x.name, b.x, b.y, fS, 'sm-name', 'middle');
+          grow(y0 - 4, y0 + b.h + 4);
+          if (x.id === init) {
+            var left = x0 - 36 * z > 6, dot = left ? { x: x0 - 30 * z, y: b.y } : { x: b.x, y: y0 - 30 * z };
+            var tip = left ? { x: x0, y: b.y } : { x: b.x, y: y0 }, dd = unit(dot.x, dot.y, tip.x, tip.y), hx2 = tip.x - dd.x * 10 * z, hy2 = tip.y - dd.y * 10 * z;
+            gS.appendChild(s('circle', { class: 'sm-init', cx: dot.x, cy: dot.y, r: 6 * z }));
+            gS.appendChild(s('path', { class: 'sm-initline', d: 'M' + dot.x + ',' + dot.y + 'L' + hx2 + ',' + hy2 }));
+            gS.appendChild(s('path', { class: 'sm-init', d: 'M' + tip.x + ',' + tip.y + 'L' + (hx2 - dd.y * 5 * z) + ',' + (hy2 + dd.x * 5 * z) + 'L' + (hx2 + dd.y * 5 * z) + ',' + (hy2 - dd.x * 5 * z) + 'Z' }));
+            grow(dot.y - 8, dot.y + 8);
+          }
+          b.g = g; gS.appendChild(g);
+        });
+        token.setAttribute('r', 6 * z);
+        svg.appendChild(gE); svg.appendChild(gS); svg.appendChild(gT); svg.appendChild(token);
+        svg.setAttribute('viewBox', '0 ' + minY.toFixed(1) + ' ' + W + ' ' + (maxY - minY).toFixed(1));
+        paint();
+      }
+      function paint() {
+        SS.forEach(function (x) {
+          var on = x.id === shown, v = on ? (bad ? 'bad' : x.final ? 'done' : 'active') : null;
+          if (G[x.id]) setState(G[x.id].g, 'sm-state' + (on && bad && !reduced ? ' shake' : ''), v);
+        });
+        E.forEach(function (e) {
+          var live = e.t.from === shown ? ' live' : '';
+          setState(e.g, 'sm-edge' + live, e.t._i === last ? 'active' : null);
+          setState(e.lbl, 'sm-lbl' + live, e.t._i === last ? 'active' : null);
+        });
+      }
+      function travel(e, done) {
+        var id = ++anim;
+        if (reduced || !e.path.getTotalLength) { done(); return; }
+        var L = e.path.getTotalLength(), t0 = null;
+        token.style.display = '';
+        function step(now) {
+          if (id !== anim) return;
+          if (t0 == null) t0 = now;
+          var p = Math.min(1, (now - t0) / 480), ez = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2, pt = e.path.getPointAtLength(L * ez);
+          token.setAttribute('cx', pt.x); token.setAttribute('cy', pt.y);
+          if (p < 1) requestAnimationFrame(step); else { token.style.display = 'none'; done(); }
+        }
+        requestAnimationFrame(step);
+      }
+      var api = {
+        el: svg, svg: svg,
+        current: function () { return cur; },
+        name: nm,
+        legal: function () { var out = []; TT.forEach(function (t) { if (t.from === cur && out.indexOf(t.event) < 0) out.push(t.event); }); return out; },
+        on: function (fn) { fns.push(fn); },
+        fire: function (event, arg) {
+          var from = cur, cands = TT.filter(function (t) { return t.from === cur && t.event === event; }), res;
+          var t = cands.filter(function (c) { return typeof c.guard !== 'function' || c.guard(arg, api); })[0];
+          if (!cands.length) res = { ok: false, from: from, event: event, reason: 'No "' + event + '" transition from ' + nm(from) };
+          else if (!t) res = { ok: false, from: from, event: event, reason: 'Guard [' + gtext(cands[0]) + '] is false in ' + nm(from) };
+          if (res) {
+            anim++; token.style.display = 'none'; shown = cur;
+            bad = true; paint(); clearTimeout(badT);
+            badT = setTimeout(function () { bad = false; paint(); }, 900);
+          } else {
+            if (t.action) t.action(arg, api);
+            cur = t.to; last = t._i; bad = false; clearTimeout(badT);
+            res = { ok: true, from: from, to: cur, event: event, transition: t };
+            var e = E.filter(function (x) { return x.t === t; })[0];
+            shown = from; paint();
+            if (e) travel(e, function () { shown = cur; paint(); }); else { shown = cur; paint(); }
+          }
+          fns.forEach(function (fn) { fn(res); });
+          return res;
+        },
+        reset: function () {
+          anim++; token.style.display = 'none'; clearTimeout(badT); bad = false;
+          cur = shown = start; last = null; paint();
+          var res = { reset: true, ok: true, to: cur };
+          fns.forEach(function (fn) { fn(res); });
+          return res;
+        }
+      };
+      k._fit(svg, W, render);
+      return api;
+    };
+    k.stateButtons = function (sm, events, opt) {
+      opt = opt || {};
+      var note = h('div', { class: 'viz-note', 'aria-live': 'polite' }, h('div')), row = k.tools(), labels = {};
+      events.forEach(function (ev) {
+        var id = Array.isArray(ev) ? ev[0] : ev, label = Array.isArray(ev) ? ev[1] : ev; labels[id] = label;
+        row.appendChild(h('button', { type: 'button', class: 'viz-btn', text: label, onclick: function () { sm.fire(id, opt.arg ? opt.arg(id) : undefined); } }));
+      });
+      if (opt.reset !== false) row.appendChild(h('button', { type: 'button', class: 'viz-btn', text: 'Reset', onclick: function () { sm.reset(); } }));
+      k.explain(opt.name || 'Event buttons', opt.help || 'Each button sends that event to the machine. If the current state has an arrow for it, the machine follows the arrow; if not, the state flashes red and the caption says why the event was refused. Reset goes back to the start.', row);
+      function legal() { var l = sm.legal().map(function (e) { return '<b>' + esc(labels[e] || e) + '</b>'; }); return l.length ? 'Allowed here: ' + l.join(', ') + '.' : 'No event leaves this state.'; }
+      function say(res) {
+        var custom = opt.say && opt.say(res);
+        if (custom) return custom;
+        if (res.reset) return opt.intro || 'The machine is in <b>' + esc(sm.name(res.to)) + '</b>. ' + legal();
+        var t = res.transition;
+        if (res.ok) return '<b>' + esc(labels[res.event] || res.event) + '</b>: ' + esc(sm.name(res.from)) + ' → <b>' + esc(sm.name(res.to)) + '</b>.' + (t && t.note ? ' ' + t.note : '') + ' ' + legal();
+        return '<b>Refused.</b> ' + esc(res.reason) + ', so the machine stays where it is. ' + legal();
+      }
+      sm.on(function (res) { note.firstChild.innerHTML = say(res); });
+      note.firstChild.innerHTML = say({ reset: true, ok: true, to: sm.current() });
+      return { row: row, note: note };
+    };
+
     k._visible = function (v) {
       visible = v;
       if (v) loops.forEach(function (L) { L.wake(); });

@@ -18,7 +18,9 @@ const MAX_CONTROLS = 5;
 const path = require('path');
 const { chromium } = require('playwright');
 
-const ROOT = path.resolve(__dirname, '..');
+// ROOT=<track folder> checks another track (e.g. ROOT=lld-interview); default: this DSA folder
+const ROOT = process.env.ROOT ? path.resolve(process.env.ROOT) : path.resolve(__dirname, '..');
+const IS_DSA = ROOT === path.resolve(__dirname, '..');
 const args = process.argv.slice(2);
 let shots = null, files = [];
 for (let i = 0; i < args.length; i++) {
@@ -60,7 +62,7 @@ function staticChecks(file, html) {
   const sentences = prose.split(/(?<=[.!?])\s+/).filter((x) => x.split(' ').length > 45);
   if (sentences.length > 3) out.push(`${sentences.length} sentences over 45 words, e.g. "${sentences[0].slice(0, 90)}…"`);
   if (!isGallery && /pages\//.test(file)) {
-    if (!/<figure class="viz"/.test(html) && !/2[67]-/.test(file)) out.push('page has no viz widget');
+    if (!/<figure class="viz"/.test(html) && !(IS_DSA && /2[67]-/.test(file))) out.push('page has no viz widget');
     if (!/class="pager"/.test(html)) out.push('missing prev/next pager');
   }
   // local links + anchors
@@ -72,7 +74,7 @@ function staticChecks(file, html) {
     const [p, frag] = u.split('#');
     if (!p) { if (frag && !ids.has(frag)) out.push(`broken anchor #${frag}`); continue; }
     const target = path.resolve(dir, p);
-    if (!fs.existsSync(target)) { if (/^(2[89]|3\d|4\d|5\d)-[a-z-]+\.html$/.test(p) && !process.env.STRICT) continue; /* Part 2 page not written yet */ out.push(`broken link ${u}`); continue; }
+    if (!fs.existsSync(target)) { if ((IS_DSA ? /^(2[89]|3\d|4\d|5\d)-[a-z-]+\.html$/ : /^\d\d-[a-z0-9-]+\.html$/).test(IS_DSA ? p : path.basename(p)) && !process.env.STRICT) continue; /* Part 2 page not written yet */ out.push(`broken link ${u}`); continue; }
     if (frag && target.endsWith('.html')) {
       const t = fs.readFileSync(target, 'utf8');
       if (!new RegExp('\\sid="' + frag.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '"').test(t)) out.push(`broken anchor ${u}`);

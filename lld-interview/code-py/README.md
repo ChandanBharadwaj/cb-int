@@ -1,0 +1,18 @@
+# Python versions of the LLD designs
+
+Every file here is an idiomatic Python version of one Java design in `../code/`. It has the same classes, the same flows and the same checks, written the way a Python developer would write them: `dataclasses`, `enum`, `abc`, `typing.Protocol`, `threading` and `queue`.
+
+- **Python 3.11 or newer, standard library only.**
+- **Each file stands alone.** No file imports another.
+- **Naming.** `code/23-parking-lot/ParkingLot.java` becomes `code-py/23-parking-lot/parking_lot.py`.
+- **Each file starts with a docstring.** It names the Java file and the page it mirrors, and says what differs in Python (for example, the GIL and what it does and does not protect).
+- **Asserts must be on.** Each file refuses to run under `python3 -O`, the same way as the DSA files (see `../../dsa-interview/code-py/README.md`).
+
+Run them all from the repository root:
+
+```bash
+ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
+```
+
+| Page | Files |
+|---|---|

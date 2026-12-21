@@ -335,3 +335,103 @@ DSA.viz('ex-heap', function (body, k) {
   body.appendChild(arr.el);
   var player = k.player({ frames: frames, draw: draw, interval: 1200 });
 });
+
+/* 8. A UML class diagram that answers "what changes when we add a feature?".
+      k.classDiagram draws the boxes and the UML arrow ends; set() colours them.
+      On a phone the boxes drop to names only (compact), so labels stay readable. */
+DSA.viz('ex-classes', function (body, k) {
+  var holder = k.h('div'), note = k.h('div', { class: 'viz-note' }, k.h('div')), cd;
+  function spec(ev) {
+    return {
+      label: 'parking lot classes',
+      classes: [
+        { id: 'Lot', name: 'ParkingLot', fields: ['- levels: List<Level>'], methods: ['+ park(v): Ticket'], x: 110, y: 45 },
+        { id: 'Pricing', name: 'Pricing', kind: 'interface', methods: ['+ fee(t): Money'].concat(ev ? ['+ chargeFee(kWh): Money'] : []), x: 330, y: 45 },
+        { id: 'Level', name: 'Level', fields: ['- spots: List<Spot>'], methods: ['+ findSpot(v): Spot'].concat(ev ? ['+ findEVSpot(): EVSpot'] : []), x: 110, y: 180 },
+        { id: 'Spot', name: 'Spot', kind: 'abstract', fields: ['- id: String'], methods: ['+ fits(v): boolean'], x: 330, y: 180 },
+        { id: 'Charger', name: 'Charger', methods: ['+ start(kWh)'], x: 90, y: 310 },
+        { id: 'EVSpot', name: 'EVSpot', fields: ['- charger: Charger'], x: 255, y: 310 },
+        { id: 'CarSpot', name: 'CarSpot', x: 392, y: 310 }
+      ],
+      relations: [
+        { from: 'Lot', to: 'Level', type: 'composition', toMult: '1..*' },
+        { from: 'Level', to: 'Spot', type: 'composition', toMult: '*' },
+        { from: 'Lot', to: 'Pricing', type: 'dependency' },
+        { from: 'CarSpot', to: 'Spot', type: 'inherits' },
+        { from: 'EVSpot', to: 'Spot', type: 'inherits' },
+        { from: 'EVSpot', to: 'Charger', type: 'composition', toMult: '1' }
+      ]
+    };
+  }
+  function show(mode) {
+    var ev = mode === 'ev';
+    cd = k.classDiagram(spec(ev));
+    holder.textContent = ''; holder.appendChild(cd.el);
+    if (!ev) {
+      cd.set({ EVSpot: 'gone', Charger: 'gone' });
+      note.firstChild.innerHTML = 'Today the lot knows two things about a spot: it is a <b>Spot</b>, and a <b>CarSpot</b> is one kind of it. Switch to "Add EV charging" to see which classes the new feature touches.';
+    } else {
+      cd.set({ Level: 'active', Pricing: 'active', EVSpot: 'done', Charger: 'done', 'EVSpot-Spot': 'done', 'EVSpot-Charger': 'done', Lot: 'dim', Spot: 'dim', CarSpot: 'dim' });
+      note.firstChild.innerHTML = 'Two classes are <b>new</b> (EVSpot, Charger) and two <b>change</b> (Level learns to find an EV spot, Pricing learns to charge for energy). <b>Spot</b> and <b>CarSpot</b> stay exactly as they were, because the new kind of spot is a new subclass, not an edit.';
+    }
+  }
+  body.appendChild(k.tools(k.seg([['now', 'Today'], ['ev', 'Add EV charging']], 'now', show, {
+    name: 'Today / Add EV charging',
+    help: 'Switches between the design as it is and the design with EV charging added. Changed classes turn purple, new ones green, untouched ones fade, so you can count how much code the feature costs.'
+  })));
+  body.appendChild(k.stage(holder));
+  body.appendChild(k.legend([['active', 'class that changes'], ['done', 'new class'], ['dim', 'untouched']]));
+  body.appendChild(note);
+  show('now');
+});
+
+/* 9. A sequence diagram you step through: k.sequencePlayer builds the diagram and the player.
+      Each message's note becomes the caption. */
+DSA.viz('ex-sequence', function (body, k) {
+  k.sequencePlayer({
+    label: 'park a car',
+    actors: [{ id: 'd', name: 'Driver' }, { id: 'lot', name: 'ParkingLot' }, { id: 'lvl', name: 'Level' }],
+    messages: [
+      { from: 'd', to: 'lot', text: 'park(car)', note: 'The driver asks the <b>ParkingLot</b> to park a car. A solid arrow with a filled head is a call: the driver waits for the answer.' },
+      { from: 'lot', to: 'lvl', text: 'findSpot(car)', note: 'The lot does not search spots itself. It asks a <b>Level</b>, which owns the spots. A new bar opens on Level: it is busy until it returns.' },
+      { from: 'lvl', to: 'lvl', text: 'fits(car)', kind: 'self', note: 'Level checks each free spot against the car. A loop back into the same lifeline is a call to itself.' },
+      { from: 'lvl', to: 'lot', text: 'spot B12', kind: 'return', note: 'Level answers with spot <b>B12</b>. A dashed arrow is a return value, and Level\'s bar ends here.' },
+      { from: 'lot', to: 'lvl', text: 'occupy(B12)', kind: 'async', note: 'The lot tells Level to mark B12 taken and does not wait. An open arrowhead on a solid line is an asynchronous message.' },
+      { from: 'lot', to: 'lot', text: 'new Ticket(B12)', kind: 'self', note: 'The lot makes a ticket that records the spot and the entry time.' },
+      { from: 'lot', to: 'd', text: 'ticket T-881', kind: 'return', note: 'The driver gets the ticket back. The first call is finished, so the whole request is done.' }
+    ]
+  }, { interval: 1600 });
+});
+
+/* 10. A state machine with one explained row of event buttons. Illegal events are refused
+       on screen, which is the point: the diagram says which events each state accepts. */
+DSA.viz('ex-vending', function (body, k) {
+  var PRICE = 2, credit = 0, sold = 0, vars = k.vars();
+  var sm = k.stateMachine({
+    label: 'vending machine',
+    states: [
+      { id: 'idle', name: 'Idle', x: 80, y: 90, initial: true },
+      { id: 'paid', name: 'HasCoin', x: 330, y: 90 },
+      { id: 'out', name: 'Dispensing', x: 170, y: 240 }
+    ],
+    transitions: [
+      { from: 'idle', to: 'paid', event: 'coin', action: function () { credit++; }, note: 'Credit is now 1 coin.' },
+      { from: 'paid', to: 'paid', event: 'coin', action: function () { credit++; }, note: 'Another coin: the state stays HasCoin, only the credit grows.' },
+      { from: 'paid', to: 'idle', event: 'refund', action: function () { credit = 0; }, note: 'Every coin comes back.' },
+      { from: 'paid', to: 'out', event: 'select', guard: function () { return credit >= PRICE; }, guardText: 'credit ≥ 2', action: function () { credit -= PRICE; }, note: 'The guard passed, so the price is taken from the credit.' },
+      { from: 'out', to: 'idle', event: 'dispense', action: function () { sold++; credit = 0; }, note: 'The snack drops and any spare credit is returned.' }
+    ]
+  });
+  var ctl = k.stateButtons(sm, [['coin', 'Insert coin'], ['select', 'Select'], ['dispense', 'Dispense'], ['refund', 'Refund']], {
+    name: 'Insert coin / Select / Dispense / Refund',
+    help: 'Each button sends one event. If the current state has an arrow for it, the machine follows that arrow; if not, the state flashes red and the caption says why. Try Select in Idle, or Select with only one coin: the guard [credit ≥ 2] stops it.'
+  });
+  function upd() { vars.set({ state: sm.name(sm.current()), credit: credit + ' coin' + (credit === 1 ? '' : 's'), price: PRICE + ' coins', sold: sold }); }
+  sm.on(function (res) { if (res.reset) { credit = 0; sold = 0; } upd(); });
+  body.appendChild(ctl.row);
+  body.appendChild(k.stage(sm.el));
+  body.appendChild(vars.el);
+  body.appendChild(ctl.note);
+  body.appendChild(k.legend([['active', 'current state'], ['bad', 'event refused']]));
+  upd();
+});

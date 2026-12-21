@@ -13,6 +13,7 @@ One repo and one GitHub Pages site for every track. Each track keeps its origina
 | Applied NLP (text tasks, evaluation, production pipelines) | `cb-nlp/` | `/cb-int/cb-nlp/` | (new) |
 | Design Atlas: System Design (64 systems) and Software Architecture (69 topics) | `cb-sys-design/` (site in `cb-sys-design/docs/`) | `/cb-int/cb-sys-design/system-design/` and `/cb-int/cb-sys-design/architecture/` | cb-sys-design (`main` plus the unmerged Architecture and HLD-pages branches, merged here) |
 | DSA Interview Runbook: interview patterns and advanced topics (pages 00 to 27, 42 to 45) and production algorithms (pages 28 to 41, 46 to 54), with interactive visuals, progress tracking and runnable Java | `dsa-interview/` | `/cb-int/dsa-interview/` | dsa-interview (`main`) |
+| LLD Runbook: low-level design from first principles (OOP, principles, patterns, state, concurrency, testing) and classic interview problems, with interactive class diagrams, state machines and runnable Java and Python | `lld-interview/` | `/cb-int/lld-interview/` | (new) |
 
 Each track folder has its own README with its details.
 
