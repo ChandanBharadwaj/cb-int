@@ -1,0 +1,1336 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>05 · Design principles — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/05-design-principles.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design principles</h1>
+<p class="subtitle">Design principles are rules of thumb that keep the next change cheap. This page applies them, one at a time, to one small shop checkout that grows requirement by requirement: you see the code that hurts, the sentence a reviewer would say about it, the fix, and what goes wrong when the fix is pushed too far. It covers SOLID, DRY, KISS, YAGNI, the Law of Demeter, cohesion and coupling, the nine GRASP rules for "who should do this job?", and how to choose when two principles disagree.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">Spring dependency injection · JDBC drivers · java.util.Comparator · Python logging handlers</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Put each piece of code where one group of people asks for its changes, let new kinds of thing arrive as new classes, make every subtype keep its parent's promises, give each caller only the methods it uses, and make your business code depend on interfaces it owns. Then say no to flexibility nobody has asked for: every principle has a cost, and you pay it only where change is real.</p>
+  <div class="facts">
+    <div class="fact"><b>5 letters</b><span>S, O, L, I, D: five rules about classes and the lines between them.</span></div>
+    <div class="fact"><b>1 question</b><span>behind all of them: "to make the next change, how many places must I edit?"</span></div>
+    <div class="fact"><b>2 contract rules</b><span>a subtype may not demand more from callers, and may not promise less.</span></div>
+    <div class="fact"><b>9 GRASP rules</b><span>answer "which class should do this job?" one decision at a time.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+
+<p>
+  This page applies ideas from the two pages before it. <a href="03-oop-essentials.html#polymorphism">Polymorphism</a>
+  (one call, and the object decides what runs), <a href="03-oop-essentials.html#interface-vs-abstract">interfaces and
+  abstract classes</a>, and <a href="03-oop-essentials.html#composition">composition over inheritance</a> are on
+  page 03. <a href="04-modelling-a-domain.html#crc">Giving each class a job</a> and
+  <a href="04-modelling-a-domain.html#behaviour">keeping rules with the data</a> are on page 04. For short textbook
+  definitions of each SOLID letter, the Interview Atlas has <a href="../../docs/java/oop-solid-patterns.html">OOP,
+  SOLID and patterns</a>. This page is about applying them.
+</p>
+<p>A few words come up on every line, so here they are in plain terms:</p>
+<ul>
+  <li>A <dfn>design principle</dfn> is a rule of thumb for arranging code so that it is easy to change. It is not a law: it can be wrong for a given situation, and part of the skill is seeing when.</li>
+  <li>A <dfn>code smell</dfn> is a sign in the code that something may be badly arranged, such as one method that does five jobs, or the same rule written twice. A smell is not a bug. It makes the next bug more likely.</li>
+  <li>To <dfn>refactor</dfn> is to change how code is arranged without changing what it does. Every "after" on this page gives the same answers as its "before", and the code files check that with asserts.</li>
+  <li>A <dfn>dependency</dfn>: class A depends on class B when A uses B by name (a field, a parameter, a <code>new B()</code>). If B changes, A may have to change too.</li>
+  <li>An <dfn>abstraction</dfn> here means an interface or abstract class: a type that says what can be done, not how.</li>
+  <li>A <dfn>contract</dfn> is what a method promises and what it asks for: "give me an amount between 1 and the charge, and I will refund exactly that amount".</li>
+</ul>
+
+<div class="analogy">
+  <div class="ico">🔌</div>
+  <div>
+    <div class="t">Why your house has sockets instead of wires soldered to each lamp</div>
+    <p>An electrician could wire every lamp straight into the wall. It would work, and it would be cheaper on day one.
+    Then you buy a new lamp, and someone has to open the wall. Sockets are a small cost paid up front so that the
+    common change (a new lamp) needs no tools. But nobody puts a socket on the ceiling "in case": that is cost for a
+    change that never comes. Design principles are the same trade. They tell you where to put sockets, and they
+    tell you to stop.</p>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="checkout">The running example: a shop checkout that keeps growing</h2>
+
+<p>
+  A small online shop sells tea and mugs. On day one, the whole checkout is one method. It adds up the cart,
+  applies a coupon, saves the order and emails a receipt. It works, and it is short. Every principle on this page
+  starts from this code or from what it grows into.
+</p>
+<p class="code-title">Version 0: one class does everything (Java)</p>
+<pre class="code"><code>static final class OrderServiceV0 {
+    final List&lt;String&gt; rows = new ArrayList&lt;&gt;();     // stands in for the database
+    final List&lt;String&gt; outbox = new ArrayList&lt;&gt;();   // stands in for the mail server
+
+    String placeOrder(Cart cart, String coupon, String email) {
+        long total = 0;                                          // pricing: marketing's rules
+        for (Line l : cart.lines()) total += l.unitRupees() * l.qty();
+        if ("SAVE10".equals(coupon)) total = total * 90 / 100;
+        else if ("FLAT50".equals(coupon)) total = Math.max(0, total - 50);
+        String id = "O-" + (rows.size() + 1);                    // storage: the ops team's format
+        rows.add(id + ";" + email + ";" + total);
+        outbox.add(email + " | Order " + id + ": Rs " + total);  // receipt: support's wording
+        return id;
+    }
+}</code></pre>
+<p>
+  Money is a plain <code>long</code> of whole rupees to keep every example short. In real code you would use the
+  <code>Money</code> value object from <a href="04-modelling-a-domain.html#value-rules">page 04</a>. Over the next
+  months, five requests arrive. Each one is the moment a principle earns its place:
+</p>
+<ol class="steps">
+  <li><b>Support:</b> "Add the tax line to the receipt." Ops: "Move orders from a file to a database." Both land in the same method. → <a href="#srp">S</a></li>
+  <li><b>Marketing:</b> "We want buy-two-get-one-free, and next month something else." → <a href="#ocp">O</a></li>
+  <li><b>Finance:</b> "Customers can pay by card, cash on delivery, gift card or wallet, and can return one item." → <a href="#lsp">L</a></li>
+  <li><b>Reporting:</b> "We need monthly sales and a cleanup job." The test for checkout now needs a fake with five methods. → <a href="#isp">I</a></li>
+  <li><b>Product:</b> "Send receipts by SMS too." And the team wants to test checkout without a database. → <a href="#dip">D</a></li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="solid">SOLID, one requirement at a time</h2>
+
+<p>
+  <dfn>SOLID</dfn> is five principles named by their first letters: single responsibility, open/closed, Liskov
+  substitution, interface segregation and dependency inversion. Robert C. Martin collected them in writing around
+  2000; the five-letter name came a few years later, from Michael Feathers. They are all answers to one question:
+  <b>when the next requirement arrives, how many classes must I open, and how many of them had nothing to do with
+  it?</b>
+</p>
+<p>
+  The widget below holds the whole story. Pick a letter, then switch between Before and After. Red boxes are
+  classes you must edit for that letter's new requirement. Green boxes are new classes you add. Plain boxes are
+  untouched, which is the goal. Each section after the widget walks through the same step in code.
+</p>
+
+<figure class="viz" data-viz="p05-solid" data-title="SOLID stepper: one checkout, five requirements, before and after"
+        data-hint="Pick a principle and Before or After. The diagram colours what you must edit (red), add (green) or may leave alone (plain) for that principle's new requirement; the code panel shows the key lines."></figure>
+
+<!-- ------------------------------------------------------------ -->
+<h3 id="srp">S · Single responsibility: one reason to change</h3>
+<p>
+  <b>The violation.</b> <code>OrderServiceV0</code> above holds three kinds of rule: how prices are worked out, how
+  orders are stored, and what the receipt says. Three different groups of people ask for changes to them: marketing,
+  the operations team and customer support.
+</p>
+<p>
+  <b>The smell.</b> "To add the tax line to the receipt, I must edit the class that prices and saves orders." A test
+  of the receipt wording needs a cart, a coupon and somewhere to save. When support and ops both change this file
+  in the same week, their changes collide in one method.
+</p>
+<p>
+  <b>The idea.</b> The <dfn>single responsibility principle</dfn> (SRP): a class should have one reason to change.
+  "Reason" means a source of change requests. Martin later wrote it as "a module should be responsible to one, and
+  only one, actor", where an <dfn>actor</dfn> is a group of people who want the same kind of change. It does
+  <em>not</em> mean "a class does one thing" or "a class has one method".
+</p>
+<p class="code-title">After: one class per reason to change, and a thin class that runs the use case (Java)</p>
+<pre class="code"><code>static final class PriceCalculator {                  // marketing's rules
+    long total(Cart cart, String coupon) {
+        long subtotal = cart.subtotal();
+        if ("SAVE10".equals(coupon)) return subtotal * 90 / 100;
+        if ("FLAT50".equals(coupon)) return Math.max(0, subtotal - 50);
+        return subtotal;
+    }
+}
+
+static final class OrderStore {                        // the ops team's storage
+    final List&lt;String&gt; rows = new ArrayList&lt;&gt;();
+    String save(String email, long total) {
+        String id = "O-" + (rows.size() + 1);
+        rows.add(id + ";" + email + ";" + total);
+        return id;
+    }
+}
+
+static final class ReceiptMailer {                     // support's wording
+    final List&lt;String&gt; outbox = new ArrayList&lt;&gt;();
+    void send(String email, String orderId, long total) {
+        outbox.add(email + " | Order " + orderId + ": Rs " + total);
+    }
+}
+
+static final class CheckoutV1 {                        // runs the use case, holds no rule
+    private final PriceCalculator prices = new PriceCalculator();
+    final OrderStore store = new OrderStore();
+    final ReceiptMailer mailer = new ReceiptMailer();
+
+    String placeOrder(Cart cart, String coupon, String email) {
+        long total = prices.total(cart, coupon);
+        String id = store.save(email, total);
+        mailer.send(email, id, total);
+        return id;
+    }
+}</code></pre>
+<details>
+<summary>The same split in Python</summary>
+<pre class="code"><code>class PriceCalculator:
+    def total(self, cart: Cart, coupon: str) -&gt; int:
+        subtotal = cart.subtotal()
+        if coupon == "SAVE10":
+            return subtotal * 90 // 100
+        if coupon == "FLAT50":
+            return max(0, subtotal - 50)
+        return subtotal
+
+
+class OrderStore:
+    def __init__(self) -&gt; None:
+        self.rows: list[str] = []
+
+    def save(self, email: str, total: int) -&gt; str:
+        oid = f"O-{len(self.rows) + 1}"
+        self.rows.append(f"{oid};{email};{total}")
+        return oid
+
+
+class ReceiptMailer:
+    def __init__(self) -&gt; None:
+        self.outbox: list[str] = []
+
+    def send(self, email: str, order_id: str, total: int) -&gt; None:
+        self.outbox.append(f"{email} | Order {order_id}: Rs {total}")
+
+
+class CheckoutV1:
+    def __init__(self) -&gt; None:
+        self._prices = PriceCalculator()
+        self.store = OrderStore()
+        self.mailer = ReceiptMailer()
+
+    def place_order(self, cart: Cart, coupon: str, email: str) -&gt; str:
+        total = self._prices.total(cart, coupon)
+        oid = self.store.save(email, total)
+        self.mailer.send(email, oid, total)
+        return oid</code></pre>
+</details>
+<p>
+  Now the tax line is an edit to <code>ReceiptMailer</code> only, and its test is one line:
+  <code>new ReceiptMailer().send("a@x.in", "O-7", 99)</code>. The file <code>SolidCheckout.java</code> asserts that
+  the split version produces exactly the same rows and the same emails as version 0. Notice that the subtotal moved
+  to <code>Cart.subtotal()</code>, because the cart has the lines (the <a href="#grasp">information expert</a> rule).
+</p>
+<p>
+  <b>Where you see it.</b> In Spring applications a controller receives the HTTP request, a service runs the use
+  case and a repository stores the data: three reasons to change, three classes. Python's <code>logging</code>
+  module splits a log call between a <code>Logger</code> (which messages to accept), a <code>Formatter</code> (what
+  the line looks like) and a <code>Handler</code> (where it goes).
+</p>
+<div class="warn">
+  <strong>Over-applied:</strong> split by "one method per class" and you get <code>LineAdder</code>,
+  <code>CouponApplier</code>, <code>IdGenerator</code>, <code>RowWriter</code>... Each class is tiny, but reading one
+  checkout now means opening seven files and following six hand-offs. The test for "did I split too far?" is the
+  same as the test for "too little": do two of these classes always change together, for the same person? Then
+  they are one responsibility. The <a href="#cohesion-coupling">cohesion and coupling widget</a> lets you try
+  both mistakes.
+</div>
+
+<!-- ------------------------------------------------------------ -->
+<h3 id="ocp">O · Open/closed: add new code instead of editing old code</h3>
+<p>
+  <b>The violation.</b> <code>PriceCalculator.total</code> chooses the discount with an <code>if</code> per coupon
+  code. Marketing now wants "buy two, get one free", and has said more kinds are coming.
+</p>
+<p>
+  <b>The smell.</b> "To add a coupon type, I must edit <code>PriceCalculator</code>, and retest every coupon that
+  already works." Each new branch is a chance to break an old one. If the same <code>if</code> on the coupon type
+  also appears in the receipt ("you saved Rs 75 with SAVE10") and in the reports, each new type is an edit in
+  three places.
+</p>
+<p>
+  <b>The idea.</b> The <dfn>open/closed principle</dfn> (OCP): code should be <b>open for extension</b> (you can add
+  new behaviour) and <b>closed for modification</b> (you do not have to edit code that already works to do it).
+  Bertrand Meyer stated it in 1988, using inheritance. Today it usually means: put the part that varies behind an
+  interface, so each new variant is a new class. The <dfn>extension point</dfn> is that interface: the place where
+  new code plugs in.
+</p>
+<p class="code-title">After: each kind of discount is a class behind one interface (Java)</p>
+<pre class="code"><code>/* Contract: returns the new total, from 0 up to subtotal. */
+interface Discount {
+    long apply(Cart cart, long subtotal);
+}
+
+record PercentOff(int percent) implements Discount {
+    public long apply(Cart cart, long subtotal) { return subtotal * (100 - percent) / 100; }
+}
+
+record FlatOff(long rupees) implements Discount {
+    public long apply(Cart cart, long subtotal) { return Math.max(0, subtotal - rupees); }
+}
+
+/* Added later, as a new class: every third unit of a line is free. Nothing above changed. */
+record BuyTwoGetOne() implements Discount {
+    public long apply(Cart cart, long subtotal) {
+        long free = 0;
+        for (Line l : cart.lines()) free += (l.qty() / 3) * l.unitRupees();
+        return subtotal - free;
+    }
+}
+
+static final class PriceCalculatorV2 {
+    private final Map&lt;String, Discount&gt; byCode;
+    PriceCalculatorV2(Map&lt;String, Discount&gt; byCode) { this.byCode = Map.copyOf(byCode); }
+
+    long total(Cart cart, String coupon) {
+        long subtotal = cart.subtotal();
+        Discount d = byCode.get(coupon);
+        return d == null ? subtotal : d.apply(cart, subtotal);
+    }
+}
+
+// wiring, done once at start-up: the one line that changes for a new coupon
+new PriceCalculatorV2(Map.of("SAVE10", new PercentOff(10), "FLAT50", new FlatOff(50),
+                             "B2G1", new BuyTwoGetOne()));</code></pre>
+<details>
+<summary>The same extension point in Python</summary>
+<pre class="code"><code>class Discount(Protocol):
+    """Contract: returns the new total, from 0 up to subtotal."""
+
+    def apply(self, cart: Cart, subtotal: int) -&gt; int: ...
+
+
+@dataclass(frozen=True)
+class PercentOff:
+    percent: int
+
+    def apply(self, cart: Cart, subtotal: int) -&gt; int:
+        return subtotal * (100 - self.percent) // 100
+
+
+@dataclass(frozen=True)
+class BuyTwoGetOne:
+    def apply(self, cart: Cart, subtotal: int) -&gt; int:
+        free = sum((l.qty // 3) * l.unit_rupees for l in cart.lines)
+        return subtotal - free
+
+
+class PriceCalculatorV2:
+    def __init__(self, by_code: dict[str, Discount]) -&gt; None:
+        self._by_code = dict(by_code)
+
+    def total(self, cart: Cart, coupon: str) -&gt; int:
+        subtotal = cart.subtotal()
+        d = self._by_code.get(coupon)
+        return subtotal if d is None else d.apply(cart, subtotal)</code></pre>
+</details>
+<p>
+  "Closed" is never total. Someone still adds one entry to the map at start-up. The win is that the line you add
+  cannot break the coupons that already work, because their classes are not opened. A system is closed only
+  against the kinds of change you planned for: this design is closed against "a new kind of discount", and wide
+  open to "two coupons on one order", which would change the interface itself.
+</p>
+<p>
+  <b>Where you see it.</b> JDBC: your code talks to <code>java.sql.Connection</code>, and a new database arrives as a
+  new driver jar, not as a new version of JDBC. <code>DriverManager</code> finds drivers on the class path through
+  <code>java.util.ServiceLoader</code>. <code>list.sort(comparator)</code> takes any ordering you pass, so
+  <code>List</code> never changes for a new sort order. Python's <code>logging</code> gains a new destination as a new
+  <code>Handler</code> subclass.
+</p>
+<div class="warn">
+  <strong>Over-applied:</strong> an interface, a factory and a registry for something that has had one variant for
+  five years (a <code>TaxRoundingStrategy</code> with one implementation, "in case"). It costs files and
+  indirection today, for a change that may never come, and when a change does come it is often not the one you
+  guessed. Start with the plain <code>if</code>; extract the interface when the second or third variant arrives.
+  That is the tension with <a href="#yagni">YAGNI</a>, and <a href="#tension">the trade-off widget</a> puts numbers
+  on it.
+</div>
+
+<!-- ------------------------------------------------------------ -->
+<h3 id="lsp">L · Liskov substitution: a subtype must keep its parent's promises</h3>
+<p>
+  <b>The situation.</b> Finance adds payment types. The returns desk was written against one interface,
+  <code>PaymentMethod</code>, and its contract says: refund any amount from 1 up to what is left of the charge, and
+  exactly that amount goes back to the customer.
+</p>
+<pre class="code"><code>/* refund: pre  1 &lt;= rupees &lt;= what is left of the charge (partial refunds allowed)
+           post exactly rupees go back to the customer, and it returns rupees */
+interface PaymentMethod {
+    String charge(long rupees);
+    long refund(String chargeId, long rupees);
+}
+
+static final class ReturnsDesk {                      // a caller written against the contract
+    long refundItem(PaymentMethod p, String chargeId, long itemRupees) {
+        return p.refund(chargeId, itemRupees);
+    }
+}</code></pre>
+<p>
+  <code>CardPayment</code> keeps the contract. Then three more types are written, each one reasonable on its own:
+</p>
+<pre class="code"><code>/* Breaks it by throwing: a call the base type allows is refused. */
+static final class CashOnDelivery implements PaymentMethod {
+    public String charge(long rupees) { return "cod-1"; }
+    public long refund(String chargeId, long rupees) {
+        throw new UnsupportedOperationException("cash cannot be refunded online");
+    }
+}
+
+/* Breaks it by a stronger precondition: only the full amount. */
+static final class GiftCardPayment extends CardPayment {
+    @Override public long refund(String chargeId, long rupees) {
+        if (rupees != left.getOrDefault(chargeId, 0L))
+            throw new IllegalArgumentException("gift cards refund the full amount only");
+        return super.refund(chargeId, rupees);
+    }
+}
+
+/* Breaks it by a weaker postcondition: keeps a fee, so less than asked comes back. */
+static final class WalletPayment extends CardPayment {
+    @Override public long refund(String chargeId, long rupees) {
+        super.refund(chargeId, rupees);
+        return Math.max(0, rupees - 10);                 // a Rs 10 fee the caller never asked for
+    }
+}</code></pre>
+<p>
+  <b>The smell.</b> "The returns desk works for cards, and fails for three other payment types. To fix it, I must
+  add <code>if (p instanceof CashOnDelivery)</code> to a class that was supposed to work with any
+  <code>PaymentMethod</code>." Every <code>instanceof</code> check on a subtype is a sign that the subtype is not a
+  real substitute.
+</p>
+<p>
+  <b>The idea.</b> The <dfn>Liskov substitution principle</dfn> (LSP), from Barbara Liskov (a 1987 keynote, made
+  precise with Jeannette Wing in 1994): if code works with a parent type, it must keep working, with no change, when
+  it is handed any subtype. "Is a" in the real world is not enough. A gift card "is a" payment method, but if it
+  cannot do what callers of a payment method rely on, it is not a subtype in the sense that matters.
+</p>
+
+<h3 id="lsp-contract">The contract rules: what a subtype may and may not change</h3>
+<p>
+  A <dfn>precondition</dfn> is what a method requires from the caller before it runs ("the amount is between 1 and
+  the charge"). A <dfn>postcondition</dfn> is what it promises when it returns ("exactly that amount went back"). An
+  <dfn>invariant</dfn> is what is true of the object between calls ("what is left of a charge is never negative").
+  LSP turns into four checkable rules:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Rule</th><th>In plain words</th><th>Broken in the checkout by</th></tr>
+  <tr><td><b>Preconditions cannot be strengthened.</b></td><td>A subtype may accept more than its parent, never less. A caller that sends what the parent accepts must not be refused.</td><td><code>GiftCardPayment</code>: refuses a partial refund the contract allows.</td></tr>
+  <tr><td><b>Postconditions cannot be weakened.</b></td><td>A subtype may promise more than its parent, never less.</td><td><code>WalletPayment</code>: returns Rs 190 when the contract promises Rs 200.</td></tr>
+  <tr><td><b>Invariants must be kept.</b></td><td>Whatever is always true of the parent stays true of the subtype.</td><td>A subtype that let "what is left" go negative after a refund.</td></tr>
+  <tr><td><b>No new surprises.</b></td><td>No new exception types the caller was not told about, and no state changes the parent forbids (the <dfn>history rule</dfn>: a mutable subclass of an immutable class breaks it).</td><td><code>CashOnDelivery</code>: throws <code>UnsupportedOperationException</code> for a call the contract allows.</td></tr>
+</table>
+</div>
+<p>
+  The classic textbook case is a <code>Square</code> that extends a <code>Rectangle</code>. Setting a square's width
+  also sets its height, so code that sets width 5 and height 4 and expects area 20 gets 16. A square is a rectangle
+  in geometry, but a mutable <code>Square</code> object breaks the postcondition of <code>setWidth</code> ("only the
+  width changes"). Try the four payment types against two callers below.
+</p>
+
+<figure class="viz" data-viz="p05-lsp" data-title="Substitution tester: hand each payment type to a caller and check the contract"
+        data-hint="Pick a payment type, a caller and a design. The tester runs the call and checks the precondition, the postcondition and the exceptions against the contract; the verdict says whether the subtype is a real substitute."></figure>
+
+<p>
+  <b>The fix</b> is to make the type promise only what every subtype can keep. Here that means splitting the
+  capability: every payment can be charged, only some can be refunded. Cash is a <code>Payment</code> and not a
+  <code>Refundable</code>, so there is no refund method to throw from, and handing cash to the returns desk no longer
+  compiles. The gift card learns to put a partial refund back on the card, which keeps the parent's precondition.
+  The wallet fee, if the business wants one, becomes its own visible charge, not a silent cut from the refund.
+</p>
+<p class="code-title">After: the types only promise what every subtype can keep (Java)</p>
+<pre class="code"><code>interface Payment {
+    String charge(long rupees);
+}
+
+/* pre: 1 &lt;= rupees &lt;= what is left; post: exactly rupees go back. */
+interface Refundable extends Payment {
+    long refund(String chargeId, long rupees);
+}
+
+/* Cash is a Payment only: there is no refund method to throw from. */
+static final class Cash implements Payment {
+    public String charge(long rupees) { return "cod-1"; }
+}
+
+/* A partial refund goes back onto the card as balance: the base precondition is kept. */
+static final class GiftCard implements Refundable {
+    long balance;
+    ...
+    public long refund(String chargeId, long rupees) {
+        long rest = left.getOrDefault(chargeId, 0L);
+        if (rupees &lt; 1 || rupees &gt; rest) throw new IllegalArgumentException("refund out of range");
+        left.put(chargeId, rest - rupees);
+        balance += rupees;
+        return rupees;
+    }
+}
+
+static final class ReturnsDeskV2 {
+    long refundItem(Refundable p, String chargeId, long itemRupees) {   // Cash does not compile here
+        return p.refund(chargeId, itemRupees);
+    }
+}</code></pre>
+<details>
+<summary>The same split in Python, with Protocols</summary>
+<pre class="code"><code>@runtime_checkable
+class Payment(Protocol):
+    def charge(self, rupees: int) -&gt; str: ...
+
+
+@runtime_checkable
+class Refundable(Payment, Protocol):
+    def refund(self, charge_id: str, rupees: int) -&gt; int: ...
+
+
+class Cash:
+    """A Payment only: there is no refund method to throw from."""
+
+    def charge(self, rupees: int) -&gt; str:
+        return "cod-1"
+
+
+class ReturnsDeskV2:
+    def refund_item(self, p: Refundable, charge_id: str, item_rupees: int) -&gt; int:
+        return p.refund(charge_id, item_rupees)
+
+# isinstance(Cash(), Refundable) is False; mypy flags refund_item(Cash(), ...) as an error</code></pre>
+</details>
+<p>
+  <b>Where you see it.</b> <code>Collections.unmodifiableList(list).add(x)</code> and <code>List.of(1, 2).add(3)</code>
+  both throw <code>UnsupportedOperationException</code>. The JDK's way out is that <code>List</code>'s documentation
+  marks <code>add</code> as an "optional operation", so the contract itself warns you. It is legal, and it is still
+  the most common LSP surprise in Java: a method that accepts a <code>List</code> and adds to it fails for some
+  lists. Newer designs avoid it the way the checkout did, with separate read-only and writable types: Kotlin, for
+  example, has <code>List</code> and <code>MutableList</code>.
+</p>
+<div class="warn">
+  <strong>Over-applied:</strong> splitting every interface into "can do X" pieces so that no subtype ever refuses
+  anything. You end up with <code>Chargeable</code>, <code>PartlyRefundable</code>, <code>FullyRefundable</code>,
+  <code>Voidable</code>... and every caller asks for a different combination. Split only when real callers need
+  the difference. Sometimes the honest fix is the other one: widen the parent's contract ("refund may answer
+  <em>not possible</em>") so that every caller handles it.
+</div>
+
+<!-- ------------------------------------------------------------ -->
+<h3 id="isp">I · Interface segregation: small interfaces, shaped by their callers</h3>
+<p>
+  <b>The violation.</b> Orders are stored through one interface with five methods. The checkout uses one of them,
+  the monthly report two, the support screen two.
+</p>
+<pre class="code"><code>interface OrderRepositoryFat {
+    String save(String email, long total);
+    Optional&lt;OrderRow&gt; find(String orderId);
+    List&lt;OrderRow&gt; byCustomer(String email);
+    long salesFor(YearMonth month);
+    int purgeBefore(LocalDate day);
+}
+
+/* A test fake for the checkout must still write all five. */
+static final class FakeOrdersFat implements OrderRepositoryFat {
+    final List&lt;String&gt; saved = new ArrayList&lt;&gt;();
+    public String save(String email, long total) { saved.add(email); return "O-" + saved.size(); }
+    public Optional&lt;OrderRow&gt; find(String orderId) { throw new UnsupportedOperationException(); }
+    public List&lt;OrderRow&gt; byCustomer(String email) { throw new UnsupportedOperationException(); }
+    public long salesFor(YearMonth month) { throw new UnsupportedOperationException(); }
+    public int purgeBefore(LocalDate day) { throw new UnsupportedOperationException(); }
+}</code></pre>
+<p>
+  <b>The smell.</b> "To test the checkout, I must write four methods that only throw. When finance adds
+  <code>exportCsv()</code> to the interface, I must edit the checkout's fake too, though the checkout will never
+  export anything." The four stubs that throw are also small LSP breaks waiting for a caller.
+</p>
+<p>
+  <b>The idea.</b> The <dfn>interface segregation principle</dfn> (ISP): no caller should be forced to depend on
+  methods it does not use. Shape interfaces by what each kind of caller needs, not by what one class can do. These
+  small, caller-shaped interfaces are often called <dfn>role interfaces</dfn>.
+</p>
+<p class="code-title">After: one interface per kind of caller; the store still implements all of them (Java)</p>
+<pre class="code"><code>interface OrderWriter {                               // the checkout
+    String save(String email, long total);
+}
+
+interface OrderReader {                               // the support screen
+    Optional&lt;OrderRow&gt; find(String orderId);
+    List&lt;OrderRow&gt; byCustomer(String email);
+}
+
+interface OrderAdmin {                                // reports and the cleanup job
+    long salesFor(YearMonth month);
+    int purgeBefore(LocalDate day);
+}
+
+static final class InMemoryOrders implements OrderWriter, OrderReader, OrderAdmin { ... }
+
+// the checkout's test fake is now one line
+OrderWriter fake = (email, total) -&gt; { saved.add(email); return "O-" + saved.size(); };</code></pre>
+<details>
+<summary>The same role interfaces in Python</summary>
+<pre class="code"><code>class OrderWriter(Protocol):
+    def save(self, email: str, total: int) -&gt; str: ...
+
+
+class OrderReader(Protocol):
+    def find(self, order_id: str) -&gt; OrderRow | None: ...
+    def by_customer(self, email: str) -&gt; list[OrderRow]: ...
+
+
+class OrderAdmin(Protocol):
+    def sales_for(self, year: int, month: int) -&gt; int: ...
+    def purge_before(self, day: date) -&gt; int: ...
+
+# InMemoryOrders has all five methods, so it fits all three protocols without naming them.</code></pre>
+</details>
+<p>
+  <b>Where you see it.</b> The JDK is full of one-method interfaces shaped by a caller: <code>Runnable</code>,
+  <code>AutoCloseable</code> (what try-with-resources needs), <code>Comparable</code>, <code>Iterable</code> (what the
+  for-each loop needs). Python's <code>collections.abc</code> has <code>Sized</code>, <code>Iterable</code> and
+  <code>Container</code>, one method each. Spring Data lets you declare a repository that extends the empty
+  <code>Repository</code> marker and lists only the methods you want, which its reference documentation calls
+  "selectively exposing CRUD methods". In Spring Data 3.x, <code>PagingAndSortingRepository</code> extends only that
+  marker, so a paging repository no longer has to offer save and delete.
+</p>
+<div class="warn">
+  <strong>Over-applied:</strong> one interface per method, for every class, before any caller exists. Then a class
+  implements eleven interfaces, and nobody can tell which ones belong together. Segregate along the callers you
+  actually have. If two methods are always used together, they belong in one interface.
+</div>
+
+<!-- ------------------------------------------------------------ -->
+<h3 id="dip">D · Dependency inversion: business code owns the interfaces it needs</h3>
+<p>
+  <b>The violation.</b> <code>CheckoutV1</code> from the S step creates its own <code>OrderStore</code> and
+  <code>ReceiptMailer</code> with <code>new</code>. The checkout is the <dfn>high-level policy</dfn> (the business
+  steps: price, save, tell the customer). The store and the mailer are <dfn>low-level details</dfn> (which database,
+  which mail server). Here the policy depends on the details.
+</p>
+<p>
+  <b>The smell.</b> "To send receipts by SMS, I must edit <code>CheckoutV1</code>. To test the checkout, I need a
+  real store and a real mailer, because the checkout makes its own." Every change to a detail can ripple up into the
+  business code.
+</p>
+<p>
+  <b>The idea.</b> The <dfn>dependency inversion principle</dfn> (DIP) has two parts. High-level modules should not
+  depend on low-level modules; both should depend on abstractions. And abstractions should not depend on details;
+  details should depend on abstractions. In practice: the checkout declares the interfaces it needs, in its own words
+  (<code>OrderWriter</code>, <code>ReceiptSender</code>), and the database and email classes implement them. The
+  arrow in the class diagram used to point from the checkout down to the mailer. Now it points from the mailer up to
+  an interface the checkout owns. That flip is the "inversion".
+</p>
+<p class="code-title">After: the checkout depends only on interfaces it owns, handed in from outside (Java)</p>
+<pre class="code"><code>/* Owned by the checkout: it says what the checkout needs, in its own words. */
+interface ReceiptSender {
+    void send(String email, String orderId, long total);
+}
+
+static final class Checkout {
+    private final PriceCalculatorV2 prices;
+    private final OrderWriter orders;
+    private final ReceiptSender receipts;
+
+    Checkout(PriceCalculatorV2 prices, OrderWriter orders, ReceiptSender receipts) {
+        this.prices = prices;
+        this.orders = orders;
+        this.receipts = receipts;
+    }
+
+    String placeOrder(Cart cart, String coupon, String contact) {
+        long total = prices.total(cart, coupon);
+        String id = orders.save(contact, total);
+        receipts.send(contact, id, total);
+        return id;
+    }
+}
+
+// the composition root: the one place that knows the concrete classes
+Checkout shop = new Checkout(prices, new InMemoryOrders(), new EmailReceipts());
+Checkout bySms = new Checkout(prices, orders, new SmsReceipts());
+Checkout test = new Checkout(prices, (e, t) -&gt; "O-T", (to, id, t) -&gt; seen.add(id + "=" + t));</code></pre>
+<details>
+<summary>The same checkout in Python</summary>
+<pre class="code"><code>class ReceiptSender(Protocol):
+    """Owned by the checkout: what it needs, in its own words."""
+
+    def send(self, to: str, order_id: str, total: int) -&gt; None: ...
+
+
+class Checkout:
+    def __init__(self, prices: PriceCalculatorV2, orders: OrderWriter, receipts: ReceiptSender) -&gt; None:
+        self._prices = prices
+        self._orders = orders
+        self._receipts = receipts
+
+    def place_order(self, cart: Cart, coupon: str, contact: str) -&gt; str:
+        total = self._prices.total(cart, coupon)
+        oid = self._orders.save(contact, total)
+        self._receipts.send(contact, oid, total)
+        return oid</code></pre>
+</details>
+<p>
+  The <dfn>composition root</dfn> is the one place, usually <code>main</code> or the framework's start-up, where the
+  concrete classes are created and connected. The checkout itself never names <code>EmailReceipts</code> or
+  <code>SmsReceipts</code>. SMS receipts were added without opening <code>Checkout</code>, and the test needs no
+  database.
+</p>
+<p>
+  <b>Where you see it.</b> <code>java.time.Clock</code>: code that asks a <code>Clock</code> for the time, instead of
+  calling <code>LocalDate.now()</code> directly, can be tested with <code>Clock.fixed(...)</code>. Spring builds the
+  composition root for you: you list dependencies as constructor parameters typed by interfaces, and the container
+  passes in the beans. JDBC is DIP at the scale of a whole platform: your code and every driver both depend on the
+  <code>java.sql</code> interfaces.
+</p>
+<div class="warn">
+  <strong>Over-applied:</strong> an interface in front of every class, each with exactly one implementation named
+  <code>...Impl</code>, "for testability". You pay a file and a jump in the editor for every class, and gain nothing
+  where there is no second implementation and no slow or outside resource to fake. Invert dependencies on things
+  that are slow, outside your control or likely to change (databases, payment providers, clocks, email). Do not
+  invert dependencies on stable things such as <code>String</code>, <code>List</code> or your own value objects.
+</div>
+
+<h3 id="dip-di-ioc">DIP, dependency injection and inversion of control are three different things</h3>
+<p>The three names sound alike and are often mixed up in interviews. They answer different questions.</p>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>What it is</th><th>The question it answers</th><th>In the checkout</th></tr>
+  <tr><td><b>Dependency inversion (DIP)</b></td><td>A design principle about the <em>direction</em> of dependencies.</td><td>"Which way do my source-code arrows point, and who owns the interface?"</td><td><code>Checkout</code> owns <code>ReceiptSender</code>; <code>SmsReceipts</code> depends on it.</td></tr>
+  <tr><td><b>Dependency injection (DI)</b></td><td>A technique: an object receives its collaborators from outside (constructor, setter or parameter) instead of creating them. Martin Fowler gave it this name in 2004.</td><td>"Who creates my collaborators?"</td><td><code>new Checkout(prices, orders, receipts)</code>.</td></tr>
+  <tr><td><b>Inversion of control (IoC)</b></td><td>A broad idea: a framework or another object controls the flow and calls your code, instead of your code calling it. Often summed up as "don't call us, we'll call you".</td><td>"Who is in charge of the program's flow?"</td><td>Spring creates <code>Checkout</code> and calls its methods when a request arrives.</td></tr>
+</table>
+</div>
+<p>
+  They are independent. You can inject without inverting: <code>CheckoutInjectedConcrete(OrderStore store,
+  ReceiptMailer mailer)</code> receives its objects from outside, but still names the concrete classes, so you still
+  cannot pass in an SMS sender. You can invert without a framework: the plain <code>main</code> above is a composition
+  root with no container. A DI container (Spring's <code>ApplicationContext</code>, for example) is one kind of
+  inversion of control: it decides when objects are created and wires them for you.
+</p>
+
+<h3 id="solid-summary">SOLID on one card</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Letter</th><th>The smell that calls for it</th><th>The fix in the checkout</th><th>Too far looks like</th></tr>
+  <tr><td><b>S</b></td><td>"To change the receipt I edit the class that prices and saves."</td><td><code>PriceCalculator</code>, <code>OrderStore</code>, <code>ReceiptMailer</code></td><td>A class per method; seven files to read one flow.</td></tr>
+  <tr><td><b>O</b></td><td>"To add a coupon type I edit and retest the calculator."</td><td><code>Discount</code> interface, one class per kind</td><td>Extension points for things that never vary.</td></tr>
+  <tr><td><b>L</b></td><td>"The returns desk needs <code>instanceof</code> for some payment types."</td><td><code>Payment</code> + <code>Refundable</code>; gift card refunds part</td><td>A capability interface for every tiny difference.</td></tr>
+  <tr><td><b>I</b></td><td>"The checkout's fake has four methods that throw."</td><td><code>OrderWriter</code>, <code>OrderReader</code>, <code>OrderAdmin</code></td><td>One interface per method, before any caller.</td></tr>
+  <tr><td><b>D</b></td><td>"To send SMS I edit the checkout; to test it I need a database."</td><td>Checkout owns <code>ReceiptSender</code>; wired in <code>main</code></td><td><code>FooService</code> + <code>FooServiceImpl</code> for every class.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="more">DRY, KISS, YAGNI, Demeter, cohesion and coupling</h2>
+<p>
+  SOLID is about classes and the lines between them. The rules in this section are smaller and older, and you will
+  hear them in every code review.
+</p>
+
+<h3 id="dry">DRY: one piece of knowledge, one place</h3>
+<p>
+  <b>The problem.</b> The shop offers free delivery from Rs 499. The rule is written in the cart banner and again in
+  the fee calculation. Look closely: the two copies already disagree.
+</p>
+<pre class="code"><code>static String cartBanner(long subtotal) {
+    return subtotal &gt;= 499 ? "Free delivery!" : "Add Rs " + (499 - subtotal) + " for free delivery";
+}
+static long deliveryFeeBefore(long subtotal) {
+    return subtotal &gt; 499 ? 0 : 40;                      // &gt; instead of &gt;=
+}
+// at exactly Rs 499: the banner says "Free delivery!", the fee is Rs 40</code></pre>
+<p>
+  <b>The idea.</b> <dfn>DRY</dfn>, "don't repeat yourself", from Andy Hunt and Dave Thomas's <i>The Pragmatic
+  Programmer</i> (1999): "Every piece of knowledge must have a single, unambiguous, authoritative representation
+  within a system." The key word is <b>knowledge</b>, not text. The free-delivery threshold is one fact about the
+  business, so it gets one home, and both callers ask it:
+</p>
+<pre class="code"><code>static final class DeliveryPolicy {
+    static final long FREE_FROM = 499;
+    static final long FEE = 40;
+    static boolean isFree(long subtotal) { return subtotal &gt;= FREE_FROM; }
+    static long fee(long subtotal) { return isFree(subtotal) ? 0 : FEE; }
+    static String banner(long subtotal) {
+        return isFree(subtotal) ? "Free delivery!" : "Add Rs " + (FREE_FROM - subtotal) + " for free delivery";
+    }
+}</code></pre>
+<p>
+  <b>When duplication is the right call.</b> Two lines can look the same and still be two different pieces of
+  knowledge. The warehouse label printer fits 20 characters, so a product code is at most 20. Marketing decided that
+  coupon codes are at most 20 characters. Merge them into one <code>MAX_CODE_LENGTH</code> and the day marketing wants
+  30-character coupons, the label printer breaks. The two constants stay separate in the code files. Sandi Metz put
+  the general rule in one line: duplication is far cheaper than the wrong abstraction. A common guide is the
+  <dfn>rule of three</dfn> (from Don Roberts, in Martin Fowler's <i>Refactoring</i>): copy once if you must, and
+  extract the shared code when the third copy appears and you can see what is really the same.
+</p>
+
+<h3 id="kiss">KISS: the simplest design that meets today's requirements</h3>
+<p>
+  <dfn>KISS</dfn>, "keep it simple", usually credited to the aircraft engineer Kelly Johnson, says: prefer the design
+  with fewer parts, fewer ideas and fewer layers, as long as it meets the requirement. The shop has two delivery
+  options, standard and express. A <code>DeliveryOptionPluginRegistry</code> loaded from a configuration file is not
+  wrong, but an enum with two values says the same thing in five lines, and anyone can read it. Simple does not mean
+  careless: <code>DeliveryPolicy</code> above is simple <em>and</em> correct. It means no parts that the current
+  requirements do not ask for.
+</p>
+
+<h3 id="yagni">YAGNI: you aren't gonna need it</h3>
+<p>
+  <dfn>YAGNI</dfn> comes from Extreme Programming in the late 1990s: do not build a feature, or a hook for a feature,
+  until a real requirement needs it. The shop sells only in rupees. Adding a <code>Currency</code> field, exchange
+  rates and a converter "for when we go international" costs code to write, test and read today, and when the shop
+  does go abroad, the real requirement (tax rules, prices set per country) usually looks different from the guess.
+  YAGNI is not "never design": it works because you keep the code easy to change, with small classes and tests, so
+  that adding the feature later is cheap. It is the brake on <a href="#ocp">open/closed</a>.
+</p>
+
+<h3 id="demeter">Law of Demeter: talk only to your neighbours</h3>
+<p>
+  <b>The problem.</b> The checkout pays an order from the customer's wallet. It reaches through three objects and
+  changes the balance itself:
+</p>
+<pre class="code"><code>static void payFromWalletBefore(OrderA order) {
+    WalletA w = order.getCustomer().getWallet();                 // a train wreck
+    if (w.getBalance() &lt; order.getTotal()) throw new IllegalStateException("not enough balance");
+    w.setBalance(w.getBalance() - order.getTotal());            // the rule lives in the caller
+}</code></pre>
+<p>
+  A chain of calls like <code>order.getCustomer().getWallet().getBalance()</code> is called a
+  <dfn>train wreck</dfn>: a line of carriages coupled together. The checkout now knows the shape of three classes.
+  If wallets move into a ledger service, every caller that walks this chain breaks. And the rule "never go below
+  zero" is in the caller, so another caller can forget it: <code>setBalance(-1000)</code> works.
+</p>
+<p>
+  <b>The idea.</b> The <dfn>Law of Demeter</dfn> (from the Demeter project at Northeastern University, 1987) says a
+  method should call methods only on: its own object, its parameters, objects it creates, and its object's own
+  fields. Not on objects returned by those. The companion rule is <dfn>tell, don't ask</dfn>, popularised by the
+  authors of <i>The Pragmatic Programmer</i>: instead of asking an object for its data and deciding for it, tell it
+  what you want and let it decide.
+</p>
+<pre class="code"><code>static final class Wallet {
+    private long balance;
+    void debit(long rupees) {
+        if (rupees &gt; balance) throw new IllegalStateException("not enough balance");
+        balance -= rupees;
+    }
+}
+static final class Customer {
+    private final Wallet wallet;
+    void pay(long rupees) { wallet.debit(rupees); }
+}
+static final class OrderD {
+    private final Customer customer;
+    private final long total;
+    void payFromWallet() { customer.pay(total); }
+}
+// the checkout now writes: order.payFromWallet();</code></pre>
+<details>
+<summary>The same in Python</summary>
+<pre class="code"><code>class Wallet:
+    def __init__(self, balance: int) -&gt; None:
+        self._balance = balance
+
+    def debit(self, rupees: int) -&gt; None:
+        if rupees &gt; self._balance:
+            raise ValueError("not enough balance")
+        self._balance -= rupees
+
+
+class Customer:
+    def __init__(self, wallet: Wallet) -&gt; None:
+        self._wallet = wallet
+
+    def pay(self, rupees: int) -&gt; None:
+        self._wallet.debit(rupees)
+
+
+class OrderD:
+    def __init__(self, customer: Customer, total: int) -&gt; None:
+        self._customer = customer
+        self._total = total
+
+    def pay_from_wallet(self) -&gt; None:
+        self._customer.pay(self._total)</code></pre>
+</details>
+<p>Step through both versions and watch who the checkout talks to, and where the balance rule runs.</p>
+
+<figure class="viz" data-viz="p05-demeter" data-title="Ask or tell: paying an order from the wallet"
+        data-hint="Pick Ask (the train wreck) or Tell, then press Play or step. Each arrow is one call; the chips count the classes the checkout must know and say where the balance rule lives."></figure>
+
+<p>
+  <b>It is not a dot-counting rule.</b> <code>list.stream().filter(...).map(...).toList()</code> has many dots and is
+  fine: each call returns a stream or a value, not a different object's insides. <code>LocalDate.now().plusDays(3)</code>
+  is fine for the same reason. The law is about reaching into the <em>structure</em> of other objects.
+  <b>Over-applied</b>, it produces wrapper methods everywhere: <code>order.customerWalletBalance()</code>,
+  <code>order.customerAddressCity()</code>. If a class is mostly methods that pass calls through, it has become a
+  <dfn>middle man</dfn>; for plain data such as an address on a receipt, reading
+  <code>order.shippingAddress().city()</code> from a record is acceptable.
+</p>
+
+<h3 id="cohesion-coupling">Cohesion and coupling: the two numbers behind every principle</h3>
+<p>
+  Two words, from the structured design work of Larry Constantine and colleagues in the 1970s, measure what SOLID is
+  trying to improve:
+</p>
+<ul>
+  <li><dfn>Cohesion</dfn> is how well the parts of one class belong together. A class with high cohesion has methods that all work on the same data for the same purpose. A class with low cohesion is a drawer of unrelated things.</li>
+  <li><dfn>Coupling</dfn> is how much one class depends on others. With low coupling, you can change one class without opening the rest.</li>
+</ul>
+<p>
+  The goal is <b>high cohesion and low coupling</b>, and the two pull against each other. Put everything in one class
+  and coupling is zero, but cohesion is terrible. Put every method in its own class and each one is perfectly
+  cohesive, but now they all depend on each other. Move the checkout's seven jobs between classes below and watch
+  both numbers.
+</p>
+
+<figure class="viz" data-viz="p05-meter" data-title="Move the jobs: cohesion, coupling and how many files you must read"
+        data-hint="Start from a preset, then tap a job and tap a class to move it there (or the empty box to make a new class). The meters update from the jobs that share data and the calls that cross class lines."></figure>
+
+<p>
+  The "by reason to change" split wins on both numbers at once, and it is the same split SRP gave you. That is not
+  a coincidence: SRP is a cohesion rule, and DIP and ISP are coupling rules. The kinds of each, from worst to best,
+  with what they look like in a checkout:
+</p>
+<div class="grid2">
+<div class="tablewrap">
+<table>
+  <tr><th>Cohesion (worst → best)</th><th>Looks like</th></tr>
+  <tr><td>Coincidental</td><td><code>Utils</code>: date formatting, tax rounding and email checks, together by accident.</td></tr>
+  <tr><td>Logical</td><td><code>handle(type, ...)</code> with a <code>switch</code> over unrelated jobs of one "category".</td></tr>
+  <tr><td>Temporal</td><td><code>startup()</code> that loads prices, opens the database and warms caches: related only by when they run.</td></tr>
+  <tr><td>Procedural / communicational</td><td>Steps of one flow, or steps that share the same data, such as <code>OrderServiceV0</code>.</td></tr>
+  <tr><td>Functional</td><td>Everything serves one job: <code>PriceCalculator</code>.</td></tr>
+</table>
+</div>
+<div class="tablewrap">
+<table>
+  <tr><th>Coupling (worst → best)</th><th>Looks like</th></tr>
+  <tr><td>Content</td><td>One class changes another's fields directly: <code>w.setBalance(...)</code> from the checkout.</td></tr>
+  <tr><td>Common</td><td>Classes share a global, such as a static mutable <code>CURRENT_CART</code>.</td></tr>
+  <tr><td>Control</td><td>A flag that tells the callee what to do: <code>save(order, true)</code>.</td></tr>
+  <tr><td>Stamp</td><td>Passing a whole <code>Order</code> when the callee needs only the total.</td></tr>
+  <tr><td>Data</td><td>Passing only the values needed: <code>send(email, id, total)</code>.</td></tr>
+</table>
+</div>
+</div>
+<p><b>How to spot them in code you are reading:</b></p>
+<ul>
+  <li><b>Low cohesion:</b> the class name needs "and" or ends in <code>Manager</code>, <code>Utils</code> or <code>Helper</code>. Methods fall into groups that use different fields. Tests for one method need setup for unrelated fields.</li>
+  <li><b>High coupling:</b> a long import list. One change makes many files change in the same commit. A unit test needs many fakes. Train wrecks. <code>instanceof</code> on another class's subtypes.</li>
+</ul>
+
+<h3 id="interface">Program to an interface, not an implementation</h3>
+<p>
+  This line is from the 1994 <i>Design Patterns</i> book by Gamma, Helm, Johnson and Vlissides. Declare variables,
+  fields and parameters with the type that says what you need, not the class that happens to provide it today:
+  <code>List&lt;Order&gt; orders = new ArrayList&lt;&gt;()</code>, <code>OrderWriter orders</code> in the checkout.
+  It is how DIP looks at the level of one line. <a href="03-oop-essentials.html#polymorphism">Page 03</a> shows the
+  mechanics. "Interface" here means any abstraction: an abstract class, or a Python Protocol, works as well.
+</p>
+
+<h3 id="composition">Favour composition over inheritance</h3>
+<p>
+  The same book's second rule. <a href="03-oop-essentials.html#fragile-base">Page 03's fragile base class section</a>
+  shows why on a real JDK class. In the checkout it shows up as class explosion: <code>DiscountedCart extends
+  Cart</code> and <code>GiftWrappedCart extends Cart</code> work alone, but a discounted, gift-wrapped cart needs a
+  third class, and every new option doubles the count. Composition gives the cart a list of <code>Discount</code>
+  objects and a list of extras instead, and any mix is a list, not a class.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="grasp">GRASP: nine rules for "which class should do this job?"</h2>
+<p>
+  SOLID tells you whether a design is healthy. It does not tell you where to put the next method. <dfn>GRASP</dfn>
+  (General Responsibility Assignment Software Patterns), from Craig Larman's book <i>Applying UML and Patterns</i>
+  (first edition 1997), does exactly that. A <dfn>responsibility</dfn> is something a class knows or does, as on the
+  <a href="04-modelling-a-domain.html#crc">CRC cards of page 04</a>. GRASP gives nine named reasons for giving a
+  responsibility to one class rather than another.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Rule</th><th>In one line</th><th>In the checkout</th><th>Related to</th></tr>
+  <tr><td><b>Information expert</b></td><td>Give the job to the class that has the data it needs.</td><td><code>Order.total()</code>: the order has the lines.</td><td>Encapsulation; SRP</td></tr>
+  <tr><td><b>Creator</b></td><td>Class B creates A if B contains A, records A, or has the data to make A.</td><td><code>Order.add(product, qty)</code> creates the <code>OrderLine</code>.</td><td>Factory (page 06) when creation gets complex</td></tr>
+  <tr><td><b>Controller</b></td><td>The first object behind the UI that receives a system request, and delegates it.</td><td><code>CheckoutController.placeOrder</code>; no rules inside.</td><td>Application service (page 04); Facade</td></tr>
+  <tr><td><b>Low coupling</b></td><td>Of two places for a job, prefer the one that adds fewer dependencies.</td><td>The controller talks to <code>PaymentGateway</code>, not to the provider's client.</td><td>DIP, ISP, Demeter</td></tr>
+  <tr><td><b>High cohesion</b></td><td>Of two places for a job, prefer the one where it fits with the other jobs.</td><td>Receipt wording goes to <code>ReceiptMailer</code>, not to <code>Order</code>.</td><td>SRP</td></tr>
+  <tr><td><b>Polymorphism</b></td><td>When behaviour varies by type, give each type its own method instead of an <code>if</code> on the type.</td><td><code>PercentOff.apply</code>, <code>FlatOff.apply</code>.</td><td>OCP; Strategy (page 08)</td></tr>
+  <tr><td><b>Pure fabrication</b></td><td>Invent a class that is not in the domain when that keeps coupling low and cohesion high.</td><td><code>OrderRepository</code>: no shop has one, but it keeps SQL out of <code>Order</code>.</td><td>SRP; Repository (page 04)</td></tr>
+  <tr><td><b>Indirection</b></td><td>Put an object in the middle so two others do not depend on each other directly.</td><td><code>AcmePayGateway</code> sits between the controller and the provider's client.</td><td>DIP; Adapter (page 07)</td></tr>
+  <tr><td><b>Protected variations</b></td><td>Find the points likely to change and wrap them in a stable interface.</td><td>The payment provider may change; <code>PaymentGateway</code> does not.</td><td>OCP; it is the goal the others serve</td></tr>
+</table>
+</div>
+<p>
+  The first three assign the common jobs. The next two are how you judge between two candidates. The last four are
+  the tools for the hard cases. Pick a rule below to see the job it decides, the class it picks, and the tempting
+  wrong choice.
+</p>
+
+<figure class="viz" data-viz="p05-grasp" data-title="GRASP on the final checkout: who gets the job, and why"
+        data-hint="Tap a rule. Green is the class the rule picks, red the tempting wrong home; the caption gives the job, the reason, and the SOLID principle or pattern it relates to."></figure>
+
+<p class="code-title">The final checkout, with each GRASP choice marked (Java)</p>
+<pre class="code"><code>/* Information expert: Order has the lines, so Order works out the total.
+   Creator: Order holds its lines, so Order creates them. */
+static final class Order {
+    private final String id;
+    private final List&lt;OrderLine&gt; lines = new ArrayList&lt;&gt;();
+    private Discount discount = new NoDiscount();               // polymorphism
+    void add(Product p, int qty) {
+        if (qty &lt;= 0) throw new IllegalArgumentException("qty must be positive");
+        lines.add(new OrderLine(p, qty));
+    }
+    long subtotal() { return lines.stream().mapToLong(OrderLine::amount).sum(); }
+    long total() { return discount.apply(this, subtotal()); }
+    ...
+}
+
+/* Pure fabrication: no shop has a "repository", but it keeps storage out of Order. */
+interface OrderRepository { void save(Order o); Optional&lt;Order&gt; find(String id); }
+
+/* Indirection + protected variations: the checkout never sees the provider's client. */
+interface PaymentGateway { String charge(String orderId, long rupees); }
+static final class AcmePayGateway implements PaymentGateway {
+    private final AcmePayClient client;                          // a third-party SDK, in paise
+    public String charge(String orderId, long rupees) {
+        return client.createCharge(new AcmePayClient.ChargeRequest(orderId, rupees * 100));
+    }
+}
+
+/* Controller: the first object behind the UI or HTTP layer. It holds no business rule. */
+static final class CheckoutController {
+    private final OrderRepository orders;
+    private final PaymentGateway payments;
+    String placeOrder(String orderId) {
+        Order o = orders.find(orderId).orElseThrow();
+        String ref = payments.charge(o.id(), o.total());
+        o.markPaid(ref);
+        orders.save(o);
+        return ref;
+    }
+}</code></pre>
+<details>
+<summary>The same classes in Python</summary>
+<pre class="code"><code>class Order:
+    """Information expert for its total; creator of its lines."""
+
+    def __init__(self, oid: str) -&gt; None:
+        self.id = oid
+        self._lines: list[OrderLine] = []
+        self._discount: Discount = NoDiscount()
+        self._payment_ref: str | None = None
+
+    def add(self, p: Product, qty: int) -&gt; None:
+        if qty &lt;= 0:
+            raise ValueError("qty must be positive")
+        self._lines.append(OrderLine(p, qty))
+
+    def total(self) -&gt; int:
+        return self._discount.apply(self, self.subtotal())
+
+
+class PaymentGateway(Protocol):
+    def charge(self, order_id: str, rupees: int) -&gt; str: ...
+
+
+class AcmePayGateway:
+    def __init__(self, client: AcmePayClient) -&gt; None:
+        self._client = client
+
+    def charge(self, order_id: str, rupees: int) -&gt; str:
+        return self._client.create_charge(ChargeRequest(order_id, rupees * 100))
+
+
+class CheckoutController:
+    def __init__(self, orders: OrderRepository, payments: PaymentGateway) -&gt; None:
+        self._orders = orders
+        self._payments = payments
+
+    def place_order(self, oid: str) -&gt; str:
+        o = self._orders.find(oid)
+        if o is None:
+            raise KeyError(oid)
+        ref = self._payments.charge(o.id, o.total())
+        o.mark_paid(ref)
+        self._orders.save(o)
+        return ref</code></pre>
+</details>
+<p>
+  <b>When not to reach for GRASP by name.</b> In practice, information expert and high cohesion settle most
+  decisions in seconds. The other rules matter when expert gives a bad answer: the order "has the data" to save
+  itself, but putting SQL in <code>Order</code> would wreck its cohesion and tie it to the database, so you
+  fabricate a repository instead. Use the names to explain a choice out loud, not as a checklist to tick.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="tension">Principles in tension, and how to decide</h2>
+<p>
+  Every principle on this page adds something: a class, an interface, a level of indirection. Each addition makes
+  one kind of change cheaper and makes the code a little harder to read. So principles disagree, and a good design
+  is a choice between them, not a score of how many you applied. These are the conflicts you will meet most often:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Tension</th><th>What pulls each way</th><th>Usually decides it</th></tr>
+  <tr><td><b>OCP vs YAGNI</b></td><td>An interface now makes the next variant cheap; YAGNI says the next variant may never come.</td><td>Has a second variant actually been asked for? Is a third named? Extract then, not before.</td></tr>
+  <tr><td><b>DRY vs decoupling</b></td><td>One shared helper removes copies; it also ties every user of it together.</td><td>Do the copies change together, for the same reason? Then they are one piece of knowledge. If not, keep the copies.</td></tr>
+  <tr><td><b>SRP vs readability</b></td><td>More classes, each with one reason to change; more files to read one flow.</td><td>Split by who asks for changes, not by how many methods there are.</td></tr>
+  <tr><td><b>DIP vs KISS</b></td><td>An interface for every collaborator makes testing easy; it doubles the number of types.</td><td>Invert dependencies on slow, outside or changing things; use stable things directly.</td></tr>
+  <tr><td><b>Demeter vs simplicity</b></td><td>No train wrecks; but a wrapper method for every chain.</td><td>Tell objects that hold rules what to do; read plain data from records freely.</td></tr>
+</table>
+</div>
+<p>
+  The widget puts a toy cost model behind three of these. The units are made-up "units of work" chosen to show the
+  shape of each trade-off, not measured data. What carries over to real code is where the lines cross, and why.
+</p>
+
+<figure class="viz" data-viz="p05-tension" data-title="Principles in tension: where the cheaper choice flips"
+        data-hint="Pick a tension, then drag the slider to describe your situation. The chart shows the cost of each choice across the whole range, the dot marks your situation, and the verdict says which choice is cheaper there and why."></figure>
+
+<h3 id="deciding">A short way to decide</h3>
+<ol class="steps">
+  <li><b>Name the change you expect</b>, as a sentence a real person said: "marketing adds coupon types every month". If you cannot name one, keep it plain (YAGNI, KISS).</li>
+  <li><b>Count the places that change today</b> for that change. One place: leave it. Two or more, or a place that also holds unrelated rules: apply the principle that removes the extra places (S, O, DRY).</li>
+  <li><b>Check what the extra structure costs</b>: files, interfaces, wiring, how much harder it is to follow one flow. If it costs more than the edits it saves over the next few changes, wait.</li>
+  <li><b>Prefer the choice that is easy to undo.</b> Extracting an interface later is a small refactor with tests in place. Removing one that half the code now depends on is not.</li>
+  <li><b>Say the trade-off out loud.</b> In a review or an interview, "I kept this as an enum because only two delivery options exist; if a third arrives, I would extract a strategy" is a stronger answer than either design on its own.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  Every before and after on this page is in <code>lld-interview/code/05-design-principles/SolidCheckout.java</code>
+  (the five SOLID steps) and <code>MorePrinciples.java</code> (DRY, Demeter and GRASP), with the Python versions
+  <code>solid_checkout.py</code> and <code>more_principles.py</code> in <code>code-py/05-design-principles/</code>. Run
+  them with <code>java -ea SolidCheckout.java</code> or <code>python3 solid_checkout.py</code>. Each "after" is
+  checked to give the same answers as its "before", and each broken version is checked to fail the way the page says.
+</p>
+<p class="code-title">What SolidCheckout.java prints</p>
+<pre class="code"><code>S: same result after the split; receipt testable alone
+O: B2G1 added as one class, total 550
+L: card 200 back; cash throws; gift card refuses part; wallet gives 190
+I: checkout fake is one lambda; store serves 3 role interfaces
+D: one Checkout wired for email, SMS and a test
+SolidCheckout: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+<p>
+  Principles are rarely asked as "define SOLID". They come up in three ways: a direct question about your
+  experience, a piece of code to critique, or a follow-up on your own design ("why is this an interface?"). The
+  strong answer always has the same shape: <b>the smell, the principle, the fix, and the cost</b>. A definition
+  without an example sounds memorised; an example without the cost sounds dogmatic.
+</p>
+
+<details class="sol" id="q-solid-example"><summary>"Explain SOLID with an example from your work."</summary>
+<div class="sol-body">
+<p>Pick one real piece of code and walk it through the letters that actually applied; do not force all five. A
+model answer, shaped like this page: "Our checkout started as one service method: it priced the cart, saved the
+order and sent the email. Support wanted receipt changes and ops wanted a storage change in the same sprint, and they
+collided in one file. That is SRP: I split pricing, storage and receipts by who asks for changes. Then marketing
+kept adding coupon types, each an edit to a growing if-chain, so I put discounts behind an interface: open/closed, a
+new coupon is a new class. Later we found the returns code had an <code>instanceof</code> for cash on delivery, which
+threw on refund. That was an LSP break, and we fixed it by splitting refundable payments from the rest. Finally the
+checkout created its own mail client, so SMS receipts meant editing it and tests needed a mail server. We made it
+depend on a <code>ReceiptSender</code> interface it owns, injected by Spring. Where we did not apply them: tax
+rounding stayed a plain method; nobody ever asked to vary it."</p>
+</div></details>
+
+<details class="sol" id="q-lsp-violation"><summary>"Here is <code>Square extends Rectangle</code> (or <code>ReadOnlyList implements List</code>). Is this an LSP violation?"</summary>
+<div class="sol-body">
+<p>"I check it against the contract callers rely on, not against 'is a' in the real world. For a mutable
+<code>Rectangle</code>, <code>setWidth(5)</code> promises that only the width changes. A <code>Square</code> must
+change the height too, so code that sets width 5 and height 4 and expects area 20 gets 16: the subtype weakened a
+postcondition, so yes, it is a violation. If both were immutable, with no setters, a square would be a fine
+rectangle. For the read-only list: <code>add</code> throws <code>UnsupportedOperationException</code>. Java's
+<code>List</code> documents <code>add</code> as an optional operation, so technically the contract allows it, but any
+method that takes a <code>List</code> and adds to it fails. The rules I use: a subtype may not demand more
+(preconditions), may not promise less (postconditions), must keep the invariants, and must not throw new kinds of
+exceptions. If I see <code>instanceof</code> checks on the subtype in callers, the substitution has already
+failed."</p>
+</div></details>
+
+<details class="sol" id="q-dip-di"><summary>"What is the difference between dependency inversion, dependency injection and inversion of control?"</summary>
+<div class="sol-body">
+<p>"Dependency inversion is a design principle about direction: business code should not depend on details like the
+database or the mail server; both should depend on an interface, and the business code owns that interface. Dependency
+injection is a technique: an object receives its collaborators through its constructor instead of creating them.
+Inversion of control is the broadest: the framework controls the flow and calls my code. They are independent. I can
+inject a concrete <code>SmtpMailer</code> and get no inversion at all, because the checkout still names the concrete
+class. I can apply DIP with a plain <code>main</code> and no framework. Spring is an IoC container that does DI for
+me; whether my design follows DIP depends on what types I put in the constructor."</p>
+</div></details>
+
+<details class="sol" id="q-srp"><summary>"What does 'one responsibility' mean? This class has eight methods: does it break SRP?"</summary>
+<div class="sol-body">
+<p>"Not by counting methods. SRP is about reasons to change: who would ask for an edit to this class. A
+<code>PriceCalculator</code> with eight methods that all serve marketing's pricing rules has one responsibility. A
+class with two methods, one that formats the receipt and one that writes SQL, has two, because support and the
+database team would both edit it. I look for groups of methods that use different fields, a name that needs 'and',
+and commits where unrelated changes touch the same file. And I watch the other side: if two classes always change
+together for the same person, splitting them was too far."</p>
+</div></details>
+
+<details class="sol" id="q-ocp-when"><summary>"Would you add an interface here so it is open for extension?"</summary>
+<div class="sol-body">
+<p>"Only if I can name the change it is for. If the requirements already list several variants, or the business has
+told us more are coming, like payment methods or coupon types, yes: an interface with one class per variant, so each
+new one is new code and the old ones are not reopened. If there is one variant and no sign of another, I keep it
+plain, because an unused extension point costs reading time and often guesses the wrong shape. I would say in the
+design: 'this is an enum today; when a third kind appears I will extract a strategy.' Extracting later is cheap if the
+code has tests."</p>
+</div></details>
+
+<details class="sol" id="q-demeter"><summary>"What is wrong with <code>order.getCustomer().getWallet().getBalance()</code>?"</summary>
+<div class="sol-body">
+<p>"It breaks the Law of Demeter: the caller reaches through the order and the customer into the wallet, so it now
+depends on the structure of three classes. If the wallet moves, every such chain breaks. Worse, the caller usually
+goes on to compare the balance and set a new one, so the rule 'never below zero' lives in the caller, where another
+caller can skip it. I would tell instead of ask: <code>order.payFromWallet()</code>, which asks the customer to pay,
+which asks the wallet to debit, and the wallet checks its own rule. I would not apply this to fluent APIs like
+streams or to reading plain data from a record: the law is about reaching into other objects' insides, not about the
+number of dots."</p>
+</div></details>
+
+<details class="sol" id="q-dry"><summary>"These two methods look the same. Should you merge them?"</summary>
+<div class="sol-body">
+<p>"Only if they are the same knowledge. DRY is about facts, not text. If both encode the same business rule, like
+the free-delivery threshold, a change to the rule must change both, so they belong in one place; two copies will
+drift, and here they already had, one used <code>&gt;=</code> and one <code>&gt;</code>. If they look alike by
+coincidence, like a label printer's 20-character limit and marketing's 20-character coupon limit, merging them couples
+two things that change for different reasons, and the shared code soon grows flags. I ask: when one changes, must the
+other? A wrong abstraction is more expensive than a little duplication."</p>
+</div></details>
+
+<details class="sol" id="q-grasp"><summary>"Which class should calculate the order total, and which should save the order?"</summary>
+<div class="sol-body">
+<p>"The total goes on <code>Order</code>: it has the lines and the discount, so it is the information expert, and
+keeping it there means no other class reaches into the lines. Saving does not go on <code>Order</code>, even though it
+has the data, because that would put database code in the domain class and tie it to storage: low cohesion and high
+coupling. So I fabricate an <code>OrderRepository</code>, a class that is not in the business at all but keeps both
+classes focused. In GRASP terms: information expert for the total, pure fabrication for storage. The controller that
+receives 'place order' only loads the order, calls the payment gateway, and saves."</p>
+</div></details>
+
+<details class="sol" id="q-overdesign"><summary>"Isn't this over-engineered? You have seven interfaces for a checkout."</summary>
+<div class="sol-body">
+<p>"Maybe, and I would defend each one by the change it serves or drop it. <code>Discount</code> stays: marketing adds
+types often. <code>PaymentGateway</code> stays: the provider is outside our control, and tests must not charge real
+cards. <code>ReceiptSender</code> stays: we already have email and SMS. <code>OrderWriter</code> stays because the
+checkout's tests need a fake store. If one of the others has a single implementation and no outside resource behind
+it, I would inline it. Principles are for making likely changes cheap, and every interface has a reading cost, so the
+right number is the number of real variation points."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Reading SRP as "one method per class".</strong> It is one reason to change. Seven tiny classes for one flow is a split along the wrong line.</li>
+  <li><strong>Interfaces for everything.</strong> <code>IOrderService</code> and <code>OrderServiceImpl</code> for every class, with no second implementation and nothing to fake. Invert where change or testing needs it.</li>
+  <li><strong>Treating "is a" in the real world as proof of a subtype.</strong> A square is a rectangle, and a gift card is a payment method, but only the contract decides LSP.</li>
+  <li><strong>A subtype that throws <code>UnsupportedOperationException</code></strong> for a method its parent promises. That is the parent's interface being too wide; split it.</li>
+  <li><strong>Fixing an LSP break with <code>instanceof</code></strong> in the caller. Now every caller has to know every subtype, which is what the interface was meant to prevent.</li>
+  <li><strong>Saying DI when you mean DIP.</strong> Injecting a concrete class is injection without inversion.</li>
+  <li><strong>Merging code that only looks the same.</strong> DRY is about knowledge. Two rules that share a number today will diverge.</li>
+  <li><strong>Building for the future you guess.</strong> Multi-currency, plugin registries, "configurable" everything, with no requirement behind them. YAGNI.</li>
+  <li><strong>Counting dots for Demeter.</strong> Streams and builders are fine. The problem is reaching into another object's parts and deciding for it.</li>
+  <li><strong>Reciting all five letters for every question.</strong> Name the one or two that the code in front of you actually needs, with the smell that shows it.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A <code>ReportService</code> builds the monthly sales numbers and also renders them as a PDF. Finance changes the numbers; the design team changes the PDF layout. Which principle, and what is the fix?</summary>
+<p>Single responsibility: two actors ask for changes to one class. Split it into a class that computes the numbers
+(finance's rules) and a class that renders them (the design team's layout). The renderer receives the numbers as
+data.</p></details>
+
+<details class="check"><summary>A <code>Bird</code> class has <code>fly()</code>. <code>Penguin extends Bird</code> overrides <code>fly()</code> to throw. Which rule does it break, and what would you change?</summary>
+<p>Liskov substitution: code that calls <code>fly()</code> on any <code>Bird</code> breaks for a penguin, a new
+exception for a call the parent allows. The parent promises too much. Move <code>fly()</code> to a
+<code>FlyingBird</code> type (or a <code>Flyer</code> interface) so a penguin never claims it, as the checkout did with
+<code>Refundable</code>.</p></details>
+
+<details class="check"><summary>A subtype's method accepts <em>any</em> amount, including zero, where the parent required at least 1. Does that break LSP?</summary>
+<p>No. Accepting more than the parent is a weaker precondition, which is allowed: every caller that followed the
+parent's rule still works. The forbidden direction is accepting less (a stronger precondition) or promising less (a
+weaker postcondition).</p></details>
+
+<details class="check"><summary><code>new Checkout(new SmtpMailer(), new MySqlOrders())</code>: the checkout's constructor takes these two concrete classes. Is this dependency inversion?</summary>
+<p>It is dependency injection, not inversion. The checkout still depends on the concrete details by name, so SMS or a
+test fake cannot be passed in. Inversion means the constructor takes interfaces that the checkout owns, such as
+<code>ReceiptSender</code> and <code>OrderWriter</code>, and the concrete classes implement them.</p></details>
+
+<details class="check"><summary>The checkout test needs a fake for an interface with nine methods, and it uses one. Which principle, and what does the fix look like?</summary>
+<p>Interface segregation. Split the interface by caller: the checkout gets a one-method <code>OrderWriter</code>, which
+the real store also implements. The fake becomes one lambda, and changes for other callers no longer touch the
+checkout's tests.</p></details>
+
+<details class="check"><summary>Which GRASP rule puts <code>total()</code> on <code>Order</code>, and which one stops you from putting <code>save()</code> there?</summary>
+<p>Information expert puts <code>total()</code> on <code>Order</code>, which has the lines. High cohesion and low
+coupling stop <code>save()</code> from going there; pure fabrication supplies the alternative, an
+<code>OrderRepository</code>.</p></details>
+
+<details class="check"><summary>Marketing has used exactly one coupon type for two years. A teammate wants a <code>Discount</code> interface and a registry "to be open/closed". What do you say?</summary>
+<p>Not yet. One variant and no request for a second means the extension point is a guess (YAGNI). Keep the plain
+method, keep it tested, and extract the interface when a second or third type is actually asked for. That is a small,
+safe refactor at that point.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Design principle</dt><dd>A rule of thumb for arranging code so it is easy to change; not a law.</dd>
+  <dt>Code smell</dt><dd>A sign in the code that something may be badly arranged; not a bug in itself.</dd>
+  <dt>Refactor</dt><dd>Change how code is arranged without changing what it does.</dd>
+  <dt>Dependency</dt><dd>A uses B by name; a change to B may force a change to A.</dd>
+  <dt>Abstraction</dt><dd>An interface or abstract class: says what can be done, not how.</dd>
+  <dt>Contract</dt><dd>What a method asks from its caller and what it promises in return.</dd>
+  <dt>SOLID</dt><dd>Single responsibility, open/closed, Liskov substitution, interface segregation, dependency inversion.</dd>
+  <dt>Single responsibility (SRP)</dt><dd>A class has one reason to change: it answers to one actor.</dd>
+  <dt>Actor</dt><dd>A group of people who ask for the same kind of change, such as marketing or support.</dd>
+  <dt>Open/closed (OCP)</dt><dd>Add new behaviour as new code, without editing code that already works.</dd>
+  <dt>Extension point</dt><dd>The interface where new variants plug in.</dd>
+  <dt>Liskov substitution (LSP)</dt><dd>Code that works with a type keeps working with any of its subtypes.</dd>
+  <dt>Precondition / postcondition</dt><dd>What a method requires before it runs / what it promises when it returns.</dd>
+  <dt>Invariant</dt><dd>What is true of an object between calls, every time anyone looks.</dd>
+  <dt>History rule</dt><dd>A subtype must not allow state changes its parent forbids.</dd>
+  <dt>Interface segregation (ISP)</dt><dd>No caller should depend on methods it does not use.</dd>
+  <dt>Role interface</dt><dd>A small interface shaped by what one kind of caller needs.</dd>
+  <dt>Dependency inversion (DIP)</dt><dd>Business code and details both depend on abstractions that the business code owns.</dd>
+  <dt>High-level policy / low-level detail</dt><dd>The business steps / the database, mail server or provider that carry them out.</dd>
+  <dt>Dependency injection (DI)</dt><dd>An object receives its collaborators from outside instead of creating them.</dd>
+  <dt>Inversion of control (IoC)</dt><dd>A framework controls the flow and calls your code.</dd>
+  <dt>Composition root</dt><dd>The one place where concrete classes are created and connected.</dd>
+  <dt>DRY</dt><dd>Don't repeat yourself: each piece of knowledge has one authoritative place.</dd>
+  <dt>Rule of three</dt><dd>Extract shared code when the third copy appears.</dd>
+  <dt>KISS</dt><dd>Keep it simple: the design with the fewest parts that meets today's requirements.</dd>
+  <dt>YAGNI</dt><dd>You aren't gonna need it: do not build for requirements nobody has stated.</dd>
+  <dt>Law of Demeter</dt><dd>Call methods only on yourself, your parameters, objects you create and your own fields.</dd>
+  <dt>Train wreck</dt><dd>A chain of calls that reaches through several objects: <code>a.getB().getC().getD()</code>.</dd>
+  <dt>Tell, don't ask</dt><dd>Tell an object what to do, rather than asking for its data and deciding for it.</dd>
+  <dt>Middle man</dt><dd>A class whose methods mostly pass calls through to another.</dd>
+  <dt>Cohesion / coupling</dt><dd>How well the parts of one class belong together / how much a class depends on others.</dd>
+  <dt>GRASP</dt><dd>General Responsibility Assignment Software Patterns: nine rules for which class gets a job.</dd>
+  <dt>Responsibility</dt><dd>Something a class knows or does.</dd>
+  <dt>Information expert / creator / controller</dt><dd>The class with the data does the job / the class that holds A creates A / the first object behind the UI that receives a request.</dd>
+  <dt>Pure fabrication</dt><dd>A class invented for the design, not taken from the domain, to keep other classes focused.</dd>
+  <dt>Indirection / protected variations</dt><dd>An object in the middle so two others do not depend on each other / a stable interface around a point likely to change.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="04-modelling-a-domain.html"><div class="dir">← Previous</div><div class="name">04 · Modelling a domain</div></a>
+  <a class="next" href="06-creational-patterns.html"><div class="dir">Next →</div><div class="name">06 · Creational patterns</div></a>
+</div>
+
+</div>
+</body>
+</html>
