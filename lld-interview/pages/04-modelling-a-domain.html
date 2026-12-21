@@ -1,0 +1,1096 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>04 · Modelling a domain — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/04-modelling-a-domain.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Modelling a domain</h1>
+<p class="subtitle">Every design problem arrives as a few paragraphs of plain English. This page shows how to turn that text into classes: which words become classes and which do not, which class does which job, how the classes point at each other, where each rule lives, and how to sketch the result so an interviewer can follow it. One running example, a small library, is carried through the whole page.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">Every booking, shop and library system · Spring Data repositories · java.time values</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Underline the nouns and verbs in the requirements, then sort each noun into an entity (has an identity that lasts), a value object (defined only by its value), a service (a job that belongs to no single thing) or "not a class". Give every class a job, keep rules inside the class whose data they protect, and group objects that must change together behind one root object that nobody can go around.</p>
+  <div class="facts">
+    <div class="fact"><b>4 bins</b><span>entity, value object, service, not a class. Most nouns end up as fields or values.</span></div>
+    <div class="fact"><b>1 door</b><span>outside code reaches a cluster of objects only through its root, so the root can enforce the rules.</span></div>
+    <div class="fact"><b>1 repository</b><span>per aggregate: you load and save the whole cluster, never a part of it.</span></div>
+    <div class="fact"><b>3 questions</b><span>decide between an enum, subclasses and a strategy object for "kinds of things".</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+
+<p>
+  <a href="02-lld-round.html#step-entities">Page 02, step 3</a> finds the classes of a parking lot in three minutes:
+  underline the nouns, drop the ones that are only values. This page is the full version of that step and the two
+  after it. <a href="03-oop-essentials.html">Page 03</a> gave you the tools this page uses without explaining them
+  again: <a href="03-oop-essentials.html#encapsulation">encapsulation</a> (fields change only through methods that check
+  the rules), <a href="03-oop-essentials.html#entity-vs-value">entities compare by id, value objects by all fields</a>,
+  <a href="03-oop-essentials.html#records">records</a>, <a href="03-oop-essentials.html#enums">enums with behaviour</a>
+  and <a href="03-oop-essentials.html#sealed">sealed interfaces</a>.
+</p>
+<p>Three words come up on every line of this page:</p>
+<ul>
+  <li>The <dfn>domain</dfn> is the part of the real world your program is about: lending books, booking rooms, moving money. The people who know it well (librarians, hotel managers) are called <dfn>domain experts</dfn>.</li>
+  <li>A <dfn>domain model</dfn> is the set of classes that stand for the things and rules of that domain: <code>Member</code>, <code>Loan</code>, "a student may borrow 3 books". It is the part of the code that would still make sense to a librarian.</li>
+  <li>An <dfn>invariant</dfn> is a rule that must be true every time anyone looks: "a member never has more loans than the limit".</li>
+</ul>
+<p>
+  For a longer treatment of the same ideas at the architecture level, the Design Atlas has a page on
+  <a href="../../cb-sys-design/docs/architecture/topics/ddd.html">domain-driven design</a>. This page stays at the level
+  of classes and code.
+</p>
+
+<div class="analogy">
+  <div class="ico">🗂️</div>
+  <div>
+    <div class="t">Sorting a pile of paper before doing the accounts</div>
+    <p>A shopkeeper hands you a box of mixed papers. Before you add anything up, you sort: receipts in one folder,
+    customer files in another, price lists in a third, scrap in the bin. Each folder has one kind of paper and one
+    rule for what to do with it. Modelling a domain is that sorting, done on the words of a requirement. Most of the
+    skill is knowing which pile a word belongs in, and throwing out the scrap.</p>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="library">The running example: a small library</h2>
+
+<p>
+  Here is the requirement text, the way an interviewer or a product manager might write it. Every section below works
+  on these nine sentences.
+</p>
+<div class="note" id="library-text">
+  <ol>
+    <li>The catalogue lists each title once, and the library owns one or more copies of each title.</li>
+    <li>A title is a book, a DVD or a reference book.</li>
+    <li>Members borrow copies: a student may have 3 copies out at a time, staff may have 5.</li>
+    <li>A book is lent for 14 days and a DVD for 7 days; reference books never leave the building.</li>
+    <li>A member may renew a loan twice.</li>
+    <li>A copy returned late earns a fine: ₹5 a day for a book, ₹20 a day for a DVD.</li>
+    <li>A member who owes ₹100 or more, or has an overdue loan, cannot borrow.</li>
+    <li>During an amnesty week the librarian waives all fines.</li>
+    <li>When a copy comes back, the next member on the waiting list gets an email.</li>
+  </ol>
+</div>
+<p>
+  A <dfn>title</dfn> is the book as a catalogue entry ("The Hobbit", one ISBN). A <dfn>copy</dfn> is one physical
+  object on a shelf, with its own barcode. The library may own five copies of one title. Keeping these two apart is
+  the first modelling decision, and the text makes it for you, because it says "copies of each title".
+</p>
+
+<!-- ============================================================ -->
+<h2 id="nouns-verbs">From words to classes: nouns, verbs and four bins</h2>
+
+<p>
+  <b>The problem.</b> Faced with a blank page, most people either freeze or write a class for every noun they can
+  see: <code>Library</code>, <code>Catalogue</code>, <code>Day</code>, <code>Librarian</code>, <code>Fine</code>,
+  <code>Email</code>. Ten classes later, half of them have nothing to do, and the rules are nowhere.
+</p>
+<p>
+  <b>The method</b> is called <dfn>noun and verb analysis</dfn>. It is often credited to Russell Abbott, who described
+  it in 1983. It has three steps.
+</p>
+<ol class="steps">
+  <li><b>Underline.</b> Mark every noun (a thing or a person) and every verb (an action) in the requirement text. Nouns are <dfn>candidates</dfn> for classes; verbs are candidates for methods.</li>
+  <li><b>Sort.</b> Put each noun in one of four bins: entity, value object, service, or not a class. The rules of thumb are below.</li>
+  <li><b>Give each verb an owner.</b> A verb becomes a method on the class whose data it changes or reads. If no single class owns the data, the verb belongs to a service.</li>
+</ol>
+
+<h3 id="entity-rules">Entity: it has an identity that lasts</h3>
+<p>
+  An <dfn>entity</dfn> is a thing you must be able to tell apart from another thing with the same data, and that keeps
+  being "the same one" while its data changes. Member M-1 who pays her fines is still member M-1. Copy C-17 and copy
+  C-18 of The Hobbit look identical, but one is on loan and the other is on the shelf.
+</p>
+<ul>
+  <li><b>Ask:</b> "If two of these had exactly the same data, would they still be two different things?" Yes means entity.</li>
+  <li><b>Ask:</b> "Does it have a life: created, changed, finished?" A loan starts, is renewed, and ends. Entity.</li>
+  <li><b>Sign in the text:</b> it has a number or a code ("member number", "barcode", "order #42"), or the business tracks its history.</li>
+  <li><b>In code:</b> an id field, <code>equals</code> by id (see <a href="03-oop-essentials.html#entity-vs-value">page 03</a>), and methods that change its state.</li>
+</ul>
+
+<h3 id="value-rules">Value object: it is only its value</h3>
+<p>
+  A <dfn>value object</dfn> is defined entirely by its data. ₹100 is ₹100; there is no "which ₹100". A due date of
+  15 January is the same as any other 15 January. Value objects are immutable: to "change" one, you make a new one.
+</p>
+<ul>
+  <li><b>Ask:</b> "Could I swap this for another one with the same data, and nobody would notice?" Yes means value object.</li>
+  <li><b>Sign in the text:</b> an amount, a date, a period, a measurement, an address, a code with a format (an ISBN, an email address).</li>
+  <li><b>The hidden win:</b> a value object checks its own format once, in the constructor. "ISBN must be 13 digits" lives in <code>Isbn</code>, not in five callers. Passing money as a <code>long</code> and ids as a bare <code>String</code> everywhere is called <dfn>primitive obsession</dfn>; value objects are the cure.</li>
+  <li><b>In code:</b> a Java <code>record</code> or a Python <code>@dataclass(frozen=True)</code>.</li>
+</ul>
+<p class="code-title">Value objects from the library (Java)</p>
+<pre class="code"><code>record Isbn(String value) {
+    Isbn {
+        if (value == null || !value.matches("\\d{13}")) throw new IllegalArgumentException("ISBN must be 13 digits");
+    }
+}
+
+record Money(long paise) {
+    static final Money ZERO = new Money(0);
+    Money {
+        if (paise &lt; 0) throw new IllegalArgumentException("negative money");
+    }
+    static Money rupees(long r) { return new Money(r * 100); }
+    Money plus(Money other) { return new Money(paise + other.paise); }
+    Money times(long n) { return new Money(paise * n); }
+    boolean atLeast(Money other) { return paise &gt;= other.paise; }
+}</code></pre>
+<details>
+<summary>The same idea in Python</summary>
+<pre class="code"><code>@dataclass(frozen=True)
+class Isbn:
+    value: str
+
+    def __post_init__(self) -&gt; None:
+        if not re.fullmatch(r"\d{13}", self.value):
+            raise ValueError("ISBN must be 13 digits")
+
+
+@dataclass(frozen=True)
+class Money:
+    paise: int
+
+    def __post_init__(self) -&gt; None:
+        if self.paise &lt; 0:
+            raise ValueError("negative money")
+
+    @staticmethod
+    def rupees(r: int) -&gt; Money:
+        return Money(r * 100)
+
+    def plus(self, other: Money) -&gt; Money:
+        return Money(self.paise + other.paise)</code></pre>
+</details>
+<p>
+  The JDK is full of value objects: <code>java.time.LocalDate</code>, <code>java.math.BigDecimal</code> and
+  <code>java.util.UUID</code> are immutable and compare by value. Python's <code>datetime.date</code> and
+  <code>decimal.Decimal</code> are the same idea.
+</p>
+
+<h3 id="service-rules">Service: a job that belongs to no single thing</h3>
+<p>
+  A <dfn>service</dfn> is a stateless object that does a job which does not fit naturally inside one entity or value.
+  There are two kinds, and it helps to name them apart.
+</p>
+<ul>
+  <li>A <dfn>domain service</dfn> holds a business rule that involves several things, or that the business wants to swap. "Work out the fine for a late return" is one: the librarian can switch it off for an amnesty week. In the library it becomes a <code>FinePolicy</code>.</li>
+  <li>An <dfn>application service</dfn> holds no business rules at all. It runs one use case from start to end: load the member and the copy, ask each to do its part, save them, send the notifications. In the library it is <code>LendingService.borrow</code>.</li>
+</ul>
+<p>
+  <b>Sign in the text:</b> a verb with no obvious owner ("calculate", "notify", "transfer"), or something that talks to
+  the outside world (sending an email, charging a card). <b>Warning sign:</b> if most of your logic ends up in
+  services, your entities have become empty data bags. Section <a href="#behaviour">where behaviour lives</a> shows why
+  that hurts.
+</p>
+
+<h3 id="discard-rules">Not a class: noise, actors, and attributes in disguise</h3>
+<p>Most nouns in a requirement do not become classes. Throw them out, or turn them into a field, for one of these reasons:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Reason</th><th>Library example</th><th>What it becomes</th></tr>
+  <tr><td><b>The system itself.</b> The noun names the whole thing you are building.</td><td>"library"</td><td>Nothing. A <code>Library</code> class tends to grow into a class that does everything.</td></tr>
+  <tr><td><b>An actor outside the system.</b> A person or system that uses yours, which you do not store data about.</td><td>"librarian"</td><td>A user role, unless the system must store facts about librarians.</td></tr>
+  <tr><td><b>An attribute in disguise.</b> The noun names a value of some field.</td><td>"student", "staff", "book", "DVD"</td><td>A value of a <code>MemberType</code> or <code>MediaType</code> enum (see <a href="#kinds">kinds of things</a>).</td></tr>
+  <tr><td><b>A collection of other things.</b></td><td>"catalogue"</td><td>A repository that finds titles (see <a href="#repositories">repositories</a>).</td></tr>
+  <tr><td><b>Noise.</b> A word that only supports the sentence.</td><td>"building", "time"</td><td>Nothing.</td></tr>
+  <tr><td><b>A synonym.</b> Two words for one thing.</td><td>"returned" and "comes back"</td><td>One name. Pick the domain experts' word and use it everywhere.</td></tr>
+</table>
+</div>
+<p>
+  That last row has a name in domain-driven design: the <dfn>ubiquitous language</dfn>, one shared vocabulary that the
+  experts, the code and the tests all use. If librarians say "loan", the class is <code>Loan</code>, not
+  <code>BorrowRecord</code>.
+</p>
+<p>Now sort the library text yourself. Tap an underlined word, then pick its bin.</p>
+
+<figure class="viz" data-viz="p04-nouns" data-title="Sort the library requirement: nouns into four bins, verbs to an owner"
+        data-hint="Tap an underlined word (solid underline: noun, dashed: verb), then tap the bin you think it belongs in. The caption gives the reason either way."></figure>
+
+<p>
+  Two results are worth a second look. The <b>fine</b> is a value object here, an amount added to what the member owes.
+  If the library had to track each fine separately (issued, partly paid, written off), it would become an entity with
+  its own id. The same noun can land in different bins in different businesses; the requirement decides. And
+  <b>student</b> is not a subclass of <code>Member</code>: nothing in the text says a student <em>behaves</em>
+  differently, only that a number (the loan limit) differs.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="crc">Giving each class a job: CRC cards</h2>
+
+<p>
+  <b>The problem.</b> Sorting nouns tells you which classes exist. It does not tell you what each one does. Two
+  failures are common. One class collects every rule (<code>LibraryManager</code> checks limits, computes fines, sends
+  emails). Other classes hold data and do nothing.
+</p>
+<p>
+  A <dfn>CRC card</dfn> is an index card with three parts: the <b>C</b>lass name at the top, its
+  <b>R</b>esponsibilities on the left, and its <b>C</b>ollaborators on the right. Kent Beck and Ward Cunningham
+  introduced them in 1989 to teach object-oriented thinking. A <dfn>responsibility</dfn> is something the class knows
+  or does, written as a short phrase: "knows its loans", "refuses a fourth loan". A <dfn>collaborator</dfn> is another
+  class it must talk to in order to do that.
+</p>
+<ol class="steps">
+  <li><b>One card per candidate class</b> from the entity, value and service bins.</li>
+  <li><b>Walk a use case aloud</b>, such as "Asha borrows copy C-4". At each step ask "who knows this?" and "who should do this?", and write the answer on that card.</li>
+  <li><b>Give a responsibility to the class that has the data it needs.</b> The loan limit and the list of loans are on the member, so "refuse a fourth loan" goes on <code>Member</code>. This rule is called <dfn>information expert</dfn>.</li>
+  <li><b>Read the cards.</b> A card that overflows the index card is doing too much. A card with an empty left column has no job.</li>
+</ol>
+<p>
+  The physical card is the point. It is small, so a class with fifteen responsibilities does not fit. That is a
+  <dfn>god class</dfn>: one class that knows and does most of the system, so every change touches it. A card with only
+  "knows its name, knows its type" is a <dfn>data class</dfn>: its rules have gone somewhere else, usually into the
+  god class. Both problems show up on the board below. Tap a card to see whom it talks to, then switch to the class
+  diagram, which is the same information drawn as boxes and lines.
+</p>
+
+<figure class="viz" data-viz="p04-crc" data-title="CRC cards: find the god class, move the jobs, read off the class diagram"
+        data-hint="Switch between the first draft and the version after moving jobs, and between cards and the class diagram. Tap a card to light up its collaborators."></figure>
+
+<p>
+  Notice what moved. <code>LibraryManager</code> lost every rule to the class that owns the data: the loan rules to
+  <code>Member</code>, "one borrower at a time" to <code>Copy</code>, the fine sums to <code>FinePolicy</code>. What is
+  left is the coordinating work of one use case, which is an honest job for an application service, so it is renamed
+  <code>LendingService</code>. Good class names say what the class is in the domain. Names ending in
+  <code>Manager</code>, <code>Helper</code> or <code>Processor</code> often hide a god class.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="associations">Relationships: how many, which way, who owns whom</h2>
+
+<p>
+  An <dfn>association</dfn> is a lasting link between objects of two classes: a copy <em>is a copy of</em> a title, a
+  member <em>has</em> loans. In code it is a field that holds the other object, or its id. Three questions decide how
+  you write each one.
+</p>
+
+<h3 id="multiplicity">How many: multiplicity</h3>
+<p>
+  <dfn>Multiplicity</dfn> says how many objects can be on each end of a link. It is written as a range next to the end
+  it describes: <code>1</code> (exactly one), <code>0..1</code> (none or one), <code>*</code> or <code>0..*</code> (any
+  number), <code>1..*</code> (at least one), <code>0..5</code> (up to five).
+</p>
+<ul>
+  <li>Each copy is a copy of exactly <code>1</code> title; a title has <code>1..*</code> copies (the text says "one or more").</li>
+  <li>A member has <code>0..5</code> open loans at most (staff); each loan belongs to exactly <code>1</code> member.</li>
+  <li>A copy has <code>0..1</code> open loan at a time.</li>
+</ul>
+<p>
+  Multiplicity is not decoration. Each number is a rule your code must enforce: <code>0..1</code> open loan per copy is
+  the invariant "one borrower at a time", and the <code>5</code> in <code>0..5</code> is the loan limit. Reading the
+  numbers aloud is a quick way to find invariants you forgot.
+</p>
+
+<h3 id="navigability">Which way: navigability</h3>
+<p>
+  <dfn>Navigability</dfn> says which side knows about the other. If <code>Copy</code> has a field for its title, you
+  can go from a copy to its title. If <code>Title</code> also has a list of its copies, you can go both ways.
+</p>
+<p>
+  <b>Prefer one direction.</b> A two-way link means two fields that must always agree: when a copy is added, both the
+  copy's <code>title</code> and the title's <code>copies</code> list must change, in the same step. Miss one and the
+  model contradicts itself. Every two-way link is a small invariant you now have to protect. Ask which direction the
+  use cases actually travel. "Which title is this copy?" is asked at every loan; "list all copies of this title" can be
+  a query on the copy repository. So <code>Copy</code> knows its title, and <code>Title</code> does not hold the list.
+</p>
+<pre class="code"><code>static final class Copy {
+    private final CopyId id;
+    private final Isbn title;                   // refers to the Title aggregate by id only
+    private final MediaType media;
+    private CopyStatus status = CopyStatus.ON_SHELF;
+    ...
+}</code></pre>
+
+<h3 id="ownership">Who owns whom: aggregation and composition</h3>
+<p>
+  Some links are "has a part". UML, the standard diagram language (see <a href="#uml">UML as a sketching
+  language</a>), has two strengths of it, and the difference is about <b>lifetime</b>:
+</p>
+<div class="versus">
+  <div>
+    <h4>Composition (filled diamond ◆)</h4>
+    <ul>
+      <li>The part belongs to exactly one whole, and cannot exist without it.</li>
+      <li>Delete the whole, and the parts go with it.</li>
+      <li>Only the whole creates and changes the parts.</li>
+    </ul>
+    <div class="pick">A <code>Member</code> and its <code>Loan</code>s. A loan with no member means nothing.</div>
+  </div>
+  <div>
+    <h4>Aggregation (hollow diamond ◇)</h4>
+    <ul>
+      <li>The whole groups parts that have their own life.</li>
+      <li>A part can move to another whole, or exist alone.</li>
+      <li>Delete the whole, and the parts stay.</li>
+    </ul>
+    <div class="pick">A <code>Shelf</code> and the <code>Copy</code>s on it. Take the shelf down and the copies still exist.</div>
+  </div>
+</div>
+<p>
+  In Java and Python, both look the same: a field holding a list. The difference is in who creates the parts, who may
+  change them, and what happens on delete. Composition is the one that matters for design, because it marks a group of
+  objects that live and die together. That group is the start of an <a href="#aggregates">aggregate</a>. Many teams
+  skip the hollow diamond entirely and draw a plain association instead; that is fine.
+</p>
+
+<h3 id="association-class">A link with data of its own: the association class</h3>
+<p>
+  Some links carry facts that belong to neither end. A member borrows a copy. When is it due? How many times was it
+  renewed? The due date is not a fact about the member (she has several loans with different dates), nor about the copy
+  (it has a new due date with each borrower). It is a fact about <em>this member borrowing this copy</em>.
+</p>
+<p>
+  An <dfn>association class</dfn> is a class that stands for the link itself. In UML it is drawn as a class hanging
+  from the association line by a dashed line. <code>Loan</code> is the association class between <code>Member</code>
+  and <code>Copy</code>.
+</p>
+<figure class="fig">
+<svg viewBox="0 0 440 230" role="img" aria-label="Loan as an association class between Member and Copy">
+  <rect class="f-box s" x="10" y="20" width="120" height="48" rx="6"/>
+  <text class="f-t" x="70" y="49" text-anchor="middle">Member</text>
+  <rect class="f-box s" x="310" y="20" width="120" height="48" rx="6"/>
+  <text class="f-t" x="370" y="49" text-anchor="middle">Copy</text>
+  <path class="f-line" d="M130,44 H310"/>
+  <text class="f-m" x="140" y="36">0..1</text>
+  <text class="f-m" x="300" y="36" text-anchor="end">0..5</text>
+  <text class="f-s" x="220" y="62" text-anchor="middle">borrows</text>
+  <path class="f-line f-dash" d="M220,72 V120"/>
+  <rect class="f-box a" x="135" y="120" width="170" height="90" rx="6"/>
+  <text class="f-t" x="220" y="142" text-anchor="middle">Loan</text>
+  <path class="f-line" d="M135,152 H305"/>
+  <text class="f-m" x="148" y="172">due: LocalDate</text>
+  <text class="f-m" x="148" y="194">renewals: int</text>
+</svg>
+<figcaption>Read the numbers at the far end: one member has up to 5 copies (staff); one copy is with at most 1 member at a time. The due date and the renewal count belong to the link, so they live in <code>Loan</code>.</figcaption>
+</figure>
+<p>
+  In code, an association class becomes an ordinary class that holds both ends, or their ids: here a
+  <code>Loan</code> holds the <code>CopyId</code>, and lives inside the member. When the link can happen many times
+  between the same two objects (Asha borrows the same copy again next year), the association class also needs its own
+  identity, which makes it an entity. Other examples you will meet in Part 2: a <code>Booking</code> between a guest and
+  a room, an <code>Enrollment</code> between a student and a course, a <code>Ticket</code> between a vehicle and a
+  parking spot.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="kinds">Kinds of things: enum, subclasses or strategy</h2>
+
+<p>
+  <b>The problem.</b> The text says "a book, a DVD or a reference book" and "a student or staff". The first instinct
+  is a class per kind: <code>Student extends Member</code>, <code>Dvd extends Title</code>. That turns every kind into a
+  type, which is heavy when only a number differs, and impossible to change while the program runs. There are three
+  shapes for "kinds of things", and one question picks between them: <b>what varies between the kinds?</b>
+</p>
+<div class="decide">
+  <div><span>Only <b>data</b> varies (a limit, a label, a number of days)</span><span>→</span><span>an <b>enum with fields</b></span></div>
+  <div><span><b>Behaviour</b> varies, but each kind always behaves the same way, and the kinds are fixed when you compile</span><span>→</span><span>an <b>enum with a method per constant</b>; or <b>sealed subtypes</b> when each kind has different fields</span></div>
+  <div><span>Behaviour is <b>swapped</b> while the program runs, or chosen by configuration</span><span>→</span><span>a <b>strategy object</b>: an interface with one class per variant</span></div>
+  <div><span>New kinds are <b>added at run time</b> (plans loaded from a database)</span><span>→</span><span><b>not a type at all</b>: a record or entity loaded from storage</span></div>
+</div>
+
+<h3 id="enum-data">Only data differs: an enum with fields</h3>
+<p>Students and staff follow the same rules; only the limit differs. That is one field with two values.</p>
+<pre class="code"><code>enum MemberType {
+    STUDENT(3), STAFF(5);
+    final int maxLoans;
+    MemberType(int maxLoans) { this.maxLoans = maxLoans; }
+}</code></pre>
+
+<h3 id="enum-behaviour">Behaviour fixed per kind: an enum with behaviour, or sealed subtypes</h3>
+<p>
+  Books, DVDs and reference books have different rules: how long they are lent, what a late day costs, and whether they
+  leave the building at all. But a book always follows book rules. Each constant gets its own method bodies
+  (<a href="03-oop-essentials.html#enums">page 03</a> explains the syntax). Because the methods are abstract, a fourth
+  kind without its own rules does not compile.
+</p>
+<pre class="code"><code>enum MediaType {
+    BOOK {
+        int loanDays() { return 14; }
+        Money finePerDay() { return Money.rupees(5); }
+    },
+    DVD {
+        int loanDays() { return 7; }
+        Money finePerDay() { return Money.rupees(20); }
+    },
+    REFERENCE {
+        int loanDays() { throw new IllegalStateException("reference copies never leave the library"); }
+        Money finePerDay() { return Money.ZERO; }
+    };
+    abstract int loanDays();
+    abstract Money finePerDay();
+    boolean lendable() { return this != REFERENCE; }
+}</code></pre>
+<p>
+  Choose <b>sealed subtypes</b> instead (a <code>sealed interface CatalogueItem permits Book, Dvd</code> with one record
+  each) when each kind carries <em>different fields</em>: a DVD has a region code and a running time, a book has a page
+  count. An enum constant cannot hold per-object data like that. <a href="03-oop-essentials.html#sealed">Page 03</a>
+  shows the exhaustive switch that comes with it.
+</p>
+
+<h3 id="strategy">Behaviour swapped at run time: a strategy object</h3>
+<p>
+  "During an amnesty week the librarian waives all fines." The fine rule is not fixed per kind of anything; it changes
+  while the system runs. A <dfn>strategy</dfn> is an object that holds one way of doing a job, behind an interface, so
+  you can pass in a different one without changing the code that uses it. <a href="08-behavioural-patterns.html">Page
+  08</a> covers the pattern in full; here it is in its smallest form.
+</p>
+<pre class="code"><code>interface FinePolicy {
+    Money fineFor(MediaType type, long daysLate);
+}
+static final class StandardFines implements FinePolicy {
+    public Money fineFor(MediaType type, long daysLate) {
+        return type.finePerDay().times(Math.max(0, daysLate));
+    }
+}
+static final class AmnestyWeek implements FinePolicy {
+    public Money fineFor(MediaType type, long daysLate) { return Money.ZERO; }
+}</code></pre>
+<details>
+<summary>The same three shapes in Python</summary>
+<pre class="code"><code>class MemberType(Enum):  # only data differs
+    STUDENT = 3
+    STAFF = 5
+
+    @property
+    def max_loans(self) -&gt; int:
+        return self.value
+
+
+class MediaType(Enum):  # behaviour fixed per kind
+    BOOK = ("book", 14, 5)
+    DVD = ("dvd", 7, 20)
+    REFERENCE = ("reference", 0, 0)
+
+    def __init__(self, label: str, days: int, rupees_per_day: int) -&gt; None:
+        self.label, self._days, self._per_day = label, days, rupees_per_day
+
+    def lendable(self) -&gt; bool:
+        return self is not MediaType.REFERENCE
+
+
+class FinePolicy(Protocol):  # behaviour swapped at run time
+    def fine_for(self, media: MediaType, days_late: int) -&gt; Money: ...
+
+
+class AmnestyWeek:
+    def fine_for(self, media: MediaType, days_late: int) -&gt; Money:
+        return ZERO</code></pre>
+</details>
+<p>
+  Notice that the three shapes work together. The strategy reads the enum's per-day rate. Neither needed a
+  <code>Member</code> subclass. Try the questions in the chooser for the library's kinds, and for a few of your own.
+</p>
+
+<figure class="viz" data-viz="p04-kinds" data-title="Enum, subclasses or strategy? Answer three questions"
+        data-hint="Answer the three questions about your kinds of things. The path lights up, and the card shows the shape to use, a library example and its code."></figure>
+
+<p>
+  <b>Where you see it.</b> <code>java.util.concurrent.TimeUnit</code> is an enum with behaviour
+  (<code>TimeUnit.SECONDS.toMillis(5)</code>). <code>java.util.Comparator</code> is a strategy: <code>list.sort(c)</code>
+  takes whichever ordering you pass. <code>java.math.RoundingMode</code> is an enum of data-only constants that
+  <code>BigDecimal.setScale</code> reads. <b>When not to use a strategy:</b> if nobody will ever swap the rule, an
+  interface with one implementation is one more file to read. Start with a method; extract the strategy when the
+  second variant arrives.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="behaviour">Where behaviour lives: anaemic or rich model</h2>
+
+<p>
+  <b>The problem.</b> The rule "a member who owes ₹100 or more cannot borrow" has to live somewhere. There are two
+  common answers, and they decide how safe the next change is.
+</p>
+
+<h3 id="anaemic">The anaemic model: data bags and fat services</h3>
+<p>
+  In an <dfn>anaemic domain model</dfn>, the domain classes hold data with a getter and a setter for every field, and
+  all the rules live in service classes. Martin Fowler named it in 2003 and called it an anti-pattern, because it looks
+  like a domain model but has none of its protection. It is common, partly because many frameworks and tutorials
+  generate classes this way.
+</p>
+<pre class="code"><code>static final class MemberData {                  // getters and setters, no rules
+    private int openLoans;
+    private long finesPaise;
+    int getOpenLoans() { return openLoans; }
+    void setOpenLoans(int n) { openLoans = n; }
+    long getFinesPaise() { return finesPaise; }
+    void setFinesPaise(long p) { finesPaise = p; }
+}
+static final class DeskService {                 // the desk team wrote the checks
+    void borrow(MemberData m) {
+        if (m.getOpenLoans() &gt;= 3) throw new IllegalStateException("limit");
+        if (m.getFinesPaise() &gt;= 10_000) throw new IllegalStateException("fines");
+        m.setOpenLoans(m.getOpenLoans() + 1);
+    }
+}
+static final class KioskService {                // the kiosk team copied only one of them
+    void borrow(MemberData m) {
+        if (m.getOpenLoans() &gt;= 3) throw new IllegalStateException("limit");
+        m.setOpenLoans(m.getOpenLoans() + 1);
+    }
+}</code></pre>
+<p>
+  What hurts, exactly: the rule is written once per entry point, so the self-service kiosk can lend to a member who
+  owes ₹150, and nothing complains. <code>setOpenLoans(99)</code> is open to every caller. To add a new rule you must
+  find every service that borrows, and the compiler cannot help you find them. The file
+  <code>LibraryModel.java</code> asserts that the kiosk really does lend in this case.
+</p>
+
+<h3 id="rich">The rich model: the rule lives with the data</h3>
+<p>
+  In a <dfn>rich domain model</dfn>, each class holds its data <em>and</em> the rules about that data, which is
+  <a href="03-oop-essentials.html#encapsulation">encapsulation</a> applied to the business. Every entry point calls the
+  same method, so there is one place to read the rule and one place to change it.
+</p>
+<pre class="code"><code>Loan borrow(CopyId copy, MediaType media, LocalDate today) {
+    if (!media.lendable()) throw new IllegalStateException("reference copies stay in the library");
+    if (loans.containsKey(copy)) throw new IllegalStateException("already borrowed " + copy.value());
+    if (loans.size() &gt;= type.maxLoans) throw new IllegalStateException("loan limit " + type.maxLoans + " reached");
+    if (finesOwed.atLeast(FINE_LIMIT)) throw new IllegalStateException("fines of ₹100 or more unpaid");
+    if (hasOverdueLoan(today)) throw new IllegalStateException("an overdue loan must come back first");
+    Loan loan = new Loan(copy, media, today.plusDays(media.loanDays()));
+    loans.put(copy, loan);
+    events.add(new BookBorrowed(id, copy, loan.due));
+    return loan;
+}</code></pre>
+<details>
+<summary>The same method in Python</summary>
+<pre class="code"><code>def borrow(self, copy: CopyId, media: MediaType, today: date) -&gt; Loan:
+    if not media.lendable():
+        raise Refused("reference copies stay in the library")
+    if copy in self._loans:
+        raise Refused(f"already borrowed {copy.value}")
+    if len(self._loans) &gt;= self._type.max_loans:
+        raise Refused(f"loan limit {self._type.max_loans} reached")
+    if self._fines.at_least(self.FINE_LIMIT):
+        raise Refused("fines of 100 rupees or more unpaid")
+    if self.has_overdue_loan(today):
+        raise Refused("an overdue loan must come back first")
+    loan = Loan(copy, media, today + timedelta(days=media.loan_days()))
+    self._loans[copy] = loan
+    self._events.append(BookBorrowed(self._id, copy, loan.due))
+    return loan</code></pre>
+</details>
+<p>
+  Now add a rule, "no borrowing while a loan is overdue", to both designs, and send a member with an overdue loan to
+  each of the three ways in: the desk, the kiosk and the mobile app.
+</p>
+
+<figure class="viz" data-viz="p04-rich" data-title="Add a rule: how many places change, and who forgets"
+        data-hint="Pick the model and whether the new rule has been added. Purple lines are edits the rule needs; the table shows what happens when Asha, who has an overdue loan, tries to borrow at each entry point."></figure>
+
+<h3 id="costs">What each costs</h3>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Anaemic (rules in services)</th><th>Rich (rules in the model)</th></tr>
+  <tr><td>Adding a rule</td><td>Edit every service that performs the action; nothing lists them for you.</td><td>Edit one method.</td></tr>
+  <tr><td>Can a caller break the rule?</td><td>Yes: every field has a setter.</td><td>No: there is no method that skips the check.</td></tr>
+  <tr><td>Reading the rules</td><td>Spread across services, often with small differences.</td><td>In the class named after the thing.</td></tr>
+  <tr><td>Testing a rule</td><td>Needs the service and its dependencies.</td><td>Plain unit test: <code>new Member(...)</code>, call, assert.</td></tr>
+  <tr><td>Where it fits</td><td>Simple data entry with almost no rules (a settings screen, a CRUD admin tool), where the "rules" are form validation.</td><td>Anything with real business rules: money, limits, states, deadlines.</td></tr>
+</table>
+</div>
+<p>
+  A rich model does not mean no services. The <code>LendingService</code> still exists, but it is thin: it loads,
+  calls the model, saves and publishes. If you can read a service method and find an <code>if</code> about a business
+  rule in it, ask which entity that rule belongs to. <dfn>CRUD</dfn> (create, read, update, delete) is the name for
+  programs that mostly store and show records; they are the honest home of the anaemic style.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="aggregates">Aggregates: drawing consistency boundaries</h2>
+
+<p>
+  <b>The problem.</b> The loan limit is a rule about a member <em>and all her loans together</em>. If any code can
+  reach a <code>Loan</code> directly and change it, or add one to her list, the member never gets the chance to check
+  the limit. Encapsulating each class separately is not enough when a rule spans several objects.
+</p>
+<p>
+  <dfn>Domain-driven design</dfn> (DDD), from Eric Evans's 2003 book of that name, gives a small set of
+  <dfn>tactical building blocks</dfn> for this: entities and value objects (above), plus aggregates, domain events and
+  repositories. Each is explained below in plain terms.
+</p>
+
+<h3 id="aggregate-root">Aggregate and aggregate root</h3>
+<p>
+  An <dfn>aggregate</dfn> is a cluster of objects that must stay consistent with each other, treated as one unit for
+  every change. One entity in the cluster is the <dfn>aggregate root</dfn>: the only object outside code may hold a
+  reference to, and the only one whose methods outside code may call. Everything else inside is reached through it.
+</p>
+<p>
+  The library's <code>Member</code> aggregate is <code>Member</code> (the root) plus its <code>Loan</code>s. To borrow,
+  renew or return, you call <code>member.borrow(...)</code>, <code>member.renew(...)</code>,
+  <code>member.giveBack(...)</code>. Nobody outside can get a <code>Loan</code> object; <code>member.loans()</code>
+  returns read-only snapshots. This is the same idea as the defensive copy on
+  <a href="03-oop-essentials.html#defensive-copy">page 03</a>, applied to a whole cluster.
+</p>
+<pre class="code"><code>List&lt;LoanView&gt; loans() {                    // a copy out, never the map itself
+    return loans.values().stream().map(l -&gt; new LoanView(l.copy, l.due, l.renewals)).toList();
+}</code></pre>
+
+<h3 id="invariants">The invariants the root protects</h3>
+<p>
+  The aggregate boundary is drawn around the objects that one invariant needs to see at once. A
+  <dfn>consistency boundary</dfn> is that line: inside it, the rules hold after every operation. The
+  <code>Member</code> root protects four:
+</p>
+<ul>
+  <li>Open loans never exceed the member type's limit (3 for a student, 5 for staff).</li>
+  <li>No new loan while fines of ₹100 or more are unpaid, or while any loan is overdue.</li>
+  <li>A loan is renewed at most twice, and never once it is overdue.</li>
+  <li>The same copy is not on two of her loans at once.</li>
+</ul>
+<p>
+  Each rule needs the member's loans, her fines and her type together, and nothing else. That is exactly why the
+  boundary is there. Try going around the root in the widget: first with a root that hands out its real list, then
+  with the root that hands out snapshots.
+</p>
+
+<figure class="viz" data-viz="p04-aggregate" data-title="Go around the root: does the invariant break, or is the call refused?"
+        data-hint="Pick a design, then press the operations. The two through the root always check the rules; the two direct ones try to change a loan without asking the member. The chips show each invariant; the event list shows what other parts of the system were told."></figure>
+
+<h3 id="by-id">Between aggregates: refer by id</h3>
+<p>
+  The library has three aggregates, each with its own root and its own rules:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Aggregate (root)</th><th>Inside</th><th>Invariant it protects</th><th>Why the line is here</th></tr>
+  <tr><td><b>Member</b></td><td>Loans</td><td>Loan limit, fines, overdue, renewals</td><td>All four rules need the member's loans and fines together.</td></tr>
+  <tr><td><b>Copy</b></td><td>Status, current borrower id</td><td>One borrower at a time; reference copies never go out</td><td>The rule is about one copy. Many members compete for it, so it cannot sit inside any one member.</td></tr>
+  <tr><td><b>Title</b></td><td>Description, waiting list</td><td>A member is on the waiting list at most once; first come, first served</td><td>The list belongs to the title, not to one copy: any copy coming back serves it.</td></tr>
+</table>
+</div>
+<p>
+  One aggregate never holds a reference to another one's objects. It holds the other root's <b>id</b>: a
+  <code>Loan</code> holds a <code>CopyId</code>, a <code>Copy</code> holds the title's <code>Isbn</code>. If
+  <code>Member</code> held real <code>Copy</code> objects, code could reach a copy through a member and change it
+  without the copy's own checks, and loading one member would drag in every copy she ever touched.
+</p>
+<p>
+  <b>Keep aggregates small.</b> A tempting design puts everything under one <code>Library</code> root. Then every loan,
+  by every member, changes the same object. In a database that means every borrow locks the same row, and two
+  librarians serving two different members wait for each other. Small aggregates let unrelated changes run side by
+  side. The guideline from DDD is to change one aggregate per transaction (a <dfn>transaction</dfn> is a group of
+  changes that is saved all together or not at all). <code>LendingService.borrow</code> changes two, the member and the
+  copy. That is a common and accepted trade in a single-database system. In a larger system the copy would update
+  itself later, in reaction to an event, which is the next idea.
+</p>
+
+<h3 id="domain-events">Domain events: telling the rest of the system</h3>
+<p>
+  "When a copy comes back, the next member on the waiting list gets an email." Should <code>Member.giveBack</code>
+  send that email? Then the member would need to know about titles, waiting lists and the email system, and every test
+  of a return would send mail.
+</p>
+<p>
+  A <dfn>domain event</dfn> is an immutable record of something that happened in the domain, named in the past tense:
+  <code>BookBorrowed</code>, <code>BookReturned</code>. The aggregate records the event while it makes the change;
+  after the change is saved, the application service hands the events to whoever is listening. The member does not
+  know who listens.
+</p>
+<pre class="code"><code>sealed interface LibraryEvent permits BookBorrowed, BookReturned {}
+record BookBorrowed(MemberId member, CopyId copy, LocalDate due) implements LibraryEvent {}
+record BookReturned(MemberId member, CopyId copy, Money fine) implements LibraryEvent {}</code></pre>
+<p>
+  A listener for <code>BookReturned</code> finds the title's waiting list and sends the email. Adding an SMS later is a
+  second listener; <code>Member</code> does not change. Spring Data supports this shape directly: an entity that
+  extends <code>AbstractAggregateRoot</code> calls <code>registerEvent(...)</code>, and the events are published when
+  the repository's <code>save</code> is called. <a href="08-behavioural-patterns.html">Page 08</a> covers the observer
+  pattern underneath.
+</p>
+
+<h3 id="repositories">Repositories: one per aggregate</h3>
+<p>
+  A <dfn>repository</dfn> is an object that looks like an in-memory collection of aggregates: you <code>find</code> one
+  by id and <code>save</code> it back. It hides where the data is really kept (a <code>HashMap</code> in a test, a
+  database in production). The rule is <b>one repository per aggregate, and only for its root</b>. There is a
+  <code>MemberRepository</code> but no <code>LoanRepository</code>: a loan is loaded and saved as part of its member, so
+  nobody can change a loan without the member's checks.
+</p>
+<pre class="code"><code>interface MemberRepository {
+    Optional&lt;Member&gt; find(MemberId id);
+    void save(Member m);
+}
+static final class InMemoryMembers implements MemberRepository {
+    private final Map&lt;MemberId, Member&gt; byId = new HashMap&lt;&gt;();
+    public Optional&lt;Member&gt; find(MemberId id) { return Optional.ofNullable(byId.get(id)); }
+    public void save(Member m) { byId.put(m.id(), m); }
+}</code></pre>
+<p>
+  The application service ties it together. Read it as the use case in plain steps:
+</p>
+<pre class="code"><code>LocalDate borrow(MemberId memberId, CopyId copyId, LocalDate today) {
+    Member member = members.find(memberId).orElseThrow();
+    Copy copy = copies.find(copyId).orElseThrow();
+    if (!copy.available()) throw new IllegalStateException(copyId.value() + " is not available");
+    Loan loan = member.borrow(copyId, copy.media(), today);   // the member's rules
+    copy.lendTo(memberId);                                     // the copy's rule
+    members.save(member);
+    copies.save(copy);
+    publish(member.pullEvents());
+    return loan.due();
+}</code></pre>
+<details>
+<summary>The same aggregate, repository and service in Python</summary>
+<pre class="code"><code>class Member:  # the aggregate root
+    FINE_LIMIT = Money.rupees(100)
+    MAX_RENEWALS = 2
+
+    def __init__(self, mid: MemberId, mtype: MemberType) -&gt; None:
+        self._id, self._type = mid, mtype
+        self._loans: dict[CopyId, Loan] = {}
+        self._fines = ZERO
+        self._events: list[LibraryEvent] = []
+
+    @property
+    def loans(self) -&gt; tuple[LoanView, ...]:  # snapshots, never the dict itself
+        return tuple(LoanView(l.copy, l.due, l.renewals) for l in self._loans.values())
+
+    def pull_events(self) -&gt; list[LibraryEvent]:
+        out, self._events = self._events, []
+        return out
+
+
+class InMemoryMembers:
+    def __init__(self) -&gt; None:
+        self._by_id: dict[MemberId, Member] = {}
+
+    def find(self, mid: MemberId) -&gt; Member | None:
+        return self._by_id.get(mid)
+
+    def save(self, m: Member) -&gt; None:
+        self._by_id[m.id] = m
+
+
+def borrow(self, mid: MemberId, cid: CopyId, today: date) -&gt; date:  # on LendingService
+    member, copy = self._load(mid, cid)
+    if not copy.available():
+        raise Refused(f"{cid.value} is not available")
+    loan = member.borrow(cid, copy.media, today)  # the member's rules
+    copy.lend_to(mid)                             # the copy's rule
+    self._members.save(member)
+    self._copies.save(copy)
+    self._publish(member.pull_events())
+    return loan.due</code></pre>
+</details>
+<p>
+  <b>Where you see it.</b> Spring Data's <code>CrudRepository&lt;T, ID&gt;</code> and <code>JpaRepository&lt;T, ID&gt;</code>
+  are this interface with the database part written for you; you declare one per aggregate root. JPA entities are
+  marked <code>@Entity</code>, and value objects can be mapped with <code>@Embeddable</code>. The Atlas page
+  <a href="../../docs/spring/spring-data-jpa-basics.html">Spring Data JPA basics</a> shows the mechanics, and
+  <a href="13-classes-to-tables.html">page 13</a> maps this model to tables.
+</p>
+
+<h3 id="ddd-when-not">When not to use the full kit</h3>
+<p>
+  Aggregates, events and repositories cost classes. For a program that mostly stores and shows records, with few rules,
+  they are ceremony. Use value objects everywhere (they are cheap and catch bugs), use a rich model where there are real
+  rules, and add aggregates and events when you can name the invariant they protect. In an interview, name the
+  aggregates and their invariants out loud; you rarely need to write the event plumbing.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="uml">UML as a sketching language</h2>
+
+<p>
+  <dfn>UML</dfn> (the Unified Modeling Language) is a standard set of diagram shapes, maintained by the Object
+  Management Group. It has more than a dozen diagram types. For design interviews and design reviews, two of them do
+  almost all the work, and only part of each is needed. Treat UML as a sketching language: enough notation that
+  another engineer reads your boxes the same way you meant them.
+</p>
+
+<h3 id="class-diagrams">Class diagrams: boxes and six kinds of line</h3>
+<p>
+  A <dfn>class diagram</dfn> shows the classes and how they relate, with no time in it. Each class is a box with up to
+  three parts: the name, the key fields, the key methods. A <code>+</code> marks public, <code>-</code> private. A
+  stereotype in guillemets (<code>«interface»</code>, <code>«enum»</code>) marks a special kind of type. The lines are
+  where the meaning is, and there are six kinds:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Line</th><th>Means</th><th>In code</th><th>Library example</th></tr>
+  <tr><td>Solid line (arrow optional)</td><td><b>Association</b>: a lasting link. An arrow shows navigability.</td><td>A field holding the other object or its id</td><td><code>Copy</code> → <code>Title</code></td></tr>
+  <tr><td>Hollow diamond at the whole</td><td><b>Aggregation</b>: a whole groups parts that live on their own</td><td>A list field; parts created elsewhere</td><td><code>Shelf</code> ◇ <code>Copy</code></td></tr>
+  <tr><td>Filled diamond at the whole</td><td><b>Composition</b>: parts live and die with the whole</td><td>A private list; only the whole creates parts</td><td><code>Member</code> ◆ <code>Loan</code></td></tr>
+  <tr><td>Solid line, hollow triangle at the parent</td><td><b>Inheritance</b> (generalisation): "is a kind of"</td><td><code>extends</code></td><td><code>EmailNotifier</code> extends <code>Notifier</code></td></tr>
+  <tr><td>Dashed line, hollow triangle</td><td><b>Realisation</b>: implements an interface</td><td><code>implements</code></td><td><code>AmnestyWeek</code> implements <code>FinePolicy</code></td></tr>
+  <tr><td>Dashed line, open arrow</td><td><b>Dependency</b>: uses briefly, does not keep</td><td>A parameter or a local variable</td><td><code>Member</code> uses <code>FinePolicy</code> in <code>giveBack</code></td></tr>
+</table>
+</div>
+<p>Pick each kind in the widget to see it drawn on library classes, next to the code it stands for.</p>
+
+<figure class="viz" data-viz="p04-relations" data-title="Six kinds of line, each drawn and written in code"
+        data-hint="Pick a relation kind. The diagram shows it on library classes, the code panel shows what it looks like in Java, and the caption says how to read it aloud."></figure>
+
+<p>
+  <b>Multiplicities</b> go at the ends of association, aggregation and composition lines, as in
+  <a href="#multiplicity">the section above</a>. Read them from the far end: "one member has <code>0..5</code> loans".
+  Inheritance, realisation and dependency lines never carry them.
+</p>
+
+<h3 id="sequence-diagrams">Sequence diagrams: who calls whom, in what order</h3>
+<p>
+  A <dfn>sequence diagram</dfn> shows one use case as messages over time. Each object is a box at the top with a
+  dashed line going down, its <dfn>lifeline</dfn>; time runs downwards. A solid arrow with a filled head is a call, and
+  the caller waits. A dashed arrow is the answer coming back. A thin bar on a lifeline, an <dfn>activation bar</dfn>,
+  shows the object is busy with a call. Step through "Asha borrows copy C-4" below.
+</p>
+
+<figure class="viz" data-viz="p04-borrow" data-title="Sequence diagram: Asha borrows copy C-4"
+        data-hint="Press Play or step through. Each arrow is one call or one answer; the caption says what happened and why that object did it."></figure>
+
+<p>
+  The diagram makes two design facts visible that the class diagram cannot. The rules run inside the two roots
+  (<code>Member</code>, <code>Copy</code>), not in the service. And the email is not in this flow at all: the service
+  publishes <code>BookBorrowed</code> after saving, and whoever listens acts on it later.
+</p>
+
+<h3 id="draw-skip">What to draw in an interview, and what to skip</h3>
+<div class="versus">
+  <div>
+    <h4>Draw</h4>
+    <ul>
+      <li>Every class from your sorting, as a box with its name.</li>
+      <li>Two or three key fields and the key methods of the main classes.</li>
+      <li>The lines, with diamonds only where lifetime matters, and multiplicities that encode rules.</li>
+      <li><code>«interface»</code> on the one or two places you expect change.</li>
+      <li>One sequence diagram for the hardest flow, if time allows.</li>
+    </ul>
+    <div class="pick">One screen. Every line defendable.</div>
+  </div>
+  <div>
+    <h4>Skip</h4>
+    <ul>
+      <li>Getters, setters, constructors, <code>toString</code>.</li>
+      <li>Every field. Put the full list in code, not in the boxes.</li>
+      <li>Package diagrams, activity diagrams, deployment diagrams.</li>
+      <li>Arguing about aggregation versus plain association.</li>
+      <li>Sequence diagrams for the easy flows.</li>
+    </ul>
+    <div class="pick">The interviewer cares about the decisions, not the notation.</div>
+  </div>
+</div>
+<p>
+  Ten boxes is a lot for a 45-minute round. If you have more than about twelve, some are probably values or "not a
+  class" in disguise. <a href="10-state-lifecycles.html">Page 10</a> adds the third useful diagram, the state
+  machine, for objects with a lifecycle such as a loan moving from open to returned.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  The whole model from this page, with every rule checked by an assert, is in
+  <code>lld-interview/code/04-modelling-a-domain/LibraryModel.java</code> and
+  <code>lld-interview/code-py/04-modelling-a-domain/library_model.py</code>. Run them with
+  <code>java -ea LibraryModel.java</code> and <code>python3 library_model.py</code>. Both walk the same story: three
+  books borrowed, the fourth refused, two renewals and a third refused, a late return fined ₹40, an overdue loan
+  blocking a borrow, an amnesty week, and ₹100 of fines blocking a borrow until they are paid.
+</p>
+<p class="code-title">What the Java file prints</p>
+<pre class="code"><code>borrow: 3 loans, 4th refused; due 2026-01-15; events 8
+fines: 8 days late on a book = 40 rupees; amnesty = 0
+anaemic: desk refuses, kiosk lends to a member owing 150 rupees
+LibraryModel: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+
+<p>
+  Modelling is rarely asked as its own question. It is the first ten minutes of every design problem, and the
+  interviewer judges it by what you say while you do it. A strong answer names the decision and the reason in one
+  breath: "copy is an entity because two copies of one title must be told apart".
+</p>
+
+<details class="sol" id="q-find-classes"><summary>"Here is the problem statement. What are your classes?"</summary>
+<div class="sol-body">
+<p>"Let me underline the nouns and verbs first. Nouns: catalogue, title, copy, book, DVD, member, student, staff,
+loan, fine, librarian, waiting list, email. Now I sort them. Member, copy, title and loan are entities: each has an
+identity that lasts while its data changes, and two copies of one title must be told apart. Money, ISBN and the due
+date are value objects. Student and staff are values of a member-type enum, and book and DVD of a media-type enum,
+because only numbers and fixed rules differ. The librarian is an actor, and the catalogue is a repository of titles.
+Fines are worked out by a fine policy, which I keep swappable for the amnesty week. Verbs: borrow, renew and return go
+on Member, because Member has the loans and the fines those rules need."</p>
+</div></details>
+
+<details class="sol" id="q-entity-value"><summary>"Is Address an entity or a value object?"</summary>
+<div class="sol-body">
+<p>"It depends on the business, and I would ask. In most systems an address is a value object: two identical
+addresses are interchangeable, and when a customer moves, we replace the address rather than edit it. I would make it
+an immutable record that checks its own fields. It becomes an entity when the business tracks the address itself over
+time, for example a delivery company that stores notes and delivery history per address and lets many customers share
+it. The test I use: if two had the same data, would they still be two different things?"</p>
+</div></details>
+
+<details class="sol" id="q-anaemic"><summary>"Your Member class is only getters and setters. Is that a problem?"</summary>
+<div class="sol-body">
+<p>"Yes, if there are rules about members. That is the anaemic model: the data is in Member, the rules are in
+services, so every service that borrows has to repeat the checks, and any caller can set the loan count to anything.
+When a new rule arrives, I must find every copy of the check, and the one I miss is a bug. I move the rule into
+<code>Member.borrow</code>, remove the setters, and let the service only load, call and save. If the class is a plain
+record with no rules, such as a request body, getters only are fine."</p>
+</div></details>
+
+<details class="sol" id="q-aggregate"><summary>"What is an aggregate, and how do you choose its boundary?"</summary>
+<div class="sol-body">
+<p>"A cluster of objects that must stay consistent together, changed only through one root entity. Outside code holds
+references only to the root and calls only its methods, so the root can check every invariant on every change. I draw
+the boundary around what one invariant needs to see at once. 'A student has at most 3 loans' needs the member and her
+loans, so Member and Loan are one aggregate with Member as root. 'One borrower per copy' is about a single copy that
+many members compete for, so Copy is its own aggregate. Aggregates refer to each other by id, there is one repository
+per aggregate root, and I keep them small so unrelated changes do not lock each other."</p>
+</div></details>
+
+<details class="sol" id="q-kinds"><summary>"Would you make Student and Staff subclasses of Member?"</summary>
+<div class="sol-body">
+<p>"Not from this text. They follow the same rules, and only the loan limit differs, so it is an enum with a field.
+Subclasses would also make a member's type fixed for life, while a student who joins the staff should keep her member
+number and history. If each kind had different behaviour that never changes, I would use an enum with a method per
+constant, or sealed subtypes if each kind had different fields. If the behaviour were swapped at run time, like the
+amnesty week for fines, I would use a strategy object."</p>
+</div></details>
+
+<details class="sol" id="q-events"><summary>"Who sends the email when a book is returned?"</summary>
+<div class="sol-body">
+<p>"Not Member. Member records a <code>BookReturned</code> event while it closes the loan. After the change is saved,
+the application service publishes the event, and a listener reads the title's waiting list and sends the email. Member
+stays free of email code, a return can be tested without sending mail, and adding SMS is a second listener with no
+change to the model. If the email must not be lost when the process crashes, I would store the event in the same
+transaction and send it from there: the transactional outbox, covered on the Design Atlas page on <a href="../../cb-sys-design/docs/architecture/topics/event-driven-sagas.html">event-driven sagas</a>."</p>
+</div></details>
+
+<details class="sol" id="q-bidirectional"><summary>"Should Title have a list of its copies, and Copy a reference to its title?"</summary>
+<div class="sol-body">
+<p>"One direction is enough. A two-way link means two fields that must change together, which is one more invariant
+to protect. The flows ask 'which title is this copy?' at every loan, so Copy holds the title's id. 'All copies of a
+title' is a query on the copy repository. Also, Title and Copy are separate aggregates, so Copy holds the title's id,
+not the object."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A class for every noun.</strong> <code>Library</code>, <code>Librarian</code>, <code>Day</code>. Most nouns are values, fields or actors. Ask what job the class would have.</li>
+  <li><strong>Subclasses for kinds that differ only in data.</strong> <code>StudentMember extends Member</code> to change one number. Use an enum field.</li>
+  <li><strong>Primitive obsession.</strong> Money as <code>double</code>, ids as bare <code>String</code>. The same format check gets copied everywhere, and a member id can be passed where a copy id was expected. Wrap them in value objects.</li>
+  <li><strong>Mixing up the title and the copy.</strong> One <code>Book</code> class that is both the catalogue entry and the thing on the shelf cannot say which physical copy is on loan.</li>
+  <li><strong>A god class called Manager.</strong> It owns every rule, and every change touches it. Move each rule to the class whose data it uses.</li>
+  <li><strong>Anaemic entities.</strong> Getters and setters for everything, rules in services, the same check written in several places.</li>
+  <li><strong>Handing out the inside of an aggregate.</strong> A getter that returns the real list of loans lets any caller skip the root's checks.</li>
+  <li><strong>One giant aggregate.</strong> Everything under <code>Library</code> means every change locks everything. Draw the boundary around one invariant.</li>
+  <li><strong>Object references between aggregates.</strong> A <code>Member</code> holding <code>Copy</code> objects lets code change a copy through a member. Hold the id.</li>
+  <li><strong>A repository for every class.</strong> A <code>LoanRepository</code> lets code save a loan without its member's checks. One repository per aggregate root.</li>
+  <li><strong>Two-way links by default.</strong> Each one is two fields that must agree. Keep the direction the use cases travel.</li>
+  <li><strong>Over-drawn UML.</strong> Every getter in every box, and no time left to write the code that matters.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A hotel system has the sentence "a guest books a room for some nights". Sort guest, room, booking and nights.</summary>
+<p>Guest: entity (a person with a lasting identity). Room: entity (room 204 is a specific room). Booking: an entity, and
+an association class between guest and room, because the dates belong to the link. Nights: a value object, a date
+range such as check-in 3 March, check-out 6 March.</p></details>
+
+<details class="check"><summary>Why is "student" not a subclass of Member in the library?</summary>
+<p>Because the text gives students no different behaviour, only a different loan limit. A number that differs is a
+field: <code>MemberType.STUDENT(3)</code>. A subclass would also fix the type for life, so a student who joins the staff
+could not keep her member record.</p></details>
+
+<details class="check"><summary>A CRC card for <code>LoanRecord</code> has "knows the copy id, knows the dates" and nothing else, and the <code>LibraryManager</code> card checks every loan rule. What is wrong, and what is the fix?</summary>
+<p><code>LibraryManager</code> is a god class and <code>LoanRecord</code> is a data class. Move each rule to the class
+with the data: "is it overdue?" and "how many days late?" go to the loan, the loan limit and renewals to the member that
+holds the loans. The manager is left with coordinating a use case, which is an application service.</p></details>
+
+<details class="check"><summary>Member's <code>loans()</code> returns the real <code>Map</code>'s values. Which invariant can a caller break, and how does the fix work?</summary>
+<p>A caller holding the real loans could change a loan's due date or renewals with no check, or (with a mutable list)
+add a fifth loan past the limit. The fix returns read-only snapshots (<code>LoanView</code> records in a new list), so
+the only way to change a loan is through <code>member.renew</code> or <code>member.giveBack</code>, which check the
+rules.</p></details>
+
+<details class="check"><summary>Why does <code>Copy</code> hold an <code>Isbn</code> and not a <code>Title</code> object?</summary>
+<p>Title and Copy are different aggregates. Holding the id keeps each aggregate's changes behind its own root, keeps
+loading a copy from loading the whole title and its waiting list, and lets the two be saved separately.</p></details>
+
+<details class="check"><summary>The fine rule changes during an amnesty week. Enum with behaviour, sealed subtypes, or strategy?</summary>
+<p>Strategy. The behaviour is swapped while the program runs, so it must be an object you can replace:
+<code>desk.useFinePolicy(new AmnestyWeek())</code>. An enum or sealed type is fixed when you compile.</p></details>
+
+<details class="check"><summary>In a class diagram, what is the difference between a filled diamond and a hollow diamond?</summary>
+<p>Filled diamond: composition. The part belongs to one whole and is deleted with it (a member's loans). Hollow
+diamond: aggregation. The whole groups parts that can live on their own (copies on a shelf).</p></details>
+
+<details class="check"><summary>Where does the "send an email when a copy comes back" rule go, and why not in <code>Member.giveBack</code>?</summary>
+<p>In a listener for the <code>BookReturned</code> domain event. Member records the event; the application service
+publishes it after saving. Putting the email in Member would tie the model to the email system and to waiting lists
+that belong to another aggregate.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Domain</dt><dd>The part of the real world a program is about, such as lending books.</dd>
+  <dt>Domain expert</dt><dd>A person who knows the business well, such as a librarian.</dd>
+  <dt>Domain model</dt><dd>The classes that stand for the things and rules of the domain.</dd>
+  <dt>Invariant</dt><dd>A rule that must be true every time anyone looks.</dd>
+  <dt>Title / copy</dt><dd>A catalogue entry (one ISBN) / one physical object of that title, with its own barcode.</dd>
+  <dt>Noun and verb analysis</dt><dd>Underlining the nouns (candidate classes) and verbs (candidate methods) in a requirement, then sorting them.</dd>
+  <dt>Candidate</dt><dd>A word that might become a class or a method, before you decide.</dd>
+  <dt>Entity</dt><dd>A thing with an identity that lasts while its data changes; equal by id.</dd>
+  <dt>Value object</dt><dd>A thing defined only by its value; immutable and equal by all fields.</dd>
+  <dt>Primitive obsession</dt><dd>Using bare numbers and strings for domain values such as money and ids.</dd>
+  <dt>Service / domain service / application service</dt><dd>A stateless object for a job no single thing owns / one that holds a business rule / one that runs a use case without holding rules.</dd>
+  <dt>Ubiquitous language</dt><dd>One shared vocabulary used by the domain experts, the code and the tests.</dd>
+  <dt>CRC card</dt><dd>An index card with a class name, its responsibilities and its collaborators.</dd>
+  <dt>Responsibility / collaborator</dt><dd>Something a class knows or does / another class it talks to in order to do it.</dd>
+  <dt>Information expert</dt><dd>Give a job to the class that has the data the job needs.</dd>
+  <dt>God class / data class</dt><dd>A class that knows and does most of the system / a class with data and no job.</dd>
+  <dt>Association</dt><dd>A lasting link between objects of two classes, usually a field.</dd>
+  <dt>Multiplicity</dt><dd>How many objects can be at each end of a link: <code>1</code>, <code>0..1</code>, <code>*</code>, <code>1..*</code>.</dd>
+  <dt>Navigability</dt><dd>Which side of a link knows about the other.</dd>
+  <dt>Composition / aggregation</dt><dd>A whole whose parts live and die with it / a whole that groups parts with their own life.</dd>
+  <dt>Association class</dt><dd>A class that stands for a link and holds the facts about it, such as a loan between a member and a copy.</dd>
+  <dt>Strategy</dt><dd>An object that holds one way of doing a job behind an interface, so it can be swapped.</dd>
+  <dt>Anaemic / rich domain model</dt><dd>Classes that hold only data, with rules in services / classes that hold their data and the rules about it.</dd>
+  <dt>CRUD</dt><dd>Create, read, update, delete: programs that mostly store and show records.</dd>
+  <dt>Domain-driven design (DDD)</dt><dd>An approach to modelling from Eric Evans's 2003 book; its tactical building blocks are entities, value objects, aggregates, domain events, repositories and services.</dd>
+  <dt>Aggregate / aggregate root</dt><dd>A cluster of objects changed as one unit / the one entity in it that outside code may reference.</dd>
+  <dt>Consistency boundary</dt><dd>The line around an aggregate, inside which the invariants hold after every operation.</dd>
+  <dt>Transaction</dt><dd>A group of changes saved all together or not at all.</dd>
+  <dt>Domain event</dt><dd>An immutable record of something that happened, named in the past tense, such as <code>BookReturned</code>.</dd>
+  <dt>Repository</dt><dd>An object that finds and saves whole aggregates by id, hiding where they are stored.</dd>
+  <dt>UML</dt><dd>The Unified Modeling Language, a standard set of diagram shapes.</dd>
+  <dt>Class diagram / sequence diagram</dt><dd>Classes and their relations, with no time / messages between objects in one flow, time running down.</dd>
+  <dt>Lifeline / activation bar</dt><dd>The dashed line under an object in a sequence diagram / the bar showing the object is busy with a call.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="03-oop-essentials.html"><div class="dir">← Previous</div><div class="name">03 · OOP essentials and the language toolkit</div></a>
+  <a class="next" href="05-design-principles.html"><div class="dir">Next →</div><div class="name">05 · Design principles</div></a>
+</div>
+
+</div>
+</body>
+</html>
