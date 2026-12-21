@@ -1,0 +1,1196 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>13 · From classes to tables, APIs and services — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/13-classes-to-tables.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>From classes to tables, APIs and services</h1>
+<p class="subtitle">A class diagram on a whiteboard does not save a single booking. This page takes one design, a small cinema booking app, and turns it into PostgreSQL tables, Spring repositories and transactions, REST endpoints and a layered Spring Boot service. It also shows the three places a rule such as "one person per seat" is guarded, and where low-level design stops and system design begins.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">PostgreSQL tables and constraints · JPA and Hibernate · Spring Data repositories · @Transactional · @Version · Spring MVC and ProblemDetail · Python sqlite3</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>Each <b>entity</b> becomes a table with a key, each <b>value object</b> becomes columns of its owner's table, each "has many" becomes a <b>foreign key</b>, each many-to-many becomes a <b>join table</b>, and each <b>aggregate</b> is loaded and saved whole by one repository, inside one <b>transaction</b> that the application service starts. A rule that crosses rows is guarded three times: the domain object checks it, a <b>version column</b> or a row lock stops two writers from overwriting each other, and a <b>constraint</b> in the database refuses whatever slipped through. Endpoints name resources and commands, return <b>DTOs</b> rather than entities, and turn each kind of "no" into its own status code, in one place.</p>
+  <div class="facts">
+    <div class="fact"><b>1 table</b><span>per entity, with a key that never changes.</span></div>
+    <div class="fact"><b>0 tables</b><span>per value object: Money is two columns of its owner.</span></div>
+    <div class="fact"><b>1 transaction</b><span>per use case, started by the service method, not the controller.</span></div>
+    <div class="fact"><b>3 guards</b><span>domain check, version or lock, database constraint.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+<p>
+  You should be able to read a Java class and a simple SQL <code>CREATE TABLE</code>. Several earlier pages come back
+  here; each gets a one-line reminder where it is used, so you can read this page first and follow the links later.
+</p>
+<ul>
+  <li><a href="04-modelling-a-domain.html#entity-rules">Entities and value objects</a> (page 04): an <b>entity</b> has an identity that lasts while its data changes (a booking); a <b>value object</b> is only its value (₹250).</li>
+  <li><a href="04-modelling-a-domain.html#aggregates">Aggregates</a> (page 04): a cluster of objects saved and checked together, entered through one <b>root</b>; other aggregates are referred to <a href="04-modelling-a-domain.html#by-id">by id</a>, and each root has <a href="04-modelling-a-domain.html#repositories">one repository</a>.</li>
+  <li><a href="09-modern-patterns.html#repository">The repository pattern</a>, <a href="09-modern-patterns.html#layers">layered architecture</a>, <a href="09-modern-patterns.html#hexagonal">ports and adapters</a> and <a href="09-modern-patterns.html#events-tx">the outbox</a> (page 09).</li>
+  <li><a href="10-state-lifecycles.html#impl-db">A state stored in a column</a> and <a href="10-state-lifecycles.html#idem-keys">idempotency keys</a> (page 10).</li>
+  <li><a href="11-concurrency.html#opt-db">Optimistic and pessimistic locking in the database</a> and <a href="11-concurrency.html#race-seat">the double-booking race</a> (page 11).</li>
+  <li><a href="12-contracts-testing.html#errors-translate">Exception translation at layer boundaries</a> and <a href="12-contracts-testing.html#packages">package structure</a> (page 12).</li>
+</ul>
+<p>
+  The Interview Atlas goes deeper on the database and Spring side:
+  <a href="../../docs/sql/constraints.html">constraints</a>,
+  <a href="../../docs/sql/data-types-that-bite.html">data types that bite</a>,
+  <a href="../../docs/sql/deadlocks-optimistic.html">deadlocks and optimistic locking</a>,
+  <a href="../../docs/sql/isolation-levels.html">isolation levels</a>,
+  <a href="../../docs/sql/connection-pooling.html">connection pooling</a>,
+  <a href="../../docs/sql/data-in-applications.html">data in applications</a>,
+  <a href="../../docs/spring/spring-data-jpa-basics.html">Spring Data JPA basics</a>,
+  <a href="../../docs/spring/spring-data.html">Spring Data in depth</a>,
+  <a href="../../docs/spring/jpa-n-plus-1.html">the N+1 problem</a>,
+  <a href="../../docs/spring/transactions-propagation.html">transactions and propagation</a> and
+  <a href="../../docs/spring/spring-rest-basics.html">REST in Spring</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="example">The running example: a cinema booking app</h2>
+<p>
+  Asha opens a cinema app, picks the 6 pm show of a film on Screen 1, chooses seats F7 and F8, and pays. A minute
+  later the support desk, answering her earlier call, tries to cancel the same booking. At the same second, Ravi
+  taps F7 on his own phone. Every idea on this page is shown on that booking.
+</p>
+<p>The requirements, short:</p>
+<ul>
+  <li>A <b>customer</b> has an email (unique) and a name.</li>
+  <li>A <b>movie</b> has a title, a running time and one or more <b>genres</b>; a genre has many movies.</li>
+  <li>A <b>show</b> is one movie on one <b>screen</b> from a start time to an end time, at a price. Two shows on the same screen must not overlap.</li>
+  <li>A <b>booking</b> belongs to one customer and one show, holds 1 to 10 seats, each with the price paid, and has a total. It is <code>HELD</code>, then <code>CONFIRMED</code> when paid, or <code>CANCELLED</code>. A seat of a show can be in at most one active booking.</li>
+  <li>A booking is paid by a <b>payment</b>, which is a card payment (last four digits) or a UPI payment (the payer's UPI address).</li>
+</ul>
+<p>
+  The class diagram, drawn with the habits of <a href="04-modelling-a-domain.html">page 04</a>, is in the first
+  widget below. Two aggregates matter most. <b>Booking</b> is a root that owns its <b>BookingSeat</b> lines and
+  uses a <b>Money</b> value object and a <b>BookingStatus</b> enum. <b>Show</b> is a separate root. A booking
+  refers to its show and its customer by id. The code for everything on this page is in
+  <a href="#run">two runnable Java files and their Python versions</a>; the Python one runs the real SQL with
+  <code>sqlite3</code>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mapping">Mapping the model to PostgreSQL</h2>
+<p>
+  Without a plan, people copy the class diagram into tables one box at a time. Money gets its own table with a
+  join to reach it, a list inside an object becomes a comma-separated string in one column, and an enum is saved as
+  the number 2. Each of these works on day one and hurts on day ninety. The mapping has a small set of rules, one
+  per kind of thing in the model:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>In the class diagram</th><th>In PostgreSQL</th><th>In JPA (Hibernate)</th></tr>
+  <tr><td>Entity (Customer, Show, Booking)</td><td>a table with a primary key</td><td><code>@Entity</code>, <code>@Id</code></td></tr>
+  <tr><td>Value object (Money)</td><td>columns in the owner's table</td><td><code>@Embeddable</code> + <code>@Embedded</code></td></tr>
+  <tr><td>Enum (BookingStatus)</td><td><code>text</code> + <code>CHECK</code>, an enum type, or a lookup table</td><td><code>@Enumerated(EnumType.STRING)</code></td></tr>
+  <tr><td>One-to-many (Booking has seats)</td><td>a foreign key column on the "many" side</td><td><code>@OneToMany(mappedBy)</code> + <code>@ManyToOne</code></td></tr>
+  <tr><td>Many-to-many (Movie and Genre)</td><td>a join table with two foreign keys</td><td><code>@ManyToMany</code> + <code>@JoinTable</code></td></tr>
+  <tr><td>Association class (BookingSeat, with a price)</td><td>its own table, with its own columns</td><td>its own <code>@Entity</code></td></tr>
+  <tr><td>Inheritance (CardPayment, UpiPayment)</td><td>one of three table layouts</td><td><code>@Inheritance(strategy = …)</code></td></tr>
+  <tr><td>Reference to another aggregate</td><td>an id column (with a foreign key while both live in one database)</td><td>a plain <code>UUID customerId</code> field, no object link</td></tr>
+</table>
+</div>
+<p>
+  Try each rule on the booking model. Tap a class to see the Java class and the table it becomes, side by side.
+  The buttons under the diagram pick a relationship instead. The key switch changes how the ids are made.
+</p>
+<figure class="viz" data-viz="p13-map" data-title="Class to table: tap a class or a relationship"
+        data-hint="Start with Booking, then Money (no table at all), then Movie ↔ Genre (a table the diagram does not show)."></figure>
+<p>
+  JPA (the Jakarta Persistence API) is the Java standard for this mapping, and Hibernate is the implementation
+  Spring Boot uses by default. The Java on this page is a <b>sketch</b>: it shows the annotations that matter and
+  leaves out getters, constructors and imports. It is not run here, because this repository has no Spring or
+  database driver; the runnable files test the same behaviour in plain Java and in Python with real SQL. The
+  PostgreSQL DDL was checked on PostgreSQL 16.
+</p>
+
+<h3 id="map-entities">Entities become tables, and every table needs a key</h3>
+<p>
+  A <dfn>primary key</dfn> is the column (or columns) whose value picks out exactly one row, for the life of the
+  row. It is how a foreign key points at a row and how a URL such as <code>/bookings/7f3c…</code> finds it. There are
+  two kinds:
+</p>
+<ul>
+  <li>A <dfn>natural key</dfn> is a value from the real world that is already unique: an email, a currency code such as <code>INR</code>, a seat number inside a screen.</li>
+  <li>A <dfn>surrogate key</dfn> is a made-up id with no meaning outside the database: <code>42</code>, or <code>7f3c2a90-…</code>.</li>
+</ul>
+<p>
+  For entities, use a surrogate key. Real-world values change (Asha changes her email), and when the key changes,
+  every foreign key pointing at it must change too. Real-world values are also longer than an id, and they leak
+  personal data into URLs and logs. Keep the real-world rule anyway, with a <code>UNIQUE</code> constraint:
+  <code>email text NOT NULL UNIQUE</code>. Natural keys fit well where the value never changes and has no identity
+  of its own: a currency code, a genre code, a join table's pair of ids, a seat number within a screen.
+</p>
+<p>The surrogate key itself comes in two common forms in PostgreSQL:</p>
+<div class="versus">
+  <div><h4><code>bigint GENERATED ALWAYS AS IDENTITY</code></h4><ul>
+    <li>8 bytes; the database hands out 1, 2, 3… on insert</li>
+    <li>New rows go to the end of the index, which keeps it compact</li>
+    <li>Readable in logs and support calls ("booking 1042")</li>
+    <li>The id is unknown until the insert runs; Hibernate cannot batch inserts that use <code>IDENTITY</code></li>
+    <li>Ids in URLs reveal how many rows exist and invite guessing (check access on every request anyway)</li>
+  </ul><div class="pick">Pick for internal tables, lookup data and anything that never leaves your service.</div></div>
+  <div><h4><code>uuid</code></h4><ul>
+    <li>16 bytes; the application can make the id before saving</li>
+    <li>So a client retry, an event and the row can all carry the same id from the start</li>
+    <li>Safe to merge data from several databases; reveals nothing in a URL</li>
+    <li>Random (version 4) UUIDs scatter inserts across the index; time-ordered version 7 UUIDs do not. <code>gen_random_uuid()</code> is built in since PostgreSQL 13, and <code>uuidv7()</code> since PostgreSQL 18</li>
+  </ul><div class="pick">Pick for ids that leave the service: in URLs, events, or other systems.</div></div>
+</div>
+<p>The booking model uses both: UUIDs for customers and bookings (they appear in URLs and events), identity ids for movies, screens and shows.</p>
+<pre class="code"><code>-- PostgreSQL (checked on 16)
+CREATE TABLE customers (
+  id    uuid PRIMARY KEY DEFAULT gen_random_uuid(),   -- surrogate key
+  email text NOT NULL UNIQUE,                         -- the natural key, kept as a rule
+  name  text NOT NULL
+);
+
+// JPA sketch
+@Entity
+@Table(name = "customers")
+class Customer {
+    @Id private UUID id;                              // made by the app: UUID.randomUUID()
+    @Column(nullable = false, unique = true) private String email;
+    @Column(nullable = false) private String name;
+}</code></pre>
+
+<h3 id="map-values">Value objects become columns</h3>
+<p>
+  <code>Money</code> has no identity: two ₹250 amounts are the same thing. Giving it a table would mean an id it does
+  not need, a join on every read, and orphan rows when a booking is deleted. Instead, a value object becomes
+  <b>columns of its owner</b>: the booking's total is <code>total_amount</code> and <code>total_currency</code> in the
+  <code>bookings</code> row. JPA calls the value class <code>@Embeddable</code> and the field that holds it
+  <code>@Embedded</code>; <code>@AttributeOverride</code> renames the columns when one owner holds two amounts, or when
+  you want names like <code>total_amount</code>.
+</p>
+<pre class="code"><code>// JPA sketch: Hibernate 6.2 and later accept a record as an @Embeddable
+@Embeddable
+record Money(BigDecimal amount, String currency) { }
+
+@Entity
+@Table(name = "bookings")
+class Booking {
+    @Embedded
+    @AttributeOverride(name = "amount",   column = @Column(name = "total_amount"))
+    @AttributeOverride(name = "currency", column = @Column(name = "total_currency"))
+    private Money total;
+    ...
+}
+
+-- PostgreSQL: the value object is two columns, and a CHECK keeps its rule
+total_amount   numeric(10,2) NOT NULL CHECK (total_amount &gt;= 0),
+total_currency char(3)       NOT NULL,</code></pre>
+<p>
+  <b>Never store money in a floating-point column</b> (<code>real</code>, <code>double precision</code>, or a Java
+  <code>double</code>). Binary floating point cannot hold 0.1 exactly. In PostgreSQL,
+  <code>0.1::float8 + 0.2::float8</code> returns <code>0.30000000000000004</code>, while
+  <code>0.1::numeric + 0.2::numeric</code> returns <code>0.3</code>. Use <code>numeric(p, s)</code> mapped to
+  <code>BigDecimal</code>, or whole minor units (paise, cents) in a <code>bigint</code> mapped to <code>long</code>,
+  as <a href="12-contracts-testing.html#parse">page 12</a> did. Store the currency next to the amount; an amount
+  without a currency is a bug waiting for the first foreign customer. PostgreSQL also has a <code>money</code> type,
+  but its output depends on the database's locale setting and it stores no currency, so most teams avoid it.
+</p>
+<p>
+  A value object becomes its own table in one case: when the owner holds a <b>collection</b> of them, such as a
+  customer's list of phone numbers. JPA maps that with <code>@ElementCollection</code> to a child table keyed by the
+  owner's id. The rows still have no identity of their own; they are replaced together with the owner.
+</p>
+
+<h3 id="map-relations">Relationships become foreign keys and join tables</h3>
+<p>
+  A <dfn>foreign key</dfn> is a column whose value must match the key of a row in another table, such as
+  <code>booking_seats.booking_id</code> pointing at <code>bookings.id</code>. The database refuses a booking line
+  for a booking that does not exist, and refuses to delete a booking that still has lines, unless you say what
+  should happen with <code>ON DELETE</code>.
+</p>
+<ul>
+  <li><b>One-to-many</b> (a booking has many seats): the foreign key goes on the <b>many</b> side, <code>booking_seats.booking_id</code>. A row can hold one value per column, so the "one" side cannot hold a list. In JPA, the child has <code>@ManyToOne</code> with <code>@JoinColumn</code>, and the parent may have <code>@OneToMany(mappedBy = "booking")</code>. For parts of the same aggregate add <code>cascade = ALL, orphanRemoval = true</code>, so saving the booking saves its lines and removing a line from the list deletes its row.</li>
+  <li><b>Many-to-many</b> (movies and genres): neither side can hold the other's id, so a third table, a <dfn>join table</dfn>, holds one row per pair: <code>movie_genres(movie_id, genre_id)</code>, with both columns as the primary key so a pair cannot repeat. JPA writes it for you with <code>@ManyToMany</code> and <code>@JoinTable</code>.</li>
+  <li><b>Association class</b> (page 04's <a href="04-modelling-a-domain.html#association-class">link with data of its own</a>): a booking and a seat are linked, and the link has a price. As soon as a many-to-many link needs a column, it is no longer a pure join table: it is a table with its own columns, <code>booking_seats(booking_id, seat_no, price_amount, active)</code>, and in JPA its own entity. Start with an entity whenever you suspect the link will gain data; changing a <code>@ManyToMany</code> into an entity later means rewriting every place that used it.</li>
+  <li><b>One-to-one</b> (rare): a foreign key with a <code>UNIQUE</code> constraint, or a child table whose primary key is also the foreign key to its parent.</li>
+</ul>
+<pre class="code"><code>-- PostgreSQL (checked on 16)
+CREATE TABLE movie_genres (                       -- many-to-many: a join table
+  movie_id bigint   NOT NULL REFERENCES movies (id) ON DELETE CASCADE,
+  genre_id smallint NOT NULL REFERENCES genres (id),
+  PRIMARY KEY (movie_id, genre_id)
+);
+
+CREATE TABLE booking_seats (                      -- association class: its own columns
+  booking_id   uuid    NOT NULL,
+  show_id      bigint  NOT NULL,                  -- copied from the booking, for the index below
+  seat_no      text    NOT NULL,
+  price_amount numeric(10,2) NOT NULL,
+  active       boolean NOT NULL DEFAULT true,
+  PRIMARY KEY (booking_id, seat_no),
+  FOREIGN KEY (booking_id, show_id) REFERENCES bookings (id, show_id) ON DELETE CASCADE
+);
+CREATE INDEX ON booking_seats (show_id);          -- see the note on indexes below</code></pre>
+<p>
+  Two details in that DDL are worth stopping on. First, <code>show_id</code> is copied into each line so that a
+  unique index can cover "show and seat" (an index can only use columns of its own table). The composite foreign
+  key <code>(booking_id, show_id)</code>, which points at a <code>UNIQUE (id, show_id)</code> on
+  <code>bookings</code>, makes it impossible for the copy to disagree with the booking. Second, PostgreSQL creates an
+  index for every primary key and unique constraint, but <b>not</b> for the referencing side of a foreign key. Add
+  one yourself when you look rows up or join by that column, which is almost always.
+</p>
+
+<h3 id="map-enums">Enums: a text column with a check, an enum type, or a lookup table</h3>
+<p>
+  <code>BookingStatus</code> has three values. In the table, you can store it three ways:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>DDL</th><th>Adding a value</th><th>Removing a value</th><th>Good for</th></tr>
+  <tr><td><code>text</code> + <code>CHECK</code></td><td><code>status text NOT NULL CHECK (status IN ('HELD','CONFIRMED','CANCELLED'))</code></td><td>replace the constraint (one migration)</td><td>replace the constraint, after fixing old rows</td><td>most status columns; the default choice</td></tr>
+  <tr><td>PostgreSQL enum type</td><td><code>CREATE TYPE booking_status AS ENUM ('HELD','CONFIRMED','CANCELLED')</code></td><td><code>ALTER TYPE booking_status ADD VALUE 'EXPIRED'</code></td><td>no command for it: build a new type and convert the column</td><td>a short list that only grows; 4 bytes per value</td></tr>
+  <tr><td>Lookup table</td><td><code>booking_statuses(code text PRIMARY KEY, label text, sort_order int)</code> and a foreign key to it</td><td>an <code>INSERT</code></td><td>a <code>DELETE</code>, if no row uses it</td><td>values that carry data (a label, an order), or that admins edit</td></tr>
+</table>
+</div>
+<p>
+  On the Java side, always write <code>@Enumerated(EnumType.STRING)</code>. Without it JPA stores the
+  <dfn>ordinal</dfn>, the constant's position in the enum counting from 0. Insert a new constant in the middle and
+  every old row silently means something else; <a href="10-state-lifecycles.html#impl-db">page 10</a> shows exactly
+  that bug. With <code>STRING</code>, the column holds <code>'CONFIRMED'</code>, which a person can read and a
+  <code>CHECK</code> can verify. Mapping a Java enum to a PostgreSQL enum type needs extra configuration in
+  Hibernate, one more reason the text column with a check is the usual default.
+</p>
+
+<h3 id="map-inheritance">Inheritance: single table, joined, or table per class</h3>
+<p>
+  A payment is either a card payment or a UPI payment. Both have an id, a booking id and an amount; a card payment
+  adds the last four digits, a UPI payment adds the payer's UPI address. Tables have no inheritance, so you pick one
+  of three layouts. JPA names them in <code>@Inheritance(strategy = …)</code>:
+</p>
+<ul>
+  <li><b>Single table</b> (<code>SINGLE_TABLE</code>, JPA's default): one <code>payments</code> table with every column of every subclass and a <dfn>discriminator</dfn> column, <code>type</code>, that says which subclass a row is. Card rows leave the UPI columns empty (<code>NULL</code>), and the other way round.</li>
+  <li><b>Joined</b> (<code>JOINED</code>): a <code>payments</code> table with the shared columns, and one table per subclass with only its own columns, whose primary key is also a foreign key to <code>payments</code>. Loading a payment joins them.</li>
+  <li><b>Table per class</b> (<code>TABLE_PER_CLASS</code>): one complete table per concrete class, each repeating the shared columns. There is no <code>payments</code> table at all; asking for "all payments" needs a <code>UNION ALL</code>.</li>
+</ul>
+<p>Pick a layout and a task, and watch the tables, the SQL and the costs change:</p>
+<figure class="viz" data-viz="p13-inherit" data-title="One class hierarchy, three table layouts"
+        data-hint="Try 'Load a booking's payments' in all three layouts, then 'A refund points to a payment'."></figure>
+<pre class="code"><code>// JPA sketch: single table
+@Entity
+@Table(name = "payments")
+@Inheritance(strategy = InheritanceType.SINGLE_TABLE)
+@DiscriminatorColumn(name = "type")
+abstract class Payment {
+    @Id private UUID id;
+    private UUID bookingId;
+    @Embedded private Money amount;
+}
+@Entity @DiscriminatorValue("CARD") class CardPayment extends Payment { private String cardLast4; }
+@Entity @DiscriminatorValue("UPI")  class UpiPayment  extends Payment { private String upiVpa; }
+
+-- PostgreSQL: CHECKs give back the NOT NULL rules that single table loses
+CREATE TABLE payments (
+  id           uuid PRIMARY KEY,
+  booking_id   uuid NOT NULL REFERENCES bookings (id),
+  type         text NOT NULL CHECK (type IN ('CARD', 'UPI')),
+  amount       numeric(10,2) NOT NULL,
+  currency     char(3) NOT NULL,
+  card_last4   char(4),
+  card_network text,
+  upi_vpa      text,
+  CHECK ((type = 'CARD') = (card_last4 IS NOT NULL)),
+  CHECK ((type = 'UPI')  = (upi_vpa IS NOT NULL))
+);</code></pre>
+<div class="decide">
+  <div><span>Few subclasses, few extra columns, queries mostly ask for "all payments"</span><span>→</span><span><b>single table</b>, with <code>CHECK</code>s per type</span></div>
+  <div><span>Many subclass-only columns that must be <code>NOT NULL</code>, or subclasses that other tables point at</span><span>→</span><span><b>joined</b></span></div>
+  <div><span>Subclasses are almost never queried together, and nothing points at "any payment"</span><span>→</span><span><b>table per class</b>, or no inheritance in the mapping at all</span></div>
+  <div><span>Only shared fields (id, created_at), never queried as one type</span><span>→</span><span><code>@MappedSuperclass</code>: the fields are copied into each entity's table, and there is no polymorphic query</span></div>
+</div>
+<p>
+  Two cautions. With table per class, Hibernate needs ids that are unique across all the subclass tables, so it
+  refuses <code>IDENTITY</code> ids there; use a sequence or UUIDs. And inheritance is often not needed at all: if the
+  subclasses differ only in a few fields and no behaviour, one <code>Payment</code> entity with a <code>method</code>
+  column (an enum) and a small <code>details</code> value object is simpler, as
+  <a href="04-modelling-a-domain.html#kinds">page 04's "enum, subclasses or strategy"</a> argues for classes.
+</p>
+
+<h3 id="map-aggregates">Aggregates: what is loaded, saved and locked together</h3>
+<p>
+  Reminder from <a href="04-modelling-a-domain.html#aggregate-root">page 04</a>: an <dfn>aggregate</dfn> is a group of
+  objects that must be consistent together, changed only through its <dfn>root</dfn>. <code>Booking</code> is a root;
+  its <code>BookingSeat</code> lines are inside it. "The total equals the sum of the seat prices" and "1 to 10 seats"
+  are rules of the aggregate, and only <code>Booking</code>'s methods change seats.
+</p>
+<p>In the database, the aggregate decides four things:</p>
+<ol class="steps">
+  <li><b>What is saved together.</b> One repository saves the booking row and its line rows in one transaction. <code>cascade = ALL</code> and <code>orphanRemoval = true</code> belong <i>inside</i> an aggregate (booking to its lines), never across (a booking must not cascade into the customer).</li>
+  <li><b>What is locked together.</b> The <code>version</code> column lives on the root. Changing any line bumps the root's version, so two people editing different lines of one booking still conflict, because the rule "at most 10 seats" spans the lines.</li>
+  <li><b>How other aggregates are referenced.</b> <code>bookings.customer_id</code> is a <code>uuid</code> column. In Java it is a <code>UUID customerId</code> field, not a <code>@ManyToOne Customer customer</code>. Loading a booking then never loads a customer graph by accident, a transaction changes one aggregate, and nothing stops the customer data from moving to another service later.</li>
+  <li><b>Which foreign keys you keep.</b> While both tables are in one database, keep the foreign key from <code>customer_id</code> to <code>customers</code>: it costs little and catches bugs. It is the first thing to go if customers move to another service (see <a href="#hld">the hand-over to system design</a>).</li>
+</ol>
+<pre class="code"><code>// JPA sketch: the Booking aggregate root
+@Entity
+@Table(name = "bookings")
+class Booking {
+    @Id private UUID id;
+    @Column(name = "customer_id", nullable = false) private UUID customerId;   // another aggregate: by id
+    @Column(name = "show_id", nullable = false) private Long showId;           // another aggregate: by id
+    @Enumerated(EnumType.STRING) @Column(nullable = false) private BookingStatus status;
+    @Embedded private Money total;                                             // a value object: 2 columns
+    @Version private int version;                                              // optimistic locking
+    @OneToMany(mappedBy = "booking", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List&lt;BookingSeat&gt; seats = new ArrayList&lt;&gt;();                      // inside the aggregate
+
+    void confirm() { if (status != HELD) throw new IllegalTransition(...); status = CONFIRMED; }
+    void cancel(Instant now, Instant showStarts) { ... }                        // the rules live here
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="repos">Repositories and transaction boundaries</h2>
+
+<h3 id="repo-per-root">One repository per aggregate root</h3>
+<p>
+  A <dfn>repository</dfn> is an object that looks like a collection of aggregates: add one, find one by id, find
+  some by a rule (<a href="09-modern-patterns.html#repository">page 09</a>). The rule that keeps the model honest:
+  there is a repository for each <b>root</b>, and none for the parts. There is a <code>BookingRepository</code>, and
+  no <code>BookingSeatRepository</code>. If any code could save a seat line on its own, it could add an eleventh seat
+  without asking <code>Booking</code>, and the "at most 10" rule would be gone.
+</p>
+<pre class="code"><code>// Spring Data JPA sketch: the interface is the whole repository; Spring writes the class
+interface BookingRepository extends JpaRepository&lt;Booking, UUID&gt; {
+    Optional&lt;Booking&gt; findByIdempotencyKey(String key);
+
+    @EntityGraph(attributePaths = "seats")                  // load the lines in the same query
+    List&lt;Booking&gt; findByCustomerIdOrderByCreatedAtDesc(UUID customerId, Pageable page);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)                   // SELECT ... FOR UPDATE, see below
+    @Query("select b from Booking b where b.id = :id")
+    Optional&lt;Booking&gt; findForUpdate(UUID id);
+}</code></pre>
+<p>
+  Spring Data reads the method names and writes the queries. <a href="09-modern-patterns.html#repository-spring">Page 09</a>
+  explains what it generates and when a hand-written repository is better.
+</p>
+
+<h3 id="tx-service">The transaction starts at the application service</h3>
+<p>
+  A <dfn>transaction</dfn> is a group of database statements that succeed or fail together: after a crash or an
+  error, either all of them took effect or none did. In Spring, you mark a method with <code>@Transactional</code>;
+  a proxy starts a transaction before the method and commits after it, or rolls back if it throws an unchecked
+  exception.
+</p>
+<p>
+  Where does the annotation go? On the <dfn>application service</dfn> method: the class with one public method per
+  use case ("confirm a booking"), which loads aggregates, calls their methods and saves them. That method is
+  exactly one unit of work in business terms, so it is exactly one transaction.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Put <code>@Transactional</code> on</th><th>What goes wrong</th></tr>
+  <tr><td>the controller</td><td>The transaction (and a database connection from the pool) stays open while JSON is parsed and written, and HTTP concerns mix with persistence. Two controllers that run the same use case must both remember it.</td></tr>
+  <tr><td>the repository only</td><td>Each <code>save</code> is its own transaction. "Mark the booking confirmed" and "record the payment" can then half-succeed: one saved, one lost. Spring Data's own repository methods already run in a transaction each, which is exactly this problem when a use case calls two of them.</td></tr>
+  <tr><td><b>the application service</b></td><td>One use case, one transaction: everything it changes commits together or not at all.</td></tr>
+</table>
+</div>
+<pre class="code"><code>// Spring sketch: the application service owns the transaction
+@Service
+class BookingService {
+    private final BookingRepository bookings;
+    private final ShowRepository shows;
+    private final Clock clock;
+
+    @Transactional
+    public Booking cancel(UUID id, int expectedVersion) {
+        Booking b = bookings.findById(id).orElseThrow(() -&gt; new NotFound("booking " + id));
+        if (b.version() != expectedVersion) throw new StaleVersion(id);   // the client's If-Match, see REST
+        Show show = shows.findById(b.showId()).orElseThrow();
+        b.cancel(clock.instant(), show.startsAt());                       // the domain checks the rule
+        return b;                                                         // saved at commit; no save() needed
+    }
+}</code></pre>
+<p>
+  Three habits go with it. Keep slow remote calls, such as asking a payment gateway, <b>outside</b> the transaction,
+  or you hold a connection and row locks while waiting on someone else's server. Remember that the annotation works
+  through a proxy, so a call from one method to another in the <a href="07-structural-patterns.html#self-invocation">same
+  class skips it</a>. And use <code>@Transactional(readOnly = true)</code> for queries, which lets Hibernate skip
+  checking loaded objects for changes. <a href="../../docs/spring/transactions-propagation.html">Transactions and
+  propagation</a> in the Atlas covers the rest.
+</p>
+
+<h3 id="tx-protects">What a transaction protects, and what it does not</h3>
+<p>
+  A transaction gives you <b>all or nothing</b>: the booking row and its two seat lines are saved together, or not
+  at all. It does <b>not</b> stop other transactions from running at the same time. That surprises people, so look
+  at it on the seat.
+</p>
+<p>
+  PostgreSQL's default <dfn>isolation level</dfn> (how much one transaction sees of others running at the same
+  time) is <b>READ COMMITTED</b>: each statement sees the rows that were committed before that statement began.
+  Asha's and Ravi's requests each run one transaction:
+</p>
+<pre class="code"><code>-- Asha's transaction                         -- Ravi's transaction, at the same moment
+BEGIN;                                        BEGIN;
+SELECT count(*) FROM booking_seats            SELECT count(*) FROM booking_seats
+ WHERE show_id = 7 AND seat_no = 'F7'          WHERE show_id = 7 AND seat_no = 'F7'
+   AND active;              -- 0: free            AND active;              -- 0: free
+INSERT INTO booking_seats ... 'F7' ...;       INSERT INTO booking_seats ... 'F7' ...;
+COMMIT;                                       COMMIT;           -- two people own F7</code></pre>
+<p>
+  Both checks ran before either insert committed, so both saw "free". This is a <dfn>check-then-act</dfn> race
+  (<a href="11-concurrency.html#race-kinds">page 11</a>), and wrapping it in a transaction does not fix it. Three
+  things do: a <b>constraint</b> that makes the second insert fail, a <b>lock</b> that makes the second request wait
+  before it checks, or the <b>SERIALIZABLE</b> isolation level, under which PostgreSQL aborts one of the two with a
+  serialization error (SQLSTATE <code>40001</code>) that you must retry. The code files force the worst timing on
+  purpose: 40 threads all check before any inserts. Without the unique index, 40 bookings of F9 are saved; with
+  it, exactly 1. The next part shows each fix.
+</p>
+
+<h3 id="n-plus-1">N+1 queries, in one paragraph</h3>
+<p>
+  Asha opens "My bookings". The code loads her 20 bookings with one query, then, while building the page, reads
+  <code>booking.getSeats()</code> for each one. Each call fires one more query, so the page costs 1 + 20 = 21 round
+  trips instead of 1 or 2. This is the <dfn>N+1 problem</dfn>: one query for the list, then one per item. It is
+  invisible with 3 rows on a laptop and slow with 500 rows in production. The fixes load what the use case needs up
+  front: a <code>JOIN FETCH</code> in the query, an <code>@EntityGraph</code> on the repository method (as above), a
+  batch size so Hibernate loads lines for many bookings in one <code>IN (…)</code> query, or a query that returns a
+  DTO directly. Turn on SQL logging in tests and count the statements. <a href="../../docs/spring/jpa-n-plus-1.html">The
+  Atlas page on N+1</a> shows each fix.
+</p>
+
+<h3 id="lazy">Lazy loading pitfalls</h3>
+<p>
+  <dfn>Lazy loading</dfn> means a related object or list is not read from the database until your code first touches
+  it. JPA loads a <code>@OneToMany</code> lazily by default, but a <code>@ManyToOne</code> <b>eagerly</b>, so mark
+  those <code>fetch = FetchType.LAZY</code> unless you always need the other side. Lazy loading only works while the
+  persistence context (Hibernate's session) is open. Touch a lazy list after the transaction has ended and Hibernate
+  throws <code>LazyInitializationException</code>.
+</p>
+<p>
+  Spring Boot hides that error by default: its <dfn>open-in-view</dfn> setting keeps the session open until the
+  HTTP response is written, and Boot logs a warning at start-up saying so. The cost is that lazy queries now run
+  during JSON writing, outside your service and its transaction, often as N+1, and each request holds its database
+  connection longer. Set <code>spring.jpa.open-in-view=false</code>, load what each use case needs inside the
+  service, and return DTOs, not entities, from the controller.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="locking">Optimistic locking, row locks and constraints</h2>
+
+<h3 id="lock-version">A version column: <code>@Version</code></h3>
+<p>
+  Back to the booking. Asha's payment screen and the support desk both load booking B-1 while it is
+  <code>HELD</code> at version 3. Asha pays, so her request confirms it. The desk, still looking at the old screen,
+  cancels it. If both just write, the last write wins: the booking ends <code>CANCELLED</code> although Asha paid,
+  and nobody refunds her. This is a <dfn>lost update</dfn>: a write based on data that someone else changed after
+  you read it.
+</p>
+<p>
+  <dfn>Optimistic locking</dfn> assumes conflicts are rare, takes no lock while reading, and checks at write time
+  that nobody changed the row in between. The tool is a <code>version</code> column. Every update adds one to it,
+  and only succeeds if the version is still the one you read. In JPA, one annotated field does all of it:
+</p>
+<pre class="code"><code>@Version private int version;          // on the aggregate root
+
+-- what Hibernate sends when Asha's transaction commits (values bound to the ?s)
+update bookings set status=?, version=? where id=? and version=?
+--                  'CONFIRMED', 4,         'B-1',        3        → 1 row: Asha wins
+
+-- what it sends for the desk, which also read version 3
+update bookings set status=?, version=? where id=? and version=?
+--                  'CANCELLED', 4,         'B-1',        3        → 0 rows: conflict</code></pre>
+<p>
+  Zero rows changed means "someone else wrote first". Hibernate turns it into an
+  <code>OptimisticLockException</code>, and Spring reports it as
+  <code>ObjectOptimisticLockingFailureException</code>, a subclass of <code>OptimisticLockingFailureException</code>.
+  The desk's transaction rolls back, and nothing it did is saved. Then you choose:
+</p>
+<ul>
+  <li><b>Retry</b> when the request can be repeated safely: run the <b>whole</b> use case again, from the load. Re-reading shows <code>CONFIRMED</code> at version 4, and the domain decides with fresh data (here, a confirmed booking can be cancelled only with a refund, which the retry now sees it needs). The retry must wrap the transactional method from outside; retrying inside a transaction that has already failed does not work. A loop of two or three attempts, or a library such as Spring Retry, does this.</li>
+  <li><b>Report</b> it when a person made the decision on stale data, as the desk did. Answer 409 or 412 ("this booking changed, please reload"), and let the person decide again. Over HTTP, the version can travel as an <code>ETag</code>, as <a href="#rest-version">the REST part</a> shows.</li>
+</ul>
+<p>Play the two users against each other, with no protection, a version column, or a row lock:</p>
+<figure class="viz" data-viz="p13-race" data-title="Two users, one booking row: version column or row lock"
+        data-hint="Step through 'No protection' first and watch the final row. Then the same steps with @Version and with FOR UPDATE."></figure>
+
+<h3 id="lock-for-update">A row lock: <code>SELECT … FOR UPDATE</code></h3>
+<p>
+  <dfn>Pessimistic locking</dfn> assumes conflicts are likely and makes the second writer wait instead of fail.
+  <code>SELECT … FOR UPDATE</code> reads a row and locks it until the transaction ends; another transaction that asks
+  for the same lock waits at its <code>SELECT</code>, and then reads the row as it is after the first one committed.
+  In Spring Data, put <code>@Lock(LockModeType.PESSIMISTIC_WRITE)</code> on a repository query (the
+  <code>findForUpdate</code> method above); Hibernate adds the row-lock clause to the SQL.
+</p>
+<p>
+  The rules from <a href="11-concurrency.html#gran-deadlock">page 11's deadlock section</a> apply in the database
+  too. Keep the transaction short. Never hold a row lock while waiting for a person or a remote call. When you lock
+  several rows, lock them in a fixed order (by id), or two transactions can wait for each other forever; PostgreSQL
+  detects that, aborts one with a deadlock error, and you retry. PostgreSQL also offers <code>FOR UPDATE NOWAIT</code>
+  (fail at once instead of waiting) and <code>FOR UPDATE SKIP LOCKED</code> (skip rows someone else holds, which is how
+  many job queues hand out work).
+</p>
+
+<h3 id="lock-constraints">The last line of defence: unique and exclusion constraints</h3>
+<p>
+  Locks and versions protect <b>one row that already exists</b>. Ravi's double booking is different: two requests
+  each <b>insert</b> a new row, and there is no row to lock or version until it is too late. The database can still
+  refuse the second one, if you tell it the rule as a constraint. A <dfn>constraint</dfn> is a rule the database
+  checks on every write, from every program, including a script someone runs by hand at midnight.
+</p>
+<pre class="code"><code>-- one active booking per seat per show: a partial unique index
+CREATE UNIQUE INDEX one_active_booking_per_seat
+  ON booking_seats (show_id, seat_no) WHERE active;
+
+-- the second F7 now fails, whatever the timing:
+-- ERROR:  duplicate key value violates unique constraint "one_active_booking_per_seat"
+-- DETAIL:  Key (show_id, seat_no)=(1, F7) already exists.</code></pre>
+<p>
+  A <dfn>partial index</dfn> covers only the rows that match its <code>WHERE</code>, so a cancelled line
+  (<code>active = false</code>) no longer blocks the seat, and the seat can be sold again. If two inserts race, the
+  second one waits for the first transaction, then fails when the first commits. No timing can sneak past it.
+</p>
+<p>
+  "Two shows on the same screen must not overlap" is the same kind of rule, but uniqueness cannot express
+  "overlaps". PostgreSQL has an <dfn>exclusion constraint</dfn> for this: no two rows may match on all of the listed
+  operators. Here, the same screen (<code>=</code>) and overlapping time ranges (<code>&amp;&amp;</code>):
+</p>
+<pre class="code"><code>CREATE EXTENSION IF NOT EXISTS btree_gist;     -- lets a GiST index handle "=" on bigint
+
+CREATE TABLE shows (
+  id             bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  movie_id       bigint NOT NULL REFERENCES movies (id),
+  screen_id      bigint NOT NULL REFERENCES screens (id),
+  starts_at      timestamptz NOT NULL,
+  ends_at        timestamptz NOT NULL,
+  price_amount   numeric(10,2) NOT NULL CHECK (price_amount &gt;= 0),
+  price_currency char(3) NOT NULL,
+  CHECK (ends_at &gt; starts_at),
+  EXCLUDE USING gist (screen_id WITH =, tstzrange(starts_at, ends_at) WITH &amp;&amp;)
+);
+-- a show 20:30-23:00 on screen 1, when 18:00-21:00 exists:
+-- ERROR:  conflicting key value violates exclusion constraint "shows_screen_id_tstzrange_excl"
+-- a show 21:00-23:30 is accepted: tstzrange(a, b) includes a and excludes b, so touching is fine</code></pre>
+<p>
+  Exclusion constraints need a GiST index, and plain GiST does not know how to compare <code>bigint</code> with
+  <code>=</code>. The <code>btree_gist</code> extension, shipped with PostgreSQL, adds that. Without it, the
+  <code>CREATE TABLE</code> fails with "data type bigint has no default operator class for access method gist". A
+  hotel or meeting-room booking uses the same constraint with a room id and a date range. An exclusion constraint can
+  also take a <code>WHERE</code> clause, for example to ignore cancelled rows.
+</p>
+<p>
+  When a constraint refuses a write, your code receives an error, and that error is a business answer: "seat
+  taken". Spring translates PostgreSQL's unique violation (SQLSTATE <code>23505</code>) into
+  <code>DuplicateKeyException</code>, and other constraint errors into <code>DataIntegrityViolationException</code>,
+  of which <code>DuplicateKeyException</code> is a subclass; through JPA, the exact subclass can differ, so catch
+  <code>DataIntegrityViolationException</code> and check the constraint name. Note <b>when</b> it arrives: JPA sends
+  the insert at flush time, which is usually at commit, after your service method has returned. Call
+  <code>saveAndFlush</code> if you want to catch it inside the method; otherwise translate it in the exception
+  handler (<a href="12-contracts-testing.html#errors-translate">page 12</a>) into a 409 "seat taken".
+</p>
+
+<h3 id="lock-who">Who protects the invariant?</h3>
+<p>
+  So the domain object, the transaction with its version or lock, and the constraint each guard something. Which
+  one guards which rule? It depends on what the rule can see.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Invariant</th><th>Domain object</th><th>Transaction + version or lock</th><th>Database constraint</th></tr>
+  <tr><td>a booking has 1 to 10 seats</td><td><b>yes</b>: <code>Booking</code> refuses the eleventh</td><td>the version stops two edits from adding 6 seats each</td><td>hard: a row count across rows is not a simple constraint</td></tr>
+  <tr><td>status moves HELD → CONFIRMED or CANCELLED only</td><td><b>yes</b>: the state machine (<a href="10-state-lifecycles.html#sm-booking">page 10</a>)</td><td><b>yes</b>: version, or <code>WHERE status = 'HELD'</code></td><td>only the allowed values (<code>CHECK</code>)</td></tr>
+  <tr><td>money is never negative</td><td><b>yes</b>: <code>Money</code> refuses it</td><td>not needed</td><td><b>yes</b>: <code>CHECK (amount &gt;= 0)</code></td></tr>
+  <tr><td>one active booking per seat per show</td><td>no: one booking cannot see the others</td><td>only with a lock on something shared (the show)</td><td><b>yes</b>: the partial unique index</td></tr>
+  <tr><td>two shows on a screen never overlap</td><td>no: one show cannot see the others</td><td>only with a lock on the screen</td><td><b>yes</b>: the exclusion constraint</td></tr>
+  <tr><td>a booking's customer exists</td><td>no</td><td>no</td><td><b>yes</b>: the foreign key</td></tr>
+</table>
+</div>
+<div class="note">
+  The pattern: a rule <b>inside one aggregate</b> belongs to the domain object, with a version column so that two
+  writers cannot both pass the check on old data. A rule <b>across rows or aggregates</b> belongs to the database, as
+  a constraint where one exists and a lock where not. A rule <b>across services</b>, where no single database sees
+  everything, needs a saga, which is system design (<a href="#hld">below</a>). Keep the domain check even where a
+  constraint exists: it gives the user a clear message and the common case never reaches the database error.
+</div>
+<p>Choosing among the three, for a write that must not conflict:</p>
+<div class="decide">
+  <div><span>Conflicts are rare, and a person or a retry can redo the work (edit a booking, update a profile)</span><span>→</span><span><b>optimistic</b>: <code>@Version</code></span></div>
+  <div><span>Conflicts are likely and redoing is expensive (the last seats of a premiere, stock in a flash sale)</span><span>→</span><span><b>pessimistic</b>: <code>FOR UPDATE</code> on the hot row, short transactions</span></div>
+  <div><span>Two inserts must not create a forbidden pair or overlap</span><span>→</span><span><b>a unique or exclusion constraint</b>, always, whatever else you use</span></div>
+</div>
+<p>
+  <a href="11-concurrency.html#opt-when">Page 11's widget</a> shows how wasted work and waiting change as contention
+  grows; the Atlas page on <a href="../../docs/sql/deadlocks-optimistic.html">deadlocks and optimistic locking</a> goes
+  further on the PostgreSQL side.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="rest">REST endpoints for the model</h2>
+
+<h3 id="rest-resources">Resources and commands</h3>
+<p>
+  REST organises an API around <dfn>resources</dfn>: things with a URL, such as <code>/bookings/B-1</code>, that you
+  read and change with the HTTP methods <code>GET</code>, <code>POST</code>, <code>PUT</code>, <code>PATCH</code> and
+  <code>DELETE</code>. That fits data well. It fits lifecycles less well. How should the desk cancel a booking?
+</p>
+<div class="versus">
+  <div><h4><code>PATCH /bookings/B-1</code> with <code>{"status": "CANCELLED"}</code></h4><ul>
+    <li>Looks like plain REST: change a field of a resource</li>
+    <li>The client can send any status, so the server must work out the intent from the change ("HELD to CANCELLED means cancel, CONFIRMED to CANCELLED means cancel with refund…")</li>
+    <li>Nowhere to put the reason, the refund choice, or a different permission for cancelling</li>
+    <li>Tempts the server to copy the field straight onto the entity, skipping the state machine</li>
+  </ul><div class="pick">Fine for plain data fields (a display name), not for state changes.</div></div>
+  <div><h4><code>POST /bookings/B-1/cancel</code></h4><ul>
+    <li>A <dfn>command endpoint</dfn>: the URL names the action, as the domain method does</li>
+    <li>Maps one to one to <code>booking.cancel(…)</code> and its rules</li>
+    <li>Its own body (<code>{"reason": …}</code>), its own permission, its own errors</li>
+    <li>Some teams prefer a noun, <code>POST /bookings/B-1/cancellations</code>, which creates a cancellation record; the idea is the same</li>
+  </ul><div class="pick">Use for every transition of a state machine.</div></div>
+</div>
+<p>The booking app's endpoints, then:</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Use case</th><th>Success</th></tr>
+  <tr><td><code>GET /shows/{id}/seats</code></td><td>see which seats are free</td><td>200 + seat map</td></tr>
+  <tr><td><code>POST /shows/{id}/bookings</code> with <code>Idempotency-Key</code></td><td>hold seats</td><td>201 + <code>Location: /bookings/{id}</code> + <code>ETag</code></td></tr>
+  <tr><td><code>GET /bookings/{id}</code></td><td>read a booking</td><td>200 + <code>ETag</code></td></tr>
+  <tr><td><code>POST /bookings/{id}/confirm</code></td><td>confirm after payment</td><td>200</td></tr>
+  <tr><td><code>POST /bookings/{id}/cancel</code> with <code>If-Match</code></td><td>cancel</td><td>200</td></tr>
+  <tr><td><code>GET /customers/{id}/bookings?page=0&amp;size=20</code></td><td>"my bookings"</td><td>200 + one page</td></tr>
+</table>
+</div>
+
+<h3 id="rest-status">Status codes: validation errors and business refusals are different</h3>
+<p>
+  A client needs to know <b>who</b> must act. A malformed request is the client's bug; a refusal by a business rule
+  is an answer the user can act on; a server failure is nobody's fault right now. Each gets its own code:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Code</th><th>Means</th><th>Booking example</th></tr>
+  <tr><td>200 / 201 / 204</td><td>done / created (with <code>Location</code>) / done, no body</td><td>booking held: 201</td></tr>
+  <tr><td>400 Bad Request</td><td>the request is malformed or fails validation; resending it unchanged will fail again</td><td>seat <code>"F7; DROP"</code>; 0 seats; bad JSON</td></tr>
+  <tr><td>401 / 403</td><td>not logged in / logged in but not allowed</td><td>cancelling someone else's booking: 403 (or 404, to hide that it exists)</td></tr>
+  <tr><td>404 Not Found</td><td>no such resource</td><td><code>/bookings/B-99</code></td></tr>
+  <tr><td>409 Conflict</td><td>conflicts with the current state of the resource</td><td>seat taken; booking already cancelled</td></tr>
+  <tr><td>412 Precondition Failed</td><td>the <code>If-Match</code> version is stale</td><td>the desk's cancel based on version 3</td></tr>
+  <tr><td>422 Unprocessable Content</td><td>well-formed and valid, but a business rule says no</td><td>cancellation closes 1 hour before the show</td></tr>
+  <tr><td>500 / 503</td><td>a bug / a dependency is down, try later</td><td>database unavailable: 503</td></tr>
+</table>
+</div>
+<p>
+  Teams draw the line between 409 and 422 differently; pick a rule, write it down, and apply it everywhere. The one
+  firm rule: a business refusal is never a 500, and never a 200 with <code>"success": false</code> in the body.
+  For the error body, use the standard <dfn>problem details</dfn> format (RFC 9457, which replaced RFC 7807): a JSON
+  object with <code>type</code>, <code>title</code>, <code>status</code>, <code>detail</code> and your own extra fields.
+  Spring has a <code>ProblemDetail</code> class for it, used in <a href="#layers-code">the layering code</a>.
+</p>
+<p>Try the design questions on each use case: pick a use case and an endpoint style, and see the request, the outcomes and their status codes.</p>
+<figure class="viz" data-viz="p13-rest" data-title="Design the endpoint: resource or command, and which status for which outcome"
+        data-hint="Pick 'Cancel a booking' and switch the style between a command and PATCH status. Then try 'Hold seats' and read the retry row."></figure>
+
+<h3 id="rest-idem">Idempotency keys on POST</h3>
+<p>
+  <code>POST /shows/7/bookings</code> creates something. If Asha's phone sends it, the booking is created, and the
+  reply is lost in a tunnel, the app retries, and without care she holds two bookings. The fix is
+  <a href="10-state-lifecycles.html#idem-keys">page 10's idempotency key</a>: the client sends a random
+  <code>Idempotency-Key</code> header, the same on every retry of one tap. In the tables, the key is a column,
+  <code>bookings.idempotency_key text UNIQUE</code>, written in the same transaction as the booking. A retry with the
+  same key and the same body gets the stored booking back (the code files return 201 with the same id). The same
+  key with a different body is a client bug: 422. Two copies arriving at once cannot both insert, because the unique
+  constraint lets one through. <code>GET</code>, <code>PUT</code> and <code>DELETE</code> are idempotent by definition
+  and need no key; command endpoints such as <code>/cancel</code> should also be safe to repeat (cancelling twice
+  gives a clear 409, and the booking stays cancelled once).
+</p>
+
+<h3 id="rest-dto">DTOs, not entities, at the edge</h3>
+<p>
+  A <dfn>DTO</dfn> (data transfer object) is a plain class or record shaped for one request or response, with no
+  behaviour and no database mapping. Returning the <code>Booking</code> entity from a controller is tempting and
+  goes wrong in five ways:
+</p>
+<ul>
+  <li><b>Lazy loading during JSON writing</b>: the serializer touches <code>seats</code>, which fires queries (N+1) or throws <code>LazyInitializationException</code>.</li>
+  <li><b>Leaks</b>: the version, internal ids, the customer's email, every column the table gains next year.</li>
+  <li><b>Loops</b>: <code>Booking</code> has seats, each seat points back at its booking, and the JSON writer recurses until it fails.</li>
+  <li><b>Coupling</b>: renaming a column renames a JSON field and breaks every mobile app in the field.</li>
+  <li><b>Mass assignment</b>: binding a request body straight onto an entity lets a client set <code>status</code> or <code>total</code>.</li>
+</ul>
+<pre class="code"><code>// request and response DTOs: records, with Bean Validation on the request
+record CreateBookingRequest(
+        @NotNull @Size(min = 1, max = 10) List&lt;@Pattern(regexp = "[A-P]\\d{1,2}") String&gt; seats) { }
+
+record BookingView(UUID id, long showId, List&lt;String&gt; seats, String status, String total) {
+    static BookingView of(Booking b) { ... }      // the mapping, at the edge
+}</code></pre>
+<p>
+  The mapping is boring code, which is the point: it is the one place that decides what the outside world sees.
+  Write it by hand, or generate it with a mapper library such as MapStruct.
+</p>
+
+<h3 id="rest-page">Pagination, briefly</h3>
+<p>
+  "My bookings" must not return 3,000 rows. <dfn>Pagination</dfn> returns one page at a time. Two styles:
+  <b>offset</b> (<code>?page=3&amp;size=20</code>), which Spring Data supports with <code>Pageable</code> and
+  <code>Page&lt;T&gt;</code>, is easy and lets a user jump to page 40, but the database still walks past all the
+  skipped rows, and rows shift when new ones arrive. <b>Keyset</b> or cursor pagination
+  (<code>?after=2026-12-20T18:00Z_B-77&amp;size=20</code>) continues after the last row seen, using an index, so it
+  stays fast and stable; it cannot jump to page 40. Always cap the page size on the server. The Atlas has
+  <a href="../../docs/sql/pagination.html">a full page on pagination</a>.
+</p>
+
+<h3 id="rest-version">Versioning the API, and the version column over HTTP</h3>
+<p>
+  Mobile apps stay installed for years, so an API must change without breaking them. Adding a field to a response
+  is safe; removing or renaming one, or changing its meaning, is not. When you must break, publish a new version
+  next to the old one, most often in the path (<code>/v2/bookings</code>), sometimes in a header or the media type,
+  and retire the old one on a schedule.
+</p>
+<p>
+  The word "version" has a second use that ties this page together. The booking's <code>version</code> column can
+  travel over HTTP as an <dfn>ETag</dfn>, a response header that names the version of what you read:
+  <code>ETag: "3"</code>. The desk sends it back with its cancel, <code>If-Match: "3"</code>. If the booking is now at
+  version 4, the server answers <b>412 Precondition Failed</b> before changing anything. That is optimistic locking
+  stretched from the database to the person's screen, which is exactly the case a database-only check misses: the
+  desk loaded the page minutes ago, in another request.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="layers">Spring layering in practice</h2>
+
+<h3 id="layers-where">What goes in which layer</h3>
+<p>
+  <a href="09-modern-patterns.html#layers">Page 09</a> introduced the layers: a call goes down from the web layer
+  through the service and the domain to the repository, and no layer imports the one above it. In a Spring Boot
+  service, each concern has a home:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Concern</th><th>Where it lives</th><th>In Spring</th></tr>
+  <tr><td>Parse JSON, check formats and sizes</td><td>controller, at the edge</td><td><code>@RestController</code>, <code>@Valid</code> on a DTO record → 400</td></tr>
+  <tr><td>Who is calling</td><td>before the controller</td><td>Spring Security's filter chain</td></tr>
+  <tr><td>May this caller touch this booking?</td><td>application service</td><td>a check against the loaded booking's <code>customerId</code></td></tr>
+  <tr><td>Transaction boundary</td><td>application service</td><td><code>@Transactional</code> on the public use-case method</td></tr>
+  <tr><td>Business rules and state changes</td><td>domain objects</td><td>plain Java: <code>booking.cancel(now, showStarts)</code></td></tr>
+  <tr><td>Queries, locking, saving</td><td>repository</td><td>Spring Data interface, <code>@Lock</code>, <code>@EntityGraph</code></td></tr>
+  <tr><td>SQL error → Java exception</td><td>repository boundary</td><td>Spring's <code>DataAccessException</code> family, automatically</td></tr>
+  <tr><td>Entity ↔ DTO</td><td>controller (or a mapper at the edge)</td><td><code>BookingView.of(booking)</code></td></tr>
+  <tr><td>Exception → HTTP status and body</td><td>one class for the whole web layer</td><td><code>@RestControllerAdvice</code> returning <code>ProblemDetail</code></td></tr>
+</table>
+</div>
+<p>
+  Notice what the domain layer does not contain: no annotations from Spring MVC, no HTTP codes, no SQL. It throws
+  domain exceptions or returns results (<a href="12-contracts-testing.html#errors-kinds">page 12</a>), and the web
+  layer decides what they mean in HTTP. That is what lets the same <code>Booking</code> run unchanged in a test, a
+  batch job or a message consumer. How to arrange these classes into packages is on
+  <a href="12-contracts-testing.html#packages">page 12</a>.
+</p>
+
+<h3 id="layers-code">The three web-side classes</h3>
+<pre class="code"><code>// Spring Boot sketch (3.x and later; not run here: see BookingApi.java for the tested version)
+@RestController
+@RequestMapping("/bookings")
+class BookingController {
+    private final BookingService service;
+
+    @PostMapping("/{id}/cancel")
+    ResponseEntity&lt;BookingView&gt; cancel(@PathVariable UUID id,
+                                       @RequestHeader("If-Match") String ifMatch) {
+        Booking b = service.cancel(id, Etags.parse(ifMatch));        // one service call
+        return ResponseEntity.ok().eTag(Integer.toString(b.version())).body(BookingView.of(b));
+    }
+}
+
+@RestControllerAdvice
+class ApiErrors {
+    @ExceptionHandler(BookingRuleException.class)                     // a business rule said no
+    ProblemDetail rule(BookingRuleException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatusCode.valueOf(422), e.getMessage());   // 422 Unprocessable Content
+    }
+    @ExceptionHandler({IllegalTransition.class, SeatTaken.class})     // conflicts with current state
+    ProblemDetail conflict(RuntimeException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, e.getMessage());
+    }
+    @ExceptionHandler({StaleVersion.class, OptimisticLockingFailureException.class})
+    ProblemDetail stale(RuntimeException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.PRECONDITION_FAILED,
+                "this booking changed; reload it and try again");
+    }
+    @ExceptionHandler(DataIntegrityViolationException.class)          // e.g. the seat index fired
+    ProblemDetail integrity(DataIntegrityViolationException e) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, "seat taken");   // check the constraint name in real code
+    }
+}</code></pre>
+<p>
+  The controller makes one service call and does no business logic; the advice is the only place that knows HTTP
+  codes; the service (<a href="#tx-service">above</a>) owns the transaction. Spring MVC itself answers 400 with a
+  problem body for a failed <code>@Valid</code> once problem details are switched on
+  (<code>spring.mvc.problemdetails.enabled=true</code> in Spring Boot, or by extending
+  <code>ResponseEntityExceptionHandler</code>).
+</p>
+
+<h3 id="layers-trace">A request traced end to end</h3>
+<p>
+  Follow Asha's and the desk's requests through the layers. Pick an outcome and step through it. The trace is the
+  same one <code>BookingApi.java</code> records and asserts, call by call.
+</p>
+<figure class="viz" data-viz="p13-trace" data-title="One request through the Spring layers, and where each kind of failure stops it"
+        data-hint="Play '201 created' first. Then '422 too late' and '409 seat taken': see which layer says no, and where the transaction rolls back."></figure>
+<p>
+  Read the outcomes together. A <b>400</b> never reaches the service, so no transaction is opened. A <b>422</b> is
+  raised by the domain object, the transaction rolls back (nothing was written yet), and the advice turns it into a
+  problem body. A <b>409 seat taken</b> comes from the database's unique index, through Spring's exception
+  translation, after the domain had already said yes, which is the last line of defence doing its job. A
+  <b>412</b> is the version check. In every case the controller's code is the same three lines.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="hld">Where LLD hands over to HLD</h2>
+<p>
+  Everything above assumes one service and one PostgreSQL database. Low-level design ends where that assumption
+  ends. <dfn>High-level design</dfn> (HLD, or system design) decides how many services and databases there are and
+  how they talk; low-level design (LLD) decides the classes, tables and rules inside each one. Interviewers like to
+  push one level up at the end of an LLD round, so know where the line is.
+</p>
+
+<h3 id="hld-split">When one database becomes many</h3>
+<p>
+  Suppose payments grow into their own service, with their own database. Three things you relied on disappear at
+  that line:
+</p>
+<ul>
+  <li><b>Foreign keys</b> across the line: <code>payments.booking_id</code> can no longer reference <code>bookings</code>. Referring to other aggregates <a href="#map-aggregates">by id</a> was the preparation for this: the id stays; only the database check goes.</li>
+  <li><b>One transaction</b> across the line: "mark the booking confirmed and record the payment" cannot commit together any more.</li>
+  <li><b>Joins</b> across the line: "bookings with their payments" becomes two calls, or a copy of the data.</li>
+</ul>
+<p>
+  Each service owns its tables, and no other service reads them directly. The Design Atlas covers how to draw the
+  lines in <a href="../../cb-sys-design/docs/architecture/topics/ms-service-boundaries.html">service boundaries</a> and
+  how data is split in <a href="../../cb-sys-design/docs/architecture/topics/ms-data.html">data in microservices</a>.
+</p>
+
+<h3 id="hld-events">Events, the outbox and sagas</h3>
+<p>
+  Without a shared transaction, services tell each other what happened through <b>events</b>: "booking B-1 was
+  held". Sending the event straight to a message broker inside the service method has a gap: the database commit
+  can succeed and the send fail, or the other way round. The <dfn>transactional outbox</dfn> closes it: write the
+  event as a row in an <code>outbox</code> table <b>in the same transaction</b> as the booking, and let a separate
+  relay publish rows from that table (<a href="09-modern-patterns.html#events-tx">page 09</a>). Consumers must be
+  idempotent, because a relay may publish a row twice.
+</p>
+<p>
+  A use case that spans services, "hold seats, take payment, confirm", becomes a <dfn>saga</dfn>: a series of local
+  transactions, each in one service, where a failure later on runs <b>compensating</b> steps for the earlier ones
+  ("payment failed, so release the seats"). The booking's state machine, <code>HELD</code> with an expiry, is the LLD
+  half of that saga. See <a href="../../cb-sys-design/docs/architecture/topics/event-driven-sagas.html">event-driven
+  architecture and sagas</a> and <a href="../../cb-sys-design/docs/architecture/topics/cdc-pipelines.html">change data
+  capture</a>, which can replace the relay by reading the database's log.
+</p>
+
+<h3 id="hld-cache">Caching and read models</h3>
+<p>
+  The seat map of a popular show is read thousands of times a minute and changes a few times. Two HLD tools help:
+</p>
+<ul>
+  <li>A <b>cache</b> (in memory, or Redis) keeps recent answers, such as the seat map, for a short time. Use it to <b>show</b> data, never to <b>decide</b>: "the cache says F7 is free" must still go through the unique index when Ravi books it. A cached seat map can be a few seconds old, and the user then gets a clear 409. See <a href="../../docs/sql/caching-architecture.html">caching architecture</a>.</li>
+  <li>A <dfn>read model</dfn> is a second copy of the data, shaped for one screen and updated from events: a <code>show_seat_map</code> table, or a search index of shows. Writes go to the normalized tables; reads come from the read model. Splitting the write side and the read side this way is called <dfn>CQRS</dfn> (command query responsibility segregation). A read replica of the database is the simple version: same tables, a copy that may lag a moment behind, so read your own writes from the primary.</li>
+</ul>
+
+<h3 id="hld-stays">What stays an LLD decision</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Stays LLD (inside one service)</th><th>Becomes HLD (between services)</th></tr>
+  <tr><td>aggregate boundaries, and referencing other aggregates by id</td><td>which aggregates live in which service</td></tr>
+  <tr><td>entities, value objects, tables, keys, constraints</td><td>which database per service; sharding and replicas</td></tr>
+  <tr><td>the state machine and its transitions</td><td>the saga that moves it across services</td></tr>
+  <tr><td>the version column, row locks, the unique index</td><td>distributed locks, if any (usually avoid them)</td></tr>
+  <tr><td>idempotency keys and idempotent handlers</td><td>delivery guarantees of the broker</td></tr>
+  <tr><td>writing the outbox row in the same transaction</td><td>the relay, the broker, the topics</td></tr>
+  <tr><td>endpoint shapes, DTOs, status codes</td><td>the gateway, rate limits, authentication across services</td></tr>
+</table>
+</div>
+<p>
+  The left column is what this runbook teaches. The right column is in the Design Atlas: start at its
+  <a href="../../cb-sys-design/docs/system-design/index.html">system design index</a>, its
+  <a href="../../cb-sys-design/docs/architecture/topics/api-design.html">API design</a> topic, or the full
+  <a href="../../cb-sys-design/docs/system-design/systems/ticket-booking.html">ticket booking system</a>, which is
+  this page's example at scale. On this side, <a href="24-movie-booking.html">problem 24 (movie booking)</a> and
+  <a href="25-room-booking.html">problem 25 (room booking)</a> use the tables and constraints from this page.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  Two Java files in <code>lld-interview/code/13-classes-to-tables/</code> and their Python versions in
+  <code>lld-interview/code-py/13-classes-to-tables/</code> check the claims on this page with asserts. Run one with
+  <code>java -ea BookingStore.java</code> or <code>python3 booking_schema.py</code>.
+</p>
+<ul>
+  <li><code>BookingStore.java</code> maps the Booking aggregate to rows and back, and enforces the tables' rules (primary key, foreign key, <code>CHECK</code>, unique idempotency key, the partial unique seat index, the version column) in a small in-memory stand-in for the database, because this repository has no database driver. It runs the 40-thread check-then-act race with and without the index.</li>
+  <li><code>booking_schema.py</code> runs the same steps against real SQL with Python's <code>sqlite3</code>: the tables, foreign keys, <code>CHECK</code>s, the partial unique index, <code>UPDATE … WHERE version = ?</code>, a 20-thread race with one connection per thread, and the three inheritance layouts with their polymorphic queries. SQLite has no exclusion constraint, so "shows do not overlap" is a trigger there (safe only because SQLite lets one writer in at a time).</li>
+  <li><code>BookingApi.java</code> and <code>booking_api.py</code> trace requests through controller, transactional service, domain object and repository, and assert the trace and status code for each outcome.</li>
+</ul>
+<p class="code-title">What the two Java files print</p>
+<pre class="code"><code>mapping: Booking -&gt; 1 bookings row + 2 booking_seats rows -&gt; equal Booking; status stored as 'HELD'
+constraints: status 'SHIPPED', unknown customer, reused idempotency key refused; nothing half-written
+optimistic: second UPDATE ... AND version = 0 changed 0 rows -&gt; conflict; retry saved version 2
+unique index: F7 re-booked after the cancel; a second active F7 refused
+race, 40 threads: without the index 40 bookings of F9; with it 1 and 39 'seat taken'
+BookingStore: OK
+
+full path: controller.validate &gt; tx.begin &gt; domain.new &gt; repo.insert &gt; tx.commit &gt; http.201
+statuses: {created=201, replay=201, key reused=422, bad seat=400, seat taken=409, stale If-Match=412, too late=422, cancelled=200, cancel twice=409, unknown id=404, db down=503}
+BookingApi: OK</code></pre>
+<details>
+<summary>The real-SQL version of the version check and the seat index (Python, sqlite3)</summary>
+<pre class="code"><code>def update(self, b: Booking) -&gt; None:
+    """What JPA does for a @Version field: the WHERE checks the version read at load time."""
+    with self.db:
+        self.db.execute("BEGIN")
+        cur = self.db.execute(
+            "UPDATE bookings SET status = ?, version = version + 1 WHERE id = ? AND version = ?",
+            (b.status.value, b.id, b.version))
+        if cur.rowcount == 0:
+            raise OptimisticConflict(f"booking {b.id} is no longer at version {b.version}")
+        self.db.execute("UPDATE booking_seats SET active = ? WHERE booking_id = ?",
+                        (0 if b.status is Status.CANCELLED else 1, b.id))
+    b.version += 1
+
+SEAT_INDEX = ("CREATE UNIQUE INDEX one_active_booking_per_seat "
+              "ON booking_seats (show_id, seat_no) WHERE active = 1")</code></pre>
+<p><code>booking_schema.py</code> prints the same five checks as <code>BookingStore.java</code> (with 20 threads in
+the race), plus: "inheritance: single table and joined return the same 2 payments; table per class let id P1 exist
+twice (no shared key)".</p>
+</details>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+<p>
+  In a machine-coding round you keep data in memory and skip SQL. In a design discussion, the storage and API
+  questions usually come after the class diagram: "how would you store this?", "what are the endpoints?", "what if
+  two people book the same seat?". Interviewers listen for: tables that follow the aggregates, money done right,
+  a constraint named for the race (not only a lock in Java), status codes that separate the client's mistakes from
+  business refusals, and knowing which questions belong to system design.
+</p>
+
+<details class="sol" id="q-tables"><summary>"Design the tables for this class diagram."</summary>
+<div class="sol-body">
+<p>"I'll go class by class. Each entity gets a table with a surrogate key: UUIDs for customers and bookings, since
+those ids show up in URLs and events, and bigint identity ids for movies, screens and shows. Natural keys stay as
+unique constraints, like <code>customers.email UNIQUE</code>.</p>
+<p>Value objects don't get tables. Money becomes two columns of its owner, <code>total_amount numeric(10,2)</code> and
+<code>total_currency char(3)</code>, never a float. The status enum is a text column with a <code>CHECK</code> listing
+the values, mapped with <code>EnumType.STRING</code>.</p>
+<p>Relationships: a booking has many seat lines, so <code>booking_seats</code> has a <code>booking_id</code> foreign key.
+Movie and genre are many-to-many, so a <code>movie_genres</code> join table with the pair as primary key. The seat line
+carries its own price, so it's an association class: its own table and its own entity, not a <code>@ManyToMany</code>.
+I'll add indexes on foreign key columns I query by, since PostgreSQL doesn't create those.</p>
+<p>Booking is the aggregate root: it gets the <code>version</code> column, its lines are saved with it in one
+transaction, and it refers to the customer and the show by id, with foreign keys while we're in one database.
+Then the rules that cross rows go into constraints: a partial unique index for one active booking per seat per show,
+an exclusion constraint so two shows on one screen can't overlap, and <code>CHECK</code>s for non-negative amounts."</p>
+</div></details>
+
+<details class="sol" id="q-same-seat"><summary>"How do you stop two people booking the same seat, at the database level?"</summary>
+<div class="sol-body">
+<p>"With a constraint, because this is a race between two inserts, and there's no existing row to lock or version.
+I'd keep a <code>booking_seats</code> table with <code>show_id</code>, <code>seat_no</code> and an <code>active</code> flag,
+and a partial unique index: <code>CREATE UNIQUE INDEX ON booking_seats (show_id, seat_no) WHERE active</code>. If two
+requests both check 'is F7 free?' and both insert, the second insert waits for the first transaction and then fails
+with a unique violation. A cancelled booking sets <code>active = false</code>, so the seat can be sold again.</p>
+<p>A transaction alone doesn't help: at PostgreSQL's default READ COMMITTED, both checks can see the seat as free.
+In the app, I still check first so the common case gets a friendly message, and I map the constraint error, which
+Spring gives me as a <code>DataIntegrityViolationException</code>, to a 409 'seat taken'.</p>
+<p>Alternatives I'd mention: pre-create one row per seat per show with a status and claim it with a conditional
+update, <code>UPDATE show_seats SET status = 'HELD', booking_id = ? WHERE show_id = ? AND seat_no = ? AND status =
+'FREE'</code>, where 0 rows means taken. That also makes the seat map a simple query. For time ranges, like a room
+booking, the same idea is an exclusion constraint with <code>btree_gist</code>: <code>EXCLUDE USING gist (room_id WITH =,
+during WITH &amp;&amp;)</code>."</p>
+</div></details>
+
+<details class="sol" id="q-opt-pess"><summary>"Optimistic or pessimistic locking here?"</summary>
+<div class="sol-body">
+<p>"It depends on how often two writers really hit the same row, and on what a retry costs. For editing one
+booking, conflicts are rare, a person is in the loop, and I don't want to hold a lock while they think, so optimistic:
+a <code>@Version</code> column on the aggregate root. JPA adds <code>AND version = ?</code> to the update; 0 rows means
+someone else wrote first, Spring throws an <code>OptimisticLockingFailureException</code>, and I either retry the whole
+use case from a fresh load, or return 412 or 409 so the person reloads. I'd expose the version as an
+<code>ETag</code> and require <code>If-Match</code> on changes, so a decision made on a stale screen is caught too.</p>
+<p>Pessimistic, <code>SELECT ... FOR UPDATE</code>, when contention is high and redoing work is expensive, like the
+last few seats of a premiere if I keep a per-show counter row that every booking updates. Then I keep the
+transaction short, never call the payment gateway while holding the lock, and lock rows in id order to avoid
+deadlocks.</p>
+<p>And for creating bookings, neither is enough on its own: the unique index on the seat is the guarantee. Locks and
+versions protect rows that exist; constraints protect against inserts that race."</p>
+</div></details>
+
+<details class="sol" id="q-inheritance"><summary>"Which inheritance mapping would you use for payments?"</summary>
+<div class="sol-body">
+<p>"There are three layouts. Single table puts every subclass in one <code>payments</code> table with a <code>type</code>
+discriminator: no joins, one foreign key target for refunds, simple queries for 'all payments of a booking', but the
+subclass columns must be nullable. I get the rules back with <code>CHECK</code>s like
+<code>(type = 'CARD') = (card_last4 IS NOT NULL)</code>.</p>
+<p>Joined keeps shared columns in <code>payments</code> and subclass columns in <code>card_payments</code> and
+<code>upi_payments</code>, keyed by the same id: subclass columns can be <code>NOT NULL</code>, and refunds can point at
+<code>payments</code>, but every load joins. Table per class gives each subclass a complete table: no nulls, no joins
+for one subclass, but 'all payments' is a <code>UNION ALL</code>, nothing can have one foreign key to 'any payment',
+and ids must be unique across tables.</p>
+<p>For two payment kinds with a column or two each, I'd pick single table with checks. If the kinds had many fields
+of their own, joined. And I'd ask whether we need inheritance at all: if the kinds differ only in data, one
+<code>Payment</code> entity with a method enum and a small details value object is simpler."</p>
+</div></details>
+
+<details class="sol" id="q-rest"><summary>"Design the REST API for this."</summary>
+<div class="sol-body">
+<p>"Resources for the data, commands for the lifecycle. <code>GET /shows/{id}/seats</code> for the seat map.
+<code>POST /shows/{id}/bookings</code> with the seats in the body and an <code>Idempotency-Key</code> header, returning
+201 with a <code>Location</code> and an <code>ETag</code>. <code>GET /bookings/{id}</code>. Then one command endpoint per
+transition: <code>POST /bookings/{id}/confirm</code> and <code>POST /bookings/{id}/cancel</code>, each calling one
+domain method, rather than <code>PATCH</code>ing a status field, which would let a client ask for any status and hide
+the intent. <code>GET /customers/{id}/bookings</code> is paginated, with a capped page size.</p>
+<p>Status codes: 400 for malformed or invalid input, caught by <code>@Valid</code> on a DTO before any transaction
+starts; 404 for an unknown booking; 409 when the request conflicts with the current state, like a taken seat or an
+already cancelled booking; 412 when the <code>If-Match</code> version is stale; 422 when a business rule refuses,
+like cancelling inside the last hour; 503 if the database is down. Errors use the problem details format, which
+Spring builds with <code>ProblemDetail</code> in one <code>@RestControllerAdvice</code>.</p>
+<p>Requests and responses are DTO records, never entities, so lazy loading, internal fields and table changes don't
+leak. A retried POST with the same key returns the stored booking. New fields are additive; a breaking change gets
+<code>/v2</code>."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Money in a <code>double</code> or a <code>float8</code> column</strong>, or an amount without its currency.</li>
+  <li><strong><code>@Enumerated</code> left at its default</strong>, so the ordinal is stored and inserting a constant corrupts old rows.</li>
+  <li><strong>A table for every class</strong>, including value objects, with joins to read a price.</li>
+  <li><strong>Email or another changeable value as the primary key</strong>, so changing it means changing every foreign key.</li>
+  <li><strong><code>@ManyToMany</code> for a link that has its own data</strong> (a price, a date), which later forces a rewrite.</li>
+  <li><strong>Object links across aggregates</strong> (<code>@ManyToOne Customer</code> inside <code>Booking</code>) with cascades, so saving a booking can change a customer.</li>
+  <li><strong>A repository for every table</strong>, so code can save a booking line without going through <code>Booking</code>'s rules.</li>
+  <li><strong><code>@Transactional</code> on the controller or only on repositories</strong>, so the use case is not one unit of work.</li>
+  <li><strong>Believing a transaction prevents double booking</strong> at READ COMMITTED, with no unique constraint behind it.</li>
+  <li><strong>A remote call (payment gateway, email) inside a transaction</strong> that holds row locks.</li>
+  <li><strong>Retrying an optimistic-lock failure inside the same failed transaction</strong>, instead of re-running the use case from a fresh load.</li>
+  <li><strong>Returning entities from controllers</strong>: N+1 during JSON writing, leaked fields, infinite recursion, mass assignment.</li>
+  <li><strong>Leaving open-in-view on</strong> and never noticing the queries it runs while rendering.</li>
+  <li><strong><code>PATCH status</code> for lifecycle changes</strong>, and 500 or 200 for business refusals.</li>
+  <li><strong>Forgetting indexes on foreign key columns</strong>; PostgreSQL does not add them for you.</li>
+  <li><strong>Trusting a cache to decide</strong> whether a seat is free.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why is <code>Money</code> two columns of <code>bookings</code> and not its own table?</summary>
+<p>A value object has no identity: two ₹250 amounts are interchangeable, and a total belongs to exactly one booking.
+A table would add an id it does not need, a join on every read and orphan rows on delete. Its columns
+(<code>total_amount numeric(10,2)</code>, <code>total_currency char(3)</code>) live in the owner's row, mapped with
+<code>@Embeddable</code> and <code>@Embedded</code>.</p></details>
+
+<details class="check"><summary>A booking line has a price. Why does that change the mapping from <code>@ManyToMany</code> to an entity?</summary>
+<p>A pure join table holds only the two foreign keys. Once the link has data of its own (the price, an active flag),
+it is an association class: a table with its own columns, and in JPA its own entity with <code>@ManyToOne</code> to
+each side. <code>@ManyToMany</code> has nowhere to put the price.</p></details>
+
+<details class="check"><summary>Two requests run <code>SELECT … WHERE seat_no = 'F7' AND active</code>, both get 0 rows, and both insert, each in a transaction. What does the transaction protect here, and what stops the double booking?</summary>
+<p>The transaction makes each request's writes all-or-nothing; at READ COMMITTED it does not stop both checks from
+seeing "free". The partial unique index on <code>(show_id, seat_no) WHERE active</code> stops it: the second insert waits
+for the first commit and then fails with a unique violation. (A lock on a shared row, or SERIALIZABLE with retries,
+also works.)</p></details>
+
+<details class="check"><summary>What SQL does <code>@Version</code> add, and what should happen when it changes 0 rows?</summary>
+<p><code>update bookings set …, version = ? where id = ? and version = ?</code>, with the new version and the version
+read at load time. 0 rows means someone else committed first; JPA throws <code>OptimisticLockException</code> (Spring:
+<code>ObjectOptimisticLockingFailureException</code>). Either re-run the whole use case from a fresh load, or report 409
+or 412 so the person can reload and decide again.</p></details>
+
+<details class="check"><summary>Why does <code>EXCLUDE USING gist (screen_id WITH =, tstzrange(starts_at, ends_at) WITH &amp;&amp;)</code> need <code>btree_gist</code>?</summary>
+<p>An exclusion constraint is backed by a GiST index, and GiST has no built-in operator class for <code>=</code> on a
+plain <code>bigint</code>. The <code>btree_gist</code> extension adds one; without it, PostgreSQL refuses the
+<code>CREATE TABLE</code>. The range part (<code>&amp;&amp;</code> on <code>tstzrange</code>) works with GiST out of the
+box.</p></details>
+
+<details class="check"><summary>Where does <code>@Transactional</code> go, and why not on the repository?</summary>
+<p>On the application service's use-case method, so everything one use case changes commits or rolls back together.
+On the repository, each <code>save</code> would be its own transaction, and a use case that saves two things could
+half-succeed.</p></details>
+
+<details class="check"><summary>The desk cancels with <code>If-Match: "3"</code> but the booking is at version 4. Which status, and why not 409?</summary>
+<p>412 Precondition Failed: the request carried a precondition (the version it read), and it is false. 409 is for a
+request that conflicts with the current state on its own merits, such as cancelling a booking that is already
+cancelled. Some teams use 409 for both; say which rule you use.</p></details>
+
+<details class="check"><summary>Payments move to their own service. Which three things from this page stop working between bookings and payments, and what replaces each?</summary>
+<p>The foreign key (replaced by an id with no database check), the shared transaction (replaced by local transactions
+plus events from an outbox, and a saga with compensations), and joins (replaced by API calls or a read model built
+from events).</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Primary key</dt><dd>The column or columns whose value picks out exactly one row, for the row's whole life.</dd>
+  <dt>Natural key</dt><dd>A real-world value that is already unique, such as an email or a currency code.</dd>
+  <dt>Surrogate key</dt><dd>A made-up id with no meaning outside the database: an identity number or a UUID.</dd>
+  <dt>Identity column</dt><dd>A <code>bigint</code> column the database fills with 1, 2, 3… on insert (<code>GENERATED ALWAYS AS IDENTITY</code>).</dd>
+  <dt>UUID</dt><dd>A 128-bit id that any program can generate without asking the database; version 7 UUIDs are ordered by time.</dd>
+  <dt>Foreign key</dt><dd>A column whose value must match the key of a row in another table.</dd>
+  <dt>Join table</dt><dd>A table with one row per pair, linking two tables in a many-to-many relationship.</dd>
+  <dt>Association class</dt><dd>A link between two classes that has data of its own; it becomes a table with its own columns.</dd>
+  <dt>Embeddable / embedded</dt><dd>JPA's names for a value class stored as columns of its owner, and the field that holds it.</dd>
+  <dt>Ordinal</dt><dd>An enum constant's position in its list, counting from 0; storing it is fragile.</dd>
+  <dt>Discriminator</dt><dd>A column that says which subclass a row belongs to, in single-table inheritance.</dd>
+  <dt>Single table / joined / table per class</dt><dd>The three ways to store a class hierarchy: one table with nullable columns, a parent table plus one table per subclass, or one complete table per concrete class.</dd>
+  <dt>Aggregate, root</dt><dd>A group of objects kept consistent together, changed only through one entry object, the root.</dd>
+  <dt>Repository</dt><dd>An object that looks like a collection of aggregates: add, find by id, find by a rule.</dd>
+  <dt>Transaction</dt><dd>A group of database statements that all take effect or none do.</dd>
+  <dt>Application service</dt><dd>The class with one method per use case; it loads aggregates, calls them, saves them, and owns the transaction.</dd>
+  <dt>Isolation level</dt><dd>How much a transaction sees of others running at the same time; PostgreSQL's default is READ COMMITTED.</dd>
+  <dt>Check-then-act</dt><dd>Reading a condition and acting on it in two steps, so another writer can slip in between.</dd>
+  <dt>N+1 problem</dt><dd>One query for a list, then one more query for each item in it.</dd>
+  <dt>Lazy loading</dt><dd>Reading related data from the database only when code first touches it.</dd>
+  <dt>Open-in-view</dt><dd>A Spring Boot setting, on by default, that keeps the database session open while the HTTP response is written.</dd>
+  <dt>Lost update</dt><dd>A write based on data that someone else changed after you read it, which silently undoes their change.</dd>
+  <dt>Optimistic locking</dt><dd>No lock while reading; at write time, check a version and fail if it moved.</dd>
+  <dt>Pessimistic locking</dt><dd>Lock the row while deciding (<code>SELECT … FOR UPDATE</code>), so others wait.</dd>
+  <dt>Constraint</dt><dd>A rule the database checks on every write: <code>NOT NULL</code>, <code>CHECK</code>, <code>UNIQUE</code>, foreign key, exclusion.</dd>
+  <dt>Partial index</dt><dd>An index over only the rows that match its <code>WHERE</code> clause.</dd>
+  <dt>Exclusion constraint</dt><dd>A PostgreSQL rule that no two rows match on all the given operators, such as "same screen and overlapping time".</dd>
+  <dt>Resource</dt><dd>A thing with a URL that clients read and change with HTTP methods.</dd>
+  <dt>Command endpoint</dt><dd>An endpoint that names an action on a resource, such as <code>POST /bookings/{id}/cancel</code>.</dd>
+  <dt>Problem details</dt><dd>The standard JSON error body (RFC 9457): type, title, status, detail.</dd>
+  <dt>DTO</dt><dd>Data transfer object: a plain record shaped for one request or response.</dd>
+  <dt>Pagination</dt><dd>Returning a long list one page at a time, by offset or by a cursor after the last row seen.</dd>
+  <dt>ETag / If-Match</dt><dd>A response header naming the version of what was read, and a request header that says "only if it is still this version".</dd>
+  <dt>High-level design</dt><dd>Decisions about services, databases and how they talk; low-level design is the classes and tables inside one.</dd>
+  <dt>Transactional outbox</dt><dd>Writing an event as a row in the same transaction as the change, for a relay to publish later.</dd>
+  <dt>Saga</dt><dd>A use case split into local transactions in several services, with compensating steps when a later one fails.</dd>
+  <dt>Read model</dt><dd>A copy of data shaped for one kind of read, kept up to date from the write side.</dd>
+  <dt>CQRS</dt><dd>Command query responsibility segregation: separate models for writing and for reading.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="12-contracts-testing.html"><div class="dir">← Previous</div><div class="name">12 · Contracts, errors, extensibility and testing</div></a>
+  <a class="next" href="20-vending-machine.html"><div class="dir">Next →</div><div class="name">Part 2 · Vending machine</div></a>
+</div>
+
+</div>
+</body>
+</html>
