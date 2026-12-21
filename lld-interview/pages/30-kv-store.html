@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>30 · Design an in-memory key-value store — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/30-kv-store.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design an in-memory key-value store</h1>
+<p class="subtitle">A map from keys to values sounds like one line of code. This problem adds what real stores need:
+keys that expire, transactions you can roll back (also nested ones), many clients at once that must not see each
+other's half-done work, and a backup that reads a consistent picture while writes continue.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Redis · etcd · embedded stores (LevelDB, RocksDB) · in-process caches</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design an in-memory key-value store with transactions">
+<p><strong>The problem.</strong> Several services in one process share settings, counters and one-time passwords.
+Today each keeps its own <code>HashMap</code>, and the bugs are familiar: two threads add to the same counter and one
+addition is lost; a transfer of credit between two accounts is seen half done by a report; a one-time password never
+goes away. Design an in-memory key-value store that these services use as a library. Keys and values are strings.</p>
+<p><strong>Requirements.</strong> What the store must do:</p>
+<ul>
+  <li><code>SET key value</code>, <code>GET key</code>, <code>DELETE key</code>. A missing key reads as "no value".</li>
+  <li>A key can be given a time to live; after it, the key reads as missing.</li>
+  <li><code>BEGIN</code>, <code>COMMIT</code> and <code>ROLLBACK</code> group writes. Transactions can be nested:
+  <code>ROLLBACK</code> undoes only the innermost open <code>BEGIN</code>.</li>
+  <li>Inside a transaction, <code>GET</code> sees that transaction's own writes.</li>
+  <li>Many clients (threads) use the store at the same time. No client ever sees another's uncommitted writes, or
+  half of a committed multi-key transaction.</li>
+  <li>Two clients that read a value, change it and write it back must not lose each other's update.</li>
+  <li>A backup job can read every key as of one moment, without stopping the writers.</li>
+  <li>After a crash, the store can be rebuilt with every committed transaction, and with no partial one.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Reads are far more frequent than writes and should not wait for each other.</li>
+  <li>A long-running reader (the backup) never blocks writers.</li>
+  <li>Memory stays close to "one copy of each value" when no backup is running.</li>
+  <li>New expiry rules, storage and value types can be added without rewriting the core.</li>
+</ul>
+<p><strong>Out of scope.</strong> Several machines, replication and a network server: those are the distributed
+version, a system design question. A memory limit with eviction (problem 26 covers it). You have about 45 minutes:
+questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A <b>MemoryStore</b> maps each key to a chain of immutable <b>Version</b>s (value, expiry deadline, the
+  <b>commit number</b> that made it). A write never changes a version: it puts a new one in front. A
+  <b>Transaction</b> is a <b>stack of write-sets</b>, one per <code>BEGIN</code>: <code>GET</code> looks in its own
+  write-sets first, <code>ROLLBACK</code> throws the top one away, an inner <code>COMMIT</code> merges it into the
+  level below. The outermost <code>COMMIT</code> is <b>optimistic</b>: under the store's write lock it checks that every
+  key the transaction read is still at the version it saw. Then it writes one record to the <b>write-ahead log</b>,
+  installs the new versions and bumps the commit number, so readers see all of it or none. Short reads share a <b>read lock</b>.
+  A <b>Snapshot</b> is only a commit number: it reads the versions at or before it, and old versions are kept while
+  someone needs them. Writes are <b>Command</b> objects, which also undo themselves in the classic single-client
+  design.</p>
+  <div class="facts">
+    <div class="fact"><b>1 record</b><span>in the log per committed transaction, written before the change is applied.</span></div>
+    <div class="fact"><b>1 number</b><span>is all a snapshot costs to take: the last commit it can see.</span></div>
+    <div class="fact"><b>0 locks</b><span>held while a transaction or a backup reads; only commits take the write lock.</span></div>
+    <div class="fact"><b>N + 1</b><span>versions at most per key, with N readers open; 1 when nobody reads.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-30">in-memory key-value
+  store</a> (page 01). Patterns, each reminded where it is used: <a href="08-behavioural-patterns.html#command">command</a>
+  and <a href="08-behavioural-patterns.html#undo-redo">undo with commands</a>,
+  <a href="08-behavioural-patterns.html#memento">memento</a> and
+  <a href="08-behavioural-patterns.html#command-vs-memento">command versus memento</a>,
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08);
+  <a href="07-structural-patterns.html#decorator">decorator</a> and <a href="07-structural-patterns.html#proxy">proxy</a>
+  (page 07). Lifecycles: <a href="10-state-lifecycles.html#sm-words">state machines</a> (page 10). Threads:
+  <a href="11-concurrency.html#tool-rw">read-write locks</a>, <a href="11-concurrency.html#optimistic">optimistic
+  locking with versions</a>, <a href="11-concurrency.html#imm-cow">copy-on-write</a> and
+  <a href="11-concurrency.html#imm-snapshot">publishing an immutable snapshot</a> (page 11). Testing:
+  <a href="12-contracts-testing.html#testing">tests with real threads</a> (page 12). Expiry and eviction are taught in
+  <a href="26-lru-cache.html#expiry">problem 26</a>; this page reuses them. For the storage side, the DSA track has
+  <a href="../../dsa-interview/pages/30-storage-engines.html#wal">write-ahead logs and LSM trees</a>, and the Design
+  Atlas has a <a href="../../cb-sys-design/docs/system-design/systems/kv-store.html">distributed key-value store</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Build a key-value store" can mean a <code>HashMap</code> with a wrapper or a small database. The questions decide
+  which (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts this way). Write the
+  answers down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>What types are values? Strings only, or lists, sets, counters?</td><td>Rich types need their own commands and immutable values.</td><td>Strings. Other types are an <a href="#extensions">extension</a>.</td></tr>
+  <tr><td>Do keys expire (TTL)? Exact to the millisecond?</td><td>Decides where deadlines live and who removes dead keys.</td><td>Optional TTL per key. A key is gone the moment its deadline passes, for every reader.</td></tr>
+  <tr><td>Transactions? Nested? What does an inner COMMIT mean?</td><td>Nesting turns one undo list into a stack.</td><td>Nested. ROLLBACK undoes the innermost level; an inner COMMIT is final only when the outermost commits.</td></tr>
+  <tr><td>One client or many at the same time?</td><td>One client can change the data in place; many need isolation.</td><td>Many threads.</td></tr>
+  <tr><td>What may one client see of another's work (isolation)?</td><td>Decides write-sets versus in-place writes, and when to check for conflicts.</td><td>Never uncommitted writes; never half a commit; a commit that would overwrite a value it read stale fails and is retried.</td></tr>
+  <tr><td>Snapshots or backups while writes continue?</td><td>A naive backup either stops writers or reads a mix of old and new.</td><td>Yes: consistent snapshots that do not block writers.</td></tr>
+  <tr><td>Persistence? How much loss after a crash is acceptable?</td><td>Decides the log and how often it is forced to disk.</td><td>A write-ahead log plus periodic snapshots; no committed transaction lost (in the code, the log is a fake disk).</td></tr>
+  <tr><td>Memory limit?</td><td>Needs an eviction policy and a byte count.</td><td>No limit; eviction is an extension (problem 26).</td></tr>
+  <tr><td>One process or several machines?</td><td>Several machines means replication and consensus.</td><td>One process. Replication is handed over to system design.</td></tr>
+</table>
+</div>
+<p>
+  The isolation answer shapes the design most. If the interviewer only wants the classic single-client puzzle
+  (SET, GET, BEGIN, ROLLBACK, COMMIT typed at one console), an undo log is enough and takes ten minutes. As soon as
+  there are two clients, writes must wait somewhere private until COMMIT, and the commit needs a check. Ask early.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid2">
+  <div class="card"><h4>Client application</h4>
+    <ul><li>Set, get and delete keys; set a time to live.</li><li>Run a transaction: read, decide, write several keys, commit or roll back.</li><li>Retry when its commit conflicts with another client.</li></ul></div>
+  <div class="card"><h4>Snapshot or backup job</h4>
+    <ul><li>Take a snapshot and read every key as of that moment.</li><li>Write it out as a backup file.</li><li>Never make writers wait.</li></ul></div>
+  <div class="card"><h4>Admin</h4>
+    <ul><li>Restore the store after a crash: newest backup plus the log.</li><li>See the number of keys, versions and conflicts.</li><li>Choose the expiry policy (for example, a default TTL for a session store).</li></ul></div>
+  <div class="card"><h4>The cleaner (a timer)</h4>
+    <ul><li>Not a person: a background task.</li><li>Removes expired keys that nobody reads.</li><li>Drops old versions once no snapshot needs them.</li></ul></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: key, value, expiry, transaction, write, snapshot, log, client
+  (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). "Value with its expiry" becomes a
+  small record. "A write" becomes an object, because transactions must hold writes before applying them and the log
+  must record them. Then name what can change: the expiry rule and where the log goes. Each becomes an interface.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Store</code> (interface)</td><td>nothing</td><td>what callers see: <code>get</code>, <code>set</code>, <code>delete</code>, <code>expire</code>, <code>begin</code>, <code>snapshot</code></td></tr>
+  <tr><td><code>MemoryStore</code></td><td>key → newest <code>Version</code>, a read-write lock, the last commit number, the commit numbers open readers use</td><td>reads, the commit check, the log, installing versions, dropping old ones</td></tr>
+  <tr><td><code>Version</code> (record)</td><td>value (null for a deletion), expiry deadline, commit number, the older version</td><td>one value of one key at one moment; never changed</td></tr>
+  <tr><td><code>Transaction</code></td><td>a stack of write-sets, a read set (key → version seen), its start commit</td><td>nested BEGIN, COMMIT, ROLLBACK; reads that see its own writes</td></tr>
+  <tr><td><code>Command</code> (sealed interface), <code>SetCmd</code>, <code>DeleteCmd</code></td><td>key, value, TTL</td><td>one write as an object; <code>applyTo(map)</code> returns its undo</td></tr>
+  <tr><td><code>Snapshot</code></td><td>a commit number and a time</td><td>consistent reads while writes continue; <code>save()</code> for a backup</td></tr>
+  <tr><td><code>ExpiryPolicy</code> (interface)</td><td>a TTL, or nothing</td><td>the deadline a SET gets</td></tr>
+  <tr><td><code>Clock</code> (interface)</td><td>nothing</td><td>the time; a fake one in tests</td></tr>
+  <tr><td><code>AppendOnlyLog</code> (interface), <code>ChecksumLog</code></td><td>records; the wrapped log</td><td>the write-ahead log; a checksum per record</td></tr>
+  <tr><td><code>UndoLogDb</code></td><td>a map and a stack of undo lists</td><td>the classic one-client design, for comparison</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p30-classes" data-title="The classes of the key-value store"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. <code>MemoryStore</code> implements <code>Store</code> (dashed line, hollow triangle), asks an
+  <code>ExpiryPolicy</code> for deadlines, and writes every commit to an <code>AppendOnlyLog</code>, which
+  <code>ChecksumLog</code> implements by wrapping another log. On the left, the store owns a chain of
+  <code>Version</code>s per key (filled diamond: it owns them), and a <code>Snapshot</code> reads versions (dashed
+  arrow: it uses them). On the right, a <code>Transaction</code> owns the <code>Command</code>s it collects and
+  commits through the store, and <code>UndoLogDb</code> reuses the same commands
+  for the one-client design. The <code>Clock</code> is left out of the picture to keep it readable.
+</p>
+
+<h3 id="api">The interface callers see</h3>
+<p class="code-title">Store, and a transaction in use (Java, from KVStore.java)</p>
+<pre class="code"><code>interface Store {
+    String get(String key);                          // null when missing or expired
+    void set(String key, String value);
+    void set(String key, String value, long ttlMillis);
+    boolean delete(String key);                      // true if the key existed
+    boolean expire(String key, long ttlMillis);      // false if the key does not exist
+    Transaction begin();
+    Snapshot snapshot();
+}
+
+store.transact(tx -&gt; {                               // retried on a conflict
+    int a = Integer.parseInt(tx.get("a")), b = Integer.parseInt(tx.get("b"));
+    tx.set("a", Integer.toString(a - 10));
+    tx.set("b", Integer.toString(b + 10));
+    return null;
+}, 10);</code></pre>
+<p>
+  <code>transact</code> is the shape most callers want: "run this work as a transaction, and if another client got in
+  the way, run it again with fresh reads". A caller who wants the console behaviour uses <code>begin()</code>, and then
+  <code>get</code>, <code>set</code>, <code>begin</code>, <code>commit</code> and <code>rollback</code> on the
+  transaction.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Five flows cover the
+  requirements. A <dfn>commit number</dfn> (called <code>seq</code> in the code) counts commits: 1, 2, 3, and so on.
+  Every version carries the number of the commit that made it.
+</p>
+<figure class="viz" data-viz="p30-flows" data-title="Five flows through the store"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Set and get.</b> A plain <code>set</code> is a transaction with one write and no reads (a <dfn>blind
+  write</dfn>), so it never conflicts. The commit takes the write lock, writes the log record, puts a new version in
+  front and bumps the commit number. A <code>get</code> takes the read lock and checks the head version's deadline.</li>
+  <li><b>BEGIN, SET, SET, COMMIT.</b> Reads inside the transaction come from the store at its start commit, without a
+  lock, and each one is noted in the read set with the version seen. Writes wait in the write-set. At COMMIT the store
+  checks the read set, logs one record for all the writes, installs them with one new commit number, and only then
+  publishes that number.</li>
+  <li><b>BEGIN, SET, ROLLBACK.</b> The write-set is thrown away. Nothing in the store changed, so nothing must be put
+  back.</li>
+  <li><b>Nested BEGIN and ROLLBACK.</b> Each BEGIN pushes a write-set. GET looks from the top down. ROLLBACK pops the
+  top one only. An inner COMMIT merges the top write-set into the one below.</li>
+  <li><b>Snapshot while writes continue.</b> The snapshot records a commit number. Writers keep committing; each new
+  version goes in front, and the version the snapshot needs stays behind it. When the snapshot closes, those old
+  versions are dropped.</li>
+</ol>
+
+<h3 id="nested">Nested transactions: a stack of write-sets</h3>
+<p>
+  The classic version of this question is a console. The interviewer types commands and expects these answers:
+</p>
+<pre class="code"><code>SET a 10      OK
+BEGIN         OK
+SET a 20      OK
+GET a         20
+BEGIN         OK
+SET a 30      OK
+GET a         30
+ROLLBACK      OK          ← undoes only "SET a 30"
+GET a         20
+COMMIT        OK          ← the outermost level: now a = 20 for everyone
+GET a         20
+ROLLBACK      NO TRANSACTION</code></pre>
+<p>
+  The picture to keep in mind is a stack of pencil drafts on top of an inked page. Each BEGIN puts a new blank draft
+  on top. Writing goes on the top draft. To read a key, look down through the drafts and take the first one that
+  mentions it; if none does, read the inked page. ROLLBACK throws the top draft away. COMMIT of an inner draft copies
+  it onto the draft below. COMMIT of the last draft inks the page.
+</p>
+<p>
+  There are two ways to build it, and the console below runs both on the same commands. A <dfn>write-set</dfn> is the
+  list of writes a transaction has made but not yet applied: the drafts. An <dfn>undo log</dfn> is the other way round:
+  write straight onto the page, and remember for each write how to reverse it.
+</p>
+<figure class="viz" data-viz="p30-console" data-title="A command console with nested transactions"
+        data-hint="Type a command, tap one, or step through the classic script. Switch the design to compare."></figure>
+<p>
+  Step through the script in both designs: the outputs are identical, line for line. What differs is where the
+  uncommitted values live. With write-sets the store panel does not move until the last COMMIT; with an undo log it
+  changes at every SET, and ROLLBACK has to run the undo commands backwards. The second design is fine for one client.
+  With two, the other client would read a value that may still be rolled back: a <dfn>dirty read</dfn>. That is why the
+  real store uses write-sets.
+</p>
+<p class="code-title">Transaction: the stack of write-sets (Java)</p>
+<pre class="code"><code>private final Deque&lt;LinkedHashMap&lt;String, Command&gt;&gt; levels = new ArrayDeque&lt;&gt;();   // top first
+
+String get(String key) {
+    for (Map&lt;String, Command&gt; level : levels) {          // own writes first, newest level first
+        Command c = level.get(key);
+        if (c != null) return c instanceof SetCmd s ? s.value() : null;   // a DeleteCmd hides the key
+    }
+    return store.readAt(key, startSeq, reads);           // the store at our start; noted in the read set
+}
+
+int begin() { levels.push(new LinkedHashMap&lt;&gt;()); return levels.size(); }
+
+int commit() {
+    if (levels.size() &gt; 1) {                             // inner COMMIT: merge into the level below
+        Map&lt;String, Command&gt; top = levels.pop();
+        levels.peek().putAll(top);
+        return levels.size();
+    }
+    store.commit(this, reads, levels.peek().values());   // outermost: check, log, apply
+    return 0;
+}
+
+int rollback() { levels.pop(); return levels.size(); }   // 0 means the transaction is over</code></pre>
+<p>
+  A <dfn>tombstone</dfn> is a marker that says "this key is deleted". Inside a write-set it is the
+  <code>DeleteCmd</code>: without it, a GET after DELETE would fall through to the store and find the old value. In
+  the store it is a <code>Version</code> whose value is null.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-command">Command: writes as objects, with undo</h3>
+<p>
+  What goes wrong without it: a transaction must hold writes it has not applied, the log must record them, and the
+  undo design must reverse them. If a write is only a method call (<code>map.put(k, v)</code>), there is nothing to hold,
+  record or reverse. The <a href="08-behavioural-patterns.html#command">command</a> pattern (page 08) turns each
+  request into an object, like an order slip in a restaurant: it can wait in a queue, be copied into a book, or be
+  cancelled. Here a write is a <code>SetCmd</code> or a <code>DeleteCmd</code>, and the same objects serve three jobs.
+</p>
+<p class="code-title">The commands, with undo (Java)</p>
+<pre class="code"><code>sealed interface Command permits SetCmd, DeleteCmd {
+    String key();
+    Command applyTo(Map&lt;String, String&gt; data);           // apply, and return the command that undoes it
+}
+record SetCmd(String key, String value, long ttlMillis) implements Command {
+    public Command applyTo(Map&lt;String, String&gt; data) {
+        String old = data.put(key, value);
+        return old == null ? new DeleteCmd(key) : new SetCmd(key, old, 0);
+    }
+}
+record DeleteCmd(String key) implements Command {
+    public Command applyTo(Map&lt;String, String&gt; data) {
+        String old = data.remove(key);
+        return old == null ? new DeleteCmd(key) : new SetCmd(key, old, 0);   // nothing deleted: undo is a no-op
+    }
+}</code></pre>
+<p>
+  In <code>UndoLogDb</code>, each write runs <code>applyTo</code> at once and pushes the returned undo onto the top
+  level's list; ROLLBACK runs that list backwards (<a href="08-behavioural-patterns.html#undo-redo">page 08's undo and
+  redo</a> is the same idea). The order matters: <code>SET a 20</code> then <code>SET a 30</code> records
+  "undo: SET a 10" then "undo: SET a 20", and running them newest first ends at 10.
+</p>
+<p>
+  When not to add it: a store with no transactions, no log and no undo needs no command objects; a method call is
+  enough. Here all three requirements are present.
+</p>
+
+<h3 id="pattern-memento">Memento for snapshots, and why not for transactions</h3>
+<p>
+  A <a href="08-behavioural-patterns.html#memento">memento</a> (page 08) captures an object's state so it can be
+  restored or read later, without exposing the object's insides. A <code>Snapshot</code> is a memento of the whole
+  store: callers can read it and save it, but cannot see versions or locks.
+</p>
+<p>
+  The obvious memento is a full copy: <code>new HashMap&lt;&gt;(data)</code>. For a snapshot that a backup takes
+  once an hour, a copy might be acceptable, though it costs O(n) time and memory and must be made under a lock (or
+  it is not consistent). For transactions it is the wrong tool. A transaction that saves a full copy at BEGIN and
+  restores it at ROLLBACK costs O(n) for every BEGIN, where n is every key in the store, even if the transaction
+  touches two keys. Worse, restoring the copy would also undo other clients' commits made in the meantime. Commands
+  cost O(k) for k writes: the transaction pays only for what it changes.
+  <a href="08-behavioural-patterns.html#command-vs-memento">Page 08 compares the two</a> in general; this problem is
+  the textbook case for "command for undo, memento for checkpoints".
+</p>
+
+<h3 id="pattern-cow">Copy-on-write versions: a cheap memento</h3>
+<p>
+  <dfn>Copy-on-write</dfn> means: never change shared data in place; make a new copy of the part you change and switch
+  to it (<a href="11-concurrency.html#imm-cow">page 11</a>). Done for the whole map, every write would copy every key.
+  Done per key, it costs one small object per write: the new <code>Version</code> goes in front of the old one, and the
+  old one is not touched. Anyone holding the old one (a snapshot, a transaction) keeps reading it safely, because it
+  never changes. This is the per-key form of <a href="11-concurrency.html#imm-snapshot">publishing an immutable
+  snapshot</a>.
+</p>
+<p class="code-title">Version: one immutable link in a chain (Java)</p>
+<pre class="code"><code>record Version(String value, long expiresAt, long seq, Version older) {
+    boolean liveAt(long now) { return value != null &amp;&amp; (expiresAt == 0 || now &lt; expiresAt); }
+    Version visibleAt(long readSeq) {                    // newest version committed at or before readSeq
+        Version v = this;
+        while (v != null &amp;&amp; v.seq &gt; readSeq) v = v.older;
+        return v;
+    }
+}</code></pre>
+<p>
+  The idea has a name in databases: <dfn>multi-version concurrency control</dfn> (MVCC), keeping several versions of a
+  row so readers see a fixed moment while writers continue. PostgreSQL keeps old row versions until
+  <code>VACUUM</code> removes them (the Atlas page on <a href="../../docs/sql/mvcc-vacuum.html">MVCC and vacuum</a>);
+  etcd keeps a revision number per change and old revisions until it compacts them; LevelDB and RocksDB snapshots are
+  sequence numbers. The fork-based snapshot of Redis (below) gets the same effect from the operating system's
+  copy-on-write of memory pages.
+</p>
+
+<h3 id="pattern-strategy">Strategy for expiry</h3>
+<p>
+  Different users of the store want different deadlines: a cache of one-time passwords gives each key its own TTL,
+  while a session store wants "30 minutes for every key unless told otherwise". A
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08) puts that rule behind an interface, so the
+  store calls <code>expiry.deadline(cmd, now)</code> and does not care which rule it is.
+</p>
+<pre class="code"><code>interface ExpiryPolicy {
+    long deadline(SetCmd cmd, long now);                 // 0 = never expires
+    static ExpiryPolicy explicitOnly() { return (c, now) -&gt; c.ttlMillis() &gt; 0 ? now + c.ttlMillis() : 0; }
+    static ExpiryPolicy defaultTtl(long ms) { return (c, now) -&gt; now + (c.ttlMillis() &gt; 0 ? c.ttlMillis() : ms); }
+}</code></pre>
+<p>
+  Removing expired keys is the second half. The store checks the deadline on every read (<dfn>lazy expiry</dfn>), and
+  a cleaner calls <code>sweep()</code> now and then to remove keys nobody reads. Problem 26 explains
+  <a href="26-lru-cache.html#expiry">lazy expiry plus a sweep</a> and why large stores sample keys instead of scanning
+  all of them; this page does not repeat it. One detail is new here: the deadline is an absolute time written into the
+  log, so replaying the log after a restart does not give a key a fresh TTL.
+</p>
+
+<h3 id="pattern-decorator">Decorator for the log, and why the WAL is not a proxy</h3>
+<p>
+  A <dfn>write-ahead log</dfn> (WAL) is a file of records where every change is written <b>before</b> it is applied.
+  After a crash, replaying the log rebuilds the state; the DSA page on
+  <a href="../../dsa-interview/pages/30-storage-engines.html#wal">storage engines</a> shows how databases use one.
+  Here the log is an <code>AppendOnlyLog</code> interface: <code>append(record)</code> and <code>readAll()</code>.
+</p>
+<p>
+  <code>ChecksumLog</code> is a <a href="07-structural-patterns.html#decorator">decorator</a> (page 07): it implements
+  the same interface, wraps another log, puts a CRC32 checksum in front of each record, and when reading stops at the
+  first record whose checksum fails. A crash in the middle of a write leaves half a record at the end of the file; the
+  decorator turns that into "the last commit never happened", which is the truth. The raw log does not know about
+  checksums, and a test log can be wrapped the same way.
+</p>
+<p>
+  The tempting alternative is a <a href="07-structural-patterns.html#proxy">proxy</a> or decorator around the whole
+  store: <code>LoggingStore implements Store</code> that logs each <code>set</code> and then calls the real store. It
+  works for a store without transactions. With them, it breaks: the record must be written after the conflict check
+  (or a refused transaction would be in the log) and before the versions are installed, all inside the commit lock.
+  Only the store's commit method stands at that point. So the store takes the log as a constructor argument, with a
+  <code>NoLog</code> <a href="09-modern-patterns.html#null-object">null object</a> when nothing is kept, and the
+  decorator wraps the log, not the store.
+</p>
+<p class="code-title">ChecksumLog: a decorator around any log (Java)</p>
+<pre class="code"><code>static final class ChecksumLog implements AppendOnlyLog {
+    private final AppendOnlyLog inner;
+    ChecksumLog(AppendOnlyLog inner) { this.inner = inner; }
+    public void append(String record) { inner.append(crc(record) + " " + record); }
+    public List&lt;String&gt; readAll() {
+        List&lt;String&gt; out = new ArrayList&lt;&gt;();
+        for (String line : inner.readAll()) {
+            int sp = line.indexOf(' ');
+            if (sp != 8 || !line.substring(0, 8).equals(crc(line.substring(9)))) break;   // torn or corrupt
+            out.add(line.substring(9));
+        }
+        return out;
+    }
+}</code></pre>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Write-sets (deferred writes) for transactions</td><td>Other clients never see uncommitted values; ROLLBACK is free.</td><td>Undo log (in-place writes): other clients see values that may be rolled back, unless every key is locked until COMMIT.</td></tr>
+  <tr><td>Optimistic commit with per-key versions</td><td>Readers never lock; conflicts are rare when clients touch different keys.</td><td>Lock every key a transaction reads until it ends: correct, but a slow client blocks others, and two clients can deadlock.</td></tr>
+  <tr><td>Versions chained per key (copy-on-write)</td><td>Snapshots cost one number; writers never wait for a backup.</td><td>Copy the whole map for a snapshot: O(n) time and memory, under a lock. Lock the store during the backup: writers stop.</td></tr>
+  <tr><td>Commands with undo</td><td>One object serves the write-set, the log and the undo design.</td><td>A full-copy memento per BEGIN: O(n) per BEGIN, and a restore would erase other clients' commits.</td></tr>
+  <tr><td>One log record per transaction, with a checksum</td><td>Replay applies a transaction whole or not at all.</td><td>One record per command: a crash between them leaves half a transaction in the log.</td></tr>
+  <tr><td>Absolute deadlines in versions and the log</td><td>Replay after a restart keeps the original expiry time.</td><td>Store the TTL: a restart would give every key its full TTL again.</td></tr>
+  <tr><td>Inner COMMIT merges into the parent</td><td>Matches SQL savepoints: an outer ROLLBACK still removes it.</td><td>Inner COMMIT writes to the store: then an outer ROLLBACK cannot undo it, and nesting means nothing.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">States: the life of a transaction</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed set of states and the events that move between them
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a>). A transaction has a small one. Its <dfn>depth</dfn> is
+  the number of open levels. BEGIN, COMMIT and ROLLBACK at depth 2 or more only change the depth; at depth 1, COMMIT
+  and ROLLBACK end the transaction.
+</p>
+<figure class="viz" data-viz="p30-states" data-title="The life of a transaction"
+        data-hint="Press BEGIN, then COMMIT or ROLLBACK. Let another client write, then COMMIT at depth 1."></figure>
+<ul>
+  <li><b>Active</b>: open at depth 1. It reads, and writes into its only write-set.</li>
+  <li><b>Nested</b>: open at depth 2 or more. Writes go to the top write-set. The picture draws one extra level; the
+  code nests to any depth, and the same arrows repeat.</li>
+  <li><b>Committed</b>: the outermost COMMIT passed the check; the writes are in the log and the store.</li>
+  <li><b>Rolled back</b>: the outermost ROLLBACK, or <code>close()</code> on a transaction still open. The store never
+  saw its writes.</li>
+  <li><b>Aborted</b>: the outermost COMMIT found that a key it read had changed. Nothing was applied. The caller starts
+  a new transaction; <code>transact()</code> does that in a loop.</li>
+</ul>
+<p>
+  The three end states are final: any further call throws <code>IllegalStateException</code>. In each of them the
+  transaction also stops being a reader, so the store may drop the old versions it was holding. That is why
+  <code>Transaction</code> implements <code>AutoCloseable</code>: a <code>try</code>-with-resources block guarantees the
+  release even when the work throws.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: many clients, one store</h2>
+<p>
+  Eight threads run transactions while a report reads two accounts and a backup reads everything. What do they share?
+</p>
+<ul>
+  <li><b>The map of keys to versions</b>, read by everyone and changed by commits and the cleaner.</li>
+  <li><b>The last commit number</b>, which decides what a new reader sees.</li>
+  <li><b>The set of open readers</b> (snapshots and transactions, by the commit they read at), which decides which old
+  versions must be kept.</li>
+  <li><b>The log</b>, appended to by commits.</li>
+</ul>
+<p>
+  A transaction's own write-sets and read set are not shared: one transaction object belongs to one thread, like a
+  database connection.
+</p>
+
+<h3 id="locking">One lock, lock striping, or a read-write lock</h3>
+<p>
+  Three choices, from simple to clever (<a href="11-concurrency.html#granularity">page 11</a> calls this lock
+  granularity):
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>How it works</th><th>Good</th><th>Bad</th></tr>
+  <tr><td>One global lock</td><td>Every get, set and commit takes the same lock.</td><td>Correct at once; multi-key commits are atomic for free.</td><td>Readers wait for each other and for writers, even on different keys.</td></tr>
+  <tr><td>Lock striping</td><td>N locks; a key uses lock <code>hash(key) mod N</code>.</td><td>Single-key operations on different stripes run in parallel.</td><td>A transaction over several keys must take several stripes, always in the same order, or two can deadlock. Problem 26 shows <a href="26-lru-cache.html#striping">striping for a cache</a>, which has no multi-key work.</td></tr>
+  <tr><td><a href="11-concurrency.html#tool-rw">Read-write lock</a></td><td>Many readers hold the read lock together; a writer holds the write lock alone.</td><td>Reads, which are most of the traffic, never wait for each other.</td><td>A long reader holds up every writer. Fixed here by letting long readers read without the lock (below).</td></tr>
+</table>
+</div>
+<p>
+  This store uses a <code>ReentrantReadWriteLock</code>. <code>get</code> and <code>getAll</code> take the read lock.
+  A commit takes the write lock, and inside it checks, logs, installs every new version and bumps the commit number.
+  So a reader under the read lock sees either all of a commit or none of it: never a = 90 with b still 100. A single
+  global lock would be just as correct, and is the right first answer in an interview; say that, then offer the
+  read-write lock as the step for read-heavy loads.
+</p>
+
+<h3 id="isolation">Isolation: who sees what</h3>
+<p>
+  <dfn>Isolation</dfn> is the rule for what one client may see of another client's work while both run. Two rules are
+  enough for this problem:
+</p>
+<ul>
+  <li><b>A transaction sees its own writes.</b> Its GET looks in its write-sets first: the write-set is laid over the
+  store like a transparent sheet over a page.</li>
+  <li><b>Nobody else sees them before COMMIT.</b> They sit in the write-set, not in the store. Other clients read
+  committed versions only: no dirty reads.</li>
+</ul>
+<p>
+  One problem is left. Client A reads x = 10, plans to write 11, and meanwhile client B commits x = 50. If A now
+  commits 11, B's update is gone, and A's "+1" was based on a stale value: a <dfn>lost update</dfn>. Locks could
+  prevent it, by making B wait until A ends. The cheaper fix, when conflicts are rare, is
+  <a href="11-concurrency.html#optimistic">optimistic locking</a> (page 11): A remembers the version of each key it
+  read, and its commit is refused if any of them changed.
+</p>
+<figure class="viz" data-viz="p30-isolation" data-title="Two clients, one in a transaction"
+        data-hint="Pick what client B does and whether COMMIT checks versions, then play."></figure>
+<p class="code-title">MemoryStore.commit: check, log, install, publish (Java)</p>
+<pre class="code"><code>void commit(Transaction tx, Map&lt;String, ReadMark&gt; reads, Collection&lt;Command&gt; writes) {
+    rw.writeLock().lock();
+    try {
+        long now = clock.millis();
+        for (Map.Entry&lt;String, ReadMark&gt; r : reads.entrySet()) {          // 1. optimistic check
+            Version head = data.get(r.getKey());
+            long headSeq = head == null ? 0 : head.seq();
+            boolean live = head != null &amp;&amp; head.liveAt(now);
+            if (headSeq != r.getValue().seq() || live != r.getValue().live()) {
+                conflicts.incrementAndGet();
+                throw new ConflictException(r.getKey());
+            }
+        }
+        if (writes.isEmpty()) return;
+        long next = seq + 1;
+        List&lt;String[]&gt; ops = new ArrayList&lt;&gt;();
+        for (Command c : writes) {
+            switch (c) {
+                case SetCmd s -&gt; ops.add(new String[] {"SET", s.key(), s.value(), Long.toString(expiry.deadline(s, now))});
+                case DeleteCmd d -&gt; ops.add(new String[] {"DEL", d.key()});
+            }
+        }
+        log.append(encode(next, ops));                                       // 2. write-ahead: log first
+        tx.release();                                                         // its own start no longer holds old versions
+        apply(next, ops);                                                     // 3. install new versions
+        seq = next;                                                           // 4. publish (still under the lock)
+    } finally { rw.writeLock().unlock(); }
+}</code></pre>
+<p>
+  Two details. The check also compares "was it live?": a key that expired after the transaction read it counts as
+  changed, the same choice Redis makes for <code>WATCH</code>. And the check runs only on keys the transaction
+  <b>read</b>. Two transactions that both write x without reading it do not conflict; the later commit wins, which is
+  what "set x to 5" means.
+</p>
+<p>
+  What level of isolation is this? Every transaction reads from one fixed commit (its start), so its reads are
+  consistent with each other: that is <dfn>snapshot isolation</dfn>. On top, the commit checks that everything it read
+  is still current at the moment it commits. A transaction that passes behaves as if it ran alone at that moment, which
+  is the strongest level, <dfn>serializable</dfn>. Snapshot isolation alone allows an anomaly called write skew (two
+  transactions each read both keys and each write a different one); the read-set check refuses the second of them. The
+  Atlas page on <a href="../../docs/sql/isolation-levels.html">isolation levels</a> names the levels and their anomalies.
+</p>
+
+<h3 id="snapshots">Snapshots that do not stop writers</h3>
+<p>
+  A backup reads a million keys, one by one. If it reads the live map, a transfer that commits between its read of
+  a and its read of b is counted twice or not at all. If it locks the store, writers wait for the whole backup. The
+  versions solve it: a snapshot registers the last commit number (a moment under the read lock), and then reads, with
+  no lock at all, the newest version of each key at or before that number. Writers keep putting new versions in front.
+</p>
+<figure class="viz" data-viz="p30-cow" data-title="A backup reads while a writer moves money"
+        data-hint="Start a backup, then mix writer transfers with backup reads. Switch to overwrite in place and do the same."></figure>
+<p>
+  The cost is memory, and only while someone reads. Each commit keeps, for each key it changes, the versions open
+  readers need: for every open reader, the newest version at or before its commit number. So a key never has more than
+  (open readers + 1) versions, and exactly one when nobody reads.
+</p>
+<p class="code-title">Registering a reader, and keeping only what readers need (Java)</p>
+<pre class="code"><code>private long register() {                      // snapshots and transactions call this once
+    rw.readLock().lock();                       // no commit is halfway while we read seq
+    try {
+        synchronized (readers) { readers.merge(seq, 1, Integer::sum); }
+        return seq;
+    } finally { rw.readLock().unlock(); }
+}
+
+/* For each open reader (newest first), keep the newest version at or below its commit number. */
+static Version prune(Version chain, long[] readersDesc) {
+    List&lt;Version&gt; keep = new ArrayList&lt;&gt;();
+    int i = 0;
+    for (Version v = chain; v != null &amp;&amp; i &lt; readersDesc.length; v = v.older()) {
+        boolean needed = false;
+        while (i &lt; readersDesc.length &amp;&amp; readersDesc[i] &gt;= v.seq()) { needed = true; i++; }
+        if (needed) keep.add(v);
+    }
+    Version out = null;
+    for (int j = keep.size() - 1; j &gt;= 0; j--) { Version v = keep.get(j); out = new Version(v.value(), v.expiresAt(), v.seq(), out); }
+    return out;
+}</code></pre>
+<p>
+  Why is a lock-free read safe? Versions are records with final fields, so a thread that finds one sees it whole. The
+  map is a <code>ConcurrentHashMap</code>, whose <code>get</code> needs no lock. And a version a registered reader
+  needs is never dropped until that reader unregisters. Transactions read the same way, at their start commit, which is
+  what gives them a consistent view.
+</p>
+<p>
+  The first version of the code kept every version newer than the oldest reader. A real-thread test with one snapshot
+  held open during thousands of transfers grew chains to thousands of versions, and in Python the recursive copy
+  overflowed the stack. Keeping one version per reader fixed both. That is the kind of bug only a test with real threads and a
+  long-lived reader finds.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>No lost increments:</b> 8 threads wait on a latch, then
+  each runs 1,000 transactions that read a counter, add one and write it back, through <code>transact</code>. The
+  counter must end at exactly 8,000, whatever the number of conflicts (it varies from run to run). <b>Never half a
+  transfer:</b> 4 writer threads each run 2,000 transfers between four accounts of 1,000, while 4 reader threads sum the
+  four accounts in a loop, by <code>getAll</code> under the read lock, through a snapshot, and inside a transaction.
+  Every sum must be 4,000. A snapshot taken before the writers start, and held open throughout, must still read 1,000
+  for each account at the end, with only 8 versions kept (two per key); after it closes, 4. The Python file runs the
+  same checks with fewer iterations.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p30-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Persistence: an append-only log plus periodic snapshots.</b> The code already has both halves. Recovery
+  loads the newest saved snapshot (its commit number is inside it) and replays every log record with a higher number.
+  A <code>SnapshotJob</code> is new: it saves a snapshot every few minutes and then cuts the log records the snapshot
+  covers, or the log grows forever. <code>AppendOnlyLog</code> changes into a real file, with a rule for forcing it to
+  disk. <dfn>fsync</dfn> is the call that waits until the data is on the disk, not only in the operating system's
+  memory. Forcing after every record is safest and slowest; once a second is a common middle.</li>
+  <li><b>LRU eviction under a memory limit.</b> New: an <code>EvictionPolicy</code>, the strategy problem 26 builds
+  (<a href="26-lru-cache.html#pattern-strategy">LRU, LFU</a>). Changed: <code>MemoryStore</code> counts bytes and, before
+  a commit would pass the limit, deletes the policy's victim. The policy must also hear about reads, which now happen
+  without a lock, so it needs its own small lock or a sampled approximation.</li>
+  <li><b>Data types: lists, sets, counters with atomic increment.</b> New: a sealed <code>Value</code> family.
+  Changed: <code>Version</code> holds a Value, and <code>Command</code> gains kinds such as <code>Incr</code>,
+  <code>LPush</code>, <code>SAdd</code>, applied inside the commit lock. <code>INCR</code> then needs no transaction and
+  can never conflict: the read and the write happen in one step under the lock. Values must be immutable (a new list per
+  change), or a snapshot would see a list change under it.</li>
+  <li><b>WATCH and compare-and-set.</b> <code>Transaction.watch(keys)</code> puts keys in the read set without reading
+  them, so the commit fails if any of them changed; that is Redis's <code>WATCH</code>. A
+  <code>CompareAndSet(key, expected, value)</code> command does the same for one key without a transaction: inside the
+  commit lock, write only if the current value is the expected one.</li>
+  <li><b>Replication.</b> The log is already a list of committed transactions in order. A follower that reads those
+  records and applies them is a replica, and its "last commit applied" says how far behind it is. Then the hard
+  questions arrive: does a commit wait for a replica, what happens when the leader dies, may a replica serve reads.
+  Name them and hand over to system design: the Design Atlas page on
+  <a href="../../cb-sys-design/docs/system-design/systems/replication-models.html">replication models</a> and the
+  <a href="../../cb-sys-design/docs/system-design/systems/kv-store.html">distributed key-value store</a> cover them.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/30-kv-store/KVStore.java</code>, and one Python file,
+  <code>lld-interview/code-py/30-kv-store/kv_store.py</code>. Run them with <code>java -ea KVStore.java</code> and
+  <code>python3 kv_store.py</code>. The transaction, the commit, the versions, the commands and the log decorator are
+  shown above. Here are the snapshot and recovery from the log.
+</p>
+<p class="code-title">Snapshot reads, and recovery after a crash (Java)</p>
+<pre class="code"><code>String get(String key) {                                   // Snapshot: no lock
+    Version head = store.data.get(key);
+    Version v = head == null ? null : head.visibleAt(seq);
+    return v != null &amp;&amp; v.liveAt(takenAt) ? v.value() : null;   // expiry judged at the snapshot's time
+}
+
+static MemoryStore recover(SavedSnapshot base, AppendOnlyLog log, Clock clock, ExpiryPolicy expiry) {
+    MemoryStore s = new MemoryStore(clock, expiry, log);
+    base.entries().forEach((k, v) -&gt; s.data.put(k, new Version(v.value(), v.expiresAt(), base.seq(), null)));
+    s.seq = base.seq();
+    for (String rec : log.readAll()) {                     // ChecksumLog stops before a torn record
+        String[] parts = rec.split("\t", -1);
+        long at = Long.parseLong(parts[0]);
+        if (at &lt;= s.seq) continue;                         // already inside the snapshot
+        List&lt;String[]&gt; ops = new ArrayList&lt;&gt;();
+        for (int i = 1; i &lt; parts.length; ) {
+            if (parts[i].equals("SET")) { ops.add(new String[] {"SET", unescape(parts[i + 1]), unescape(parts[i + 2]), parts[i + 3]}); i += 4; }
+            else { ops.add(new String[] {"DEL", unescape(parts[i + 1])}); i += 2; }
+        }
+        s.apply(at, ops);
+        s.seq = at;
+    }
+    return s;
+}</code></pre>
+<details>
+<summary>The transaction and the commit in Python</summary>
+<pre class="code"><code>class Transaction:
+    def get(self, key: str) -&gt; str | None:
+        self._active()
+        for level in reversed(self._levels):            # own writes first, newest level first
+            c = level.get(key)
+            if c is not None:
+                return c.value if isinstance(c, SetCmd) else None
+        return self._store.read_at(key, self.start_seq, self._reads)
+
+    def commit(self) -&gt; int:
+        self._active()
+        if len(self._levels) &gt; 1:                       # inner COMMIT: merge into the level below
+            top = self._levels.pop()
+            self._levels[-1].update(top)
+            return len(self._levels)
+        try:
+            self._store.commit(self, self._reads, list(self._levels[-1].values()))
+            self.state = TxState.COMMITTED
+        except ConflictError:
+            self.state = TxState.ABORTED
+            raise
+        finally:
+            if self.state is not TxState.ACTIVE:
+                self.release()
+        return 0
+
+
+class MemoryStore:
+    def commit(self, tx, reads, writes) -&gt; None:
+        with self._lock:
+            now = self.clock.millis()
+            for key, mark in reads.items():             # 1. optimistic check
+                head = self._data.get(key)
+                head_seq = head.seq if head is not None else 0
+                live = head is not None and head.live_at(now)
+                if head_seq != mark.seq or live != mark.live:
+                    self.conflicts += 1
+                    raise ConflictError(key)
+            if not writes:
+                return
+            nxt = self._seq + 1
+            ops = []
+            for c in writes:
+                match c:
+                    case SetCmd(key=k, value=v):
+                        ops.append(("SET", k, v, str(self._expiry(c, now))))
+                    case DeleteCmd(key=k):
+                        ops.append(("DEL", k))
+            self._log.append(encode(nxt, ops))          # 2. write-ahead: log first
+            tx.release_locked()
+            self._apply(nxt, ops)                       # 3. install new versions
+            self._seq = nxt                             # 4. publish</code></pre>
+<p>Three Python details. The standard library has no read-write lock, so short reads and commits share one
+<code>threading.Lock</code>; under the GIL a read lock would let little run in parallel anyway. A snapshot copies the
+list of (key, chain) pairs under that lock, because a <code>dict</code> must not change size while another thread
+iterates it; it copies references only and reads the values afterwards. And <code>zlib.crc32</code> gives the same
+checksums as <code>java.util.zip.CRC32</code>, so both files write the same log lines.</p>
+</details>
+<p>
+  The demo <code>main</code> asserts each behaviour on this page, then runs the real-thread tests:
+</p>
+<p class="code-title">What KVStore.java prints</p>
+<pre class="code"><code>crud: set, overwrite, get, delete (true, then false), missing key -&gt; null: OK
+ttl: otp lives 5000 ms (there at 4999, gone at 5000), expire() on a live key, sweep removed 2; default-ttl policy expires sessions after 30000 ms: OK
+nested script: SET a 10, BEGIN, SET a 20, BEGIN, SET a 30, ROLLBACK -&gt; GET a = 20, COMMIT -&gt; 20, extra ROLLBACK -&gt; NO TRANSACTION; inner COMMIT then outer ROLLBACK drops x and y; same 27 outputs from the write-set store and the undo-log design: OK
+isolation: inside the transaction x = 11, outside x = 10 until COMMIT, then 11: OK
+optimistic: A read x = 10, B wrote 50, A's commit of 11 refused (no lost update); transact() retried after a second interfering write and stored 61 on attempt 2: OK
+snapshot: taken at a=b=c=d=100; then a transfer, a delete and a new key; the snapshot still reads {a=100, b=100, c=100, d=100} (8 versions kept); after close and sweep, 4 versions: OK
+wal: backup at commit 2, then 2 more commits, then a crash halfway through commit 5; replay of 4 checksummed records (torn tail ignored) rebuilt {a=x\ty, b=null, otp=777}, c never existed: OK
+     a record looks like: c63ca1c6 3 | SET | a | x\ty | 0 | DEL | b
+threads, increments: 8 threads x 1000 read-add-write transactions -&gt; counter = 8000, none lost (225 conflicts retried, varies): OK
+threads, transfers: 4 writers x 2000 two-key transfers while 4 readers summed the accounts 128995 times (varies) by read lock, snapshot and transaction: always 4000; a snapshot held throughout still reads 1000 each (8 versions kept, 4 after it closed): OK
+KVStore: OK</code></pre>
+<p>
+  The crash test is exact on every run: the fake disk writes half of the fifth record and throws, like a process
+  killed mid-write. Recovery from the backup taken at commit 2 replays commits 3 and 4, stops at the torn record, and
+  ends with exactly the state before the crash; the half-written transaction (which also tried to create key c) leaves
+  no trace.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Tables, endpoints and the log format</h2>
+<p>
+  A key-value store is usually reached over a network through a small text protocol rather than REST. Redis's
+  protocol (RESP) sends each command as an array of length-prefixed strings, so <code>SET a 10</code> travels as
+  <code>*3\r\n$3\r\nSET\r\n$1\r\na\r\n$2\r\n10\r\n</code>. A protocol like that is cheap to parse, keeps one connection
+  open per client, and fits a connection-scoped transaction: the server remembers "this connection is inside BEGIN".
+</p>
+<p>
+  REST works if the interviewer asks for it (<a href="13-classes-to-tables.html#rest">page 13</a> covers REST design),
+  but a transaction then needs its own resource, because HTTP requests carry no connection state:
+</p>
+<pre class="code"><code>PUT    /keys/user:1          {"value": "asha", "ttlMs": 60000}   → 204
+GET    /keys/user:1          → 200 {"value": "asha", "version": 8}, or 404
+DELETE /keys/user:1          → 204, or 404
+POST   /transactions         → 201 {"id": "t42", "startsAt": 8}
+PUT    /transactions/t42/keys/a   {"value": "90"}
+POST   /transactions/t42/commit   → 204, or 409 Conflict {"key": "a"}
+POST   /transactions/t42/rollback → 204
+PUT    /keys/a  If-Match: "8"     → 412 Precondition Failed if a is no longer at version 8</code></pre>
+<p>
+  The last line is compare-and-set over HTTP: the version travels as an ETag, and the server refuses a stale write.
+  A transaction resource also needs a timeout, or a client that disappears holds old versions forever.
+</p>
+<p>
+  The log is the table that matters. One line per committed transaction, with a checksum, the commit number, and the
+  writes; tabs separate the fields, and a tab or newline inside a value is escaped:
+</p>
+<pre class="code"><code>c63ca1c6 3	SET	a	x\ty	0	DEL	b
+^crc32   ^commit ^op ^key ^value ^deadline (0 = never)</code></pre>
+<p>
+  If it had to live in a relational database instead (<a href="13-classes-to-tables.html#mapping">page 13</a>):
+  <code>kv(key PK, value, expires_at, version)</code>, with an index on <code>expires_at</code> for the cleaner, and
+  compare-and-set as <code>UPDATE kv SET value = ?, version = version + 1 WHERE key = ? AND version = ?</code> (one row
+  updated means success). That is the same <a href="13-classes-to-tables.html#lock-version">version column</a> the
+  booking problems use.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A single undo list instead of a stack</strong>, so an inner ROLLBACK undoes the outer levels' writes too.</li>
+  <li><strong>Inner COMMIT writing to the store</strong>, so an outer ROLLBACK cannot remove it.</li>
+  <li><strong>Forgetting tombstones in the write-set</strong>: <code>DELETE a</code> then <code>GET a</code> inside the
+  transaction falls through to the store and returns the old value.</li>
+  <li><strong>Writing in place with many clients</strong>, so others read values that may still be rolled back.</li>
+  <li><strong>No version check on commit</strong>, so read-modify-write transactions lose updates.</li>
+  <li><strong>Publishing a multi-key commit one key at a time</strong> without a lock or a commit number, so a reader
+  sees half a transfer.</li>
+  <li><strong>A snapshot that copies the whole map under a lock</strong>, or worse, iterates the live map: the first
+  stops writers, the second is inconsistent.</li>
+  <li><strong>Keeping old versions forever</strong>, or every version newer than the oldest reader: memory grows with
+  every write while a backup runs.</li>
+  <li><strong>Storing the TTL instead of the deadline</strong>, so a restart gives every key a fresh lease.</li>
+  <li><strong>Logging after applying</strong>, so a crash in between loses a commit that clients were told succeeded.</li>
+  <li><strong>One log record per command</strong>, so a crash leaves half a transaction to replay.</li>
+  <li><strong>Sharing one transaction object between threads</strong>: its write-sets are not thread-safe. One
+  transaction per thread.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-redis-multi"><summary><span class="badge medium">medium</span> How do Redis's MULTI, EXEC and WATCH compare with your transactions? · follow-up</summary>
+<div class="sol-body">
+<p>"In Redis, <code>MULTI</code> starts queuing: each later command replies <code>QUEUED</code> instead of running.
+<code>EXEC</code> runs the whole queue in order, and no other client's command is served in the middle, because Redis
+runs commands one at a time. <code>DISCARD</code> throws the queue away. So it is like my write-set, with two
+differences. Reads inside <code>MULTI</code> are queued too, so the client cannot read a value and decide based on it
+inside the transaction. And there is no rollback: if one queued command fails at run time, for example a list command
+on a string, the others still run. Redis's documentation says that rollbacks were left out to keep Redis simple and
+fast."</p>
+<p>"For read-modify-write, Redis has <code>WATCH</code>: watch the keys, read them, then <code>MULTI</code> …
+<code>EXEC</code>. If any watched key was modified before <code>EXEC</code>, the whole transaction is not run and
+<code>EXEC</code> returns a null reply, and the client retries. That is my read-set check, with the client choosing the
+keys. According to the documentation, an expiry or an eviction counts as a modification (since version 6.0.9), the same
+choice my store makes. Newer versions also add compare-and-set options on <code>SET</code> itself; I would check the
+current docs for the exact names."</p>
+</div></details>
+
+<details class="sol" id="q-rdb-aof"><summary><span class="badge medium">medium</span> Redis has RDB and AOF persistence. Which is your design closer to? · follow-up</summary>
+<div class="sol-body">
+<p>"Both halves are in it. RDB is a point-in-time snapshot written to one compact file: Redis forks, and the child
+process writes the data while the parent keeps serving, using the operating system's copy-on-write of memory pages.
+It is good for backups and fast restarts, but anything written after the last snapshot is lost in a crash, typically
+minutes. AOF is an append-only log of every write, like my WAL. How much it can lose depends on the fsync setting:
+every write, every second (the default), or never (leave it to the operating system), so about one second at the
+default. The log is rewritten in the background when it grows too large. Redis lets you enable both, and on restart it
+uses the AOF because it is the more complete. My recovery is the combination: newest snapshot, then the log after it.
+I would double-check the version-specific details, such as how the AOF is split into files in recent versions."</p>
+</div></details>
+
+<details class="sol" id="q-isolation-level"><summary><span class="badge hard">hard</span> What isolation level do your transactions give, and what anomaly would weaker checking allow? · follow-up</summary>
+<div class="sol-body">
+<p>"Reads come from the transaction's start commit, so they are a consistent snapshot: snapshot isolation. The commit
+then checks that every key it read is still at the version it saw. So a committed transaction's reads were all still
+true at its commit moment, and it is as if it ran alone at that moment: serializable."</p>
+<p>"If I checked only keys I <b>wrote</b> (first committer wins on write conflicts, which is what plain snapshot
+isolation does), write skew becomes possible. Two doctors are on call; the rule is that at least one stays. Each
+transaction reads both, sees two on call, and takes itself off: they write different keys, so neither conflicts, and
+nobody is on call. Checking the read set refuses the second commit. The price is more conflicts for transactions that
+read many keys, and long transactions that read a lot will fail often under write load."</p>
+</div></details>
+
+<details class="sol" id="q-pessimistic"><summary><span class="badge medium">medium</span> When would you lock keys instead of checking versions at commit? · follow-up</summary>
+<div class="sol-body">
+<p>"When conflicts are common. Optimistic commits waste the work of every failed attempt, and under a hot key (a
+global counter, a popular item's stock) a transaction may retry many times. Then pessimistic locking is better: lock
+the keys a transaction will write when it first touches them, and hold the locks until it ends. Others wait instead of
+retrying. The new problem is deadlock: two transactions locking a then b, and b then a. Fixes are a global lock order
+(sort the keys first, which needs to know them up front), or a timeout with retry. For a single hot counter the best
+answer is neither: an atomic <code>INCR</code> command applied inside the commit lock, which never conflicts. Page 11
+compares <a href="11-concurrency.html#q-opt-vs-pess">optimistic and pessimistic</a> in general."</p>
+</div></details>
+
+<details class="sol" id="q-long-tx"><summary><span class="badge medium">medium</span> A client opens a transaction and never closes it. What breaks? · follow-up</summary>
+<div class="sol-body">
+<p>"Nothing visible at first, which is the danger. The transaction is registered as a reader at its start commit, so
+the store keeps, for every key changed since, the version it might read. Memory grows with every key that changes
+while it stays open. The same happens with a forgotten snapshot. Fixes: <code>AutoCloseable</code> and
+try-with-resources in the API, so most code cannot forget. A maximum age, after which the store expires the
+registration and the transaction's later reads and commit fail. And a metric for the oldest open reader, which is
+the first thing to look at when memory grows. PostgreSQL has the same failure: a transaction left open stops
+<code>VACUUM</code> from removing old row versions."</p>
+</div></details>
+
+<details class="sol" id="q-big-snapshot"><summary><span class="badge medium">medium</span> Redis takes snapshots by forking. Why didn't you, and what does fork cost? · follow-up</summary>
+<div class="sol-body">
+<p>"Fork is copy-on-write at the level of memory pages: the child sees the memory as it was at the fork, and a page is
+copied only when the parent writes to it. That gives a consistent snapshot with no versions in the data structure.
+It is not available inside a JVM in any practical way, and it has costs. The fork call itself takes time that grows
+with the process's memory, which can pause a large process. And under heavy writes many pages are copied, so memory
+use can grow a lot during the snapshot. My versions do the same thing at the level of keys, inside the
+program, and cost one small object per changed key while a snapshot is open."</p>
+</div></details>
+
+<details class="sol" id="q-nested-semantics"><summary><span class="badge easy">easy</span> Some versions of this puzzle say COMMIT closes all open transactions. How would your code change? · follow-up</summary>
+<div class="sol-body">
+<p>"That variant is common in take-home puzzles: COMMIT makes every open level permanent at once, and ROLLBACK still
+undoes only the innermost. In my code, COMMIT would merge all levels from the top down into one write-set and commit
+that to the store, ending the transaction. It is a few lines in <code>commit()</code>. I would ask which meaning the
+interviewer wants; mine matches SQL savepoints, where releasing a savepoint does not commit the outer
+transaction."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How do you test a store like this? · follow-up</summary>
+<div class="sol-body">
+<p>"Behaviour first, single-threaded and deterministic. CRUD. TTL with a fake clock: there at 4,999 ms, gone at
+5,000. The classic nested script with its expected outputs, run on both designs. Isolation: own writes visible, others
+not. A conflict forced by writing between a transaction's read and its commit. A snapshot that keeps its values while
+writes happen. A crash in the middle of a log write, followed by recovery. The fake clock and the
+fake disk are what make these exact (<a href="12-contracts-testing.html#deterministic">page 12</a>)."</p>
+<p>"Then real threads, asserting invariants rather than timings. Many threads incrementing one counter through
+transactions must not lose an increment. Transfers must keep the total, as seen by readers using every read path. A
+snapshot held open throughout must not move, and the number of versions kept must stay bounded."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary><code>SET a 1</code>, <code>BEGIN</code>, <code>SET a 2</code>, <code>BEGIN</code>, <code>DELETE a</code>, <code>GET a</code>, <code>ROLLBACK</code>, <code>GET a</code>. What do the two GETs print?</summary>
+<p>(nil), then 2. The inner level's tombstone hides a; ROLLBACK removes that level, and the outer level's write
+of 2 is the newest again.</p></details>
+
+<details class="check"><summary>Why does an inner COMMIT not write to the store?</summary>
+<p>Because an outer ROLLBACK must still be able to remove it. The inner level's writes merge into the level below
+and reach the store only with the outermost COMMIT.</p></details>
+
+<details class="check"><summary>Transaction A reads x at version 4 and writes x + 1. Before A commits, B commits x at version 5. What happens to A, and why is that right?</summary>
+<p>A's commit is refused: x is no longer at the version A read. Accepting it would erase B's write (a lost update).
+A starts again, reads the value at version 5, and commits.</p></details>
+
+<details class="check"><summary>Two transactions both write x without reading it. Does either conflict?</summary>
+<p>No. The check covers keys a transaction read. Blind writes do not depend on the old value, so the later commit
+wins, which is what "set x" means.</p></details>
+
+<details class="check"><summary>A backup takes a snapshot at commit 9 and reads slowly. Commits 10 to 50 each change key a. How many versions of a does the store keep?</summary>
+<p>Two: the newest (commit 50), and the newest at or before commit 9, which the backup needs. Versions 10 to 49 are
+needed by nobody and are dropped as they are replaced.</p></details>
+
+<details class="check"><summary>Why is the expiry deadline stored as an absolute time, not as a TTL?</summary>
+<p>So that replaying the log after a restart keeps the original deadline. A stored TTL would restart the countdown,
+and a one-time password could live far longer than intended.</p></details>
+
+<details class="check"><summary>The process dies while writing a commit's log record. What does recovery do with it, and why is that correct?</summary>
+<p>The checksum of the half-written last record does not match, so the checksum decorator stops before it and the
+transaction is not replayed. That is correct because the store applies a commit only after its record is written, so
+no client was told the commit succeeded.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Key-value store</dt><dd>A store that maps keys to values, with get, set and delete, and little else.</dd>
+  <dt>TTL (time to live), deadline</dt><dd>How long a key lives; the moment it stops living (now + TTL).</dd>
+  <dt>Lazy expiry, sweep</dt><dd>Checking the deadline on every read; a periodic task that removes keys nobody reads.</dd>
+  <dt>Transaction</dt><dd>A group of reads and writes that takes effect all together or not at all.</dd>
+  <dt>Nested transaction, depth</dt><dd>A BEGIN inside an open BEGIN; how many levels are open.</dd>
+  <dt>Write-set</dt><dd>The writes a transaction has made but not yet applied to the store.</dd>
+  <dt>Undo log</dt><dd>For each write already applied, the command that reverses it.</dd>
+  <dt>Read set</dt><dd>The keys a transaction read from the store, with the version it saw of each.</dd>
+  <dt>Tombstone</dt><dd>A marker that says "deleted", so a lookup stops instead of finding an older value.</dd>
+  <dt>Commit number (seq)</dt><dd>A counter that goes up by one per commit; each version carries the commit that made it.</dd>
+  <dt>Version</dt><dd>One immutable value of one key, with its deadline, its commit number and a link to the older version.</dd>
+  <dt>Copy-on-write</dt><dd>Never change shared data in place: make a new copy of what changes and switch to it.</dd>
+  <dt>MVCC (multi-version concurrency control)</dt><dd>Keeping several versions so readers see a fixed moment while writers continue.</dd>
+  <dt>Snapshot</dt><dd>A read-only view of the store as of one commit; here, only that commit number and a time.</dd>
+  <dt>Isolation</dt><dd>The rule for what one client sees of another's work while both run.</dd>
+  <dt>Dirty read</dt><dd>Reading a value another client wrote but has not committed, and may still roll back.</dd>
+  <dt>Lost update</dt><dd>Two clients read, change and write back the same value, and one change disappears.</dd>
+  <dt>Optimistic locking</dt><dd>Read without locking, remember versions, and refuse the commit if any changed.</dd>
+  <dt>Snapshot isolation, serializable</dt><dd>Reads from one fixed moment; as if transactions ran one after another.</dd>
+  <dt>Write skew</dt><dd>Two transactions read the same data, write different keys, and together break a rule neither breaks alone.</dd>
+  <dt>Blind write</dt><dd>A write that does not depend on reading the old value.</dd>
+  <dt>Read-write lock</dt><dd>A lock that many readers can hold at once, or one writer alone.</dd>
+  <dt>Lock striping</dt><dd>Several locks, each guarding the keys whose hash picks it.</dd>
+  <dt>Write-ahead log (WAL), append-only log</dt><dd>A file where every change is written before it is applied, and only ever added to at the end.</dd>
+  <dt>Checksum (CRC32)</dt><dd>A short number computed from data; if the data changes or is cut, the number no longer matches.</dd>
+  <dt>fsync</dt><dd>The call that waits until written data is really on the disk.</dd>
+  <dt>Command, memento, strategy, decorator, proxy, null object</dt><dd>The patterns on pages 07 to 09 used here: a request as an object; a saved state; a swappable rule; a wrapper that adds behaviour; a stand-in that controls access; an object that does nothing in place of null.</dd>
+  <dt>Actor, use case</dt><dd>Someone or something outside the software that uses it; one thing an actor wants done.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="29-pub-sub.html"><div class="dir">← Previous</div><div class="name">29 · Design a pub-sub message broker</div></a>
+  <a class="next" href="31-task-scheduler.html"><div class="dir">Next →</div><div class="name">31 · Task scheduler</div></a>
+</div>
+
+</div>
+</body>
+</html>

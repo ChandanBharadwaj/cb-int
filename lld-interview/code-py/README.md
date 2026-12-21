@@ -39,3 +39,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 27 Design a rate limiter library | `rate_limiter.py` |
 | 28 Design a logging framework | `logging_framework.py` |
 | 29 Design a pub-sub message broker | `pub_sub_broker.py` |
+| 30 Design an in-memory key-value store | `kv_store.py` |
